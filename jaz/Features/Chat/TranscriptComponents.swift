@@ -2918,10 +2918,10 @@ struct ChatComposer: View {
 
                 if let onVoice {
                     Button(action: onVoice) {
-                        Image(systemName: "mic.fill")
-                            .font(.system(size: 13, weight: .semibold))
+                        Image(systemName: "waveform")
+                            .font(.system(size: 14, weight: .semibold))
                             .foregroundStyle(running ? JazTheme.ink3 : JazTheme.ink2)
-                            .frame(width: 28, height: 28)
+                            .frame(width: 32, height: 32)
                     }
                     .buttonStyle(PressableButtonStyle())
                     .disabled(running)
@@ -2929,24 +2929,26 @@ struct ChatComposer: View {
                 }
 
                 if showStopButton {
+                    // Mirrors `variant="primary" size="lg"` from the frontend stop button.
                     Button(action: onCancel) {
-                        Image(systemName: stopping ? "ellipsis" : "stop.fill")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(JazTheme.ink)
-                            .frame(width: 28, height: 28)
-                            .background(Circle().fill(JazTheme.surface2))
+                        Image(systemName: stopping ? "ellipsis" : "square.fill")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(JazTheme.onPrimary)
+                            .frame(width: 32, height: 32)
+                            .background(Circle().fill(JazTheme.primary))
                     }
                     .buttonStyle(PressableButtonStyle())
                     .disabled(stopping)
                     .accessibilityLabel(stopping ? "Stopping" : "Stop")
                 } else {
+                    // Mirrors `variant="primary" size="lg"` from the frontend send button.
                     Button(action: submitComposer) {
                         Image(systemName: running ? "text.badge.plus" : "arrow.up")
-                            .font(.system(size: 13, weight: .bold))
-                            .foregroundStyle(sendDisabled ? JazTheme.ink3 : .black)
-                            .frame(width: 28, height: 28)
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundStyle(sendDisabled ? JazTheme.ink3 : JazTheme.onPrimary)
+                            .frame(width: 32, height: 32)
                             .background(
-                                Circle().fill(sendDisabled ? JazTheme.surface2 : Color.white)
+                                Circle().fill(sendDisabled ? JazTheme.surface2 : JazTheme.primary)
                             )
                     }
                     .buttonStyle(PressableButtonStyle())

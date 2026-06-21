@@ -332,15 +332,15 @@ struct NewChatView: View {
                     if sending {
                         ProgressView()
                             .controlSize(.small)
-                            .tint(.black)
-                            .frame(width: 28, height: 28)
-                            .background(Circle().fill(Color.white))
+                            .tint(JazTheme.onPrimary)
+                            .frame(width: 32, height: 32)
+                            .background(Circle().fill(JazTheme.primary))
                     } else {
                         Image(systemName: "arrow.up")
-                            .font(.system(size: 14, weight: .bold))
-                            .foregroundStyle(canSend ? .black : JazTheme.ink3)
-                            .frame(width: 28, height: 28)
-                            .background(Circle().fill(canSend ? Color.white : JazTheme.surface2))
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundStyle(canSend ? JazTheme.onPrimary : JazTheme.ink3)
+                            .frame(width: 32, height: 32)
+                            .background(Circle().fill(canSend ? JazTheme.primary : JazTheme.surface2))
                     }
                 }
                 .buttonStyle(PressableButtonStyle())

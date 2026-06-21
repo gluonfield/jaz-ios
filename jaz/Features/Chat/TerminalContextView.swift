@@ -34,10 +34,6 @@ struct TerminalContextView: View {
             LazyVStack(alignment: .leading, spacing: 10) {
                 LiveTerminalConsole(sessionID: sessionID, cwd: cwd)
 
-                if !entries.isEmpty {
-                    TerminalSummary(entries: entries)
-                }
-
                 if entries.isEmpty {
                     TerminalEmptyState()
                         .frame(maxWidth: .infinity)
@@ -177,30 +173,24 @@ private struct LiveTerminalConsole: View {
         }
     }
 
+    // Mirrors `TerminalPanel`'s toolbar from the frontend:
+    // `flex h-11 items-center gap-1.5 border-b border-border px-2.5`
+    // with a terminal glyph + cwd path + small icon buttons. No "Live"
+    // pill, no big colored circles.
     private var header: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             Image(systemName: "terminal")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(JazTheme.primary)
-                .frame(width: 26, height: 26)
-                .background(Circle().fill(JazTheme.primarySoft))
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(JazTheme.ink3)
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Live terminal")
-                    .font(JazFont.ui(13, weight: .semibold))
-                    .foregroundStyle(JazTheme.ink)
-                Text(displayCwd.isEmpty ? "No working directory" : displayCwd)
-                    .font(JazFont.mono(11))
-                    .foregroundStyle(JazTheme.ink3)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
+            Text(displayCwd.isEmpty ? "No working directory" : displayCwd)
+                .font(JazFont.mono(12))
+                .foregroundStyle(JazTheme.ink2)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .frame(maxWidth: .infinity, alignment: .leading)
 
-            Spacer(minLength: 8)
-
-            TerminalStatusBadge(status: status)
-
-            terminalButton(systemImage: status == .connecting ? "clock.arrow.circlepath" : "arrow.clockwise", label: "Restart terminal", disabled: !canOpenTerminal) {
+            terminalButton(systemImage: status == .connecting ? "arrow.clockwise" : "arrow.clockwise", label: "Restart terminal", disabled: !canOpenTerminal, spinning: status == .connecting) {
                 restart()
             }
             terminalButton(systemImage: copied ? "checkmark" : "doc.on.doc", label: copied ? "Copied terminal output" : "Copy terminal output", disabled: output.isEmpty) {
@@ -210,9 +200,14 @@ private struct LiveTerminalConsole: View {
                 output.clear()
                 outputVersion += 1
             }
-            terminalButton(systemImage: "power", label: "Terminate terminal", disabled: !canOpenTerminal || status.isExited) {
+            terminalButton(systemImage: "power", label: "Terminate terminal", disabled: !canOpenTerminal || status.isExited, danger: true) {
                 terminate()
             }
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 44)
+        .overlay(alignment: .bottom) {
+            Divider().overlay(JazTheme.border)
         }
     }
 
@@ -301,14 +296,19 @@ private struct LiveTerminalConsole: View {
         systemImage: String,
         label: String,
         disabled: Bool,
+        danger: Bool = false,
+        spinning: Bool = false,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
             Image(systemName: systemImage)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(disabled ? JazTheme.ink3.opacity(0.55) : JazTheme.ink2)
-                .frame(width: 40, height: 40)
-                .background(Circle().fill(disabled ? JazTheme.surface2.opacity(0.45) : JazTheme.surface2))
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(disabled
+                    ? JazTheme.ink3.opacity(0.55)
+                    : (danger ? JazTheme.danger : JazTheme.ink2))
+                .frame(width: 28, height: 28)
+                .rotationEffect(.degrees(spinning ? 360 : 0))
+                .animation(spinning ? .linear(duration: 0.9).repeatForever(autoreverses: false) : .default, value: spinning)
         }
         .buttonStyle(PressableButtonStyle())
         .disabled(disabled)
