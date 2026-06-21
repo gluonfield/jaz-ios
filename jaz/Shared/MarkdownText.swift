@@ -5,7 +5,7 @@ private let markdownCodeBlockMaxHeight: CGFloat = 360
 
 struct MarkdownText: View {
     var text: String
-    var fontSize: CGFloat = 14
+    var fontSize: CGFloat = 16
     var findHighlight: TextFindHighlight?
     var onOpenFileReference: (FileReference) -> Void = { _ in }
     var onOpenWebURL: (URL) -> Void = { _ in }
