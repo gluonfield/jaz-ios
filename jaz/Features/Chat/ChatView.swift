@@ -5,7 +5,6 @@ private let visibleTurnBatch = 24
 private let initialVisibleItems = 90
 private let visibleItemBatch = 120
 private let nearBottomThreshold: CGFloat = 80
-private let minimumTranscriptBottomPadding: CGFloat = 160
 private let transcriptDockGap: CGFloat = 16
 private let bottomAnchorID = "bottom"
 private let liveUserFindID = "live-turn:user"
@@ -931,7 +930,14 @@ struct ChatView: View {
     }
 
     private var transcriptBottomPadding: CGFloat {
-        max(minimumTranscriptBottomPadding, composerDockHeight + transcriptDockGap)
+        // `safeAreaBar(.bottom)` already insets the ScrollView's safe area by
+        // the composer dock's height, so we only need a small visual gap to
+        // separate the last message from the dock. The previous formula added
+        // `composerDockHeight + 16` on top of the inset — that double-counted
+        // the dock, so on threads with short content the bottom anchor landed
+        // far below the actual last message and the view looked "scrolled too
+        // far down" with empty black space at the top.
+        transcriptDockGap
     }
 
     private func cachedFindMatches(in entry: ChatTimelineEntry, query: String) -> [FindMatch] {
