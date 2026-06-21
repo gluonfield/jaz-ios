@@ -403,15 +403,6 @@ final class StreamCoordinator {
 
     private func notifySessionEventError(_ event: SessionEvent, sessionID: String) {
         guard let message = event.acp?.error?.trimmed, !message.isEmpty else { return }
-        // Reconnect noise — these recover automatically via the subscribe
-        // loop's backoff. The inline `ErrorNotice` in the transcript still
-        // surfaces them; no need to toast.
-        if Self.isTransientStreamError(message) {
-            let state = event.acp?.state.trimmed.lowercased() ?? ""
-            if state != "failed" && state != "cancelled" {
-                return
-            }
-        }
         let acpID = event.acp?.id.trimmed
         let subject = acpID?.isEmpty == false ? acpID ?? sessionID : sessionID
         notifyCriticalError(
@@ -442,6 +433,10 @@ final class StreamCoordinator {
     ) {
         let text = message.trimmed
         guard !text.isEmpty else { return }
+        // Reconnect noise — the subscribe / send loops recover automatically.
+        // Inline `ErrorNotice` in the transcript still surfaces it; the toast
+        // would just pile up while the channel cycles.
+        if Self.isTransientStreamError(text) { return }
         let subject = dedupeSubject?.trimmed.isEmpty == false ? dedupeSubject?.trimmed : sessionID
         toastStore.show(
             text,
