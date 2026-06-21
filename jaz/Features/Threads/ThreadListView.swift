@@ -31,6 +31,7 @@ struct ThreadListView: View {
     @State private var movingProjectPath: String?
     @State private var projectActionError: String?
     @State private var threadSearchQuery = ""
+    @FocusState private var threadSearchFocused: Bool
 
     var body: some View {
         content
@@ -41,13 +42,6 @@ struct ThreadListView: View {
             .navigationTitle("Chats")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { threadListToolbar }
-            .searchable(
-                text: $threadSearchQuery,
-                placement: .navigationBarDrawer(displayMode: .always),
-                prompt: "Search threads"
-            )
-            .autocorrectionDisabled()
-            .textInputAutocapitalization(.never)
             .safeAreaBar(edge: .bottom, spacing: 0) {
                 bottomDock
             }
@@ -117,30 +111,82 @@ struct ThreadListView: View {
     }
 
     private var bottomDock: some View {
-        HStack {
-            Spacer()
-            Button {
-                navigation.showNewChat()
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "plus")
-                        .font(.system(size: 14, weight: .bold))
-                    Text("New chat")
-                        .font(.system(size: 15, weight: .semibold))
+        VStack(spacing: 10) {
+            // Native-feeling bottom search bar — same visual weight as a
+            // UISearchBar (44pt tall, surface2 capsule, leading magnifier,
+            // trailing field-clear and slide-in Cancel button).
+            HStack(spacing: 8) {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(JazTheme.ink3)
+
+                    TextField("Search threads", text: $threadSearchQuery)
+                        .font(.system(size: 16))
+                        .foregroundStyle(JazTheme.ink)
+                        .textFieldStyle(.plain)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                        .submitLabel(.search)
+                        .focused($threadSearchFocused)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                    if !threadSearchQuery.isEmpty {
+                        Button {
+                            threadSearchQuery = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 16))
+                                .foregroundStyle(JazTheme.ink3)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Clear search text")
+                    }
                 }
-                .foregroundStyle(JazTheme.onPrimary)
-                .padding(.horizontal, 18)
-                .frame(height: 46)
-                .background(Capsule().fill(JazTheme.primary))
-                .shadow(color: .black.opacity(0.18), radius: 14, y: 4)
+                .padding(.horizontal, 12)
+                .frame(height: 44)
+                .background(Capsule().fill(JazTheme.surface2))
+
+                if threadSearchFocused || !threadSearchQuery.isEmpty {
+                    Button("Cancel") {
+                        threadSearchQuery = ""
+                        threadSearchFocused = false
+                    }
+                    .font(.system(size: 16))
+                    .foregroundStyle(JazTheme.primary)
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
+                    .accessibilityLabel("Dismiss search")
+                }
             }
-            .buttonStyle(PressableButtonStyle())
-            .accessibilityLabel("Start new chat")
-            .keyboardShortcut("n", modifiers: .command)
+            .animation(.easeOut(duration: 0.18), value: threadSearchFocused)
+            .animation(.easeOut(duration: 0.18), value: threadSearchQuery.isEmpty)
+            .padding(.horizontal, 16)
+
+            HStack {
+                Spacer()
+                Button {
+                    navigation.showNewChat()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "plus")
+                            .font(.system(size: 14, weight: .bold))
+                        Text("New chat")
+                            .font(.system(size: 15, weight: .semibold))
+                    }
+                    .foregroundStyle(JazTheme.onPrimary)
+                    .padding(.horizontal, 18)
+                    .frame(height: 46)
+                    .background(Capsule().fill(JazTheme.primary))
+                    .shadow(color: .black.opacity(0.18), radius: 14, y: 4)
+                }
+                .buttonStyle(PressableButtonStyle())
+                .accessibilityLabel("Start new chat")
+                .keyboardShortcut("n", modifiers: .command)
+            }
+            .padding(.horizontal, 16)
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 6)
-        .padding(.bottom, 8)
+        .padding(.top, 8)
+        .padding(.bottom, 6)
     }
 
     @ViewBuilder
