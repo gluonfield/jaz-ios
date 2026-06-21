@@ -331,11 +331,14 @@ final class SessionStore {
         }
     }
 
+    private static let queueIdMissingMessage = "Queued prompt is still syncing — try again in a moment."
+
     func deleteQueuedPrompt(sessionID: String, index: Int) async -> String? {
         let prompts = queuedMessages(for: sessionID)
-        guard prompts.indices.contains(index),
-              let id = prompts[index].id, !id.isEmpty
-        else { return nil }
+        guard prompts.indices.contains(index) else { return nil }
+        guard let id = prompts[index].id, !id.isEmpty else {
+            return Self.queueIdMissingMessage
+        }
         return await mutateQueue(
             sessionID: sessionID,
             mutation: .delete(id: id),
@@ -347,9 +350,10 @@ final class SessionStore {
         let trimmed = text.trimmed
         guard !trimmed.isEmpty else { return nil }
         var prompts = queuedMessages(for: sessionID)
-        guard prompts.indices.contains(index),
-              let id = prompts[index].id, !id.isEmpty
-        else { return nil }
+        guard prompts.indices.contains(index) else { return nil }
+        guard let id = prompts[index].id, !id.isEmpty else {
+            return Self.queueIdMissingMessage
+        }
         prompts[index].text = trimmed
         return await mutateQueue(
             sessionID: sessionID,
@@ -367,7 +371,9 @@ final class SessionStore {
         let prompt = prompts.remove(at: from)
         prompts.insert(prompt, at: to)
         let ids = prompts.compactMap(\.id)
-        guard ids.count == prompts.count else { return nil }
+        guard ids.count == prompts.count else {
+            return Self.queueIdMissingMessage
+        }
         return await mutateQueue(
             sessionID: sessionID,
             mutation: .reorder(ids: ids),
@@ -377,9 +383,10 @@ final class SessionStore {
 
     func steerQueuedPrompt(sessionID: String, index: Int) async -> String? {
         let prompts = queuedMessages(for: sessionID)
-        guard prompts.indices.contains(index),
-              let id = prompts[index].id, !id.isEmpty
-        else { return nil }
+        guard prompts.indices.contains(index) else { return nil }
+        guard let id = prompts[index].id, !id.isEmpty else {
+            return Self.queueIdMissingMessage
+        }
         let optimistic = prompts.enumerated().compactMap { $0.offset == index ? nil : $0.element }
         let result = await mutateQueue(
             sessionID: sessionID,

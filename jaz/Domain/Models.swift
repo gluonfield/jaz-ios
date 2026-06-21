@@ -82,6 +82,21 @@ struct QueueMutationRequest: Encodable, Sendable {
     var ids: [String]?
     var message: QueuedMessage?
 
+    private enum CodingKeys: String, CodingKey {
+        case op, id, ids, message
+    }
+
+    // Manual encoder so we emit only the keys the backend expects for each op
+    // (`null` fields would be alongside a `oneof`-style payload and could be
+    // rejected, depending on backend's strictness).
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(op, forKey: .op)
+        try c.encodeIfPresent(id, forKey: .id)
+        try c.encodeIfPresent(ids, forKey: .ids)
+        try c.encodeIfPresent(message, forKey: .message)
+    }
+
     static func append(_ message: QueuedMessage) -> QueueMutationRequest {
         QueueMutationRequest(op: "append", message: message)
     }

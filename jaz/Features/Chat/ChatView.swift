@@ -77,7 +77,6 @@ struct ChatView: View {
     @State private var transcriptNearBottom = true
     @State private var showScrollToBottom = false
     @State private var voiceMode = false
-    @State private var composerDockHeight: CGFloat = 0
     @State private var timelineCache = ChatTimelineCache()
     @State private var pendingMessageFocus: PendingMessageFocus?
     @State private var highlightedMessageSeq: Int?
@@ -180,12 +179,6 @@ struct ChatView: View {
         }
         .safeAreaBar(edge: .bottom, spacing: 0) {
             composerDock
-        }
-        .onPreferenceChange(ComposerDockHeightPreferenceKey.self) { height in
-            let next = ceil(height)
-            if abs(next - composerDockHeight) > 0.5 {
-                composerDockHeight = next
-            }
         }
         .sheet(isPresented: $showContext) {
             ThreadContextView(
@@ -372,14 +365,6 @@ struct ChatView: View {
                 endPoint: .bottom
             )
             .allowsHitTesting(false)
-        )
-        .background(
-            GeometryReader { proxy in
-                Color.clear.preference(
-                    key: ComposerDockHeightPreferenceKey.self,
-                    value: proxy.size.height
-                )
-            }
         )
     }
 
@@ -930,13 +915,9 @@ struct ChatView: View {
     }
 
     private var transcriptBottomPadding: CGFloat {
-        // `safeAreaBar(.bottom)` already insets the ScrollView's safe area by
-        // the composer dock's height, so we only need a small visual gap to
-        // separate the last message from the dock. The previous formula added
-        // `composerDockHeight + 16` on top of the inset — that double-counted
-        // the dock, so on threads with short content the bottom anchor landed
-        // far below the actual last message and the view looked "scrolled too
-        // far down" with empty black space at the top.
+        // safeAreaBar(.bottom) already insets the scroll content by the dock's
+        // height. Only a small gap is needed above the dock; padding the dock
+        // height again would push the bottom anchor below the last message.
         transcriptDockGap
     }
 
@@ -2459,10 +2440,3 @@ struct TokenUsageSheet: View {
     }
 }
 
-private struct ComposerDockHeightPreferenceKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
-    }
-}
