@@ -2858,27 +2858,21 @@ struct ChatComposer: View {
 
     private var composerCard: some View {
         VStack(alignment: .leading, spacing: 6) {
-            TextField(
-                running ? "Queue a message…" : "Reply to jaz",
-                text: $text,
-                axis: .vertical
-            )
-            .font(.system(size: 16))
-            .foregroundStyle(JazTheme.ink)
-            .autocorrectionDisabled()
-            .textInputAutocapitalization(.never)
-            .focused($focused)
-            .lineLimit(1...6)
-            .padding(.top, 2)
-            .onChange(of: text) { _, value in
-                pruneMentionTokens(for: value)
-                if MentionCodec.activeTrigger(atEndOf: value)?.startOffset != dismissedMentionStart {
-                    dismissedMentionStart = nil
+            if planRequested {
+                HStack(spacing: 3) {
+                    Image(systemName: "list.bullet.clipboard")
+                        .font(.system(size: 9, weight: .semibold))
+                    Text("Plan")
+                        .font(.system(size: 11, weight: .semibold))
                 }
-                persistDraft()
+                .foregroundStyle(JazTheme.onPrimary)
+                .padding(.horizontal, 8)
+                .frame(height: 22)
+                .background(Capsule().fill(JazTheme.primary))
+                .transition(.scale.combined(with: .opacity))
             }
 
-            HStack(spacing: 6) {
+            HStack(alignment: .bottom, spacing: 10) {
                 Menu {
                     Button {
                         importingFiles = true
@@ -2892,29 +2886,35 @@ struct ChatComposer: View {
                     }
                 } label: {
                     Image(systemName: "plus")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(JazTheme.ink2)
-                        .frame(width: 30, height: 30)
-                        .contentShape(Rectangle())
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(JazTheme.ink)
+                        .frame(width: 32, height: 32)
+                        .background(Circle().fill(JazTheme.surface3))
+                        .contentShape(Circle())
                 }
                 .menuStyle(.button)
                 .accessibilityLabel("Composer options")
 
-                if planRequested {
-                    HStack(spacing: 3) {
-                        Image(systemName: "list.bullet.clipboard")
-                            .font(.system(size: 9, weight: .semibold))
-                        Text("Plan")
-                            .font(.system(size: 11, weight: .semibold))
+                TextField(
+                    running ? "Queue a message…" : "Reply to jaz",
+                    text: $text,
+                    axis: .vertical
+                )
+                .font(.system(size: 16))
+                .foregroundStyle(JazTheme.ink)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+                .focused($focused)
+                .lineLimit(1...6)
+                .padding(.horizontal, 4)
+                .padding(.vertical, 6)
+                .onChange(of: text) { _, value in
+                    pruneMentionTokens(for: value)
+                    if MentionCodec.activeTrigger(atEndOf: value)?.startOffset != dismissedMentionStart {
+                        dismissedMentionStart = nil
                     }
-                    .foregroundStyle(JazTheme.onPrimary)
-                    .padding(.horizontal, 8)
-                    .frame(height: 22)
-                    .background(Capsule().fill(JazTheme.primary))
-                    .transition(.scale.combined(with: .opacity))
+                    persistDraft()
                 }
-
-                Spacer(minLength: 4)
 
                 if let onVoice {
                     Button(action: onVoice) {
@@ -2957,14 +2957,14 @@ struct ChatComposer: View {
             }
             .animation(.easeOut(duration: 0.16), value: planRequested)
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 14)
         .padding(.vertical, 8)
         .background(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
+            RoundedRectangle(cornerRadius: 26, style: .continuous)
                 .fill(JazTheme.surface2)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
+            RoundedRectangle(cornerRadius: 26, style: .continuous)
                 .strokeBorder(JazTheme.border, lineWidth: 0.5)
         )
         .shadow(color: .black.opacity(0.18), radius: 14, y: 4)
