@@ -39,9 +39,9 @@ struct ThreadListView: View {
                 await sessionStore.refreshSessions()
             }
             .background(JazTheme.bg.ignoresSafeArea())
-            .safeAreaBar(edge: .top, spacing: 0) {
-                header
-            }
+            .navigationTitle("Chats")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { threadListToolbar }
             .safeAreaBar(edge: .bottom, spacing: 0) {
                 bottomDock
             }
@@ -61,8 +61,9 @@ struct ThreadListView: View {
         }
     }
 
-    private var header: some View {
-        HStack(spacing: 10) {
+    @ToolbarContentBuilder
+    private var threadListToolbar: some ToolbarContent {
+        ToolbarItem(placement: .topBarLeading) {
             Menu {
                 Button {
                     navigation.showQuickSwitcher()
@@ -95,28 +96,18 @@ struct ThreadListView: View {
                     Label("Sign out", systemImage: "rectangle.portrait.and.arrow.right")
                 }
             } label: {
-                CircularChromeButton(systemImage: "line.3.horizontal")
+                Image(systemName: "line.3.horizontal")
             }
             .accessibilityLabel("Open menu")
-
-            Spacer()
-
-            Text("Chats")
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(JazTheme.ink)
-
-            Spacer()
-
+        }
+        ToolbarItem(placement: .topBarTrailing) {
             Button {
                 showArchivedThreads = true
             } label: {
-                CircularChromeButton(systemImage: "line.3.horizontal.decrease")
+                Image(systemName: "archivebox")
             }
-            .accessibilityLabel("Filter threads")
+            .accessibilityLabel("Archived threads")
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 8)
-        .padding(.bottom, 12)
     }
 
     private var bottomDock: some View {

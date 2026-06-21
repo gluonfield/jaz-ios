@@ -64,7 +64,6 @@ struct AppShellView: View {
         NavigationStack(path: $compactPath) {
             ThreadListView()
                 .background(JazTheme.bg)
-                .toolbar(.hidden, for: .navigationBar)
                 .navigationDestination(for: NavigationStore.Route.self) { route in
                     detail(for: route)
                         .background(JazTheme.bg)
