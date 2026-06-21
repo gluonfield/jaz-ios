@@ -1019,59 +1019,63 @@ struct ThreadSearchBar: View {
     var totalCount: Int
     var placeholder: String
 
-    private var active: Bool {
+    private var hasQuery: Bool {
         !query.trimmed.isEmpty
     }
 
+    private var showCancel: Bool {
+        focused.wrappedValue || hasQuery
+    }
+
     var body: some View {
-        HStack(spacing: 7) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(focused.wrappedValue ? JazTheme.primary : JazTheme.ink3)
-                .frame(width: 16, height: 16)
-
-            TextField(placeholder, text: $query)
-                .font(JazFont.ui(13))
-                .foregroundStyle(JazTheme.ink)
-                .textFieldStyle(.plain)
-                .autocorrectionDisabled()
-                .textInputAutocapitalization(.never)
-                .submitLabel(.search)
-                .focused(focused)
-
-            Spacer(minLength: 6)
-
-            if active {
-                Text("\(resultCount)/\(max(totalCount, resultCount))")
-                    .font(JazFont.mono(10, weight: .medium))
+        HStack(spacing: 8) {
+            HStack(spacing: 7) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(JazTheme.ink3)
-                    .monospacedDigit()
-                    .frame(minWidth: 38, alignment: .trailing)
+                    .frame(width: 18, height: 18)
 
-                Button {
-                    query = ""
-                    focused.wrappedValue = true
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(JazTheme.ink3)
-                        .frame(width: 40, height: 40)
-                        .contentShape(Rectangle())
+                TextField(placeholder, text: $query)
+                    .font(JazFont.ui(15))
+                    .foregroundStyle(JazTheme.ink)
+                    .textFieldStyle(.plain)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    .submitLabel(.search)
+                    .focused(focused)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                if hasQuery {
+                    Button {
+                        query = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 15))
+                            .foregroundStyle(JazTheme.ink3)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Clear search text")
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Clear thread search")
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 36)
+            .background(Capsule().fill(JazTheme.surface2))
+            .overlay(
+                Capsule().strokeBorder(JazTheme.border, lineWidth: 0.5)
+            )
+
+            if showCancel {
+                Button("Cancel") {
+                    query = ""
+                    focused.wrappedValue = false
+                }
+                .font(JazFont.ui(15))
+                .foregroundStyle(JazTheme.primary)
+                .transition(.move(edge: .trailing).combined(with: .opacity))
+                .accessibilityLabel("Dismiss search")
             }
         }
-        .padding(.leading, 11)
-        .padding(.trailing, active ? 0 : 11)
-        .frame(minHeight: 40)
-        .background(Capsule().fill(JazTheme.surface))
-        .overlay(
-            Capsule()
-                .strokeBorder(focused.wrappedValue ? JazTheme.primary.opacity(0.48) : JazTheme.borderDim, lineWidth: focused.wrappedValue ? 1 : 0.5)
-        )
-        .animation(.easeOut(duration: 0.16), value: active)
-        .animation(.easeOut(duration: 0.16), value: focused.wrappedValue)
+        .animation(.easeOut(duration: 0.18), value: showCancel)
         .accessibilityElement(children: .contain)
     }
 }
