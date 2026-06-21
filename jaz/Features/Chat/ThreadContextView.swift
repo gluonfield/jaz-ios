@@ -1071,33 +1071,33 @@ private struct ManageActionButton: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 8) {
+            HStack(spacing: 10) {
                 if working {
                     ProgressView()
-                        .controlSize(.small)
-                        .tint(tint)
-                        .frame(width: 18, height: 18)
+                        .controlSize(.mini)
+                        .tint(JazTheme.ink3)
+                        .frame(width: 14, height: 14)
                 } else {
                     Image(systemName: systemImage)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(tint)
-                        .frame(width: 18, height: 18)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(JazTheme.ink3)
+                        .frame(width: 14)
                 }
 
                 Text(title)
-                    .font(JazFont.ui(13, weight: .medium))
+                    .font(JazFont.ui(13))
                     .foregroundStyle(JazTheme.ink)
                     .lineLimit(1)
 
                 Spacer(minLength: 8)
             }
-            .padding(.horizontal, 11)
-            .frame(height: 40)
-            .background(Capsule().fill(JazTheme.bg))
+            .padding(.horizontal, 4)
+            .frame(minHeight: 36)
+            .contentShape(Rectangle())
         }
-        .buttonStyle(PressableButtonStyle())
+        .buttonStyle(.plain)
         .disabled(disabled)
-        .opacity(disabled && !working ? 0.62 : 1)
+        .opacity(disabled && !working ? 0.5 : 1)
         .accessibilityLabel(title)
     }
 }
@@ -1416,50 +1416,39 @@ private struct RepoActionButton: View {
     var systemImage: String
     var busy: Bool
     var disabled: Bool
+    /// Accepted for API symmetry, but no longer rendered as a caption —
+    /// matches the frontend ActionRow, which exposes hints as accessibility
+    /// hints only, not body text.
     var hint: String?
     var action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 8) {
+            HStack(spacing: 10) {
                 if busy {
                     ProgressView()
                         .controlSize(.mini)
-                        .tint(JazTheme.primary)
-                        .frame(width: 16, height: 16)
+                        .tint(JazTheme.ink3)
+                        .frame(width: 14, height: 14)
                 } else {
                     Image(systemName: systemImage)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(disabled ? JazTheme.ink3 : JazTheme.primary)
-                        .frame(width: 16)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(JazTheme.ink3)
+                        .frame(width: 14)
                 }
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(title)
-                        .font(JazFont.ui(12, weight: .semibold))
-                        .foregroundStyle(disabled ? JazTheme.ink3 : JazTheme.ink)
-                    if let hint, !hint.isEmpty {
-                        Text(hint)
-                            .font(JazFont.ui(11))
-                            .foregroundStyle(JazTheme.ink3)
-                            .lineLimit(2)
-                    }
-                }
+                Text(title)
+                    .font(JazFont.ui(13))
+                    .foregroundStyle(disabled ? JazTheme.ink3 : JazTheme.ink)
                 Spacer(minLength: 8)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, hint == nil ? 8 : 7)
-            .frame(minHeight: 40)
-            .background(
-                RoundedRectangle(
-                    cornerRadius: hint == nil ? JazTheme.radiusPill : JazTheme.radiusControl,
-                    style: .continuous
-                )
-                .fill(disabled ? JazTheme.surface2.opacity(0.55) : JazTheme.bg)
-            )
+            .padding(.horizontal, 4)
+            .frame(minHeight: 36)
             .contentShape(Rectangle())
         }
-        .buttonStyle(PressableButtonStyle())
+        .buttonStyle(.plain)
         .disabled(disabled)
+        .opacity(disabled ? 0.5 : 1)
+        .accessibilityHint(hint ?? "")
     }
 }
 
@@ -1471,25 +1460,23 @@ private struct RepoLinkButton: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 8) {
+            HStack(spacing: 10) {
                 Image(systemName: systemImage)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(disabled ? JazTheme.ink3.opacity(0.55) : JazTheme.ink3)
-                    .frame(width: 16)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(JazTheme.ink3)
+                    .frame(width: 14)
                 Text(title)
-                    .font(JazFont.ui(12, weight: .medium))
-                    .foregroundStyle(disabled ? JazTheme.ink3 : JazTheme.primary)
-                Spacer()
-                Image(systemName: "arrow.up.right")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(disabled ? JazTheme.ink3.opacity(0.55) : JazTheme.ink3)
+                    .font(JazFont.ui(13))
+                    .foregroundStyle(disabled ? JazTheme.ink3 : JazTheme.ink)
+                Spacer(minLength: 8)
             }
-            .padding(.horizontal, 10)
-            .frame(minHeight: 40)
-            .background(Capsule().fill(disabled ? JazTheme.surface2.opacity(0.55) : JazTheme.bg))
+            .padding(.horizontal, 4)
+            .frame(minHeight: 36)
+            .contentShape(Rectangle())
         }
-        .buttonStyle(PressableButtonStyle())
+        .buttonStyle(.plain)
         .disabled(disabled)
+        .opacity(disabled ? 0.5 : 1)
     }
 }
 
