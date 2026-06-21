@@ -1,0 +1,139 @@
+import SwiftUI
+
+struct AppShellView: View {
+    @Environment(AppServices.self) private var services
+    @Environment(SessionStore.self) private var sessionStore
+    @Environment(NavigationStore.self) private var navigation
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+
+    @State private var columnVisibility: NavigationSplitViewVisibility = .automatic
+    @State private var compactPath: [NavigationStore.Route] = []
+
+    var body: some View {
+        Group {
+            if horizontalSizeClass == .compact {
+                compactShell
+            } else {
+                splitShell
+            }
+        }
+        .sheet(isPresented: quickSwitcherBinding) {
+            QuickSwitcherView()
+        }
+        .overlay(alignment: .topLeading) {
+            Button {
+                navigation.showQuickSwitcher()
+            } label: {
+                Color.clear
+                    .frame(width: 1, height: 1)
+            }
+            .keyboardShortcut("k", modifiers: .command)
+            .accessibilityHidden(true)
+        }
+        .task {
+            await sessionStore.refreshSessions()
+            await sessionStore.loadMetadata()
+            if horizontalSizeClass != .compact,
+               navigation.route == nil,
+               let first = sessionStore.sessionItems.first {
+                navigation.selectSession(first.session.id)
+            }
+            await sessionStore.pollSessionsUntilCancelled()
+        }
+    }
+
+    private var quickSwitcherBinding: Binding<Bool> {
+        Binding(
+            get: { navigation.quickSwitcherPresented },
+            set: { navigation.quickSwitcherPresented = $0 }
+        )
+    }
+
+    private var splitShell: some View {
+        NavigationSplitView(columnVisibility: $columnVisibility) {
+            ThreadListView()
+                .navigationSplitViewColumnWidth(min: 280, ideal: 320, max: 380)
+                .background(JazTheme.bg)
+        } detail: {
+            detail(for: navigation.route)
+                .background(JazTheme.bg)
+        }
+    }
+
+    private var compactShell: some View {
+        NavigationStack(path: $compactPath) {
+            ThreadListView()
+                .background(JazTheme.bg)
+                .toolbar(.hidden, for: .navigationBar)
+                .navigationDestination(for: NavigationStore.Route.self) { route in
+                    detail(for: route)
+                        .background(JazTheme.bg)
+                }
+        }
+        .onAppear {
+            syncCompactPath(to: navigation.route)
+        }
+        .onChange(of: navigation.route) { _, route in
+            syncCompactPath(to: route)
+        }
+        .onChange(of: compactPath) { _, path in
+            let route = path.last
+            if navigation.route != route {
+                navigation.route = route
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func detail(for route: NavigationStore.Route?) -> some View {
+        switch route {
+        case .allThreads:
+            AllThreadsView()
+        case let .newChat(projectPath):
+            NewChatView(initialProjectPath: projectPath)
+        case let .session(id):
+            ChatView(sessionID: id)
+        case nil:
+            EmptyThreadSelectionView()
+        }
+    }
+
+    private func syncCompactPath(to route: NavigationStore.Route?) {
+        let next = route.map { [$0] } ?? []
+        if compactPath != next {
+            compactPath = next
+        }
+    }
+}
+
+private struct EmptyThreadSelectionView: View {
+    @Environment(NavigationStore.self) private var navigation
+
+    var body: some View {
+        VStack(spacing: 14) {
+            Image(systemName: "bubble.left.and.text.bubble.right")
+                .font(.system(size: 28, weight: .medium))
+                .foregroundStyle(JazTheme.ink3)
+            Text("Select a thread")
+                .font(JazFont.ui(16, weight: .semibold))
+                .foregroundStyle(JazTheme.ink)
+            Text("Open an existing conversation or start a new one.")
+                .font(JazFont.ui(13))
+                .foregroundStyle(JazTheme.ink3)
+            Button {
+                navigation.showNewChat()
+            } label: {
+                Label("Start new chat", systemImage: "plus")
+                    .font(JazFont.ui(13, weight: .semibold))
+                    .foregroundStyle(JazTheme.onPrimary)
+                    .padding(.horizontal, 16)
+                    .frame(minHeight: 40)
+                    .background(Capsule().fill(JazTheme.primary))
+            }
+            .buttonStyle(PressableButtonStyle())
+            .padding(.top, 4)
+        }
+        .padding(28)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}

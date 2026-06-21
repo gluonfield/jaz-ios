@@ -1,0 +1,392 @@
+import Foundation
+
+protocol SessionRepository {
+    var baseURL: String { get }
+
+    func health() async throws -> HealthResponse
+    func authCheck() async throws -> AuthCheckResponse
+    func agentSettings() async throws -> AgentSettings
+    func projects() async throws -> [Project]
+    func addProject(path: String) async throws -> Project
+    func reorderProjects(paths: [String]) async throws -> [Project]
+    func filesystemDirs(path: String) async throws -> FilesystemDirs
+    func listSessions() async throws -> [JazSession]
+    func listArchivedSessions() async throws -> [JazSession]
+    func searchThreads(query: String, roles: [ThreadSearchRole], includeArchived: Bool, limit: Int) async throws -> [ThreadSearchResult]
+    func createSession(_ request: CreateSessionRequest) async throws -> JazSession
+    func sessionMessages(id: String) async throws -> SessionMessagesPayload
+    func uploadAttachment(sessionID: String, attachment: AttachmentUpload) async throws -> Attachment
+    func transcribeAudio(data: Data, fileName: String, mimeType: String) async throws -> String
+    func speakAudio(text: String) async throws -> Data
+    func mutateQueue(sessionID: String, mutation: QueueMutationRequest) async throws -> JazSession
+    func repoInfo(sessionID: String) async throws -> RepoInfo
+    func repoChanges(sessionID: String) async throws -> RepoChanges
+    func repoFileDiff(sessionID: String, file: RepoFileChange, base: String?) async throws -> RepoFilePatch
+    func pushRepoBranch(sessionID: String) async throws -> RepoInfo
+    func commitRepo(sessionID: String, message: String?) async throws -> RepoInfo
+    func mergeRepo(sessionID: String) async throws -> RepoMergeResult
+    func mergeRepoFromMain(sessionID: String) async throws -> RepoInfo
+    func restoreRepoWorktree(sessionID: String) async throws -> RepoInfo
+    func sessionFile(sessionID: String, path: String) async throws -> SessionFileRead
+    func workspaceFiles(path: String) async throws -> WorkspaceFileIndex
+    func skills() async throws -> [SkillInfo]
+    func setSessionArchived(id: String, archived: Bool) async throws -> JazSession
+    func setSessionPinned(id: String, pinned: Bool) async throws -> JazSession
+    func cancelSession(id: String) async throws
+    func answerInteractive(sessionID: String, request: InteractiveResponseRequest) async throws
+    func terminalWebSocket(sessionID: String, cols: Int, rows: Int) throws -> URLSessionWebSocketTask
+    func streamMessage(sessionID: String, request: SendMessageRequest) -> AsyncThrowingStream<AgentStreamEvent, Error>
+    func streamEvents(sessionID: String) -> AsyncThrowingStream<SessionEvent, Error>
+}
+
+final class RemoteSessionRepository: SessionRepository {
+    private let client: APIClient
+
+    var baseURL: String { client.baseURL }
+
+    init(client: APIClient) {
+        self.client = client
+    }
+
+    func health() async throws -> HealthResponse {
+        try await client.get("/health")
+    }
+
+    func authCheck() async throws -> AuthCheckResponse {
+        try await client.get("/v1/auth/check")
+    }
+
+    func agentSettings() async throws -> AgentSettings {
+        try await client.get("/v1/settings/agents")
+    }
+
+    func projects() async throws -> [Project] {
+        let response: ProjectsResponse = try await client.get("/v1/projects")
+        return response.projects ?? []
+    }
+
+    func addProject(path: String) async throws -> Project {
+        try await client.post("/v1/projects", body: AddProjectRequest(path: path))
+    }
+
+    func reorderProjects(paths: [String]) async throws -> [Project] {
+        let response: ProjectsResponse = try await client.put(
+            "/v1/projects/order",
+            body: ProjectOrderRequest(paths: paths)
+        )
+        return response.projects ?? []
+    }
+
+    func filesystemDirs(path: String) async throws -> FilesystemDirs {
+        try await client.get(Self.queryPath(
+            "/v1/filesystem/dirs",
+            queryItems: [URLQueryItem(name: "path", value: path)]
+        ))
+    }
+
+    func listSessions() async throws -> [JazSession] {
+        let response: SessionsResponse = try await client.get("/v1/sessions?include_children=true")
+        return response.sessions ?? []
+    }
+
+    func listArchivedSessions() async throws -> [JazSession] {
+        let response: SessionsResponse = try await client.get("/v1/sessions?archived=true&include_children=true")
+        return response.sessions ?? []
+    }
+
+    func searchThreads(
+        query: String,
+        roles: [ThreadSearchRole] = [],
+        includeArchived: Bool = false,
+        limit: Int = 30
+    ) async throws -> [ThreadSearchResult] {
+        var queryItems = [URLQueryItem(name: "q", value: query)]
+        if !roles.isEmpty {
+            queryItems.append(URLQueryItem(name: "roles", value: roles.map(\.rawValue).joined(separator: ",")))
+        }
+        if includeArchived {
+            queryItems.append(URLQueryItem(name: "include_archived", value: "true"))
+        }
+        if limit > 0 {
+            queryItems.append(URLQueryItem(name: "limit", value: String(limit)))
+        }
+
+        let response: ThreadSearchResponse = try await client.get(Self.queryPath(
+            "/v1/search/threads",
+            queryItems: queryItems
+        ))
+        return response.results ?? []
+    }
+
+    func createSession(_ request: CreateSessionRequest) async throws -> JazSession {
+        try await client.post("/v1/sessions", body: request)
+    }
+
+    func sessionMessages(id: String) async throws -> SessionMessagesPayload {
+        var payload: SessionMessagesPayload = try await client.get("/v1/sessions/\(id)/messages")
+        payload.events = SessionEventLogic.hydrateEventLabels(payload)
+        payload.messages = payload.messages ?? []
+        payload.activity = payload.activity ?? []
+        payload.events = payload.events ?? []
+        return payload
+    }
+
+    func uploadAttachment(sessionID: String, attachment: AttachmentUpload) async throws -> Attachment {
+        try await client.uploadMultipart(
+            "/v1/sessions/\(sessionID)/attachments",
+            fieldName: "file",
+            fileName: attachment.name,
+            mimeType: attachment.mimeType ?? "application/octet-stream",
+            data: attachment.data
+        )
+    }
+
+    func transcribeAudio(data: Data, fileName: String, mimeType: String) async throws -> String {
+        let response: AudioTranscriptionResponse = try await client.uploadMultipart(
+            "/v1/audio/transcribe",
+            fieldName: "file",
+            fileName: fileName,
+            mimeType: mimeType,
+            data: data
+        )
+        return response.text
+    }
+
+    func speakAudio(text: String) async throws -> Data {
+        try await client.postData("/v1/audio/speak", body: SpeakRequest(text: text), accept: "audio/*")
+    }
+
+    func mutateQueue(sessionID: String, mutation: QueueMutationRequest) async throws -> JazSession {
+        try await client.post("/v1/sessions/\(sessionID)/queue", body: mutation)
+    }
+
+    func repoInfo(sessionID: String) async throws -> RepoInfo {
+        try await client.get("/v1/sessions/\(sessionID)/repo")
+    }
+
+    func repoChanges(sessionID: String) async throws -> RepoChanges {
+        try await client.get("/v1/sessions/\(sessionID)/repo/changes")
+    }
+
+    func repoFileDiff(sessionID: String, file: RepoFileChange, base: String?) async throws -> RepoFilePatch {
+        var queryItems = [URLQueryItem(name: "path", value: file.path)]
+        if let oldPath = file.oldPath {
+            queryItems.append(URLQueryItem(name: "old_path", value: oldPath))
+        }
+        if file.status == "untracked" {
+            queryItems.append(URLQueryItem(name: "untracked", value: "1"))
+        }
+        if let base, !base.isEmpty {
+            queryItems.append(URLQueryItem(name: "base", value: base))
+        }
+        return try await client.get(Self.queryPath("/v1/sessions/\(sessionID)/repo/diff", queryItems: queryItems))
+    }
+
+    func pushRepoBranch(sessionID: String) async throws -> RepoInfo {
+        try await client.post("/v1/sessions/\(sessionID)/repo/push", body: Optional<EmptyBody>.none)
+    }
+
+    func commitRepo(sessionID: String, message: String?) async throws -> RepoInfo {
+        let trimmed = message?.trimmed ?? ""
+        let body = trimmed.isEmpty ? RepoCommitRequest(message: nil) : RepoCommitRequest(message: trimmed)
+        return try await client.post("/v1/sessions/\(sessionID)/repo/commit", body: body)
+    }
+
+    func mergeRepo(sessionID: String) async throws -> RepoMergeResult {
+        try await client.post("/v1/sessions/\(sessionID)/repo/merge", body: Optional<EmptyBody>.none)
+    }
+
+    func mergeRepoFromMain(sessionID: String) async throws -> RepoInfo {
+        try await client.post("/v1/sessions/\(sessionID)/repo/merge-from-main", body: Optional<EmptyBody>.none)
+    }
+
+    func restoreRepoWorktree(sessionID: String) async throws -> RepoInfo {
+        try await client.post("/v1/sessions/\(sessionID)/repo/restore-worktree", body: Optional<EmptyBody>.none)
+    }
+
+    func sessionFile(sessionID: String, path: String) async throws -> SessionFileRead {
+        try await client.get(Self.queryPath(
+            "/v1/sessions/\(sessionID)/file",
+            queryItems: [URLQueryItem(name: "path", value: path)]
+        ))
+    }
+
+    func workspaceFiles(path: String) async throws -> WorkspaceFileIndex {
+        var index: WorkspaceFileIndex = try await client.get(Self.queryPath(
+            "/v1/workspace/files",
+            queryItems: [URLQueryItem(name: "path", value: path)]
+        ))
+        index.entries = index.entries.sorted { lhs, rhs in
+            if lhs.dir != rhs.dir {
+                return lhs.dir && !rhs.dir
+            }
+            let lhsDepth = lhs.path.filter { $0 == "/" }.count
+            let rhsDepth = rhs.path.filter { $0 == "/" }.count
+            if lhsDepth != rhsDepth {
+                return lhsDepth < rhsDepth
+            }
+            return lhs.path.localizedStandardCompare(rhs.path) == .orderedAscending
+        }
+        return index
+    }
+
+    func skills() async throws -> [SkillInfo] {
+        let response: SkillsResponse = try await client.get("/v1/skills")
+        return (response.skills ?? []).sorted {
+            $0.name.localizedStandardCompare($1.name) == .orderedAscending
+        }
+    }
+
+    func setSessionArchived(id: String, archived: Bool) async throws -> JazSession {
+        try await client.post("/v1/sessions/\(id)/\(archived ? "archive" : "unarchive")", body: Optional<EmptyBody>.none)
+    }
+
+    func setSessionPinned(id: String, pinned: Bool) async throws -> JazSession {
+        try await client.post("/v1/sessions/\(id)/\(pinned ? "pin" : "unpin")", body: Optional<EmptyBody>.none)
+    }
+
+    func cancelSession(id: String) async throws {
+        let _: OKResponse = try await client.post("/v1/sessions/\(id)/cancel", body: Optional<EmptyBody>.none)
+    }
+
+    func answerInteractive(sessionID: String, request: InteractiveResponseRequest) async throws {
+        let _: OKResponse = try await client.post("/v1/sessions/\(sessionID)/interactive-response", body: request)
+    }
+
+    func terminalWebSocket(sessionID: String, cols: Int, rows: Int) throws -> URLSessionWebSocketTask {
+        try client.webSocketTask(Self.queryPath(
+            "/v1/sessions/\(sessionID)/terminal",
+            queryItems: [
+                URLQueryItem(name: "cols", value: String(cols)),
+                URLQueryItem(name: "rows", value: String(rows)),
+            ]
+        ))
+    }
+
+    func streamMessage(sessionID: String, request: SendMessageRequest) -> AsyncThrowingStream<AgentStreamEvent, Error> {
+        client.streamPost("/v1/sessions/\(sessionID)/messages:stream", body: request, as: AgentStreamEvent.self)
+    }
+
+    func streamEvents(sessionID: String) -> AsyncThrowingStream<SessionEvent, Error> {
+        client.streamGet("/v1/sessions/\(sessionID)/events", as: SessionEvent.self)
+    }
+
+    private static func queryPath(_ path: String, queryItems: [URLQueryItem]) -> String {
+        var components = URLComponents()
+        components.path = path
+        components.queryItems = queryItems
+        return components.string ?? path
+    }
+}
+
+struct EmptyBody: Encodable, Sendable {}
+
+protocol ThreadCache {
+    func sessions() -> [JazSession]
+    func setSessions(_ sessions: [JazSession])
+    func detail(for sessionID: String) -> ThreadDetail?
+    func setDetail(_ detail: ThreadDetail, for sessionID: String)
+    func clear()
+}
+
+final class InMemoryThreadCache: ThreadCache {
+    private var cachedSessions: [JazSession] = []
+    private var details: [String: ThreadDetail] = [:]
+
+    func sessions() -> [JazSession] {
+        cachedSessions
+    }
+
+    func setSessions(_ sessions: [JazSession]) {
+        cachedSessions = sessions
+    }
+
+    func detail(for sessionID: String) -> ThreadDetail? {
+        details[sessionID]
+    }
+
+    func setDetail(_ detail: ThreadDetail, for sessionID: String) {
+        details[sessionID] = detail
+    }
+
+    func clear() {
+        cachedSessions = []
+        details = [:]
+    }
+}
+
+struct ThreadDetail: Hashable, Sendable {
+    var session: JazSession
+    var messages: [ChatMessage]
+    var events: [SessionEvent]
+    var activity: [ActivityEntry]
+    var acpState: String?
+    var acpAssistant: String?
+    var acpThought: String?
+    var acpModes: ACPModeState?
+    var acpPlan: [PlanEntry]
+    var acpToolCalls: [ACPToolCall]
+    var acpPermissions: [ACPPermission]
+    var acpError: String?
+    var acpChildren: [ACPJobSnapshot]
+
+    init(payload: SessionMessagesPayload) {
+        session = payload.session
+        messages = payload.messages ?? []
+        events = payload.events ?? []
+        activity = payload.activity ?? []
+        acpState = payload.acpState
+        acpAssistant = payload.acpAssistant
+        acpThought = payload.acpThought
+        acpModes = payload.acpModes
+        acpPlan = payload.acpPlan ?? []
+        acpToolCalls = payload.acpToolCalls ?? []
+        acpPermissions = payload.acpPermissions ?? []
+        acpError = payload.acpError
+        acpChildren = payload.acpChildren ?? []
+    }
+
+    var ownACPSnapshot: ACPJobSnapshot? {
+        let runtime = session.runtime.lowercased()
+        let runtimeType = session.runtimeRef?.type.lowercased()
+        guard runtime == "acp" || runtimeType == "acp" else { return nil }
+
+        let eventsCoverOwnACP = events.contains { event in
+            ["acp_message", "acp_thought", "acp_tool"].contains(event.type) &&
+                event.acp?.id == session.id
+        } || hasStoredAssistantMessage(acpAssistant)
+
+        return ACPJobSnapshot(
+            id: session.id,
+            slug: session.slug,
+            title: session.title,
+            parentID: session.parentID,
+            acpAgent: session.runtimeRef?.agent ?? "acp",
+            acpSession: session.runtimeRef?.sessionID ?? "",
+            state: acpState ?? session.status,
+            stopReason: nil,
+            assistant: eventsCoverOwnACP ? nil : acpAssistant,
+            thought: eventsCoverOwnACP ? nil : acpThought,
+            error: acpError,
+            modes: acpModes,
+            plan: acpPlan.isEmpty ? nil : acpPlan,
+            toolCalls: eventsCoverOwnACP || acpToolCalls.isEmpty ? nil : acpToolCalls,
+            permissions: acpPermissions.isEmpty ? nil : acpPermissions,
+            parentVisible: nil,
+            updatedAt: session.updatedAt
+        )
+    }
+
+    private func hasStoredAssistantMessage(_ text: String?) -> Bool {
+        guard let expected = text?.trimmed, !expected.isEmpty else { return false }
+        return messages.contains { message in
+            guard message.role == "assistant" else { return false }
+            let blockText = message.blocks
+                .filter { $0.type == "text" }
+                .compactMap { $0.text?.trimmed }
+                .filter { !$0.isEmpty }
+                .joined(separator: "\n\n")
+            return message.content.trimmed == expected || blockText == expected
+        }
+    }
+}

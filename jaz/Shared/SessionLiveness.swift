@@ -1,0 +1,85 @@
+import Foundation
+
+enum SessionRunSignal: Hashable, Sendable {
+    case idle
+    case live(TimeInterval)
+    case quiet(TimeInterval?)
+    case stale(TimeInterval?)
+
+    var isVisible: Bool {
+        if case .idle = self { return false }
+        return true
+    }
+
+    var isStale: Bool {
+        if case .stale = self { return true }
+        return false
+    }
+
+    var age: TimeInterval? {
+        switch self {
+        case .idle:
+            return nil
+        case let .live(age):
+            return age
+        case let .quiet(age):
+            return age
+        case let .stale(age):
+            return age
+        }
+    }
+}
+
+@MainActor
+enum SessionLiveness {
+    private static let liveInterval: TimeInterval = 30
+    private static let staleInterval: TimeInterval = 120
+
+    static func signal(running: Bool, updatedAt: String, lastActivityAt: String?, now: Date = .now) -> SessionRunSignal {
+        guard running else { return .idle }
+        guard let activity = latestEventTime(updatedAt, lastActivityAt) else {
+            return .quiet(nil)
+        }
+        let age = max(0, now.timeIntervalSince(activity))
+        if age <= liveInterval { return .live(age) }
+        if age <= staleInterval { return .quiet(age) }
+        return .stale(age)
+    }
+
+    static func latestEventTime(_ first: String?, _ second: String?) -> Date? {
+        let left = first.flatMap(ISODate.parse)
+        let right = second.flatMap(ISODate.parse)
+        switch (left, right) {
+        case let (.some(left), .some(right)):
+            return max(left, right)
+        case let (.some(left), .none):
+            return left
+        case let (.none, .some(right)):
+            return right
+        case (.none, .none):
+            return nil
+        }
+    }
+
+    static func detailText(for signal: SessionRunSignal) -> String {
+        let age = signal.age.map(formatDuration) ?? ""
+        switch signal {
+        case .idle:
+            return ""
+        case .live:
+            return age.isEmpty ? "live" : "live, \(age) ago"
+        case .quiet:
+            return age.isEmpty ? "quiet" : "quiet for \(age)"
+        case .stale:
+            return age.isEmpty ? "no recent updates" : "no updates for \(age)"
+        }
+    }
+
+    private static func formatDuration(_ interval: TimeInterval) -> String {
+        let seconds = max(1, Int(interval))
+        if seconds < 60 { return "\(seconds)s" }
+        let minutes = seconds / 60
+        if minutes < 60 { return "\(minutes)m" }
+        return "\(minutes / 60)h"
+    }
+}

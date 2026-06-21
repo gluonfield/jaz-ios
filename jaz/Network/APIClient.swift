@@ -1,0 +1,284 @@
+import Foundation
+
+enum APIError: LocalizedError, Equatable {
+    case invalidURL(String)
+    case invalidResponse
+    case http(status: Int, message: String)
+    case decoding(String)
+    case missingRepository
+
+    var errorDescription: String? {
+        switch self {
+        case let .invalidURL(value):
+            "Invalid backend URL: \(value)"
+        case .invalidResponse:
+            "The backend returned an invalid response."
+        case let .http(_, message):
+            message
+        case let .decoding(message):
+            "Could not read backend response: \(message)"
+        case .missingRepository:
+            "Connect to a Jaz backend first."
+        }
+    }
+}
+
+final class APIClient {
+    let baseURL: String
+    private let token: String
+    private let session: URLSession
+    private let decoder: JSONDecoder
+    private let encoder: JSONEncoder
+
+    init(
+        baseURL: String,
+        token: String,
+        session: URLSession? = nil,
+        timeoutSeconds: TimeInterval = 30,
+        waitsForConnectivity: Bool = true
+    ) {
+        self.baseURL = BackendSettings.normalizeBaseURL(baseURL)
+        self.token = token
+        if let session {
+            self.session = session
+        } else {
+            let configuration = URLSessionConfiguration.default
+            configuration.timeoutIntervalForRequest = timeoutSeconds
+            configuration.timeoutIntervalForResource = waitsForConnectivity ? 3600 : timeoutSeconds
+            configuration.waitsForConnectivity = waitsForConnectivity
+            self.session = URLSession(configuration: configuration)
+        }
+        decoder = JSONDecoder()
+        encoder = JSONEncoder()
+    }
+
+    func get<T: Decodable>(_ path: String) async throws -> T {
+        try await request(path, method: "GET", body: Optional<Data>.none)
+    }
+
+    func post<T: Decodable, Body: Encodable>(_ path: String, body: Body?) async throws -> T {
+        let data = try body.map { try encoder.encode($0) }
+        return try await request(path, method: "POST", body: data)
+    }
+
+    func post<T: Decodable>(_ path: String) async throws -> T {
+        try await request(path, method: "POST", body: Optional<Data>.none)
+    }
+
+    func postData<Body: Encodable>(_ path: String, body: Body, accept: String = "*/*") async throws -> Data {
+        let data = try encoder.encode(body)
+        var request = try makeRequest(path: path, method: "POST", body: data, accept: accept)
+        request.setValue(accept, forHTTPHeaderField: "Accept")
+        let (responseData, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
+        guard (200..<300).contains(http.statusCode) else {
+            throw APIError.http(status: http.statusCode, message: errorMessage(from: responseData, response: http))
+        }
+        return responseData
+    }
+
+    func put<T: Decodable, Body: Encodable>(_ path: String, body: Body?) async throws -> T {
+        let data = try body.map { try encoder.encode($0) }
+        return try await request(path, method: "PUT", body: data)
+    }
+
+    func uploadMultipart<T: Decodable>(
+        _ path: String,
+        fieldName: String,
+        fileName: String,
+        mimeType: String,
+        data: Data
+    ) async throws -> T {
+        let boundary = "Boundary-\(UUID().uuidString)"
+        var request = URLRequest(url: try makeURL(path))
+        request.httpMethod = "POST"
+        request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        if !token.isEmpty {
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        let body = Self.multipartBody(
+            boundary: boundary,
+            fieldName: fieldName,
+            fileName: fileName,
+            mimeType: mimeType,
+            data: data
+        )
+        let (responseData, response) = try await session.upload(for: request, from: body)
+        guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
+        guard (200..<300).contains(http.statusCode) else {
+            throw APIError.http(status: http.statusCode, message: errorMessage(from: responseData, response: http))
+        }
+        do {
+            return try decoder.decode(T.self, from: responseData)
+        } catch {
+            throw APIError.decoding(error.localizedDescription)
+        }
+    }
+
+    func streamGet<T: Decodable>(_ path: String, as type: T.Type) -> AsyncThrowingStream<T, Error> {
+        stream(path: path, method: "GET", body: nil, as: type)
+    }
+
+    func streamPost<T: Decodable, Body: Encodable>(_ path: String, body: Body, as type: T.Type) -> AsyncThrowingStream<T, Error> {
+        let data = try? encoder.encode(body)
+        return stream(path: path, method: "POST", body: data, as: type)
+    }
+
+    func makeURL(_ path: String) throws -> URL {
+        guard !path.lowercased().hasPrefix("http://"),
+              !path.lowercased().hasPrefix("https://")
+        else { throw APIError.invalidURL(path) }
+        guard let url = URL(string: baseURL + path) else {
+            throw APIError.invalidURL(baseURL + path)
+        }
+        return url
+    }
+
+    func webSocketTask(_ path: String) throws -> URLSessionWebSocketTask {
+        guard !path.lowercased().hasPrefix("ws://"),
+              !path.lowercased().hasPrefix("wss://"),
+              !path.lowercased().hasPrefix("http://"),
+              !path.lowercased().hasPrefix("https://")
+        else { throw APIError.invalidURL(path) }
+        guard var components = URLComponents(string: baseURL + path) else {
+            throw APIError.invalidURL(baseURL + path)
+        }
+        components.scheme = components.scheme == "https" ? "wss" : "ws"
+        if !token.isEmpty {
+            var queryItems = components.queryItems ?? []
+            if !queryItems.contains(where: { $0.name == "key" }) {
+                queryItems.append(URLQueryItem(name: "key", value: token))
+                components.queryItems = queryItems
+            }
+        }
+        guard let url = components.url else { throw APIError.invalidURL(baseURL + path) }
+        var request = URLRequest(url: url)
+        request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        if !token.isEmpty {
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        return session.webSocketTask(with: request)
+    }
+
+    private func request<T: Decodable>(_ path: String, method: String, body: Data?) async throws -> T {
+        var request = try makeRequest(path: path, method: method, body: body)
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
+        guard (200..<300).contains(http.statusCode) else {
+            throw APIError.http(status: http.statusCode, message: errorMessage(from: data, response: http))
+        }
+        do {
+            return try decoder.decode(T.self, from: data)
+        } catch {
+            throw APIError.decoding(error.localizedDescription)
+        }
+    }
+
+    private func stream<T: Decodable>(path: String, method: String, body: Data?, as type: T.Type) -> AsyncThrowingStream<T, Error> {
+        let session = session
+        let decoder = decoder
+        let makeRequest = { try self.makeRequest(path: path, method: method, body: body, accept: "text/event-stream") }
+
+        return AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    let request = try makeRequest()
+                    let (bytes, response) = try await session.bytes(for: request)
+                    guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
+                    guard (200..<300).contains(http.statusCode) else {
+                        var detail = "\(http.statusCode) \(HTTPURLResponse.localizedString(forStatusCode: http.statusCode))"
+                        for try await line in bytes.lines {
+                            if line.hasPrefix("data: ") {
+                                detail = String(line.dropFirst(6))
+                                break
+                            }
+                            if !line.isEmpty {
+                                detail = line
+                                break
+                            }
+                        }
+                        throw APIError.http(status: http.statusCode, message: detail)
+                    }
+
+                    for try await line in bytes.lines {
+                        if Task.isCancelled { break }
+                        guard line.hasPrefix("data: ") else { continue }
+                        let raw = String(line.dropFirst(6))
+                        guard let data = raw.data(using: .utf8) else { continue }
+                        do {
+                            continuation.yield(try decoder.decode(T.self, from: data))
+                        } catch {
+                            continue
+                        }
+                    }
+                    continuation.finish()
+                } catch {
+                    if Task.isCancelled {
+                        continuation.finish()
+                    } else {
+                        continuation.finish(throwing: error)
+                    }
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    private func makeRequest(path: String, method: String, body: Data?, accept: String = "application/json") throws -> URLRequest {
+        var request = URLRequest(url: try makeURL(path))
+        request.httpMethod = method
+        request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        request.setValue(accept, forHTTPHeaderField: "Accept")
+        if !token.isEmpty {
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        if let body {
+            request.httpBody = body
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
+        return request
+    }
+
+    private static func multipartBody(
+        boundary: String,
+        fieldName: String,
+        fileName: String,
+        mimeType: String,
+        data: Data
+    ) -> Data {
+        var body = Data()
+        body.append("--\(boundary)\r\n")
+        body.append("Content-Disposition: form-data; name=\"\(fieldName)\"; filename=\"\(fileName.escapedMultipartValue)\"\r\n")
+        body.append("Content-Type: \(mimeType)\r\n\r\n")
+        body.append(data)
+        body.append("\r\n--\(boundary)--\r\n")
+        return body
+    }
+
+    private func errorMessage(from data: Data, response: HTTPURLResponse) -> String {
+        if let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let error = body["error"] as? String,
+           !error.isEmpty {
+            return error
+        }
+        return "\(response.statusCode) \(HTTPURLResponse.localizedString(forStatusCode: response.statusCode))"
+    }
+}
+
+private extension Data {
+    mutating func append(_ string: String) {
+        append(Data(string.utf8))
+    }
+}
+
+private extension String {
+    var escapedMultipartValue: String {
+        replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+            .replacingOccurrences(of: "\r", with: "")
+            .replacingOccurrences(of: "\n", with: "")
+    }
+}
