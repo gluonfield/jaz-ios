@@ -2321,12 +2321,14 @@ struct TokenUsageSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     if let usage, hasAnyTokens(usage) {
-                        statRow("Input", value: usage.inputTokens)
-                        statRow("Output", value: usage.outputTokens)
-                        if let total = usage.totalTokens, total > 0 {
+                        let input = computedInput(usage)
+                        let total = computedTotal(usage)
+                        statRow("Input", value: input)
+                        statRow("Output", value: usage.outputTokens ?? 0)
+                        if total > 0 {
                             statRow("Total", value: total)
                         }
-                        statRow("Cache read", value: usage.cachedInputTokens)
+                        statRow("Cache read", value: usage.cachedInputTokens ?? 0)
                         if let write = usage.cachedWriteTokens, write > 0 {
                             statRow("Cache write", value: write)
                         }
@@ -2402,13 +2404,13 @@ struct TokenUsageSheet: View {
         }
     }
 
-    private func statRow(_ label: String, value: Int?) -> some View {
+    private func statRow(_ label: String, value: Int) -> some View {
         HStack {
             Text(label)
                 .font(JazFont.ui(13))
                 .foregroundStyle(JazTheme.ink2)
             Spacer()
-            Text(formatTokens(value ?? 0))
+            Text(formatTokens(value))
                 .font(JazFont.mono(12))
                 .foregroundStyle(JazTheme.ink)
         }
@@ -2422,6 +2424,29 @@ struct TokenUsageSheet: View {
             (usage.cachedWriteTokens ?? 0) +
             (usage.reasoningOutputTokens ?? 0) +
             (usage.contextTokens ?? 0) > 0
+    }
+
+    // Mirrors `inputTokens(usage)` in jaz/frontend/.../lib/usageDaily.ts:
+    // raw `input_tokens` from the API includes cached + cache-write, so
+    // strip them out to show the net "fresh input" the user actually paid
+    // first-time prompt rates for.
+    private func computedInput(_ usage: Usage) -> Int {
+        max(
+            0,
+            (usage.inputTokens ?? 0)
+                - (usage.cachedInputTokens ?? 0)
+                - (usage.cachedWriteTokens ?? 0)
+        )
+    }
+
+    // Mirrors `totalUsageTokens(usage)` — sum the net input, both cache
+    // buckets, and output. Ignore the API's `total_tokens` field because
+    // providers compute it inconsistently.
+    private func computedTotal(_ usage: Usage) -> Int {
+        computedInput(usage)
+            + (usage.cachedInputTokens ?? 0)
+            + (usage.cachedWriteTokens ?? 0)
+            + (usage.outputTokens ?? 0)
     }
 
     private func formatTokens(_ value: Int) -> String {
