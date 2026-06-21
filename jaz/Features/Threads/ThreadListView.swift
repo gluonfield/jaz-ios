@@ -1395,9 +1395,7 @@ private struct ThreadRow: View {
     private var agentBadge: some View {
         let agent = item.session.runtimeRef?.agent ?? ""
         if !agent.isEmpty {
-            let visual = AgentCatalog.visual(for: agent)
-            Image(systemName: visual.symbol)
-                .font(.system(size: 14, weight: .semibold))
+            AgentLogoView(agent: agent, size: 16)
                 .foregroundStyle(JazTheme.ink2)
                 .frame(width: 22, height: 22)
         }

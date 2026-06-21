@@ -176,12 +176,18 @@ struct NewChatView: View {
         VStack(spacing: 16) {
             Spacer()
             VStack(spacing: 10) {
-                Image(systemName: hasAgent ? AgentCatalog.visual(for: selectedAgent).symbol : "sparkles")
-                    .font(.system(size: 28, weight: .light))
-                    .foregroundStyle(JazTheme.ink)
-                    .frame(width: 64, height: 64)
-                    .background(Circle().fill(JazTheme.surface))
-                    .overlay(Circle().strokeBorder(JazTheme.border, lineWidth: 0.5))
+                Group {
+                    if hasAgent {
+                        AgentLogoView(agent: selectedAgent, size: 32)
+                    } else {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 28, weight: .light))
+                    }
+                }
+                .foregroundStyle(JazTheme.ink)
+                .frame(width: 64, height: 64)
+                .background(Circle().fill(JazTheme.surface))
+                .overlay(Circle().strokeBorder(JazTheme.border, lineWidth: 0.5))
                 Text(welcomeTitle)
                     .font(JazFont.ui(20, weight: .semibold))
                     .foregroundStyle(JazTheme.ink)
@@ -806,14 +812,19 @@ private enum NewChatModelCatalog {
 
 // MARK: - Agent iconography
 //
-// Mirrors the frontend's `AgentLogo` (jaz/frontend/.../components/acp/AgentLogo.tsx),
-// which only ships brand SVGs for these four agents and renders them in
-// `currentColor` — i.e. monochrome ink, no per-agent tint. SF Symbols here are
-// approximations until the real brand SVGs are ported as image assets.
+// Mirrors the frontend's `AgentLogo` (jaz/frontend/.../components/acp/AgentLogo.tsx):
+// the real brand SVGs ship as template image assets in Assets.xcassets
+// (`AgentLogo-{claude,codex,grok,opencode}`) and render monochrome via the
+// current `foregroundStyle`. Unknown agents fall back to an SF Symbol.
 
 struct AgentVisual {
-    let symbol: String
+    /// Image asset name for the brand SVG, or nil if this agent has no known logo.
+    let assetName: String?
+    /// SF Symbol fallback used when no brand asset exists.
+    let fallbackSymbol: String
     let displayName: String
+
+    var hasAssetLogo: Bool { assetName != nil }
 }
 
 enum AgentCatalog {
@@ -822,13 +833,14 @@ enum AgentCatalog {
     static func visual(for agent: String) -> AgentVisual {
         let key = canonical(agent)
         return AgentVisual(
-            symbol: symbol(for: key),
+            assetName: assetName(for: key),
+            fallbackSymbol: fallbackSymbol(for: key),
             displayName: displayName(for: key, raw: agent)
         )
     }
 
     /// Frontend maps "openai" → "codex", "xai" → "grok", "claude-code" → "claude".
-    private static func canonical(_ agent: String) -> String {
+    static func canonical(_ agent: String) -> String {
         switch agent.lowercased() {
         case "claude-code", "anthropic": return "claude"
         case "openai": return "codex"
@@ -847,13 +859,53 @@ enum AgentCatalog {
         }
     }
 
-    private static func symbol(for key: String) -> String {
+    private static func assetName(for key: String) -> String? {
         switch key {
-        case "claude": return "sparkles"
-        case "codex": return "circle.dotted"
-        case "grok": return "xmark"
-        case "opencode": return "square.stack"
-        default: return "cpu"
+        case "claude": return "AgentLogo-claude"
+        case "codex": return "AgentLogo-codex"
+        case "grok": return "AgentLogo-grok"
+        case "opencode": return "AgentLogo-opencode"
+        default: return nil
+        }
+    }
+
+    private static func fallbackSymbol(for key: String) -> String {
+        "cpu"
+    }
+
+    /// Per-mark optical sizing, mirroring `SIZES` in the frontend's AgentLogo.tsx
+    /// so the four glyphs read at the same visual weight.
+    static func opticalScale(for agent: String) -> CGFloat {
+        switch canonical(agent) {
+        case "claude": return 1.0          // base = 18
+        case "codex": return 17.0 / 18.0
+        case "grok": return 16.0 / 18.0
+        case "opencode": return 15.0 / 18.0
+        default: return 16.0 / 18.0
+        }
+    }
+}
+
+/// Renders an agent's brand mark from the asset catalog if available, or an
+/// SF Symbol fallback otherwise. The size argument is the *Claude-equivalent*
+/// size; other agents are nudged via `AgentCatalog.opticalScale` so all four
+/// read at the same visual weight (mirrors the frontend's `SIZES` table).
+struct AgentLogoView: View {
+    let agent: String
+    var size: CGFloat = 16
+
+    var body: some View {
+        let visual = AgentCatalog.visual(for: agent)
+        let scaled = size * AgentCatalog.opticalScale(for: agent)
+        if let asset = visual.assetName {
+            Image(asset)
+                .renderingMode(.template)
+                .resizable()
+                .scaledToFit()
+                .frame(width: scaled, height: scaled)
+        } else {
+            Image(systemName: visual.fallbackSymbol)
+                .font(.system(size: scaled * 0.85, weight: .semibold))
         }
     }
 }
@@ -868,9 +920,14 @@ struct AgentPillButton: View {
         let visual = AgentCatalog.visual(for: agent)
         Button(action: onTap) {
             HStack(spacing: 6) {
-                Image(systemName: agent.isEmpty ? "cpu" : visual.symbol)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(agent.isEmpty ? JazTheme.ink3 : JazTheme.ink)
+                if agent.isEmpty {
+                    Image(systemName: "cpu")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(JazTheme.ink3)
+                } else {
+                    AgentLogoView(agent: agent, size: 14)
+                        .foregroundStyle(JazTheme.ink)
+                }
                 Text(agent.isEmpty ? "Agent" : visual.displayName)
                     .font(JazFont.ui(12, weight: .semibold))
                     .foregroundStyle(JazTheme.ink)
@@ -1045,8 +1102,7 @@ private struct AgentPickerRow: View {
     var body: some View {
         let visual = AgentCatalog.visual(for: agent)
         HStack(spacing: 12) {
-            Image(systemName: visual.symbol)
-                .font(.system(size: 18, weight: .semibold))
+            AgentLogoView(agent: agent, size: 22)
                 .foregroundStyle(JazTheme.ink)
                 .frame(width: 40, height: 40)
                 .background(Circle().fill(JazTheme.surface2))
