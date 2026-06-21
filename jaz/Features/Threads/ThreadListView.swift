@@ -112,6 +112,29 @@ struct ThreadListView: View {
 
     private var bottomDock: some View {
         VStack(spacing: 10) {
+            HStack {
+                Spacer()
+                Button {
+                    navigation.showNewChat()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "plus")
+                            .font(.system(size: 14, weight: .bold))
+                        Text("New chat")
+                            .font(.system(size: 15, weight: .semibold))
+                    }
+                    .foregroundStyle(JazTheme.onPrimary)
+                    .padding(.horizontal, 18)
+                    .frame(height: 46)
+                    .background(Capsule().fill(JazTheme.primary))
+                    .shadow(color: .black.opacity(0.18), radius: 14, y: 4)
+                }
+                .buttonStyle(PressableButtonStyle())
+                .accessibilityLabel("Start new chat")
+                .keyboardShortcut("n", modifiers: .command)
+            }
+            .padding(.horizontal, 16)
+
             // Native-feeling bottom search bar — same visual weight as a
             // UISearchBar (44pt tall, surface2 capsule, leading magnifier,
             // trailing field-clear and slide-in Cancel button).
@@ -160,29 +183,6 @@ struct ThreadListView: View {
             }
             .animation(.easeOut(duration: 0.18), value: threadSearchFocused)
             .animation(.easeOut(duration: 0.18), value: threadSearchQuery.isEmpty)
-            .padding(.horizontal, 16)
-
-            HStack {
-                Spacer()
-                Button {
-                    navigation.showNewChat()
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "plus")
-                            .font(.system(size: 14, weight: .bold))
-                        Text("New chat")
-                            .font(.system(size: 15, weight: .semibold))
-                    }
-                    .foregroundStyle(JazTheme.onPrimary)
-                    .padding(.horizontal, 18)
-                    .frame(height: 46)
-                    .background(Capsule().fill(JazTheme.primary))
-                    .shadow(color: .black.opacity(0.18), radius: 14, y: 4)
-                }
-                .buttonStyle(PressableButtonStyle())
-                .accessibilityLabel("Start new chat")
-                .keyboardShortcut("n", modifiers: .command)
-            }
             .padding(.horizontal, 16)
         }
         .padding(.top, 8)
