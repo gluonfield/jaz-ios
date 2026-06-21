@@ -353,7 +353,7 @@ struct NewChatView: View {
         .padding(.vertical, 10)
         .background(
             RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .fill(JazTheme.surface)
+                .fill(JazTheme.surface2)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 22, style: .continuous)

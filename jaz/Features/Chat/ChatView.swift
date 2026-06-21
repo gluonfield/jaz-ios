@@ -836,10 +836,10 @@ struct ChatView: View {
                             .frame(height: 1)
                             .id(bottomAnchorID)
                     }
-                    .padding(.horizontal, 18)
-                    .padding(.top, 18)
+                    .padding(.horizontal, 12)
+                    .padding(.top, 12)
                     .padding(.bottom, bottomPadding)
-                    .frame(maxWidth: 800, alignment: .leading)
+                    .frame(maxWidth: 760, alignment: .leading)
                     .frame(maxWidth: .infinity)
                 }
                 .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])

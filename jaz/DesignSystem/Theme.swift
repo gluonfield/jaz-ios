@@ -2,44 +2,42 @@ import SwiftUI
 import UIKit
 
 enum JazTheme {
-    static let bg = pair(l: 0.963, d: 0.105, c: 0.003, h: 262)
-    static let surface = pair(l: 0.94, d: 0.175, c: 0.004, h: 262)
-    static let surface2 = pair(l: 0.906, d: 0.225, c: 0.005, h: 262)
-    static let surface3 = pair(l: 0.875, d: 0.27, c: 0.006, h: 262)
+    // Color tokens mirror jaz/frontend/.../styles/globals.css verbatim.
+    // Per-mode chroma differs, so all tokens use the `pair(lL:cL:hL:lD:cD:hD:)`
+    // form to faithfully preserve the frontend's OKLCh values.
 
-    static let ink = pair(l: 0.27, d: 0.96, c: 0.005, h: 262)
-    static let ink2 = pair(l: 0.50, d: 0.74, c: 0.005, h: 262)
-    static let ink3 = pair(l: 0.57, d: 0.55, c: 0.005, h: 262)
+    static let bg = pair(lL: 0.963, cL: 0.007, hL: 262, lD: 0.208, cD: 0.007, hD: 262)
+    static let surface = pair(lL: 0.94, cL: 0.009, hL: 262, lD: 0.248, cD: 0.008, hD: 262)
+    static let surface2 = pair(lL: 0.906, cL: 0.011, hL: 262, lD: 0.298, cD: 0.009, hD: 262)
+    // Frontend has no `surface-3`; we extrapolate one step further for cases
+    // where iOS needs an additional luminance step (e.g. disabled fills).
+    static let surface3 = pair(lL: 0.875, cL: 0.011, hL: 262, lD: 0.348, cD: 0.010, hD: 262)
 
-    static let primary = pair(l: 0.50, d: 0.79, c: 0.13, h: 262)
-    static let primaryStrong = pair(l: 0.43, d: 0.85, c: 0.13, h: 262)
-    static let primarySoft = pair(
-        lL: 0.92, cL: 0.035, hL: 262,
-        lD: 0.30, cD: 0.05, hD: 262
-    )
+    static let ink = pair(lL: 0.27, cL: 0.01, hL: 262, lD: 0.945, cD: 0.004, hD: 262)
+    static let ink2 = pair(lL: 0.5, cL: 0.01, hL: 262, lD: 0.76, cD: 0.006, hD: 262)
+    static let ink3 = pair(lL: 0.57, cL: 0.01, hL: 262, lD: 0.62, cD: 0.007, hD: 262)
+
+    static let primary = pair(lL: 0.5, cL: 0.13, hL: 262, lD: 0.79, cD: 0.11, hD: 262)
+    static let primaryStrong = pair(lL: 0.43, cL: 0.13, hL: 262, lD: 0.85, cD: 0.11, hD: 262)
+    static let primarySoft = pair(lL: 0.92, cL: 0.035, hL: 262, lD: 0.35, cD: 0.05, hD: 262)
     static let onPrimary = Color(uiColor: UIColor { trait in
         trait.userInterfaceStyle == .dark
-            ? UIColor.oklch(l: 0.10, c: 0.003, h: 262)
+            ? UIColor.oklch(l: 0.21, c: 0.03, h: 262)
             : UIColor.white
     })
 
-    static let accent = pair(l: 0.62, d: 0.72, c: 0.13, h: 55)
-    static let accentSoft = pair(
-        lL: 0.94, cL: 0.035, hL: 55,
-        lD: 0.28, cD: 0.05, hD: 55
-    )
+    static let accent = pair(lL: 0.62, cL: 0.13, hL: 55, lD: 0.72, cD: 0.12, hD: 55)
+    static let accentStrong = pair(lL: 0.52, cL: 0.12, hL: 55, lD: 0.78, cD: 0.12, hD: 55)
+    static let accentSoft = pair(lL: 0.94, cL: 0.035, hL: 55, lD: 0.33, cD: 0.05, hD: 55)
 
-    static let running = pair(l: 0.52, d: 0.74, c: 0.12, h: 75)
-    static let ok = pair(l: 0.45, d: 0.72, c: 0.14, h: 145)
-    static let danger = pair(l: 0.55, d: 0.68, c: 0.19, h: 25)
-    static let dangerSoft = pair(
-        lL: 0.95, cL: 0.025, hL: 25,
-        lD: 0.28, cD: 0.07, hD: 25
-    )
-    static let warning = pair(l: 0.60, d: 0.76, c: 0.13, h: 75)
+    static let running = pair(lL: 0.52, cL: 0.12, hL: 75, lD: 0.74, cD: 0.13, hD: 75)
+    static let ok = pair(lL: 0.45, cL: 0.14, hL: 145, lD: 0.72, cD: 0.14, hD: 145)
+    static let danger = pair(lL: 0.55, cL: 0.19, hL: 25, lD: 0.68, cD: 0.18, hD: 25)
+    static let dangerSoft = pair(lL: 0.95, cL: 0.025, hL: 25, lD: 0.32, cD: 0.07, hD: 25)
+    static let warning = pair(lL: 0.60, cL: 0.13, hL: 75, lD: 0.76, cD: 0.13, hD: 75)
 
-    static let border = pair(l: 0.853, d: 0.22, c: 0.004, h: 262)
-    static let borderDim = pair(l: 0.89, d: 0.165, c: 0.003, h: 262)
+    static let border = pair(lL: 0.853, cL: 0.01, hL: 262, lD: 0.325, cD: 0.009, hD: 262)
+    static let borderDim = pair(lL: 0.89, cL: 0.008, hL: 262, lD: 0.285, cD: 0.008, hD: 262)
 
     static let rainbow: [Color] = [
         pair(l: 0.62, d: 0.68, c: 0.19, h: 25),

@@ -6,7 +6,9 @@ private let artifactPreviewMinHeight: CGFloat = 180
 private let artifactInlineMaxHeight: CGFloat = 520
 private let artifactSheetInitialHeight: CGFloat = 320
 private let thinkingDisclosureMaxHeight: CGFloat = 288
-private let userMessageMaxWidth: CGFloat = 620
+// Mirrors the frontend `Bubble`: `rounded-card bg-surface px-3.5 py-2.5` with a
+// leading gutter so the bubble can't fill the full row.
+private let userMessageLeadingGutter: CGFloat = 24
 private let collapsedPlanEntryLimit = 8
 private let collapsedPlanExplanationLimit = 900
 
@@ -42,10 +44,10 @@ struct MessageBubble: View {
         switch message.role {
         case "user":
             let attachmentFindHighlight = findHighlight?.offset(by: TextFindHighlighter.occurrenceCount(in: text, highlight: findHighlight))
-            HStack {
-                Spacer(minLength: 42)
+            HStack(spacing: 0) {
+                Spacer(minLength: userMessageLeadingGutter)
                 messageContextMenu {
-                    VStack(alignment: .leading, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 6) {
                         MentionText(text: text, findHighlight: findHighlight)
                         AttachmentChips(
                             blocks: message.blocks,
@@ -54,12 +56,11 @@ struct MessageBubble: View {
                             onOpenWebURL: onOpenWebURL
                         )
                     }
-                    .frame(maxWidth: userMessageMaxWidth, alignment: .leading)
-                    .padding(.horizontal, 13)
+                    .padding(.horizontal, 14)
                     .padding(.vertical, 10)
                     .background(
                         RoundedRectangle(cornerRadius: JazTheme.radiusCard, style: .continuous)
-                            .fill(JazTheme.surface)
+                            .fill(JazTheme.surface2)
                     )
                 }
             }
@@ -2567,9 +2568,9 @@ struct LiveTurnView: View {
             let liveErrorFindHighlight = liveToolFindHighlight?.offset(
                 by: liveToolOccurrenceCount(tools: liveVisibleTools, highlight: liveToolFindHighlight)
             )
-            HStack {
-                Spacer(minLength: 42)
-                VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 0) {
+                Spacer(minLength: userMessageLeadingGutter)
+                VStack(alignment: .leading, spacing: 6) {
                     MentionText(text: live.user, findHighlight: userFindHighlight)
                     LiveAttachmentChips(
                         attachments: live.attachments,
@@ -2578,12 +2579,11 @@ struct LiveTurnView: View {
                         onOpenWebURL: onOpenWebURL
                     )
                 }
-                .frame(maxWidth: userMessageMaxWidth, alignment: .leading)
-                .padding(.horizontal, 13)
+                .padding(.horizontal, 14)
                 .padding(.vertical, 10)
                 .background(
                     RoundedRectangle(cornerRadius: JazTheme.radiusCard, style: .continuous)
-                        .fill(JazTheme.surface)
+                        .fill(JazTheme.surface2)
                 )
             }
             VStack(alignment: .leading, spacing: 8) {
@@ -2961,7 +2961,7 @@ struct ChatComposer: View {
         .padding(.vertical, 8)
         .background(
             RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .fill(JazTheme.surface)
+                .fill(JazTheme.surface2)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 22, style: .continuous)
