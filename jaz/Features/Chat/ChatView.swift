@@ -739,7 +739,7 @@ struct ChatView: View {
         let contentVersion = "\(detail.messages.count):\(detail.events.count):\(liveEventVersion):\(liveUserVersion):\(liveSize):\(queuedPrompts.count):\(running):\(Int(bottomPadding.rounded()))"
 
         return ScrollViewReader { proxy in
-            ZStack(alignment: .bottomTrailing) {
+            ZStack(alignment: .bottom) {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 18) {
                         if timelineEmpty && !running {
@@ -854,18 +854,17 @@ struct ChatView: View {
                     Button {
                         scrollToBottom(proxy, animated: true)
                     } label: {
-                        Label("Jump to latest", systemImage: "arrow.down")
-                            .font(JazFont.ui(12, weight: .semibold))
-                            .foregroundStyle(JazTheme.onPrimary)
-                            .padding(.horizontal, 12)
-                            .frame(minHeight: 40)
-                            .background(Capsule().fill(JazTheme.primary))
-                            .shadow(color: .black.opacity(0.12), radius: 14, y: 6)
+                        Image(systemName: "arrow.down")
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundStyle(JazTheme.ink)
+                            .frame(width: 40, height: 40)
+                            .background(Circle().fill(JazTheme.surface))
+                            .overlay(Circle().strokeBorder(JazTheme.border, lineWidth: 0.5))
+                            .shadow(color: .black.opacity(0.18), radius: 12, y: 4)
                     }
                     .buttonStyle(PressableButtonStyle())
-                    .padding(.trailing, 18)
-                    .padding(.bottom, 16)
-                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    .padding(.bottom, max(composerDockHeight, 0) + 10)
+                    .transition(.opacity.combined(with: .scale(scale: 0.85)))
                     .accessibilityLabel("Jump to latest message")
                 }
             }
@@ -981,6 +980,11 @@ struct ChatView: View {
             withAnimation(.easeOut(duration: 0.18), action)
         } else {
             DispatchQueue.main.async(execute: action)
+        }
+        // Re-snap on the next runloop in case the content grew during the scroll
+        // (streaming tokens, composer dock height changes, keyboard appearance).
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+            proxy.scrollTo(bottomAnchorID, anchor: .bottom)
         }
     }
 
