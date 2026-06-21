@@ -862,6 +862,13 @@ struct ChatView: View {
                 }
                 focusPendingMessageIfPossible(proxy: proxy, timeline: timeline, grouped: grouped)
             }
+            .onChange(of: activeFindIndex) { _, _ in
+                guard let id = activeMatchID else { return }
+                showScrollToBottom = false
+                withAnimation(.easeOut(duration: 0.18)) {
+                    proxy.scrollTo(id, anchor: .center)
+                }
+            }
             .onChange(of: activeMatchID) { _, id in
                 guard let id else { return }
                 showScrollToBottom = false
