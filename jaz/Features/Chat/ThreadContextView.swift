@@ -50,7 +50,7 @@ struct ThreadContextView: View {
     }
 
     private var progressSurface: PlanSurface? {
-        guard let detail = sessionStore.details[sessionID] else { return nil }
+        guard tab == .overview, let detail = sessionStore.details[sessionID] else { return nil }
         return TimelineBuilder.latestProgressSurface(
             events: detail.events,
             ownSnapshot: detail.ownACPSnapshot,
@@ -135,6 +135,13 @@ struct ThreadContextView: View {
         }
     }
 
+    private var showRepoSection: Bool {
+        // Mirrors frontend `showGit = Boolean(repo.cwd && (repo.info?.git || repo.info?.worktree_missing))`.
+        guard let repo = repoInfo else { return false }
+        let hasCwd = session?.runtimeRef?.cwd?.trimmed.isEmpty == false
+        return hasCwd && (repo.git || repo.worktreeMissing == true)
+    }
+
     private var overview: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 12) {
@@ -142,22 +149,24 @@ struct ThreadContextView: View {
                     ThreadProgressSection(progress: progressSurface, working: running)
                 }
 
-                RepoOverviewSection(
-                    session: session,
-                    repo: repoInfo,
-                    changes: changes,
-                    loading: contextStore.loadingRepo.contains(sessionID),
-                    error: contextStore.repoErrors[sessionID],
-                    actionBusy: contextStore.repoActionBusy[sessionID],
-                    actionError: contextStore.repoActionErrors[sessionID],
-                    actionMessage: contextStore.repoActionMessages[sessionID],
-                    refresh: {
-                        Task { await contextStore.loadRepoContext(sessionID: sessionID, force: true) }
-                    },
-                    showChanges: { tab = .changes },
-                    runAction: runRepoAction,
-                    openURL: { openURL($0) }
-                )
+                if showRepoSection {
+                    RepoOverviewSection(
+                        session: session,
+                        repo: repoInfo,
+                        changes: changes,
+                        loading: contextStore.loadingRepo.contains(sessionID),
+                        error: contextStore.repoErrors[sessionID],
+                        actionBusy: contextStore.repoActionBusy[sessionID],
+                        actionError: contextStore.repoActionErrors[sessionID],
+                        actionMessage: contextStore.repoActionMessages[sessionID],
+                        refresh: {
+                            Task { await contextStore.loadRepoContext(sessionID: sessionID, force: true) }
+                        },
+                        showChanges: { tab = .changes },
+                        runAction: runRepoAction,
+                        openURL: { openURL($0) }
+                    )
+                }
                 if let session {
                     ThreadManageSection(
                         session: session,
@@ -171,8 +180,7 @@ struct ThreadContextView: View {
                 }
             }
             .padding(16)
-            .frame(maxWidth: 760, alignment: .leading)
-            .frame(maxWidth: .infinity)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
@@ -495,7 +503,11 @@ struct ThreadContextView: View {
     }
 
     private var previewSuggestions: [URL] {
-        guard let detail = sessionStore.details[sessionID] else { return [] }
+        // Scanning ~420 messages+events with a regex on every body invocation
+        // (which fires on every detent change, every sheet appearance) was the
+        // dominant cost behind the multi-second Thread Context lag the user
+        // reported. Only do the work when the preview tab is actually on screen.
+        guard tab == .preview, let detail = sessionStore.details[sessionID] else { return [] }
         var seen = Set<String>()
         var urls: [URL] = []
         func appendURLs(from text: String?) {
@@ -867,12 +879,6 @@ private struct ThreadProgressSection: View {
                 .accessibilityLabel(expanded ? "Hide progress" : "Show progress")
 
                 if expanded {
-                    if let explanation = progress.explanation, !explanation.trimmed.isEmpty {
-                        Text(explanation)
-                            .font(JazFont.ui(12))
-                            .foregroundStyle(JazTheme.ink3)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
                     VStack(alignment: .leading, spacing: 8) {
                         ForEach(Array(progress.entries.enumerated()), id: \.offset) { index, entry in
                             ThreadProgressRow(
@@ -991,7 +997,7 @@ private struct ThreadManageSection: View {
 
     var body: some View {
         ContextSection(title: "Manage") {
-            VStack(alignment: .leading, spacing: 9) {
+            VStack(alignment: .leading, spacing: 6) {
                 if !archived {
                     ManageActionButton(
                         title: pinButtonTitle,
@@ -1001,11 +1007,6 @@ private struct ThreadManageSection: View {
                         disabled: busy,
                         action: togglePinned
                     )
-
-                    Text(pinned ? "Pinned threads stay near the top of the active list." : "Keep this thread near the top of the active list.")
-                        .font(JazFont.ui(12))
-                        .foregroundStyle(JazTheme.ink3)
-                        .padding(.horizontal, 2)
                 }
 
                 ManageActionButton(
@@ -1016,11 +1017,6 @@ private struct ThreadManageSection: View {
                     disabled: busy,
                     action: performPrimaryAction
                 )
-
-                Text(archived ? "Restores this thread to the active list." : "Archives this thread and its children.")
-                    .font(JazFont.ui(12))
-                    .foregroundStyle(JazTheme.ink3)
-                    .padding(.horizontal, 2)
 
                 if let error {
                     Text(error)
