@@ -166,41 +166,181 @@ struct NewChatView: View {
     }
 
     private var emptyTranscript: some View {
-        VStack(spacing: 16) {
-            Spacer()
-            VStack(spacing: 10) {
-                Group {
-                    if hasAgent {
-                        AgentLogoView(agent: selectedAgent, size: 32)
-                    } else {
-                        Image(systemName: "sparkles")
-                            .font(.system(size: 28, weight: .light))
-                    }
+        ScrollView {
+            VStack(spacing: 22) {
+                welcomeHeader
+                    .padding(.top, 28)
+                settingsCard
+                if let metadataError = sessionStore.metadataError {
+                    Text(metadataError)
+                        .font(JazFont.ui(12))
+                        .foregroundStyle(JazTheme.danger)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 24)
                 }
-                .foregroundStyle(JazTheme.ink)
-                .frame(width: 64, height: 64)
-                .background(Circle().fill(JazTheme.surface))
-                .overlay(Circle().strokeBorder(JazTheme.border, lineWidth: 0.5))
-                Text(welcomeTitle)
-                    .font(JazFont.ui(20, weight: .semibold))
-                    .foregroundStyle(JazTheme.ink)
-                Text(welcomeSubtitle)
-                    .font(JazFont.ui(13))
-                    .foregroundStyle(JazTheme.ink3)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 32)
             }
-            if let metadataError = sessionStore.metadataError {
-                Text(metadataError)
-                    .font(JazFont.ui(12))
-                    .foregroundStyle(JazTheme.danger)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 32)
-            }
-            Spacer()
-            Spacer()
+            .padding(.horizontal, 16)
+            .padding(.bottom, 24)
+            .frame(maxWidth: .infinity)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .scrollDismissesKeyboard(.interactively)
+    }
+
+    private var welcomeHeader: some View {
+        VStack(spacing: 12) {
+            Group {
+                if hasAgent {
+                    AgentLogoView(agent: selectedAgent, size: 36)
+                } else {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 30, weight: .light))
+                }
+            }
+            .foregroundStyle(JazTheme.ink)
+            .frame(width: 72, height: 72)
+            .background(Circle().fill(JazTheme.surface))
+            .overlay(Circle().strokeBorder(JazTheme.border, lineWidth: 0.5))
+
+            Text(welcomeTitle)
+                .font(JazFont.ui(22, weight: .semibold))
+                .foregroundStyle(JazTheme.ink)
+                .multilineTextAlignment(.center)
+            Text(welcomeSubtitle)
+                .font(JazFont.ui(14))
+                .foregroundStyle(JazTheme.ink3)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 12)
+        }
+    }
+
+    private var settingsCard: some View {
+        VStack(spacing: 0) {
+            settingsNavRow(
+                title: "Agent",
+                value: hasAgent ? AgentCatalog.visual(for: selectedAgent).displayName : "Choose",
+                action: { agentPickerPresented = true }
+            ) {
+                if hasAgent {
+                    AgentLogoView(agent: selectedAgent, size: 18)
+                        .foregroundStyle(JazTheme.ink)
+                } else {
+                    Image(systemName: "cpu")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(JazTheme.ink3)
+                }
+            }
+            settingsDivider
+            settingsNavRow(
+                title: "Project",
+                value: projectRowLabel,
+                action: { projectBrowserPresented = true }
+            ) {
+                Image(systemName: selectedProject == nil ? "folder" : "folder.fill")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(JazTheme.accent)
+            }
+            settingsDivider
+            settingsNavRow(
+                title: "Model",
+                value: modelLabel,
+                disabled: !hasAgent,
+                action: { modelPickerPresented = true }
+            ) {
+                Image(systemName: "cube")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(JazTheme.primary)
+            }
+            settingsDivider
+            settingsToggleRow(
+                title: "Plan mode",
+                systemImage: "list.bullet.clipboard",
+                isOn: $planRequested
+            )
+            if canUseWorktree {
+                settingsDivider
+                settingsToggleRow(
+                    title: "Worktree",
+                    systemImage: "arrow.triangle.branch",
+                    isOn: $worktreeRequested
+                )
+            }
+        }
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(JazTheme.surface)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(JazTheme.border, lineWidth: 0.5)
+        )
+    }
+
+    private var settingsDivider: some View {
+        Divider()
+            .overlay(JazTheme.border)
+            .padding(.leading, 52)
+    }
+
+    @ViewBuilder
+    private func settingsNavRow<Leading: View>(
+        title: String,
+        value: String,
+        disabled: Bool = false,
+        action: @escaping () -> Void,
+        @ViewBuilder leading: () -> Leading
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                leading()
+                    .frame(width: 22, height: 22)
+                Text(title)
+                    .font(.system(size: 15))
+                    .foregroundStyle(JazTheme.ink)
+                Spacer(minLength: 8)
+                Text(value)
+                    .font(.system(size: 14))
+                    .foregroundStyle(JazTheme.ink3)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(JazTheme.ink3)
+            }
+            .padding(.horizontal, 16)
+            .frame(minHeight: 52)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .opacity(disabled ? 0.5 : 1)
+    }
+
+    private func settingsToggleRow(
+        title: String,
+        systemImage: String,
+        isOn: Binding<Bool>
+    ) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: systemImage)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(JazTheme.ink2)
+                .frame(width: 22, height: 22)
+            Text(title)
+                .font(.system(size: 15))
+                .foregroundStyle(JazTheme.ink)
+            Spacer()
+            Toggle("", isOn: isOn)
+                .labelsHidden()
+                .tint(JazTheme.primary)
+        }
+        .padding(.horizontal, 16)
+        .frame(minHeight: 52)
+    }
+
+    private var projectRowLabel: String {
+        if let project = selectedProject { return project.name }
+        let path = selectedProjectPath.trimmed
+        return path.isEmpty ? "Default" : ProjectPathFormatter.displayName(path)
     }
 
     private var welcomeTitle: String {
@@ -213,10 +353,7 @@ struct NewChatView: View {
             return "No agents configured on this server yet."
         }
         if !hasAgent { return "Pick an agent below to begin." }
-        if let project = selectedProject { return "Workspace · \(project.name)" }
-        let path = selectedProjectPath.trimmed
-        if !path.isEmpty { return "Workspace · \(ProjectPathFormatter.displayName(path))" }
-        return "Type a message to start the thread."
+        return "Tap a setting to adjust it, then type your first message below."
     }
 
     private var composerDock: some View {
@@ -258,46 +395,25 @@ struct NewChatView: View {
         }
     }
 
-    private var optionsMenuButton: some View {
-        Menu {
-            Button {
-                importingFiles = true
-            } label: {
-                Label("Attach file", systemImage: "paperclip")
-            }
-            Button {
-                modelPickerPresented = true
-            } label: {
-                Label(modelMenuLabel, systemImage: "cube")
-            }
-            .disabled(!hasAgent)
-            Toggle(isOn: $planRequested) {
-                Label("Plan mode", systemImage: "list.bullet.clipboard")
-            }
-            if canUseWorktree {
-                Toggle(isOn: $worktreeRequested) {
-                    Label("Worktree", systemImage: "arrow.triangle.branch")
-                }
-            }
-        } label: {
-            Image(systemName: "plus")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(JazTheme.ink2)
-                .frame(width: 30, height: 30)
-                .contentShape(Rectangle())
-        }
-        .menuStyle(.button)
-        .accessibilityLabel("Composer options")
-    }
-
-    private var modelMenuLabel: String {
-        let value = modelLabel
-        if value == "Default" { return "Model" }
-        return "Model · \(value)"
-    }
-
     private var composerCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        HStack(alignment: .bottom, spacing: 10) {
+            Menu {
+                Button {
+                    importingFiles = true
+                } label: {
+                    Label("Attach file", systemImage: "paperclip")
+                }
+            } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(JazTheme.ink)
+                    .frame(width: 32, height: 32)
+                    .background(Circle().fill(JazTheme.surface3))
+                    .contentShape(Circle())
+            }
+            .menuStyle(.button)
+            .accessibilityLabel("Composer options")
+
             TextField(
                 hasAgent ? "Message your assistant…" : "Pick an agent to begin",
                 text: $prompt,
@@ -308,63 +424,41 @@ struct NewChatView: View {
             .autocorrectionDisabled()
             .textInputAutocapitalization(.never)
             .focused($promptFocused)
-            .lineLimit(1...8)
-            .padding(.top, 2)
+            .lineLimit(1...6)
+            .padding(.horizontal, 4)
+            .padding(.vertical, 6)
             .disabled(!hasAgent)
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    optionsMenuButton
-
-                    if planRequested {
-                        PlanBadge()
-                    }
-                    if worktreeRequested {
-                        WorktreeBadge()
-                    }
-
-                    AgentPillButton(agent: selectedAgent) { agentPickerPresented = true }
-                    ProjectPillButton(project: selectedProject, fallbackPath: selectedProjectPath) {
-                        projectBrowserPresented = true
-                    }
+            Button {
+                Task { await send() }
+            } label: {
+                if sending {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(JazTheme.onPrimary)
+                        .frame(width: 32, height: 32)
+                        .background(Circle().fill(JazTheme.primary))
+                } else {
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(canSend ? JazTheme.onPrimary : JazTheme.ink3)
+                        .frame(width: 32, height: 32)
+                        .background(Circle().fill(canSend ? JazTheme.primary : JazTheme.surface2))
                 }
-                .padding(.horizontal, 1)
             }
-
-            HStack(spacing: 6) {
-                Spacer(minLength: 0)
-
-                Button {
-                    Task { await send() }
-                } label: {
-                    if sending {
-                        ProgressView()
-                            .controlSize(.small)
-                            .tint(JazTheme.onPrimary)
-                            .frame(width: 32, height: 32)
-                            .background(Circle().fill(JazTheme.primary))
-                    } else {
-                        Image(systemName: "arrow.up")
-                            .font(.system(size: 15, weight: .bold))
-                            .foregroundStyle(canSend ? JazTheme.onPrimary : JazTheme.ink3)
-                            .frame(width: 32, height: 32)
-                            .background(Circle().fill(canSend ? JazTheme.primary : JazTheme.surface2))
-                    }
-                }
-                .buttonStyle(PressableButtonStyle())
-                .disabled(!canSend)
-                .keyboardShortcut(.return, modifiers: .command)
-                .accessibilityLabel("Send message")
-            }
+            .buttonStyle(PressableButtonStyle())
+            .disabled(!canSend)
+            .keyboardShortcut(.return, modifiers: .command)
+            .accessibilityLabel("Send message")
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
         .background(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
+            RoundedRectangle(cornerRadius: 26, style: .continuous)
                 .fill(JazTheme.surface2)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
+            RoundedRectangle(cornerRadius: 26, style: .continuous)
                 .strokeBorder(JazTheme.border, lineWidth: 0.5)
         )
         .shadow(color: .black.opacity(0.18), radius: 14, y: 4)
@@ -886,130 +980,7 @@ struct AgentLogoView: View {
     }
 }
 
-// MARK: - Composer pills
 
-struct AgentPillButton: View {
-    let agent: String
-    let onTap: () -> Void
-
-    var body: some View {
-        let visual = AgentCatalog.visual(for: agent)
-        Button(action: onTap) {
-            HStack(spacing: 6) {
-                if agent.isEmpty {
-                    Image(systemName: "cpu")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(JazTheme.ink3)
-                } else {
-                    AgentLogoView(agent: agent, size: 14)
-                        .foregroundStyle(JazTheme.ink)
-                }
-                Text(agent.isEmpty ? "Agent" : visual.displayName)
-                    .font(JazFont.ui(12, weight: .semibold))
-                    .foregroundStyle(JazTheme.ink)
-                    .lineLimit(1)
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 9, weight: .bold))
-                    .foregroundStyle(JazTheme.ink3)
-            }
-            .padding(.horizontal, 10)
-            .frame(height: 28)
-            .background(Capsule().fill(JazTheme.surface2))
-        }
-        .buttonStyle(PressableButtonStyle())
-        .accessibilityLabel(agent.isEmpty ? "Choose agent" : "Agent: \(visual.displayName)")
-    }
-}
-
-struct ProjectPillButton: View {
-    let project: Project?
-    let fallbackPath: String
-    let onTap: () -> Void
-
-    var body: some View {
-        Button(action: onTap) {
-            HStack(spacing: 6) {
-                Image(systemName: project == nil ? "folder" : "folder.fill")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(JazTheme.accent)
-                Text(label)
-                    .font(JazFont.ui(12, weight: .semibold))
-                    .foregroundStyle(JazTheme.ink)
-                    .lineLimit(1)
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 9, weight: .bold))
-                    .foregroundStyle(JazTheme.ink3)
-            }
-            .padding(.horizontal, 10)
-            .frame(height: 28)
-            .background(Capsule().fill(JazTheme.surface2))
-        }
-        .buttonStyle(PressableButtonStyle())
-        .accessibilityLabel(fallbackPath.isEmpty ? "Project: default" : "Project: \(fallbackPath)")
-    }
-
-    private var label: String {
-        if let project { return project.name }
-        let trimmed = fallbackPath.trimmed
-        return trimmed.isEmpty ? "Default" : ProjectPathFormatter.displayName(trimmed)
-    }
-}
-
-struct PlanBadge: View {
-    var body: some View {
-        HStack(spacing: 4) {
-            Image(systemName: "list.bullet.clipboard")
-                .font(.system(size: 9, weight: .semibold))
-            Text("Plan")
-                .font(JazFont.ui(11, weight: .semibold))
-        }
-        .foregroundStyle(JazTheme.onPrimary)
-        .padding(.horizontal, 9)
-        .frame(height: 24)
-        .background(Capsule().fill(JazTheme.primary))
-        .transition(.scale.combined(with: .opacity))
-    }
-}
-
-struct WorktreeBadge: View {
-    var body: some View {
-        HStack(spacing: 4) {
-            Image(systemName: "arrow.triangle.branch")
-                .font(.system(size: 9, weight: .semibold))
-            Text("Worktree")
-                .font(JazFont.ui(11, weight: .semibold))
-        }
-        .foregroundStyle(JazTheme.accent)
-        .padding(.horizontal, 9)
-        .frame(height: 24)
-        .background(Capsule().fill(JazTheme.accentSoft))
-        .transition(.scale.combined(with: .opacity))
-    }
-}
-
-struct TogglePillButton: View {
-    let title: String
-    let systemImage: String
-    @Binding var isOn: Bool
-
-    var body: some View {
-        Button {
-            isOn.toggle()
-        } label: {
-            HStack(spacing: 5) {
-                Image(systemName: systemImage)
-                    .font(.system(size: 10, weight: .semibold))
-                Text(title)
-                    .font(JazFont.ui(12, weight: .semibold))
-            }
-            .foregroundStyle(isOn ? JazTheme.onPrimary : JazTheme.ink2)
-            .padding(.horizontal, 10)
-            .frame(height: 28)
-            .background(Capsule().fill(isOn ? JazTheme.primary : JazTheme.surface2))
-        }
-        .buttonStyle(PressableButtonStyle())
-    }
-}
 
 // MARK: - Agent picker sheet
 
