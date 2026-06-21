@@ -213,11 +213,21 @@ struct NewChatView: View {
         }
     }
 
+    private static let settingsRowIconSize: CGFloat = 22
+    private static let settingsRowHorizontalInset: CGFloat = 16
+    private static let settingsRowIconSpacing: CGFloat = 12
+    private static let settingsDividerInset: CGFloat =
+        settingsRowHorizontalInset + settingsRowIconSize + settingsRowIconSpacing + 2
+
+    private var selectedAgentVisual: AgentVisual {
+        AgentCatalog.visual(for: selectedAgent)
+    }
+
     private var settingsCard: some View {
         VStack(spacing: 0) {
             settingsNavRow(
                 title: "Agent",
-                value: hasAgent ? AgentCatalog.visual(for: selectedAgent).displayName : "Choose",
+                value: hasAgent ? selectedAgentVisual.displayName : "Choose",
                 action: { agentPickerPresented = true }
             ) {
                 if hasAgent {
@@ -265,20 +275,13 @@ struct NewChatView: View {
                 )
             }
         }
-        .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(JazTheme.surface)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(JazTheme.border, lineWidth: 0.5)
-        )
+        .jazPanelBackground(cornerRadius: 16)
     }
 
     private var settingsDivider: some View {
         Divider()
             .overlay(JazTheme.border)
-            .padding(.leading, 52)
+            .padding(.leading, Self.settingsDividerInset)
     }
 
     @ViewBuilder
@@ -290,9 +293,9 @@ struct NewChatView: View {
         @ViewBuilder leading: () -> Leading
     ) -> some View {
         Button(action: action) {
-            HStack(spacing: 12) {
+            HStack(spacing: Self.settingsRowIconSpacing) {
                 leading()
-                    .frame(width: 22, height: 22)
+                    .frame(width: Self.settingsRowIconSize, height: Self.settingsRowIconSize)
                 Text(title)
                     .font(.system(size: 15))
                     .foregroundStyle(JazTheme.ink)
@@ -302,11 +305,13 @@ struct NewChatView: View {
                     .foregroundStyle(JazTheme.ink3)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(JazTheme.ink3)
+                if !disabled {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(JazTheme.ink3)
+                }
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, Self.settingsRowHorizontalInset)
             .frame(minHeight: 52)
             .contentShape(Rectangle())
         }
@@ -320,11 +325,11 @@ struct NewChatView: View {
         systemImage: String,
         isOn: Binding<Bool>
     ) -> some View {
-        HStack(spacing: 12) {
+        HStack(spacing: Self.settingsRowIconSpacing) {
             Image(systemName: systemImage)
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(JazTheme.ink2)
-                .frame(width: 22, height: 22)
+                .frame(width: Self.settingsRowIconSize, height: Self.settingsRowIconSize)
             Text(title)
                 .font(.system(size: 15))
                 .foregroundStyle(JazTheme.ink)
@@ -333,7 +338,7 @@ struct NewChatView: View {
                 .labelsHidden()
                 .tint(JazTheme.primary)
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, Self.settingsRowHorizontalInset)
         .frame(minHeight: 52)
     }
 
@@ -345,7 +350,7 @@ struct NewChatView: View {
 
     private var welcomeTitle: String {
         if !hasAgent { return "New thread" }
-        return "Chatting with \(AgentCatalog.visual(for: selectedAgent).displayName)"
+        return "Chatting with \(selectedAgentVisual.displayName)"
     }
 
     private var welcomeSubtitle: String {

@@ -2,6 +2,11 @@ import Foundation
 import CryptoKit
 import UIKit
 
+enum ClientPlatformHeader {
+    static let name = "X-Jaz-Client-Platform"
+    static let mobile = "mobile"
+}
+
 struct DeviceProfile: Hashable, Sendable {
     var name: String
     var kind: String
