@@ -816,6 +816,7 @@ struct ChatView: View {
                     .frame(maxWidth: .infinity)
                 }
                 .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
+                .scrollDismissesKeyboard(.interactively)
                 .onScrollGeometryChange(for: Bool.self) { geometry in
                     geometry.visibleRect.maxY >= max(0, geometry.contentSize.height - nearBottomThreshold)
                 } action: { _, isNearBottom in
@@ -836,7 +837,11 @@ struct ChatView: View {
                             .shadow(color: .black.opacity(0.18), radius: 12, y: 4)
                     }
                     .buttonStyle(PressableButtonStyle())
-                    .padding(.bottom, max(composerDockHeight, 0) - 4)
+                    // Anchor the arrow to the top edge of the composer pill:
+                    // safeAreaBar(.bottom) already pushes our content above
+                    // the dock, so a tiny breathing-room padding is all that
+                    // separates the arrow from the composer's top edge.
+                    .padding(.bottom, 6)
                     .transition(.opacity.combined(with: .scale(scale: 0.85)))
                     .accessibilityLabel("Jump to latest message")
                 }
@@ -951,20 +956,27 @@ struct ChatView: View {
     }
 
     private func scrollToBottom(_ proxy: ScrollViewProxy, animated: Bool) {
+        // Don't pre-empt `showScrollToBottom` — the geometry observer flips
+        // it once the scroll actually lands at the bottom. If we set it to
+        // false here and the scroll fails for some reason, the user just
+        // sees the button vanish without anything happening, which was
+        // the bug we were hitting.
         transcriptNearBottom = true
-        showScrollToBottom = false
         let action = {
             proxy.scrollTo(bottomAnchorID, anchor: .bottom)
         }
         if animated {
-            withAnimation(.easeOut(duration: 0.18), action)
+            withAnimation(.easeOut(duration: 0.22), action)
         } else {
             DispatchQueue.main.async(execute: action)
         }
-        // Re-snap on the next runloop in case the content grew during the scroll
-        // (streaming tokens, composer dock height changes, keyboard appearance).
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
-            proxy.scrollTo(bottomAnchorID, anchor: .bottom)
+        // Re-snap on the next runloop in case the content grew during the
+        // scroll (streaming tokens, composer dock height changes, keyboard
+        // appearance) and the first scrollTo undershot.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
+            withAnimation(.easeOut(duration: 0.18)) {
+                proxy.scrollTo(bottomAnchorID, anchor: .bottom)
+            }
         }
     }
 
