@@ -1177,6 +1177,11 @@ struct ChatView: View {
 
     private func notifyLoadedSessionErrors() {
         guard let detail else { return }
+        // Inline `ErrorNotice` at the bottom of the transcript already shows
+        // the same message. Skip the toast unless the user has scrolled
+        // away from the bottom — otherwise it just stacks on top of the
+        // notice they can already read.
+        guard !transcriptNearBottom else { return }
         for event in detail.events {
             guard let message = event.acp?.error?.trimmed, !message.isEmpty else { continue }
             let subject = event.acp?.id.trimmed.isEmpty == false ? event.acp?.id.trimmed ?? sessionID : sessionID
