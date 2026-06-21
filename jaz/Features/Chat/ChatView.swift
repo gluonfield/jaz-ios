@@ -72,6 +72,7 @@ struct ChatView: View {
     @State private var archivedActionError: String?
     @State private var restoringArchived = false
     @State private var showContext = false
+    @State private var showTokenUsage = false
     @State private var contextFileReference: FileReference?
     @State private var contextPreviewURL: URL?
     @State private var transcriptNearBottom = true
@@ -194,6 +195,11 @@ struct ChatView: View {
                 initialPreviewURL: contextPreviewURL
             )
                 .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+        }
+        .sheet(isPresented: $showTokenUsage) {
+            TokenUsageSheet(usage: session?.usage)
+                .presentationDetents([.medium])
                 .presentationDragIndicator(.visible)
         }
         .fullScreenCover(isPresented: $voiceMode) {
@@ -500,7 +506,7 @@ struct ChatView: View {
                 Button {
                     toggleFind()
                 } label: {
-                    Label(findOpen ? "Close find" : "Find in thread", systemImage: "magnifyingglass")
+                    Label(findOpen ? "Close find" : "Find", systemImage: "magnifyingglass")
                 }
                 .keyboardShortcut("f", modifiers: .command)
 
@@ -508,52 +514,19 @@ struct ChatView: View {
                     contextFileReference = nil
                     showContext = true
                 } label: {
-                    Label("Thread context", systemImage: "sidebar.right")
+                    Label("Thread Context", systemImage: "sidebar.right")
                 }
 
                 Button {
-                    Task { await sessionStore.loadThread(id: sessionID, force: true) }
+                    showTokenUsage = true
                 } label: {
-                    Label("Refresh thread", systemImage: "arrow.clockwise")
-                }
-
-                Button {
-                    navigation.showQuickSwitcher()
-                } label: {
-                    Label("Quick switcher", systemImage: "command")
-                }
-                .keyboardShortcut("k", modifiers: .command)
-
-                Divider()
-
-                if let threadLink {
-                    Button {
-                        UIPasteboard.general.string = threadLink
-                        toastStore.show("Copied thread link", style: .success)
-                    } label: {
-                        Label("Copy thread link", systemImage: "link")
-                    }
-                }
-
-                Button {
-                    UIPasteboard.general.string = sessionID
-                    toastStore.show("Copied thread ID", style: .success)
-                } label: {
-                    Label("Copy thread ID", systemImage: "number")
+                    Label("Token usage", systemImage: "chart.bar")
                 }
             } label: {
                 Image(systemName: "ellipsis")
             }
             .accessibilityLabel("More thread actions")
         }
-    }
-
-    private var threadLink: String? {
-        var components = URLComponents()
-        components.scheme = "jaz"
-        components.host = "sessions"
-        components.path = "/\(sessionID)"
-        return components.url?.absoluteString
     }
 
     private var findBar: some View {
@@ -2326,6 +2299,131 @@ private struct EmptyThreadView: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.top, 80)
+    }
+}
+
+// MARK: - Token usage
+// Mirrors jaz/frontend/.../components/session/TokenStats.tsx.
+
+struct TokenUsageSheet: View {
+    let usage: Usage?
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if let usage, hasAnyTokens(usage) {
+                        statRow("Input", value: usage.inputTokens)
+                        statRow("Output", value: usage.outputTokens)
+                        if let total = usage.totalTokens, total > 0 {
+                            statRow("Total", value: total)
+                        }
+                        statRow("Cache read", value: usage.cachedInputTokens)
+                        if let write = usage.cachedWriteTokens, write > 0 {
+                            statRow("Cache write", value: write)
+                        }
+                        if let reasoning = usage.reasoningOutputTokens, reasoning > 0 {
+                            statRow("Reasoning", value: reasoning)
+                        }
+                        if let context = usage.contextTokens, context > 0 {
+                            let window = usage.contextWindowTokens
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack {
+                                    Text("Latest context")
+                                        .font(JazFont.ui(13))
+                                        .foregroundStyle(JazTheme.ink2)
+                                    Spacer()
+                                    if let window {
+                                        Text("\(formatTokens(context)) / \(formatTokens(window))")
+                                            .font(JazFont.mono(12))
+                                            .foregroundStyle(JazTheme.ink)
+                                    } else {
+                                        Text(formatTokens(context))
+                                            .font(JazFont.mono(12))
+                                            .foregroundStyle(JazTheme.ink)
+                                    }
+                                }
+                                if let window, window > 0 {
+                                    let pct = min(100, max(0, Int(round(Double(context) / Double(window) * 100))))
+                                    HStack(spacing: 8) {
+                                        GeometryReader { proxy in
+                                            ZStack(alignment: .leading) {
+                                                Capsule().fill(JazTheme.surface2)
+                                                Capsule()
+                                                    .fill(JazTheme.primary)
+                                                    .frame(width: proxy.size.width * Double(pct) / 100)
+                                            }
+                                        }
+                                        .frame(height: 4)
+                                        Text("\(pct)%")
+                                            .font(JazFont.mono(11))
+                                            .foregroundStyle(JazTheme.ink3)
+                                            .monospacedDigit()
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        VStack(spacing: 8) {
+                            Image(systemName: "chart.bar")
+                                .font(.system(size: 22))
+                                .foregroundStyle(JazTheme.ink3)
+                            Text("No usage yet")
+                                .font(JazFont.ui(14, weight: .semibold))
+                                .foregroundStyle(JazTheme.ink)
+                            Text("Send a message to record token usage for this thread.")
+                                .font(JazFont.ui(12))
+                                .foregroundStyle(JazTheme.ink3)
+                                .multilineTextAlignment(.center)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 40)
+                    }
+                }
+                .padding(20)
+            }
+            .background(JazTheme.bg.ignoresSafeArea())
+            .navigationTitle("Token usage")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { dismiss() }
+                        .font(JazFont.ui(14, weight: .medium))
+                }
+            }
+        }
+    }
+
+    private func statRow(_ label: String, value: Int?) -> some View {
+        HStack {
+            Text(label)
+                .font(JazFont.ui(13))
+                .foregroundStyle(JazTheme.ink2)
+            Spacer()
+            Text(formatTokens(value ?? 0))
+                .font(JazFont.mono(12))
+                .foregroundStyle(JazTheme.ink)
+        }
+    }
+
+    private func hasAnyTokens(_ usage: Usage) -> Bool {
+        (usage.inputTokens ?? 0) +
+            (usage.outputTokens ?? 0) +
+            (usage.totalTokens ?? 0) +
+            (usage.cachedInputTokens ?? 0) +
+            (usage.cachedWriteTokens ?? 0) +
+            (usage.reasoningOutputTokens ?? 0) +
+            (usage.contextTokens ?? 0) > 0
+    }
+
+    private func formatTokens(_ value: Int) -> String {
+        if value == 0 { return "0" }
+        if value < 1000 { return "\(value)" }
+        if value < 1_000_000 {
+            return String(format: "%.1fK", Double(value) / 1000)
+        }
+        return String(format: "%.2fM", Double(value) / 1_000_000)
     }
 }
 
