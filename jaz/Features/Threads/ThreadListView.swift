@@ -31,7 +31,6 @@ struct ThreadListView: View {
     @State private var movingProjectPath: String?
     @State private var projectActionError: String?
     @State private var threadSearchQuery = ""
-    @FocusState private var threadSearchFocused: Bool
 
     var body: some View {
         content
@@ -42,6 +41,13 @@ struct ThreadListView: View {
             .navigationTitle("Chats")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { threadListToolbar }
+            .searchable(
+                text: $threadSearchQuery,
+                placement: .navigationBarDrawer(displayMode: .always),
+                prompt: "Search threads"
+            )
+            .autocorrectionDisabled()
+            .textInputAutocapitalization(.never)
             .safeAreaBar(edge: .bottom, spacing: 0) {
                 bottomDock
             }
@@ -111,41 +117,30 @@ struct ThreadListView: View {
     }
 
     private var bottomDock: some View {
-        VStack(spacing: 10) {
-            HStack {
-                Spacer()
-                Button {
-                    navigation.showNewChat()
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "plus")
-                            .font(.system(size: 13, weight: .semibold))
-                        Text("New chat")
-                            .font(.system(size: 14, weight: .semibold))
-                    }
-                    .foregroundStyle(.black)
-                    .padding(.horizontal, 16)
-                    .frame(height: 42)
-                    .background(Capsule().fill(Color.white))
-                    .shadow(color: .black.opacity(0.30), radius: 10, y: 3)
+        HStack {
+            Spacer()
+            Button {
+                navigation.showNewChat()
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "plus")
+                        .font(.system(size: 14, weight: .bold))
+                    Text("New chat")
+                        .font(.system(size: 15, weight: .semibold))
                 }
-                .buttonStyle(PressableButtonStyle())
-                .accessibilityLabel("Start new chat")
-                .keyboardShortcut("n", modifiers: .command)
+                .foregroundStyle(JazTheme.onPrimary)
+                .padding(.horizontal, 18)
+                .frame(height: 46)
+                .background(Capsule().fill(JazTheme.primary))
+                .shadow(color: .black.opacity(0.18), radius: 14, y: 4)
             }
-            .padding(.horizontal, 16)
-
-            ThreadSearchBar(
-                query: $threadSearchQuery,
-                focused: $threadSearchFocused,
-                resultCount: threadSearchResultCount,
-                totalCount: sessionStore.sessionItems.count,
-                placeholder: "Search"
-            )
-            .padding(.horizontal, 16)
+            .buttonStyle(PressableButtonStyle())
+            .accessibilityLabel("Start new chat")
+            .keyboardShortcut("n", modifiers: .command)
         }
-        .padding(.top, 8)
-        .padding(.bottom, 4)
+        .padding(.horizontal, 16)
+        .padding(.top, 6)
+        .padding(.bottom, 8)
     }
 
     @ViewBuilder
@@ -197,7 +192,6 @@ struct ThreadListView: View {
         } else if searchActive && filteredSessionItems.isEmpty && !threadSearchStateVisible {
             SearchEmptyState(query: threadSearchQuery) {
                 threadSearchQuery = ""
-                threadSearchFocused = true
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
