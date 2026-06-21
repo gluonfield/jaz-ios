@@ -1303,7 +1303,11 @@ private struct ThreadRow: View {
                     .frame(width: 12)
             }
 
-            VStack(alignment: .leading, spacing: 3) {
+            // Mirrors the frontend `RuntimeBadge` with `compact + showLogo`:
+            // a 15pt monochrome agent glyph anchored before the title.
+            agentBadge
+
+            VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     if showStatusDot {
                         StatusDot(status: item.session.status, error: item.session.error)
@@ -1321,7 +1325,7 @@ private struct ThreadRow: View {
                 }
 
                 Text(RelativeTime.string(from: item.session.lastAttentionAt))
-                    .font(.system(size: 13))
+                    .font(.system(size: 12))
                     .foregroundStyle(JazTheme.ink3)
                     .monospacedDigit()
             }
@@ -1340,14 +1344,22 @@ private struct ThreadRow: View {
                     .frame(height: 18)
                     .background(Capsule().fill(JazTheme.surface))
             }
-
-            Image(systemName: "chevron.right")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(JazTheme.ink3.opacity(0.55))
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .contentShape(Rectangle())
+    }
+
+    @ViewBuilder
+    private var agentBadge: some View {
+        let agent = item.session.runtimeRef?.agent ?? ""
+        if !agent.isEmpty {
+            let visual = AgentCatalog.visual(for: agent)
+            Image(systemName: visual.symbol)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(JazTheme.ink2)
+                .frame(width: 22, height: 22)
+        }
     }
 
     private var showStatusDot: Bool {
