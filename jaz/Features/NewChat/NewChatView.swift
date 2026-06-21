@@ -266,6 +266,12 @@ struct NewChatView: View {
             } label: {
                 Label("Attach file", systemImage: "paperclip")
             }
+            Button {
+                modelPickerPresented = true
+            } label: {
+                Label(modelMenuLabel, systemImage: "cube")
+            }
+            .disabled(!hasAgent)
             Toggle(isOn: $planRequested) {
                 Label("Plan mode", systemImage: "list.bullet.clipboard")
             }
@@ -283,6 +289,12 @@ struct NewChatView: View {
         }
         .menuStyle(.button)
         .accessibilityLabel("Composer options")
+    }
+
+    private var modelMenuLabel: String {
+        let value = modelLabel
+        if value == "Default" { return "Model" }
+        return "Model · \(value)"
     }
 
     private var composerCard: some View {
@@ -315,9 +327,6 @@ struct NewChatView: View {
                     AgentPillButton(agent: selectedAgent) { agentPickerPresented = true }
                     ProjectPillButton(project: selectedProject, fallbackPath: selectedProjectPath) {
                         projectBrowserPresented = true
-                    }
-                    ModelPillButton(label: modelLabel, effort: reasoningEffortLabel) {
-                        modelPickerPresented = true
                     }
                 }
                 .padding(.horizontal, 1)
@@ -879,43 +888,6 @@ struct AgentPillButton: View {
     }
 }
 
-struct ModelPillButton: View {
-    let label: String
-    let effort: String
-    let onTap: () -> Void
-
-    var body: some View {
-        Button(action: onTap) {
-            HStack(spacing: 5) {
-                Image(systemName: "cube")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(JazTheme.primary)
-                Text(label)
-                    .font(JazFont.ui(12, weight: .semibold))
-                    .foregroundStyle(JazTheme.ink)
-                    .lineLimit(1)
-                if !effort.isEmpty, effort != "Default" {
-                    Text("·")
-                        .font(JazFont.ui(11))
-                        .foregroundStyle(JazTheme.ink3)
-                    Text(effort)
-                        .font(JazFont.ui(11, weight: .medium))
-                        .foregroundStyle(JazTheme.ink3)
-                        .lineLimit(1)
-                }
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 9, weight: .bold))
-                    .foregroundStyle(JazTheme.ink3)
-            }
-            .padding(.horizontal, 10)
-            .frame(height: 28)
-            .background(Capsule().fill(JazTheme.surface2))
-        }
-        .buttonStyle(PressableButtonStyle())
-        .accessibilityLabel("Model: \(label)")
-    }
-}
-
 struct ProjectPillButton: View {
     let project: Project?
     let fallbackPath: String
@@ -1120,7 +1092,6 @@ struct ModelPickerSheet: View {
     let reasoningOptions: [ReasoningEffortOption]
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
-    @FocusState private var searchFocused: Bool
 
     private var filtered: [ModelSuggestion] {
         let q = query.trimmed.lowercased()
@@ -1134,14 +1105,56 @@ struct ModelPickerSheet: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
+            List {
                 if !reasoningOptions.isEmpty {
-                    reasoningSection
+                    Section("Reasoning effort") {
+                        ForEach(reasoningOptions, id: \.value) { option in
+                            Button { selectedReasoningEffort = option.value } label: {
+                                HStack {
+                                    Text(option.label)
+                                        .foregroundStyle(JazTheme.ink)
+                                    Spacer()
+                                    if isReasoningSelected(option.value) {
+                                        Image(systemName: "checkmark")
+                                            .font(.system(size: 13, weight: .bold))
+                                            .foregroundStyle(JazTheme.primary)
+                                    }
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
                 }
-                searchField
-                modelList
+
+                Section {
+                    if filtered.isEmpty {
+                        emptyState
+                    } else {
+                        ForEach(filtered) { suggestion in
+                            Button {
+                                selectedModel = suggestion.value == defaultModel ? "" : suggestion.value
+                                dismiss()
+                            } label: {
+                                modelRow(suggestion)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                } header: {
+                    Text(modelsSectionTitle)
+                } footer: {
+                    if !suggestions.isEmpty {
+                        Text("Tap a model to select it. Search by name, id, or description.")
+                    }
+                }
             }
+            .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
             .background(JazTheme.bg.ignoresSafeArea())
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search models")
+            .autocorrectionDisabled()
+            .textInputAutocapitalization(.never)
             .navigationTitle(navTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1151,160 +1164,79 @@ struct ModelPickerSheet: View {
                 }
             }
         }
-        .presentationDetents([.medium, .large])
+        .presentationDetents([.large])
         .presentationDragIndicator(.visible)
     }
 
     private var navTitle: String {
-        agent.isEmpty ? "Model" : "\(AgentCatalog.visual(for: agent).displayName) · Model"
+        agent.isEmpty ? "Model" : "Model · \(AgentCatalog.visual(for: agent).displayName)"
     }
 
-    private var reasoningSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Reasoning effort")
-                .font(JazFont.ui(11, weight: .semibold))
-                .foregroundStyle(JazTheme.ink3)
-                .textCase(.uppercase)
-                .padding(.horizontal, 16)
-                .padding(.top, 14)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    ForEach(reasoningOptions, id: \.value) { option in
-                        let isSelected = (option.value == selectedReasoningEffort)
-                            || (selectedReasoningEffort.isEmpty && option.value == "")
-                        Button {
-                            selectedReasoningEffort = option.value
-                        } label: {
-                            Text(option.label)
-                                .font(JazFont.ui(12, weight: .semibold))
-                                .foregroundStyle(isSelected ? JazTheme.onPrimary : JazTheme.ink2)
-                                .padding(.horizontal, 12)
-                                .frame(height: 30)
-                                .background(Capsule().fill(isSelected ? JazTheme.primary : JazTheme.surface2))
-                        }
-                        .buttonStyle(PressableButtonStyle())
-                    }
-                }
-                .padding(.horizontal, 16)
-            }
-        }
-        .padding(.bottom, 12)
+    private var modelsSectionTitle: String {
+        let total = suggestions.count
+        let visible = filtered.count
+        if total == 0 { return "Models" }
+        if visible == total { return "Models · \(total)" }
+        return "Models · \(visible) of \(total)"
     }
 
-    private var searchField: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(JazTheme.ink3)
-            TextField("Search models", text: $query)
-                .font(JazFont.ui(14))
-                .autocorrectionDisabled()
-                .textInputAutocapitalization(.never)
-                .focused($searchFocused)
-            if !query.isEmpty {
-                Button {
-                    query = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(JazTheme.ink3)
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(.horizontal, 14)
-        .frame(height: 40)
-        .background(Capsule().fill(JazTheme.surface))
-        .overlay(Capsule().strokeBorder(JazTheme.border, lineWidth: 0.5))
-        .padding(.horizontal, 16)
-        .padding(.bottom, 8)
+    private func isReasoningSelected(_ value: String) -> Bool {
+        if value.isEmpty { return selectedReasoningEffort.isEmpty }
+        return value == selectedReasoningEffort
+    }
+
+    private func isModelSelected(_ suggestion: ModelSuggestion) -> Bool {
+        selectedModel == suggestion.value || (selectedModel.isEmpty && suggestion.value == defaultModel)
     }
 
     @ViewBuilder
-    private var modelList: some View {
-        if filtered.isEmpty {
-            VStack(spacing: 10) {
-                Image(systemName: "cube.transparent")
-                    .font(.system(size: 22))
-                    .foregroundStyle(JazTheme.ink3)
-                Text(query.isEmpty ? "No models available" : "No matches")
-                    .font(JazFont.ui(14, weight: .semibold))
-                    .foregroundStyle(JazTheme.ink)
-                Text(query.isEmpty
-                    ? "This agent has no preset models — type a model id manually after closing this sheet."
-                    : "No models match \"\(query)\"")
-                    .font(JazFont.ui(12))
-                    .foregroundStyle(JazTheme.ink3)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 24)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .padding(.vertical, 40)
-        } else {
-            ScrollView {
-                LazyVStack(spacing: 4) {
-                    ForEach(filtered) { suggestion in
-                        Button {
-                            selectedModel = suggestion.value == defaultModel ? "" : suggestion.value
-                            dismiss()
-                        } label: {
-                            ModelPickerRow(
-                                suggestion: suggestion,
-                                selected: selectedModel == suggestion.value
-                                    || (selectedModel.isEmpty && suggestion.value == defaultModel)
-                            )
-                        }
-                        .buttonStyle(PressableButtonStyle())
-                    }
-                }
-                .padding(.horizontal, 16)
-                .padding(.bottom, 16)
-            }
-        }
-    }
-}
-
-private struct ModelPickerRow: View {
-    let suggestion: ModelSuggestion
-    let selected: Bool
-
-    var body: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
+    private func modelRow(_ suggestion: ModelSuggestion) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
                 Text(suggestion.label)
-                    .font(JazFont.ui(14, weight: .semibold))
+                    .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(JazTheme.ink)
+                Text(suggestion.value)
+                    .font(JazFont.mono(11))
+                    .foregroundStyle(JazTheme.ink3)
                     .lineLimit(1)
-                HStack(spacing: 6) {
-                    Text(suggestion.value)
-                        .font(JazFont.mono(10))
+                    .truncationMode(.middle)
+                if let description = suggestion.description, !description.isEmpty {
+                    Text(description)
+                        .font(.system(size: 12))
                         .foregroundStyle(JazTheme.ink3)
-                        .lineLimit(1)
-                    if let description = suggestion.description, !description.isEmpty {
-                        Text("·")
-                            .font(JazFont.ui(10))
-                            .foregroundStyle(JazTheme.ink3)
-                        Text(description)
-                            .font(JazFont.ui(10))
-                            .foregroundStyle(JazTheme.ink3)
-                            .lineLimit(1)
-                    }
+                        .lineLimit(2)
                 }
             }
             Spacer(minLength: 4)
-            if selected {
+            if isModelSelected(suggestion) {
                 Image(systemName: "checkmark")
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(JazTheme.onPrimary)
-                    .frame(width: 20, height: 20)
-                    .background(Circle().fill(JazTheme.primary))
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(JazTheme.primary)
+                    .padding(.top, 2)
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(selected ? JazTheme.primarySoft.opacity(0.35) : Color.clear)
-        )
+        .padding(.vertical, 2)
+        .contentShape(Rectangle())
+    }
+
+    private var emptyState: some View {
+        VStack(spacing: 8) {
+            Image(systemName: "cube.transparent")
+                .font(.system(size: 22))
+                .foregroundStyle(JazTheme.ink3)
+            Text(query.isEmpty ? "No models available" : "No matches")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(JazTheme.ink)
+            Text(query.isEmpty
+                ? "This agent has no preset models."
+                : "No models match \"\(query)\".")
+                .font(.system(size: 12))
+                .foregroundStyle(JazTheme.ink3)
+                .multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 20)
     }
 }
 
