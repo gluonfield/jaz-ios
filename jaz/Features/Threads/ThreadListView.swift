@@ -33,6 +33,10 @@ struct ThreadListView: View {
     @State private var threadSearchQuery = ""
     @FocusState private var threadSearchFocused: Bool
 
+    private var showCancelInSearchBar: Bool {
+        threadSearchFocused || !threadSearchQuery.isEmpty
+    }
+
     var body: some View {
         content
             .refreshable {
@@ -135,9 +139,6 @@ struct ThreadListView: View {
             }
             .padding(.horizontal, 16)
 
-            // Native-feeling bottom search bar — same visual weight as a
-            // UISearchBar (44pt tall, surface2 capsule, leading magnifier,
-            // trailing field-clear and slide-in Cancel button).
             HStack(spacing: 8) {
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass")
@@ -170,7 +171,7 @@ struct ThreadListView: View {
                 .frame(height: 44)
                 .background(Capsule().fill(JazTheme.surface2))
 
-                if threadSearchFocused || !threadSearchQuery.isEmpty {
+                if showCancelInSearchBar {
                     Button("Cancel") {
                         threadSearchQuery = ""
                         threadSearchFocused = false
@@ -181,8 +182,7 @@ struct ThreadListView: View {
                     .accessibilityLabel("Dismiss search")
                 }
             }
-            .animation(.easeOut(duration: 0.18), value: threadSearchFocused)
-            .animation(.easeOut(duration: 0.18), value: threadSearchQuery.isEmpty)
+            .animation(.easeOut(duration: 0.18), value: showCancelInSearchBar)
             .padding(.horizontal, 16)
         }
         .padding(.top, 8)
@@ -1344,8 +1344,6 @@ private struct ThreadRow: View {
                     .frame(width: 12)
             }
 
-            // Mirrors the frontend `RuntimeBadge` with `compact + showLogo`:
-            // a 15pt monochrome agent glyph anchored before the title.
             agentBadge
 
             VStack(alignment: .leading, spacing: 2) {

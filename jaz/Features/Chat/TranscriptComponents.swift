@@ -2891,8 +2891,6 @@ struct ChatComposer: View {
                         }
                     }
                 } label: {
-                    // Frontend `variant="ghost" size="md"` — no surface fill,
-                    // just the glyph + tap target.
                     Image(systemName: "plus")
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(JazTheme.ink2)
@@ -2931,7 +2929,6 @@ struct ChatComposer: View {
                 }
 
                 if showStopButton {
-                    // Mirrors `variant="primary" size="lg"` from the frontend stop button.
                     Button(action: onCancel) {
                         Image(systemName: stopping ? "ellipsis" : "square.fill")
                             .font(.system(size: 12, weight: .bold))
@@ -2943,7 +2940,6 @@ struct ChatComposer: View {
                     .disabled(stopping)
                     .accessibilityLabel(stopping ? "Stopping" : "Stop")
                 } else {
-                    // Mirrors `variant="primary" size="lg"` from the frontend send button.
                     Button(action: submitComposer) {
                         Image(systemName: running ? "text.badge.plus" : "arrow.up")
                             .font(.system(size: 15, weight: .bold))

@@ -837,10 +837,6 @@ struct ChatView: View {
                             .shadow(color: .black.opacity(0.18), radius: 12, y: 4)
                     }
                     .buttonStyle(PressableButtonStyle())
-                    // Anchor the arrow to the top edge of the composer pill:
-                    // safeAreaBar(.bottom) already pushes our content above
-                    // the dock, so a tiny breathing-room padding is all that
-                    // separates the arrow from the composer's top edge.
                     .padding(.bottom, 6)
                     .transition(.opacity.combined(with: .scale(scale: 0.85)))
                     .accessibilityLabel("Jump to latest message")
@@ -867,15 +863,19 @@ struct ChatView: View {
                 }
                 focusPendingMessageIfPossible(proxy: proxy, timeline: timeline, grouped: grouped)
             }
-            .onChange(of: activeFindIndex) { _, _ in
-                guard let id = activeMatchID else { return }
+            // Two observers: matchID changes when the active match moves to
+            // a different message; findIndex changes on Next/Prev even when
+            // multiple matches share the same message id. Both end the same
+            // way — re-anchor the active match in view.
+            .onChange(of: activeMatchID) { _, id in
+                guard let id else { return }
                 showScrollToBottom = false
                 withAnimation(.easeOut(duration: 0.18)) {
                     proxy.scrollTo(id, anchor: .center)
                 }
             }
-            .onChange(of: activeMatchID) { _, id in
-                guard let id else { return }
+            .onChange(of: activeFindIndex) { _, _ in
+                guard let id = activeMatchID else { return }
                 showScrollToBottom = false
                 withAnimation(.easeOut(duration: 0.18)) {
                     proxy.scrollTo(id, anchor: .center)
@@ -956,11 +956,7 @@ struct ChatView: View {
     }
 
     private func scrollToBottom(_ proxy: ScrollViewProxy, animated: Bool) {
-        // Don't pre-empt `showScrollToBottom` — the geometry observer flips
-        // it once the scroll actually lands at the bottom. If we set it to
-        // false here and the scroll fails for some reason, the user just
-        // sees the button vanish without anything happening, which was
-        // the bug we were hitting.
+        // Geometry observer clears the button once the scroll lands.
         transcriptNearBottom = true
         let action = {
             proxy.scrollTo(bottomAnchorID, anchor: .bottom)
@@ -970,13 +966,14 @@ struct ChatView: View {
         } else {
             DispatchQueue.main.async(execute: action)
         }
-        // Re-snap on the next runloop in case the content grew during the
-        // scroll (streaming tokens, composer dock height changes, keyboard
-        // appearance) and the first scrollTo undershot.
+        // If content grew mid-animation (streaming tokens, dock height
+        // changes, keyboard appearance), the first scrollTo can undershoot.
+        // Re-snap, but only if we still aren't at the bottom — otherwise
+        // we fight the geometry observer and cause `showScrollToBottom`
+        // to oscillate.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
-            withAnimation(.easeOut(duration: 0.18)) {
-                proxy.scrollTo(bottomAnchorID, anchor: .bottom)
-            }
+            guard !transcriptNearBottom else { return }
+            proxy.scrollTo(bottomAnchorID, anchor: .bottom)
         }
     }
 
@@ -2322,7 +2319,6 @@ private struct EmptyThreadView: View {
 }
 
 // MARK: - Token usage
-// Mirrors jaz/frontend/.../components/session/TokenStats.tsx.
 
 struct TokenUsageSheet: View {
     let usage: Usage?
@@ -2438,10 +2434,8 @@ struct TokenUsageSheet: View {
             (usage.contextTokens ?? 0) > 0
     }
 
-    // Mirrors `inputTokens(usage)` in jaz/frontend/.../lib/usageDaily.ts:
-    // raw `input_tokens` from the API includes cached + cache-write, so
-    // strip them out to show the net "fresh input" the user actually paid
-    // first-time prompt rates for.
+    // Net "fresh input" excludes the cache lines that show up in their own
+    // rows below — otherwise we'd double-count.
     private func computedInput(_ usage: Usage) -> Int {
         max(
             0,
@@ -2451,23 +2445,11 @@ struct TokenUsageSheet: View {
         )
     }
 
-    // Mirrors `totalUsageTokens(usage)` — sum the net input, both cache
-    // buckets, and output. Ignore the API's `total_tokens` field because
-    // providers compute it inconsistently.
     private func computedTotal(_ usage: Usage) -> Int {
         computedInput(usage)
             + (usage.cachedInputTokens ?? 0)
             + (usage.cachedWriteTokens ?? 0)
             + (usage.outputTokens ?? 0)
-    }
-
-    private func formatTokens(_ value: Int) -> String {
-        if value == 0 { return "0" }
-        if value < 1000 { return "\(value)" }
-        if value < 1_000_000 {
-            return String(format: "%.1fK", Double(value) / 1000)
-        }
-        return String(format: "%.2fM", Double(value) / 1_000_000)
     }
 }
 

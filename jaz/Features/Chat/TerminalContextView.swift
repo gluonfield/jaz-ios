@@ -173,10 +173,6 @@ private struct LiveTerminalConsole: View {
         }
     }
 
-    // Mirrors `TerminalPanel`'s toolbar from the frontend:
-    // `flex h-11 items-center gap-1.5 border-b border-border px-2.5`
-    // with a terminal glyph + cwd path + small icon buttons. No "Live"
-    // pill, no big colored circles.
     private var header: some View {
         HStack(spacing: 6) {
             Image(systemName: "terminal")
@@ -190,7 +186,7 @@ private struct LiveTerminalConsole: View {
                 .truncationMode(.middle)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-            terminalButton(systemImage: status == .connecting ? "arrow.clockwise" : "arrow.clockwise", label: "Restart terminal", disabled: !canOpenTerminal, spinning: status == .connecting) {
+            terminalButton(systemImage: "arrow.clockwise", label: "Restart terminal", disabled: !canOpenTerminal, spinning: status == .connecting) {
                 restart()
             }
             terminalButton(systemImage: copied ? "checkmark" : "doc.on.doc", label: copied ? "Copied terminal output" : "Copy terminal output", disabled: output.isEmpty) {
@@ -485,21 +481,6 @@ private struct LiveTerminalConsole: View {
             }
         }
         return true
-    }
-}
-
-private struct TerminalStatusBadge: View {
-    var status: LiveTerminalStatus
-
-    var body: some View {
-        Text(status.label)
-            .font(JazFont.mono(10, weight: .medium))
-            .foregroundStyle(status.tint)
-            .monospacedDigit()
-            .lineLimit(1)
-            .padding(.horizontal, 7)
-            .frame(height: 22)
-            .background(Capsule().fill(status.tint.opacity(0.13)))
     }
 }
 
@@ -835,39 +816,6 @@ private enum TerminalPayloadParser {
             of: #"^(command\s+-v|npx\s|npm\s|bun\s|go\s|git\s|python3?\s|tidy\s|wc\s|rg\s|xcodebuild\s|swift\s)"#,
             options: [.regularExpression, .caseInsensitive]
         ) != nil
-    }
-}
-
-private struct TerminalSummary: View {
-    var entries: [TerminalEntry]
-
-    private var runningCount: Int {
-        entries.filter { $0.status == .running }.count
-    }
-
-    private var commandCount: Int {
-        entries.filter(\.commandLike).count
-    }
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "terminal")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(JazTheme.primary)
-            Text("\(entries.count) recent run\(entries.count == 1 ? "" : "s")")
-                .font(JazFont.ui(13, weight: .semibold))
-                .foregroundStyle(JazTheme.ink)
-            if commandCount > 0 {
-                TerminalPill(text: "\(commandCount) command\(commandCount == 1 ? "" : "s")", tint: JazTheme.accent)
-            }
-            if runningCount > 0 {
-                TerminalPill(text: "\(runningCount) running", tint: JazTheme.running)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 12)
-        .frame(height: 40)
-        .jazPanelBackground(cornerRadius: JazTheme.radiusControl)
     }
 }
 

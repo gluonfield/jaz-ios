@@ -968,87 +968,6 @@ private struct ThreadProgressIcon: View {
     }
 }
 
-private struct RuntimeSection: View {
-    var session: JazSession
-    var acpState: String?
-    var acpModes: ACPModeState?
-
-    var body: some View {
-        ContextSection(title: "Runtime") {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 8) {
-                    StatusDot(status: session.status, error: session.error)
-                    RuntimeBadge(session: session)
-                    ACPStateModeBadge(state: acpState, modes: acpModes)
-                    Text(session.status.capitalized)
-                        .font(JazFont.ui(13, weight: .medium))
-                        .foregroundStyle(JazTheme.ink2)
-                    Spacer()
-                    Text(RelativeTime.string(from: session.lastAttentionAt))
-                        .font(JazFont.mono(11))
-                        .foregroundStyle(JazTheme.ink3)
-                }
-                InfoRow(label: "Model", value: [session.modelProvider, session.model].compactMap { $0 }.joined(separator: " / "))
-                InfoRow(label: "Reasoning", value: session.reasoningEffort ?? "")
-                InfoRow(label: "Directory", value: session.runtimeRef?.cwd ?? session.runtimeRef?.projectPath ?? "")
-            }
-        }
-    }
-}
-
-private struct UsageSection: View {
-    var session: JazSession
-    var usage: Usage
-
-    private var summary: UsageSummary {
-        UsageSummary(usage: usage, session: session)
-    }
-
-    var body: some View {
-        ContextSection(title: "Tokens") {
-            VStack(alignment: .leading, spacing: 9) {
-                StatGrid(items: statItems)
-                if summary.context > 0 {
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text("Context")
-                                .font(JazFont.ui(12))
-                                .foregroundStyle(JazTheme.ink3)
-                            Spacer()
-                            Text(summary.contextLabel)
-                                .font(JazFont.mono(12))
-                                .foregroundStyle(JazTheme.ink)
-                        }
-                        if let percent = summary.contextPercent {
-                            ProgressView(value: percent, total: 1)
-                                .tint(JazTheme.primary)
-                            Text("\(Int((percent * 100).rounded()))% of window")
-                                .font(JazFont.mono(11))
-                                .foregroundStyle(JazTheme.ink3)
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private var statItems: [(String, String)] {
-        var items = [
-            ("Input", formatTokens(summary.input)),
-            ("Output", formatTokens(summary.output)),
-            ("Cached", formatTokens(summary.cached)),
-        ]
-        if summary.cacheWrite > 0 {
-            items.append(("Cache write", formatTokens(summary.cacheWrite)))
-        }
-        if summary.reasoning > 0 {
-            items.append(("Reasoning", formatTokens(summary.reasoning)))
-        }
-        items.append(("Total", formatTokens(summary.total)))
-        return items
-    }
-}
-
 private struct ThreadManageSection: View {
     var session: JazSession
     var archiveBusy: Bool
@@ -1974,9 +1893,6 @@ private struct FilePreview: View {
     }
 }
 
-// Mirrors the frontend's `SectionHeader`:
-// `text-[11px] font-medium tracking-wide text-ink-3 uppercase` — bare text,
-// no leading icon (the frontend never decorates section headers).
 private struct ContextSection<Content: View>: View {
     var title: String
     @ViewBuilder var content: Content

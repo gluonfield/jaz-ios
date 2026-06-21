@@ -92,13 +92,6 @@ struct NewChatView: View {
             ?? NewChatModelCatalog.reasoningEfforts
     }
 
-    private var reasoningEffortLabel: String {
-        let value = effectiveReasoningEffort
-        guard !value.isEmpty else { return "Default" }
-        return reasoningEffortOptions.first { $0.value == value }?.label
-            ?? NewChatModelCatalog.reasoningLabel(for: value)
-    }
-
     var body: some View {
         emptyTranscript
             .background(JazTheme.bg.ignoresSafeArea())
@@ -811,17 +804,9 @@ private enum NewChatModelCatalog {
 }
 
 // MARK: - Agent iconography
-//
-// Mirrors the frontend's `AgentLogo` (jaz/frontend/.../components/acp/AgentLogo.tsx):
-// the real brand SVGs ship as template image assets in Assets.xcassets
-// (`AgentLogo-{claude,codex,grok,opencode}`) and render monochrome via the
-// current `foregroundStyle`. Unknown agents fall back to an SF Symbol.
 
 struct AgentVisual {
-    /// Image asset name for the brand SVG, or nil if this agent has no known logo.
     let assetName: String?
-    /// SF Symbol fallback used when no brand asset exists.
-    let fallbackSymbol: String
     let displayName: String
 
     var hasAssetLogo: Bool { assetName != nil }
@@ -829,17 +814,16 @@ struct AgentVisual {
 
 enum AgentCatalog {
     static let supportedAgents = ["claude", "codex", "grok", "opencode"]
+    static let fallbackSymbol = "cpu"
 
     static func visual(for agent: String) -> AgentVisual {
         let key = canonical(agent)
         return AgentVisual(
             assetName: assetName(for: key),
-            fallbackSymbol: fallbackSymbol(for: key),
             displayName: displayName(for: key, raw: agent)
         )
     }
 
-    /// Frontend maps "openai" → "codex", "xai" → "grok", "claude-code" → "claude".
     static func canonical(_ agent: String) -> String {
         switch agent.lowercased() {
         case "claude-code", "anthropic": return "claude"
@@ -869,15 +853,11 @@ enum AgentCatalog {
         }
     }
 
-    private static func fallbackSymbol(for key: String) -> String {
-        "cpu"
-    }
-
-    /// Per-mark optical sizing, mirroring `SIZES` in the frontend's AgentLogo.tsx
-    /// so the four glyphs read at the same visual weight.
-    static func opticalScale(for agent: String) -> CGFloat {
-        switch canonical(agent) {
-        case "claude": return 1.0          // base = 18
+    // Per-mark optical sizing so the four glyphs read at the same visual
+    // weight — mirrors `SIZES` in AgentLogo.tsx.
+    static func opticalScale(forCanonical key: String) -> CGFloat {
+        switch key {
+        case "claude": return 1.0
         case "codex": return 17.0 / 18.0
         case "grok": return 16.0 / 18.0
         case "opencode": return 15.0 / 18.0
@@ -886,25 +866,21 @@ enum AgentCatalog {
     }
 }
 
-/// Renders an agent's brand mark from the asset catalog if available, or an
-/// SF Symbol fallback otherwise. The size argument is the *Claude-equivalent*
-/// size; other agents are nudged via `AgentCatalog.opticalScale` so all four
-/// read at the same visual weight (mirrors the frontend's `SIZES` table).
 struct AgentLogoView: View {
     let agent: String
     var size: CGFloat = 16
 
     var body: some View {
-        let visual = AgentCatalog.visual(for: agent)
-        let scaled = size * AgentCatalog.opticalScale(for: agent)
-        if let asset = visual.assetName {
+        let key = AgentCatalog.canonical(agent)
+        let scaled = size * AgentCatalog.opticalScale(forCanonical: key)
+        if let asset = AgentCatalog.visual(for: agent).assetName {
             Image(asset)
                 .renderingMode(.template)
                 .resizable()
                 .scaledToFit()
                 .frame(width: scaled, height: scaled)
         } else {
-            Image(systemName: visual.fallbackSymbol)
+            Image(systemName: AgentCatalog.fallbackSymbol)
                 .font(.system(size: scaled * 0.85, weight: .semibold))
         }
     }
