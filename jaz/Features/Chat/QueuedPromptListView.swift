@@ -305,8 +305,8 @@ private struct QueuedPromptRow: View {
                         Label("Steer", systemImage: "arrow.turn.down.right")
                             .font(JazFont.ui(11, weight: .semibold))
                             .foregroundStyle(JazTheme.primary)
-                            .padding(.horizontal, 8)
-                            .frame(minHeight: 40)
+                            .padding(.horizontal, 9)
+                            .frame(height: 26)
                             .background(Capsule().fill(JazTheme.primarySoft))
                     }
                     .buttonStyle(PressableButtonStyle())
