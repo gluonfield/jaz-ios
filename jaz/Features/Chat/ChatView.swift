@@ -204,7 +204,6 @@ struct ChatView: View {
             loading = true
             await sessionStore.loadThread(id: sessionID)
             loading = false
-            notifyLoadedSessionErrors()
             consumePendingMessageFocus()
             if let pending = navigation.takePendingMessage(for: sessionID) {
                 streams.sendMessage(
@@ -216,9 +215,6 @@ struct ChatView: View {
             } else if navigation.takePendingVoice(for: sessionID), voiceAvailable {
                 voiceMode = true
             }
-        }
-        .onChange(of: loadedSessionErrorSignature) { _, _ in
-            notifyLoadedSessionErrors()
         }
         .onChange(of: navigation.messageFocusRequests[sessionID]?.token) { _, _ in
             consumePendingMessageFocus()
@@ -255,24 +251,6 @@ struct ChatView: View {
         let runtime = session.runtime.lowercased()
         let runtimeType = session.runtimeRef?.type.lowercased()
         return runtime != "acp" && runtimeType != "acp"
-    }
-
-    private var loadedSessionErrorSignature: String {
-        guard let detail else { return "" }
-        var parts = detail.events.compactMap { event -> String? in
-            guard let message = event.acp?.error?.trimmed, !message.isEmpty else { return nil }
-            return "\(event.acp?.id ?? event.sessionID):\(message)"
-        }
-        if let snapshot = detail.ownACPSnapshot,
-           let message = snapshot.error?.trimmed,
-           !message.isEmpty {
-            parts.append("\(snapshot.id):\(message)")
-        }
-        parts += detail.acpChildren.compactMap { snapshot -> String? in
-            guard let message = snapshot.error?.trimmed, !message.isEmpty else { return nil }
-            return "\(snapshot.id):\(message)"
-        }
-        return parts.joined(separator: "|")
     }
 
     private var composerDock: some View {
@@ -1173,59 +1151,6 @@ struct ChatView: View {
             .filter { !$0.isEmpty }
         let context = parts.joined(separator: " / ")
         return context.isEmpty ? nil : context
-    }
-
-    private func notifyLoadedSessionErrors() {
-        guard let detail else { return }
-        // Inline `ErrorNotice` at the bottom of the transcript already shows
-        // the same message. Skip the toast unless the user has scrolled
-        // away from the bottom — otherwise it just stacks on top of the
-        // notice they can already read.
-        guard !transcriptNearBottom else { return }
-        for event in detail.events {
-            guard let message = event.acp?.error?.trimmed, !message.isEmpty else { continue }
-            let subject = event.acp?.id.trimmed.isEmpty == false ? event.acp?.id.trimmed ?? sessionID : sessionID
-            toastStore.show(
-                message,
-                style: .danger,
-                context: acpErrorContext(event.acp),
-                dedupeKey: "critical:\(sessionID):\(subject):\(message)"
-            )
-        }
-        if let snapshot = detail.ownACPSnapshot {
-            notifySnapshotError(snapshot)
-        }
-        for snapshot in detail.acpChildren {
-            notifySnapshotError(snapshot)
-        }
-    }
-
-    private func notifySnapshotError(_ snapshot: ACPJobSnapshot) {
-        guard let message = snapshot.error?.trimmed, !message.isEmpty else { return }
-        toastStore.show(
-            message,
-            style: .danger,
-            context: snapshotErrorContext(snapshot),
-            dedupeKey: "critical:\(sessionID):\(snapshot.id):\(message)"
-        )
-    }
-
-    private func acpErrorContext(_ acp: ACPEvent?) -> String? {
-        for value in [acp?.title, acp?.agent] {
-            if let text = value?.trimmed, !text.isEmpty {
-                return text
-            }
-        }
-        return nil
-    }
-
-    private func snapshotErrorContext(_ snapshot: ACPJobSnapshot) -> String? {
-        for value in [snapshot.title, snapshot.acpAgent] {
-            if let text = value?.trimmed, !text.isEmpty {
-                return text
-            }
-        }
-        return nil
     }
 
     private func turnSections(for turn: TimelineTurn, timeline: TimelineBuild, active: Bool, findActive: Bool) -> [TurnSection] {
