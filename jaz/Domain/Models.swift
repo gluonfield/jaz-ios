@@ -39,11 +39,13 @@ struct Usage: Codable, Hashable, Sendable {
 }
 
 struct QueuedMessage: Codable, Hashable, Sendable {
+    var id: String?
     var text: String
     var attachmentIDs: [String]?
     var planRequested: Bool?
 
     enum CodingKeys: String, CodingKey {
+        case id
         case text
         case attachmentIDs = "attachment_ids"
         case planRequested = "plan_requested"
@@ -58,6 +60,7 @@ extension QueuedMessage {
             .map(\.trimmed)
             .filter { !$0.isEmpty }
         return QueuedMessage(
+            id: id,
             text: trimmedText,
             attachmentIDs: normalizedAttachmentIDs.isEmpty ? nil : normalizedAttachmentIDs,
             planRequested: planRequested == true ? true : nil
@@ -69,33 +72,34 @@ extension QueuedMessage {
     }
 }
 
+// Mirrors backend `queueRequest` in jaz/backend/.../internal/server/queue.go.
+// Backend ops are `append | delete | edit | reorder | steer`. `delete`/`edit`/
+// `steer` target a queued message by `id`; `reorder` sends the full ordered
+// `ids` array.
 struct QueueMutationRequest: Encodable, Sendable {
     var op: String
+    var id: String?
+    var ids: [String]?
     var message: QueuedMessage?
-    var index: Int?
-    var from: Int?
-    var to: Int?
-    var expected: String?
-    var messages: [QueuedMessage]?
 
     static func append(_ message: QueuedMessage) -> QueueMutationRequest {
         QueueMutationRequest(op: "append", message: message)
     }
 
-    static func delete(index: Int, expected: String?) -> QueueMutationRequest {
-        QueueMutationRequest(op: "delete", index: index, expected: expected)
+    static func delete(id: String) -> QueueMutationRequest {
+        QueueMutationRequest(op: "delete", id: id)
     }
 
-    static func edit(index: Int, text: String, expected: String?) -> QueueMutationRequest {
-        QueueMutationRequest(op: "edit", message: QueuedMessage(text: text), index: index, expected: expected)
+    static func edit(id: String, text: String) -> QueueMutationRequest {
+        QueueMutationRequest(op: "edit", id: id, message: QueuedMessage(text: text))
     }
 
-    static func move(from: Int, to: Int, expected: String?) -> QueueMutationRequest {
-        QueueMutationRequest(op: "move", from: from, to: to, expected: expected)
+    static func reorder(ids: [String]) -> QueueMutationRequest {
+        QueueMutationRequest(op: "reorder", ids: ids)
     }
 
-    static func steer(index: Int, expected: String?) -> QueueMutationRequest {
-        QueueMutationRequest(op: "steer", index: index, expected: expected)
+    static func steer(id: String) -> QueueMutationRequest {
+        QueueMutationRequest(op: "steer", id: id)
     }
 }
 

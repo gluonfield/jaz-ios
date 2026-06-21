@@ -333,10 +333,12 @@ final class SessionStore {
 
     func deleteQueuedPrompt(sessionID: String, index: Int) async -> String? {
         let prompts = queuedMessages(for: sessionID)
-        guard prompts.indices.contains(index) else { return nil }
+        guard prompts.indices.contains(index),
+              let id = prompts[index].id, !id.isEmpty
+        else { return nil }
         return await mutateQueue(
             sessionID: sessionID,
-            mutation: .delete(index: index, expected: prompts[index].text),
+            mutation: .delete(id: id),
             optimistic: prompts.enumerated().compactMap { $0.offset == index ? nil : $0.element }
         )
     }
@@ -345,12 +347,13 @@ final class SessionStore {
         let trimmed = text.trimmed
         guard !trimmed.isEmpty else { return nil }
         var prompts = queuedMessages(for: sessionID)
-        guard prompts.indices.contains(index) else { return nil }
-        let expected = prompts[index].text
+        guard prompts.indices.contains(index),
+              let id = prompts[index].id, !id.isEmpty
+        else { return nil }
         prompts[index].text = trimmed
         return await mutateQueue(
             sessionID: sessionID,
-            mutation: .edit(index: index, text: trimmed, expected: expected),
+            mutation: .edit(id: id, text: trimmed),
             optimistic: prompts
         )
     }
@@ -361,23 +364,26 @@ final class SessionStore {
               prompts.indices.contains(to),
               from != to
         else { return nil }
-        let expected = prompts[from].text
         let prompt = prompts.remove(at: from)
         prompts.insert(prompt, at: to)
+        let ids = prompts.compactMap(\.id)
+        guard ids.count == prompts.count else { return nil }
         return await mutateQueue(
             sessionID: sessionID,
-            mutation: .move(from: from, to: to, expected: expected),
+            mutation: .reorder(ids: ids),
             optimistic: prompts
         )
     }
 
     func steerQueuedPrompt(sessionID: String, index: Int) async -> String? {
         let prompts = queuedMessages(for: sessionID)
-        guard prompts.indices.contains(index) else { return nil }
+        guard prompts.indices.contains(index),
+              let id = prompts[index].id, !id.isEmpty
+        else { return nil }
         let optimistic = prompts.enumerated().compactMap { $0.offset == index ? nil : $0.element }
         let result = await mutateQueue(
             sessionID: sessionID,
-            mutation: .steer(index: index, expected: prompts[index].text),
+            mutation: .steer(id: id),
             optimistic: optimistic
         )
         if result == nil {
