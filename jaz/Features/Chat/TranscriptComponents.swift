@@ -2891,11 +2891,13 @@ struct ChatComposer: View {
                         }
                     }
                 } label: {
+                    // Frontend `variant="ghost" size="md"` — no surface fill,
+                    // just the glyph + tap target.
                     Image(systemName: "plus")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(JazTheme.ink)
-                        .frame(width: 28, height: 28)
-                        .background(Circle().fill(JazTheme.surface2))
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(JazTheme.ink2)
+                        .frame(width: 30, height: 30)
+                        .contentShape(Rectangle())
                 }
                 .menuStyle(.button)
                 .accessibilityLabel("Composer options")
