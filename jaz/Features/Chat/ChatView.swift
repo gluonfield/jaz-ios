@@ -863,7 +863,7 @@ struct ChatView: View {
                             .shadow(color: .black.opacity(0.18), radius: 12, y: 4)
                     }
                     .buttonStyle(PressableButtonStyle())
-                    .padding(.bottom, max(composerDockHeight, 0) + 10)
+                    .padding(.bottom, max(composerDockHeight, 0) - 4)
                     .transition(.opacity.combined(with: .scale(scale: 0.85)))
                     .accessibilityLabel("Jump to latest message")
                 }
