@@ -403,6 +403,15 @@ final class StreamCoordinator {
 
     private func notifySessionEventError(_ event: SessionEvent, sessionID: String) {
         guard let message = event.acp?.error?.trimmed, !message.isEmpty else { return }
+        // Reconnect noise — these recover automatically via the subscribe
+        // loop's backoff. The inline `ErrorNotice` in the transcript still
+        // surfaces them; no need to toast.
+        if Self.isTransientStreamError(message) {
+            let state = event.acp?.state.trimmed.lowercased() ?? ""
+            if state != "failed" && state != "cancelled" {
+                return
+            }
+        }
         let acpID = event.acp?.id.trimmed
         let subject = acpID?.isEmpty == false ? acpID ?? sessionID : sessionID
         notifyCriticalError(
@@ -411,6 +420,18 @@ final class StreamCoordinator {
             context: eventErrorContext(event.acp),
             dedupeSubject: subject
         )
+    }
+
+    private static let transientErrorSubstrings: [String] = [
+        "json-rpc", "json rpc", "jsonrpc",
+        "connection closed", "connection reset", "connection refused",
+        "websocket closed", "socket closed", "stream closed",
+        "broken pipe", "eof",
+    ]
+
+    private static func isTransientStreamError(_ message: String) -> Bool {
+        let lower = message.lowercased()
+        return transientErrorSubstrings.contains { lower.contains($0) }
     }
 
     private func notifyCriticalError(
