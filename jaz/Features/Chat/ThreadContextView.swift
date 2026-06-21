@@ -142,17 +142,6 @@ struct ThreadContextView: View {
                     ThreadProgressSection(progress: progressSurface, working: running)
                 }
 
-                if let session {
-                    RuntimeSection(
-                        session: session,
-                        acpState: sessionStore.details[sessionID]?.acpState,
-                        acpModes: sessionStore.details[sessionID]?.acpModes
-                    )
-                    if let usage = session.usage, UsageSummary.hasData(usage) {
-                        UsageSection(session: session, usage: usage)
-                    }
-                }
-
                 RepoOverviewSection(
                     session: session,
                     repo: repoInfo,
@@ -847,7 +836,7 @@ private struct ThreadProgressSection: View {
     }
 
     var body: some View {
-        ContextSection(title: progress.title, systemImage: "checklist") {
+        ContextSection(title: progress.title) {
             VStack(alignment: .leading, spacing: 10) {
                 Button {
                     withAnimation(.easeOut(duration: 0.16)) {
@@ -985,7 +974,7 @@ private struct RuntimeSection: View {
     var acpModes: ACPModeState?
 
     var body: some View {
-        ContextSection(title: "Runtime", systemImage: "cpu") {
+        ContextSection(title: "Runtime") {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
                     StatusDot(status: session.status, error: session.error)
@@ -1016,7 +1005,7 @@ private struct UsageSection: View {
     }
 
     var body: some View {
-        ContextSection(title: "Tokens", systemImage: "chart.bar") {
+        ContextSection(title: "Tokens") {
             VStack(alignment: .leading, spacing: 9) {
                 StatGrid(items: statItems)
                 if summary.context > 0 {
@@ -1082,7 +1071,7 @@ private struct ThreadManageSection: View {
     }
 
     var body: some View {
-        ContextSection(title: "Manage", systemImage: "slider.horizontal.3") {
+        ContextSection(title: "Manage") {
             VStack(alignment: .leading, spacing: 9) {
                 if !archived {
                     ManageActionButton(
@@ -1213,7 +1202,7 @@ private struct RepoOverviewSection: View {
     var openURL: (URL) -> Void
 
     var body: some View {
-        ContextSection(title: "Repository", systemImage: "folder.badge.gearshape") {
+        ContextSection(title: "Repository") {
             if loading && repo == nil {
                 SkeletonRows(count: 3)
             } else if let repo, repo.git || repo.worktreeMissing == true {
@@ -1985,23 +1974,19 @@ private struct FilePreview: View {
     }
 }
 
+// Mirrors the frontend's `SectionHeader`:
+// `text-[11px] font-medium tracking-wide text-ink-3 uppercase` — bare text,
+// no leading icon (the frontend never decorates section headers).
 private struct ContextSection<Content: View>: View {
     var title: String
-    var systemImage: String
     @ViewBuilder var content: Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 11) {
-            HStack(spacing: 7) {
-                Image(systemName: systemImage)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(JazTheme.primary)
-                    .frame(width: 16)
-                Text(title)
-                    .font(JazFont.ui(12, weight: .semibold))
-                    .foregroundStyle(JazTheme.ink)
-                Spacer()
-            }
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title.uppercased())
+                .font(JazFont.ui(11, weight: .medium))
+                .tracking(0.6)
+                .foregroundStyle(JazTheme.ink3)
             content
         }
         .padding(12)
