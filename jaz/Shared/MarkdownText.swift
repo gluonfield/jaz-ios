@@ -221,7 +221,15 @@ private enum MarkdownBlockParser {
         var codeLines: [String] = []
         var codeLanguage: String?
         var inFence = false
-        let extractedFootnotes = extractFootnotes(from: text.components(separatedBy: .newlines))
+        // Footnotes always involve a `[^` marker. When the document has none —
+        // the common case for chat prose — extractFootnotes is a no-op that just
+        // copies every line back, so skip its full-document scan entirely.
+        let extractedFootnotes: (lines: [String], definitions: [ExtractedFootnote], referenceNumbers: [String: Int])
+        if text.contains("[^") {
+            extractedFootnotes = extractFootnotes(from: text.components(separatedBy: .newlines))
+        } else {
+            extractedFootnotes = (lines: text.components(separatedBy: .newlines), definitions: [], referenceNumbers: [:])
+        }
         let lines = extractedFootnotes.lines
         let footnoteReferences = extractedFootnotes.referenceNumbers
         var index = 0
