@@ -23,6 +23,14 @@ final class NavigationStore {
 
     var route: Route?
     var quickSwitcherPresented = false
+
+    /// The session currently shown in the detail pane, if any. Canonical home
+    /// for the route-unwrap that the thread lists used to each re-implement.
+    var selectedSessionID: String? {
+        if case let .session(selected) = route { return selected }
+        return nil
+    }
+
     var messageFocusRequests: [String: PendingMessageFocus] = [:]
     private var pendingVoiceSessions: Set<String> = []
     private var pendingMessages: [String: PendingThreadMessage] = [:]

@@ -235,7 +235,7 @@ struct ThreadListView: View {
                 .buttonStyle(.plain)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if searchActive && filteredSessionItems.isEmpty && !threadSearchStateVisible {
+        } else if search.isActive && search.filteredItems.isEmpty && !search.stateVisible {
             SearchEmptyState(query: threadSearchQuery) {
                 threadSearchQuery = ""
             }
@@ -246,13 +246,13 @@ struct ThreadListView: View {
                 let projectKeys = sections.compactMap { section in
                     section.kind == .project ? section.key : nil
                 }
-                let shortcutByID = shortcutMap(for: sections.flatMap(\.items))
+                let shortcutByID = threadShortcutMap(for: sections.flatMap(\.items))
                 LazyVStack(alignment: .leading, spacing: 18) {
                     ForEach(sections) { section in
                         ThreadSectionView(
                             section: section,
                             title: title(for: section),
-                            selectedID: selectedSessionID,
+                            selectedID: navigation.selectedSessionID,
                             shortcutByID: shortcutByID,
                             canMoveUp: projectCanMove(section, in: projectKeys, direction: .up),
                             canMoveDown: projectCanMove(section, in: projectKeys, direction: .down),
@@ -274,14 +274,14 @@ struct ThreadListView: View {
                         )
                     }
 
-                    if threadSearchStateVisible {
+                    if search.stateVisible {
                         ThreadSearchResultsSection(
-                            results: currentThreadSearchResults,
+                            results: search.remoteResults,
                             query: threadSearchQuery.trimmed,
-                            isSearching: threadSearchIsSearching,
-                            unavailable: threadSearchUnavailable,
-                            error: threadSearchError,
-                            selectedID: selectedSessionID
+                            isSearching: search.isSearching,
+                            unavailable: search.unavailable,
+                            error: search.error,
+                            selectedID: navigation.selectedSessionID
                         ) { result in
                             navigation.selectSession(result.threadID, messageSeq: result.messageSeq)
                         }
@@ -293,68 +293,24 @@ struct ThreadListView: View {
         }
     }
 
-    private var selectedSessionID: String? {
-        if case let .session(selected) = navigation.route {
-            return selected
-        }
-        return nil
+    private var search: ThreadSearchPresentation {
+        ThreadSearchPresentation(
+            query: threadSearchQuery,
+            store: threadSearch,
+            sessionItems: sessionStore.sessionItems,
+            projects: sessionStore.projects
+        )
     }
 
     private var displaySections: [SessionDisplaySection] {
-        let expandedKeys = searchActive
-            ? Set(filteredSessionItems.map(sectionKey))
+        let expandedKeys = search.isActive
+            ? Set(search.filteredItems.map(sectionKey))
             : expandedSections
         return SessionGrouping.displaySections(
-            from: filteredSessionItems,
+            from: search.filteredItems,
             projects: sessionStore.projects,
             expandedKeys: expandedKeys
         )
-    }
-
-    private var filteredSessionItems: [SessionListItem] {
-        SessionGrouping.filterItems(
-            sessionStore.sessionItems,
-            projects: sessionStore.projects,
-            query: threadSearchQuery
-        )
-    }
-
-    private var threadSearchResultCount: Int {
-        filteredSessionItems.count + currentThreadSearchResults.count
-    }
-
-    private var currentThreadSearchResults: [ThreadSearchResult] {
-        guard threadSearchMatchesQuery else { return [] }
-        return threadSearch.results
-    }
-
-    private var threadSearchStateVisible: Bool {
-        guard threadSearchMatchesQuery else { return false }
-        return threadSearch.isSearching ||
-            threadSearch.unavailable ||
-            threadSearch.error != nil ||
-            !threadSearch.results.isEmpty
-    }
-
-    private var threadSearchIsSearching: Bool {
-        threadSearchMatchesQuery && threadSearch.isSearching
-    }
-
-    private var threadSearchUnavailable: Bool {
-        threadSearchMatchesQuery && threadSearch.unavailable
-    }
-
-    private var threadSearchError: String? {
-        threadSearchMatchesQuery ? threadSearch.error : nil
-    }
-
-    private var threadSearchMatchesQuery: Bool {
-        let trimmed = threadSearchQuery.trimmed
-        return trimmed.count >= 2 && threadSearch.query == trimmed
-    }
-
-    private var searchActive: Bool {
-        !threadSearchQuery.trimmed.isEmpty
     }
 
     private func sectionKey(for item: SessionListItem) -> String {
@@ -364,12 +320,6 @@ struct ThreadListView: View {
               sessionStore.projects.contains(where: { $0.path == path })
         else { return "ungrouped" }
         return path
-    }
-
-    private func shortcutMap(for items: [SessionListItem]) -> [String: Int] {
-        Dictionary(uniqueKeysWithValues: items.prefix(9).enumerated().map { offset, item in
-            (item.session.id, offset + 1)
-        })
     }
 
     private func title(for section: SessionDisplaySection) -> String? {
@@ -428,7 +378,7 @@ struct AllThreadsView: View {
                 ThreadSearchBar(
                     query: $threadSearchQuery,
                     focused: $threadSearchFocused,
-                    resultCount: threadSearchResultCount,
+                    resultCount: search.resultCount,
                     totalCount: sessionStore.sessionItems.count,
                     placeholder: "Search all threads"
                 )
@@ -547,7 +497,7 @@ struct AllThreadsView: View {
             }
             .padding(24)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if searchActive && filteredSessionItems.isEmpty && !threadSearchStateVisible {
+        } else if search.isActive && search.filteredItems.isEmpty && !search.stateVisible {
             SearchEmptyState(query: threadSearchQuery) {
                 threadSearchQuery = ""
                 threadSearchFocused = true
@@ -555,14 +505,15 @@ struct AllThreadsView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ScrollView {
-                let shortcutByID = shortcutMap(for: filteredSessionItems)
+                let filteredItems = search.filteredItems
+                let shortcutByID = threadShortcutMap(for: filteredItems)
                 LazyVStack(alignment: .leading, spacing: 12) {
-                    if !filteredSessionItems.isEmpty {
+                    if !filteredItems.isEmpty {
                         LazyVStack(alignment: .leading, spacing: 5) {
-                            ForEach(filteredSessionItems) { item in
+                            ForEach(filteredItems) { item in
                                 ThreadRow(
                                     item: item,
-                                    selected: selectedSessionID == item.session.id,
+                                    selected: navigation.selectedSessionID == item.session.id,
                                     shortcutIndex: shortcutByID[item.session.id]
                                 ) {
                                     navigation.selectSession(item.session.id)
@@ -571,14 +522,14 @@ struct AllThreadsView: View {
                         }
                     }
 
-                    if threadSearchStateVisible {
+                    if search.stateVisible {
                         ThreadSearchResultsSection(
-                            results: currentThreadSearchResults,
+                            results: search.remoteResults,
                             query: threadSearchQuery.trimmed,
-                            isSearching: threadSearchIsSearching,
-                            unavailable: threadSearchUnavailable,
-                            error: threadSearchError,
-                            selectedID: selectedSessionID
+                            isSearching: search.isSearching,
+                            unavailable: search.unavailable,
+                            error: search.error,
+                            selectedID: navigation.selectedSessionID
                         ) { result in
                             navigation.selectSession(result.threadID, messageSeq: result.messageSeq)
                         }
@@ -595,76 +546,26 @@ struct AllThreadsView: View {
         }
     }
 
-    private var selectedSessionID: String? {
-        if case let .session(selected) = navigation.route {
-            return selected
-        }
-        return nil
+    private var search: ThreadSearchPresentation {
+        ThreadSearchPresentation(
+            query: threadSearchQuery,
+            store: threadSearch,
+            sessionItems: sessionStore.sessionItems,
+            projects: sessionStore.projects
+        )
     }
 
     private var countLabel: String {
         if sessionStore.isLoadingSessions && sessionStore.sessionItems.isEmpty {
             return "Loading"
         }
-        if searchActive {
-            let count = threadSearchResultCount
+        if search.isActive {
+            let count = search.resultCount
             return "\(count) \(count == 1 ? "match" : "matches")"
         }
-        let count = filteredSessionItems.count
+        let count = search.filteredItems.count
         let suffix = "thread"
         return "\(count) \(count == 1 ? suffix : "\(suffix)s")"
-    }
-
-    private var filteredSessionItems: [SessionListItem] {
-        SessionGrouping.filterItems(
-            sessionStore.sessionItems,
-            projects: sessionStore.projects,
-            query: threadSearchQuery
-        )
-    }
-
-    private var threadSearchResultCount: Int {
-        filteredSessionItems.count + currentThreadSearchResults.count
-    }
-
-    private var currentThreadSearchResults: [ThreadSearchResult] {
-        guard threadSearchMatchesQuery else { return [] }
-        return threadSearch.results
-    }
-
-    private var threadSearchStateVisible: Bool {
-        guard threadSearchMatchesQuery else { return false }
-        return threadSearch.isSearching ||
-            threadSearch.unavailable ||
-            threadSearch.error != nil ||
-            !threadSearch.results.isEmpty
-    }
-
-    private var threadSearchIsSearching: Bool {
-        threadSearchMatchesQuery && threadSearch.isSearching
-    }
-
-    private var threadSearchUnavailable: Bool {
-        threadSearchMatchesQuery && threadSearch.unavailable
-    }
-
-    private var threadSearchError: String? {
-        threadSearchMatchesQuery ? threadSearch.error : nil
-    }
-
-    private var threadSearchMatchesQuery: Bool {
-        let trimmed = threadSearchQuery.trimmed
-        return trimmed.count >= 2 && threadSearch.query == trimmed
-    }
-
-    private var searchActive: Bool {
-        !threadSearchQuery.trimmed.isEmpty
-    }
-
-    private func shortcutMap(for items: [SessionListItem]) -> [String: Int] {
-        Dictionary(uniqueKeysWithValues: items.prefix(9).enumerated().map { offset, item in
-            (item.session.id, offset + 1)
-        })
     }
 }
 
