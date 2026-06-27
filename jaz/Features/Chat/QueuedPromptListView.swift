@@ -61,11 +61,12 @@ struct QueuedPromptListView: View {
                     .padding(.horizontal, 10)
                     .padding(.top, 9)
 
-                    VStack(spacing: 1) {
-                        ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                            row(for: item, at: index, dragDisabled: dragDisabled)
+                    VStack(spacing: 2) {
+                        ForEach(items) { item in
+                            row(for: item, dragDisabled: dragDisabled)
                         }
                     }
+                    .padding(.horizontal, 4)
                     .padding(.bottom, 7)
                 }
                 .jazPanelBackground(cornerRadius: JazTheme.radiusCard)
@@ -77,11 +78,9 @@ struct QueuedPromptListView: View {
         }
     }
 
-    private func row(for item: KeyedQueuedPrompt, at index: Int, dragDisabled: Bool) -> some View {
+    private func row(for item: KeyedQueuedPrompt, dragDisabled: Bool) -> some View {
         QueuedPromptRow(
             prompt: item.prompt,
-            index: index,
-            count: items.count,
             editing: editingID == item.id,
             draft: draft,
             dragging: draggingID == item.id,
@@ -94,8 +93,6 @@ struct QueuedPromptListView: View {
             onCancelEdit: cancelEdit,
             onSteer: { perform(onSteer, for: item.id) },
             onDelete: { perform(onDelete, for: item.id) },
-            onMoveUp: { move(id: item.id, offset: -1) },
-            onMoveDown: { move(id: item.id, offset: 1) },
             onDragStarted: { startDrag(id: item.id) },
             onDropTargetChanged: { updateDropTarget(id: item.id, targeted: $0) },
             onDrop: { performDrop(on: item.id) }
@@ -127,11 +124,6 @@ struct QueuedPromptListView: View {
     private func perform(_ action: (Int) -> Void, for id: KeyedQueuedPrompt.ID) {
         guard let currentIndex = index(for: id) else { return }
         action(currentIndex)
-    }
-
-    private func move(id: KeyedQueuedPrompt.ID, offset: Int) {
-        guard let currentIndex = index(for: id) else { return }
-        onMove(currentIndex, currentIndex + offset)
     }
 
     private func startDrag(id: KeyedQueuedPrompt.ID) -> NSItemProvider {
@@ -233,8 +225,6 @@ private struct KeyedQueuedPrompt: Identifiable, Hashable {
 
 private struct QueuedPromptRow: View {
     var prompt: QueuedMessage
-    var index: Int
-    var count: Int
     var editing: Bool
     var draft: String
     var dragging: Bool
@@ -247,8 +237,6 @@ private struct QueuedPromptRow: View {
     var onCancelEdit: () -> Void
     var onSteer: () -> Void
     var onDelete: () -> Void
-    var onMoveUp: () -> Void
-    var onMoveDown: () -> Void
     var onDragStarted: () -> NSItemProvider
     var onDropTargetChanged: (Bool) -> Void
     var onDrop: () -> Bool
@@ -256,114 +244,28 @@ private struct QueuedPromptRow: View {
     @FocusState private var editFocused: Bool
 
     var body: some View {
-        HStack(alignment: .top, spacing: 8) {
+        HStack(alignment: .center, spacing: 8) {
             reorderHandle
-                .padding(.top, editing ? 0 : 1)
 
             if editing {
-                TextField("Queued prompt", text: Binding(get: { draft }, set: onDraftChange))
-                    .font(JazFont.ui(13))
-                    .textFieldStyle(.plain)
-                    .padding(.horizontal, 10)
-                    .frame(minHeight: 40)
-                    .background(
-                        RoundedRectangle(cornerRadius: JazTheme.radiusControl, style: .continuous)
-                            .fill(JazTheme.bg)
-                    )
-                    .focused($editFocused)
-                    .submitLabel(.done)
-                    .onSubmit(onSubmitEdit)
-                    .onAppear {
-                        focusEditorIfNeeded()
-                    }
+                editor
             } else {
-                VStack(alignment: .leading, spacing: 4) {
-                    MentionText(text: prompt.text, fontSize: 13)
-                        .lineLimit(2)
-                    if prompt.attachmentIDs?.isEmpty == false || prompt.planRequested == true {
-                        HStack(spacing: 6) {
-                            if let count = prompt.attachmentIDs?.count, count > 0 {
-                                QueuePill(systemImage: "paperclip", title: "\(count)")
-                            }
-                            if prompt.planRequested == true {
-                                QueuePill(systemImage: "list.bullet.clipboard", title: "Plan")
-                            }
-                        }
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                content
             }
 
-            HStack(spacing: 4) {
-                if editing {
-                    IconButton(systemImage: "checkmark", tint: JazTheme.primary, action: onSubmitEdit)
-                        .disabled(draft.trimmed.isEmpty)
-                    IconButton(systemImage: "xmark", action: onCancelEdit)
-                        .keyboardShortcut(.cancelAction)
-                } else {
-                    Button(action: onSteer) {
-                        Label("Steer", systemImage: "arrow.turn.down.right")
-                            .font(JazFont.ui(11, weight: .semibold))
-                            .foregroundStyle(JazTheme.primary)
-                            .padding(.horizontal, 9)
-                            .frame(height: 26)
-                            .background(Capsule().fill(JazTheme.primarySoft))
-                    }
-                    .buttonStyle(PressableButtonStyle())
-                    .disabled(steerDisabled)
-                    .opacity(steerDisabled ? 0.45 : 1)
-
-                    Menu {
-                        Button {
-                            onMoveUp()
-                        } label: {
-                            Label("Move up", systemImage: "chevron.up")
-                        }
-                        .disabled(index == 0)
-
-                        Button {
-                            onMoveDown()
-                        } label: {
-                            Label("Move down", systemImage: "chevron.down")
-                        }
-                        .disabled(index >= count - 1)
-
-                        Divider()
-
-                        Button {
-                            onStartEdit()
-                        } label: {
-                            Label("Edit queued prompt", systemImage: "pencil")
-                        }
-
-                        Button(role: .destructive) {
-                            onDelete()
-                        } label: {
-                            Label("Delete queued prompt", systemImage: "trash")
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis")
-                            .font(.system(size: 14, weight: .bold))
-                            .foregroundStyle(JazTheme.ink3)
-                            .frame(width: 40, height: 40)
-                            .background(Circle().fill(JazTheme.surface2))
-                    }
-                    .buttonStyle(PressableButtonStyle())
-                    .accessibilityLabel("Queued prompt actions")
-                }
-            }
-            .padding(.top, editing ? 0 : 1)
+            trailing
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .frame(minHeight: 58)
+        .padding(.vertical, 7)
+        .padding(.trailing, 6)
+        .frame(minHeight: 52)
         .background(rowBackground)
+        .clipShape(RoundedRectangle(cornerRadius: JazTheme.radiusControl, style: .continuous))
         .overlay(alignment: .top) {
             if dropTarget {
                 Capsule()
                     .fill(JazTheme.primary)
                     .frame(height: 2)
-                    .padding(.horizontal, 10)
+                    .padding(.horizontal, 8)
             }
         }
         .opacity(dragging ? 0.62 : 1)
@@ -386,22 +288,92 @@ private struct QueuedPromptRow: View {
         }
     }
 
+    private var content: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            MentionText(text: prompt.text, fontSize: 13)
+                .lineLimit(2)
+            if prompt.attachmentIDs?.isEmpty == false || prompt.planRequested == true {
+                HStack(spacing: 6) {
+                    if let count = prompt.attachmentIDs?.count, count > 0 {
+                        QueuePill(systemImage: "paperclip", title: "\(count)")
+                    }
+                    if prompt.planRequested == true {
+                        QueuePill(systemImage: "list.bullet.clipboard", title: "Plan")
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var editor: some View {
+        TextField("Queued prompt", text: Binding(get: { draft }, set: onDraftChange))
+            .font(JazFont.ui(13))
+            .textFieldStyle(.plain)
+            .padding(.horizontal, 10)
+            .frame(minHeight: 38)
+            .frame(maxWidth: .infinity)
+            .background(
+                RoundedRectangle(cornerRadius: JazTheme.radiusControl, style: .continuous)
+                    .fill(JazTheme.bg)
+            )
+            .focused($editFocused)
+            .submitLabel(.done)
+            .onSubmit(onSubmitEdit)
+            .onAppear { focusEditorIfNeeded() }
+    }
+
+    @ViewBuilder
+    private var trailing: some View {
+        if editing {
+            HStack(spacing: 4) {
+                IconButton(systemImage: "checkmark", tint: JazTheme.primary, action: onSubmitEdit)
+                    .disabled(draft.trimmed.isEmpty)
+                IconButton(systemImage: "xmark", action: onCancelEdit)
+                    .keyboardShortcut(.cancelAction)
+            }
+        } else {
+            Menu {
+                Button(action: onSteer) {
+                    Label("Steer", systemImage: "arrow.turn.down.right")
+                }
+                .disabled(steerDisabled)
+
+                Button(action: onStartEdit) {
+                    Label("Edit", systemImage: "pencil")
+                }
+
+                Button(role: .destructive, action: onDelete) {
+                    Label("Delete", systemImage: "trash")
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(JazTheme.ink2)
+                    .frame(width: 32, height: 32)
+                    .background(Circle().fill(JazTheme.surface2))
+                    .contentShape(Circle())
+            }
+            .buttonStyle(PressableButtonStyle())
+            .accessibilityLabel("Queued prompt actions")
+        }
+    }
+
     private var rowBackground: Color {
-        if editing { return JazTheme.surface2.opacity(0.75) }
-        if dropTarget { return JazTheme.primarySoft.opacity(0.62) }
-        if dragging { return JazTheme.primarySoft.opacity(0.35) }
+        if editing { return JazTheme.surface2.opacity(0.7) }
+        if dropTarget { return JazTheme.primarySoft.opacity(0.5) }
+        if dragging { return JazTheme.primarySoft.opacity(0.3) }
         return .clear
     }
 
     @ViewBuilder
     private var reorderHandle: some View {
         let handle = Image(systemName: "line.3.horizontal")
-            .font(.system(size: 13, weight: .bold))
-            .foregroundStyle(dragDisabled ? JazTheme.ink3.opacity(0.45) : JazTheme.ink3)
-            .frame(width: 40, height: 40)
-            .background(Circle().fill(dragging ? JazTheme.primarySoft : JazTheme.bg.opacity(0.001)))
-            .contentShape(Circle())
-            .accessibilityLabel("Drag queued prompt to reorder")
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(dragDisabled ? JazTheme.ink3.opacity(0.4) : JazTheme.ink3)
+            .frame(width: 28, height: 38)
+            .contentShape(Rectangle())
+            .accessibilityLabel("Drag to reorder queued prompt")
 
         if dragDisabled {
             handle
