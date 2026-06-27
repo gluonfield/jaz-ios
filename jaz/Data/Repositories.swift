@@ -11,7 +11,6 @@ protocol SessionRepository {
     func filesystemDirs(path: String) async throws -> FilesystemDirs
     func listSessions() async throws -> [JazSession]
     func listArchivedSessions() async throws -> [JazSession]
-    func searchThreads(query: String, roles: [ThreadSearchRole], includeArchived: Bool, limit: Int) async throws -> [ThreadSearchResult]
     func createSession(_ request: CreateSessionRequest) async throws -> JazSession
     func sessionMessages(id: String) async throws -> SessionMessagesPayload
     func uploadAttachment(sessionID: String, attachment: AttachmentUpload) async throws -> Attachment
@@ -83,30 +82,6 @@ final class RemoteSessionRepository: SessionRepository {
     func listArchivedSessions() async throws -> [JazSession] {
         let response: SessionsResponse = try await client.get("/v1/sessions?archived=true&include_children=true")
         return response.sessions ?? []
-    }
-
-    func searchThreads(
-        query: String,
-        roles: [ThreadSearchRole] = [],
-        includeArchived: Bool = false,
-        limit: Int = 30
-    ) async throws -> [ThreadSearchResult] {
-        var queryItems = [URLQueryItem(name: "q", value: query)]
-        if !roles.isEmpty {
-            queryItems.append(URLQueryItem(name: "roles", value: roles.map(\.rawValue).joined(separator: ",")))
-        }
-        if includeArchived {
-            queryItems.append(URLQueryItem(name: "include_archived", value: "true"))
-        }
-        if limit > 0 {
-            queryItems.append(URLQueryItem(name: "limit", value: String(limit)))
-        }
-
-        let response: ThreadSearchResponse = try await client.get(Self.queryPath(
-            "/v1/search/threads",
-            queryItems: queryItems
-        ))
-        return response.results ?? []
     }
 
     func createSession(_ request: CreateSessionRequest) async throws -> JazSession {

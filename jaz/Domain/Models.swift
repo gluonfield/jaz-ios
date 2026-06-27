@@ -192,67 +192,6 @@ struct SessionsResponse: Decodable, Sendable {
     var sessions: [JazSession]?
 }
 
-enum ThreadSearchRole: String, Codable, Hashable, Sendable {
-    case user
-    case assistant
-}
-
-struct ThreadSearchResult: Codable, Identifiable, Hashable, Sendable {
-    var threadID: String
-    var threadSlug: String
-    var threadTitle: String?
-    var threadStatus: String?
-    var threadRuntime: String?
-    var parentID: String?
-    var archived: Bool?
-    var messageSeq: Int?
-    var role: String?
-    var snippet: String?
-    var hitCount: Int?
-    var updatedAt: String
-    var lastAttentionAt: String
-
-    enum CodingKeys: String, CodingKey {
-        case threadID = "thread_id"
-        case threadSlug = "thread_slug"
-        case threadTitle = "thread_title"
-        case threadStatus = "thread_status"
-        case threadRuntime = "thread_runtime"
-        case parentID = "parent_id"
-        case archived
-        case messageSeq = "message_seq"
-        case role
-        case snippet
-        case hitCount = "hit_count"
-        case updatedAt = "updated_at"
-        case lastAttentionAt = "last_attention_at"
-    }
-
-    var id: String {
-        [
-            threadID,
-            messageSeq.map(String.init) ?? "thread",
-            role ?? "",
-            String(hitCount ?? 0),
-            snippet ?? "",
-        ].joined(separator: ":")
-    }
-
-    var displayTitle: String {
-        if let title = threadTitle?.trimmed, !title.isEmpty {
-            return title
-        }
-        if !threadSlug.trimmed.isEmpty {
-            return threadSlug.replacingOccurrences(of: "-", with: " ")
-        }
-        return threadID
-    }
-}
-
-struct ThreadSearchResponse: Decodable, Sendable {
-    var results: [ThreadSearchResult]?
-}
-
 struct HealthResponse: Decodable, Sendable {
     var ok: Bool
     var authRequired: Bool?
