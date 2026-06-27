@@ -8,7 +8,6 @@ protocol SessionRepository {
     func agentSettings() async throws -> AgentSettings
     func projects() async throws -> [Project]
     func addProject(path: String) async throws -> Project
-    func reorderProjects(paths: [String]) async throws -> [Project]
     func filesystemDirs(path: String) async throws -> FilesystemDirs
     func listSessions() async throws -> [JazSession]
     func listArchivedSessions() async throws -> [JazSession]
@@ -67,14 +66,6 @@ final class RemoteSessionRepository: SessionRepository {
 
     func addProject(path: String) async throws -> Project {
         try await client.post("/v1/projects", body: AddProjectRequest(path: path))
-    }
-
-    func reorderProjects(paths: [String]) async throws -> [Project] {
-        let response: ProjectsResponse = try await client.put(
-            "/v1/projects/order",
-            body: ProjectOrderRequest(paths: paths)
-        )
-        return response.projects ?? []
     }
 
     func filesystemDirs(path: String) async throws -> FilesystemDirs {

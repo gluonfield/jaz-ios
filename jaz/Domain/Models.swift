@@ -439,10 +439,6 @@ struct AddProjectRequest: Encodable, Sendable {
     var path: String
 }
 
-struct ProjectOrderRequest: Encodable, Sendable {
-    var paths: [String]
-}
-
 struct FilesystemDir: Decodable, Identifiable, Hashable, Sendable {
     var name: String
     var path: String

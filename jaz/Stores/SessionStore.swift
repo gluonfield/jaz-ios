@@ -125,28 +125,6 @@ final class SessionStore {
         isLoadingMetadata = false
     }
 
-    func moveProject(path: String, direction: ProjectMoveDirection, visibleProjectPaths: [String]) async -> String? {
-        let visible = visibleProjectPaths.filter { path in
-            projects.contains { $0.path == path }
-        }
-        guard let index = visible.firstIndex(of: path) else { return nil }
-
-        let destination: Int
-        switch direction {
-        case .up:
-            guard index > visible.startIndex else { return nil }
-            destination = visible.index(before: index)
-        case .down:
-            guard index < visible.index(before: visible.endIndex) else { return nil }
-            destination = visible.index(after: index)
-        }
-
-        var reorderedVisible = visible
-        reorderedVisible.swapAt(index, destination)
-        let optimisticProjects = projects.applyingVisibleOrder(reorderedVisible)
-        return await reorderProjects(optimisticProjects)
-    }
-
     func loadFilesystemDirs(path: String, force: Bool = false) async {
         guard let repository = connection.repository else {
             filesystemDirErrors[path] = APIError.missingRepository.localizedDescription
@@ -459,22 +437,6 @@ final class SessionStore {
         }
     }
 
-    private func reorderProjects(_ optimisticProjects: [Project]) async -> String? {
-        guard let repository = connection.repository else {
-            return APIError.missingRepository.localizedDescription
-        }
-        let previous = projects
-        projects = optimisticProjects
-        do {
-            let ordered = try await repository.reorderProjects(paths: optimisticProjects.map(\.path))
-            projects = ordered
-            return nil
-        } catch {
-            projects = previous
-            return error.localizedDescription
-        }
-    }
-
     private func refreshSessionsSilently() async {
         guard let repository = connection.repository else { return }
         guard !sessionsRefreshInFlight else { return }
@@ -567,25 +529,5 @@ final class SessionStore {
     private func removeArchivedSession(id: String) {
         archivedSessions.removeAll { $0.id == id || $0.parentID == id }
         archivedSessionItems = SessionGrouping.groupForDisplay(archivedSessions)
-    }
-}
-
-enum ProjectMoveDirection {
-    case up
-    case down
-}
-
-private extension [Project] {
-    func applyingVisibleOrder(_ visiblePaths: [String]) -> [Project] {
-        let visibleSet = Set(visiblePaths)
-        var visibleQueue = visiblePaths.compactMap { path in
-            first { $0.path == path }
-        }
-        return map { project in
-            guard visibleSet.contains(project.path), !visibleQueue.isEmpty else {
-                return project
-            }
-            return visibleQueue.removeFirst()
-        }
     }
 }

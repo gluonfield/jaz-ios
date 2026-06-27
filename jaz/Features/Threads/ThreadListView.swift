@@ -28,8 +28,6 @@ struct ThreadListView: View {
 
     @State private var expandedSections: Set<String> = []
     @State private var showArchivedThreads = false
-    @State private var movingProjectPath: String?
-    @State private var projectActionError: String?
     @State private var threadSearchQuery = ""
     @FocusState private var threadSearchFocused: Bool
 
@@ -51,14 +49,6 @@ struct ThreadListView: View {
             }
         .sheet(isPresented: $showArchivedThreads) {
             ArchivedThreadsSheet()
-        }
-        .alert("Project action failed", isPresented: Binding(
-            get: { projectActionError != nil },
-            set: { if !$0 { projectActionError = nil } }
-        )) {
-            Button("OK", role: .cancel) { projectActionError = nil }
-        } message: {
-            Text(projectActionError ?? "")
         }
         .task(id: threadSearchQuery.trimmed) {
             await scheduleRemoteThreadSearch(query: threadSearchQuery, store: threadSearch, limit: 18)
@@ -243,9 +233,6 @@ struct ThreadListView: View {
         } else {
             ScrollView {
                 let sections = displaySections
-                let projectKeys = sections.compactMap { section in
-                    section.kind == .project ? section.key : nil
-                }
                 let shortcutByID = threadShortcutMap(for: sections.flatMap(\.items))
                 LazyVStack(alignment: .leading, spacing: 18) {
                     ForEach(sections) { section in
@@ -254,21 +241,12 @@ struct ThreadListView: View {
                             title: title(for: section),
                             selectedID: navigation.selectedSessionID,
                             shortcutByID: shortcutByID,
-                            canMoveUp: projectCanMove(section, in: projectKeys, direction: .up),
-                            canMoveDown: projectCanMove(section, in: projectKeys, direction: .down),
-                            moving: movingProjectPath == section.key,
                             onSelect: { navigation.selectSession($0) },
-                            onNewInProject: { navigation.showNewChat(projectPath: $0) },
                             onExpand: {
                                 if section.kind == .ungrouped {
                                     navigation.showAllThreads()
                                 } else {
                                     expandedSections.insert(section.key)
-                                }
-                            },
-                            onMoveProject: { path, direction in
-                                Task {
-                                    await moveProject(path, direction: direction, visibleProjectPaths: projectKeys)
                                 }
                             }
                         )
@@ -329,33 +307,6 @@ struct ThreadListView: View {
         case .ungrouped:
             displaySections.count > 1 ? "Recent" : nil
         }
-    }
-
-    private func projectCanMove(_ section: SessionDisplaySection, in projectKeys: [String], direction: ProjectMoveDirection) -> Bool {
-        guard section.kind == .project,
-              let index = projectKeys.firstIndex(of: section.key)
-        else { return false }
-        switch direction {
-        case .up:
-            return index > projectKeys.startIndex
-        case .down:
-            return index < projectKeys.index(before: projectKeys.endIndex)
-        }
-    }
-
-    private func moveProject(
-        _ path: String,
-        direction: ProjectMoveDirection,
-        visibleProjectPaths: [String]
-    ) async {
-        guard movingProjectPath == nil else { return }
-        movingProjectPath = path
-        projectActionError = await sessionStore.moveProject(
-            path: path,
-            direction: direction,
-            visibleProjectPaths: visibleProjectPaths
-        )
-        movingProjectPath = nil
     }
 }
 
@@ -1059,13 +1010,8 @@ private struct ThreadSectionView: View {
     var title: String?
     var selectedID: String?
     var shortcutByID: [String: Int] = [:]
-    var canMoveUp = false
-    var canMoveDown = false
-    var moving = false
     var onSelect: (String) -> Void
-    var onNewInProject: (String) -> Void
     var onExpand: () -> Void
-    var onMoveProject: (String, ProjectMoveDirection) -> Void = { _, _ in }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -1122,41 +1068,6 @@ private struct ThreadSectionView: View {
                     .background(Capsule().fill(JazTheme.surface))
             }
             Spacer(minLength: 8)
-            if section.kind == .project {
-                Button {
-                    onNewInProject(section.key)
-                } label: {
-                    ProjectHeaderIconLabel(systemImage: "square.and.pencil")
-                }
-                .buttonStyle(PressableButtonStyle())
-                .accessibilityLabel("New chat in \(title)")
-
-                if canMoveUp || canMoveDown || moving {
-                    Menu {
-                        Button {
-                            onMoveProject(section.key, .up)
-                        } label: {
-                            Label("Move project up", systemImage: "arrow.up")
-                        }
-                        .disabled(!canMoveUp || moving)
-
-                        Button {
-                            onMoveProject(section.key, .down)
-                        } label: {
-                            Label("Move project down", systemImage: "arrow.down")
-                        }
-                        .disabled(!canMoveDown || moving)
-                    } label: {
-                        ProjectHeaderIconLabel(
-                            systemImage: moving ? "clock" : "arrow.up.arrow.down",
-                            highlighted: moving
-                        )
-                    }
-                    .buttonStyle(PressableButtonStyle())
-                    .disabled(moving)
-                    .accessibilityLabel("Reorder \(title)")
-                }
-            }
         }
         .padding(.horizontal, 16)
         .padding(.top, 4)
@@ -1173,19 +1084,6 @@ private struct ThreadSectionView: View {
         case .pinned:
             "Show more"
         }
-    }
-}
-
-private struct ProjectHeaderIconLabel: View {
-    var systemImage: String
-    var highlighted = false
-
-    var body: some View {
-        Image(systemName: systemImage)
-            .font(.system(size: 12, weight: .semibold))
-            .foregroundStyle(highlighted ? JazTheme.primary : JazTheme.ink3)
-            .frame(width: 40, height: 40)
-            .contentShape(Circle())
     }
 }
 
