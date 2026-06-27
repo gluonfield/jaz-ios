@@ -1,5 +1,12 @@
 import SwiftUI
 
+/// One-based 1–9 keyboard shortcut map for the first visible threads.
+func threadShortcutMap(for items: [SessionListItem]) -> [String: Int] {
+    Dictionary(uniqueKeysWithValues: items.prefix(9).enumerated().map { offset, item in
+        (item.session.id, offset + 1)
+    })
+}
+
 struct CircularChromeButton: View {
     var systemImage: String
     var size: CGFloat = 36
@@ -23,17 +30,10 @@ struct ThreadListView: View {
     @Environment(AppServices.self) private var services
     @Environment(ConnectionStore.self) private var connection
     @Environment(SessionStore.self) private var sessionStore
-    @Environment(ThreadSearchStore.self) private var threadSearch
     @Environment(NavigationStore.self) private var navigation
 
     @State private var expandedSections: Set<String> = []
     @State private var showArchivedThreads = false
-    @State private var threadSearchQuery = ""
-    @FocusState private var threadSearchFocused: Bool
-
-    private var showCancelInSearchBar: Bool {
-        threadSearchFocused || !threadSearchQuery.isEmpty
-    }
 
     var body: some View {
         content
@@ -49,9 +49,6 @@ struct ThreadListView: View {
             }
         .sheet(isPresented: $showArchivedThreads) {
             ArchivedThreadsSheet()
-        }
-        .task(id: threadSearchQuery.trimmed) {
-            await scheduleRemoteThreadSearch(query: threadSearchQuery, store: threadSearch, limit: 18)
         }
     }
 
@@ -105,76 +102,28 @@ struct ThreadListView: View {
     }
 
     private var bottomDock: some View {
-        VStack(spacing: 10) {
-            HStack {
-                Spacer()
-                Button {
-                    navigation.showNewChat()
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "plus")
-                            .font(.system(size: 14, weight: .bold))
-                        Text("New chat")
-                            .font(.system(size: 15, weight: .semibold))
-                    }
-                    .foregroundStyle(JazTheme.onPrimary)
-                    .padding(.horizontal, 18)
-                    .frame(height: 46)
-                    .background(Capsule().fill(JazTheme.primary))
-                    .shadow(color: .black.opacity(0.18), radius: 14, y: 4)
+        HStack {
+            Spacer()
+            Button {
+                navigation.showNewChat()
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "plus")
+                        .font(.system(size: 14, weight: .bold))
+                    Text("New chat")
+                        .font(.system(size: 15, weight: .semibold))
                 }
-                .buttonStyle(PressableButtonStyle())
-                .accessibilityLabel("Start new chat")
-                .keyboardShortcut("n", modifiers: .command)
+                .foregroundStyle(JazTheme.onPrimary)
+                .padding(.horizontal, 18)
+                .frame(height: 46)
+                .background(Capsule().fill(JazTheme.primary))
+                .shadow(color: .black.opacity(0.18), radius: 14, y: 4)
             }
-            .padding(.horizontal, 16)
-
-            HStack(spacing: 8) {
-                HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(JazTheme.ink3)
-
-                    TextField("Search threads", text: $threadSearchQuery)
-                        .font(.system(size: 16))
-                        .foregroundStyle(JazTheme.ink)
-                        .textFieldStyle(.plain)
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-                        .submitLabel(.search)
-                        .focused($threadSearchFocused)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-
-                    if !threadSearchQuery.isEmpty {
-                        Button {
-                            threadSearchQuery = ""
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 16))
-                                .foregroundStyle(JazTheme.ink3)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Clear search text")
-                    }
-                }
-                .padding(.horizontal, 12)
-                .frame(height: 44)
-                .background(Capsule().fill(JazTheme.surface2))
-
-                if showCancelInSearchBar {
-                    Button("Cancel") {
-                        threadSearchQuery = ""
-                        threadSearchFocused = false
-                    }
-                    .font(.system(size: 16))
-                    .foregroundStyle(JazTheme.primary)
-                    .transition(.move(edge: .trailing).combined(with: .opacity))
-                    .accessibilityLabel("Dismiss search")
-                }
-            }
-            .animation(.easeOut(duration: 0.18), value: showCancelInSearchBar)
-            .padding(.horizontal, 16)
+            .buttonStyle(PressableButtonStyle())
+            .accessibilityLabel("Start new chat")
+            .keyboardShortcut("n", modifiers: .command)
         }
+        .padding(.horizontal, 16)
         .padding(.top, 8)
         .padding(.bottom, 6)
     }
@@ -225,11 +174,6 @@ struct ThreadListView: View {
                 .buttonStyle(.plain)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if search.isActive && search.filteredItems.isEmpty && !search.stateVisible {
-            SearchEmptyState(query: threadSearchQuery) {
-                threadSearchQuery = ""
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ScrollView {
                 let sections = displaySections
@@ -251,19 +195,6 @@ struct ThreadListView: View {
                             }
                         )
                     }
-
-                    if search.stateVisible {
-                        ThreadSearchResultsSection(
-                            results: search.remoteResults,
-                            query: threadSearchQuery.trimmed,
-                            isSearching: search.isSearching,
-                            unavailable: search.unavailable,
-                            error: search.error,
-                            selectedID: navigation.selectedSessionID
-                        ) { result in
-                            navigation.selectSession(result.threadID, messageSeq: result.messageSeq)
-                        }
-                    }
                 }
                 .padding(.vertical, 4)
             }
@@ -271,33 +202,12 @@ struct ThreadListView: View {
         }
     }
 
-    private var search: ThreadSearchPresentation {
-        ThreadSearchPresentation(
-            query: threadSearchQuery,
-            store: threadSearch,
-            sessionItems: sessionStore.sessionItems,
-            projects: sessionStore.projects
-        )
-    }
-
     private var displaySections: [SessionDisplaySection] {
-        let expandedKeys = search.isActive
-            ? Set(search.filteredItems.map(sectionKey))
-            : expandedSections
-        return SessionGrouping.displaySections(
-            from: search.filteredItems,
+        SessionGrouping.displaySections(
+            from: sessionStore.sessionItems,
             projects: sessionStore.projects,
-            expandedKeys: expandedKeys
+            expandedKeys: expandedSections
         )
-    }
-
-    private func sectionKey(for item: SessionListItem) -> String {
-        if item.session.pinned == true { return "pinned" }
-        let path = item.session.runtimeRef?.projectPath?.trimmed ?? item.session.runtimeRef?.cwd?.trimmed ?? ""
-        guard !path.isEmpty,
-              sessionStore.projects.contains(where: { $0.path == path })
-        else { return "ungrouped" }
-        return path
     }
 
     private func title(for section: SessionDisplaySection) -> String? {
@@ -312,32 +222,14 @@ struct ThreadListView: View {
 
 struct AllThreadsView: View {
     @Environment(SessionStore.self) private var sessionStore
-    @Environment(ThreadSearchStore.self) private var threadSearch
     @Environment(NavigationStore.self) private var navigation
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-
-    @State private var threadSearchQuery = ""
-    @FocusState private var threadSearchFocused: Bool
 
     var body: some View {
         content
             .background(JazTheme.bg.ignoresSafeArea())
             .safeAreaBar(edge: .top, spacing: 0) {
                 header
-            }
-            .safeAreaBar(edge: .bottom, spacing: 0) {
-                ThreadSearchBar(
-                    query: $threadSearchQuery,
-                    focused: $threadSearchFocused,
-                    resultCount: search.resultCount,
-                    totalCount: sessionStore.sessionItems.count,
-                    placeholder: "Search all threads"
-                )
-                .padding(.horizontal, 16)
-                .padding(.vertical, 6)
-            }
-            .task(id: threadSearchQuery.trimmed) {
-                await scheduleRemoteThreadSearch(query: threadSearchQuery, store: threadSearch, limit: 30)
             }
     }
 
@@ -448,41 +340,18 @@ struct AllThreadsView: View {
             }
             .padding(24)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if search.isActive && search.filteredItems.isEmpty && !search.stateVisible {
-            SearchEmptyState(query: threadSearchQuery) {
-                threadSearchQuery = ""
-                threadSearchFocused = true
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ScrollView {
-                let filteredItems = search.filteredItems
-                let shortcutByID = threadShortcutMap(for: filteredItems)
-                LazyVStack(alignment: .leading, spacing: 12) {
-                    if !filteredItems.isEmpty {
-                        LazyVStack(alignment: .leading, spacing: 5) {
-                            ForEach(filteredItems) { item in
-                                ThreadRow(
-                                    item: item,
-                                    selected: navigation.selectedSessionID == item.session.id,
-                                    shortcutIndex: shortcutByID[item.session.id]
-                                ) {
-                                    navigation.selectSession(item.session.id)
-                                }
-                            }
-                        }
-                    }
-
-                    if search.stateVisible {
-                        ThreadSearchResultsSection(
-                            results: search.remoteResults,
-                            query: threadSearchQuery.trimmed,
-                            isSearching: search.isSearching,
-                            unavailable: search.unavailable,
-                            error: search.error,
-                            selectedID: navigation.selectedSessionID
-                        ) { result in
-                            navigation.selectSession(result.threadID, messageSeq: result.messageSeq)
+                let items = sessionStore.sessionItems
+                let shortcutByID = threadShortcutMap(for: items)
+                LazyVStack(alignment: .leading, spacing: 5) {
+                    ForEach(items) { item in
+                        ThreadRow(
+                            item: item,
+                            selected: navigation.selectedSessionID == item.session.id,
+                            shortcutIndex: shortcutByID[item.session.id]
+                        ) {
+                            navigation.selectSession(item.session.id)
                         }
                     }
                 }
@@ -497,511 +366,13 @@ struct AllThreadsView: View {
         }
     }
 
-    private var search: ThreadSearchPresentation {
-        ThreadSearchPresentation(
-            query: threadSearchQuery,
-            store: threadSearch,
-            sessionItems: sessionStore.sessionItems,
-            projects: sessionStore.projects
-        )
-    }
-
     private var countLabel: String {
         if sessionStore.isLoadingSessions && sessionStore.sessionItems.isEmpty {
             return "Loading"
         }
-        if search.isActive {
-            let count = search.resultCount
-            return "\(count) \(count == 1 ? "match" : "matches")"
-        }
-        let count = search.filteredItems.count
+        let count = sessionStore.sessionItems.count
         let suffix = "thread"
         return "\(count) \(count == 1 ? suffix : "\(suffix)s")"
-    }
-}
-
-private func scheduleRemoteThreadSearch(
-    query: String,
-    store: ThreadSearchStore,
-    limit: Int
-) async {
-    let trimmed = query.trimmed
-    guard trimmed.count >= 2 else {
-        store.clear()
-        return
-    }
-
-    store.prepare(query: trimmed)
-    do {
-        try await Task.sleep(for: .milliseconds(220))
-    } catch {
-        return
-    }
-    guard !Task.isCancelled else { return }
-    await store.search(query: trimmed, limit: limit)
-}
-
-struct ThreadSearchResultsSection: View {
-    var results: [ThreadSearchResult]
-    var query: String
-    var isSearching: Bool
-    var unavailable: Bool
-    var error: String?
-    var selectedID: String?
-    var onSelect: (ThreadSearchResult) -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            header
-
-            if isSearching && results.isEmpty {
-                ThreadSearchSkeletonRows()
-            } else if unavailable {
-                ThreadSearchInfoRow(
-                    systemImage: "text.magnifyingglass",
-                    title: "Transcript search unavailable",
-                    detail: "This backend only supports thread title search."
-                )
-            } else if let error, !error.isEmpty {
-                ThreadSearchInfoRow(
-                    systemImage: "wifi.exclamationmark",
-                    title: "Transcript search failed",
-                    detail: error
-                )
-            } else {
-                VStack(spacing: 5) {
-                    ForEach(results) { result in
-                        Button {
-                            onSelect(result)
-                        } label: {
-                            ThreadSearchResultRow(
-                                result: result,
-                                query: query,
-                                selected: selectedID == result.threadID
-                            )
-                        }
-                        .buttonStyle(PressableButtonStyle())
-                        .accessibilityLabel(result.accessibilityLabel)
-                    }
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private var header: some View {
-        HStack(spacing: 7) {
-            Text("Transcript matches")
-                .font(JazFont.ui(11, weight: .semibold))
-                .foregroundStyle(JazTheme.ink3)
-            if !results.isEmpty {
-                Text("\(results.count)")
-                    .font(JazFont.mono(10, weight: .medium))
-                    .foregroundStyle(JazTheme.ink3)
-                    .monospacedDigit()
-                    .padding(.horizontal, 5)
-                    .frame(height: 16)
-                    .background(Capsule().fill(JazTheme.surface2))
-            } else if isSearching {
-                ProgressView()
-                    .controlSize(.small)
-                    .tint(JazTheme.primary)
-            }
-            Spacer(minLength: 8)
-        }
-        .padding(.leading, 10)
-        .padding(.trailing, 4)
-    }
-}
-
-private struct ThreadSearchResultRow: View {
-    var result: ThreadSearchResult
-    var query: String
-    var selected: Bool
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 9) {
-            statusMarker
-
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 7) {
-                    Text(threadSearchAttributedText(result.displayTitle, query: query))
-                        .font(JazFont.ui(13, weight: .semibold))
-                        .foregroundStyle(JazTheme.ink)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-
-                    if result.archived == true {
-                        ThreadSearchChip(label: "archived", systemImage: "archivebox")
-                    }
-                }
-
-                if let snippet = result.visibleSnippet {
-                    Text(threadSearchAttributedText(snippet, query: query, useMarkers: true))
-                        .font(JazFont.ui(12))
-                        .foregroundStyle(JazTheme.ink2)
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                HStack(spacing: 6) {
-                    if let roleLabel = result.roleLabel {
-                        ThreadSearchChip(label: roleLabel, systemImage: result.roleIcon)
-                    }
-                    if let runtimeLabel = result.runtimeLabel {
-                        ThreadSearchChip(label: runtimeLabel, systemImage: "cpu")
-                    }
-                    if let messageSeq = result.messageSeq {
-                        Text("#\(messageSeq)")
-                            .font(JazFont.mono(10, weight: .medium))
-                            .foregroundStyle(JazTheme.ink3)
-                    }
-                }
-            }
-
-            Spacer(minLength: 8)
-
-            VStack(alignment: .trailing, spacing: 5) {
-                Text(RelativeTime.string(from: result.lastAttentionAt))
-                    .font(JazFont.mono(10, weight: .medium))
-                    .foregroundStyle(JazTheme.ink3)
-                    .monospacedDigit()
-                if let hitCount = result.hitCount, hitCount > 1 {
-                    Text("\(hitCount) hits")
-                        .font(JazFont.mono(10, weight: .medium))
-                        .foregroundStyle(JazTheme.primaryStrong)
-                        .monospacedDigit()
-                }
-            }
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 9)
-        .frame(maxWidth: .infinity, minHeight: 58, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: JazTheme.radiusCard, style: .continuous)
-                .fill(selected ? JazTheme.primarySoft : JazTheme.surface.opacity(0.78))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: JazTheme.radiusCard, style: .continuous)
-                .strokeBorder(selected ? JazTheme.primary.opacity(0.36) : JazTheme.borderDim, lineWidth: selected ? 1 : 0.5)
-        )
-        .contentShape(RoundedRectangle(cornerRadius: JazTheme.radiusCard, style: .continuous))
-    }
-
-    @ViewBuilder
-    private var statusMarker: some View {
-        switch result.threadStatus?.trimmed.lowercased() {
-        case "running":
-            Circle()
-                .fill(JazTheme.running)
-                .frame(width: 7, height: 7)
-                .symbolEffect(.pulse)
-                .padding(.top, 7)
-        case "error", "failed":
-            Circle()
-                .fill(JazTheme.danger)
-                .frame(width: 7, height: 7)
-                .padding(.top, 7)
-        default:
-            Circle()
-                .fill(JazTheme.border)
-                .frame(width: 7, height: 7)
-                .padding(.top, 7)
-                .opacity(0.7)
-        }
-    }
-}
-
-private struct ThreadSearchChip: View {
-    var label: String
-    var systemImage: String
-
-    var body: some View {
-        Label {
-            Text(label)
-                .lineLimit(1)
-        } icon: {
-            Image(systemName: systemImage)
-                .font(.system(size: 9, weight: .semibold))
-        }
-        .font(JazFont.mono(10, weight: .medium))
-        .foregroundStyle(JazTheme.ink2)
-        .padding(.horizontal, 6)
-        .frame(height: 20)
-        .background(Capsule().fill(JazTheme.surface2))
-    }
-}
-
-private struct ThreadSearchInfoRow: View {
-    var systemImage: String
-    var title: String
-    var detail: String
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 9) {
-            Image(systemName: systemImage)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(JazTheme.ink3)
-                .frame(width: 18, height: 18)
-                .padding(.top, 2)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title)
-                    .font(JazFont.ui(13, weight: .semibold))
-                    .foregroundStyle(JazTheme.ink)
-                Text(detail)
-                    .font(JazFont.ui(12))
-                    .foregroundStyle(JazTheme.ink3)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 8)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 10)
-        .frame(maxWidth: .infinity, minHeight: 58, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: JazTheme.radiusCard, style: .continuous)
-                .fill(JazTheme.surface.opacity(0.7))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: JazTheme.radiusCard, style: .continuous)
-                .strokeBorder(JazTheme.borderDim, lineWidth: 0.5)
-        )
-        .accessibilityElement(children: .combine)
-    }
-}
-
-private struct ThreadSearchSkeletonRows: View {
-    var body: some View {
-        VStack(spacing: 5) {
-            ForEach(0..<3, id: \.self) { index in
-                VStack(alignment: .leading, spacing: 8) {
-                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                        .fill(JazTheme.surface2.opacity(0.78))
-                        .frame(width: CGFloat([180, 230, 160][index]), height: 12)
-                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                        .fill(JazTheme.surface2.opacity(0.52))
-                        .frame(width: CGFloat([240, 190, 260][index]), height: 10)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 11)
-                .frame(maxWidth: .infinity, minHeight: 58, alignment: .leading)
-                .background(
-                    RoundedRectangle(cornerRadius: JazTheme.radiusCard, style: .continuous)
-                        .fill(JazTheme.surface.opacity(0.68))
-                )
-                .redacted(reason: .placeholder)
-            }
-        }
-        .accessibilityLabel("Searching transcripts")
-    }
-}
-
-private let threadSearchStartMarker: Character = "\u{1F}"
-private let threadSearchEndMarker: Character = "\u{1E}"
-
-private func threadSearchAttributedText(
-    _ rawText: String,
-    query: String,
-    useMarkers: Bool = false
-) -> AttributedString {
-    var attributed = AttributedString()
-    var buffer = ""
-    var highlighted = false
-    var foundMarker = false
-
-    func appendBuffer() {
-        guard !buffer.isEmpty else { return }
-        var segment = AttributedString(buffer)
-        if highlighted {
-            segment.backgroundColor = JazTheme.accentSoft.opacity(0.9)
-            segment.foregroundColor = JazTheme.ink
-        }
-        attributed += segment
-        buffer = ""
-    }
-
-    if useMarkers {
-        for character in rawText {
-            if character == threadSearchStartMarker {
-                appendBuffer()
-                highlighted = true
-                foundMarker = true
-            } else if character == threadSearchEndMarker {
-                appendBuffer()
-                highlighted = false
-                foundMarker = true
-            } else {
-                buffer.append(character)
-            }
-        }
-        appendBuffer()
-    } else {
-        attributed = AttributedString(rawText)
-    }
-
-    if useMarkers && foundMarker {
-        return attributed
-    }
-
-    if attributed.characters.isEmpty {
-        attributed = AttributedString(rawText)
-    }
-    TextFindHighlighter.apply(
-        to: &attributed,
-        highlight: TextFindHighlight(query: query, active: true, activeOccurrence: nil)
-    )
-    return attributed
-}
-
-private extension ThreadSearchResult {
-    var visibleSnippet: String? {
-        guard let snippet = snippet?.trimmed, !snippet.isEmpty else { return nil }
-        return snippet
-    }
-
-    var roleLabel: String? {
-        switch role?.trimmed.lowercased() {
-        case "user":
-            return "user"
-        case "assistant":
-            return "assistant"
-        case let value? where !value.isEmpty:
-            return value
-        default:
-            return nil
-        }
-    }
-
-    var roleIcon: String {
-        switch role?.trimmed.lowercased() {
-        case "user":
-            return "person"
-        case "assistant":
-            return "sparkles"
-        default:
-            return "bubble.left"
-        }
-    }
-
-    var runtimeLabel: String? {
-        guard let runtime = threadRuntime?.trimmed, !runtime.isEmpty else { return nil }
-        return runtime
-    }
-
-    var accessibilityLabel: String {
-        let parts = [
-            displayTitle,
-            roleLabel,
-            visibleSnippet.map { value in
-                value
-                    .replacingOccurrences(of: String(threadSearchStartMarker), with: "")
-                    .replacingOccurrences(of: String(threadSearchEndMarker), with: "")
-            },
-        ].compactMap { value -> String? in
-            let trimmed = value?.trimmed ?? ""
-            return trimmed.isEmpty ? nil : trimmed
-        }
-        return parts.joined(separator: ", ")
-    }
-}
-
-struct ThreadSearchBar: View {
-    @Binding var query: String
-    var focused: FocusState<Bool>.Binding
-    var resultCount: Int
-    var totalCount: Int
-    var placeholder: String
-
-    private var hasQuery: Bool {
-        !query.trimmed.isEmpty
-    }
-
-    private var showCancel: Bool {
-        focused.wrappedValue || hasQuery
-    }
-
-    var body: some View {
-        HStack(spacing: 8) {
-            HStack(spacing: 7) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(JazTheme.ink3)
-                    .frame(width: 18, height: 18)
-
-                TextField(placeholder, text: $query)
-                    .font(JazFont.ui(15))
-                    .foregroundStyle(JazTheme.ink)
-                    .textFieldStyle(.plain)
-                    .autocorrectionDisabled()
-                    .textInputAutocapitalization(.never)
-                    .submitLabel(.search)
-                    .focused(focused)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                if hasQuery {
-                    Button {
-                        query = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 15))
-                            .foregroundStyle(JazTheme.ink3)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Clear search text")
-                }
-            }
-            .padding(.horizontal, 10)
-            .frame(height: 36)
-            .background(Capsule().fill(JazTheme.surface2))
-            .overlay(
-                Capsule().strokeBorder(JazTheme.border, lineWidth: 0.5)
-            )
-
-            if showCancel {
-                Button("Cancel") {
-                    query = ""
-                    focused.wrappedValue = false
-                }
-                .font(JazFont.ui(15))
-                .foregroundStyle(JazTheme.primary)
-                .transition(.move(edge: .trailing).combined(with: .opacity))
-                .accessibilityLabel("Dismiss search")
-            }
-        }
-        .animation(.easeOut(duration: 0.18), value: showCancel)
-        .accessibilityElement(children: .contain)
-    }
-}
-
-private struct SearchEmptyState: View {
-    var query: String
-    var onClear: () -> Void
-
-    var body: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 24, weight: .medium))
-                .foregroundStyle(JazTheme.ink3)
-            Text("No matching threads")
-                .font(JazFont.ui(15, weight: .semibold))
-                .foregroundStyle(JazTheme.ink)
-            Text("Try another title, project, model, or agent.")
-                .font(JazFont.ui(12))
-                .foregroundStyle(JazTheme.ink3)
-                .multilineTextAlignment(.center)
-            Button {
-                onClear()
-            } label: {
-                Text("Clear search")
-                    .font(JazFont.ui(13, weight: .semibold))
-                    .foregroundStyle(JazTheme.primary)
-                    .frame(minHeight: 40)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-        }
-        .padding(24)
-        .accessibilityElement(children: .combine)
     }
 }
 

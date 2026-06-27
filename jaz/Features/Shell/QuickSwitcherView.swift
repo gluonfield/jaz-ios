@@ -1,19 +1,26 @@
 import SwiftUI
 
-private let quickSwitcherSearchStartMarker: Character = "\u{1F}"
-private let quickSwitcherSearchEndMarker: Character = "\u{1E}"
+private func quickSwitcherPathName(_ path: String) -> String {
+    let parts = path.split { $0 == "/" || $0 == "\\" }
+    return parts.last.map(String.init) ?? path
+}
+
+/// Highlights the matched query within a thread title/detail line.
+private func quickSwitcherAttributedText(_ rawText: String, query: String) -> AttributedString {
+    var attributed = AttributedString(rawText)
+    TextFindHighlighter.apply(
+        to: &attributed,
+        highlight: TextFindHighlight(query: query, active: true, activeOccurrence: nil)
+    )
+    return attributed
+}
 
 struct QuickSwitcherView: View {
-    @Environment(ConnectionStore.self) private var connection
     @Environment(SessionStore.self) private var sessionStore
     @Environment(NavigationStore.self) private var navigation
     @Environment(\.dismiss) private var dismiss
 
     @State private var query = ""
-    @State private var results: [ThreadSearchResult] = []
-    @State private var searching = false
-    @State private var unavailable = false
-    @State private var error: String?
     @FocusState private var searchFocused: Bool
 
     private var trimmedQuery: String {
@@ -32,13 +39,6 @@ struct QuickSwitcherView: View {
             query: trimmedQuery
         )
         return Array(items.prefix(8))
-    }
-
-    private var transcriptResults: [ThreadSearchResult] {
-        let localIDs = Set(localMatches.map(\.session.id))
-        return results.filter { result in
-            result.messageSeq != nil || !localIDs.contains(result.threadID)
-        }
     }
 
     private var commands: [QuickSwitcherCommand] {
@@ -98,17 +98,18 @@ struct QuickSwitcherView: View {
                             if !localMatches.isEmpty {
                                 QuickSwitcherSectionTitle("Threads")
                                 localThreadResults
-                            }
-
-                            if shouldShowTranscriptSection {
-                                QuickSwitcherSectionTitle("Transcript Matches")
-                                transcriptThreadResults
+                            } else if commands.isEmpty {
+                                quickSwitcherEmpty(
+                                    systemImage: "magnifyingglass",
+                                    title: "No thread matches",
+                                    detail: "Try another thread title."
+                                )
                             }
                         } else if commands.isEmpty {
                             quickSwitcherEmpty(
                                 systemImage: "magnifyingglass",
                                 title: "Type to search",
-                                detail: "Search thread titles and transcript messages."
+                                detail: "Search your thread titles."
                             )
                         }
                     }
@@ -130,9 +131,6 @@ struct QuickSwitcherView: View {
         .onAppear {
             searchFocused = true
         }
-        .task(id: trimmedQuery) {
-            await searchThreads()
-        }
     }
 
     private var searchField: some View {
@@ -152,11 +150,7 @@ struct QuickSwitcherView: View {
                 .submitLabel(.go)
                 .onSubmit(selectFirstResult)
 
-            if searching {
-                ProgressView()
-                    .controlSize(.small)
-                    .tint(JazTheme.primary)
-            } else if !query.isEmpty {
+            if !query.isEmpty {
                 Button {
                     query = ""
                     searchFocused = true
@@ -171,7 +165,7 @@ struct QuickSwitcherView: View {
             }
         }
         .padding(.leading, 14)
-        .padding(.trailing, query.isEmpty && !searching ? 14 : 4)
+        .padding(.trailing, query.isEmpty ? 14 : 4)
         .padding(.vertical, 10)
     }
 
@@ -191,50 +185,6 @@ struct QuickSwitcherView: View {
                 }
                 .buttonStyle(PressableButtonStyle())
                 .accessibilityLabel(item.session.displayTitle)
-            }
-        }
-    }
-
-    private var shouldShowTranscriptSection: Bool {
-        searching || unavailable || error != nil || !transcriptResults.isEmpty || localMatches.isEmpty
-    }
-
-    @ViewBuilder
-    private var transcriptThreadResults: some View {
-        if searching && results.isEmpty {
-            QuickSwitcherSkeletonRows()
-        } else if unavailable {
-            quickSwitcherEmpty(
-                systemImage: "text.magnifyingglass",
-                title: "Transcript search unavailable",
-                detail: localMatches.isEmpty
-                    ? "Showing local thread filtering only."
-                    : "Local thread matches are still available above."
-            )
-        } else if let error, !error.isEmpty {
-            quickSwitcherEmpty(
-                systemImage: "wifi.exclamationmark",
-                title: "Search failed",
-                detail: error
-            )
-        } else if results.isEmpty {
-            quickSwitcherEmpty(
-                systemImage: "magnifyingglass",
-                title: "No thread matches",
-                detail: "Try another title, message, model, or agent."
-            )
-        } else {
-            VStack(spacing: 5) {
-                ForEach(transcriptResults) { result in
-                    Button {
-                        navigation.selectSession(result.threadID, messageSeq: result.messageSeq)
-                        dismiss()
-                    } label: {
-                        QuickSwitcherThreadRow(result: result, query: trimmedQuery)
-                    }
-                    .buttonStyle(PressableButtonStyle())
-                    .accessibilityLabel(result.quickSwitcherAccessibilityLabel)
-                }
             }
         }
     }
@@ -287,70 +237,9 @@ struct QuickSwitcherView: View {
             command.run()
             return
         }
-        if let item = localMatches.first {
-            navigation.selectSession(item.session.id)
-            dismiss()
-            return
-        }
-        guard let result = transcriptResults.first else { return }
-        navigation.selectSession(result.threadID, messageSeq: result.messageSeq)
+        guard let item = localMatches.first else { return }
+        navigation.selectSession(item.session.id)
         dismiss()
-    }
-
-    private func searchThreads() async {
-        let query = trimmedQuery
-        guard query.count >= 2 else {
-            results = []
-            searching = false
-            unavailable = false
-            error = nil
-            return
-        }
-
-        searching = true
-        unavailable = false
-        error = nil
-
-        do {
-            try await Task.sleep(for: .milliseconds(140))
-        } catch {
-            return
-        }
-        guard !Task.isCancelled else { return }
-
-        guard let repository = connection.repository else {
-            results = []
-            searching = false
-            error = APIError.missingRepository.localizedDescription
-            return
-        }
-
-        do {
-            let loaded = try await repository.searchThreads(
-                query: query,
-                roles: [],
-                includeArchived: false,
-                limit: 16
-            )
-            guard !Task.isCancelled, trimmedQuery == query else { return }
-            results = loaded
-            searching = false
-        } catch let apiError as APIError {
-            guard !Task.isCancelled, trimmedQuery == query else { return }
-            results = []
-            searching = false
-            if case let .http(status, _) = apiError, status == 404 {
-                unavailable = true
-                error = nil
-            } else {
-                error = apiError.localizedDescription
-            }
-        } catch {
-            guard !Task.isCancelled, trimmedQuery == query else { return }
-            results = []
-            searching = false
-            self.error = error.localizedDescription
-        }
     }
 }
 
@@ -496,254 +385,5 @@ private struct QuickSwitcherLocalThreadRow: View {
                 .strokeBorder(JazTheme.borderDim, lineWidth: 0.5)
         )
         .contentShape(RoundedRectangle(cornerRadius: JazTheme.radiusCard, style: .continuous))
-    }
-}
-
-private struct QuickSwitcherThreadRow: View {
-    var result: ThreadSearchResult
-    var query: String
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 9) {
-            statusMarker
-
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 7) {
-                    Text(quickSwitcherAttributedText(result.displayTitle, query: query))
-                        .font(JazFont.ui(13, weight: .semibold))
-                        .foregroundStyle(JazTheme.ink)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-
-                    if result.archived == true {
-                        QuickSwitcherChip(label: "archived", systemImage: "archivebox")
-                    }
-                }
-
-                if let snippet = result.quickSwitcherSnippet {
-                    Text(quickSwitcherAttributedText(snippet, query: query, useMarkers: true))
-                        .font(JazFont.ui(12))
-                        .foregroundStyle(JazTheme.ink2)
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                HStack(spacing: 6) {
-                    if let roleLabel = result.quickSwitcherRoleLabel {
-                        QuickSwitcherChip(label: roleLabel, systemImage: result.quickSwitcherRoleIcon)
-                    }
-                    if let runtimeLabel = result.threadRuntime?.trimmed, !runtimeLabel.isEmpty {
-                        QuickSwitcherChip(label: runtimeLabel, systemImage: "cpu")
-                    }
-                    if let messageSeq = result.messageSeq {
-                        Text("#\(messageSeq)")
-                            .font(JazFont.mono(10, weight: .medium))
-                            .foregroundStyle(JazTheme.ink3)
-                    }
-                }
-            }
-
-            Spacer(minLength: 8)
-
-            VStack(alignment: .trailing, spacing: 5) {
-                Text(RelativeTime.string(from: result.lastAttentionAt))
-                    .font(JazFont.mono(10, weight: .medium))
-                    .foregroundStyle(JazTheme.ink3)
-                    .monospacedDigit()
-                if let hitCount = result.hitCount, hitCount > 1 {
-                    Text("\(hitCount) hits")
-                        .font(JazFont.mono(10, weight: .medium))
-                        .foregroundStyle(JazTheme.primaryStrong)
-                        .monospacedDigit()
-                }
-            }
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 9)
-        .frame(maxWidth: .infinity, minHeight: 58, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: JazTheme.radiusCard, style: .continuous)
-                .fill(JazTheme.surface)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: JazTheme.radiusCard, style: .continuous)
-                .strokeBorder(JazTheme.borderDim, lineWidth: 0.5)
-        )
-        .contentShape(RoundedRectangle(cornerRadius: JazTheme.radiusCard, style: .continuous))
-    }
-
-    @ViewBuilder
-    private var statusMarker: some View {
-        switch result.threadStatus?.trimmed.lowercased() {
-        case "running":
-            Circle()
-                .fill(JazTheme.running)
-                .frame(width: 7, height: 7)
-                .symbolEffect(.pulse)
-                .padding(.top, 7)
-        case "error", "failed":
-            Circle()
-                .fill(JazTheme.danger)
-                .frame(width: 7, height: 7)
-                .padding(.top, 7)
-        default:
-            Circle()
-                .fill(JazTheme.border)
-                .frame(width: 7, height: 7)
-                .padding(.top, 7)
-                .opacity(0.7)
-        }
-    }
-}
-
-private struct QuickSwitcherChip: View {
-    var label: String
-    var systemImage: String
-
-    var body: some View {
-        Label {
-            Text(label)
-                .lineLimit(1)
-        } icon: {
-            Image(systemName: systemImage)
-                .font(.system(size: 9, weight: .semibold))
-        }
-        .font(JazFont.mono(10, weight: .medium))
-        .foregroundStyle(JazTheme.ink2)
-        .padding(.horizontal, 6)
-        .frame(height: 20)
-        .background(Capsule().fill(JazTheme.surface2))
-    }
-}
-
-private struct QuickSwitcherSkeletonRows: View {
-    var body: some View {
-        VStack(spacing: 5) {
-            ForEach(0..<3, id: \.self) { index in
-                VStack(alignment: .leading, spacing: 8) {
-                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                        .fill(JazTheme.surface2.opacity(0.78))
-                        .frame(width: CGFloat([170, 220, 150][index]), height: 12)
-                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                        .fill(JazTheme.surface2.opacity(0.52))
-                        .frame(width: CGFloat([230, 185, 250][index]), height: 10)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 11)
-                .frame(maxWidth: .infinity, minHeight: 58, alignment: .leading)
-                .background(
-                    RoundedRectangle(cornerRadius: JazTheme.radiusCard, style: .continuous)
-                        .fill(JazTheme.surface.opacity(0.68))
-                )
-                .redacted(reason: .placeholder)
-            }
-        }
-        .accessibilityLabel("Searching threads")
-    }
-}
-
-private func quickSwitcherAttributedText(
-    _ rawText: String,
-    query: String,
-    useMarkers: Bool = false
-) -> AttributedString {
-    var attributed = AttributedString()
-    var buffer = ""
-    var highlighted = false
-    var foundMarker = false
-
-    func appendBuffer() {
-        guard !buffer.isEmpty else { return }
-        var segment = AttributedString(buffer)
-        if highlighted {
-            segment.backgroundColor = JazTheme.accentSoft.opacity(0.9)
-            segment.foregroundColor = JazTheme.ink
-        }
-        attributed += segment
-        buffer = ""
-    }
-
-    if useMarkers {
-        for character in rawText {
-            if character == quickSwitcherSearchStartMarker {
-                appendBuffer()
-                highlighted = true
-                foundMarker = true
-            } else if character == quickSwitcherSearchEndMarker {
-                appendBuffer()
-                highlighted = false
-                foundMarker = true
-            } else {
-                buffer.append(character)
-            }
-        }
-        appendBuffer()
-    } else {
-        attributed = AttributedString(rawText)
-    }
-
-    if useMarkers && foundMarker {
-        return attributed
-    }
-
-    if attributed.characters.isEmpty {
-        attributed = AttributedString(rawText)
-    }
-    TextFindHighlighter.apply(
-        to: &attributed,
-        highlight: TextFindHighlight(query: query, active: true, activeOccurrence: nil)
-    )
-    return attributed
-}
-
-private func quickSwitcherPathName(_ path: String) -> String {
-    let parts = path.split { $0 == "/" || $0 == "\\" }
-    return parts.last.map(String.init) ?? path
-}
-
-private extension ThreadSearchResult {
-    var quickSwitcherSnippet: String? {
-        guard let snippet = snippet?.trimmed, !snippet.isEmpty else { return nil }
-        return snippet
-    }
-
-    var quickSwitcherRoleLabel: String? {
-        switch role?.trimmed.lowercased() {
-        case "user":
-            return "user"
-        case "assistant":
-            return "assistant"
-        case let value? where !value.isEmpty:
-            return value
-        default:
-            return nil
-        }
-    }
-
-    var quickSwitcherRoleIcon: String {
-        switch role?.trimmed.lowercased() {
-        case "user":
-            return "person"
-        case "assistant":
-            return "sparkles"
-        default:
-            return "bubble.left"
-        }
-    }
-
-    var quickSwitcherAccessibilityLabel: String {
-        let parts = [
-            displayTitle,
-            quickSwitcherRoleLabel,
-            quickSwitcherSnippet.map { value in
-                value
-                    .replacingOccurrences(of: String(quickSwitcherSearchStartMarker), with: "")
-                    .replacingOccurrences(of: String(quickSwitcherSearchEndMarker), with: "")
-            },
-        ].compactMap { value -> String? in
-            let trimmed = value?.trimmed ?? ""
-            return trimmed.isEmpty ? nil : trimmed
-        }
-        return parts.joined(separator: ", ")
     }
 }
