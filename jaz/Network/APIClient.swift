@@ -27,6 +27,7 @@ final class APIClient {
     let baseURL: String
     private let token: String
     private let session: URLSession
+    private let streamingSession: URLSession
     private let decoder: JSONDecoder
     private let encoder: JSONEncoder
 
@@ -34,19 +35,39 @@ final class APIClient {
         baseURL: String,
         token: String,
         session: URLSession? = nil,
-        timeoutSeconds: TimeInterval = 30,
-        waitsForConnectivity: Bool = true
+        timeoutSeconds: TimeInterval = 30
     ) {
         self.baseURL = BackendSettings.normalizeBaseURL(baseURL)
         self.token = token
         if let session {
             self.session = session
+            self.streamingSession = session
         } else {
+            // Interactive request/response calls (loading a thread, listing
+            // sessions, sending a message) must fail fast when connectivity is
+            // poor so the UI can surface an error and stay usable. We keep
+            // `waitsForConnectivity` OFF on purpose: with it on, a request
+            // started on a dead or slow link silently waits — up to the
+            // resource timeout — and the caller hangs with no way to recover,
+            // which is what made opening a thread freeze the screen.
             let configuration = URLSessionConfiguration.default
+            // Per-chunk stall detection: fail if no data arrives for this long.
             configuration.timeoutIntervalForRequest = timeoutSeconds
-            configuration.timeoutIntervalForResource = waitsForConnectivity ? 3600 : timeoutSeconds
-            configuration.waitsForConnectivity = waitsForConnectivity
+            // Bounded hard cap on the whole request so it can never hang, but
+            // generous enough not to kill a steadily-progressing large payload
+            // (e.g. a long thread) on a slow link.
+            configuration.timeoutIntervalForResource = timeoutSeconds * 2
+            configuration.waitsForConnectivity = false
             self.session = URLSession(configuration: configuration)
+
+            // Streaming endpoints (SSE event/agent streams and websockets) are
+            // long-lived and own their reconnect/backoff loops, so they get a
+            // generous resource timeout but still fail fast on connect instead
+            // of stalling the app-level retry behind URLSession's wait.
+            let streamingConfiguration = URLSessionConfiguration.default
+            streamingConfiguration.timeoutIntervalForRequest = timeoutSeconds
+            streamingConfiguration.waitsForConnectivity = false
+            self.streamingSession = URLSession(configuration: streamingConfiguration)
         }
         decoder = JSONDecoder()
         encoder = JSONEncoder()
@@ -161,7 +182,7 @@ final class APIClient {
         if !token.isEmpty {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
-        return session.webSocketTask(with: request)
+        return streamingSession.webSocketTask(with: request)
     }
 
     private func request<T: Decodable>(_ path: String, method: String, body: Data?) async throws -> T {
@@ -180,7 +201,7 @@ final class APIClient {
     }
 
     private func stream<T: Decodable>(path: String, method: String, body: Data?, as type: T.Type) -> AsyncThrowingStream<T, Error> {
-        let session = session
+        let session = streamingSession
         let decoder = decoder
         let makeRequest = { try self.makeRequest(path: path, method: method, body: body, accept: "text/event-stream") }
 

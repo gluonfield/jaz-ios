@@ -190,8 +190,7 @@ final class ConnectionStore {
         let probeClient = APIClient(
             baseURL: target,
             token: token,
-            timeoutSeconds: 10,
-            waitsForConnectivity: false
+            timeoutSeconds: 10
         )
         let probe = RemoteSessionRepository(client: probeClient)
         do {

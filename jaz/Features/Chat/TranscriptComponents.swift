@@ -2902,8 +2902,10 @@ struct ChatComposer: View {
                 )
                 .font(.system(size: 16))
                 .foregroundStyle(JazTheme.ink)
-                .autocorrectionDisabled()
-                .textInputAutocapitalization(.never)
+                // Prose composer: keep native iOS text behaviour (autocorrect,
+                // predictive/inline suggestions, smart punctuation, sentence
+                // capitalisation). Identifier fields like search/URL still opt out.
+                .textInputAutocapitalization(.sentences)
                 .focused($focused)
                 .lineLimit(1...6)
                 .padding(.horizontal, 4)
