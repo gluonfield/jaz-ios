@@ -299,8 +299,9 @@ enum TimelineBuilder {
             return isWorkingLinkOnly(event) && event.acp?.id != sessionID
         }
         let anchored = workingLinks + pendingCards
+        let anchoredIDs = Set(anchored.map(\.id))
         let chronological = merged.filter { item in
-            !anchored.contains(item)
+            !anchoredIDs.contains(item.id)
         }
         let turns = splitTurns(chronological)
         let eventHeaderIDs = childEventHeaderIDs(in: chronological + anchored, sessionID: sessionID)
@@ -444,15 +445,22 @@ enum TimelineBuilder {
     }
 
     private static func merge(messages: [ChatMessage], events: [(SessionEvent, Int)]) -> [TimelineItem] {
+        let timedMessages = messages.map { message in
+            (message, ISODate.parse(message.createdAt)?.timeIntervalSince1970 ?? 0)
+        }
+        let timedEvents = events.map { entry in
+            (entry.0, entry.1, ISODate.parse(entry.0.at)?.timeIntervalSince1970 ?? 0)
+        }
         var out: [TimelineItem] = []
         var i = 0
         var j = 0
-        while i < messages.count || j < events.count {
-            let message = i < messages.count ? messages[i] : nil
-            let eventEntry = j < events.count ? events[j] : nil
-            let messageTime = ISODate.parse(message?.createdAt)?.timeIntervalSince1970 ?? 0
-            let eventTime = ISODate.parse(eventEntry?.0.at)?.timeIntervalSince1970 ?? 0
-            if let message, (eventEntry == nil || messageTime <= eventTime) {
+        while i < timedMessages.count || j < timedEvents.count {
+            let messageEntry = i < timedMessages.count ? timedMessages[i] : nil
+            let eventEntry = j < timedEvents.count ? timedEvents[j] : nil
+            let messageTime = messageEntry?.1 ?? 0
+            let eventTime = eventEntry?.2 ?? 0
+            if let messageEntry, (eventEntry == nil || messageTime <= eventTime) {
+                let message = messageEntry.0
                 out.append(.message(message))
                 i += 1
             } else if let eventEntry {

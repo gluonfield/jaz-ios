@@ -76,6 +76,8 @@ private struct TerminalServerMessage: Decodable {
 private struct LiveTerminalConsole: View {
     @Environment(ConnectionStore.self) private var connection
 
+    private static let serverMessageDecoder = JSONDecoder()
+
     var sessionID: String
     var cwd: String
 
@@ -365,7 +367,7 @@ private struct LiveTerminalConsole: View {
 
     private func handleServerText(_ text: String) {
         guard let data = text.data(using: .utf8),
-              let message = try? JSONDecoder().decode(TerminalServerMessage.self, from: data)
+              let message = try? Self.serverMessageDecoder.decode(TerminalServerMessage.self, from: data)
         else {
             appendOutput(text)
             return

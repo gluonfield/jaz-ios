@@ -16,43 +16,6 @@ private func liveAttachmentSizeLabel(_ size: Int) -> String {
     return String(format: "%.1f MB", Double(size) / Double(1_024 * 1_024))
 }
 
-private struct FindMatch: Hashable, Sendable {
-    var id: String
-    var occurrence: Int
-}
-
-private enum FindMatcher {
-    static func cacheKey(for query: String) -> String {
-        query
-            .trimmed
-            .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
-    }
-
-    static func matches(id: String, text: String, needle: String) -> [FindMatch] {
-        let count = occurrenceCount(in: text, needle: needle)
-        guard count > 0 else { return [] }
-        return (0..<count).map { FindMatch(id: id, occurrence: $0) }
-    }
-
-    static func occurrenceCount(in haystack: String, needle: String) -> Int {
-        let needle = needle.trimmed
-        guard !needle.isEmpty, !haystack.isEmpty else { return 0 }
-
-        var count = 0
-        var cursor = haystack.startIndex
-        while cursor < haystack.endIndex,
-              let range = haystack.range(
-                of: needle,
-                options: [.caseInsensitive, .diacriticInsensitive],
-                range: cursor..<haystack.endIndex
-              ) {
-            count += 1
-            cursor = range.upperBound
-        }
-        return count
-    }
-}
-
 struct ChatView: View {
     @Environment(SessionStore.self) private var sessionStore
     @Environment(StreamCoordinator.self) private var streams
@@ -87,6 +50,10 @@ struct ChatView: View {
         sessionStore.details[sessionID]
     }
 
+    private var detailRevision: Int {
+        sessionStore.detailRevisions[sessionID] ?? 0
+    }
+
     private var session: JazSession? {
         detail?.session ??
             sessionStore.sessions.first { $0.id == sessionID } ??
@@ -101,27 +68,16 @@ struct ChatView: View {
         streams.liveTurn(for: sessionID)
     }
 
-    private var livenessLastActivityAt: String? {
-        var candidates: [(String, Date)] = []
+    private var livenessLastActivity: ParsedTimestamp? {
+        var latest = detail?.latestActivity
+        latest = ParsedTimestamp.latest(latest, streams.latestEventActivity(for: sessionID))
         if let liveTurn {
-            candidates.append((ISO8601DateFormatter().string(from: liveTurn.at), liveTurn.at))
+            latest = ParsedTimestamp.latest(
+                latest,
+                ParsedTimestamp(raw: ISODate.format(liveTurn.at), date: liveTurn.at)
+            )
         }
-        detail?.events.forEach { event in
-            if let date = ISODate.parse(event.at) {
-                candidates.append((event.at, date))
-            }
-        }
-        streams.events(for: sessionID).forEach { event in
-            if let date = ISODate.parse(event.at) {
-                candidates.append((event.at, date))
-            }
-        }
-        detail?.activity.forEach { entry in
-            if let date = ISODate.parse(entry.at) {
-                candidates.append((entry.at, date))
-            }
-        }
-        return candidates.max { $0.1 < $1.1 }?.0
+        return latest
     }
 
     private var running: Bool {
@@ -160,13 +116,16 @@ struct ChatView: View {
                 }
             }
             .overlay(alignment: .top) {
-                if loading {
-                    ThreadLoadingBar()
-                        .transition(.opacity)
-                        .allowsHitTesting(false)
-                }
+                // The bar is its own isolated overlay with a locally-scoped
+                // opacity animation. It must NOT carry a body-level
+                // `.animation(value: loading)` — that would animate the whole
+                // skeleton→transcript swap and freeze the main thread when a
+                // large thread finishes loading.
+                ThreadLoadingBar(active: loading)
+                    .opacity(loading ? 1 : 0)
+                    .allowsHitTesting(false)
+                    .animation(.easeInOut(duration: 0.25), value: loading)
             }
-            .animation(.easeInOut(duration: 0.25), value: loading)
         .onChange(of: sessionID) { _, _ in
             visibleHistoryCount = groupTurns ? initialVisibleTurns : initialVisibleItems
             timelineCache.reset()
@@ -358,11 +317,7 @@ struct ChatView: View {
     private var currentPlanDecision: TimelinePlanDecision? {
         guard !isArchived else { return nil }
         guard let detail else { return nil }
-        let entry = cachedTimelineEntry(
-            messages: timelineMessages(for: detail),
-            detail: detail,
-            liveEvents: streams.events(for: sessionID)
-        )
+        let entry = cachedTimelineEntry(detail: detail, liveEvents: streams.events(for: sessionID))
         guard let decision = entry.timeline.latestPlanDecision,
               decision.surface.awaitingApproval,
               decision.surface.approvalSessionID?.trimmed.isEmpty == false,
@@ -376,10 +331,7 @@ struct ChatView: View {
 
     private func planDecisionIsCurrent(_ decision: TimelinePlanDecision, detail: ThreadDetail) -> Bool {
         let planAt = ISODate.parse(decision.at)?.timeIntervalSince1970 ?? 0
-        let latestUserAt = detail.messages
-            .filter { $0.role == "user" }
-            .compactMap { ISODate.parse($0.createdAt)?.timeIntervalSince1970 }
-            .max() ?? 0
+        let latestUserAt = detail.latestUserMessage?.date.timeIntervalSince1970 ?? 0
         return planAt >= latestUserAt
     }
 
@@ -596,11 +548,7 @@ struct ChatView: View {
         let query = findQuery.trimmed
         guard findOpen, !query.isEmpty, let detail else { return [] }
         let renderSeparateLive = shouldRenderSeparateLiveTurn
-        let entry = cachedTimelineEntry(
-            messages: timelineMessages(for: detail),
-            detail: detail,
-            liveEvents: streams.events(for: sessionID)
-        )
+        let entry = cachedTimelineEntry(detail: detail, liveEvents: streams.events(for: sessionID))
         return cachedFindMatches(in: entry, query: query) +
             (renderSeparateLive ? liveFindMatches(liveTurn: liveTurn, query: query) : [])
     }
@@ -637,11 +585,9 @@ struct ChatView: View {
         let liveEvents = streams.events(for: sessionID)
         let grouped = groupTurns
         let renderSeparateLiveTurn = shouldRenderSeparateLiveTurn
-        let entry = cachedTimelineEntry(
-            messages: timelineMessages(for: detail),
-            detail: detail,
-            liveEvents: liveEvents
-        )
+        let liveEventRevision = streams.liveEventRevision(for: sessionID)
+        let liveTurnRevision = streams.liveTurnRevision(for: sessionID)
+        let entry = cachedTimelineEntry(detail: detail, liveEvents: liveEvents)
         let timeline = entry.timeline
         let trimmedFindQuery = findQuery.trimmed
         let findActive = findOpen && !trimmedFindQuery.isEmpty
@@ -650,30 +596,28 @@ struct ChatView: View {
         let historyBatchSize = grouped ? visibleTurnBatch : visibleItemBatch
         let focusedMessageSeq = pendingMessageFocus?.seq ?? highlightedMessageSeq
         let focusVisibleCount = focusedMessageSeq
-            .flatMap { visibleHistoryCountToIncludeMessage(seq: $0, timeline: timeline, grouped: grouped) } ?? 0
+            .flatMap { entry.visibleHistoryCountToIncludeMessage(seq: $0, grouped: grouped) } ?? 0
         let effectiveVisibleCount = min(
             historyCount,
             max(visibleHistoryCount, baselineVisibleHistory, focusVisibleCount)
         )
         let historyStart = findActive ? 0 : max(0, historyCount - effectiveVisibleCount)
         let hiddenHistoryCount = historyStart
-        let visibleItems = Array(timeline.items.dropFirst(historyStart))
-        let visibleTurns = Array(timeline.turns.dropFirst(historyStart))
-        let findMatches = cachedFindMatches(in: entry, query: trimmedFindQuery) +
-            (renderSeparateLiveTurn ? liveFindMatches(liveTurn: liveTurn, query: trimmedFindQuery) : [])
-        let findMatchIDs = Set(findMatches.map(\.id))
-        let activeFindMatch = normalizedMatch(findMatches)
+        let visibleItems = timeline.items.dropFirst(historyStart)
+        let visibleTurns = timeline.turns.dropFirst(historyStart)
+        let findMatches = findActive
+            ? cachedFindMatches(in: entry, query: trimmedFindQuery) +
+                (renderSeparateLiveTurn ? liveFindMatches(liveTurn: liveTurn, query: trimmedFindQuery) : [])
+            : []
+        let findMatchIDs = findActive ? Set(findMatches.map(\.id)) : []
+        let activeFindMatch = findActive ? normalizedMatch(findMatches) : nil
         let activeMatchID = activeFindMatch?.id
         let bottomPadding = transcriptBottomPadding
         let timelineEmpty = timeline.items.isEmpty && timeline.anchored.isEmpty && (liveTurn == nil || !renderSeparateLiveTurn)
-        let liveSize = (liveTurn?.assistant.count ?? 0) +
-            (liveTurn?.reasoning.count ?? 0) +
-            ((liveTurn?.tools.count ?? 0) * 17)
-        let liveUserVersion = [liveTurn?.user, liveTurn?.attachments.map { "\($0.id):\($0.uri ?? ""):\($0.uploading)" }.joined(separator: ",")]
-            .compactMap { $0 }
-            .joined(separator: "|")
-        let liveEventVersion = liveEvents.map { "\($0.id):\($0.at)" }.joined(separator: "|")
-        let contentVersion = "\(detail.messages.count):\(detail.events.count):\(liveEventVersion):\(liveUserVersion):\(liveSize):\(queuedPrompts.count):\(running):\(Int(bottomPadding.rounded()))"
+        let roundedBottomPadding = Int(bottomPadding.rounded())
+        let contentVersion = "\(detailRevision):\(liveEventRevision):\(liveTurnRevision):\(queuedPrompts.count):\(running):\(roundedBottomPadding)"
+        let livenessUpdatedAtDate = detail.sessionUpdated?.date ?? ISODate.parse(detail.session.updatedAt)
+        let livenessLastActivityDate = livenessLastActivity?.date
 
         return ScrollViewReader { proxy in
             ZStack(alignment: .bottom) {
@@ -703,10 +647,11 @@ struct ChatView: View {
                         }
 
                         if grouped {
-                            ForEach(Array(visibleTurns.enumerated()), id: \.element.id) { offset, turn in
-                                let turnIndex = historyStart + offset
+                            ForEach(visibleTurns.indices, id: \.self) { turnIndex in
+                                let turn = timeline.turns[turnIndex]
                                 turnView(
                                     turn,
+                                    entry: entry,
                                     timeline: timeline,
                                     active: running && turnIndex == timeline.turns.count - 1,
                                     findActive: findActive,
@@ -749,7 +694,8 @@ struct ChatView: View {
                         } else if grouped && running, let session {
                             SessionLivenessTail(
                                 session: session,
-                                lastActivityAt: livenessLastActivityAt
+                                updatedAtDate: livenessUpdatedAtDate,
+                                lastActivityDate: livenessLastActivityDate
                             )
                         }
 
@@ -811,7 +757,7 @@ struct ChatView: View {
             }
             .onAppear {
                 visibleHistoryCount = effectiveVisibleCount
-                if !focusPendingMessageIfPossible(proxy: proxy, timeline: timeline, grouped: grouped) {
+                if !focusPendingMessageIfPossible(proxy: proxy, entry: entry, grouped: grouped) {
                     scrollToBottom(proxy, animated: false)
                 }
             }
@@ -825,7 +771,7 @@ struct ChatView: View {
                 } else {
                     visibleHistoryCount = min(nextCount, max(visibleHistoryCount, baselineVisibleHistory))
                 }
-                focusPendingMessageIfPossible(proxy: proxy, timeline: timeline, grouped: grouped)
+                focusPendingMessageIfPossible(proxy: proxy, entry: entry, grouped: grouped)
             }
             // Two observers: matchID changes when the active match moves to
             // a different message; findIndex changes on Next/Prev even when
@@ -846,11 +792,11 @@ struct ChatView: View {
                 }
             }
             .onChange(of: pendingMessageFocus?.token) { _, _ in
-                focusPendingMessageIfPossible(proxy: proxy, timeline: timeline, grouped: grouped)
+                focusPendingMessageIfPossible(proxy: proxy, entry: entry, grouped: grouped)
             }
             .onChange(of: contentVersion) { _, _ in
                 guard !findActive else { return }
-                if focusPendingMessageIfPossible(proxy: proxy, timeline: timeline, grouped: grouped) {
+                if focusPendingMessageIfPossible(proxy: proxy, entry: entry, grouped: grouped) {
                     return
                 }
                 if transcriptNearBottom {
@@ -875,18 +821,46 @@ struct ChatView: View {
     }
 
     private func cachedTimelineEntry(
-        messages: [ChatMessage],
         detail: ThreadDetail,
         liveEvents: [SessionEvent]
     ) -> ChatTimelineEntry {
-        timelineCache.entry(messages: messages, detail: detail, liveEvents: liveEvents, sessionID: sessionID)
+        let renderedMessages = timelineMessages(for: detail)
+        let liveTurnRevision = streams.liveTurnRevision(for: sessionID)
+        let syntheticMessageRevision = renderedMessages.count == detail.messages.count ? 0 : liveTurnRevision
+        return cachedTimelineEntry(
+            messages: renderedMessages,
+            detail: detail,
+            liveEvents: liveEvents,
+            detailRevision: detailRevision,
+            liveEventRevision: streams.liveEventRevision(for: sessionID),
+            syntheticMessageRevision: syntheticMessageRevision
+        )
     }
 
-    private func firstVisibleHistoryAnchorID(
+    private func cachedTimelineEntry(
+        messages: [ChatMessage],
+        detail: ThreadDetail,
+        liveEvents: [SessionEvent],
+        detailRevision: Int,
+        liveEventRevision: Int,
+        syntheticMessageRevision: Int
+    ) -> ChatTimelineEntry {
+        timelineCache.entry(
+            messages: messages,
+            detail: detail,
+            liveEvents: liveEvents,
+            sessionID: sessionID,
+            detailRevision: detailRevision,
+            liveEventRevision: liveEventRevision,
+            syntheticMessageRevision: syntheticMessageRevision
+        )
+    }
+
+    private func firstVisibleHistoryAnchorID<Turns: Collection, Items: Collection>(
         grouped: Bool,
-        visibleTurns: [TimelineTurn],
-        visibleItems: [TimelineItem]
-    ) -> String? {
+        visibleTurns: Turns,
+        visibleItems: Items
+    ) -> String? where Turns.Element == TimelineTurn, Items.Element == TimelineItem {
         if grouped {
             guard let turn = visibleTurns.first else { return nil }
             return turn.opener?.id ?? turn.items.first?.id
@@ -954,18 +928,14 @@ struct ChatView: View {
     @discardableResult
     private func focusPendingMessageIfPossible(
         proxy: ScrollViewProxy,
-        timeline: TimelineBuild,
+        entry: ChatTimelineEntry,
         grouped: Bool
     ) -> Bool {
         guard let request = pendingMessageFocus,
-              let targetID = messageItemID(seq: request.seq, timeline: timeline)
+              let targetID = entry.messageItemID(seq: request.seq)
         else { return false }
 
-        if let requiredVisibleCount = visibleHistoryCountToIncludeMessage(
-            seq: request.seq,
-            timeline: timeline,
-            grouped: grouped
-        ) {
+        if let requiredVisibleCount = entry.visibleHistoryCountToIncludeMessage(seq: request.seq, grouped: grouped) {
             visibleHistoryCount = max(visibleHistoryCount, requiredVisibleCount)
         }
 
@@ -992,47 +962,6 @@ struct ChatView: View {
         }
 
         return true
-    }
-
-    private func messageItemID(seq: Int, timeline: TimelineBuild) -> String? {
-        for item in timeline.items + timeline.anchored {
-            if case let .message(message) = item, message.seq == seq {
-                return item.id
-            }
-        }
-        return nil
-    }
-
-    private func visibleHistoryCountToIncludeMessage(
-        seq: Int,
-        timeline: TimelineBuild,
-        grouped: Bool
-    ) -> Int? {
-        if grouped {
-            guard let index = timeline.turns.firstIndex(where: { turn in
-                turnContainsMessageSeq(turn, seq: seq)
-            }) else { return nil }
-            return timeline.turns.count - index
-        }
-
-        guard let index = timeline.items.firstIndex(where: { item in
-            itemIsMessageSeq(item, seq: seq)
-        }) else { return nil }
-        return timeline.items.count - index
-    }
-
-    private func turnContainsMessageSeq(_ turn: TimelineTurn, seq: Int) -> Bool {
-        if let opener = turn.opener, itemIsMessageSeq(opener, seq: seq) {
-            return true
-        }
-        return turn.items.contains { itemIsMessageSeq($0, seq: seq) }
-    }
-
-    private func itemIsMessageSeq(_ item: TimelineItem, seq: Int) -> Bool {
-        if case let .message(message) = item {
-            return message.seq == seq
-        }
-        return false
     }
 
     @ViewBuilder
@@ -1074,6 +1003,7 @@ struct ChatView: View {
     @ViewBuilder
     private func turnView(
         _ turn: TimelineTurn,
+        entry: ChatTimelineEntry,
         timeline: TimelineBuild,
         active: Bool,
         findActive: Bool,
@@ -1081,7 +1011,7 @@ struct ChatView: View {
         activeFindMatch: FindMatch?
     ) -> some View {
         let activeMatchID = activeFindMatch?.id
-        let sections = turnSections(for: turn, timeline: timeline, active: active, findActive: findActive)
+        let sections = entry.sections(for: turn, active: active)
         VStack(alignment: .leading, spacing: 18) {
             ForEach(sections) { section in
                 switch section {
@@ -1155,44 +1085,6 @@ struct ChatView: View {
         return context.isEmpty ? nil : context
     }
 
-    private func turnSections(for turn: TimelineTurn, timeline: TimelineBuild, active: Bool, findActive: Bool) -> [TurnSection] {
-        var sections: [TurnSection] = []
-        if let opener = turn.opener {
-            sections.append(.item(opener))
-        }
-
-        var work: [TimelineItem] = []
-        let lastContentIndex = turn.items.lastIndex { item in
-            if case let .event(event, _) = item {
-                return event.content?.trimmed.isEmpty == false
-            }
-            return false
-        } ?? -1
-
-        func flushWork() {
-            guard !work.isEmpty else { return }
-            let batch = work
-            work = []
-            let start = turn.opener?.timeInterval ?? batch.first?.timeInterval ?? 0
-            let end = batch.last?.timeInterval ?? start
-            let key = "work:\(turn.index):\(sections.count):\(batch.first?.id ?? "")"
-            sections.append(.work(batch, duration: max(0, end - start), key: key))
-        }
-
-        for (index, item) in turn.items.enumerated() {
-            let collapsible = !active &&
-                index < lastContentIndex &&
-                TimelineBuilder.isCollapsibleWork(item, timeline: timeline)
-            if collapsible {
-                work.append(item)
-            } else {
-                flushWork()
-                sections.append(.item(item))
-            }
-        }
-        flushWork()
-        return sections
-    }
 }
 
 private struct ArchivedHeaderBadge: View {
@@ -1484,91 +1376,6 @@ private struct PlanDecisionDockCard: View {
     }
 }
 
-private struct ChatTimelineEntry {
-    var signature: ChatTimelineSignature
-    var timeline: TimelineBuild
-}
-
-private final class ChatTimelineCache {
-    private var cachedEntry: ChatTimelineEntry?
-    private var cachedFindSignature: ChatTimelineSignature?
-    private var cachedFindGrouped = false
-    private var cachedFindQuery = ""
-    private var cachedFindMatches: [FindMatch] = []
-
-    func reset() {
-        cachedEntry = nil
-        resetFindCache()
-    }
-
-    func entry(messages: [ChatMessage], detail: ThreadDetail, liveEvents: [SessionEvent], sessionID: String) -> ChatTimelineEntry {
-        let signature = ChatTimelineSignature(messages: messages, detail: detail, liveEvents: liveEvents, sessionID: sessionID)
-        if let cachedEntry, cachedEntry.signature == signature {
-            return cachedEntry
-        }
-        let timeline = TimelineBuilder.build(
-            messages: messages,
-            events: detail.events,
-            ownSnapshot: detail.ownACPSnapshot,
-            childSnapshots: detail.acpChildren,
-            liveEvents: liveEvents,
-            sessionID: sessionID
-        )
-        let entry = ChatTimelineEntry(signature: signature, timeline: timeline)
-        cachedEntry = entry
-        resetFindCache()
-        return entry
-    }
-
-    func findMatches(entry: ChatTimelineEntry, query: String, groupTurns: Bool) -> [FindMatch] {
-        let needle = query.trimmed
-        let cacheKey = FindMatcher.cacheKey(for: needle)
-        guard !needle.isEmpty else { return [] }
-        if cachedFindSignature == entry.signature,
-           cachedFindGrouped == groupTurns,
-           cachedFindQuery == cacheKey {
-            return cachedFindMatches
-        }
-
-        let matches = Self.findMatches(timeline: entry.timeline, needle: needle, groupTurns: groupTurns)
-        cachedFindSignature = entry.signature
-        cachedFindGrouped = groupTurns
-        cachedFindQuery = cacheKey
-        cachedFindMatches = matches
-        return matches
-    }
-
-    private func resetFindCache() {
-        cachedFindSignature = nil
-        cachedFindGrouped = false
-        cachedFindQuery = ""
-        cachedFindMatches = []
-    }
-
-    private static func findMatches(timeline: TimelineBuild, needle: String, groupTurns: Bool) -> [FindMatch] {
-        let anchoredMatches = timeline.anchored.flatMap { item in
-            FindMatcher.matches(id: item.id, text: item.searchableText, needle: needle)
-        }
-        if groupTurns {
-            let turnMatches = timeline.turns.flatMap { turn -> [FindMatch] in
-                var matches: [FindMatch] = []
-                if let opener = turn.opener {
-                    matches += FindMatcher.matches(id: opener.id, text: opener.searchableText, needle: needle)
-                }
-                matches += turn.items.flatMap { item in
-                    FindMatcher.matches(id: item.id, text: item.searchableText, needle: needle)
-                }
-                return matches
-            }
-            return turnMatches + anchoredMatches
-        }
-        let itemMatches = timeline.items.flatMap { item in
-            FindMatcher.matches(id: item.id, text: item.searchableText, needle: needle)
-        }
-        return itemMatches + anchoredMatches
-    }
-}
-
 private extension LiveTurn {
     var userSearchableText: String {
         let attachmentText = attachments.map { attachment in
@@ -1635,208 +1442,16 @@ private extension LiveTurn {
             content: user,
             reasoning: nil,
             blocks: [textBlock] + attachmentBlocks,
-            createdAt: ISO8601DateFormatter().string(from: at)
+            createdAt: ISODate.format(at)
         )
-    }
-}
-
-private struct ChatTimelineSignature: Equatable {
-    var sessionID: String
-    var sessionStatus: String
-    var sessionUpdatedAt: String
-    var messages: Int
-    var events: Int
-    var ownSnapshot: Int
-    var children: Int
-    var liveEvents: Int
-
-    init(messages: [ChatMessage], detail: ThreadDetail, liveEvents: [SessionEvent], sessionID: String) {
-        self.sessionID = sessionID
-        sessionStatus = detail.session.status
-        sessionUpdatedAt = detail.session.updatedAt
-        self.messages = Self.messagesFingerprint(messages)
-        events = Self.eventsFingerprint(detail.events)
-        ownSnapshot = Self.snapshotFingerprint(detail.ownACPSnapshot)
-        children = Self.childrenFingerprint(detail.acpChildren)
-        self.liveEvents = Self.eventsFingerprint(liveEvents)
-    }
-
-    private static func messagesFingerprint(_ messages: [ChatMessage]) -> Int {
-        var hasher = Hasher()
-        hasher.combine(messages.count)
-        for message in messages {
-            hasher.combine(message.seq)
-            hasher.combine(message.role)
-            hasher.combine(message.createdAt)
-            hasher.combine(message.content.count)
-            hasher.combine(message.reasoning?.count ?? 0)
-            hasher.combine(message.blocks.count)
-            for block in message.blocks {
-                hasher.combine(block.type)
-                hasher.combine(block.stableID)
-                hasher.combine(block.text?.count ?? 0)
-                hasher.combine(block.name)
-                hasher.combine(block.uri)
-                hasher.combine(block.mimeType)
-                hasher.combine(block.size ?? 0)
-                hasher.combine(block.serverPath)
-                hasher.combine(block.inputJSON?.count ?? 0)
-                hasher.combine(block.result?.count ?? 0)
-            }
-        }
-        return hasher.finalize()
-    }
-
-    private static func eventsFingerprint(_ events: [SessionEvent]) -> Int {
-        var hasher = Hasher()
-        hasher.combine(events.count)
-        for event in events {
-            eventFingerprint(event, into: &hasher)
-        }
-        return hasher.finalize()
-    }
-
-    private static func childrenFingerprint(_ children: [ACPJobSnapshot]) -> Int {
-        var hasher = Hasher()
-        hasher.combine(children.count)
-        for child in children {
-            snapshotFingerprint(child, into: &hasher)
-        }
-        return hasher.finalize()
-    }
-
-    private static func snapshotFingerprint(_ snapshot: ACPJobSnapshot?) -> Int {
-        var hasher = Hasher()
-        if let snapshot {
-            snapshotFingerprint(snapshot, into: &hasher)
-        } else {
-            hasher.combine("nil")
-        }
-        return hasher.finalize()
-    }
-
-    private static func snapshotFingerprint(_ snapshot: ACPJobSnapshot, into hasher: inout Hasher) {
-        hasher.combine(snapshot.id)
-        hasher.combine(snapshot.slug)
-        hasher.combine(snapshot.title)
-        hasher.combine(snapshot.parentID)
-        hasher.combine(snapshot.acpAgent)
-        hasher.combine(snapshot.acpSession)
-        hasher.combine(snapshot.state)
-        hasher.combine(snapshot.stopReason)
-        hasher.combine(snapshot.assistant?.count ?? 0)
-        hasher.combine(snapshot.thought?.count ?? 0)
-        hasher.combine(snapshot.error)
-        hasher.combine(snapshot.updatedAt)
-        planFingerprint(snapshot.plan, into: &hasher)
-        toolCallsFingerprint(snapshot.toolCalls, into: &hasher)
-        permissionsFingerprint(snapshot.permissions, into: &hasher)
-    }
-
-    private static func eventFingerprint(_ event: SessionEvent, into hasher: inout Hasher) {
-        hasher.combine(event.id)
-        hasher.combine(event.seq ?? -1)
-        hasher.combine(event.type)
-        hasher.combine(event.at)
-        hasher.combine(event.content?.count ?? 0)
-        if let acp = event.acp {
-            hasher.combine(acp.id)
-            hasher.combine(acp.slug)
-            hasher.combine(acp.title)
-            hasher.combine(acp.parentID)
-            hasher.combine(acp.agent)
-            hasher.combine(acp.sessionID)
-            hasher.combine(acp.state)
-            hasher.combine(acp.stopReason)
-            hasher.combine(acp.assistant?.count ?? 0)
-            hasher.combine(acp.thought?.count ?? 0)
-            hasher.combine(acp.error)
-            planFingerprint(acp.plan, into: &hasher)
-            toolCallsFingerprint(acp.toolCalls, into: &hasher)
-            permissionsFingerprint(acp.permissions, into: &hasher)
-        } else {
-            hasher.combine("no-acp")
-        }
-        if let plan = event.plan {
-            hasher.combine(plan.explanation?.count ?? 0)
-            hasher.combine(plan.awaitingApproval ?? false)
-            planFingerprint(plan.plan, into: &hasher)
-        }
-        if let permission = event.permission {
-            permissionFingerprint(permission, into: &hasher)
-        }
-        if let artifact = event.artifact {
-            hasher.combine(artifact.title)
-            hasher.combine(artifact.artifactType)
-            hasher.combine(artifact.widgetCode.count)
-            hasher.combine(artifact.loadingMessages?.joined(separator: "\n"))
-            hasher.combine(artifact.bytes ?? 0)
-        }
-    }
-
-    private static func planFingerprint(_ entries: [PlanEntry]?, into hasher: inout Hasher) {
-        hasher.combine(entries?.count ?? 0)
-        for entry in entries ?? [] {
-            hasher.combine(entry.content.count)
-            hasher.combine(entry.status)
-            hasher.combine(entry.priority)
-        }
-    }
-
-    private static func toolCallsFingerprint(_ calls: [ACPToolCall]?, into hasher: inout Hasher) {
-        hasher.combine(calls?.count ?? 0)
-        for call in calls ?? [] {
-            hasher.combine(call.id)
-            hasher.combine(call.title)
-            hasher.combine(call.status)
-        }
-    }
-
-    private static func permissionsFingerprint(_ permissions: [ACPPermission]?, into hasher: inout Hasher) {
-        hasher.combine(permissions?.count ?? 0)
-        for permission in permissions ?? [] {
-            permissionFingerprint(permission, into: &hasher)
-        }
-    }
-
-    private static func permissionFingerprint(_ permission: ACPPermission, into hasher: inout Hasher) {
-        hasher.combine(permission.id)
-        hasher.combine(permission.sessionID)
-        hasher.combine(permission.title)
-        hasher.combine(permission.toolCallID)
-        hasher.combine(permission.status)
-        hasher.combine(permission.selectedOptionID)
-        hasher.combine(permission.options?.count ?? 0)
-        for option in permission.options ?? [] {
-            hasher.combine(option.id)
-            hasher.combine(option.name)
-            hasher.combine(option.kind)
-        }
-        hasher.combine(permission.locations?.count ?? 0)
-        for location in permission.locations ?? [] {
-            hasher.combine(location.path)
-            hasher.combine(location.line ?? 0)
-        }
-        hasher.combine(permission.questions?.count ?? 0)
-        for question in permission.questions ?? [] {
-            hasher.combine(question.id)
-            hasher.combine(question.header)
-            hasher.combine(question.question.count)
-            hasher.combine(question.isOther ?? false)
-            hasher.combine(question.isSecret ?? false)
-            hasher.combine(question.options?.count ?? 0)
-            for option in question.options ?? [] {
-                hasher.combine(option.label)
-                hasher.combine(option.description)
-            }
-        }
     }
 }
 
 private struct SessionLivenessIndicator: View {
     var session: JazSession
     var running: Bool
-    var lastActivityAt: String?
+    var updatedAtDate: Date?
+    var lastActivityDate: Date?
 
     private var agentName: String {
         displayAgentName(session.runtimeRef?.agent ?? session.runtime)
@@ -1846,8 +1461,8 @@ private struct SessionLivenessIndicator: View {
         TimelineView(.periodic(from: .now, by: 1)) { timeline in
             let signal = SessionLiveness.signal(
                 running: running,
-                updatedAt: session.updatedAt,
-                lastActivityAt: lastActivityAt,
+                updatedAtDate: updatedAtDate,
+                lastActivityDate: lastActivityDate,
                 now: timeline.date
             )
             if signal.isVisible {
@@ -1877,14 +1492,16 @@ private struct SessionLivenessIndicator: View {
 
 private struct SessionLivenessTail: View {
     var session: JazSession
-    var lastActivityAt: String?
+    var updatedAtDate: Date?
+    var lastActivityDate: Date?
 
     var body: some View {
         HStack {
             SessionLivenessIndicator(
                 session: session,
                 running: true,
-                lastActivityAt: lastActivityAt
+                updatedAtDate: updatedAtDate,
+                lastActivityDate: lastActivityDate
             )
             Spacer(minLength: 0)
         }
@@ -1999,20 +1616,6 @@ private struct TokenUsageRow: View {
                 .font(JazFont.mono(12, weight: .semibold))
                 .foregroundStyle(JazTheme.ink)
                 .monospacedDigit()
-        }
-    }
-}
-
-private enum TurnSection: Identifiable {
-    case item(TimelineItem)
-    case work([TimelineItem], duration: TimeInterval, key: String)
-
-    var id: String {
-        switch self {
-        case let .item(item):
-            return item.id
-        case let .work(_, _, key):
-            return key
         }
     }
 }
@@ -2377,6 +1980,7 @@ struct TokenUsageSheet: View {
 /// it never shifts the transcript, and silent feedback for background refreshes
 /// of already-cached threads.
 private struct ThreadLoadingBar: View {
+    var active: Bool
     @State private var phase: CGFloat = 0
 
     var body: some View {
@@ -2391,11 +1995,23 @@ private struct ThreadLoadingBar: View {
         .frame(maxWidth: .infinity)
         .background(JazTheme.primary.opacity(0.12))
         .clipped()
-        .onAppear {
+        .onAppear { updateSweep(active) }
+        .onChange(of: active) { _, active in updateSweep(active) }
+    }
+
+    // Only run the repeating sweep while loading. The bar stays in the tree
+    // (opacity-controlled) so its fade can be scoped locally, but an idle
+    // repeatForever animation would otherwise run for the life of the view.
+    private func updateSweep(_ active: Bool) {
+        if active {
+            phase = 0
             withAnimation(.easeInOut(duration: 0.95).repeatForever(autoreverses: false)) {
                 phase = 1
             }
+        } else {
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { phase = 0 }
         }
     }
 }
-

@@ -711,7 +711,8 @@ private struct QuestionDots: View {
 
     var body: some View {
         HStack(spacing: 7) {
-            ForEach(Array(questions.enumerated()), id: \.element.id) { index, question in
+            ForEach(questions.indices, id: \.self) { index in
+                let question = questions[index]
                 let current = index == currentIndex
                 let answered = answers[question.id]?.trimmed.isEmpty == false
                 Button {

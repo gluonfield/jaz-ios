@@ -276,68 +276,11 @@ struct ChatComposer: View {
     }
 
     private func skillSuggestions(for trigger: ActiveMentionTrigger) -> [ComposerMentionSuggestion] {
-        skillCatalog.skills.compactMap { skill -> ComposerMentionSuggestion? in
-            guard let match = FuzzyMatcher.match(query: trigger.query, candidate: skill.name) else { return nil }
-            let token = InlineMentionToken(
-                display: "$\(skill.name)",
-                expansion: MentionCodec.encode(sigil: "$", name: skill.name, target: skill.path)
-            )
-            return ComposerMentionSuggestion(
-                kind: .skill,
-                label: skill.name,
-                detail: skill.description,
-                badge: nil,
-                match: match,
-                token: token
-            )
-        }
-        .sorted { lhs, rhs in
-            if lhs.match.score != rhs.match.score {
-                return lhs.match.score > rhs.match.score
-            }
-            return lhs.label.localizedStandardCompare(rhs.label) == .orderedAscending
-        }
-        .prefix(20)
-        .map { $0 }
+        ComposerMentionSuggester.skillSuggestions(skills: skillCatalog.skills, trigger: trigger)
     }
 
     private func fileSuggestions(for trigger: ActiveMentionTrigger) -> [ComposerMentionSuggestion] {
-        guard let index = currentFileIndex, !index.root.isEmpty else { return [] }
-        return index.entries.compactMap { entry -> ComposerMentionSuggestion? in
-            guard let match = FuzzyMatcher.match(query: trigger.query, candidate: entry.path) else { return nil }
-            let target = index.root.hasSuffix("/") ? "\(index.root)\(entry.path)" : "\(index.root)/\(entry.path)"
-            let token = InlineMentionToken(
-                display: "@\(entry.path)",
-                expansion: MentionCodec.encode(sigil: "@", name: entry.path, target: target)
-            )
-            return ComposerMentionSuggestion(
-                kind: entry.dir ? .directory : .file,
-                label: entry.path,
-                detail: nil,
-                badge: entry.dir ? "dir" : nil,
-                match: match,
-                token: token
-            )
-        }
-        .sorted { lhs, rhs in
-            if lhs.match.score != rhs.match.score {
-                return lhs.match.score > rhs.match.score
-            }
-            if lhs.kind != rhs.kind {
-                return lhs.kind == .directory
-            }
-            let lhsDepth = lhs.label.filter { $0 == "/" }.count
-            let rhsDepth = rhs.label.filter { $0 == "/" }.count
-            if lhsDepth != rhsDepth {
-                return lhsDepth < rhsDepth
-            }
-            if lhs.label.count != rhs.label.count {
-                return lhs.label.count < rhs.label.count
-            }
-            return lhs.label.localizedStandardCompare(rhs.label) == .orderedAscending
-        }
-        .prefix(20)
-        .map { $0 }
+        ComposerMentionSuggester.fileSuggestions(index: currentFileIndex, trigger: trigger)
     }
 
     private func insertMention(_ suggestion: ComposerMentionSuggestion) {
@@ -461,6 +404,113 @@ struct ComposerMentionSuggestion: Identifiable, Hashable {
     var token: InlineMentionToken
 
     var id: String { token.display }
+}
+
+enum ComposerMentionSuggester {
+    static func skillSuggestions(skills: [SkillInfo], trigger: ActiveMentionTrigger) -> [ComposerMentionSuggestion] {
+        var top: [ComposerMentionSuggestion] = []
+        for skill in skills {
+            guard let match = FuzzyMatcher.match(query: trigger.query, candidate: skill.name) else { continue }
+            let token = InlineMentionToken(
+                display: "$\(skill.name)",
+                expansion: MentionCodec.encode(sigil: "$", name: skill.name, target: skill.path)
+            )
+            insert(
+                ComposerMentionSuggestion(
+                    kind: .skill,
+                    label: skill.name,
+                    detail: skill.description,
+                    badge: nil,
+                    match: match,
+                    token: token
+                ),
+                into: &top,
+                orderedBefore: skillOrderedBefore
+            )
+        }
+        return top
+    }
+
+    static func fileSuggestions(index: WorkspaceFileIndex?, trigger: ActiveMentionTrigger) -> [ComposerMentionSuggestion] {
+        guard let index, !index.root.isEmpty else { return [] }
+        var top: [ComposerMentionSuggestion] = []
+        for entry in index.entries {
+            guard let match = FuzzyMatcher.match(query: trigger.query, candidate: entry.path) else { continue }
+            let target = index.root.hasSuffix("/") ? "\(index.root)\(entry.path)" : "\(index.root)/\(entry.path)"
+            let token = InlineMentionToken(
+                display: "@\(entry.path)",
+                expansion: MentionCodec.encode(sigil: "@", name: entry.path, target: target)
+            )
+            insert(
+                ComposerMentionSuggestion(
+                    kind: entry.dir ? .directory : .file,
+                    label: entry.path,
+                    detail: nil,
+                    badge: entry.dir ? "dir" : nil,
+                    match: match,
+                    token: token
+                ),
+                into: &top,
+                orderedBefore: fileOrderedBefore
+            )
+        }
+        return top
+    }
+
+    nonisolated private static func insert(
+        _ suggestion: ComposerMentionSuggestion,
+        into top: inout [ComposerMentionSuggestion],
+        orderedBefore: (ComposerMentionSuggestion, ComposerMentionSuggestion) -> Bool
+    ) {
+        let suggestionLimit = 20
+        let index = top.firstIndex { orderedBefore(suggestion, $0) } ?? top.endIndex
+        if index < suggestionLimit {
+            top.insert(suggestion, at: index)
+            if top.count > suggestionLimit {
+                top.removeLast()
+            }
+        } else if top.count < suggestionLimit {
+            top.append(suggestion)
+        }
+    }
+
+    nonisolated private static func skillOrderedBefore(_ lhs: ComposerMentionSuggestion, _ rhs: ComposerMentionSuggestion) -> Bool {
+        if lhs.match.score != rhs.match.score {
+            return lhs.match.score > rhs.match.score
+        }
+        return lhs.label.localizedStandardCompare(rhs.label) == .orderedAscending
+    }
+
+    nonisolated private static func fileOrderedBefore(_ lhs: ComposerMentionSuggestion, _ rhs: ComposerMentionSuggestion) -> Bool {
+        if lhs.match.score != rhs.match.score {
+            return lhs.match.score > rhs.match.score
+        }
+        let lhsKindRank = fileKindRank(lhs.kind)
+        let rhsKindRank = fileKindRank(rhs.kind)
+        if lhsKindRank != rhsKindRank {
+            return lhsKindRank < rhsKindRank
+        }
+        let lhsDepth = lhs.label.filter { $0 == "/" }.count
+        let rhsDepth = rhs.label.filter { $0 == "/" }.count
+        if lhsDepth != rhsDepth {
+            return lhsDepth < rhsDepth
+        }
+        if lhs.label.count != rhs.label.count {
+            return lhs.label.count < rhs.label.count
+        }
+        return lhs.label.localizedStandardCompare(rhs.label) == .orderedAscending
+    }
+
+    nonisolated private static func fileKindRank(_ kind: ComposerMentionKind) -> Int {
+        switch kind {
+        case .directory:
+            return 0
+        case .file:
+            return 1
+        case .skill:
+            return 2
+        }
+    }
 }
 
 struct MentionSuggestionPanel: View {

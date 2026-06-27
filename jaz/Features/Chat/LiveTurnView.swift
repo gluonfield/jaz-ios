@@ -57,8 +57,9 @@ struct LiveTurnView: View {
                     onOpenWebURL: onOpenWebURL
                 )
                 if !live.assistant.trimmed.isEmpty {
-                    MarkdownText(
-                        text: live.assistant,
+                    StreamingMarkdownText(
+                        chunks: live.assistantMarkdownChunks,
+                        tail: live.assistantMarkdownTail,
                         findHighlight: liveAssistantFindHighlight,
                         onOpenFileReference: onOpenFileReference,
                         onOpenWebURL: onOpenWebURL

@@ -7,6 +7,8 @@ final class SkillCatalogStore {
     private let connection: ConnectionStore
 
     private(set) var skills: [SkillInfo] = []
+    private(set) var markdownSkillSignature = ""
+    private(set) var markdownLinkSkills: [SkillInfo] = []
     private(set) var isLoading = false
     private(set) var error: String?
 
@@ -16,6 +18,7 @@ final class SkillCatalogStore {
 
     func reset() {
         skills = []
+        refreshDerivedSkillData()
         isLoading = false
         error = nil
     }
@@ -33,11 +36,25 @@ final class SkillCatalogStore {
 
         do {
             skills = try await repository.skills()
+            refreshDerivedSkillData()
         } catch {
             if skills.isEmpty {
                 skills = []
+                refreshDerivedSkillData()
             }
             self.error = nil
+        }
+    }
+
+    private func refreshDerivedSkillData() {
+        markdownSkillSignature = skills
+            .map { "\($0.name)\u{1F}\($0.path)" }
+            .joined(separator: "\u{1E}")
+        markdownLinkSkills = skills.sorted {
+            if $0.name.count != $1.name.count {
+                return $0.name.count > $1.name.count
+            }
+            return $0.name < $1.name
         }
     }
 }

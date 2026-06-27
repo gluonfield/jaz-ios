@@ -164,9 +164,55 @@ private final class MarkdownAttributedCacheEntry {
     }
 }
 
+private final class MarkdownBlockCacheKey: NSObject {
+    let text: String
+    private let storedHash: Int
+
+    init(text: String) {
+        self.text = text
+        var hasher = Hasher()
+        hasher.combine(text)
+        storedHash = hasher.finalize()
+    }
+
+    override var hash: Int { storedHash }
+
+    override func isEqual(_ object: Any?) -> Bool {
+        guard let other = object as? MarkdownBlockCacheKey else { return false }
+        return text == other.text
+    }
+}
+
+private final class MarkdownAttributedCacheKey: NSObject {
+    let text: String
+    let styleSignature: String
+    let skillSignature: String
+    private let storedHash: Int
+
+    init(text: String, styleSignature: String, skillSignature: String) {
+        self.text = text
+        self.styleSignature = styleSignature
+        self.skillSignature = skillSignature
+        var hasher = Hasher()
+        hasher.combine(text)
+        hasher.combine(styleSignature)
+        hasher.combine(skillSignature)
+        storedHash = hasher.finalize()
+    }
+
+    override var hash: Int { storedHash }
+
+    override func isEqual(_ object: Any?) -> Bool {
+        guard let other = object as? MarkdownAttributedCacheKey else { return false }
+        return text == other.text &&
+            styleSignature == other.styleSignature &&
+            skillSignature == other.skillSignature
+    }
+}
+
 private enum MarkdownProseAttributedCache {
-    private static let cache: NSCache<NSString, MarkdownAttributedCacheEntry> = {
-        let cache = NSCache<NSString, MarkdownAttributedCacheEntry>()
+    private static let cache: NSCache<MarkdownAttributedCacheKey, MarkdownAttributedCacheEntry> = {
+        let cache = NSCache<MarkdownAttributedCacheKey, MarkdownAttributedCacheEntry>()
         cache.countLimit = 1_600
         cache.totalCostLimit = 12 * 1024 * 1024
         return cache
@@ -178,7 +224,11 @@ private enum MarkdownProseAttributedCache {
         skillSignature: String,
         build: () -> AttributedString
     ) -> AttributedString {
-        let key = NSString(string: "\(styleSignature)\u{1D}\(skillSignature)\u{1D}\(text)")
+        let key = MarkdownAttributedCacheKey(
+            text: text,
+            styleSignature: styleSignature,
+            skillSignature: skillSignature
+        )
         if let cached = cache.object(forKey: key) {
             return cached.value
         }
@@ -194,15 +244,15 @@ private enum MarkdownProseAttributedCache {
 }
 
 private enum MarkdownBlockParser {
-    private static let cache: NSCache<NSString, MarkdownBlockCacheEntry> = {
-        let cache = NSCache<NSString, MarkdownBlockCacheEntry>()
+    private static let cache: NSCache<MarkdownBlockCacheKey, MarkdownBlockCacheEntry> = {
+        let cache = NSCache<MarkdownBlockCacheKey, MarkdownBlockCacheEntry>()
         cache.countLimit = 700
         cache.totalCostLimit = 8 * 1024 * 1024
         return cache
     }()
 
     static func cachedParse(_ text: String) -> [MarkdownBlock] {
-        let key = NSString(string: text)
+        let key = MarkdownBlockCacheKey(text: text)
         if let cached = cache.object(forKey: key) {
             return cached.blocks
         }
@@ -968,7 +1018,7 @@ private struct MarkdownProseText: View {
 
     private var baseAttributed: AttributedString {
         let linked = FileReferenceParser.markdownLinkifyFileReferences(
-            in: linkifyKnownSkills(text, skills: skillCatalog.skills)
+            in: linkifyKnownSkills(text, sortedSkills: skillCatalog.markdownLinkSkills)
         )
         let segments = MentionCodec.decode(linked)
         var value = AttributedString()
@@ -993,10 +1043,8 @@ private struct MarkdownProseText: View {
     }
 
     private var skillSignature: String {
-        guard text.contains("$"), !skillCatalog.skills.isEmpty else { return "" }
-        return skillCatalog.skills
-            .map { "\($0.name)\u{1F}\($0.path)" }
-            .joined(separator: "\u{1E}")
+        guard text.contains("$") else { return "" }
+        return skillCatalog.markdownSkillSignature
     }
 
     private func inlineMathAttributedString(_ expression: String) -> AttributedString {
@@ -1018,14 +1066,8 @@ private struct MarkdownProseText: View {
         return attributed
     }
 
-    private func linkifyKnownSkills(_ source: String, skills: [SkillInfo]) -> String {
-        guard source.contains("$"), !skills.isEmpty else { return source }
-        let sortedSkills = skills.sorted {
-            if $0.name.count != $1.name.count {
-                return $0.name.count > $1.name.count
-            }
-            return $0.name < $1.name
-        }
+    private func linkifyKnownSkills(_ source: String, sortedSkills: [SkillInfo]) -> String {
+        guard source.contains("$"), !sortedSkills.isEmpty else { return source }
         let characters = Array(source)
         var output = ""
         var index = 0
@@ -1169,7 +1211,8 @@ private struct MarkdownList: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            ForEach(Array(items.enumerated()), id: \.offset) { offset, item in
+            ForEach(items.indices, id: \.self) { offset in
+                let item = items[offset]
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(alignment: .top, spacing: 8) {
                         markerView(for: item, offset: offset)
@@ -1182,7 +1225,8 @@ private struct MarkdownList: View {
                         )
                     }
 
-                    ForEach(Array(item.children.enumerated()), id: \.offset) { _, child in
+                    ForEach(item.children.indices, id: \.self) { childIndex in
+                        let child = item.children[childIndex]
                         MarkdownList(
                             items: child.items,
                             orderedStart: child.orderedStart,
@@ -1537,7 +1581,8 @@ private struct MarkdownTable: View {
                     onOpenFileReference: onOpenFileReference,
                     onOpenWebURL: onOpenWebURL
                 )
-                ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                ForEach(rows.indices, id: \.self) { rowIndex in
+                    let row = rows[rowIndex]
                     MarkdownTableRow(
                         cells: normalized(row),
                         alignments: normalizedAlignments,
@@ -1579,7 +1624,8 @@ private struct MarkdownTableRow: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
-            ForEach(Array(cells.enumerated()), id: \.offset) { offset, cell in
+            ForEach(cells.indices, id: \.self) { offset in
+                let cell = cells[offset]
                 MarkdownTableCell(
                     text: cell,
                     alignment: alignment(for: offset),

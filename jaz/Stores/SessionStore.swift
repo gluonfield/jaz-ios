@@ -12,6 +12,7 @@ final class SessionStore {
     private(set) var archivedSessions: [JazSession] = []
     private(set) var archivedSessionItems: [SessionListItem] = []
     private(set) var details: [String: ThreadDetail] = [:]
+    private(set) var detailRevisions: [String: Int] = [:]
     private(set) var agentSettings: AgentSettings?
     private(set) var projects: [Project] = []
     private(set) var filesystemDirs: [String: FilesystemDirs] = [:]
@@ -41,6 +42,7 @@ final class SessionStore {
         archivedSessions = []
         archivedSessionItems = []
         details = [:]
+        detailRevisions = [:]
         agentSettings = nil
         projects = []
         filesystemDirs = [:]
@@ -163,7 +165,7 @@ final class SessionStore {
             return
         }
         if !force, let cached = cache.detail(for: id) {
-            details[id] = cached
+            setDetail(cached, for: id)
         }
         do {
             let payload = try await repository.sessionMessages(id: id)
@@ -380,6 +382,7 @@ final class SessionStore {
 
     func setDetail(_ detail: ThreadDetail, for id: String) {
         details[id] = detail
+        detailRevisions[id, default: 0] += 1
         cache.setDetail(detail, for: id)
     }
 
@@ -390,7 +393,7 @@ final class SessionStore {
     }
 
     func updateSessionStatus(sessionID: String, status: String, error: String? = nil) {
-        let attentionAt = ISO8601DateFormatter().string(from: Date())
+        let attentionAt = ISODate.format(Date())
         if let index = sessions.firstIndex(where: { $0.id == sessionID }) {
             sessions[index].status = status
             sessions[index].error = error

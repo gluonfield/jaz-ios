@@ -1,6 +1,55 @@
 import Foundation
 
+private final class ToolRenderingCacheKey: NSObject {
+    let raw: String
+    private let storedHash: Int
+
+    init(raw: String) {
+        self.raw = raw
+        var hasher = Hasher()
+        hasher.combine(raw)
+        storedHash = hasher.finalize()
+    }
+
+    override var hash: Int { storedHash }
+
+    override func isEqual(_ object: Any?) -> Bool {
+        guard let other = object as? ToolRenderingCacheKey else { return false }
+        return raw == other.raw
+    }
+}
+
+private final class ToolRenderingStringCacheEntry {
+    let value: String
+
+    init(_ value: String) {
+        self.value = value
+    }
+}
+
+private final class ToolRenderingArtifactCacheEntry {
+    let value: ArtifactEvent
+
+    init(_ value: ArtifactEvent) {
+        self.value = value
+    }
+}
+
 enum ToolRendering {
+    private static let displayJSONCache: NSCache<ToolRenderingCacheKey, ToolRenderingStringCacheEntry> = {
+        let cache = NSCache<ToolRenderingCacheKey, ToolRenderingStringCacheEntry>()
+        cache.countLimit = 1_000
+        cache.totalCostLimit = 8 * 1024 * 1024
+        return cache
+    }()
+
+    private static let artifactCache: NSCache<ToolRenderingCacheKey, ToolRenderingArtifactCacheEntry> = {
+        let cache = NSCache<ToolRenderingCacheKey, ToolRenderingArtifactCacheEntry>()
+        cache.countLimit = 300
+        cache.totalCostLimit = 12 * 1024 * 1024
+        return cache
+    }()
+
     static func isArtifactToolName(_ name: String?) -> Bool {
         guard let name else { return false }
         return name == "visualize_show_widget" ||
@@ -18,6 +67,15 @@ enum ToolRendering {
 
     static func artifact(fromArguments raw: String?) -> ArtifactEvent? {
         guard let raw,
+              !raw.isEmpty
+        else { return nil }
+
+        let key = ToolRenderingCacheKey(raw: raw)
+        if let cached = artifactCache.object(forKey: key) {
+            return cached.value
+        }
+
+        guard
               let data = raw.data(using: .utf8),
               let parsed = try? JSONSerialization.jsonObject(with: data),
               let input = parsed as? [String: Any]
@@ -27,13 +85,19 @@ enum ToolRendering {
         let code = input["widget_code"] as? String ?? ""
         guard !title.isEmpty, !code.trimmed.isEmpty else { return nil }
 
-        return ArtifactEvent(
+        let artifact = ArtifactEvent(
             title: title,
             widgetCode: code,
             loadingMessages: loadingMessages(from: input["loading_messages"]),
             artifactType: input["artifact_type"] as? String ?? "html",
             bytes: input["bytes"] as? Int
         )
+        artifactCache.setObject(
+            ToolRenderingArtifactCacheEntry(artifact),
+            forKey: key,
+            cost: max(1, artifact.widgetCode.utf16.count * 2 + raw.utf16.count)
+        )
+        return artifact
     }
 
     static func artifactError(fromResult raw: String?) -> String? {
@@ -48,11 +112,20 @@ enum ToolRendering {
     }
 
     static func displayJSON(_ raw: String) -> String {
+        let key = ToolRenderingCacheKey(raw: raw)
+        if let cached = displayJSONCache.object(forKey: key) {
+            return cached.value
+        }
         guard let data = raw.data(using: .utf8),
               let json = try? JSONSerialization.jsonObject(with: data),
               let pretty = try? JSONSerialization.data(withJSONObject: json, options: [.prettyPrinted, .sortedKeys]),
               let string = String(data: pretty, encoding: .utf8)
         else { return raw }
+        displayJSONCache.setObject(
+            ToolRenderingStringCacheEntry(string),
+            forKey: key,
+            cost: max(1, raw.utf16.count + string.utf16.count)
+        )
         return string
     }
 

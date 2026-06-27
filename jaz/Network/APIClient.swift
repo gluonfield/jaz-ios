@@ -24,6 +24,8 @@ enum APIError: LocalizedError, Equatable {
 }
 
 final class APIClient {
+    private static let backgroundDecodeThreshold = 64 * 1024
+
     let baseURL: String
     private let token: String
     private let session: URLSession
@@ -133,7 +135,7 @@ final class APIClient {
             throw APIError.http(status: http.statusCode, message: errorMessage(from: responseData, response: http))
         }
         do {
-            return try decoder.decode(T.self, from: responseData)
+            return try await decode(T.self, from: responseData)
         } catch {
             throw APIError.decoding(error.localizedDescription)
         }
@@ -194,7 +196,7 @@ final class APIClient {
             throw APIError.http(status: http.statusCode, message: errorMessage(from: data, response: http))
         }
         do {
-            return try decoder.decode(T.self, from: data)
+            return try await decode(T.self, from: data)
         } catch {
             throw APIError.decoding(error.localizedDescription)
         }
@@ -202,13 +204,19 @@ final class APIClient {
 
     private func stream<T: Decodable>(path: String, method: String, body: Data?, as type: T.Type) -> AsyncThrowingStream<T, Error> {
         let session = streamingSession
-        let decoder = decoder
-        let makeRequest = { try self.makeRequest(path: path, method: method, body: body, accept: "text/event-stream") }
+        let request: URLRequest
+        do {
+            request = try makeRequest(path: path, method: method, body: body, accept: "text/event-stream")
+        } catch {
+            return AsyncThrowingStream { continuation in
+                continuation.finish(throwing: error)
+            }
+        }
 
         return AsyncThrowingStream { continuation in
-            let task = Task {
+            let task = Task.detached(priority: .userInitiated) {
+                let decoder = JSONDecoder()
                 do {
-                    let request = try makeRequest()
                     let (bytes, response) = try await session.bytes(for: request)
                     guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
                     guard (200..<300).contains(http.statusCode) else {
@@ -247,6 +255,26 @@ final class APIClient {
                 }
             }
             continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    private func decode<T: Decodable>(_ type: T.Type, from data: Data) async throws -> T {
+        if data.count < Self.backgroundDecodeThreshold {
+            return try decoder.decode(type, from: data)
+        }
+        return try await Self.decodeInBackground(type, from: data)
+    }
+
+    private static func decodeInBackground<T: Decodable>(_ type: T.Type, from data: Data) async throws -> T {
+        let job = JSONDecodeJob(type: type, data: data)
+        return try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                do {
+                    continuation.resume(returning: try JSONDecoder().decode(job.type, from: job.data))
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
         }
     }
 
@@ -290,6 +318,11 @@ final class APIClient {
         }
         return "\(response.statusCode) \(HTTPURLResponse.localizedString(forStatusCode: response.statusCode))"
     }
+}
+
+private struct JSONDecodeJob<T: Decodable>: @unchecked Sendable {
+    var type: T.Type
+    var data: Data
 }
 
 private extension Data {

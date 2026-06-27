@@ -295,6 +295,9 @@ struct ThreadDetail: Hashable, Sendable {
     var acpPermissions: [ACPPermission]
     var acpError: String?
     var acpChildren: [ACPJobSnapshot]
+    var sessionUpdated: ParsedTimestamp?
+    var latestActivity: ParsedTimestamp?
+    var latestUserMessage: ParsedTimestamp?
 
     init(payload: SessionMessagesPayload) {
         session = payload.session
@@ -310,6 +313,9 @@ struct ThreadDetail: Hashable, Sendable {
         acpPermissions = payload.acpPermissions ?? []
         acpError = payload.acpError
         acpChildren = payload.acpChildren ?? []
+        sessionUpdated = ParsedTimestamp(raw: session.updatedAt)
+        latestActivity = Self.latestActivity(events: events, activity: activity)
+        latestUserMessage = Self.latestUserMessage(messages: messages)
     }
 
     var ownACPSnapshot: ACPJobSnapshot? {
@@ -354,5 +360,24 @@ struct ThreadDetail: Hashable, Sendable {
                 .joined(separator: "\n\n")
             return message.content.trimmed == expected || blockText == expected
         }
+    }
+
+    private static func latestActivity(events: [SessionEvent], activity: [ActivityEntry]) -> ParsedTimestamp? {
+        var latest: ParsedTimestamp?
+        for event in events {
+            latest = ParsedTimestamp.latest(latest, ParsedTimestamp(raw: event.at))
+        }
+        for entry in activity {
+            latest = ParsedTimestamp.latest(latest, ParsedTimestamp(raw: entry.at))
+        }
+        return latest
+    }
+
+    private static func latestUserMessage(messages: [ChatMessage]) -> ParsedTimestamp? {
+        var latest: ParsedTimestamp?
+        for message in messages where message.role == "user" {
+            latest = ParsedTimestamp.latest(latest, ParsedTimestamp(raw: message.createdAt))
+        }
+        return latest
     }
 }

@@ -891,7 +891,8 @@ private struct ThreadProgressSection: View {
 
                 if expanded {
                     VStack(alignment: .leading, spacing: 8) {
-                        ForEach(Array(progress.entries.enumerated()), id: \.offset) { index, entry in
+                        ForEach(progress.entries.indices, id: \.self) { index in
+                            let entry = progress.entries[index]
                             ThreadProgressRow(
                                 entry: entry,
                                 state: states[index],
@@ -1630,12 +1631,13 @@ private struct DiffPatchPreview: View {
         } else {
             ScrollView([.horizontal, .vertical]) {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(hunks.enumerated()), id: \.offset) { index, hunk in
+                    ForEach(hunks.indices, id: \.self) { index in
+                        let hunk = hunks[index]
                         if index > 0 {
                             DiffCollapsedLine(previous: hunks[index - 1], hunk: hunk)
                         }
-                        ForEach(Array(hunk.lines.enumerated()), id: \.offset) { _, line in
-                            DiffContentLine(line: line)
+                        ForEach(hunk.lines.indices, id: \.self) { lineIndex in
+                            DiffContentLine(line: hunk.lines[lineIndex])
                         }
                     }
                     if patch.truncated == true {
@@ -1782,12 +1784,62 @@ private struct DiffNotice: View {
     }
 }
 
+private final class FilePreviewLineCacheEntry {
+    let lines: [String]
+
+    init(lines: [String]) {
+        self.lines = lines
+    }
+}
+
+private final class FilePreviewLineCacheKey: NSObject {
+    let content: String
+    private let storedHash: Int
+
+    init(content: String) {
+        self.content = content
+        var hasher = Hasher()
+        hasher.combine(content)
+        storedHash = hasher.finalize()
+    }
+
+    override var hash: Int { storedHash }
+
+    override func isEqual(_ object: Any?) -> Bool {
+        guard let other = object as? FilePreviewLineCacheKey else { return false }
+        return content == other.content
+    }
+}
+
+private enum FilePreviewLineCache {
+    private static let cache: NSCache<FilePreviewLineCacheKey, FilePreviewLineCacheEntry> = {
+        let cache = NSCache<FilePreviewLineCacheKey, FilePreviewLineCacheEntry>()
+        cache.countLimit = 120
+        cache.totalCostLimit = 8 * 1024 * 1024
+        return cache
+    }()
+
+    static func lines(for content: String) -> [String] {
+        let key = FilePreviewLineCacheKey(content: content)
+        if let cached = cache.object(forKey: key) {
+            return cached.lines
+        }
+        let lines = content.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        cache.setObject(
+            FilePreviewLineCacheEntry(lines: lines),
+            forKey: key,
+            cost: max(1, content.utf16.count * 2 + lines.count * 24)
+        )
+        return lines
+    }
+}
+
 private struct FilePreview: View {
     var file: SessionFileRead
     var highlightLine: Int?
 
     private var lines: [String] {
-        (file.content ?? "").split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        FilePreviewLineCache.lines(for: file.content ?? "")
     }
 
     private var syntaxPath: String {
@@ -1835,7 +1887,8 @@ private struct FilePreview: View {
                 ScrollViewReader { proxy in
                     ScrollView([.vertical, .horizontal]) {
                         LazyVStack(alignment: .leading, spacing: 0) {
-                            ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
+                            ForEach(lines.indices, id: \.self) { index in
+                                let line = lines[index]
                                 let lineNumber = index + 1
                                 HStack(alignment: .top, spacing: 10) {
                                     Text("\(lineNumber)")

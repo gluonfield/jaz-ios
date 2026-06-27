@@ -188,6 +188,35 @@ struct JazSession: Codable, Identifiable, Hashable, Sendable {
     }
 }
 
+struct ParsedTimestamp: Hashable, Sendable {
+    var raw: String
+    var date: Date
+
+    init?(raw: String?) {
+        guard let raw, let date = ISODate.parse(raw) else { return nil }
+        self.raw = raw
+        self.date = date
+    }
+
+    init(raw: String, date: Date) {
+        self.raw = raw
+        self.date = date
+    }
+
+    static func latest(_ lhs: ParsedTimestamp?, _ rhs: ParsedTimestamp?) -> ParsedTimestamp? {
+        switch (lhs, rhs) {
+        case let (.some(left), .some(right)):
+            return left.date >= right.date ? left : right
+        case let (.some(left), .none):
+            return left
+        case let (.none, .some(right)):
+            return right
+        case (.none, .none):
+            return nil
+        }
+    }
+}
+
 struct SessionsResponse: Decodable, Sendable {
     var sessions: [JazSession]?
 }
@@ -1004,5 +1033,9 @@ enum ISODate {
     static func parse(_ value: String?) -> Date? {
         guard let value, !value.isEmpty else { return nil }
         return fractional.date(from: value) ?? plain.date(from: value)
+    }
+
+    static func format(_ date: Date) -> String {
+        plain.string(from: date)
     }
 }

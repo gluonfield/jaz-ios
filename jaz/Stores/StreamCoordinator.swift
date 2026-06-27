@@ -3,6 +3,7 @@ import Observation
 
 private let eventReconnectInitialDelay = 1.0
 private let eventReconnectMaxDelay = 15.0
+private let liveTurnFlushInterval: Duration = .milliseconds(50)
 
 struct LiveTool: Identifiable, Hashable, Sendable {
     var id: String
@@ -16,10 +17,25 @@ struct LiveTurn: Hashable, Sendable {
     var user: String
     var attachments: [LiveAttachment] = []
     var assistant: String = ""
+    var assistantMarkdownChunks: [String] = []
+    var assistantMarkdownTail: String = ""
     var reasoning: String = ""
     var tools: [LiveTool] = []
     var error: String?
     var at: Date = .now
+
+    mutating func appendAssistant(_ delta: String) {
+        guard !delta.isEmpty else { return }
+        assistant += delta
+        let split = MarkdownStreamingBuffer.append(delta, to: assistantMarkdownTail)
+        assistantMarkdownChunks.append(contentsOf: split.chunks)
+        assistantMarkdownTail = split.tail
+    }
+
+    mutating func appendReasoning(_ delta: String) {
+        guard !delta.isEmpty else { return }
+        reasoning += delta
+    }
 }
 
 struct LiveAttachment: Identifiable, Hashable, Sendable {
@@ -41,10 +57,18 @@ final class StreamCoordinator {
 
     private var eventTasks: [String: Task<Void, Never>] = [:]
     private var sendTask: Task<Void, Never>?
+    private var liveFlushTasks: [String: Task<Void, Never>] = [:]
+    private var pendingAssistantDeltas: [String: String] = [:]
+    private var pendingReasoningDeltas: [String: String] = [:]
+    private var reconciliationTasks: [String: Task<Void, Never>] = [:]
+    private var reconciliationTokens: [String: UUID] = [:]
 
     private(set) var activeSessionID: String?
     private(set) var liveTurns: [String: LiveTurn] = [:]
     private(set) var liveEvents: [String: [SessionEvent]] = [:]
+    private(set) var liveEventActivity: [String: ParsedTimestamp] = [:]
+    private(set) var liveTurnRevisions: [String: Int] = [:]
+    private(set) var liveEventRevisions: [String: Int] = [:]
     private(set) var cancellingSessionIDs: Set<String> = []
 
     init(connection: ConnectionStore, sessionStore: SessionStore, toastStore: ToastStore) {
@@ -59,6 +83,18 @@ final class StreamCoordinator {
 
     func events(for sessionID: String) -> [SessionEvent] {
         liveEvents[sessionID] ?? []
+    }
+
+    func latestEventActivity(for sessionID: String) -> ParsedTimestamp? {
+        liveEventActivity[sessionID]
+    }
+
+    func liveTurnRevision(for sessionID: String) -> Int {
+        liveTurnRevisions[sessionID] ?? 0
+    }
+
+    func liveEventRevision(for sessionID: String) -> Int {
+        liveEventRevisions[sessionID] ?? 0
     }
 
     func isStreaming(sessionID: String) -> Bool {
@@ -84,10 +120,10 @@ final class StreamCoordinator {
                         await self?.handleSessionEvent(event, sessionID: sessionID)
                     }
                     if Task.isCancelled { break }
-                    await self?.sessionStore.loadThread(id: sessionID, force: true)
+                    await self?.reconcileSession(sessionID)
                 } catch {
                     if Task.isCancelled { break }
-                    await self?.sessionStore.loadThread(id: sessionID, force: true)
+                    await self?.reconcileSession(sessionID)
                 }
 
                 do {
@@ -107,6 +143,8 @@ final class StreamCoordinator {
         eventTasks[sessionID]?.cancel()
         eventTasks[sessionID] = nil
         liveEvents[sessionID] = nil
+        liveEventActivity[sessionID] = nil
+        liveEventRevisions[sessionID, default: 0] += 1
     }
 
     func sendMessage(sessionID: String, text: String, planRequested: Bool, attachments: [AttachmentUpload] = [], voice: Bool = false) {
@@ -114,6 +152,7 @@ final class StreamCoordinator {
         guard !trimmed.isEmpty, let repository = connection.repository else { return }
 
         sendTask?.cancel()
+        flushPendingLiveText(sessionID: sessionID)
         activeSessionID = sessionID
         liveTurns[sessionID] = LiveTurn(
             sessionID: sessionID,
@@ -122,6 +161,7 @@ final class StreamCoordinator {
                 LiveAttachment(id: $0.id, name: $0.name, size: $0.size, uploading: true)
             }
         )
+        liveTurnRevisions[sessionID, default: 0] += 1
         sessionStore.updateSessionStatus(sessionID: sessionID, status: "running")
 
         sendTask = Task { [weak self] in
@@ -175,6 +215,7 @@ final class StreamCoordinator {
                     uploading: false
                 )
                 liveTurns[sessionID] = live
+                liveTurnRevisions[sessionID, default: 0] += 1
             }
         }
         return uploaded
@@ -190,8 +231,10 @@ final class StreamCoordinator {
         guard let repository = connection.repository else { throw APIError.missingRepository }
 
         sendTask?.cancel()
+        flushPendingLiveText(sessionID: sessionID)
         activeSessionID = sessionID
         liveTurns[sessionID] = LiveTurn(sessionID: sessionID, user: trimmed)
+        liveTurnRevisions[sessionID, default: 0] += 1
         sessionStore.updateSessionStatus(sessionID: sessionID, status: "running")
 
         var reply = ""
@@ -238,15 +281,13 @@ final class StreamCoordinator {
                 answers: nil
             )
         )
-        await sessionStore.loadThread(id: sessionID, force: true)
-        await sessionStore.refreshSessions()
+        await reconcileSession(sessionID)
     }
 
     func answer(sessionID: String, request: InteractiveResponseRequest) async throws {
         guard let repository = connection.repository else { throw APIError.missingRepository }
         try await repository.answerInteractive(sessionID: sessionID, request: request)
-        await sessionStore.loadThread(id: sessionID, force: true)
-        await sessionStore.refreshSessions()
+        await reconcileSession(sessionID)
     }
 
     func cancel(sessionID: String) async {
@@ -257,6 +298,7 @@ final class StreamCoordinator {
         if activeSessionID == sessionID {
             sendTask?.cancel()
             sendTask = nil
+            flushPendingLiveText(sessionID: sessionID)
             activeSessionID = nil
             markLiveAttachmentsSettled(sessionID: sessionID)
         }
@@ -271,21 +313,37 @@ final class StreamCoordinator {
             try await repository.cancelSession(id: sessionID)
             liveTurns[sessionID] = nil
             liveEvents[sessionID] = nil
+            liveEventActivity[sessionID] = nil
+            liveTurnRevisions[sessionID, default: 0] += 1
+            liveEventRevisions[sessionID, default: 0] += 1
         } catch {
             sessionStore.updateSessionStatus(sessionID: sessionID, status: "error", error: error.localizedDescription)
             await setLiveError(error.localizedDescription, sessionID: sessionID)
             notifyCriticalError(error.localizedDescription, sessionID: sessionID, context: "Cancel")
         }
-        await sessionStore.loadThread(id: sessionID, force: true)
-        await sessionStore.refreshSessions()
+        await reconcileSession(sessionID)
     }
 
     func clear() {
         sendTask?.cancel()
         sendTask = nil
         activeSessionID = nil
+        for task in liveFlushTasks.values {
+            task.cancel()
+        }
+        for task in reconciliationTasks.values {
+            task.cancel()
+        }
+        liveFlushTasks = [:]
+        reconciliationTasks = [:]
+        reconciliationTokens = [:]
+        pendingAssistantDeltas = [:]
+        pendingReasoningDeltas = [:]
         liveTurns = [:]
         liveEvents = [:]
+        liveEventActivity = [:]
+        liveTurnRevisions = [:]
+        liveEventRevisions = [:]
         cancellingSessionIDs = []
         for task in eventTasks.values {
             task.cancel()
@@ -294,6 +352,7 @@ final class StreamCoordinator {
     }
 
     private func markLiveAttachmentsSettled(sessionID: String) {
+        flushPendingLiveText(sessionID: sessionID)
         guard var live = liveTurns[sessionID] else { return }
         live.attachments = live.attachments.map { attachment in
             LiveAttachment(
@@ -307,6 +366,7 @@ final class StreamCoordinator {
             )
         }
         liveTurns[sessionID] = live
+        liveTurnRevisions[sessionID, default: 0] += 1
     }
 
     private func handleSessionEvent(_ event: SessionEvent, sessionID: String) async {
@@ -314,13 +374,21 @@ final class StreamCoordinator {
 
         if event.type == "assistant" {
             if activeSessionID != sessionID {
-                await sessionStore.loadThread(id: sessionID, force: true)
+                await reconcileSession(sessionID)
                 liveEvents[sessionID] = nil
+                liveEventActivity[sessionID] = nil
+                liveEventRevisions[sessionID, default: 0] += 1
+            } else {
+                await sessionStore.refreshSessions()
             }
-            await sessionStore.refreshSessions()
             return
         }
         liveEvents[sessionID] = SessionEventLogic.merge(liveEvents[sessionID] ?? [], with: event)
+        liveEventActivity[sessionID] = ParsedTimestamp.latest(
+            liveEventActivity[sessionID],
+            ParsedTimestamp(raw: event.at)
+        )
+        liveEventRevisions[sessionID, default: 0] += 1
 
         if let acp = event.acp,
            acp.id == sessionID,
@@ -334,20 +402,24 @@ final class StreamCoordinator {
 
         let state = SessionEventLogic.normalized(event.acp?.state)
         if event.type == "acp", ["idle", "failed", "cancelled"].contains(state) {
-            await sessionStore.loadThread(id: sessionID, force: true)
+            await reconcileSession(sessionID)
             liveEvents[sessionID] = nil
-            await sessionStore.refreshSessions()
+            liveEventActivity[sessionID] = nil
+            liveEventRevisions[sessionID, default: 0] += 1
         }
     }
 
     private func handleAgentStreamEvent(_ event: AgentStreamEvent, sessionID: String) async {
-        guard var live = liveTurns[sessionID] else { return }
         switch event.type {
         case "delta":
-            live.assistant += event.delta ?? ""
+            enqueueLiveText(sessionID: sessionID, assistant: event.delta)
+            return
         case "reasoning":
-            live.reasoning += event.reasoning ?? ""
+            enqueueLiveText(sessionID: sessionID, reasoning: event.reasoning)
+            return
         case "tool_call":
+            flushPendingLiveText(sessionID: sessionID)
+            guard var live = liveTurns[sessionID] else { return }
             let name = event.toolCall?.function.name ?? event.toolName ?? "tool"
             live.tools.append(
                 LiveTool(
@@ -357,7 +429,12 @@ final class StreamCoordinator {
                     result: nil
                 )
             )
+            liveTurns[sessionID] = live
+            liveTurnRevisions[sessionID, default: 0] += 1
+            return
         case "tool_result":
+            flushPendingLiveText(sessionID: sessionID)
+            guard var live = liveTurns[sessionID] else { return }
             if let index = live.tools.lastIndex(where: { $0.result == nil }) {
                 live.tools[index].result = event.result
             } else {
@@ -370,35 +447,96 @@ final class StreamCoordinator {
                     )
                 )
             }
+            liveTurns[sessionID] = live
+            liveTurnRevisions[sessionID, default: 0] += 1
+            return
         case "error":
+            flushPendingLiveText(sessionID: sessionID)
+            guard var live = liveTurns[sessionID] else { return }
             let message = event.error?.trimmed.isEmpty == false ? event.error?.trimmed : "Something went wrong."
             live.error = message
             notifyCriticalError(message ?? "Something went wrong.", sessionID: sessionID, context: "Stream")
+            liveTurns[sessionID] = live
+            liveTurnRevisions[sessionID, default: 0] += 1
+            return
         default:
-            break
+            return
         }
-        liveTurns[sessionID] = live
     }
 
     private func setLiveError(_ message: String, sessionID: String) async {
+        flushPendingLiveText(sessionID: sessionID)
         let text = message.trimmed.isEmpty ? "Something went wrong." : message.trimmed
         if var live = liveTurns[sessionID] {
             live.error = text
             liveTurns[sessionID] = live
+            liveTurnRevisions[sessionID, default: 0] += 1
         }
         notifyCriticalError(text, sessionID: sessionID, context: "Stream")
     }
 
     private func finishSend(sessionID: String) async {
+        flushPendingLiveText(sessionID: sessionID)
         sendTask = nil
         activeSessionID = nil
         guard !cancellingSessionIDs.contains(sessionID) else { return }
-        await sessionStore.loadThread(id: sessionID, force: true)
+        await reconcileSession(sessionID)
         liveEvents[sessionID] = nil
-        await sessionStore.refreshSessions()
+        liveEventActivity[sessionID] = nil
+        liveEventRevisions[sessionID, default: 0] += 1
         if liveTurns[sessionID]?.error == nil {
             liveTurns[sessionID] = nil
+            liveTurnRevisions[sessionID, default: 0] += 1
         }
+    }
+
+    private func reconcileSession(_ sessionID: String) async {
+        if let task = reconciliationTasks[sessionID] {
+            await task.value
+            return
+        }
+
+        let token = UUID()
+        let task = Task { @MainActor [sessionStore] in
+            await sessionStore.loadThread(id: sessionID, force: true)
+            await sessionStore.refreshSessions()
+        }
+        reconciliationTokens[sessionID] = token
+        reconciliationTasks[sessionID] = task
+        await task.value
+        if reconciliationTokens[sessionID] == token {
+            reconciliationTasks[sessionID] = nil
+            reconciliationTokens[sessionID] = nil
+        }
+    }
+
+    private func enqueueLiveText(sessionID: String, assistant: String? = nil, reasoning: String? = nil) {
+        if let assistant, !assistant.isEmpty {
+            pendingAssistantDeltas[sessionID, default: ""] += assistant
+        }
+        if let reasoning, !reasoning.isEmpty {
+            pendingReasoningDeltas[sessionID, default: ""] += reasoning
+        }
+        guard liveFlushTasks[sessionID] == nil else { return }
+        liveFlushTasks[sessionID] = Task { [weak self] in
+            try? await Task.sleep(for: liveTurnFlushInterval)
+            guard !Task.isCancelled else { return }
+            self?.flushPendingLiveText(sessionID: sessionID)
+        }
+    }
+
+    private func flushPendingLiveText(sessionID: String) {
+        liveFlushTasks[sessionID]?.cancel()
+        liveFlushTasks[sessionID] = nil
+
+        let assistant = pendingAssistantDeltas.removeValue(forKey: sessionID) ?? ""
+        let reasoning = pendingReasoningDeltas.removeValue(forKey: sessionID) ?? ""
+        guard !assistant.isEmpty || !reasoning.isEmpty else { return }
+        guard var live = liveTurns[sessionID] else { return }
+        live.appendAssistant(assistant)
+        live.appendReasoning(reasoning)
+        liveTurns[sessionID] = live
+        liveTurnRevisions[sessionID, default: 0] += 1
     }
 
     private func notifySessionEventError(_ event: SessionEvent, sessionID: String) {

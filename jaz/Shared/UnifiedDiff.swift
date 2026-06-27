@@ -22,12 +22,60 @@ struct UnifiedDiffHunk: Hashable, Sendable {
     var lines: [UnifiedDiffLine]
 }
 
+private final class UnifiedDiffCacheKey: NSObject {
+    let patch: String
+    private let storedHash: Int
+
+    init(patch: String) {
+        self.patch = patch
+        var hasher = Hasher()
+        hasher.combine(patch)
+        storedHash = hasher.finalize()
+    }
+
+    override var hash: Int { storedHash }
+
+    override func isEqual(_ object: Any?) -> Bool {
+        guard let other = object as? UnifiedDiffCacheKey else { return false }
+        return patch == other.patch
+    }
+}
+
+private final class UnifiedDiffCacheEntry {
+    let hunks: [UnifiedDiffHunk]
+
+    init(hunks: [UnifiedDiffHunk]) {
+        self.hunks = hunks
+    }
+}
+
 enum UnifiedDiffParser {
+    private static let cache: NSCache<UnifiedDiffCacheKey, UnifiedDiffCacheEntry> = {
+        let cache = NSCache<UnifiedDiffCacheKey, UnifiedDiffCacheEntry>()
+        cache.countLimit = 300
+        cache.totalCostLimit = 8 * 1024 * 1024
+        return cache
+    }()
+
     private static let hunkHeaderRegex = try! NSRegularExpression(
         pattern: #"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@ ?(.*)$"#
     )
 
     static func parse(_ patch: String) -> [UnifiedDiffHunk] {
+        let key = UnifiedDiffCacheKey(patch: patch)
+        if let cached = cache.object(forKey: key) {
+            return cached.hunks
+        }
+        let hunks = parseUncached(patch)
+        cache.setObject(
+            UnifiedDiffCacheEntry(hunks: hunks),
+            forKey: key,
+            cost: max(1, patch.utf16.count * 2 + hunks.reduce(0) { $0 + $1.lines.count * 64 })
+        )
+        return hunks
+    }
+
+    private static func parseUncached(_ patch: String) -> [UnifiedDiffHunk] {
         var hunks: [UnifiedDiffHunk] = []
         var current: UnifiedDiffHunk?
         var oldNumber = 0

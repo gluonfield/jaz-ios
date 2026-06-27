@@ -36,8 +36,17 @@ enum SessionLiveness {
     private static let staleInterval: TimeInterval = 120
 
     static func signal(running: Bool, updatedAt: String, lastActivityAt: String?, now: Date = .now) -> SessionRunSignal {
+        signal(
+            running: running,
+            updatedAtDate: ISODate.parse(updatedAt),
+            lastActivityDate: lastActivityAt.flatMap(ISODate.parse),
+            now: now
+        )
+    }
+
+    static func signal(running: Bool, updatedAtDate: Date?, lastActivityDate: Date?, now: Date = .now) -> SessionRunSignal {
         guard running else { return .idle }
-        guard let activity = latestEventTime(updatedAt, lastActivityAt) else {
+        guard let activity = latestEventTime(updatedAtDate, lastActivityDate) else {
             return .quiet(nil)
         }
         let age = max(0, now.timeIntervalSince(activity))
@@ -47,8 +56,12 @@ enum SessionLiveness {
     }
 
     static func latestEventTime(_ first: String?, _ second: String?) -> Date? {
-        let left = first.flatMap(ISODate.parse)
-        let right = second.flatMap(ISODate.parse)
+        latestEventTime(first.flatMap(ISODate.parse), second.flatMap(ISODate.parse))
+    }
+
+    static func latestEventTime(_ first: Date?, _ second: Date?) -> Date? {
+        let left = first
+        let right = second
         switch (left, right) {
         case let (.some(left), .some(right)):
             return max(left, right)
