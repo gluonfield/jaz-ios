@@ -1,3 +1,4 @@
+import PhotosUI
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -25,6 +26,8 @@ struct NewChatView: View {
     @State private var startingVoice = false
     @State private var attachments: [AttachmentUpload] = []
     @State private var importingFiles = false
+    @State private var pickingPhotos = false
+    @State private var selectedPhotos: [PhotosPickerItem] = []
     @State private var dropTargeted = false
     @State private var projectBrowserPresented = false
     @State private var agentPickerPresented = false
@@ -390,6 +393,10 @@ struct NewChatView: View {
         ) { result in
             handleImport(result)
         }
+        .photosPicker(isPresented: $pickingPhotos, selection: $selectedPhotos, matching: .images)
+        .onChange(of: selectedPhotos) { _, items in
+            handlePhotoSelection(items)
+        }
         .alert("Could not attach file", isPresented: Binding(
             get: { importError != nil },
             set: { if !$0 { importError = nil } }
@@ -407,6 +414,11 @@ struct NewChatView: View {
                     importingFiles = true
                 } label: {
                     Label("Attach file", systemImage: "paperclip")
+                }
+                Button {
+                    pickingPhotos = true
+                } label: {
+                    Label("Attach image", systemImage: "photo")
                 }
             } label: {
                 Image(systemName: "plus")
@@ -775,6 +787,19 @@ struct NewChatView: View {
             attachments.append(contentsOf: loaded)
         } catch {
             importError = error.localizedDescription
+        }
+    }
+
+    private func handlePhotoSelection(_ items: [PhotosPickerItem]) {
+        guard !items.isEmpty else { return }
+        Task {
+            do {
+                let loaded = try await AttachmentUploadLoader.loadPhotos(items)
+                attachments.append(contentsOf: loaded)
+            } catch {
+                importError = error.localizedDescription
+            }
+            selectedPhotos = []
         }
     }
 

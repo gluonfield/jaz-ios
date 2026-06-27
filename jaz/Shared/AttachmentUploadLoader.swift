@@ -1,8 +1,34 @@
 import Foundation
+import PhotosUI
+import SwiftUI
 import UniformTypeIdentifiers
 
 enum AttachmentUploadLoader {
     static let droppedFileTypeIdentifiers = [UTType.fileURL.identifier]
+
+    /// Load photo-library selections (from a `PhotosPicker`) into uploads.
+    /// Photos have no filename, so we synthesize one from the content type.
+    static func loadPhotos(_ items: [PhotosPickerItem]) async throws -> [AttachmentUpload] {
+        var attachments: [AttachmentUpload] = []
+        for item in items {
+            if let attachment = try await load(from: item) {
+                attachments.append(attachment)
+            }
+        }
+        return attachments
+    }
+
+    static func load(from item: PhotosPickerItem) async throws -> AttachmentUpload? {
+        guard let data = try await item.loadTransferable(type: Data.self) else { return nil }
+        let type = item.supportedContentTypes.first
+        let ext = type?.preferredFilenameExtension ?? "jpg"
+        return AttachmentUpload(
+            name: "image-\(UUID().uuidString.prefix(8)).\(ext)",
+            mimeType: type?.preferredMIMEType ?? "image/jpeg",
+            size: data.count,
+            data: data
+        )
+    }
 
     static func load(from url: URL) throws -> AttachmentUpload {
         let accessing = url.startAccessingSecurityScopedResource()

@@ -2,6 +2,7 @@
 // chips, and the flow layout they rely on. Extracted from the former
 // TranscriptComponents grab-bag.
 
+import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -22,6 +23,8 @@ struct ChatComposer: View {
     @State private var planRequested = false
     @State private var attachments: [AttachmentUpload] = []
     @State private var importingFiles = false
+    @State private var pickingPhotos = false
+    @State private var selectedPhotos: [PhotosPickerItem] = []
     @State private var dropTargeted = false
     @State private var importError: String?
     @State private var mentionTokens: [String: InlineMentionToken] = [:]
@@ -50,6 +53,10 @@ struct ChatComposer: View {
             allowsMultipleSelection: true
         ) { result in
             handleImport(result)
+        }
+        .photosPicker(isPresented: $pickingPhotos, selection: $selectedPhotos, matching: .images)
+        .onChange(of: selectedPhotos) { _, items in
+            handlePhotoSelection(items)
         }
         .alert("Could not attach file", isPresented: Binding(
             get: { importError != nil },
@@ -121,6 +128,11 @@ struct ChatComposer: View {
                         importingFiles = true
                     } label: {
                         Label("Attach file", systemImage: "paperclip")
+                    }
+                    Button {
+                        pickingPhotos = true
+                    } label: {
+                        Label("Attach image", systemImage: "photo")
                     }
                     if planAvailable {
                         Toggle(isOn: $planRequested) {
@@ -368,6 +380,19 @@ struct ChatComposer: View {
             attachments.append(contentsOf: loaded)
         } catch {
             importError = error.localizedDescription
+        }
+    }
+
+    private func handlePhotoSelection(_ items: [PhotosPickerItem]) {
+        guard !items.isEmpty else { return }
+        Task {
+            do {
+                let loaded = try await AttachmentUploadLoader.loadPhotos(items)
+                attachments.append(contentsOf: loaded)
+            } catch {
+                importError = error.localizedDescription
+            }
+            selectedPhotos = []
         }
     }
 
