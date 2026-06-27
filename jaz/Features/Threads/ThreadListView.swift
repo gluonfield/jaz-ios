@@ -1245,8 +1245,6 @@ private struct ThreadRow: View {
                     .frame(width: 12)
             }
 
-            agentBadge
-
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     if showStatusDot {
@@ -1288,16 +1286,6 @@ private struct ThreadRow: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .contentShape(Rectangle())
-    }
-
-    @ViewBuilder
-    private var agentBadge: some View {
-        let agent = item.session.runtimeRef?.agent ?? ""
-        if !agent.isEmpty {
-            AgentLogoView(agent: agent, size: 16)
-                .foregroundStyle(JazTheme.ink2)
-                .frame(width: 22, height: 22)
-        }
     }
 
     private var showStatusDot: Bool {
