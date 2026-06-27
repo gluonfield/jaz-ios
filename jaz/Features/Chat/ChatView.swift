@@ -159,6 +159,14 @@ struct ChatView: View {
                     }
                 }
             }
+            .overlay(alignment: .top) {
+                if loading {
+                    ThreadLoadingBar()
+                        .transition(.opacity)
+                        .allowsHitTesting(false)
+                }
+            }
+            .animation(.easeInOut(duration: 0.25), value: loading)
         .onChange(of: sessionID) { _, _ in
             visibleHistoryCount = groupTurns ? initialVisibleTurns : initialVisibleItems
             timelineCache.reset()
@@ -2361,6 +2369,33 @@ struct TokenUsageSheet: View {
             + (usage.cachedInputTokens ?? 0)
             + (usage.cachedWriteTokens ?? 0)
             + (usage.outputTokens ?? 0)
+    }
+}
+
+/// Slim indeterminate top progress bar shown while a thread loads or refreshes.
+/// A short segment sweeps across a faint track — non-blocking, fixed height so
+/// it never shifts the transcript, and silent feedback for background refreshes
+/// of already-cached threads.
+private struct ThreadLoadingBar: View {
+    @State private var phase: CGFloat = 0
+
+    var body: some View {
+        GeometryReader { geo in
+            let width = geo.size.width
+            Capsule()
+                .fill(JazTheme.primary)
+                .frame(width: width * 0.35)
+                .offset(x: -width * 0.35 + width * 1.35 * phase)
+        }
+        .frame(height: 2)
+        .frame(maxWidth: .infinity)
+        .background(JazTheme.primary.opacity(0.12))
+        .clipped()
+        .onAppear {
+            withAnimation(.easeInOut(duration: 0.95).repeatForever(autoreverses: false)) {
+                phase = 1
+            }
+        }
     }
 }
 
