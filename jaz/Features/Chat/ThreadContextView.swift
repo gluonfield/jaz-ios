@@ -63,14 +63,7 @@ struct ThreadContextView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                Picker("Thread context", selection: $tab) {
-                    ForEach(ThreadContextTab.allCases) { tab in
-                        Text(tab.title).tag(tab)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
+                contextHeader
 
                 Divider().overlay(JazTheme.border)
 
@@ -90,14 +83,7 @@ struct ThreadContextView: View {
                 }
             }
             .background(JazTheme.bg)
-            .navigationTitle("Thread context")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") { dismiss() }
-                        .font(JazFont.ui(14, weight: .semibold))
-                }
-            }
+            .toolbar(.hidden, for: .navigationBar)
         }
         .task(id: sessionID) {
             await contextStore.loadRepoContext(sessionID: sessionID)
@@ -140,6 +126,31 @@ struct ThreadContextView: View {
         guard let repo = repoInfo else { return false }
         let hasCwd = session?.runtimeRef?.cwd?.trimmed.isEmpty == false
         return hasCwd && (repo.git || repo.worktreeMissing == true)
+    }
+
+    private var contextHeader: some View {
+        HStack(spacing: 10) {
+            Picker("Thread context", selection: $tab) {
+                ForEach(ThreadContextTab.allCases) { tab in
+                    Text(tab.title).tag(tab)
+                }
+            }
+            .pickerStyle(.segmented)
+
+            Button { dismiss() } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(JazTheme.ink2)
+                    .frame(width: 30, height: 30)
+                    .background(Circle().fill(JazTheme.surface2))
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Close thread context")
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 10)
+        .padding(.bottom, 10)
     }
 
     private var overview: some View {

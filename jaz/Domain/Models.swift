@@ -272,7 +272,10 @@ struct RepoCommitRequest: Encodable, Sendable {
 
 struct RepoMergeResult: Codable, Hashable, Sendable {
     var cwd: String
-    var moved: Bool
+    // The backend may omit `moved`; treat an absent value as "not moved" so a
+    // hand-off never fails to decode. (Non-optional Bool would throw on a
+    // missing key, which silently broke the merge/hand-off action.)
+    var moved: Bool?
     var info: RepoInfo
 }
 

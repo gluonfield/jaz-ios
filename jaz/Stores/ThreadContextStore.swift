@@ -166,11 +166,12 @@ final class ThreadContextStore {
                 result = RepoActionResult(info: info, moved: false, externalURL: nil, message: "Branch pushed.")
             case .merge:
                 let merge = try await repository.mergeRepo(sessionID: sessionID)
+                let moved = merge.moved ?? false
                 result = RepoActionResult(
                     info: merge.info,
-                    moved: merge.moved,
+                    moved: moved,
                     externalURL: nil,
-                    message: merge.moved
+                    message: moved
                         ? "Handed off to \(merge.info.mainBranch ?? "main"); this thread now works in the main checkout."
                         : "Handed off to \(merge.info.mainBranch ?? "main"); the agent keeps working in its worktree."
                 )
