@@ -142,9 +142,7 @@ struct ChatView: View {
     }
 
     private var groupTurns: Bool {
-        let runtime = session?.runtime.lowercased()
-        let runtimeType = session?.runtimeRef?.type.lowercased()
-        return runtime == "acp" || runtimeType == "acp"
+        session?.isACP == true
     }
 
     var body: some View {
@@ -229,14 +227,12 @@ struct ChatView: View {
     }
 
     private var steerDisabled: Bool {
-        running && session?.runtime.lowercased() != "acp"
+        running && session?.isACP != true
     }
 
     private var planAvailable: Bool {
         guard let detail else { return true }
-        let runtime = detail.session.runtime.lowercased()
-        let runtimeType = detail.session.runtimeRef?.type.lowercased()
-        guard runtime == "acp" || runtimeType == "acp" else { return true }
+        guard detail.session.isACP else { return true }
         let modes = detail.acpModes
         let modesKnown = modes?.planModeID?.trimmed.isEmpty == false ||
             modes?.currentModeID?.trimmed.isEmpty == false ||
@@ -248,9 +244,7 @@ struct ChatView: View {
 
     private var voiceAvailable: Bool {
         guard let session else { return false }
-        let runtime = session.runtime.lowercased()
-        let runtimeType = session.runtimeRef?.type.lowercased()
-        return runtime != "acp" && runtimeType != "acp"
+        return !session.isACP
     }
 
     private var composerDock: some View {

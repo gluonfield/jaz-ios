@@ -178,6 +178,14 @@ struct JazSession: Codable, Identifiable, Hashable, Sendable {
     var attentionDate: Date? {
         ISODate.parse(lastAttentionAt) ?? ISODate.parse(updatedAt) ?? ISODate.parse(createdAt)
     }
+
+    /// Whether this session runs on the ACP runtime. A session counts as ACP
+    /// when either `runtime` or the richer `runtimeRef.type` says so — the two
+    /// can disagree, so every feature gate must consult this single source of
+    /// truth rather than re-deriving the check inline.
+    var isACP: Bool {
+        runtime.lowercased() == "acp" || runtimeRef?.type.lowercased() == "acp"
+    }
 }
 
 struct SessionsResponse: Decodable, Sendable {

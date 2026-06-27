@@ -450,7 +450,7 @@ private struct QuickSwitcherLocalThreadRow: View {
 
             StatusDot(status: session.status, error: session.error)
 
-            if session.runtime == "acp" {
+            if session.isACP {
                 RuntimeBadge(session: session)
             }
 

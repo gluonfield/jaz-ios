@@ -1730,7 +1730,7 @@ struct RuntimeBadge: View {
     var session: JazSession
 
     var body: some View {
-        if session.runtime == "acp" {
+        if session.isACP {
             Text(session.runtimeRef?.agent ?? "agent")
                 .font(JazFont.mono(10, weight: .medium))
                 .foregroundStyle(JazTheme.primaryStrong)

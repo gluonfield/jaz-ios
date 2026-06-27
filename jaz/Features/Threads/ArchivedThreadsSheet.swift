@@ -368,7 +368,7 @@ private struct ArchivedThreadRow: View {
                     .frame(width: 12)
             }
             StatusDot(status: item.session.status, error: item.session.error)
-            if item.session.runtime == "acp" {
+            if item.session.isACP {
                 RuntimeBadge(session: item.session)
             }
             Text(item.session.displayTitle)
