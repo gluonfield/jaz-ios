@@ -1,0 +1,60 @@
+# Agent Working Notes — jaz-ios
+
+This is the iOS client for jaz (sibling backend + Electron frontend live at `../jaz`).
+
+## Workflow
+
+- **Commit incrementally as you go.** After each focused change set (one feature, one
+  fix, one refactor step) that builds green, make a commit. Don't accumulate days of
+  uncommitted work. Small commits are easier to revert and review.
+- **Build before committing.** Use the `BuildProject` MCP tool from `xcode-tools`.
+  If the project doesn't build, do not commit.
+- **Don't commit Xcode user data.** `.gitignore` excludes `xcuserdata/` and
+  `DerivedData/` — keep it that way.
+
+## Verifying changes
+
+- `BuildProject` (xcode-tools MCP) — full build, slowest, most authoritative.
+- `XcodeRefreshCodeIssuesInFile` — fast per-file diagnostics, catches type errors
+  and unresolved symbols without a full build.
+- `ExecuteSnippet` — REPL-style code probing in the context of a file.
+
+## Architecture orientation
+
+- `App/` — root SwiftUI app entry, `AppShellView`, services container.
+- `DesignSystem/` — `JazTheme` colors (OKLCh), `JazFont`, `JazSpacing`,
+  `PressableButtonStyle`, panel helpers.
+- `Domain/` — pure value types: `Models`, `Timeline`, `SessionEvents`,
+  `SessionGrouping`.
+- `Data/` — `RemoteSessionRepository`: HTTP surface against the jaz backend.
+- `Network/` — `APIClient`, `DeviceAuthService`, `KeychainStore`, `DeviceIdentity`.
+- `Stores/` — `@Observable` reactive state stores (Session, Connection, Navigation,
+  Stream, Toast, etc.).
+- `Features/` — view modules grouped by feature (`Chat`, `NewChat`, `Threads`,
+  `Connection`, `Shell`).
+- `Shared/` — cross-feature view helpers (Markdown, attachments, mentions, toasts,
+  tool rendering, etc.).
+
+## Conventions
+
+- Prefer Swift's `async`/`await` over Combine.
+- 4-space indentation, PascalCase types, camelCase members.
+- Use `@State private var` and `let` defaults. Avoid force unwraps.
+- Use native iOS navigation chrome (`NavigationStack`, `.navigationTitle`,
+  `.toolbar`) so swipe-back and iOS 26 Liquid Glass work for free. Don't draw
+  custom headers when a real toolbar will do.
+- Match the parent jaz frontend's UI semantics where reasonable
+  (see `../jaz/frontend/src/renderer/src/...`). Agent identifiers, model IDs,
+  reasoning-effort values, and API payloads should mirror the frontend so the
+  backend doesn't need iOS-specific code paths.
+
+## Known follow-ups
+
+- Per-agent model **provider switching** (e.g. opencode → openrouter | openai)
+  isn't wired yet. The frontend uses `settings.acp_options[agent].model_provider_ids`
+  and a dynamic OpenRouter `/v1/models` fetch — port both when needed.
+- Brand SVGs from `../jaz/frontend/.../components/acp/AgentLogo.tsx` should be
+  added as image assets so agents render with their actual marks instead of the
+  SF Symbol approximations in `AgentCatalog`.
+- `ThreadListView` and `AllThreadsView` still use custom headers; convert to
+  native `.toolbar` items when convenient.
