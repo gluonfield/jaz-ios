@@ -16,6 +16,15 @@ enum SessionRunSignal: Hashable, Sendable {
         return false
     }
 
+    var countsAsCurrentWork: Bool {
+        switch self {
+        case .live, .quiet:
+            return true
+        case .idle, .stale:
+            return false
+        }
+    }
+
     var age: TimeInterval? {
         switch self {
         case .idle:

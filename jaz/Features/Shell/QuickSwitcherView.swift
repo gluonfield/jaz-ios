@@ -337,7 +337,12 @@ private struct QuickSwitcherLocalThreadRow: View {
                     .frame(width: 12)
             }
 
-            StatusDot(status: session.status, error: session.error)
+            StatusDot(
+                status: session.status,
+                error: session.error,
+                updatedAt: session.updatedAt,
+                lastActivityAt: session.lastAttentionAt
+            )
 
             if session.isACP {
                 RuntimeBadge(session: session)

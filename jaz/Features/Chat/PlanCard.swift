@@ -107,7 +107,7 @@ struct PlanCard: View {
     private var planBody: some View {
         VStack(alignment: .leading, spacing: 9) {
             if let explanation = displayedExplanation {
-                MarkdownText(
+                BoundedMarkdownText(
                         text: explanation,
                         fontSize: 13,
                         findHighlight: findHighlight,

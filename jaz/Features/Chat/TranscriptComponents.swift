@@ -75,7 +75,7 @@ struct MessageBubble: View {
                         onOpenWebURL: onOpenWebURL
                     )
                     if !text.trimmed.isEmpty {
-                        MarkdownText(
+                        BoundedMarkdownText(
                             text: text,
                             findHighlight: bodyFindHighlight,
                             onOpenFileReference: onOpenFileReference,
@@ -155,11 +155,17 @@ private struct ToolBlockFindItem: Identifiable, Hashable {
 }
 
 private func toolBlockFindItems(blocks: [MessageBlock], findHighlight: TextFindHighlight?) -> [ToolBlockFindItem] {
+    guard let findHighlight else {
+        return blocks.map { block in
+            ToolBlockFindItem(block: block, findHighlight: nil)
+        }
+    }
+
     var offset = 0
     return blocks.map { block in
         let item = ToolBlockFindItem(
             block: block,
-            findHighlight: findHighlight?.offset(by: offset)
+            findHighlight: findHighlight.offset(by: offset)
         )
         offset += TextFindHighlighter.occurrenceCount(
             in: ToolRendering.visibleToolSearchableText(
@@ -455,7 +461,7 @@ struct ThinkingDisclosure: View {
                 }
                 if effectiveOpen {
                     ScrollView([.vertical]) {
-                        MarkdownText(
+                        BoundedMarkdownText(
                             text: trimmed,
                             fontSize: 12,
                             findHighlight: findHighlight,
@@ -485,7 +491,8 @@ struct ToolCallDisclosure: View {
     @State private var open = false
 
     private var revealForFind: Bool {
-        [arguments.map(prettyJSON), result]
+        guard findHighlight != nil else { return false }
+        return [arguments.map(prettyJSON), result]
             .compactMap { $0 }
             .contains { containsFindQuery($0, highlight: findHighlight) }
     }
@@ -496,13 +503,14 @@ struct ToolCallDisclosure: View {
 
     var body: some View {
         let titleText = pending ? "\(title) running" : title
-        let argumentsText = arguments.map(prettyJSON)
-        let argumentsFindHighlight = findHighlight?.offset(
+        let showDetails = effectiveOpen && !details.isEmpty
+        let argumentsText = showDetails ? arguments.map(prettyJSON) : nil
+        let argumentsFindHighlight = showDetails ? findHighlight?.offset(
             by: TextFindHighlighter.occurrenceCount(in: titleText, highlight: findHighlight)
-        )
-        let resultFindHighlight = argumentsFindHighlight?.offset(
+        ) : nil
+        let resultFindHighlight = showDetails ? argumentsFindHighlight?.offset(
             by: TextFindHighlighter.occurrenceCount(in: argumentsText ?? "", highlight: argumentsFindHighlight)
-        )
+        ) : nil
         VStack(alignment: .leading, spacing: 6) {
             DisclosureButton(
                 title: titleText,
@@ -512,7 +520,7 @@ struct ToolCallDisclosure: View {
             ) {
                 withAnimation(.easeOut(duration: 0.16)) { open = !effectiveOpen }
             }
-            if effectiveOpen, !details.isEmpty {
+            if showDetails {
                 VStack(alignment: .leading, spacing: 0) {
                     if let argumentsText, !argumentsText.isEmpty {
                         PreBlock(text: argumentsText, findHighlight: argumentsFindHighlight)

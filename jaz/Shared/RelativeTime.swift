@@ -20,7 +20,7 @@ enum RelativeTime {
 }
 
 extension String {
-    var trimmed: String {
+    nonisolated var trimmed: String {
         trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

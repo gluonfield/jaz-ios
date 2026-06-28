@@ -108,11 +108,17 @@ private struct LiveToolFindItem: Identifiable, Hashable {
 }
 
 private func liveToolFindItems(tools: [LiveTool], findHighlight: TextFindHighlight?) -> [LiveToolFindItem] {
+    guard let findHighlight else {
+        return tools.map { tool in
+            LiveToolFindItem(tool: tool, findHighlight: nil)
+        }
+    }
+
     var offset = 0
     return tools.map { tool in
         let item = LiveToolFindItem(
             tool: tool,
-            findHighlight: findHighlight?.offset(by: offset)
+            findHighlight: findHighlight.offset(by: offset)
         )
         offset += TextFindHighlighter.occurrenceCount(
             in: liveToolSearchableText(tool),

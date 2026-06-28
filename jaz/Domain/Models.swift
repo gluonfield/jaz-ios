@@ -1017,7 +1017,7 @@ struct OKResponse: Decodable, Sendable {
     var ok: Bool
 }
 
-enum ISODate {
+nonisolated enum ISODate {
     private static let fractional: ISO8601DateFormatter = {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]

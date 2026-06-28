@@ -105,18 +105,22 @@ final class StreamCoordinator {
         cancellingSessionIDs.contains(sessionID)
     }
 
-    func subscribeEvents(for sessionID: String) {
+    func subscribeEvents(for sessionID: String, afterSeq: Int?) {
         guard eventTasks[sessionID] == nil,
               let repository = connection.repository
         else { return }
         eventTasks[sessionID] = Task { [weak self] in
             var reconnectDelay = eventReconnectInitialDelay
+            var lastSeenSeq = afterSeq
 
             while !Task.isCancelled {
                 do {
-                    for try await event in repository.streamEvents(sessionID: sessionID) {
+                    for try await event in repository.streamEvents(sessionID: sessionID, afterSeq: lastSeenSeq) {
                         if Task.isCancelled { break }
                         reconnectDelay = eventReconnectInitialDelay
+                        if let seq = event.seq {
+                            lastSeenSeq = max(lastSeenSeq ?? 0, seq)
+                        }
                         await self?.handleSessionEvent(event, sessionID: sessionID)
                     }
                     if Task.isCancelled { break }
@@ -140,11 +144,15 @@ final class StreamCoordinator {
     }
 
     func disconnectEvents(for sessionID: String) {
+        let hadTask = eventTasks[sessionID] != nil
+        let hadEvents = liveEvents[sessionID] != nil || liveEventActivity[sessionID] != nil
         eventTasks[sessionID]?.cancel()
         eventTasks[sessionID] = nil
         liveEvents[sessionID] = nil
         liveEventActivity[sessionID] = nil
-        liveEventRevisions[sessionID, default: 0] += 1
+        if hadTask || hadEvents {
+            liveEventRevisions[sessionID, default: 0] += 1
+        }
     }
 
     func sendMessage(sessionID: String, text: String, planRequested: Bool, attachments: [AttachmentUpload] = [], voice: Bool = false) {
@@ -396,7 +404,8 @@ final class StreamCoordinator {
             sessionStore.updateSessionStatus(
                 sessionID: sessionID,
                 status: acp.state,
-                error: acp.error
+                error: acp.error,
+                attentionAt: event.at
             )
         }
 

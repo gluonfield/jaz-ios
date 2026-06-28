@@ -1,4 +1,7 @@
 import Foundation
+import os
+
+private let apiPerformanceLog = Logger(subsystem: "jaz.ios", category: "APIPerformance")
 
 enum APIError: LocalizedError, Equatable {
     case invalidURL(String)
@@ -190,13 +193,21 @@ final class APIClient {
     private func request<T: Decodable>(_ path: String, method: String, body: Data?) async throws -> T {
         var request = try makeRequest(path: path, method: method, body: body)
         request.setValue("application/json", forHTTPHeaderField: "Accept")
+        let networkStart = Date()
         let (data, response) = try await session.data(for: request)
+        let networkMS = apiElapsedMilliseconds(since: networkStart)
         guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
         guard (200..<300).contains(http.statusCode) else {
             throw APIError.http(status: http.statusCode, message: errorMessage(from: data, response: http))
         }
         do {
-            return try await decode(T.self, from: data)
+            let decodeStart = Date()
+            let decoded = try await decode(T.self, from: data)
+            let decodeMS = apiElapsedMilliseconds(since: decodeStart)
+            apiPerformanceLog.info(
+                "api_request method=\(method, privacy: .public) path=\(path, privacy: .public) status=\(http.statusCode, privacy: .public) bytes=\(data.count, privacy: .public) network_ms=\(networkMS, privacy: .public) decode_ms=\(decodeMS, privacy: .public)"
+            )
+            return decoded
         } catch {
             throw APIError.decoding(error.localizedDescription)
         }
@@ -323,6 +334,10 @@ final class APIClient {
 private struct JSONDecodeJob<T: Decodable>: @unchecked Sendable {
     var type: T.Type
     var data: Data
+}
+
+private func apiElapsedMilliseconds(since start: Date) -> Int {
+    max(0, Int(Date().timeIntervalSince(start) * 1_000))
 }
 
 private extension Data {

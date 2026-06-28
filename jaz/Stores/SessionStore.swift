@@ -1,5 +1,8 @@
 import Foundation
 import Observation
+import os
+
+private let sessionStorePerformanceLog = Logger(subsystem: "jaz.ios", category: "SessionStorePerformance")
 
 @MainActor
 @Observable
@@ -81,7 +84,7 @@ final class SessionStore {
 
     func pollSessionsUntilCancelled() async {
         while !Task.isCancelled {
-            let delay = sessions.contains { $0.status == "running" } ? 3.0 : 15.0
+            let delay = sessions.contains(where: isFreshlyRunning) ? 3.0 : 15.0
             do {
                 try await Task.sleep(for: .seconds(delay))
             } catch {
@@ -160,21 +163,39 @@ final class SessionStore {
     }
 
     func loadThread(id: String, force: Bool = false) async {
+        let overallStart = Date()
         guard let repository = connection.repository else {
             detailErrors[id] = APIError.missingRepository.localizedDescription
             return
         }
+        let cacheHit = !force && cache.detail(for: id) != nil
         if !force, let cached = cache.detail(for: id) {
             setDetail(cached, for: id)
         }
         do {
+            let fetchStart = Date()
             let payload = try await repository.sessionMessages(id: id)
-            let detail = ThreadDetail(payload: payload)
+            let fetchMS = elapsedMilliseconds(since: fetchStart)
+            let detailStart = Date()
+            let detail = await Task.detached(priority: .userInitiated) {
+                ThreadDetail(payload: payload)
+            }.value
+            let detailMS = elapsedMilliseconds(since: detailStart)
+            let applyStart = Date()
             setDetail(detail, for: id)
             detailErrors[id] = nil
             upsertSession(payload.session)
+            let applyMS = elapsedMilliseconds(since: applyStart)
+            let totalMS = elapsedMilliseconds(since: overallStart)
+            sessionStorePerformanceLog.info(
+                "thread_load id=\(id, privacy: .public) cache_hit=\(cacheHit, privacy: .public) fetch_ms=\(fetchMS, privacy: .public) detail_ms=\(detailMS, privacy: .public) apply_ms=\(applyMS, privacy: .public) total_ms=\(totalMS, privacy: .public) messages=\(detail.messages.count, privacy: .public) events=\(detail.events.count, privacy: .public) activity=\(detail.activity.count, privacy: .public)"
+            )
         } catch {
             detailErrors[id] = error.localizedDescription
+            let totalMS = elapsedMilliseconds(since: overallStart)
+            sessionStorePerformanceLog.error(
+                "thread_load_error id=\(id, privacy: .public) cache_hit=\(cacheHit, privacy: .public) total_ms=\(totalMS, privacy: .public) error=\(error.localizedDescription, privacy: .public)"
+            )
         }
     }
 
@@ -392,19 +413,25 @@ final class SessionStore {
         setDetail(detail, for: sessionID)
     }
 
-    func updateSessionStatus(sessionID: String, status: String, error: String? = nil) {
-        let attentionAt = ISODate.format(Date())
+    func updateSessionStatus(sessionID: String, status: String, error: String? = nil, attentionAt: String? = nil) {
+        let candidateAttentionAt = attentionAt ?? ISODate.format(Date())
         if let index = sessions.firstIndex(where: { $0.id == sessionID }) {
             sessions[index].status = status
             sessions[index].error = error
-            sessions[index].lastAttentionAt = attentionAt
+            sessions[index].lastAttentionAt = newestTimestamp(
+                sessions[index].lastAttentionAt,
+                candidateAttentionAt
+            )
             sessionItems = SessionGrouping.groupForDisplay(sessions)
             cache.setSessions(sessions)
         }
         if var detail = details[sessionID] {
             detail.session.status = status
             detail.session.error = error
-            detail.session.lastAttentionAt = attentionAt
+            detail.session.lastAttentionAt = newestTimestamp(
+                detail.session.lastAttentionAt,
+                candidateAttentionAt
+            )
             setDetail(detail, for: sessionID)
         }
     }
@@ -533,4 +560,25 @@ final class SessionStore {
         archivedSessions.removeAll { $0.id == id || $0.parentID == id }
         archivedSessionItems = SessionGrouping.groupForDisplay(archivedSessions)
     }
+
+    private func isFreshlyRunning(_ session: JazSession) -> Bool {
+        guard session.status.trimmed.lowercased() == "running" else { return false }
+        let signal = SessionLiveness.signal(
+            running: true,
+            updatedAt: session.updatedAt,
+            lastActivityAt: session.lastAttentionAt
+        )
+        return signal.countsAsCurrentWork
+    }
+
+    private func newestTimestamp(_ current: String, _ candidate: String) -> String {
+        guard let currentDate = ISODate.parse(current),
+              let candidateDate = ISODate.parse(candidate)
+        else { return candidate }
+        return candidateDate >= currentDate ? candidate : current
+    }
+}
+
+private func elapsedMilliseconds(since start: Date) -> Int {
+    max(0, Int(Date().timeIntervalSince(start) * 1_000))
 }

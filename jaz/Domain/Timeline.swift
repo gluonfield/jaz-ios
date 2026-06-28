@@ -1,6 +1,6 @@
 import Foundation
 
-enum TimelineItem: Identifiable, Hashable, Sendable {
+nonisolated enum TimelineItem: Identifiable, Hashable, Sendable {
     case message(ChatMessage)
     case event(SessionEvent, index: Int)
     case tools([ACPToolCall], key: String, at: String)
@@ -146,13 +146,13 @@ enum TimelineItem: Identifiable, Hashable, Sendable {
     }
 }
 
-private func timelineAttachmentSizeLabel(_ size: Int) -> String {
+nonisolated private func timelineAttachmentSizeLabel(_ size: Int) -> String {
     if size < 1_024 { return "\(size) B" }
     if size < 1_024 * 1_024 { return "\(size / 1_024) KB" }
     return String(format: "%.1f MB", Double(size) / Double(1_024 * 1_024))
 }
 
-struct TimelineTurn: Identifiable, Hashable, Sendable {
+nonisolated struct TimelineTurn: Identifiable, Hashable, Sendable {
     var index: Int
     var opener: TimelineItem?
     var items: [TimelineItem]
@@ -165,7 +165,7 @@ struct TimelineTurn: Identifiable, Hashable, Sendable {
     }
 }
 
-struct TimelineBuild: Sendable {
+nonisolated struct TimelineBuild: Sendable {
     var items: [TimelineItem]
     var anchored: [TimelineItem]
     var turns: [TimelineTurn]
@@ -178,12 +178,12 @@ struct TimelineBuild: Sendable {
     var latestProgressSurface: PlanSurface?
 }
 
-struct TimelinePlanDecision: Hashable, Sendable {
+nonisolated struct TimelinePlanDecision: Hashable, Sendable {
     var surface: PlanSurface
     var at: String
 }
 
-enum TimelineBuilder {
+nonisolated enum TimelineBuilder {
     static func build(
         messages: [ChatMessage],
         events rawEvents: [SessionEvent],
@@ -405,13 +405,15 @@ enum TimelineBuilder {
             }
             return (sanitized, sourceIndex)
         }
-        let sortedEvents = sourcedEvents.sorted { lhs, rhs in
-            let lhsKey = SessionEventLogic.eventSortKey(lhs.0, sourceIndex: lhs.1)
-            let rhsKey = SessionEventLogic.eventSortKey(rhs.0, sourceIndex: rhs.1)
-            if lhsKey.0 != rhsKey.0 { return lhsKey.0 < rhsKey.0 }
-            if lhsKey.1 != rhsKey.1 { return lhsKey.1 < rhsKey.1 }
-            return lhsKey.2 < rhsKey.2
-        }
+        let sortedEvents = sourcedEvents
+            .map { event, sourceIndex in
+                (event: event, sortKey: SessionEventLogic.eventSortKey(event, sourceIndex: sourceIndex))
+            }
+            .sorted { lhs, rhs in
+                if lhs.sortKey.0 != rhs.sortKey.0 { return lhs.sortKey.0 < rhs.sortKey.0 }
+                if lhs.sortKey.1 != rhs.sortKey.1 { return lhs.sortKey.1 < rhs.sortKey.1 }
+                return lhs.sortKey.2 < rhs.sortKey.2
+            }
         let coalesced = SessionEventLogic.coalesce(sortedEvents.map(\.0))
         return SessionEventLogic.resolveInactivePermissions(coalesced, activePermissionIDs: activePermissions)
     }

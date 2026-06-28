@@ -517,7 +517,12 @@ private struct ThreadRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     if showStatusDot {
-                        StatusDot(status: item.session.status, error: item.session.error)
+                        StatusDot(
+                            status: item.session.status,
+                            error: item.session.error,
+                            updatedAt: item.session.updatedAt,
+                            lastActivityAt: item.session.lastAttentionAt
+                        )
                     }
                     Text(item.session.displayTitle)
                         .font(.system(size: 16, weight: .regular))
@@ -558,8 +563,17 @@ private struct ThreadRow: View {
     }
 
     private var showStatusDot: Bool {
-        let status = item.session.status.lowercased()
-        return status == "running" || status == "error" || status == "failed"
+        let status = item.session.status.trimmed.lowercased()
+        if status == "error" || status == "failed" {
+            return true
+        }
+        guard status == "running" else { return false }
+        let signal = SessionLiveness.signal(
+            running: true,
+            updatedAt: item.session.updatedAt,
+            lastActivityAt: item.session.lastAttentionAt
+        )
+        return signal.countsAsCurrentWork
     }
 
     private func setPinned(_ pinned: Bool) async {

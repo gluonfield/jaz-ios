@@ -34,7 +34,7 @@ protocol SessionRepository {
     func answerInteractive(sessionID: String, request: InteractiveResponseRequest) async throws
     func terminalWebSocket(sessionID: String, cols: Int, rows: Int) throws -> URLSessionWebSocketTask
     func streamMessage(sessionID: String, request: SendMessageRequest) -> AsyncThrowingStream<AgentStreamEvent, Error>
-    func streamEvents(sessionID: String) -> AsyncThrowingStream<SessionEvent, Error>
+    func streamEvents(sessionID: String, afterSeq: Int?) -> AsyncThrowingStream<SessionEvent, Error>
 }
 
 final class RemoteSessionRepository: SessionRepository {
@@ -233,8 +233,12 @@ final class RemoteSessionRepository: SessionRepository {
         client.streamPost("/v1/sessions/\(sessionID)/messages:stream", body: request, as: AgentStreamEvent.self)
     }
 
-    func streamEvents(sessionID: String) -> AsyncThrowingStream<SessionEvent, Error> {
-        client.streamGet("/v1/sessions/\(sessionID)/events", as: SessionEvent.self)
+    func streamEvents(sessionID: String, afterSeq: Int?) -> AsyncThrowingStream<SessionEvent, Error> {
+        let queryItems = afterSeq.map { [URLQueryItem(name: "after_seq", value: String($0))] } ?? []
+        let path = queryItems.isEmpty
+            ? "/v1/sessions/\(sessionID)/events"
+            : Self.queryPath("/v1/sessions/\(sessionID)/events", queryItems: queryItems)
+        return client.streamGet(path, as: SessionEvent.self)
     }
 
     private static func queryPath(_ path: String, queryItems: [URLQueryItem]) -> String {
@@ -281,7 +285,7 @@ final class InMemoryThreadCache: ThreadCache {
     }
 }
 
-struct ThreadDetail: Hashable, Sendable {
+nonisolated struct ThreadDetail: Hashable, Sendable {
     var session: JazSession
     var messages: [ChatMessage]
     var events: [SessionEvent]

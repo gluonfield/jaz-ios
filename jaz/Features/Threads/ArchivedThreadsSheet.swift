@@ -189,7 +189,12 @@ private struct ArchivedThreadRow: View {
                     .foregroundStyle(JazTheme.ink3)
                     .frame(width: 12)
             }
-            StatusDot(status: item.session.status, error: item.session.error)
+            StatusDot(
+                status: item.session.status,
+                error: item.session.error,
+                updatedAt: item.session.updatedAt,
+                lastActivityAt: item.session.lastAttentionAt
+            )
             if item.session.isACP {
                 RuntimeBadge(session: item.session)
             }

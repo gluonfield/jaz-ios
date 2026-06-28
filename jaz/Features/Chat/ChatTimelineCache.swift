@@ -37,7 +37,7 @@ enum FindMatcher {
     }
 }
 
-enum TurnSection: Identifiable {
+nonisolated enum TurnSection: Identifiable, Sendable {
     case item(TimelineItem)
     case work([TimelineItem], duration: TimeInterval, key: String)
 
@@ -51,7 +51,7 @@ enum TurnSection: Identifiable {
     }
 }
 
-struct ChatTimelineEntry {
+nonisolated struct ChatTimelineEntry: Sendable {
     var signature: ChatTimelineSignature
     var timeline: TimelineBuild
     var messageItemIDs: [Int: String]
@@ -115,6 +115,25 @@ final class ChatTimelineCache {
         if let cachedEntry, cachedEntry.signature == signature {
             return cachedEntry
         }
+        let entry = Self.buildEntry(
+            messages: messages,
+            detail: detail,
+            liveEvents: liveEvents,
+            sessionID: sessionID,
+            signature: signature
+        )
+        cachedEntry = entry
+        resetFindCache()
+        return entry
+    }
+
+    nonisolated static func buildEntry(
+        messages: [ChatMessage],
+        detail: ThreadDetail,
+        liveEvents: [SessionEvent],
+        sessionID: String,
+        signature: ChatTimelineSignature
+    ) -> ChatTimelineEntry {
         let timeline = TimelineBuilder.build(
             messages: messages,
             events: detail.events,
@@ -123,18 +142,15 @@ final class ChatTimelineCache {
             liveEvents: liveEvents,
             sessionID: sessionID
         )
-        let derived = Self.deriveTimelineLookups(timeline)
-        let entry = ChatTimelineEntry(
+        let derived = deriveTimelineLookups(timeline)
+        return ChatTimelineEntry(
             signature: signature,
             timeline: timeline,
             messageItemIDs: derived.messageItemIDs,
             ungroupedVisibleCountsByMessage: derived.ungroupedVisibleCountsByMessage,
             groupedVisibleCountsByMessage: derived.groupedVisibleCountsByMessage,
-            inactiveTurnSections: Self.inactiveTurnSections(for: timeline)
+            inactiveTurnSections: inactiveTurnSections(for: timeline)
         )
-        cachedEntry = entry
-        resetFindCache()
-        return entry
     }
 
     func findMatches(entry: ChatTimelineEntry, query: String, groupTurns: Bool) -> [FindMatch] {
@@ -162,7 +178,7 @@ final class ChatTimelineCache {
         cachedFindMatches = []
     }
 
-    private static func deriveTimelineLookups(_ timeline: TimelineBuild) -> (
+    nonisolated private static func deriveTimelineLookups(_ timeline: TimelineBuild) -> (
         messageItemIDs: [Int: String],
         ungroupedVisibleCountsByMessage: [Int: Int],
         groupedVisibleCountsByMessage: [Int: Int]
@@ -196,13 +212,13 @@ final class ChatTimelineCache {
         return (messageItemIDs, ungrouped, grouped)
     }
 
-    private static func inactiveTurnSections(for timeline: TimelineBuild) -> [String: [TurnSection]] {
+    nonisolated private static func inactiveTurnSections(for timeline: TimelineBuild) -> [String: [TurnSection]] {
         Dictionary(uniqueKeysWithValues: timeline.turns.map { turn in
             (turn.id, turnSections(for: turn, timeline: timeline))
         })
     }
 
-    private static func turnSections(for turn: TimelineTurn, timeline: TimelineBuild) -> [TurnSection] {
+    nonisolated private static func turnSections(for turn: TimelineTurn, timeline: TimelineBuild) -> [TurnSection] {
         var sections: [TurnSection] = []
         if let opener = turn.opener {
             sections.append(.item(opener))
@@ -264,10 +280,18 @@ final class ChatTimelineCache {
     }
 }
 
-struct ChatTimelineSignature: Equatable {
+nonisolated struct ChatTimelineSignature: Equatable, Sendable {
     var sessionID: String
     var detailRevision: Int
     var liveEventRevision: Int
     var syntheticMessageRevision: Int
     var renderedMessageCount: Int
+}
+
+nonisolated struct ChatTimelineRequest: Sendable {
+    var signature: ChatTimelineSignature
+    var messages: [ChatMessage]
+    var detail: ThreadDetail
+    var liveEvents: [SessionEvent]
+    var sessionID: String
 }

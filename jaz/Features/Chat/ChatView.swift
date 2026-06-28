@@ -1,12 +1,19 @@
 import SwiftUI
+import os
+
+private let chatPerformanceLog = Logger(subsystem: "jaz.ios", category: "ChatPerformance")
 
 private let initialVisibleTurns = 14
 private let visibleTurnBatch = 24
 private let initialVisibleItems = 90
 private let visibleItemBatch = 120
+private let initialVisibleSectionsPerTurn = 80
+private let visibleTurnSectionBatch = 120
 private let nearBottomThreshold: CGFloat = 80
 private let transcriptDockGap: CGFloat = 16
 private let bottomAnchorID = "bottom"
+private let livenessTailID = "liveness-tail"
+private let sessionErrorID = "session-error"
 private let liveUserFindID = "live-turn:user"
 private let liveAssistantFindID = "live-turn:assistant"
 
@@ -26,6 +33,7 @@ struct ChatView: View {
     var sessionID: String
 
     @State private var loading = true
+    @State private var loadingPhase = "Loading thread"
     @State private var visibleHistoryCount = initialVisibleItems
     @State private var findOpen = false
     @State private var findQuery = ""
@@ -41,6 +49,8 @@ struct ChatView: View {
     @State private var showScrollToBottom = false
     @State private var voiceMode = false
     @State private var timelineCache = ChatTimelineCache()
+    @State private var preparedTimelineEntry: ChatTimelineEntry?
+    @State private var turnSectionLimits: [String: Int] = [:]
     @State private var pendingMessageFocus: PendingMessageFocus?
     @State private var highlightedMessageSeq: Int?
     @State private var highlightedMessageToken: UUID?
@@ -52,6 +62,10 @@ struct ChatView: View {
 
     private var detailRevision: Int {
         sessionStore.detailRevisions[sessionID] ?? 0
+    }
+
+    private var latestLoadedEventSeq: Int? {
+        detail?.events.compactMap(\.seq).max()
     }
 
     private var session: JazSession? {
@@ -68,6 +82,15 @@ struct ChatView: View {
         streams.liveTurn(for: sessionID)
     }
 
+    private var timelineTaskKey: ChatTimelineSignature? {
+        timelineRequest(for: detail)?.signature
+    }
+
+    private var timelineNeedsBlockingPreparation: Bool {
+        guard let request = timelineRequest(for: detail) else { return false }
+        return timelineEntryToDisplay(for: request) == nil
+    }
+
     private var livenessLastActivity: ParsedTimestamp? {
         var latest = detail?.latestActivity
         latest = ParsedTimestamp.latest(latest, streams.latestEventActivity(for: sessionID))
@@ -80,11 +103,34 @@ struct ChatView: View {
         return latest
     }
 
-    private var running: Bool {
+    private var livenessUpdatedAt: ParsedTimestamp? {
+        detail?.sessionUpdated ?? session.flatMap { ParsedTimestamp(raw: $0.updatedAt) }
+    }
+
+    private var locallyRunning: Bool {
         streams.isStreaming(sessionID: sessionID) ||
             streams.isCancelling(sessionID: sessionID) ||
-            session?.status == "running" ||
-            acpStateRunning
+            liveTurn != nil
+    }
+
+    private var remotelyMarkedRunning: Bool {
+        session?.status.trimmed.lowercased() == "running" || acpStateRunning
+    }
+
+    private var remoteRunSignal: SessionRunSignal {
+        SessionLiveness.signal(
+            running: remotelyMarkedRunning,
+            updatedAtDate: livenessUpdatedAt?.date,
+            lastActivityDate: livenessLastActivity?.date
+        )
+    }
+
+    private var running: Bool {
+        locallyRunning || remoteRunSignal.countsAsCurrentWork
+    }
+
+    private var shouldSubscribeSessionEvents: Bool {
+        locallyRunning || remoteRunSignal.countsAsCurrentWork
     }
 
     private var cancelling: Bool {
@@ -121,14 +167,17 @@ struct ChatView: View {
                 // `.animation(value: loading)` — that would animate the whole
                 // skeleton→transcript swap and freeze the main thread when a
                 // large thread finishes loading.
-                ThreadLoadingBar(active: loading)
-                    .opacity(loading ? 1 : 0)
+                let blocksVisibleTranscript = (loading && detail == nil) || timelineNeedsBlockingPreparation
+                ThreadLoadingBar(active: blocksVisibleTranscript)
+                    .opacity(blocksVisibleTranscript ? 1 : 0)
                     .allowsHitTesting(false)
-                    .animation(.easeInOut(duration: 0.25), value: loading)
+                    .animation(.easeInOut(duration: 0.25), value: blocksVisibleTranscript)
             }
         .onChange(of: sessionID) { _, _ in
             visibleHistoryCount = groupTurns ? initialVisibleTurns : initialVisibleItems
             timelineCache.reset()
+            preparedTimelineEntry = nil
+            turnSectionLimits = [:]
             queueError = nil
             archivedActionError = nil
             restoringArchived = false
@@ -165,9 +214,17 @@ struct ChatView: View {
             }
         }
         .task(id: sessionID) {
-            streams.subscribeEvents(for: sessionID)
+            let loadStart = Date()
+            let hadDetailBeforeLoad = detail != nil
+            loadingPhase = "Loading thread"
             loading = true
             await sessionStore.loadThread(id: sessionID)
+            syncEventSubscription()
+            let loadMS = chatElapsedMilliseconds(since: loadStart)
+            chatPerformanceLog.info(
+                "thread_open_load session=\(sessionID, privacy: .public) had_detail_before_load=\(hadDetailBeforeLoad, privacy: .public) elapsed_ms=\(loadMS, privacy: .public)"
+            )
+            loadingPhase = "Preparing transcript"
             loading = false
             consumePendingMessageFocus()
             if let pending = navigation.takePendingMessage(for: sessionID) {
@@ -181,10 +238,24 @@ struct ChatView: View {
                 voiceMode = true
             }
         }
+        .task(id: timelineTaskKey) {
+            await prepareTimelineForCurrentState()
+        }
+        .onChange(of: shouldSubscribeSessionEvents) { _, _ in
+            syncEventSubscription()
+        }
         .onChange(of: navigation.messageFocusRequests[sessionID]?.token) { _, _ in
             consumePendingMessageFocus()
         }
         .onDisappear {
+            streams.disconnectEvents(for: sessionID)
+        }
+    }
+
+    private func syncEventSubscription() {
+        if shouldSubscribeSessionEvents {
+            streams.subscribeEvents(for: sessionID, afterSeq: latestLoadedEventSeq)
+        } else {
             streams.disconnectEvents(for: sessionID)
         }
     }
@@ -317,7 +388,8 @@ struct ChatView: View {
     private var currentPlanDecision: TimelinePlanDecision? {
         guard !isArchived else { return nil }
         guard let detail else { return nil }
-        let entry = cachedTimelineEntry(detail: detail, liveEvents: streams.events(for: sessionID))
+        guard let entry = timelineEntryToDisplay(for: timelineRequest(for: detail))
+        else { return nil }
         guard let decision = entry.timeline.latestPlanDecision,
               decision.surface.awaitingApproval,
               decision.surface.approvalSessionID?.trimmed.isEmpty == false,
@@ -546,9 +618,10 @@ struct ChatView: View {
 
     private var currentFindMatches: [FindMatch] {
         let query = findQuery.trimmed
-        guard findOpen, !query.isEmpty, let detail else { return [] }
+        guard findOpen, !query.isEmpty, detail != nil else { return [] }
         let renderSeparateLive = shouldRenderSeparateLiveTurn
-        let entry = cachedTimelineEntry(detail: detail, liveEvents: streams.events(for: sessionID))
+        guard let entry = timelineEntryToDisplay(for: timelineRequest(for: detail))
+        else { return [] }
         return cachedFindMatches(in: entry, query: query) +
             (renderSeparateLive ? liveFindMatches(liveTurn: liveTurn, query: query) : [])
     }
@@ -556,11 +629,7 @@ struct ChatView: View {
     @ViewBuilder
     private var bodyContent: some View {
         if loading && detail == nil {
-            ScrollView {
-                SkeletonRows(count: 8)
-                    .padding(18)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            TimelinePreparingView(message: loadingPhase)
         } else if let error = sessionStore.detailErrors[sessionID], detail == nil {
             VStack(spacing: 12) {
                 ErrorNotice(message: error)
@@ -574,20 +643,22 @@ struct ChatView: View {
             .padding(24)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if let detail {
-            transcript(detail)
+            if let request = timelineRequest(for: detail),
+               let entry = timelineEntryToDisplay(for: request) {
+                transcript(detail, entry: entry)
+            } else {
+                TimelinePreparingView(message: loading ? "Refreshing thread" : loadingPhase)
+            }
         } else {
             Color.clear
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
-    private func transcript(_ detail: ThreadDetail) -> some View {
-        let liveEvents = streams.events(for: sessionID)
+    private func transcript(_ detail: ThreadDetail, entry: ChatTimelineEntry) -> some View {
         let grouped = groupTurns
         let renderSeparateLiveTurn = shouldRenderSeparateLiveTurn
-        let liveEventRevision = streams.liveEventRevision(for: sessionID)
         let liveTurnRevision = streams.liveTurnRevision(for: sessionID)
-        let entry = cachedTimelineEntry(detail: detail, liveEvents: liveEvents)
         let timeline = entry.timeline
         let trimmedFindQuery = findQuery.trimmed
         let findActive = findOpen && !trimmedFindQuery.isEmpty
@@ -615,9 +686,24 @@ struct ChatView: View {
         let bottomPadding = transcriptBottomPadding
         let timelineEmpty = timeline.items.isEmpty && timeline.anchored.isEmpty && (liveTurn == nil || !renderSeparateLiveTurn)
         let roundedBottomPadding = Int(bottomPadding.rounded())
-        let contentVersion = "\(detailRevision):\(liveEventRevision):\(liveTurnRevision):\(queuedPrompts.count):\(running):\(roundedBottomPadding)"
+        let contentVersion = "\(entry.signature.detailRevision):\(entry.signature.liveEventRevision):\(entry.signature.syntheticMessageRevision):\(liveTurnRevision):\(queuedPrompts.count):\(running):\(roundedBottomPadding)"
         let livenessUpdatedAtDate = detail.sessionUpdated?.date ?? ISODate.parse(detail.session.updatedAt)
         let livenessLastActivityDate = livenessLastActivity?.date
+        let showsLivenessTail = grouped && running && !(liveTurn != nil && renderSeparateLiveTurn) && session != nil
+        let showsSessionError = detail.session.error != nil && detail.session.status == "error"
+        let latestContentAnchorID = latestContentAnchor(
+            grouped: grouped,
+            visibleTurns: visibleTurns,
+            visibleItems: visibleItems,
+            entry: entry,
+            activeLastTurn: running,
+            findActive: findActive,
+            liveTurn: liveTurn,
+            renderSeparateLiveTurn: renderSeparateLiveTurn,
+            anchored: timeline.anchored,
+            showsLivenessTail: showsLivenessTail,
+            showsSessionError: showsSessionError
+        )
 
         return ScrollViewReader { proxy in
             ZStack(alignment: .bottom) {
@@ -691,12 +777,13 @@ struct ChatView: View {
                                 onOpenWebURL: openPreviewURL,
                                 onArtifactPrompt: sendArtifactPrompt
                             )
-                        } else if grouped && running, let session {
+                        } else if showsLivenessTail, let session {
                             SessionLivenessTail(
                                 session: session,
                                 updatedAtDate: livenessUpdatedAtDate,
                                 lastActivityDate: livenessLastActivityDate
                             )
+                            .id(livenessTailID)
                         }
 
                         if !timeline.anchored.isEmpty {
@@ -713,6 +800,7 @@ struct ChatView: View {
 
                         if let error = detail.session.error, detail.session.status == "error" {
                             ErrorNotice(message: error, context: sessionErrorContext(detail.session))
+                                .id(sessionErrorID)
                         }
 
                         Color.clear
@@ -734,23 +822,32 @@ struct ChatView: View {
                     showScrollToBottom = !isNearBottom && !findActive
                 }
 
-                if showScrollToBottom && !findActive {
-                    Button {
-                        scrollToBottom(proxy, animated: true)
-                    } label: {
-                        Image(systemName: "arrow.down")
-                            .font(.system(size: 15, weight: .bold))
-                            .foregroundStyle(JazTheme.ink)
-                            .frame(width: 40, height: 40)
-                            .background(Circle().fill(JazTheme.surface))
-                            .overlay(Circle().strokeBorder(JazTheme.border, lineWidth: 0.5))
-                            .shadow(color: .black.opacity(0.18), radius: 12, y: 4)
-                    }
-                    .buttonStyle(PressableButtonStyle())
-                    .padding(.bottom, 6)
-                    .transition(.opacity.combined(with: .scale(scale: 0.85)))
-                    .accessibilityLabel("Jump to latest message")
+                let scrollButtonVisible = showScrollToBottom && !findActive
+                Button {
+                    scrollToBottom(proxy, targetID: latestContentAnchorID, animated: false)
+                } label: {
+                    Image(systemName: "arrow.down")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(JazTheme.ink)
+                        .frame(width: 40, height: 40)
+                        .background(Circle().fill(JazTheme.surface))
+                        .overlay(Circle().strokeBorder(JazTheme.border, lineWidth: 0.5))
+                        .shadow(color: .black.opacity(0.18), radius: 12, y: 4)
                 }
+                .buttonStyle(PressableButtonStyle())
+                .contentShape(Circle())
+                .highPriorityGesture(
+                    TapGesture().onEnded {
+                        scrollToBottom(proxy, targetID: latestContentAnchorID, animated: false)
+                    }
+                )
+                .padding(.bottom, 6)
+                .opacity(scrollButtonVisible ? 1 : 0)
+                .scaleEffect(scrollButtonVisible ? 1 : 0.85)
+                .allowsHitTesting(scrollButtonVisible)
+                .animation(.easeOut(duration: 0.16), value: scrollButtonVisible)
+                .accessibilityHidden(!scrollButtonVisible)
+                .accessibilityLabel("Jump to latest message")
             }
             .refreshable {
                 await sessionStore.loadThread(id: sessionID, force: true)
@@ -758,12 +855,12 @@ struct ChatView: View {
             .onAppear {
                 visibleHistoryCount = effectiveVisibleCount
                 if !focusPendingMessageIfPossible(proxy: proxy, entry: entry, grouped: grouped) {
-                    scrollToBottom(proxy, animated: false)
+                    scrollToBottom(proxy, targetID: latestContentAnchorID, animated: false)
                 }
             }
             .onChange(of: grouped) { _, isGrouped in
                 visibleHistoryCount = isGrouped ? initialVisibleTurns : initialVisibleItems
-                scrollToBottom(proxy, animated: false)
+                scrollToBottom(proxy, targetID: latestContentAnchorID, animated: false)
             }
             .onChange(of: historyCount) { oldCount, nextCount in
                 if nextCount > oldCount && !transcriptNearBottom && !findActive {
@@ -800,7 +897,7 @@ struct ChatView: View {
                     return
                 }
                 if transcriptNearBottom {
-                    scrollToBottom(proxy, animated: true)
+                    scrollToBottom(proxy, targetID: latestContentAnchorID, animated: true)
                 } else {
                     showScrollToBottom = true
                 }
@@ -820,39 +917,81 @@ struct ChatView: View {
         return detail.messages + [liveTurn.syntheticUserMessage(after: detail.messages.last?.seq)]
     }
 
-    private func cachedTimelineEntry(
-        detail: ThreadDetail,
-        liveEvents: [SessionEvent]
-    ) -> ChatTimelineEntry {
+    private func timelineRequest(for detail: ThreadDetail?) -> ChatTimelineRequest? {
+        guard let detail else { return nil }
+        let includeLiveEvents = preparedTimelineEntry?.signature.sessionID == sessionID && running
+        let liveEvents = includeLiveEvents ? streams.events(for: sessionID) : []
         let renderedMessages = timelineMessages(for: detail)
         let liveTurnRevision = streams.liveTurnRevision(for: sessionID)
         let syntheticMessageRevision = renderedMessages.count == detail.messages.count ? 0 : liveTurnRevision
-        return cachedTimelineEntry(
+        let signature = ChatTimelineSignature(
+            sessionID: sessionID,
+            detailRevision: detailRevision,
+            liveEventRevision: includeLiveEvents ? streams.liveEventRevision(for: sessionID) : 0,
+            syntheticMessageRevision: syntheticMessageRevision,
+            renderedMessageCount: renderedMessages.count
+        )
+        return ChatTimelineRequest(
+            signature: signature,
             messages: renderedMessages,
             detail: detail,
             liveEvents: liveEvents,
-            detailRevision: detailRevision,
-            liveEventRevision: streams.liveEventRevision(for: sessionID),
-            syntheticMessageRevision: syntheticMessageRevision
+            sessionID: sessionID
         )
     }
 
-    private func cachedTimelineEntry(
-        messages: [ChatMessage],
-        detail: ThreadDetail,
-        liveEvents: [SessionEvent],
-        detailRevision: Int,
-        liveEventRevision: Int,
-        syntheticMessageRevision: Int
-    ) -> ChatTimelineEntry {
-        timelineCache.entry(
-            messages: messages,
-            detail: detail,
-            liveEvents: liveEvents,
-            sessionID: sessionID,
-            detailRevision: detailRevision,
-            liveEventRevision: liveEventRevision,
-            syntheticMessageRevision: syntheticMessageRevision
+    private func timelineEntryToDisplay(for request: ChatTimelineRequest?) -> ChatTimelineEntry? {
+        guard let request,
+              let entry = preparedTimelineEntry,
+              entry.signature.sessionID == request.sessionID
+        else { return nil }
+        if entry.signature == request.signature {
+            return entry
+        }
+        return entry
+    }
+
+    private func prepareTimelineForCurrentState() async {
+        guard let request = timelineRequest(for: detail) else {
+            preparedTimelineEntry = nil
+            return
+        }
+        guard preparedTimelineEntry?.signature != request.signature else { return }
+        loadingPhase = "Preparing transcript"
+        let backgroundRefresh = timelineEntryToDisplay(for: request) != nil
+        if backgroundRefresh {
+            do {
+                try await Task.sleep(for: .milliseconds(160))
+            } catch {
+                return
+            }
+            guard !Task.isCancelled,
+                  timelineTaskKey == request.signature
+            else { return }
+        }
+
+        let prepareStart = Date()
+        let entry = await Task.detached(priority: .userInitiated) {
+            ChatTimelineCache.buildEntry(
+                messages: request.messages,
+                detail: request.detail,
+                liveEvents: request.liveEvents,
+                sessionID: request.sessionID,
+                signature: request.signature
+            )
+        }.value
+
+        guard !Task.isCancelled,
+              timelineTaskKey == request.signature
+        else { return }
+
+        preparedTimelineEntry = entry
+        turnSectionLimits = turnSectionLimits.filter { turnID, _ in
+            entry.timeline.turns.contains { $0.id == turnID }
+        }
+        let prepareMS = chatElapsedMilliseconds(since: prepareStart)
+        chatPerformanceLog.info(
+            "thread_open_timeline session=\(request.sessionID, privacy: .public) elapsed_ms=\(prepareMS, privacy: .public) messages=\(request.messages.count, privacy: .public) events=\(request.detail.events.count, privacy: .public) items=\(entry.timeline.items.count, privacy: .public) turns=\(entry.timeline.turns.count, privacy: .public) anchored=\(entry.timeline.anchored.count, privacy: .public)"
         )
     }
 
@@ -873,6 +1012,46 @@ struct ChatView: View {
         // height. Only a small gap is needed above the dock; padding the dock
         // height again would push the bottom anchor below the last message.
         transcriptDockGap
+    }
+
+    private func latestContentAnchor(
+        grouped: Bool,
+        visibleTurns: ArraySlice<TimelineTurn>,
+        visibleItems: ArraySlice<TimelineItem>,
+        entry: ChatTimelineEntry,
+        activeLastTurn: Bool,
+        findActive: Bool,
+        liveTurn: LiveTurn?,
+        renderSeparateLiveTurn: Bool,
+        anchored: [TimelineItem],
+        showsLivenessTail: Bool,
+        showsSessionError: Bool
+    ) -> String? {
+        if showsSessionError {
+            return sessionErrorID
+        }
+        if let lastAnchored = anchored.last {
+            return lastAnchored.id
+        }
+        if liveTurn != nil, renderSeparateLiveTurn {
+            return liveAssistantFindID
+        }
+        if showsLivenessTail {
+            return livenessTailID
+        }
+        if grouped, let lastTurn = visibleTurns.last {
+            let allSections = entry.sections(for: lastTurn, active: activeLastTurn)
+            let visibleLimit = turnSectionLimit(
+                for: lastTurn,
+                sectionCount: allSections.count,
+                findActive: findActive
+            )
+            let hiddenSectionCount = max(0, allSections.count - visibleLimit)
+            return allSections.dropFirst(hiddenSectionCount).last?.id ??
+                lastTurn.items.last?.id ??
+                lastTurn.opener?.id
+        }
+        return visibleItems.last?.id
     }
 
     private func cachedFindMatches(in entry: ChatTimelineEntry, query: String) -> [FindMatch] {
@@ -896,25 +1075,15 @@ struct ChatView: View {
         return ((activeFindIndex % matchCount) + matchCount) % matchCount
     }
 
-    private func scrollToBottom(_ proxy: ScrollViewProxy, animated: Bool) {
-        // Geometry observer clears the button once the scroll lands.
-        transcriptNearBottom = true
+    private func scrollToBottom(_ proxy: ScrollViewProxy, targetID: String?, animated: Bool) {
+        let targetID = targetID ?? bottomAnchorID
         let action = {
-            proxy.scrollTo(bottomAnchorID, anchor: .bottom)
+            proxy.scrollTo(targetID, anchor: .bottom)
         }
         if animated {
             withAnimation(.easeOut(duration: 0.22), action)
         } else {
             DispatchQueue.main.async(execute: action)
-        }
-        // If content grew mid-animation (streaming tokens, dock height
-        // changes, keyboard appearance), the first scrollTo can undershoot.
-        // Re-snap, but only if we still aren't at the bottom — otherwise
-        // we fight the geometry observer and cause `showScrollToBottom`
-        // to oscillate.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
-            guard !transcriptNearBottom else { return }
-            proxy.scrollTo(bottomAnchorID, anchor: .bottom)
         }
     }
 
@@ -1011,8 +1180,17 @@ struct ChatView: View {
         activeFindMatch: FindMatch?
     ) -> some View {
         let activeMatchID = activeFindMatch?.id
-        let sections = entry.sections(for: turn, active: active)
+        let allSections = entry.sections(for: turn, active: active)
+        let visibleLimit = turnSectionLimit(for: turn, sectionCount: allSections.count, findActive: findActive)
+        let hiddenSectionCount = max(0, allSections.count - visibleLimit)
+        let sections = allSections.dropFirst(hiddenSectionCount)
         VStack(alignment: .leading, spacing: 18) {
+            if hiddenSectionCount > 0 {
+                EarlierHistoryButton(hiddenCount: hiddenSectionCount, unit: "events in this turn") {
+                    revealMoreSections(in: turn, sectionCount: allSections.count, currentLimit: visibleLimit)
+                }
+            }
+
             ForEach(sections) { section in
                 switch section {
                 case let .item(item):
@@ -1040,9 +1218,19 @@ struct ChatView: View {
                         onOpenWebURL: openPreviewURL,
                         onArtifactPrompt: sendArtifactPrompt
                     )
+                    .id(section.id)
                 }
             }
         }
+    }
+
+    private func turnSectionLimit(for turn: TimelineTurn, sectionCount: Int, findActive: Bool) -> Int {
+        guard !findActive else { return sectionCount }
+        return min(sectionCount, turnSectionLimits[turn.id] ?? initialVisibleSectionsPerTurn)
+    }
+
+    private func revealMoreSections(in turn: TimelineTurn, sectionCount: Int, currentLimit: Int) {
+        turnSectionLimits[turn.id] = min(sectionCount, currentLimit + visibleTurnSectionBatch)
     }
 
     private func findState(for id: String, matches: Set<String>, activeID: String?) -> FindMatchState {
@@ -1838,6 +2026,32 @@ private struct EmptyThreadView: View {
         .frame(maxWidth: .infinity)
         .padding(.top, 80)
     }
+}
+
+private struct TimelinePreparingView: View {
+    var message: String
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(JazTheme.primary)
+                    Text(message)
+                        .font(JazFont.ui(12, weight: .medium))
+                        .foregroundStyle(JazTheme.ink3)
+                }
+                SkeletonRows(count: 8)
+            }
+            .padding(18)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+private func chatElapsedMilliseconds(since start: Date) -> Int {
+    max(0, Int(Date().timeIntervalSince(start) * 1_000))
 }
 
 // MARK: - Token usage

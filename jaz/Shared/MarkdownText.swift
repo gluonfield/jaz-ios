@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 
 private let markdownCodeBlockMaxHeight: CGFloat = 360
+private let markdownPreviewCharacterLimit = 24_000
 
 struct MarkdownText: View {
     var text: String
@@ -83,6 +84,68 @@ struct MarkdownText: View {
                         onOpenWebURL: onOpenWebURL
                     )
                 }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+struct BoundedMarkdownText: View {
+    var text: String
+    var fontSize: CGFloat = 16
+    var findHighlight: TextFindHighlight?
+    var onOpenFileReference: (FileReference) -> Void = { _ in }
+    var onOpenWebURL: (URL) -> Void = { _ in }
+
+    @State private var expanded = false
+
+    private var shouldPreview: Bool {
+        findHighlight == nil && !expanded && text.utf16.count > markdownPreviewCharacterLimit
+    }
+
+    private var previewText: String {
+        guard shouldPreview else { return text }
+        var preview = String(text.prefix(markdownPreviewCharacterLimit))
+        if let lastBreak = preview.lastIndex(of: "\n") {
+            preview = String(preview[..<lastBreak])
+        }
+        return preview.trimmed.isEmpty ? String(text.prefix(markdownPreviewCharacterLimit)) : preview
+    }
+
+    private var hiddenCharacterCount: Int {
+        max(0, text.utf16.count - previewText.utf16.count)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            MarkdownText(
+                text: previewText,
+                fontSize: fontSize,
+                findHighlight: findHighlight,
+                onOpenFileReference: onOpenFileReference,
+                onOpenWebURL: onOpenWebURL
+            )
+
+            if shouldPreview {
+                Button {
+                    expanded = true
+                } label: {
+                    HStack(spacing: 7) {
+                        Image(systemName: "text.alignleft")
+                            .font(.system(size: 12, weight: .semibold))
+                        Text("Show full message")
+                        Text("+\(hiddenCharacterCount.formatted()) chars")
+                            .font(JazFont.mono(11))
+                            .foregroundStyle(JazTheme.ink3)
+                    }
+                    .font(JazFont.ui(12, weight: .semibold))
+                    .foregroundStyle(JazTheme.primary)
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: 40)
+                    .background(Capsule().fill(JazTheme.primarySoft))
+                }
+                .buttonStyle(PressableButtonStyle())
+                .accessibilityLabel("Show full message")
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1887,16 +1950,20 @@ struct ACPStateModeBadge: View {
 struct StatusDot: View {
     var status: String
     var error: String?
+    var updatedAt: String?
+    var lastActivityAt: String?
 
     var body: some View {
-        switch status {
+        switch status.trimmed.lowercased() {
         case "running":
-            Circle()
-                .fill(JazTheme.running)
-                .frame(width: 7, height: 7)
-                .symbolEffect(.pulse)
-                .accessibilityLabel("Running")
-        case "error":
+            if runningVisible {
+                Circle()
+                    .fill(JazTheme.running)
+                    .frame(width: 7, height: 7)
+                    .symbolEffect(.pulse)
+                    .accessibilityLabel("Running")
+            }
+        case "error", "failed":
             Circle()
                 .fill(JazTheme.danger)
                 .frame(width: 7, height: 7)
@@ -1904,5 +1971,15 @@ struct StatusDot: View {
         default:
             EmptyView()
         }
+    }
+
+    private var runningVisible: Bool {
+        guard updatedAt != nil || lastActivityAt != nil else { return true }
+        let signal = SessionLiveness.signal(
+            running: true,
+            updatedAt: updatedAt ?? "",
+            lastActivityAt: lastActivityAt
+        )
+        return signal.countsAsCurrentWork
     }
 }

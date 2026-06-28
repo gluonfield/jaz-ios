@@ -1,12 +1,12 @@
 import Foundation
 
-enum PlanStepState: String, Sendable {
+nonisolated enum PlanStepState: String, Sendable {
     case pending
     case active
     case completed
 }
 
-struct PlanSurface: Hashable, Sendable {
+nonisolated struct PlanSurface: Hashable, Sendable {
     var key: String
     var title: String
     var explanation: String?
@@ -16,7 +16,7 @@ struct PlanSurface: Hashable, Sendable {
     var strikeCompleted: Bool
 }
 
-struct ToolCallGroup: Identifiable, Hashable, Sendable {
+nonisolated struct ToolCallGroup: Identifiable, Hashable, Sendable {
     var key: String
     var label: String
     var calls: [ACPToolCall]
@@ -24,7 +24,12 @@ struct ToolCallGroup: Identifiable, Hashable, Sendable {
     var id: String { key }
 }
 
-enum SessionEventLogic {
+nonisolated private struct EventSeqKey: Hashable {
+    var sessionID: String
+    var seq: Int
+}
+
+nonisolated enum SessionEventLogic {
     private static let maxProgressEntryContentLength = 240
 
     static func normalized(_ value: String?) -> String {
@@ -170,8 +175,63 @@ enum SessionEventLogic {
 
     static func coalesce(_ events: [SessionEvent]) -> [SessionEvent] {
         var out: [SessionEvent] = []
+        out.reserveCapacity(events.count)
+        var seqIndexes: [EventSeqKey: Int] = [:]
+        var coalesceIndexes: [String: Int] = [:]
+
+        func clearIndexes(for event: SessionEvent, at index: Int) {
+            if let seq = event.seq {
+                let key = EventSeqKey(sessionID: event.sessionID, seq: seq)
+                if seqIndexes[key] == index {
+                    seqIndexes.removeValue(forKey: key)
+                }
+            }
+            let key = eventCoalesceKey(event)
+            if !key.isEmpty, coalesceIndexes[key] == index {
+                coalesceIndexes.removeValue(forKey: key)
+            }
+        }
+
+        func indexEvent(_ event: SessionEvent, at index: Int) {
+            if let seq = event.seq {
+                seqIndexes[EventSeqKey(sessionID: event.sessionID, seq: seq)] = index
+            }
+            let key = eventCoalesceKey(event)
+            if !key.isEmpty {
+                coalesceIndexes[key] = index
+            }
+        }
+
         for event in events {
-            out = merge(out, with: event)
+            if let seq = event.seq {
+                let key = EventSeqKey(sessionID: event.sessionID, seq: seq)
+                if let index = seqIndexes[key] {
+                    let next = preferredDuplicate(existing: out[index], incoming: event)
+                    clearIndexes(for: out[index], at: index)
+                    out[index] = next
+                    indexEvent(next, at: index)
+                    continue
+                }
+            }
+
+            if let merged = mergeACPText(out.last, event) {
+                let index = out.count - 1
+                clearIndexes(for: out[index], at: index)
+                out[index] = merged
+                indexEvent(merged, at: index)
+                continue
+            }
+
+            let key = eventCoalesceKey(event)
+            if !key.isEmpty, let index = coalesceIndexes[key] {
+                clearIndexes(for: out[index], at: index)
+                out[index] = event
+                indexEvent(event, at: index)
+                continue
+            }
+
+            out.append(event)
+            indexEvent(event, at: out.count - 1)
         }
         return out
     }

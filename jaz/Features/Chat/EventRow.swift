@@ -85,7 +85,7 @@ struct EventRow: View {
         } else if let acp = event.acp, acp.error?.isEmpty == false {
             ErrorNotice(message: acp.error ?? "Agent failed.", findHighlight: findHighlight)
         } else if let content = event.content, !content.trimmed.isEmpty {
-            MarkdownText(
+            BoundedMarkdownText(
                 text: content,
                 findHighlight: findHighlight,
                 onOpenFileReference: onOpenFileReference,
@@ -253,7 +253,7 @@ private struct ChildAgentMessage: View {
                     findHighlight: findHighlight
                 ))
             }
-            MarkdownText(
+            BoundedMarkdownText(
                 text: content,
                 findHighlight: findHighlight,
                 onOpenFileReference: onOpenFileReference,
@@ -376,4 +376,3 @@ private struct ToolGroupDisclosure: View {
         return call.title ?? call.id
     }
 }
-
