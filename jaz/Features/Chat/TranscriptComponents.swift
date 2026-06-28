@@ -8,8 +8,6 @@ private let thinkingDisclosureMaxHeight: CGFloat = 288
 let userMessageLeadingGutter: CGFloat = 24
 
 struct MessageBubble: View {
-    @Environment(ToastStore.self) private var toastStore
-
     var message: ChatMessage
     var sessionID: String?
     var findHighlight: TextFindHighlight?
@@ -41,23 +39,21 @@ struct MessageBubble: View {
             let attachmentFindHighlight = findHighlight?.offset(by: TextFindHighlighter.occurrenceCount(in: text, highlight: findHighlight))
             HStack(spacing: 0) {
                 Spacer(minLength: userMessageLeadingGutter)
-                messageContextMenu {
-                    VStack(alignment: .leading, spacing: 6) {
-                        MentionText(text: text, findHighlight: findHighlight)
-                        AttachmentChips(
-                            blocks: message.blocks,
-                            findHighlight: attachmentFindHighlight,
-                            onOpenFileReference: onOpenFileReference,
-                            onOpenWebURL: onOpenWebURL
-                        )
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .background(
-                        RoundedRectangle(cornerRadius: JazTheme.radiusCard, style: .continuous)
-                            .fill(JazTheme.surface2)
+                VStack(alignment: .leading, spacing: 6) {
+                    MentionText(text: text, findHighlight: findHighlight)
+                    AttachmentChips(
+                        blocks: message.blocks,
+                        findHighlight: attachmentFindHighlight,
+                        onOpenFileReference: onOpenFileReference,
+                        onOpenWebURL: onOpenWebURL
                     )
                 }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(
+                    RoundedRectangle(cornerRadius: JazTheme.radiusCard, style: .continuous)
+                        .fill(JazTheme.surface2)
+                )
             }
         case "assistant":
             let bodyFindHighlight = findHighlight?.offset(by: TextFindHighlighter.occurrenceCount(in: reasoning, highlight: findHighlight))
@@ -66,77 +62,36 @@ struct MessageBubble: View {
                 blocks: message.blocks.filter(\.isVisibleToolBlock),
                 findHighlight: toolFindHighlight
             )
-            messageContextMenu {
-                VStack(alignment: .leading, spacing: 8) {
-                    ThinkingDisclosure(
-                        text: reasoning,
-                        findHighlight: findHighlight,
+            VStack(alignment: .leading, spacing: 8) {
+                ThinkingDisclosure(
+                    text: reasoning,
+                    findHighlight: findHighlight,
+                    onOpenFileReference: onOpenFileReference,
+                    onOpenWebURL: onOpenWebURL
+                )
+                if !text.trimmed.isEmpty {
+                    BoundedMarkdownText(
+                        text: text,
+                        findHighlight: bodyFindHighlight,
                         onOpenFileReference: onOpenFileReference,
                         onOpenWebURL: onOpenWebURL
                     )
-                    if !text.trimmed.isEmpty {
-                        BoundedMarkdownText(
-                            text: text,
-                            findHighlight: bodyFindHighlight,
-                            onOpenFileReference: onOpenFileReference,
-                            onOpenWebURL: onOpenWebURL
-                        )
-                    }
-                    ForEach(toolItems) { item in
-                        ToolBlockView(
-                            block: item.block,
-                            findHighlight: item.findHighlight,
-                            onOpenWebURL: onOpenWebURL,
-                            onArtifactPrompt: onArtifactPrompt
-                        )
-                    }
                 }
-                .frame(maxWidth: 720, alignment: .leading)
+                ForEach(toolItems) { item in
+                    ToolBlockView(
+                        block: item.block,
+                        findHighlight: item.findHighlight,
+                        onOpenWebURL: onOpenWebURL,
+                        onArtifactPrompt: onArtifactPrompt
+                    )
+                }
             }
+            .frame(maxWidth: 720, alignment: .leading)
         default:
             EmptyView()
         }
     }
 
-    @ViewBuilder
-    private func messageContextMenu<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        let copyText = text.trimmed
-        let link = messageLink
-        if copyText.isEmpty && link == nil {
-            content()
-        } else {
-            content()
-                .contextMenu {
-                    if !copyText.isEmpty {
-                        Button {
-                            UIPasteboard.general.string = copyText
-                            toastStore.show("Copied message", style: .success)
-                        } label: {
-                            Label("Copy message", systemImage: "doc.on.doc")
-                        }
-                    }
-
-                    if let link {
-                        Button {
-                            UIPasteboard.general.string = link
-                            toastStore.show("Copied message link", style: .success)
-                        } label: {
-                            Label("Copy message link", systemImage: "link")
-                        }
-                    }
-                }
-        }
-    }
-
-    private var messageLink: String? {
-        guard let sessionID = sessionID?.trimmed, !sessionID.isEmpty else { return nil }
-        var components = URLComponents()
-        components.scheme = "jaz"
-        components.host = "sessions"
-        components.path = "/\(sessionID)"
-        components.queryItems = [URLQueryItem(name: "message", value: String(message.seq))]
-        return components.url?.absoluteString
-    }
 }
 
 private extension MessageBlock {
@@ -353,7 +308,7 @@ struct AttachmentActionChip: View {
     private var chipContent: some View {
         HStack(spacing: 5) {
             Image(systemName: "doc")
-                .font(.system(size: 11, weight: .medium))
+                .font(.jazSystem(11, weight: .medium))
                 .foregroundStyle(JazTheme.primary)
             Text(highlightedInlineText(
                 name,
@@ -562,7 +517,7 @@ private struct DisclosureButton: View {
         Button(action: action) {
             HStack(spacing: 5) {
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 10, weight: .bold))
+                    .font(.jazSystem(10, weight: .bold))
                     .rotationEffect(.degrees(open ? 90 : 0))
                     .opacity(disabled ? 0.35 : 1)
                 Text(highlightedInlineText(
@@ -606,7 +561,7 @@ private struct PreBlock: View {
                 }
             } label: {
                 Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.jazSystem(11, weight: .semibold))
                     .foregroundStyle(copied ? JazTheme.ok : JazTheme.ink3)
                     .frame(width: 40, height: 40)
                     .background(Circle().fill(JazTheme.surface2))

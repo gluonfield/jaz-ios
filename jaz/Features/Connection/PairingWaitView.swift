@@ -20,10 +20,10 @@ struct PairingWaitView: View {
 
                     VStack(spacing: 8) {
                         Text("Waiting for approval")
-                            .font(.system(size: 20, weight: .semibold))
+                            .font(.jazSystem(20, weight: .semibold))
                             .foregroundStyle(JazTheme.ink)
                         Text("Open Jaz on one of your other paired devices and approve this request to finish pairing this iPhone.")
-                            .font(.system(size: 14))
+                            .font(.jazSystem(14))
                             .foregroundStyle(JazTheme.ink3)
                             .multilineTextAlignment(.center)
                             .padding(.horizontal, 28)
@@ -31,11 +31,11 @@ struct PairingWaitView: View {
 
                     VStack(spacing: 6) {
                         Text("Pairing code")
-                            .font(.system(size: 11, weight: .semibold))
+                            .font(.jazSystem(11, weight: .semibold))
                             .foregroundStyle(JazTheme.ink3)
                             .tracking(0.8)
                         Text(shortPairingCode)
-                            .font(.system(size: 18, weight: .semibold, design: .monospaced))
+                            .font(.jazSystem(18, weight: .semibold, design: .monospaced))
                             .foregroundStyle(JazTheme.ink)
                             .padding(.horizontal, 18)
                             .padding(.vertical, 10)
@@ -54,7 +54,7 @@ struct PairingWaitView: View {
                     connection.cancelPairing()
                 } label: {
                     Text("Cancel")
-                        .font(.system(size: 16, weight: .semibold))
+                        .font(.jazSystem(16, weight: .semibold))
                         .foregroundStyle(JazTheme.ink)
                         .frame(maxWidth: .infinity)
                         .frame(height: 50)

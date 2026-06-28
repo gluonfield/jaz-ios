@@ -114,7 +114,7 @@ struct PermissionCard: View {
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "chevron.right")
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(.jazSystem(11, weight: .semibold))
                     Text(highlightedInlineText(
                         collapsedQuestionSummary,
                         font: JazFont.mono(12),
@@ -182,7 +182,7 @@ struct PermissionCard: View {
             if isSettled {
                 HStack(spacing: 4) {
                     Image(systemName: statusIcon)
-                        .font(.system(size: 11, weight: .medium))
+                        .font(.jazSystem(11, weight: .medium))
                     Text(highlightedInlineText(
                         statusLabel,
                         font: JazFont.ui(11, weight: .medium),
@@ -253,7 +253,7 @@ struct PermissionCard: View {
                         HStack(spacing: 5) {
                             Text("Next")
                             Image(systemName: "arrow.right")
-                                .font(.system(size: 12, weight: .semibold))
+                                .font(.jazSystem(12, weight: .semibold))
                         }
                         .font(JazFont.ui(12, weight: .semibold))
                         .foregroundStyle(JazTheme.ink)
@@ -275,7 +275,7 @@ struct PermissionCard: View {
                                     .tint(JazTheme.onPrimary)
                             } else {
                                 Image(systemName: "checkmark")
-                                    .font(.system(size: 12, weight: .semibold))
+                                    .font(.jazSystem(12, weight: .semibold))
                             }
                             Text(pending ? "Submitting" : "Submit")
                         }
@@ -617,7 +617,7 @@ private struct PermissionOptionChip: View {
                         .tint(selected ? JazTheme.primaryStrong : JazTheme.ink2)
                 } else {
                     Image(systemName: selected ? "checkmark.circle.fill" : iconName)
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.jazSystem(12, weight: .semibold))
                 }
                 Text(highlightedInlineText(
                     option.name,
@@ -658,7 +658,7 @@ private struct QuestionOptionRow: View {
         Button(action: action) {
             HStack(alignment: .center, spacing: 9) {
                 Image(systemName: selected ? "largecircle.fill.circle" : "circle")
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(.jazSystem(14, weight: .semibold))
                     .foregroundStyle(selected ? JazTheme.primary : JazTheme.ink3)
                     .frame(width: 18)
 

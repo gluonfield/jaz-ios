@@ -151,7 +151,7 @@ private struct LiveTerminalConsole: View {
     private var header: some View {
         HStack(spacing: 6) {
             Image(systemName: "terminal")
-                .font(.system(size: 13, weight: .medium))
+                .font(.jazSystem(13, weight: .medium))
                 .foregroundStyle(JazTheme.ink3)
 
             Text(displayCwd.isEmpty ? "No working directory" : displayCwd)
@@ -236,7 +236,7 @@ private struct LiveTerminalConsole: View {
 
             Button(action: sendInput) {
                 Image(systemName: "arrow.turn.down.left")
-                    .font(.system(size: 13, weight: .bold))
+                    .font(.jazSystem(13, weight: .bold))
                     .foregroundStyle(JazTheme.onPrimary)
                     .frame(width: 40, height: 40)
                     .background(Circle().fill(canSendCurrentInput ? JazTheme.primary : JazTheme.surface3))
@@ -273,7 +273,7 @@ private struct LiveTerminalConsole: View {
     ) -> some View {
         Button(action: action) {
             Image(systemName: systemImage)
-                .font(.system(size: 13, weight: .medium))
+                .font(.jazSystem(13, weight: .medium))
                 .foregroundStyle(disabled
                     ? JazTheme.ink3.opacity(0.55)
                     : (danger ? JazTheme.danger : JazTheme.ink2))

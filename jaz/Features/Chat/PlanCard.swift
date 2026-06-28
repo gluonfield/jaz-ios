@@ -247,7 +247,7 @@ private struct PlanCollapseButton: View {
         Button(action: action) {
             HStack(spacing: 7) {
                 Image(systemName: "chevron.down")
-                    .font(.system(size: 11, weight: .bold))
+                    .font(.jazSystem(11, weight: .bold))
                     .rotationEffect(.degrees(expanded ? 180 : 0))
                 Text(label)
                     .font(JazFont.ui(12, weight: .semibold))
@@ -279,7 +279,7 @@ private struct PlanIcon: View {
                 .frame(width: 16, height: 16)
         case .completed:
             Image(systemName: "checkmark.circle.fill")
-                .font(.system(size: 14))
+                .font(.jazSystem(14))
                 .foregroundStyle(JazTheme.ok)
                 .frame(width: 16, height: 16)
         case .pending:

@@ -221,6 +221,71 @@ struct SessionsResponse: Decodable, Sendable {
     var sessions: [JazSession]?
 }
 
+struct ThreadSearchResponse: Decodable, Sendable {
+    var results: [ThreadSearchResult]?
+}
+
+struct ThreadSearchResult: Decodable, Identifiable, Hashable, Sendable {
+    var threadID: String
+    var threadSlug: String
+    var threadTitle: String?
+    var threadStatus: String?
+    var threadRuntime: String?
+    var threadAgent: String?
+    var parentID: String?
+    var archived: Bool?
+    var messageSeq: Int64?
+    var snippet: String?
+    var hitCount: Int?
+    var updatedAt: String
+    var lastAttentionAt: String
+
+    var id: String { threadID }
+
+    /// Adapt a search hit into a `JazSession` so results can render with the
+    /// exact same `ThreadRow` as the threads list. Fields the search endpoint
+    /// doesn't return fall back to neutral defaults; when the thread is already
+    /// loaded the caller prefers the real session over this synthesized one.
+    var asSession: JazSession {
+        JazSession(
+            id: threadID,
+            slug: threadSlug,
+            title: threadTitle,
+            parentID: parentID,
+            status: threadStatus ?? "idle",
+            error: nil,
+            archived: archived,
+            pinned: nil,
+            runtime: threadRuntime ?? "acp",
+            runtimeRef: nil,
+            modelProvider: nil,
+            model: nil,
+            reasoningEffort: nil,
+            usage: nil,
+            queuedMessages: nil,
+            createdAt: updatedAt,
+            updatedAt: updatedAt,
+            lastAttentionAt: lastAttentionAt
+        )
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case threadID = "thread_id"
+        case threadSlug = "thread_slug"
+        case threadTitle = "thread_title"
+        case threadStatus = "thread_status"
+        case threadRuntime = "thread_runtime"
+        case threadAgent = "thread_agent"
+        case parentID = "parent_id"
+        case archived
+        case messageSeq = "message_seq"
+        case snippet
+        case hitCount = "hit_count"
+        case updatedAt = "updated_at"
+        case lastAttentionAt = "last_attention_at"
+    }
+}
+
 struct HealthResponse: Decodable, Sendable {
     var ok: Bool
     var authRequired: Bool?

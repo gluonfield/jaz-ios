@@ -65,7 +65,7 @@ private struct ToastCard: View {
                     }
                 } label: {
                     Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.jazSystem(12, weight: .semibold))
                         .foregroundStyle(copied ? JazTheme.ok : JazTheme.ink3)
                         .frame(width: 30, height: 30)
                 }
@@ -74,7 +74,7 @@ private struct ToastCard: View {
 
                 Button(action: onDismiss) {
                     Image(systemName: "xmark")
-                        .font(.system(size: 11, weight: .bold))
+                        .font(.jazSystem(11, weight: .bold))
                         .foregroundStyle(JazTheme.ink3)
                         .frame(width: 30, height: 30)
                 }

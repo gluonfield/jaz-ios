@@ -188,7 +188,7 @@ private struct ChildRunLink: View {
                     Spacer(minLength: 8)
 
                     Image(systemName: "chevron.right")
-                        .font(.system(size: 11, weight: .bold))
+                        .font(.jazSystem(11, weight: .bold))
                         .foregroundStyle(JazTheme.ink3)
                 }
                 .padding(.horizontal, 10)
@@ -315,7 +315,7 @@ private struct ToolGroupDisclosure: View {
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "chevron.right")
-                        .font(.system(size: 10, weight: .bold))
+                        .font(.jazSystem(10, weight: .bold))
                         .rotationEffect(.degrees(effectiveOpen ? 90 : 0))
                     Text(highlightedInlineText(
                         group.label,

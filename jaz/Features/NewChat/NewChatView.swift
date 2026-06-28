@@ -97,6 +97,7 @@ struct NewChatView: View {
 
     var body: some View {
         emptyTranscript
+            .jazScrollEdgeFade(top: 60)
             .background(JazTheme.bg.ignoresSafeArea())
             .navigationTitle("New chat")
             .navigationBarTitleDisplayMode(.inline)
@@ -196,7 +197,7 @@ struct NewChatView: View {
                     AgentLogoView(agent: selectedAgent, size: 36)
                 } else {
                     Image(systemName: "sparkles")
-                        .font(.system(size: 30, weight: .light))
+                        .font(.jazSystem(30, weight: .light))
                 }
             }
             .foregroundStyle(JazTheme.ink)
@@ -238,7 +239,7 @@ struct NewChatView: View {
                         .foregroundStyle(JazTheme.ink)
                 } else {
                     Image(systemName: "cpu")
-                        .font(.system(size: 14, weight: .semibold))
+                        .font(.jazSystem(14, weight: .semibold))
                         .foregroundStyle(JazTheme.ink3)
                 }
             }
@@ -249,7 +250,7 @@ struct NewChatView: View {
                 action: { projectBrowserPresented = true }
             ) {
                 Image(systemName: selectedProject == nil ? "folder" : "folder.fill")
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(.jazSystem(14, weight: .semibold))
                     .foregroundStyle(JazTheme.accent)
             }
             settingsDivider
@@ -260,7 +261,7 @@ struct NewChatView: View {
                 action: { modelPickerPresented = true }
             ) {
                 Image(systemName: "cube")
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(.jazSystem(14, weight: .semibold))
                     .foregroundStyle(JazTheme.primary)
             }
             settingsDivider
@@ -300,17 +301,17 @@ struct NewChatView: View {
                 leading()
                     .frame(width: Self.settingsRowIconSize, height: Self.settingsRowIconSize)
                 Text(title)
-                    .font(.system(size: 15))
+                    .font(.jazSystem(15))
                     .foregroundStyle(JazTheme.ink)
                 Spacer(minLength: 8)
                 Text(value)
-                    .font(.system(size: 14))
+                    .font(.jazSystem(14))
                     .foregroundStyle(JazTheme.ink3)
                     .lineLimit(1)
                     .truncationMode(.middle)
                 if !disabled {
                     Image(systemName: "chevron.right")
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(.jazSystem(11, weight: .semibold))
                         .foregroundStyle(JazTheme.ink3)
                 }
             }
@@ -330,11 +331,11 @@ struct NewChatView: View {
     ) -> some View {
         HStack(spacing: Self.settingsRowIconSpacing) {
             Image(systemName: systemImage)
-                .font(.system(size: 13, weight: .semibold))
+                .font(.jazSystem(13, weight: .semibold))
                 .foregroundStyle(JazTheme.ink2)
                 .frame(width: Self.settingsRowIconSize, height: Self.settingsRowIconSize)
             Text(title)
-                .font(.system(size: 15))
+                .font(.jazSystem(15))
                 .foregroundStyle(JazTheme.ink)
             Spacer()
             Toggle("", isOn: isOn)
@@ -378,14 +379,6 @@ struct NewChatView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 4)
-        .background(
-            LinearGradient(
-                colors: [JazTheme.bg.opacity(0), JazTheme.bg.opacity(0.85), JazTheme.bg],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .allowsHitTesting(false)
-        )
         .fileImporter(
             isPresented: $importingFiles,
             allowedContentTypes: [.item],
@@ -422,7 +415,7 @@ struct NewChatView: View {
                 }
             } label: {
                 Image(systemName: "plus")
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(.jazSystem(16, weight: .semibold))
                     .foregroundStyle(JazTheme.ink)
                     .frame(width: 32, height: 32)
                     .background(Circle().fill(JazTheme.surface3))
@@ -436,7 +429,7 @@ struct NewChatView: View {
                 text: $prompt,
                 axis: .vertical
             )
-            .font(.system(size: 16))
+            .font(.jazSystem(16))
             .foregroundStyle(JazTheme.ink)
             // Prose composer: keep native iOS text behaviour (autocorrect,
             // predictive/inline suggestions, smart punctuation, sentence
@@ -459,7 +452,7 @@ struct NewChatView: View {
                         .background(Circle().fill(JazTheme.primary))
                 } else {
                     Image(systemName: "arrow.up")
-                        .font(.system(size: 15, weight: .bold))
+                        .font(.jazSystem(15, weight: .bold))
                         .foregroundStyle(canSend ? JazTheme.onPrimary : JazTheme.ink3)
                         .frame(width: 32, height: 32)
                         .background(Circle().fill(canSend ? JazTheme.primary : JazTheme.surface2))
@@ -950,7 +943,7 @@ struct AgentLogoView: View {
                 .frame(width: scaled, height: scaled)
         } else {
             Image(systemName: AgentCatalog.fallbackSymbol)
-                .font(.system(size: scaled * 0.85, weight: .semibold))
+                .font(.jazSystem(scaled * 0.85, weight: .semibold))
         }
     }
 }
@@ -1001,7 +994,7 @@ struct AgentPickerSheet: View {
     private var emptyState: some View {
         VStack(spacing: 10) {
             Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 22))
+                .font(.jazSystem(22))
                 .foregroundStyle(JazTheme.warning)
             Text("No agents available")
                 .font(JazFont.ui(15, weight: .semibold))
@@ -1040,7 +1033,7 @@ private struct AgentPickerRow: View {
             Spacer(minLength: 4)
             if selected {
                 Image(systemName: "checkmark")
-                    .font(.system(size: 12, weight: .bold))
+                    .font(.jazSystem(12, weight: .bold))
                     .foregroundStyle(JazTheme.onPrimary)
                     .frame(width: 22, height: 22)
                     .background(Circle().fill(JazTheme.primary))
@@ -1094,7 +1087,7 @@ struct ModelPickerSheet: View {
                                     Spacer()
                                     if isReasoningSelected(option.value) {
                                         Image(systemName: "checkmark")
-                                            .font(.system(size: 13, weight: .bold))
+                                            .font(.jazSystem(13, weight: .bold))
                                             .foregroundStyle(JazTheme.primary)
                                     }
                                 }
@@ -1172,7 +1165,7 @@ struct ModelPickerSheet: View {
         HStack(alignment: .top, spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(suggestion.label)
-                    .font(.system(size: 15, weight: .medium))
+                    .font(.jazSystem(15, weight: .medium))
                     .foregroundStyle(JazTheme.ink)
                 Text(suggestion.value)
                     .font(JazFont.mono(11))
@@ -1181,7 +1174,7 @@ struct ModelPickerSheet: View {
                     .truncationMode(.middle)
                 if let description = suggestion.description, !description.isEmpty {
                     Text(description)
-                        .font(.system(size: 12))
+                        .font(.jazSystem(12))
                         .foregroundStyle(JazTheme.ink3)
                         .lineLimit(2)
                 }
@@ -1189,7 +1182,7 @@ struct ModelPickerSheet: View {
             Spacer(minLength: 4)
             if isModelSelected(suggestion) {
                 Image(systemName: "checkmark")
-                    .font(.system(size: 13, weight: .bold))
+                    .font(.jazSystem(13, weight: .bold))
                     .foregroundStyle(JazTheme.primary)
                     .padding(.top, 2)
             }
@@ -1201,15 +1194,15 @@ struct ModelPickerSheet: View {
     private var emptyState: some View {
         VStack(spacing: 8) {
             Image(systemName: "cube.transparent")
-                .font(.system(size: 22))
+                .font(.jazSystem(22))
                 .foregroundStyle(JazTheme.ink3)
             Text(query.isEmpty ? "No models available" : "No matches")
-                .font(.system(size: 14, weight: .semibold))
+                .font(.jazSystem(14, weight: .semibold))
                 .foregroundStyle(JazTheme.ink)
             Text(query.isEmpty
                 ? "This agent has no preset models."
                 : "No models match \"\(query)\".")
-                .font(.system(size: 12))
+                .font(.jazSystem(12))
                 .foregroundStyle(JazTheme.ink3)
                 .multilineTextAlignment(.center)
         }
@@ -1274,7 +1267,7 @@ private struct ProjectBrowserSheet: View {
                                 Task { await sessionStore.loadFilesystemDirs(path: browseKey, force: true) }
                             } label: {
                                 Image(systemName: "arrow.clockwise")
-                                    .font(.system(size: 14, weight: .semibold))
+                                    .font(.jazSystem(14, weight: .semibold))
                             }
                             .disabled(loadingCurrentPath)
                             .accessibilityLabel("Refresh folder")
@@ -1320,7 +1313,7 @@ private struct ProjectBrowserSheet: View {
                     ProjectBrowserRow(
                         title: "Default directory",
                         detail: "Backend workspace",
-                        systemImage: "folder",
+                        avatar: .folder("house"),
                         selected: selectedPath.trimmed.isEmpty
                     )
                 }
@@ -1336,7 +1329,7 @@ private struct ProjectBrowserSheet: View {
                                 ProjectBrowserRow(
                                     title: project.name,
                                     detail: project.path,
-                                    systemImage: "folder",
+                                    avatar: .monogram(project.name),
                                     selected: selectedPath == project.path,
                                     git: project.git
                                 )
@@ -1350,28 +1343,35 @@ private struct ProjectBrowserSheet: View {
                     browsePath = selectedPath.trimmed
                     adding = true
                 } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: "folder.badge.plus")
-                            .font(.system(size: 15, weight: .semibold))
+                    HStack(spacing: 11) {
+                        Image(systemName: "plus")
+                            .font(.jazSystem(17, weight: .bold))
                             .foregroundStyle(JazTheme.primary)
                             .frame(width: 40, height: 40)
-                            .background(Circle().fill(JazTheme.primarySoft))
+                            .background(
+                                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                    .fill(JazTheme.primarySoft)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                    .strokeBorder(JazTheme.primary.opacity(0.28), lineWidth: 0.6)
+                            )
                         Text("Add new project")
-                            .font(JazFont.ui(13, weight: .semibold))
+                            .font(JazFont.ui(14, weight: .semibold))
                             .foregroundStyle(JazTheme.ink)
                         Spacer()
                         Image(systemName: "chevron.right")
-                            .font(.system(size: 12, weight: .bold))
-                            .foregroundStyle(JazTheme.ink3)
+                            .font(.jazSystem(12, weight: .semibold))
+                            .foregroundStyle(JazTheme.ink3.opacity(0.7))
                     }
-                    .padding(.horizontal, 12)
-                    .frame(height: 50)
+                    .padding(.horizontal, 11)
+                    .frame(height: 56)
                     .background(
-                        RoundedRectangle(cornerRadius: JazTheme.radiusControl, style: .continuous)
+                        RoundedRectangle(cornerRadius: JazTheme.radiusCard, style: .continuous)
                             .fill(JazTheme.surface)
                     )
                     .overlay(
-                        RoundedRectangle(cornerRadius: JazTheme.radiusControl, style: .continuous)
+                        RoundedRectangle(cornerRadius: JazTheme.radiusCard, style: .continuous)
                             .strokeBorder(JazTheme.border, lineWidth: 0.5)
                     )
                 }
@@ -1420,7 +1420,7 @@ private struct ProjectBrowserSheet: View {
                                     ProjectBrowserRow(
                                         title: dir.name,
                                         detail: dir.path,
-                                        systemImage: "folder",
+                                        avatar: .folder("folder"),
                                         selected: false,
                                         git: dir.git,
                                         trailingImage: "chevron.right"
@@ -1475,7 +1475,7 @@ private struct ProjectBrowserSheet: View {
                     browsePath = parent
                 } label: {
                     Image(systemName: "arrow.up.left")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.jazSystem(13, weight: .semibold))
                         .foregroundStyle(JazTheme.ink2)
                         .frame(width: 34, height: 34)
                         .background(Circle().fill(JazTheme.surface2))
@@ -1507,7 +1507,7 @@ private struct ProjectBrowserSheet: View {
                             .tint(JazTheme.onPrimary)
                     } else {
                         Image(systemName: "checkmark")
-                            .font(.system(size: 13, weight: .bold))
+                            .font(.jazSystem(13, weight: .bold))
                     }
                     Text(addingPath == dirs.path ? "Adding" : "Use this folder")
                 }
@@ -1551,60 +1551,141 @@ private struct ProjectBrowserSheet: View {
     }
 }
 
+private enum ProjectAvatar {
+    case folder(String)    // SF Symbol for a directory / non-project entry
+    case monogram(String)  // project name → initials + a stable color
+}
+
 private struct ProjectBrowserRow: View {
     var title: String
     var detail: String
-    var systemImage: String
+    var avatar: ProjectAvatar
     var selected: Bool
     var git: Bool = false
     var trailingImage: String?
 
     var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: systemImage)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(selected ? JazTheme.primary : JazTheme.ink3)
-                .frame(width: 40, height: 40)
-                .background(Circle().fill(selected ? JazTheme.primarySoft : JazTheme.surface2))
+        HStack(spacing: 11) {
+            ProjectAvatarView(avatar: avatar, selected: selected)
 
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                    .font(JazFont.ui(13, weight: .semibold))
+                    .font(JazFont.ui(14, weight: .semibold))
                     .foregroundStyle(JazTheme.ink)
                     .lineLimit(1)
-                Text(detail)
-                    .font(JazFont.mono(11))
-                    .foregroundStyle(JazTheme.ink3)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                HStack(spacing: 5) {
+                    if git {
+                        Image(systemName: "arrow.triangle.branch")
+                            .font(.jazSystem(10, weight: .semibold))
+                            .foregroundStyle(JazTheme.ink3)
+                    }
+                    Text(detail)
+                        .font(JazFont.mono(11))
+                        .foregroundStyle(JazTheme.ink3)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
             }
             Spacer(minLength: 8)
-            if git {
-                Image(systemName: "arrow.triangle.branch")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(JazTheme.ink3)
-            }
             if selected {
                 Image(systemName: "checkmark")
-                    .font(.system(size: 13, weight: .bold))
+                    .font(.jazSystem(13, weight: .bold))
                     .foregroundStyle(JazTheme.primary)
             } else if let trailingImage {
                 Image(systemName: trailingImage)
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(JazTheme.ink3)
+                    .font(.jazSystem(12, weight: .semibold))
+                    .foregroundStyle(JazTheme.ink3.opacity(0.7))
             }
         }
-        .padding(.horizontal, 12)
-        .frame(minHeight: 52)
+        .padding(.horizontal, 11)
+        .frame(minHeight: 56)
         .background(
-            RoundedRectangle(cornerRadius: JazTheme.radiusControl, style: .continuous)
+            RoundedRectangle(cornerRadius: JazTheme.radiusCard, style: .continuous)
                 .fill(selected ? JazTheme.primarySoft : JazTheme.surface)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: JazTheme.radiusControl, style: .continuous)
+            RoundedRectangle(cornerRadius: JazTheme.radiusCard, style: .continuous)
                 .strokeBorder(selected ? JazTheme.primary.opacity(0.38) : JazTheme.border, lineWidth: 0.5)
         )
-        .contentShape(RoundedRectangle(cornerRadius: JazTheme.radiusControl, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: JazTheme.radiusCard, style: .continuous))
+    }
+}
+
+private struct ProjectAvatarView: View {
+    var avatar: ProjectAvatar
+    var selected: Bool
+
+    private let size: CGFloat = 40
+    private let radius: CGFloat = 11
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: radius, style: .continuous)
+            .fill(backgroundFill)
+            .frame(width: size, height: size)
+            .overlay(content)
+            .overlay(
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .strokeBorder(strokeColor, lineWidth: 0.6)
+            )
+    }
+
+    @ViewBuilder private var content: some View {
+        switch avatar {
+        case let .folder(symbol):
+            Image(systemName: symbol)
+                .font(.jazSystem(16, weight: .semibold))
+                .foregroundStyle(selected ? JazTheme.primary : JazTheme.ink2)
+        case let .monogram(name):
+            Text(ProjectAvatarStyle.initials(name))
+                .font(JazFont.ui(15, weight: .bold))
+                .foregroundStyle(ProjectAvatarStyle.color(name))
+                .minimumScaleFactor(0.7)
+                .lineLimit(1)
+        }
+    }
+
+    private var backgroundFill: Color {
+        switch avatar {
+        case .folder:
+            return selected ? JazTheme.primarySoft : JazTheme.surface2
+        case let .monogram(name):
+            return ProjectAvatarStyle.color(name).opacity(0.18)
+        }
+    }
+
+    private var strokeColor: Color {
+        switch avatar {
+        case .folder:
+            return JazTheme.border
+        case let .monogram(name):
+            return ProjectAvatarStyle.color(name).opacity(0.28)
+        }
+    }
+}
+
+private enum ProjectAvatarStyle {
+    /// Up to two letters: initials of the first two words, else the first two
+    /// characters of a single word.
+    static func initials(_ name: String) -> String {
+        let words = name.split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+        if words.count >= 2, let first = words[0].first, let second = words[1].first {
+            return String([first, second]).uppercased()
+        }
+        if let word = words.first {
+            return String(word.prefix(2)).uppercased()
+        }
+        return "#"
+    }
+
+    /// A deterministic on-brand color so each project keeps the same identity
+    /// across launches (Swift's `hashValue` is per-launch randomized, so use a
+    /// stable djb2 hash over the name).
+    static func color(_ name: String) -> Color {
+        let palette = JazTheme.rainbow
+        guard !palette.isEmpty else { return JazTheme.primary }
+        let hash = name.unicodeScalars.reduce(5381) { ($0 &* 33) &+ Int($1.value) }
+        let index = ((hash % palette.count) + palette.count) % palette.count
+        return palette[index]
     }
 }
 
@@ -1616,7 +1697,7 @@ private struct EmptyProjectBrowserState: View {
     var body: some View {
         VStack(spacing: 8) {
             Image(systemName: systemImage)
-                .font(.system(size: 24, weight: .medium))
+                .font(.jazSystem(24, weight: .medium))
                 .foregroundStyle(JazTheme.ink3)
             Text(title)
                 .font(JazFont.ui(14, weight: .semibold))

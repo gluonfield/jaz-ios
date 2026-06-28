@@ -111,9 +111,9 @@ struct ChatComposer: View {
             if planRequested {
                 HStack(spacing: 3) {
                     Image(systemName: "list.bullet.clipboard")
-                        .font(.system(size: 9, weight: .semibold))
+                        .font(.jazSystem(9, weight: .semibold))
                     Text("Plan")
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(.jazSystem(11, weight: .semibold))
                 }
                 .foregroundStyle(JazTheme.onPrimary)
                 .padding(.horizontal, 8)
@@ -141,7 +141,7 @@ struct ChatComposer: View {
                     }
                 } label: {
                     Image(systemName: "plus")
-                        .font(.system(size: 16, weight: .semibold))
+                        .font(.jazSystem(16, weight: .semibold))
                         .foregroundStyle(JazTheme.ink)
                         .frame(width: 32, height: 32)
                         .background(Circle().fill(JazTheme.surface3))
@@ -155,7 +155,7 @@ struct ChatComposer: View {
                     text: $text,
                     axis: .vertical
                 )
-                .font(.system(size: 16))
+                .font(.jazSystem(16))
                 .foregroundStyle(JazTheme.ink)
                 // Prose composer: keep native iOS text behaviour (autocorrect,
                 // predictive/inline suggestions, smart punctuation, sentence
@@ -176,7 +176,7 @@ struct ChatComposer: View {
                 if let onVoice {
                     Button(action: onVoice) {
                         Image(systemName: "waveform")
-                            .font(.system(size: 14, weight: .semibold))
+                            .font(.jazSystem(14, weight: .semibold))
                             .foregroundStyle(running ? JazTheme.ink3 : JazTheme.ink2)
                             .frame(width: 32, height: 32)
                     }
@@ -188,7 +188,7 @@ struct ChatComposer: View {
                 if showStopButton {
                     Button(action: onCancel) {
                         Image(systemName: stopping ? "ellipsis" : "square.fill")
-                            .font(.system(size: 12, weight: .bold))
+                            .font(.jazSystem(12, weight: .bold))
                             .foregroundStyle(JazTheme.onPrimary)
                             .frame(width: 32, height: 32)
                             .background(Circle().fill(JazTheme.primary))
@@ -199,7 +199,7 @@ struct ChatComposer: View {
                 } else {
                     Button(action: submitComposer) {
                         Image(systemName: running ? "text.badge.plus" : "arrow.up")
-                            .font(.system(size: 15, weight: .bold))
+                            .font(.jazSystem(15, weight: .bold))
                             .foregroundStyle(sendDisabled ? JazTheme.ink3 : JazTheme.onPrimary)
                             .frame(width: 32, height: 32)
                             .background(
@@ -216,15 +216,9 @@ struct ChatComposer: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
-        .background(
-            RoundedRectangle(cornerRadius: 26, style: .continuous)
-                .fill(JazTheme.surface2)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 26, style: .continuous)
-                .strokeBorder(JazTheme.border, lineWidth: 0.5)
-        )
-        .shadow(color: .black.opacity(0.18), radius: 14, y: 4)
+        // Match the thread-list search field: native Liquid Glass instead of a
+        // flat material + hairline border + shadow.
+        .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 26))
     }
 
     private var normalizedFileRoot: String? {
@@ -528,7 +522,7 @@ struct MentionSuggestionPanel: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 Image(systemName: systemImage)
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.jazSystem(12, weight: .semibold))
                     .foregroundStyle(JazTheme.primary)
                 Text(title)
                     .font(JazFont.ui(12, weight: .semibold))
@@ -544,7 +538,7 @@ struct MentionSuggestionPanel: View {
                 Spacer()
                 Button(action: onDismiss) {
                     Image(systemName: "xmark")
-                        .font(.system(size: 10, weight: .bold))
+                        .font(.jazSystem(10, weight: .bold))
                         .foregroundStyle(JazTheme.ink3)
                         .frame(width: 40, height: 40)
                 }
@@ -613,7 +607,7 @@ private struct MentionSuggestionRow: View {
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: icon)
-                .font(.system(size: 13, weight: .medium))
+                .font(.jazSystem(13, weight: .medium))
                 .foregroundStyle(iconColor)
                 .frame(width: 18)
             VStack(alignment: .leading, spacing: 1) {
@@ -671,7 +665,7 @@ struct DraftAttachmentChips: View {
                 ForEach(attachments) { attachment in
                     HStack(spacing: 5) {
                         Image(systemName: "doc")
-                            .font(.system(size: 11, weight: .medium))
+                            .font(.jazSystem(11, weight: .medium))
                             .foregroundStyle(JazTheme.primary)
                         Text(attachment.name)
                             .font(JazFont.ui(11, weight: .medium))
@@ -684,7 +678,7 @@ struct DraftAttachmentChips: View {
                             onRemove(attachment.id)
                         } label: {
                             Image(systemName: "xmark")
-                                .font(.system(size: 9, weight: .bold))
+                                .font(.jazSystem(9, weight: .bold))
                                 .foregroundStyle(JazTheme.ink3)
                                 .frame(width: 18, height: 18)
                                 .background(Circle().fill(JazTheme.surface2))
@@ -713,7 +707,7 @@ struct MentionTokenChips: View {
                 ForEach(tokens, id: \.display) { token in
                     HStack(spacing: 6) {
                         Image(systemName: systemImage(for: token))
-                            .font(.system(size: 11, weight: .semibold))
+                            .font(.jazSystem(11, weight: .semibold))
                             .foregroundStyle(JazTheme.primary)
                             .frame(width: 14)
                         Text(token.display)
@@ -725,7 +719,7 @@ struct MentionTokenChips: View {
                             onRemove(token)
                         } label: {
                             Image(systemName: "xmark")
-                                .font(.system(size: 9, weight: .bold))
+                                .font(.jazSystem(9, weight: .bold))
                                 .foregroundStyle(JazTheme.ink3)
                                 .frame(width: 40, height: 40)
                                 .background(Circle().fill(JazTheme.surface2))

@@ -31,7 +31,7 @@ struct ErrorNotice: View {
                     copyError()
                 } label: {
                     Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.jazSystem(12, weight: .semibold))
                         .foregroundStyle(copied ? JazTheme.ok : JazTheme.ink3)
                         .frame(width: 40, height: 40)
                         .background(Circle().fill(JazTheme.surface2))

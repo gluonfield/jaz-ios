@@ -54,12 +54,25 @@ enum JazTheme {
 }
 
 enum JazFont {
+    /// Global type scale. Bumped slightly above 1.0 so text reads a touch larger
+    /// everywhere without retouching individual call sites.
+    static let scale: CGFloat = 1.08
+
     static func ui(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
-        .system(size: size, weight: weight, design: .default)
+        .system(size: size * scale, weight: weight, design: .default)
     }
 
     static func mono(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
-        .system(size: size, weight: weight, design: .monospaced)
+        .system(size: size * scale, weight: weight, design: .monospaced)
+    }
+}
+
+extension Font {
+    /// System font pre-scaled by the global Jaz type scale, so raw `.system(size:)`
+    /// call sites (icons and text that don't go through `JazFont`) grow together
+    /// with the rest of the app. Mirrors `Font.system(size:weight:design:)`.
+    static func jazSystem(_ size: CGFloat, weight: Font.Weight = .regular, design: Font.Design = .default) -> Font {
+        .system(size: size * JazFont.scale, weight: weight, design: design)
     }
 }
 
@@ -139,6 +152,24 @@ extension View {
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                 .strokeBorder(JazTheme.border, lineWidth: 0.5)
         )
+    }
+
+    /// Fades scrolling content to transparent at the TOP edge as it dissolves
+    /// under the nav/header — a pure alpha fade (content stays slightly readable),
+    /// never a blur. Also suppresses iOS 26's automatic scroll-edge blur. `top` is
+    /// the fade distance in points, sized to each screen's top chrome. There is
+    /// deliberately no bottom fade: the bottom is where content rests (above a
+    /// composer or the latest message), and fading it dissolves what you're reading.
+    func jazScrollEdgeFade(top: CGFloat = 72) -> some View {
+        scrollEdgeEffectHidden(true, for: .all)
+            .mask(alignment: .top) {
+                VStack(spacing: 0) {
+                    LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
+                        .frame(height: top)
+                    Color.black
+                }
+                .ignoresSafeArea()
+            }
     }
 
     func jazAttachmentDropTarget(_ isTargeted: Bool, cornerRadius: CGFloat = JazTheme.radiusPanel) -> some View {

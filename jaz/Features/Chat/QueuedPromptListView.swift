@@ -44,18 +44,9 @@ struct QueuedPromptListView: View {
 
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 7) {
-                        Image(systemName: "text.line.first.and.arrowtriangle.forward")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(JazTheme.primary)
                         Text("Queued")
                             .font(JazFont.ui(12, weight: .semibold))
                             .foregroundStyle(JazTheme.ink)
-                        Text("\(items.count)")
-                            .font(JazFont.mono(11, weight: .medium))
-                            .foregroundStyle(JazTheme.ink3)
-                            .padding(.horizontal, 6)
-                            .frame(height: 20)
-                            .background(Capsule().fill(JazTheme.bg))
                         Spacer()
                     }
                     .padding(.horizontal, 10)
@@ -348,7 +339,7 @@ private struct QueuedPromptRow: View {
                 }
             } label: {
                 Image(systemName: "ellipsis")
-                    .font(.system(size: 13, weight: .bold))
+                    .font(.jazSystem(13, weight: .bold))
                     .foregroundStyle(JazTheme.ink2)
                     .frame(width: 32, height: 32)
                     .background(Circle().fill(JazTheme.surface2))
@@ -369,7 +360,7 @@ private struct QueuedPromptRow: View {
     @ViewBuilder
     private var reorderHandle: some View {
         let handle = Image(systemName: "line.3.horizontal")
-            .font(.system(size: 12, weight: .semibold))
+            .font(.jazSystem(12, weight: .semibold))
             .foregroundStyle(dragDisabled ? JazTheme.ink3.opacity(0.4) : JazTheme.ink3)
             .frame(width: 28, height: 38)
             .contentShape(Rectangle())
@@ -412,7 +403,7 @@ private struct IconButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: systemImage)
-                .font(.system(size: 11, weight: .bold))
+                .font(.jazSystem(11, weight: .bold))
                 .foregroundStyle(tint)
                 .frame(width: 40, height: 40)
                 .background(Circle().fill(JazTheme.bg))

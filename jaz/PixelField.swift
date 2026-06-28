@@ -87,13 +87,13 @@ struct JazWordmark: View {
 
     var body: some View {
         Text("jaz")
-            .font(.system(size: fontSize, weight: .bold, design: .default))
+            .font(.jazSystem(fontSize, weight: .bold, design: .default))
             .kerning(-2)
             .foregroundStyle(.clear)
             .overlay {
                 if reduceMotion {
                     Text("jaz")
-                        .font(.system(size: fontSize, weight: .bold))
+                        .font(.jazSystem(fontSize, weight: .bold))
                         .kerning(-2)
                         .foregroundStyle(JazTheme.primary)
                 } else {
@@ -107,7 +107,7 @@ struct JazWordmark: View {
                         .offset(x: -proxy.size.width * 2 * phase)
                         .mask(
                             Text("jaz")
-                                .font(.system(size: fontSize, weight: .bold))
+                                .font(.jazSystem(fontSize, weight: .bold))
                                 .kerning(-2)
                         )
                     }

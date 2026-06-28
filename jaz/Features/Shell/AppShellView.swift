@@ -111,7 +111,7 @@ private struct EmptyThreadSelectionView: View {
     var body: some View {
         VStack(spacing: 14) {
             Image(systemName: "bubble.left.and.text.bubble.right")
-                .font(.system(size: 28, weight: .medium))
+                .font(.jazSystem(28, weight: .medium))
                 .foregroundStyle(JazTheme.ink3)
             Text("Select a thread")
                 .font(JazFont.ui(16, weight: .semibold))

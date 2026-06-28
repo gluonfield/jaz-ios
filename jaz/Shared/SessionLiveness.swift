@@ -56,7 +56,12 @@ enum SessionLiveness {
     static func signal(running: Bool, updatedAtDate: Date?, lastActivityDate: Date?, now: Date = .now) -> SessionRunSignal {
         guard running else { return .idle }
         guard let activity = latestEventTime(updatedAtDate, lastActivityDate) else {
-            return .quiet(nil)
+            // Running is claimed but there is no activity timestamp at all (e.g. a
+            // trimmed mobile payload drops `activity`, or a stale/orphaned ACP
+            // `acpState: running` on an otherwise-idle thread). With zero evidence
+            // of *when*, this is not credible current work — classify it as stale
+            // so it doesn't count as live and render a confident "working" spinner.
+            return .stale(nil)
         }
         let age = max(0, now.timeIntervalSince(activity))
         if age <= liveInterval { return .live(age) }

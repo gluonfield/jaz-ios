@@ -2,7 +2,6 @@ import SwiftUI
 import UIKit
 
 private let markdownCodeBlockMaxHeight: CGFloat = 360
-private let markdownPreviewCharacterLimit = 24_000
 
 struct MarkdownText: View {
     var text: String
@@ -97,57 +96,14 @@ struct BoundedMarkdownText: View {
     var onOpenFileReference: (FileReference) -> Void = { _ in }
     var onOpenWebURL: (URL) -> Void = { _ in }
 
-    @State private var expanded = false
-
-    private var shouldPreview: Bool {
-        findHighlight == nil && !expanded && text.utf16.count > markdownPreviewCharacterLimit
-    }
-
-    private var previewText: String {
-        guard shouldPreview else { return text }
-        var preview = String(text.prefix(markdownPreviewCharacterLimit))
-        if let lastBreak = preview.lastIndex(of: "\n") {
-            preview = String(preview[..<lastBreak])
-        }
-        return preview.trimmed.isEmpty ? String(text.prefix(markdownPreviewCharacterLimit)) : preview
-    }
-
-    private var hiddenCharacterCount: Int {
-        max(0, text.utf16.count - previewText.utf16.count)
-    }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            MarkdownText(
-                text: previewText,
-                fontSize: fontSize,
-                findHighlight: findHighlight,
-                onOpenFileReference: onOpenFileReference,
-                onOpenWebURL: onOpenWebURL
-            )
-
-            if shouldPreview {
-                Button {
-                    expanded = true
-                } label: {
-                    HStack(spacing: 7) {
-                        Image(systemName: "text.alignleft")
-                            .font(.system(size: 12, weight: .semibold))
-                        Text("Show full message")
-                        Text("+\(hiddenCharacterCount.formatted()) chars")
-                            .font(JazFont.mono(11))
-                            .foregroundStyle(JazTheme.ink3)
-                    }
-                    .font(JazFont.ui(12, weight: .semibold))
-                    .foregroundStyle(JazTheme.primary)
-                    .padding(.horizontal, 10)
-                    .frame(minHeight: 40)
-                    .background(Capsule().fill(JazTheme.primarySoft))
-                }
-                .buttonStyle(PressableButtonStyle())
-                .accessibilityLabel("Show full message")
-            }
-        }
+        MarkdownText(
+            text: text,
+            fontSize: fontSize,
+            findHighlight: findHighlight,
+            onOpenFileReference: onOpenFileReference,
+            onOpenWebURL: onOpenWebURL
+        )
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
@@ -1313,7 +1269,7 @@ private struct MarkdownList: View {
     private func markerView(for item: MarkdownListItem, offset: Int) -> some View {
         if let checked = item.taskState, orderedStart == nil {
             Image(systemName: checked ? "checkmark.circle.fill" : "circle")
-                .font(.system(size: fontSize - 1, weight: .semibold))
+                .font(.jazSystem(fontSize - 1, weight: .semibold))
                 .foregroundStyle(checked ? JazTheme.ok : JazTheme.ink3)
                 .frame(width: markerWidth, alignment: .trailing)
                 .padding(.top, 2)
@@ -1507,7 +1463,7 @@ private struct MarkdownImageBlock: View {
             .overlay {
                 VStack(spacing: 8) {
                     Image(systemName: "photo")
-                        .font(.system(size: 20, weight: .medium))
+                        .font(.jazSystem(20, weight: .medium))
                     Text("Loading image")
                         .font(JazFont.ui(12, weight: .medium))
                 }
@@ -1542,7 +1498,7 @@ private struct MarkdownImageBlock: View {
     private func fallbackContent(title: String, detail: String, icon: String) -> some View {
         HStack(spacing: 8) {
             Image(systemName: icon)
-                .font(.system(size: 13, weight: .semibold))
+                .font(.jazSystem(13, weight: .semibold))
                 .foregroundStyle(JazTheme.ink3)
                 .frame(width: 18)
             VStack(alignment: .leading, spacing: 2) {

@@ -67,7 +67,7 @@ struct VoiceModeView: View {
                 close()
             } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 13, weight: .bold))
+                    .font(.jazSystem(13, weight: .bold))
                     .foregroundStyle(JazTheme.ink2)
                     .frame(width: 36, height: 36)
                     .background(Circle().fill(JazTheme.surface2))
@@ -145,7 +145,7 @@ struct VoiceModeView: View {
                 liveAssistant = ""
             } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 15, weight: .bold))
+                    .font(.jazSystem(15, weight: .bold))
                     .foregroundStyle(JazTheme.ink2)
                     .frame(width: 48, height: 48)
                     .background(Circle().fill(JazTheme.surface2))
@@ -163,7 +163,7 @@ struct VoiceModeView: View {
                         .fill(phase.primaryFill)
                         .frame(width: 76, height: 76)
                     Image(systemName: phase.primaryIcon)
-                        .font(.system(size: 25, weight: .bold))
+                        .font(.jazSystem(25, weight: .bold))
                         .foregroundStyle(phase.primaryForeground)
                 }
             }
@@ -175,7 +175,7 @@ struct VoiceModeView: View {
                 close()
             } label: {
                 Image(systemName: "checkmark")
-                    .font(.system(size: 15, weight: .bold))
+                    .font(.jazSystem(15, weight: .bold))
                     .foregroundStyle(JazTheme.ink2)
                     .frame(width: 48, height: 48)
                     .background(Circle().fill(JazTheme.surface2))
@@ -562,7 +562,7 @@ private struct VoiceExchangeRow: View {
     var body: some View {
         HStack(alignment: .top, spacing: 9) {
             Image(systemName: exchange.role.icon)
-                .font(.system(size: 11, weight: .bold))
+                .font(.jazSystem(11, weight: .bold))
                 .foregroundStyle(exchange.role.tint)
                 .frame(width: 24, height: 24)
                 .background(Circle().fill(exchange.role.tint.opacity(0.14)))
@@ -604,7 +604,7 @@ private struct VoiceEmptyState: View {
     var body: some View {
         VStack(spacing: 10) {
             Image(systemName: "waveform")
-                .font(.system(size: 25, weight: .semibold))
+                .font(.jazSystem(25, weight: .semibold))
                 .foregroundStyle(JazTheme.primary)
                 .frame(width: 54, height: 54)
                 .background(Circle().fill(JazTheme.primarySoft))
@@ -671,7 +671,7 @@ private struct VoiceOrb: View {
             .frame(height: 84)
 
             Image(systemName: phase == .speaking ? "speaker.wave.2.fill" : "mic.fill")
-                .font(.system(size: 21, weight: .bold))
+                .font(.jazSystem(21, weight: .bold))
                 .foregroundStyle(JazTheme.onPrimary)
                 .frame(width: 54, height: 54)
                 .background(Circle().fill(tint))

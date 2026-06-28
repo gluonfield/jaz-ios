@@ -224,35 +224,17 @@ final class ChatTimelineCache {
             sections.append(.item(opener))
         }
 
-        var work: [TimelineItem] = []
-        let lastContentIndex = turn.items.lastIndex { item in
-            if case let .event(event, _) = item {
-                return event.content?.trimmed.isEmpty == false
-            }
-            return false
-        } ?? -1
-
-        func flushWork() {
-            guard !work.isEmpty else { return }
-            let batch = work
-            work = []
-            let start = turn.opener?.timeInterval ?? batch.first?.timeInterval ?? 0
-            let end = batch.last?.timeInterval ?? start
-            let key = "work:\(turn.index):\(sections.count):\(batch.first?.id ?? "")"
-            sections.append(.work(batch, duration: max(0, end - start), key: key))
+        // One "Worked for" disclosure per turn holds all folded work, placed right
+        // after the opener, so a shown message can't split the turn into a
+        // staircase of tiny disclosures. Result items follow in order.
+        let (workItems, resultItems) = TimelineBuilder.classifyTurnItems(turn.items, timeline: timeline)
+        if !workItems.isEmpty {
+            let start = turn.opener?.timeInterval ?? workItems.first?.timeInterval ?? 0
+            let end = workItems.last?.timeInterval ?? start
+            let key = "work:\(turn.index):\(workItems.first?.id ?? "")"
+            sections.append(.work(workItems, duration: max(0, end - start), key: key))
         }
-
-        for (index, item) in turn.items.enumerated() {
-            let collapsible = index < lastContentIndex &&
-                TimelineBuilder.isCollapsibleWork(item, timeline: timeline)
-            if collapsible {
-                work.append(item)
-            } else {
-                flushWork()
-                sections.append(.item(item))
-            }
-        }
-        flushWork()
+        sections += resultItems.map(TurnSection.item)
         return sections
     }
 

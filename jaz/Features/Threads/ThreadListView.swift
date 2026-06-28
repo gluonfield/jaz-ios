@@ -14,7 +14,7 @@ struct CircularChromeButton: View {
 
     var body: some View {
         Image(systemName: systemImage)
-            .font(.system(size: iconSize, weight: .semibold))
+            .font(.jazSystem(iconSize, weight: .semibold))
             .foregroundStyle(JazTheme.ink)
             .frame(width: size, height: size)
             .background(
@@ -34,9 +34,16 @@ struct ThreadListView: View {
 
     @State private var expandedSections: Set<String> = []
     @State private var showArchivedThreads = false
+    @State private var searchQuery = ""
+
+    private var trimmedQuery: String { searchQuery.trimmed }
+    private var searching: Bool { !trimmedQuery.isEmpty }
 
     var body: some View {
         content
+            // Default scroll-edge behavior here: suppressing it broke the native
+            // nav/search bar transitions (title/search font snapping on restore,
+            // content jumping on focus). Defaults keep those animations smooth.
             .refreshable {
                 await sessionStore.refreshSessions()
             }
@@ -44,11 +51,40 @@ struct ThreadListView: View {
             .navigationTitle("Chats")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { threadListToolbar }
-            .safeAreaBar(edge: .bottom, spacing: 0) {
-                bottomDock
+            .toolbar { bottomBarItems }
+            // iOS 26 default placement puts this in a Liquid Glass field at the
+            // bottom on iPhone, with native activation: nav collapses, content
+            // shifts smoothly, keyboard stays, and a circular clear button.
+            .searchable(text: $searchQuery, prompt: "Search threads")
+            .task(id: searchQuery) {
+                let query = trimmedQuery
+                guard !query.isEmpty else {
+                    sessionStore.clearThreadSearch()
+                    return
+                }
+                // Debounce: .task(id:) cancels this on the next keystroke.
+                try? await Task.sleep(for: .milliseconds(250))
+                guard !Task.isCancelled else { return }
+                await sessionStore.searchThreads(query: query)
             }
         .sheet(isPresented: $showArchivedThreads) {
             ArchivedThreadsSheet()
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var bottomBarItems: some ToolbarContent {
+        DefaultToolbarItem(kind: .search, placement: .bottomBar)
+        ToolbarSpacer(.flexible, placement: .bottomBar)
+        ToolbarItem(placement: .bottomBar) {
+            Button {
+                navigation.showNewChat()
+            } label: {
+                Label("New chat", systemImage: "plus")
+            }
+            .tint(JazTheme.primary)
+            .accessibilityLabel("Start new chat")
+            .keyboardShortcut("n", modifiers: .command)
         }
     }
 
@@ -101,36 +137,11 @@ struct ThreadListView: View {
         }
     }
 
-    private var bottomDock: some View {
-        HStack {
-            Spacer()
-            Button {
-                navigation.showNewChat()
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "plus")
-                        .font(.system(size: 14, weight: .bold))
-                    Text("New chat")
-                        .font(.system(size: 15, weight: .semibold))
-                }
-                .foregroundStyle(JazTheme.onPrimary)
-                .padding(.horizontal, 18)
-                .frame(height: 46)
-                .background(Capsule().fill(JazTheme.primary))
-                .shadow(color: .black.opacity(0.18), radius: 14, y: 4)
-            }
-            .buttonStyle(PressableButtonStyle())
-            .accessibilityLabel("Start new chat")
-            .keyboardShortcut("n", modifiers: .command)
-        }
-        .padding(.horizontal, 16)
-        .padding(.top, 8)
-        .padding(.bottom, 6)
-    }
-
     @ViewBuilder
     private var content: some View {
-        if sessionStore.isLoadingSessions && sessionStore.sessionItems.isEmpty {
+        if searching {
+            searchResultsView
+        } else if sessionStore.isLoadingSessions && sessionStore.sessionItems.isEmpty {
             ScrollView {
                 SkeletonRows(count: 9)
                     .padding(14)
@@ -138,7 +149,7 @@ struct ThreadListView: View {
         } else if let error = sessionStore.sessionsError, sessionStore.sessionItems.isEmpty {
             VStack(spacing: 12) {
                 Image(systemName: "wifi.exclamationmark")
-                    .font(.system(size: 24, weight: .medium))
+                    .font(.jazSystem(24, weight: .medium))
                     .foregroundStyle(JazTheme.danger)
                 Text("Could not load threads")
                     .font(JazFont.ui(14, weight: .semibold))
@@ -159,7 +170,7 @@ struct ThreadListView: View {
         } else if sessionStore.sessionItems.isEmpty {
             VStack(spacing: 12) {
                 Image(systemName: "bubble.left")
-                    .font(.system(size: 24, weight: .medium))
+                    .font(.jazSystem(24, weight: .medium))
                     .foregroundStyle(JazTheme.ink3)
                 Text("No threads yet")
                     .font(JazFont.ui(14, weight: .semibold))
@@ -202,6 +213,74 @@ struct ThreadListView: View {
         }
     }
 
+    @ViewBuilder
+    private var searchResultsView: some View {
+        ScrollView {
+            if let error = sessionStore.threadSearchError, sessionStore.threadSearchResults.isEmpty {
+                searchStatus(icon: "exclamationmark.triangle", title: "Search failed", detail: error)
+            } else if sessionStore.threadSearchResults.isEmpty {
+                if sessionStore.isSearchingThreads {
+                    SkeletonRows(count: 6)
+                        .padding(14)
+                } else {
+                    searchStatus(
+                        icon: "magnifyingglass",
+                        title: "No matches",
+                        detail: "No threads found for \"\(trimmedQuery)\"."
+                    )
+                }
+            } else {
+                let items = searchListItems
+                LazyVStack(alignment: .leading, spacing: 5) {
+                    ForEach(items) { item in
+                        ThreadRow(
+                            item: item,
+                            selected: navigation.selectedSessionID == item.session.id,
+                            shortcutIndex: nil
+                        ) {
+                            navigation.selectSession(item.session.id)
+                        }
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 14)
+                .frame(maxWidth: 680, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .center)
+            }
+        }
+        .scrollDismissesKeyboard(.interactively)
+    }
+
+    /// Map backend search hits to the same `SessionListItem` the list renders,
+    /// preferring the already-loaded session so status/pin state stay accurate.
+    private var searchListItems: [SessionListItem] {
+        let loaded = Dictionary(
+            sessionStore.sessions.map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        return sessionStore.threadSearchResults.map { result in
+            SessionListItem(session: loaded[result.threadID] ?? result.asSession, child: false)
+        }
+    }
+
+    private func searchStatus(icon: String, title: String, detail: String) -> some View {
+        VStack(spacing: 10) {
+            Image(systemName: icon)
+                .font(.jazSystem(22, weight: .medium))
+                .foregroundStyle(JazTheme.ink3)
+            Text(title)
+                .font(JazFont.ui(14, weight: .semibold))
+                .foregroundStyle(JazTheme.ink)
+            Text(detail)
+                .font(JazFont.ui(12))
+                .foregroundStyle(JazTheme.ink3)
+                .multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 60)
+        .padding(.horizontal, 28)
+    }
+
     private var displaySections: [SessionDisplaySection] {
         SessionGrouping.displaySections(
             from: sessionStore.sessionItems,
@@ -227,6 +306,7 @@ struct AllThreadsView: View {
 
     var body: some View {
         content
+            .jazScrollEdgeFade(top: 92)
             .background(JazTheme.bg.ignoresSafeArea())
             .safeAreaBar(edge: .top, spacing: 0) {
                 header
@@ -249,10 +329,10 @@ struct AllThreadsView: View {
 
             VStack(spacing: 2) {
                 Text("All threads")
-                    .font(.system(size: 17, weight: .semibold))
+                    .font(.jazSystem(17, weight: .semibold))
                     .foregroundStyle(JazTheme.ink)
                 Text(countLabel)
-                    .font(.system(size: 12, weight: .medium))
+                    .font(.jazSystem(12, weight: .medium))
                     .foregroundStyle(JazTheme.ink3)
                     .monospacedDigit()
             }
@@ -296,7 +376,7 @@ struct AllThreadsView: View {
         } else if let error = sessionStore.sessionsError, sessionStore.sessionItems.isEmpty {
             VStack(spacing: 12) {
                 Image(systemName: "wifi.exclamationmark")
-                    .font(.system(size: 25, weight: .medium))
+                    .font(.jazSystem(25, weight: .medium))
                     .foregroundStyle(JazTheme.danger)
                 Text("Could not load threads")
                     .font(JazFont.ui(15, weight: .semibold))
@@ -324,7 +404,7 @@ struct AllThreadsView: View {
         } else if sessionStore.sessionItems.isEmpty {
             VStack(spacing: 12) {
                 Image(systemName: "bubble.left")
-                    .font(.system(size: 25, weight: .medium))
+                    .font(.jazSystem(25, weight: .medium))
                     .foregroundStyle(JazTheme.ink3)
                 Text("No threads yet")
                     .font(JazFont.ui(15, weight: .semibold))
@@ -406,9 +486,9 @@ private struct ThreadSectionView: View {
                 Button(action: onExpand) {
                     HStack(spacing: 6) {
                         Text(expandTitle)
-                            .font(.system(size: 14, weight: .medium))
+                            .font(.jazSystem(14, weight: .medium))
                         Image(systemName: "chevron.down")
-                            .font(.system(size: 10, weight: .bold))
+                            .font(.jazSystem(10, weight: .bold))
                     }
                     .foregroundStyle(JazTheme.ink2)
                     .padding(.horizontal, 16)
@@ -425,7 +505,7 @@ private struct ThreadSectionView: View {
     private func sectionHeader(_ title: String) -> some View {
         HStack(spacing: 6) {
             Text(title.uppercased())
-                .font(.system(size: 11, weight: .semibold))
+                .font(.jazSystem(11, weight: .semibold))
                 .foregroundStyle(JazTheme.ink3)
                 .lineLimit(1)
                 .truncationMode(.middle)
@@ -488,7 +568,7 @@ private struct ThreadRow: View {
             } label: {
                 Label(item.session.pinned == true ? "Unpin thread" : "Pin thread", systemImage: item.session.pinned == true ? "pin.slash" : "pin")
             }
-            Button(role: .destructive) {
+            Button {
                 Task { await archive() }
             } label: {
                 Label("Archive thread", systemImage: "archivebox")
@@ -509,7 +589,7 @@ private struct ThreadRow: View {
         HStack(spacing: 12) {
             if item.child {
                 Image(systemName: "arrow.turn.down.right")
-                    .font(.system(size: 11, weight: .medium))
+                    .font(.jazSystem(11, weight: .medium))
                     .foregroundStyle(JazTheme.ink3)
                     .frame(width: 12)
             }
@@ -525,19 +605,14 @@ private struct ThreadRow: View {
                         )
                     }
                     Text(item.session.displayTitle)
-                        .font(.system(size: 16, weight: .regular))
+                        .font(.jazSystem(16, weight: .regular))
                         .foregroundStyle(JazTheme.ink)
                         .lineLimit(1)
                         .truncationMode(.tail)
-                    if item.session.pinned == true {
-                        Image(systemName: "pin.fill")
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(JazTheme.ink3)
-                    }
                 }
 
-                Text(RelativeTime.string(from: item.session.lastAttentionAt))
-                    .font(.system(size: 12))
+                Text(RelativeTime.string(from: item.session.lastAttentionAt, suffix: true))
+                    .font(.jazSystem(12))
                     .foregroundStyle(JazTheme.ink3)
                     .monospacedDigit()
             }

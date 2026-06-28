@@ -20,6 +20,10 @@ final class SessionStore {
     private(set) var projects: [Project] = []
     private(set) var filesystemDirs: [String: FilesystemDirs] = [:]
 
+    private(set) var threadSearchResults: [ThreadSearchResult] = []
+    private(set) var isSearchingThreads = false
+    var threadSearchError: String?
+
     var isLoadingSessions = false
     var isLoadingArchivedSessions = false
     var isLoadingMetadata = false
@@ -93,6 +97,33 @@ final class SessionStore {
             guard !Task.isCancelled else { return }
             await refreshSessionsSilently()
         }
+    }
+
+    func searchThreads(query: String, includeArchived: Bool = true, limit: Int = 30) async {
+        guard let repository = connection.repository else {
+            threadSearchError = APIError.missingRepository.localizedDescription
+            return
+        }
+        isSearchingThreads = true
+        threadSearchError = nil
+        defer { isSearchingThreads = false }
+        do {
+            threadSearchResults = try await repository.searchSessions(
+                query: query,
+                limit: limit,
+                includeArchived: includeArchived
+            )
+        } catch is CancellationError {
+            // A newer query superseded this one; leave prior results in place.
+        } catch {
+            threadSearchError = error.localizedDescription
+        }
+    }
+
+    func clearThreadSearch() {
+        threadSearchResults = []
+        threadSearchError = nil
+        isSearchingThreads = false
     }
 
     func loadArchivedSessions() async {

@@ -114,7 +114,15 @@ struct ChatView: View {
     }
 
     private var remotelyMarkedRunning: Bool {
-        session?.status.trimmed.lowercased() == "running" || acpStateRunning
+        let status = session?.status.trimmed.lowercased() ?? ""
+        if status == "running" { return true }
+        // A persisted idle/error status is authoritative — ignore a stale ACP
+        // runtime `acpState: running` left behind by an orphaned session. The
+        // backend can leave the live ACP state "running" after a turn ends and,
+        // unlike desktop's backend, may not clear it; trusting it showed a false
+        // "<agent> is working" on threads that are actually idle.
+        if status == "idle" || status == "error" { return false }
+        return acpStateRunning
     }
 
     private var remoteRunSignal: SessionRunSignal {
@@ -150,7 +158,9 @@ struct ChatView: View {
     var body: some View {
         bodyContent
             .background(JazTheme.bg.ignoresSafeArea())
-            .navigationTitle(threadDisplayTitle)
+            // No title at the top of the thread page — keep the nav bar chrome
+            // (back button + toolbar actions) but show no title text.
+            .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { threadToolbar }
             .safeAreaBar(edge: .top, spacing: 0) {
@@ -307,7 +317,7 @@ struct ChatView: View {
                 if let queueError {
                     HStack(spacing: 8) {
                         Image(systemName: "exclamationmark.triangle.fill")
-                            .font(.system(size: 12, weight: .semibold))
+                            .font(.jazSystem(12, weight: .semibold))
                             .foregroundStyle(JazTheme.danger)
                         Text(queueError)
                             .font(JazFont.ui(12))
@@ -318,7 +328,7 @@ struct ChatView: View {
                             self.queueError = nil
                         } label: {
                             Image(systemName: "xmark")
-                                .font(.system(size: 10, weight: .bold))
+                                .font(.jazSystem(10, weight: .bold))
                                 .foregroundStyle(JazTheme.ink3)
                                 .frame(width: 40, height: 40)
                         }
@@ -368,14 +378,6 @@ struct ChatView: View {
         }
         .padding(.top, dockTopPadding(decision: decision))
         .padding(.bottom, 4)
-        .background(
-            LinearGradient(
-                colors: [JazTheme.bg.opacity(0), JazTheme.bg.opacity(0.85), JazTheme.bg],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .allowsHitTesting(false)
-        )
     }
 
     private func dockTopPadding(decision: TimelinePlanDecision?) -> CGFloat {
@@ -473,11 +475,6 @@ struct ChatView: View {
         }
     }
 
-    private var threadDisplayTitle: String {
-        let trimmed = session?.title?.trimmed ?? ""
-        return trimmed.isEmpty ? "Thread" : trimmed
-    }
-
     @ToolbarContentBuilder
     private var threadToolbar: some ToolbarContent {
         ToolbarItem(placement: .topBarTrailing) {
@@ -524,7 +521,7 @@ struct ChatView: View {
 
         return HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
-                .font(.system(size: 13, weight: .medium))
+                .font(.jazSystem(13, weight: .medium))
                 .foregroundStyle(JazTheme.ink3)
             TextField("Find in thread", text: $findQuery)
                 .font(JazFont.ui(14))
@@ -546,7 +543,7 @@ struct ChatView: View {
                 activeFindIndex -= 1
             } label: {
                 Image(systemName: "chevron.up")
-                    .font(.system(size: 11, weight: .bold))
+                    .font(.jazSystem(11, weight: .bold))
                     .frame(width: 40, height: 40)
             }
             .buttonStyle(.plain)
@@ -557,7 +554,7 @@ struct ChatView: View {
                 activeFindIndex += 1
             } label: {
                 Image(systemName: "chevron.down")
-                    .font(.system(size: 11, weight: .bold))
+                    .font(.jazSystem(11, weight: .bold))
                     .frame(width: 40, height: 40)
             }
             .buttonStyle(.plain)
@@ -568,7 +565,7 @@ struct ChatView: View {
                 closeFind()
             } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 11, weight: .bold))
+                    .font(.jazSystem(11, weight: .bold))
                     .frame(width: 40, height: 40)
             }
             .buttonStyle(.plain)
@@ -801,7 +798,6 @@ struct ChatView: View {
                     .frame(maxWidth: .infinity)
                 }
                 .defaultScrollAnchor(.bottom)
-                .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
                 .scrollDismissesKeyboard(.interactively)
                 .contentShape(Rectangle())
                 .simultaneousGesture(
@@ -815,13 +811,16 @@ struct ChatView: View {
                     transcriptNearBottom = isNearBottom
                     showScrollToBottom = !isNearBottom && !findActive
                 }
+                // Mask the transcript only — the scroll-to-bottom button below is
+                // a ZStack sibling and must stay crisp.
+                .jazScrollEdgeFade(top: 104)
 
                 let scrollButtonVisible = showScrollToBottom && !findActive
                 Button {
                     scrollToBottom(proxy, animated: false, retry: true)
                 } label: {
                     Image(systemName: "arrow.down")
-                        .font(.system(size: 15, weight: .bold))
+                        .font(.jazSystem(15, weight: .bold))
                         .foregroundStyle(JazTheme.ink)
                         .frame(width: 40, height: 40)
                         .background(Circle().fill(JazTheme.surface))
@@ -1244,7 +1243,7 @@ private struct ArchivedHeaderBadge: View {
                 .lineLimit(1)
         } icon: {
             Image(systemName: "archivebox")
-                .font(.system(size: 9, weight: .semibold))
+                .font(.jazSystem(9, weight: .semibold))
         }
         .font(JazFont.mono(10, weight: .medium))
         .foregroundStyle(JazTheme.ink2)
@@ -1265,7 +1264,7 @@ private struct ArchivedThreadDock: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .center, spacing: 10) {
                 Image(systemName: "archivebox")
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(.jazSystem(14, weight: .semibold))
                     .foregroundStyle(JazTheme.primary)
                     .frame(width: 32, height: 32)
                     .background(Circle().fill(JazTheme.primarySoft))
@@ -1290,7 +1289,7 @@ private struct ArchivedThreadDock: View {
                                 .tint(JazTheme.onPrimary)
                         } else {
                             Image(systemName: "arrow.uturn.backward")
-                                .font(.system(size: 12, weight: .semibold))
+                                .font(.jazSystem(12, weight: .semibold))
                         }
                         Text(restoring ? "Restoring" : "Restore")
                     }
@@ -1308,7 +1307,7 @@ private struct ArchivedThreadDock: View {
             if let error, !error.isEmpty {
                 HStack(spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.jazSystem(12, weight: .semibold))
                         .foregroundStyle(JazTheme.danger)
                     Text(error)
                         .font(JazFont.ui(12))
@@ -1317,7 +1316,7 @@ private struct ArchivedThreadDock: View {
                     Spacer(minLength: 8)
                     Button(action: onDismissError) {
                         Image(systemName: "xmark")
-                            .font(.system(size: 10, weight: .bold))
+                            .font(.jazSystem(10, weight: .bold))
                             .foregroundStyle(JazTheme.ink3)
                             .frame(width: 40, height: 40)
                     }
@@ -1366,7 +1365,7 @@ private struct PlanDecisionDockCard: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Image(systemName: "list.bullet.clipboard")
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.jazSystem(13, weight: .semibold))
                     .foregroundStyle(JazTheme.primary)
                     .frame(width: 22, height: 22)
                     .background(Circle().fill(JazTheme.primarySoft))
@@ -1393,7 +1392,7 @@ private struct PlanDecisionDockCard: View {
                             .tint(JazTheme.primary)
                     } else {
                         Image(systemName: "checkmark")
-                            .font(.system(size: 12, weight: .bold))
+                            .font(.jazSystem(12, weight: .bold))
                             .foregroundStyle(JazTheme.primary)
                     }
                     Text(pending && !clarifying ? "Starting implementation..." : "Yes, implement this plan")
@@ -1429,7 +1428,7 @@ private struct PlanDecisionDockCard: View {
                                 .frame(width: 40, height: 40)
                         } else {
                             Image(systemName: "arrow.up")
-                                .font(.system(size: 12, weight: .bold))
+                                .font(.jazSystem(12, weight: .bold))
                                 .foregroundStyle(canSendClarification ? JazTheme.onPrimary : JazTheme.ink3)
                                 .frame(width: 40, height: 40)
                         }
@@ -1453,7 +1452,7 @@ private struct PlanDecisionDockCard: View {
                 } label: {
                     HStack(spacing: 8) {
                         Image(systemName: "text.bubble")
-                            .font(.system(size: 12, weight: .semibold))
+                            .font(.jazSystem(12, weight: .semibold))
                             .foregroundStyle(JazTheme.ink3)
                         Text("Ask for changes")
                             .font(JazFont.ui(13, weight: .semibold))
@@ -1619,7 +1618,7 @@ private struct SessionLivenessIndicator: View {
                 HStack(spacing: 5) {
                     if signal.isStale {
                         Image(systemName: "exclamationmark.circle")
-                            .font(.system(size: 12, weight: .medium))
+                            .font(.jazSystem(12, weight: .medium))
                     } else {
                         ProgressView()
                             .controlSize(.mini)
@@ -1657,14 +1656,6 @@ private struct SessionLivenessTail: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
-        .background(
-            RoundedRectangle(cornerRadius: JazTheme.radiusControl, style: .continuous)
-                .fill(JazTheme.surface)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: JazTheme.radiusControl, style: .continuous)
-                .strokeBorder(JazTheme.borderDim, lineWidth: 0.5)
-        )
         .frame(maxWidth: 720, alignment: .leading)
         .accessibilityElement(children: .combine)
     }
@@ -1704,7 +1695,7 @@ private struct TokenUsageButton: View {
             open.toggle()
         } label: {
             Image(systemName: "chart.bar.xaxis")
-                .font(.system(size: 14, weight: .medium))
+                .font(.jazSystem(14, weight: .medium))
                 .foregroundStyle(open ? JazTheme.primary : JazTheme.ink3)
                 .frame(width: 40, height: 40)
         }
@@ -1893,7 +1884,7 @@ private struct WorkSectionView: View {
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "chevron.right")
-                        .font(.system(size: 10, weight: .bold))
+                        .font(.jazSystem(10, weight: .bold))
                         .rotationEffect(.degrees(effectiveOpen ? 90 : 0))
                     Text("Worked for \(formatDuration(duration))")
                         .font(JazFont.ui(12, weight: .medium))
@@ -1976,7 +1967,7 @@ private struct EmptyThreadView: View {
     var body: some View {
         VStack(spacing: 10) {
             Image(systemName: "bubble.left")
-                .font(.system(size: 24, weight: .medium))
+                .font(.jazSystem(24, weight: .medium))
                 .foregroundStyle(JazTheme.ink3)
             Text("No messages yet")
                 .font(JazFont.ui(14, weight: .semibold))
@@ -2082,7 +2073,7 @@ struct TokenUsageSheet: View {
                     } else {
                         VStack(spacing: 8) {
                             Image(systemName: "chart.bar")
-                                .font(.system(size: 22))
+                                .font(.jazSystem(22))
                                 .foregroundStyle(JazTheme.ink3)
                             Text("No usage yet")
                                 .font(JazFont.ui(14, weight: .semibold))

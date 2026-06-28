@@ -139,7 +139,7 @@ struct ThreadContextView: View {
 
             Button { dismiss() } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 12, weight: .bold))
+                    .font(.jazSystem(12, weight: .bold))
                     .foregroundStyle(JazTheme.ink2)
                     .frame(width: 30, height: 30)
                     .background(Circle().fill(JazTheme.surface2))
@@ -244,7 +244,7 @@ struct ThreadContextView: View {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
                     Image(systemName: "doc.text.magnifyingglass")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.jazSystem(13, weight: .semibold))
                         .foregroundStyle(JazTheme.ink3)
                     TextField("Path or path:line", text: $fileDraft)
                         .font(JazFont.mono(13))
@@ -305,7 +305,7 @@ struct ThreadContextView: View {
 
                     HStack(spacing: 7) {
                         Image(systemName: "globe")
-                            .font(.system(size: 12, weight: .semibold))
+                            .font(.jazSystem(12, weight: .semibold))
                             .foregroundStyle(JazTheme.ink3)
                         TextField("http://localhost:3000", text: $previewDraft)
                             .font(JazFont.mono(12))
@@ -332,7 +332,7 @@ struct ThreadContextView: View {
                         openPreviewDraft()
                     } label: {
                         Image(systemName: "arrow.right")
-                            .font(.system(size: 12, weight: .bold))
+                            .font(.jazSystem(12, weight: .bold))
                             .foregroundStyle(JazTheme.onPrimary)
                             .frame(width: 40, height: 40)
                             .background(Circle().fill(previewDraft.trimmed.isEmpty ? JazTheme.surface3 : JazTheme.primary))
@@ -347,7 +347,7 @@ struct ThreadContextView: View {
                         }
                     } label: {
                         Image(systemName: "arrow.up.right")
-                            .font(.system(size: 11, weight: .bold))
+                            .font(.jazSystem(11, weight: .bold))
                             .foregroundStyle(previewURL == nil ? JazTheme.ink3.opacity(0.55) : JazTheme.ink2)
                             .frame(width: 40, height: 40)
                             .background(Circle().fill(previewURL == nil ? JazTheme.surface2.opacity(0.45) : JazTheme.surface))
@@ -572,7 +572,7 @@ struct ThreadContextView: View {
     private func previewToolbarButton(systemImage: String, enabled: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: systemImage)
-                .font(.system(size: 12, weight: .semibold))
+                .font(.jazSystem(12, weight: .semibold))
                 .foregroundStyle(enabled ? JazTheme.ink2 : JazTheme.ink3.opacity(0.55))
                 .frame(width: 40, height: 40)
                 .background(Circle().fill(enabled ? JazTheme.surface : JazTheme.surface2.opacity(0.45)))
@@ -879,7 +879,7 @@ private struct ThreadProgressSection: View {
                                 .monospacedDigit()
                         }
                         Image(systemName: "chevron.down")
-                            .font(.system(size: 10, weight: .bold))
+                            .font(.jazSystem(10, weight: .bold))
                             .foregroundStyle(JazTheme.ink3)
                             .rotationEffect(.degrees(expanded ? 0 : -90))
                     }
@@ -969,7 +969,7 @@ private struct ThreadProgressIcon: View {
             }
         case .completed:
             Image(systemName: "checkmark.circle.fill")
-                .font(.system(size: 14, weight: .medium))
+                .font(.jazSystem(14, weight: .medium))
                 .foregroundStyle(JazTheme.ok)
                 .frame(width: 16, height: 16)
         case .pending:
@@ -1091,7 +1091,7 @@ private struct ManageActionButton: View {
                         .frame(width: 14, height: 14)
                 } else {
                     Image(systemName: systemImage)
-                        .font(.system(size: 13, weight: .medium))
+                        .font(.jazSystem(13, weight: .medium))
                         .foregroundStyle(JazTheme.ink3)
                         .frame(width: 14)
                 }
@@ -1240,7 +1240,7 @@ private struct BranchCopyRow: View {
                         .lineLimit(1)
                 }
                 Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                    .font(.system(size: 11, weight: .bold))
+                    .font(.jazSystem(11, weight: .bold))
                     .foregroundStyle(copied ? JazTheme.primary : JazTheme.ink3)
                     .frame(width: 18, height: 18)
                     .contentTransition(.symbolEffect(.replace))
@@ -1444,7 +1444,7 @@ private struct RepoActionButton: View {
                         .frame(width: 14, height: 14)
                 } else {
                     Image(systemName: systemImage)
-                        .font(.system(size: 13, weight: .medium))
+                        .font(.jazSystem(13, weight: .medium))
                         .foregroundStyle(JazTheme.ink3)
                         .frame(width: 14)
                 }
@@ -1474,7 +1474,7 @@ private struct RepoLinkButton: View {
         Button(action: action) {
             HStack(spacing: 10) {
                 Image(systemName: systemImage)
-                    .font(.system(size: 13, weight: .medium))
+                    .font(.jazSystem(13, weight: .medium))
                     .foregroundStyle(JazTheme.ink3)
                     .frame(width: 14)
                 Text(title)
@@ -1553,7 +1553,7 @@ private struct DiffFileDisclosure: View {
             Button(action: toggle) {
                 HStack(spacing: 9) {
                     Image(systemName: "chevron.right")
-                        .font(.system(size: 10, weight: .bold))
+                        .font(.jazSystem(10, weight: .bold))
                         .foregroundStyle(JazTheme.ink3)
                         .rotationEffect(.degrees(expanded ? 90 : 0))
                     FileStatusPill(status: file.status)
@@ -1753,7 +1753,7 @@ private struct DiffCollapsedLine: View {
     var body: some View {
         HStack(spacing: 9) {
             Image(systemName: "ellipsis")
-                .font(.system(size: 12, weight: .semibold))
+                .font(.jazSystem(12, weight: .semibold))
                 .foregroundStyle(JazTheme.ink3)
                 .frame(width: 42)
             Text(label)
@@ -2086,7 +2086,7 @@ private struct EmptyContextState: View {
     var body: some View {
         VStack(spacing: 9) {
             Image(systemName: systemImage)
-                .font(.system(size: 24, weight: .medium))
+                .font(.jazSystem(24, weight: .medium))
                 .foregroundStyle(JazTheme.ink3)
             Text(title)
                 .font(JazFont.ui(14, weight: .semibold))

@@ -136,7 +136,7 @@ struct QuickSwitcherView: View {
     private var searchField: some View {
         HStack(spacing: 9) {
             Image(systemName: "magnifyingglass")
-                .font(.system(size: 14, weight: .medium))
+                .font(.jazSystem(14, weight: .medium))
                 .foregroundStyle(searchFocused ? JazTheme.primary : JazTheme.ink3)
                 .frame(width: 18, height: 18)
 
@@ -156,7 +156,7 @@ struct QuickSwitcherView: View {
                     searchFocused = true
                 } label: {
                     Image(systemName: "xmark")
-                        .font(.system(size: 10, weight: .bold))
+                        .font(.jazSystem(10, weight: .bold))
                         .foregroundStyle(JazTheme.ink3)
                         .frame(width: 40, height: 40)
                 }
@@ -204,7 +204,7 @@ struct QuickSwitcherView: View {
     private func quickSwitcherEmpty(systemImage: String, title: String, detail: String) -> some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: systemImage)
-                .font(.system(size: 14, weight: .semibold))
+                .font(.jazSystem(14, weight: .semibold))
                 .foregroundStyle(JazTheme.ink3)
                 .frame(width: 22, height: 22)
                 .padding(.top, 1)
@@ -273,7 +273,7 @@ private struct QuickSwitcherCommandRow: View {
     var body: some View {
         HStack(spacing: 10) {
             Image(systemName: command.systemImage)
-                .font(.system(size: 14, weight: .semibold))
+                .font(.jazSystem(14, weight: .semibold))
                 .foregroundStyle(JazTheme.primary)
                 .frame(width: 40, height: 40)
                 .background(Circle().fill(JazTheme.primarySoft))
@@ -288,7 +288,7 @@ private struct QuickSwitcherCommandRow: View {
             }
             Spacer(minLength: 8)
             Image(systemName: "return")
-                .font(.system(size: 12, weight: .semibold))
+                .font(.jazSystem(12, weight: .semibold))
                 .foregroundStyle(JazTheme.ink3)
         }
         .padding(.horizontal, 10)
@@ -332,7 +332,7 @@ private struct QuickSwitcherLocalThreadRow: View {
         HStack(alignment: .center, spacing: 9) {
             if item.child {
                 Image(systemName: "arrow.turn.down.right")
-                    .font(.system(size: 10, weight: .medium))
+                    .font(.jazSystem(10, weight: .medium))
                     .foregroundStyle(JazTheme.ink3)
                     .frame(width: 12)
             }
@@ -369,7 +369,7 @@ private struct QuickSwitcherLocalThreadRow: View {
             VStack(alignment: .trailing, spacing: 5) {
                 if session.pinned == true {
                     Image(systemName: "pin.fill")
-                        .font(.system(size: 10, weight: .medium))
+                        .font(.jazSystem(10, weight: .medium))
                         .foregroundStyle(JazTheme.primary)
                 }
                 Text(RelativeTime.string(from: session.lastAttentionAt))

@@ -176,7 +176,7 @@ private struct URLField: View {
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: "link")
-                .font(.system(size: 13, weight: .medium))
+                .font(.jazSystem(13, weight: .medium))
                 .foregroundStyle(JazTheme.ink3)
             TextField("http://127.0.0.1:1111?key=...", text: $text)
                 .font(JazFont.mono(13))
@@ -258,7 +258,7 @@ private struct ScannerSheet: View {
                     Spacer()
                     Button(action: onCancel) {
                         Image(systemName: "xmark")
-                            .font(.system(size: 16, weight: .semibold))
+                            .font(.jazSystem(16, weight: .semibold))
                             .foregroundStyle(.white)
                             .frame(width: 40, height: 40)
                             .background(.ultraThinMaterial, in: Circle())

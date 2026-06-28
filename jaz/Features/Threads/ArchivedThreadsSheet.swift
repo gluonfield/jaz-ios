@@ -24,7 +24,7 @@ struct ArchivedThreadsSheet: View {
                         Task { await sessionStore.loadArchivedSessions() }
                     } label: {
                         Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 14, weight: .semibold))
+                            .font(.jazSystem(14, weight: .semibold))
                     }
                     .disabled(sessionStore.isLoadingArchivedSessions)
                     .accessibilityLabel("Refresh archived threads")
@@ -84,7 +84,7 @@ struct ArchivedThreadsSheet: View {
     private func archivedError(_ error: String) -> some View {
         VStack(spacing: 12) {
             Image(systemName: "archivebox")
-                .font(.system(size: 24, weight: .medium))
+                .font(.jazSystem(24, weight: .medium))
                 .foregroundStyle(JazTheme.danger)
             Text("Could not load archived threads")
                 .font(JazFont.ui(14, weight: .semibold))
@@ -107,7 +107,7 @@ struct ArchivedThreadsSheet: View {
     private var archivedEmpty: some View {
         VStack(spacing: 12) {
             Image(systemName: "archivebox")
-                .font(.system(size: 24, weight: .medium))
+                .font(.jazSystem(24, weight: .medium))
                 .foregroundStyle(JazTheme.ink3)
             Text("Nothing archived")
                 .font(JazFont.ui(14, weight: .semibold))
@@ -152,7 +152,7 @@ private struct ArchivedThreadRow: View {
 
             Button(action: onRestore) {
                 Image(systemName: restoring ? "clock" : "arrow.uturn.backward")
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.jazSystem(13, weight: .semibold))
                     .foregroundStyle(JazTheme.primary)
                     .frame(width: 40, height: 40)
                     .background(Circle().fill(JazTheme.surface2))
@@ -185,7 +185,7 @@ private struct ArchivedThreadRow: View {
         HStack(spacing: 8) {
             if item.child {
                 Image(systemName: "arrow.turn.down.right")
-                    .font(.system(size: 10, weight: .medium))
+                    .font(.jazSystem(10, weight: .medium))
                     .foregroundStyle(JazTheme.ink3)
                     .frame(width: 12)
             }

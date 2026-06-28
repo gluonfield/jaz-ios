@@ -22,7 +22,7 @@ struct ArtifactCard: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: artifactIcon)
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.jazSystem(15, weight: .semibold))
                     .foregroundStyle(JazTheme.primary)
                     .frame(width: 22, height: 22)
                     .background(Circle().fill(JazTheme.primarySoft))
@@ -48,7 +48,7 @@ struct ArtifactCard: View {
             if let sourceFindSnippet {
                 HStack(alignment: .top, spacing: 7) {
                     Image(systemName: "magnifyingglass")
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(.jazSystem(11, weight: .semibold))
                         .foregroundStyle(JazTheme.primary)
                         .padding(.top, 2)
                     Text(highlightedInlineText(
@@ -279,7 +279,7 @@ private struct ArtifactPreviewSheet: View {
                         }
                     } label: {
                         Image(systemName: "ellipsis.circle")
-                            .font(.system(size: 16, weight: .semibold))
+                            .font(.jazSystem(16, weight: .semibold))
                             .foregroundStyle(JazTheme.ink2)
                             .frame(width: 40, height: 40)
                             .contentShape(Rectangle())
@@ -516,7 +516,7 @@ private struct ArtifactErrorBanner: View {
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
             Image(systemName: "exclamationmark.triangle")
-                .font(.system(size: 12, weight: .semibold))
+                .font(.jazSystem(12, weight: .semibold))
                 .foregroundStyle(JazTheme.danger)
                 .padding(.top, 1)
             Text(highlightedInlineText(
