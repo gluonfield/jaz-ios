@@ -1,5 +1,8 @@
 import SwiftUI
 import os
+#if canImport(UIKit)
+import UIKit
+#endif
 
 private let chatPerformanceLog = Logger(subsystem: "jaz.ios", category: "ChatPerformance")
 
@@ -10,10 +13,7 @@ private let visibleItemBatch = 120
 private let initialVisibleSectionsPerTurn = 80
 private let visibleTurnSectionBatch = 120
 private let nearBottomThreshold: CGFloat = 80
-private let transcriptDockGap: CGFloat = 16
 private let bottomAnchorID = "bottom"
-private let livenessTailID = "liveness-tail"
-private let sessionErrorID = "session-error"
 private let liveUserFindID = "live-turn:user"
 private let liveAssistantFindID = "live-turn:assistant"
 
@@ -690,131 +690,125 @@ struct ChatView: View {
         let livenessUpdatedAtDate = detail.sessionUpdated?.date ?? ISODate.parse(detail.session.updatedAt)
         let livenessLastActivityDate = livenessLastActivity?.date
         let showsLivenessTail = grouped && running && !(liveTurn != nil && renderSeparateLiveTurn) && session != nil
-        let showsSessionError = detail.session.error != nil && detail.session.status == "error"
-        let latestContentAnchorID = latestContentAnchor(
-            grouped: grouped,
-            visibleTurns: visibleTurns,
-            visibleItems: visibleItems,
-            entry: entry,
-            activeLastTurn: running,
-            findActive: findActive,
-            liveTurn: liveTurn,
-            renderSeparateLiveTurn: renderSeparateLiveTurn,
-            anchored: timeline.anchored,
-            showsLivenessTail: showsLivenessTail,
-            showsSessionError: showsSessionError
-        )
 
         return ScrollViewReader { proxy in
             ZStack(alignment: .bottom) {
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 18) {
-                        if timelineEmpty && !running {
-                            EmptyThreadView()
-                        }
+                    VStack(spacing: 0) {
+                        LazyVStack(alignment: .leading, spacing: 18) {
+                            if timelineEmpty && !running {
+                                EmptyThreadView()
+                            }
 
-                        EarlierHistoryButton(
-                            hiddenCount: hiddenHistoryCount,
-                            unit: grouped ? "turns" : "history items"
-                        ) {
-                            let anchorID = firstVisibleHistoryAnchorID(
-                                grouped: grouped,
-                                visibleTurns: visibleTurns,
-                                visibleItems: visibleItems
-                            )
-                            visibleHistoryCount = min(historyCount, effectiveVisibleCount + historyBatchSize)
-                            if let anchorID {
-                                DispatchQueue.main.async {
-                                    withAnimation(.easeOut(duration: 0.16)) {
-                                        proxy.scrollTo(anchorID, anchor: .top)
+                            EarlierHistoryButton(
+                                hiddenCount: hiddenHistoryCount,
+                                unit: grouped ? "turns" : "history items"
+                            ) {
+                                let anchorID = firstVisibleHistoryAnchorID(
+                                    grouped: grouped,
+                                    visibleTurns: visibleTurns,
+                                    visibleItems: visibleItems
+                                )
+                                visibleHistoryCount = min(historyCount, effectiveVisibleCount + historyBatchSize)
+                                if let anchorID {
+                                    DispatchQueue.main.async {
+                                        withAnimation(.easeOut(duration: 0.16)) {
+                                            proxy.scrollTo(anchorID, anchor: .top)
+                                        }
                                     }
                                 }
                             }
-                        }
 
-                        if grouped {
-                            ForEach(visibleTurns.indices, id: \.self) { turnIndex in
-                                let turn = timeline.turns[turnIndex]
-                                turnView(
-                                    turn,
-                                    entry: entry,
-                                    timeline: timeline,
-                                    active: running && turnIndex == timeline.turns.count - 1,
-                                    findActive: findActive,
-                                    findMatches: findMatchIDs,
-                                    activeFindMatch: activeFindMatch
+                            if grouped {
+                                ForEach(visibleTurns.indices, id: \.self) { turnIndex in
+                                    let turn = timeline.turns[turnIndex]
+                                    turnView(
+                                        turn,
+                                        entry: entry,
+                                        timeline: timeline,
+                                        active: running && turnIndex == timeline.turns.count - 1,
+                                        findActive: findActive,
+                                        findMatches: findMatchIDs,
+                                        activeFindMatch: activeFindMatch
+                                    )
+                                }
+                            } else {
+                                ForEach(visibleItems) { item in
+                                    timelineView(
+                                        item,
+                                        timeline: timeline,
+                                        active: running && item.id == timeline.items.last?.id,
+                                        findState: findState(for: item.id, matches: findMatchIDs, activeID: activeMatchID),
+                                        activeFindMatch: activeFindMatch
+                                    )
+                                        .id(item.id)
+                                }
+                            }
+
+                            if let liveTurn, renderSeparateLiveTurn {
+                                LiveTurnView(
+                                    live: liveTurn,
+                                    userFindID: liveUserFindID,
+                                    assistantFindID: liveAssistantFindID,
+                                    userFindHighlight: textFindHighlight(
+                                        for: findState(for: liveUserFindID, matches: findMatchIDs, activeID: activeMatchID),
+                                        itemID: liveUserFindID,
+                                        activeMatch: activeFindMatch
+                                    ),
+                                    assistantFindHighlight: textFindHighlight(
+                                        for: findState(for: liveAssistantFindID, matches: findMatchIDs, activeID: activeMatchID),
+                                        itemID: liveAssistantFindID,
+                                        activeMatch: activeFindMatch
+                                    ),
+                                    onOpenFileReference: openFileReference,
+                                    onOpenWebURL: openPreviewURL,
+                                    onArtifactPrompt: sendArtifactPrompt
+                                )
+                            } else if showsLivenessTail, let session {
+                                SessionLivenessTail(
+                                    session: session,
+                                    updatedAtDate: livenessUpdatedAtDate,
+                                    lastActivityDate: livenessLastActivityDate
                                 )
                             }
-                        } else {
-                            ForEach(visibleItems) { item in
-                                timelineView(
-                                    item,
-                                    timeline: timeline,
-                                    active: running && item.id == timeline.items.last?.id,
-                                    findState: findState(for: item.id, matches: findMatchIDs, activeID: activeMatchID),
-                                    activeFindMatch: activeFindMatch
-                                )
-                                    .id(item.id)
+
+                            if !timeline.anchored.isEmpty {
+                                ForEach(timeline.anchored) { item in
+                                    timelineView(
+                                        item,
+                                        timeline: timeline,
+                                        findState: findState(for: item.id, matches: findMatchIDs, activeID: activeMatchID),
+                                        activeFindMatch: activeFindMatch
+                                    )
+                                        .id(item.id)
+                                }
+                            }
+
+                            if let error = detail.session.error, detail.session.status == "error" {
+                                ErrorNotice(message: error, context: sessionErrorContext(detail.session))
                             }
                         }
-
-                        if let liveTurn, renderSeparateLiveTurn {
-                            LiveTurnView(
-                                live: liveTurn,
-                                userFindID: liveUserFindID,
-                                assistantFindID: liveAssistantFindID,
-                                userFindHighlight: textFindHighlight(
-                                    for: findState(for: liveUserFindID, matches: findMatchIDs, activeID: activeMatchID),
-                                    itemID: liveUserFindID,
-                                    activeMatch: activeFindMatch
-                                ),
-                                assistantFindHighlight: textFindHighlight(
-                                    for: findState(for: liveAssistantFindID, matches: findMatchIDs, activeID: activeMatchID),
-                                    itemID: liveAssistantFindID,
-                                    activeMatch: activeFindMatch
-                                ),
-                                onOpenFileReference: openFileReference,
-                                onOpenWebURL: openPreviewURL,
-                                onArtifactPrompt: sendArtifactPrompt
-                            )
-                        } else if showsLivenessTail, let session {
-                            SessionLivenessTail(
-                                session: session,
-                                updatedAtDate: livenessUpdatedAtDate,
-                                lastActivityDate: livenessLastActivityDate
-                            )
-                            .id(livenessTailID)
-                        }
-
-                        if !timeline.anchored.isEmpty {
-                            ForEach(timeline.anchored) { item in
-                                timelineView(
-                                    item,
-                                    timeline: timeline,
-                                    findState: findState(for: item.id, matches: findMatchIDs, activeID: activeMatchID),
-                                    activeFindMatch: activeFindMatch
-                                )
-                                    .id(item.id)
-                            }
-                        }
-
-                        if let error = detail.session.error, detail.session.status == "error" {
-                            ErrorNotice(message: error, context: sessionErrorContext(detail.session))
-                                .id(sessionErrorID)
-                        }
+                        .padding(.horizontal, 12)
+                        .padding(.top, 12)
+                        .frame(maxWidth: 760, alignment: .leading)
+                        .frame(maxWidth: .infinity)
 
                         Color.clear
                             .frame(height: 1)
                             .id(bottomAnchorID)
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.top, 12)
                     .padding(.bottom, bottomPadding)
-                    .frame(maxWidth: 760, alignment: .leading)
                     .frame(maxWidth: .infinity)
                 }
+                .defaultScrollAnchor(.bottom)
                 .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
                 .scrollDismissesKeyboard(.interactively)
+                .contentShape(Rectangle())
+                .simultaneousGesture(
+                    TapGesture().onEnded {
+                        dismissKeyboard()
+                    }
+                )
                 .onScrollGeometryChange(for: Bool.self) { geometry in
                     geometry.visibleRect.maxY >= max(0, geometry.contentSize.height - nearBottomThreshold)
                 } action: { _, isNearBottom in
@@ -824,7 +818,7 @@ struct ChatView: View {
 
                 let scrollButtonVisible = showScrollToBottom && !findActive
                 Button {
-                    scrollToBottom(proxy, targetID: latestContentAnchorID, animated: false)
+                    scrollToBottom(proxy, animated: false, retry: true)
                 } label: {
                     Image(systemName: "arrow.down")
                         .font(.system(size: 15, weight: .bold))
@@ -838,7 +832,7 @@ struct ChatView: View {
                 .contentShape(Circle())
                 .highPriorityGesture(
                     TapGesture().onEnded {
-                        scrollToBottom(proxy, targetID: latestContentAnchorID, animated: false)
+                        scrollToBottom(proxy, animated: false, retry: true)
                     }
                 )
                 .padding(.bottom, 6)
@@ -855,12 +849,12 @@ struct ChatView: View {
             .onAppear {
                 visibleHistoryCount = effectiveVisibleCount
                 if !focusPendingMessageIfPossible(proxy: proxy, entry: entry, grouped: grouped) {
-                    scrollToBottom(proxy, targetID: latestContentAnchorID, animated: false)
+                    scrollToBottom(proxy, animated: false, retry: true)
                 }
             }
             .onChange(of: grouped) { _, isGrouped in
                 visibleHistoryCount = isGrouped ? initialVisibleTurns : initialVisibleItems
-                scrollToBottom(proxy, targetID: latestContentAnchorID, animated: false)
+                scrollToBottom(proxy, animated: false, retry: true)
             }
             .onChange(of: historyCount) { oldCount, nextCount in
                 if nextCount > oldCount && !transcriptNearBottom && !findActive {
@@ -897,7 +891,7 @@ struct ChatView: View {
                     return
                 }
                 if transcriptNearBottom {
-                    scrollToBottom(proxy, targetID: latestContentAnchorID, animated: true)
+                    scrollToBottom(proxy, animated: true)
                 } else {
                     showScrollToBottom = true
                 }
@@ -1008,50 +1002,9 @@ struct ChatView: View {
     }
 
     private var transcriptBottomPadding: CGFloat {
-        // safeAreaBar(.bottom) already insets the scroll content by the dock's
-        // height. Only a small gap is needed above the dock; padding the dock
-        // height again would push the bottom anchor below the last message.
-        transcriptDockGap
-    }
-
-    private func latestContentAnchor(
-        grouped: Bool,
-        visibleTurns: ArraySlice<TimelineTurn>,
-        visibleItems: ArraySlice<TimelineItem>,
-        entry: ChatTimelineEntry,
-        activeLastTurn: Bool,
-        findActive: Bool,
-        liveTurn: LiveTurn?,
-        renderSeparateLiveTurn: Bool,
-        anchored: [TimelineItem],
-        showsLivenessTail: Bool,
-        showsSessionError: Bool
-    ) -> String? {
-        if showsSessionError {
-            return sessionErrorID
-        }
-        if let lastAnchored = anchored.last {
-            return lastAnchored.id
-        }
-        if liveTurn != nil, renderSeparateLiveTurn {
-            return liveAssistantFindID
-        }
-        if showsLivenessTail {
-            return livenessTailID
-        }
-        if grouped, let lastTurn = visibleTurns.last {
-            let allSections = entry.sections(for: lastTurn, active: activeLastTurn)
-            let visibleLimit = turnSectionLimit(
-                for: lastTurn,
-                sectionCount: allSections.count,
-                findActive: findActive
-            )
-            let hiddenSectionCount = max(0, allSections.count - visibleLimit)
-            return allSections.dropFirst(hiddenSectionCount).last?.id ??
-                lastTurn.items.last?.id ??
-                lastTurn.opener?.id
-        }
-        return visibleItems.last?.id
+        // `safeAreaBar(.bottom)` already reserves the composer height. Extra
+        // padding after the bottom marker creates a reachable empty region.
+        0
     }
 
     private func cachedFindMatches(in entry: ChatTimelineEntry, query: String) -> [FindMatch] {
@@ -1075,16 +1028,25 @@ struct ChatView: View {
         return ((activeFindIndex % matchCount) + matchCount) % matchCount
     }
 
-    private func scrollToBottom(_ proxy: ScrollViewProxy, targetID: String?, animated: Bool) {
-        let targetID = targetID ?? bottomAnchorID
+    private func scrollToBottom(_ proxy: ScrollViewProxy, animated: Bool, retry: Bool = false) {
         let action = {
-            proxy.scrollTo(targetID, anchor: .bottom)
+            proxy.scrollTo(bottomAnchorID, anchor: .bottom)
         }
         if animated {
             withAnimation(.easeOut(duration: 0.22), action)
         } else {
-            DispatchQueue.main.async(execute: action)
+            action()
         }
+        if retry {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: action)
+        }
+    }
+
+    private func dismissKeyboard() {
+        findFocused = false
+#if canImport(UIKit)
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+#endif
     }
 
     private func consumePendingMessageFocus() {
