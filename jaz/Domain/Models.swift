@@ -869,6 +869,7 @@ struct ACPPermission: Codable, Identifiable, Hashable, Sendable {
     var id: String
     var sessionID: String?
     var title: String?
+    var content: String?
     var toolCallID: String?
     var options: [ACPPermissionOption]?
     var locations: [ACPPermissionLocation]?
@@ -880,6 +881,7 @@ struct ACPPermission: Codable, Identifiable, Hashable, Sendable {
         case id
         case sessionID = "session_id"
         case title
+        case content
         case toolCallID = "tool_call_id"
         case options
         case locations

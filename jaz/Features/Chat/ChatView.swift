@@ -1493,11 +1493,25 @@ private struct PlanDecisionDockCard: View {
         pending = true
         error = nil
         do {
-            try await streams.sendFallback(
-                sessionID: approvalSessionID,
-                text: "Implement the plan.",
-                parentVisible: approvalSessionID != currentSessionID
-            )
+            if let requestID = surface.approvalRequestID, let optionID = surface.approveOptionID {
+                try await streams.answer(
+                    sessionID: approvalSessionID,
+                    request: InteractiveResponseRequest(
+                        requestID: requestID,
+                        optionID: optionID,
+                        text: nil,
+                        planRequested: nil,
+                        parentVisible: approvalSessionID != currentSessionID,
+                        answers: nil
+                    )
+                )
+            } else {
+                try await streams.sendFallback(
+                    sessionID: approvalSessionID,
+                    text: "Implement the plan.",
+                    parentVisible: approvalSessionID != currentSessionID
+                )
+            }
         } catch {
             self.error = error.localizedDescription
         }
@@ -1510,12 +1524,26 @@ private struct PlanDecisionDockCard: View {
         pending = true
         error = nil
         do {
-            try await streams.sendFallback(
-                sessionID: approvalSessionID,
-                text: text,
-                planRequested: true,
-                parentVisible: approvalSessionID != currentSessionID
-            )
+            if let requestID = surface.approvalRequestID {
+                try await streams.answer(
+                    sessionID: approvalSessionID,
+                    request: InteractiveResponseRequest(
+                        requestID: requestID,
+                        optionID: surface.clarifyOptionID,
+                        text: text,
+                        planRequested: true,
+                        parentVisible: approvalSessionID != currentSessionID,
+                        answers: nil
+                    )
+                )
+            } else {
+                try await streams.sendFallback(
+                    sessionID: approvalSessionID,
+                    text: text,
+                    planRequested: true,
+                    parentVisible: approvalSessionID != currentSessionID
+                )
+            }
             clarification = ""
             clarifying = false
         } catch {

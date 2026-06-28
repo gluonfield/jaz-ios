@@ -37,7 +37,10 @@ struct EventRow: View {
 
     @ViewBuilder
     private func eventView(_ event: SessionEvent) -> some View {
-        if let permission = event.permission, event.type == "permission_request" {
+        if let permission = event.permission, event.type == "permission_request",
+           !SessionEventLogic.isPlanApprovalPermission(permission) {
+            // Plan-approval permissions fall through to the plan surface below so
+            // they render as the plan card, not a generic allow/reject prompt.
             PermissionCard(
                 event: event,
                 permission: permission,

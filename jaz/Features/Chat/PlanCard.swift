@@ -168,11 +168,25 @@ struct PlanCard: View {
         pending = true
         error = nil
         do {
-            try await streams.sendFallback(
-                sessionID: sessionID,
-                text: "Implement the plan.",
-                parentVisible: sessionID != currentSessionID
-            )
+            if let requestID = surface.approvalRequestID, let optionID = surface.approveOptionID {
+                try await streams.answer(
+                    sessionID: sessionID,
+                    request: InteractiveResponseRequest(
+                        requestID: requestID,
+                        optionID: optionID,
+                        text: nil,
+                        planRequested: nil,
+                        parentVisible: sessionID != currentSessionID,
+                        answers: nil
+                    )
+                )
+            } else {
+                try await streams.sendFallback(
+                    sessionID: sessionID,
+                    text: "Implement the plan.",
+                    parentVisible: sessionID != currentSessionID
+                )
+            }
         } catch {
             self.error = error.localizedDescription
         }
@@ -185,12 +199,26 @@ struct PlanCard: View {
         pending = true
         error = nil
         do {
-            try await streams.sendFallback(
-                sessionID: sessionID,
-                text: text,
-                planRequested: true,
-                parentVisible: sessionID != currentSessionID
-            )
+            if let requestID = surface.approvalRequestID {
+                try await streams.answer(
+                    sessionID: sessionID,
+                    request: InteractiveResponseRequest(
+                        requestID: requestID,
+                        optionID: surface.clarifyOptionID,
+                        text: text,
+                        planRequested: true,
+                        parentVisible: sessionID != currentSessionID,
+                        answers: nil
+                    )
+                )
+            } else {
+                try await streams.sendFallback(
+                    sessionID: sessionID,
+                    text: text,
+                    planRequested: true,
+                    parentVisible: sessionID != currentSessionID
+                )
+            }
             clarification = ""
         } catch {
             self.error = error.localizedDescription

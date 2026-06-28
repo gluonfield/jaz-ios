@@ -13,6 +13,12 @@ nonisolated struct PlanSurface: Hashable, Sendable {
     var entries: [PlanEntry]
     var awaitingApproval: Bool
     var approvalSessionID: String?
+    // Permission-mode approval (Claude switch_mode style): approve/clarify must be
+    // sent as an interactive-response option, not a free-text message. nil ⇒ the
+    // plain message-mode approval used by `proposed_plan` events.
+    var approvalRequestID: String? = nil
+    var approveOptionID: String? = nil
+    var clarifyOptionID: String? = nil
     var strikeCompleted: Bool
 }
 
@@ -248,6 +254,46 @@ nonisolated enum SessionEventLogic {
         approvalPlanSurface(from: event) ?? progressSurface(from: event)
     }
 
+    // Mirrors the desktop frontend: a permission whose content is the plan text and
+    // whose options include both an allow and a reject choice is a plan approval,
+    // rendered as the plan surface rather than a generic permission prompt.
+    static func isPlanApprovalPermission(_ permission: ACPPermission?) -> Bool {
+        guard let permission,
+              !normalized(permission.id).isEmpty,
+              !normalized(permission.content).isEmpty
+        else { return false }
+        let options = permission.options ?? []
+        return options.contains(where: isAllowPlanOption) && options.contains(where: isRejectPlanOption)
+    }
+
+    private static func isAllowPlanOption(_ option: ACPPermissionOption) -> Bool {
+        normalized(option.kind).hasPrefix("allow") || option.id == "bypassPermissions" || option.id == "auto"
+    }
+
+    private static func isRejectPlanOption(_ option: ACPPermissionOption) -> Bool {
+        normalized(option.kind).hasPrefix("reject") || option.id == "plan"
+    }
+
+    private static let approvePlanOptionPriority = ["bypassPermissions", "auto", "acceptEdits", "default"]
+
+    private static func preferredOption(_ options: [ACPPermissionOption], ids: [String]) -> ACPPermissionOption? {
+        for id in ids {
+            if let option = options.first(where: { $0.id == id }) { return option }
+        }
+        return nil
+    }
+
+    /// Resolve which option ids implement vs. revise the plan, matching the frontend.
+    static func planApprovalOptionIDs(_ permission: ACPPermission) -> (approve: String, clarify: String?)? {
+        let options = permission.options ?? []
+        guard let approve = preferredOption(options, ids: approvePlanOptionPriority)
+            ?? options.first(where: { normalized($0.kind).hasPrefix("allow") })
+        else { return nil }
+        let clarify = preferredOption(options, ids: ["plan"])
+            ?? options.first(where: { normalized($0.kind).hasPrefix("reject") })
+        return (approve.id, clarify?.id)
+    }
+
     static func approvalPlanSurface(from event: SessionEvent) -> PlanSurface? {
         if event.type == "proposed_plan", let plan = event.plan {
             let awaiting = plan.awaitingApproval == true
@@ -258,6 +304,23 @@ nonisolated enum SessionEventLogic {
                 entries: plan.plan ?? [],
                 awaitingApproval: awaiting,
                 approvalSessionID: awaiting ? event.sessionID : nil,
+                strikeCompleted: false
+            )
+        }
+        if event.type == "permission_request",
+           let permission = event.permission,
+           isPlanApprovalPermission(permission),
+           let approval = planApprovalOptionIDs(permission) {
+            return PlanSurface(
+                key: "approval_plan_permission:\(permission.id)",
+                title: "Proposed plan",
+                explanation: permission.content,
+                entries: [],
+                awaitingApproval: true,
+                approvalSessionID: event.sessionID,
+                approvalRequestID: permission.id,
+                approveOptionID: approval.approve,
+                clarifyOptionID: approval.clarify,
                 strikeCompleted: false
             )
         }
