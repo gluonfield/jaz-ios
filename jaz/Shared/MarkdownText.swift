@@ -1056,42 +1056,19 @@ private struct MarkdownProseText: View {
     var findHighlight: TextFindHighlight?
     var onOpenFileReference: (FileReference) -> Void
     var onOpenWebURL: (URL) -> Void
-    @State private var latexHeight: CGFloat = 34
+    @State private var latexReady = false
     @State private var latexError: String?
 
     var body: some View {
         let source = linkedSource
-        Group {
-            if latexError == nil, Self.containsInlineLatex(source) {
-                MarkdownLatexWebView(
-                    document: MarkdownLatexDocument.markdownProse(
-                        source: source,
-                        fontSize: fontSize,
-                        fontWeight: cssFontWeight,
-                        textAlignment: textAlignment,
-                        colorScheme: colorScheme
-                    ),
-                    scrollEnabled: false,
-                    onOpenURL: openURLFromWebView,
-                    onHeightChange: { height in
-                        let clamped = clampLatexHeight(height, minimum: 22, maximum: 520)
-                        if abs(latexHeight - clamped) > 1 {
-                            latexHeight = clamped
-                        }
-                    },
-                    onError: { error in
-                        latexError = error
-                    }
-                )
-                .frame(height: latexHeight)
-                .frame(maxWidth: .infinity, alignment: frameAlignment)
-            } else {
-                nativeText
-            }
-        }
-        .onChange(of: source) { _, _ in
-            latexHeight = 34
-            latexError = nil
+        if latexError == nil, Self.containsInlineLatex(source) {
+            stableLatexOverlay(source)
+                .onChange(of: source) { _, _ in
+                    latexReady = false
+                    latexError = nil
+                }
+        } else {
+            nativeText
         }
     }
 
@@ -1164,6 +1141,37 @@ private struct MarkdownProseText: View {
                 }
                 return .systemAction
             })
+    }
+
+    private func stableLatexOverlay(_ source: String) -> some View {
+        nativeText
+            // The native text owns layout from the first render. MathJax only
+            // paints over it once ready, so script load does not move the thread.
+            .opacity(latexReady ? 0 : 1)
+            .overlay(alignment: .topLeading) {
+                GeometryReader { proxy in
+                    MarkdownLatexWebView(
+                        document: MarkdownLatexDocument.markdownProse(
+                            source: source,
+                            fontSize: fontSize,
+                            fontWeight: cssFontWeight,
+                            textAlignment: textAlignment,
+                            colorScheme: colorScheme
+                        ),
+                        scrollEnabled: false,
+                        onOpenURL: openURLFromWebView,
+                        onHeightChange: { _ in
+                            latexReady = true
+                        },
+                        onError: { error in
+                            latexError = error
+                        }
+                    )
+                    .frame(width: proxy.size.width, height: proxy.size.height)
+                    .opacity(latexReady ? 1 : 0)
+                }
+                .allowsHitTesting(latexReady)
+            }
     }
 
     private var cssFontWeight: Int {
@@ -1667,52 +1675,51 @@ private struct MarkdownMathBlock: View {
 
     var expression: String
     var findHighlight: TextFindHighlight?
-    @State private var latexHeight: CGFloat = 54
+    @State private var latexReady = false
     @State private var latexError: String?
 
     var body: some View {
-        Group {
+        ZStack(alignment: .topLeading) {
+            ScrollView(.horizontal) {
+                Text(renderedExpression)
+                    .textSelection(.enabled)
+                    .padding(.vertical, 4)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .opacity(latexReady ? 0 : 1)
+
             if latexError == nil {
-                MarkdownLatexWebView(
-                    document: MarkdownLatexDocument.displayMath(
-                        expression: expression,
-                        colorScheme: colorScheme
-                    ),
-                    scrollEnabled: true,
-                    onHeightChange: { height in
-                        let clamped = clampLatexHeight(height, minimum: 32, maximum: 320)
-                        if abs(latexHeight - clamped) > 1 {
-                            latexHeight = clamped
+                GeometryReader { proxy in
+                    MarkdownLatexWebView(
+                        document: MarkdownLatexDocument.displayMath(
+                            expression: expression,
+                            colorScheme: colorScheme
+                        ),
+                        scrollEnabled: true,
+                        onHeightChange: { _ in
+                            latexReady = true
+                        },
+                        onError: { error in
+                            latexError = error
                         }
-                    },
-                    onError: { error in
-                        latexError = error
-                    }
-                )
-                .frame(height: latexHeight)
-            } else {
-                ScrollView(.horizontal) {
-                    Text(renderedExpression)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    )
+                    .frame(width: proxy.size.width, height: displayHeight)
+                    .opacity(latexReady ? 1 : 0)
                 }
+                .allowsHitTesting(latexReady)
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
+        .frame(height: displayHeight)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: JazTheme.radiusControl, style: .continuous)
-                .fill(JazTheme.surface)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: JazTheme.radiusControl, style: .continuous)
-                .strokeBorder(JazTheme.border, lineWidth: 0.5)
-        )
         .onChange(of: expression) { _, _ in
-            latexHeight = 54
+            latexReady = false
             latexError = nil
         }
+    }
+
+    private var displayHeight: CGFloat {
+        let lineCount = max(1, expression.components(separatedBy: .newlines).count)
+        return min(180, max(44, CGFloat(lineCount) * 24 + 20))
     }
 
     private var renderedExpression: AttributedString {

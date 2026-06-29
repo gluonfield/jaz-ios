@@ -4,11 +4,6 @@ import WebKit
 
 private let markdownLatexHandler = "jazMarkdownLatex"
 
-func clampLatexHeight(_ height: CGFloat, minimum: CGFloat, maximum: CGFloat) -> CGFloat {
-    guard height.isFinite else { return minimum }
-    return min(maximum, max(minimum, height.rounded(.up)))
-}
-
 struct MarkdownLatexWebView: UIViewRepresentable {
     var document: String
     var scrollEnabled = false
