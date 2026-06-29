@@ -113,6 +113,12 @@ enum SessionGrouping {
         return ordered
     }
 
+    /// Stable pinned-first ordering for the flat (sort-by-date) list: pinned
+    /// threads move to the top while each partition keeps its existing date order.
+    static func pinnedFirst(_ items: [SessionListItem]) -> [SessionListItem] {
+        items.filter { $0.session.pinned == true } + items.filter { $0.session.pinned != true }
+    }
+
     static func displaySections(
         from items: [SessionListItem],
         projects: [Project],

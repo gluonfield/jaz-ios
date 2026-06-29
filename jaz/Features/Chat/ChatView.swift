@@ -46,6 +46,9 @@ struct ChatView: View {
     @State private var contextFileReference: FileReference?
     @State private var contextPreviewURL: URL?
     @State private var transcriptNearBottom = true
+    // Gates transcript visibility until the initial scroll-to-bottom settles, so
+    // opening a thread doesn't flash the top of the content before it jumps down.
+    @State private var transcriptReady = false
     @State private var showScrollToBottom = false
     @State private var voiceMode = false
     @State private var timelineCache = ChatTimelineCache()
@@ -195,6 +198,7 @@ struct ChatView: View {
             contextFileReference = nil
             contextPreviewURL = nil
             transcriptNearBottom = true
+            transcriptReady = false
             showScrollToBottom = false
             voiceMode = false
             pendingMessageFocus = nil
@@ -643,6 +647,7 @@ struct ChatView: View {
             if let request = timelineRequest(for: detail),
                let entry = timelineEntryToDisplay(for: request) {
                 transcript(detail, entry: entry)
+                    .id(sessionID)
             } else {
                 TimelinePreparingView(message: loading ? "Refreshing thread" : loadingPhase)
             }
@@ -812,8 +817,12 @@ struct ChatView: View {
                     showScrollToBottom = !isNearBottom && !findActive
                 }
                 // Mask the transcript only — the scroll-to-bottom button below is
-                // a ZStack sibling and must stay crisp.
-                .jazScrollEdgeFade(top: 104)
+                // a ZStack sibling and must stay crisp. The bottom fade is small so
+                // it dissolves content into the composer / home-indicator safe area
+                // without reaching the latest message resting at the composer top.
+                .jazScrollEdgeFade(top: 104, bottom: 72)
+                .opacity(transcriptReady ? 1 : 0)
+                .allowsHitTesting(transcriptReady)
 
                 let scrollButtonVisible = showScrollToBottom && !findActive
                 Button {
@@ -850,6 +859,7 @@ struct ChatView: View {
                 if !focusPendingMessageIfPossible(proxy: proxy, entry: entry, grouped: grouped) {
                     scrollToBottom(proxy, animated: false, retry: true)
                 }
+                revealTranscript()
             }
             .onChange(of: grouped) { _, isGrouped in
                 visibleHistoryCount = isGrouped ? initialVisibleTurns : initialVisibleItems
@@ -1038,6 +1048,21 @@ struct ChatView: View {
         }
         if retry {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: action)
+        }
+    }
+
+    /// Reveal the transcript once the initial scroll-to-bottom has settled (just
+    /// after the `scrollToBottom` retry), so the first paint is already at the
+    /// bottom rather than flashing the top and visibly jumping down.
+    private func revealTranscript() {
+        guard !transcriptReady else { return }
+        let target = sessionID
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+            // Ignore a stale reveal from a thread we've since navigated away from.
+            guard sessionID == target, !transcriptReady else { return }
+            withAnimation(.easeOut(duration: 0.12)) {
+                transcriptReady = true
+            }
         }
     }
 
@@ -1956,12 +1981,6 @@ private struct WorkSectionView: View {
                                 .id(item.id)
                         }
                     }
-                }
-                .padding(.leading, 14)
-                .overlay(alignment: .leading) {
-                    Rectangle()
-                        .fill(JazTheme.border)
-                        .frame(width: 1)
                 }
                 .transition(.opacity)
             }

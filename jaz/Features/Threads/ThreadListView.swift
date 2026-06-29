@@ -35,6 +35,7 @@ struct ThreadListView: View {
     @State private var expandedSections: Set<String> = []
     @State private var showArchivedThreads = false
     @State private var searchQuery = ""
+    @AppStorage("threadsSortByProject") private var sortByProject = true
 
     private var trimmedQuery: String { searchQuery.trimmed }
     private var searching: Bool { !trimmedQuery.isEmpty }
@@ -128,12 +129,15 @@ struct ThreadListView: View {
             .accessibilityLabel("Open menu")
         }
         ToolbarItem(placement: .topBarTrailing) {
-            Button {
-                showArchivedThreads = true
+            Menu {
+                Picker("Sort threads", selection: $sortByProject) {
+                    Text("Sort by Project").tag(true)
+                    Text("Sort by Date").tag(false)
+                }
             } label: {
-                Image(systemName: "archivebox")
+                Image(systemName: "arrow.up.arrow.down")
             }
-            .accessibilityLabel("Archived threads")
+            .accessibilityLabel("Sort threads")
         }
     }
 
@@ -185,7 +189,7 @@ struct ThreadListView: View {
                 .buttonStyle(.plain)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else {
+        } else if sortByProject {
             ScrollView {
                 let sections = displaySections
                 let shortcutByID = threadShortcutMap(for: sections.flatMap(\.items))
@@ -210,6 +214,21 @@ struct ThreadListView: View {
                 .padding(.vertical, 4)
             }
             .scrollDismissesKeyboard(.interactively)
+        } else {
+            ScrollView {
+                // Date order with pinned threads floated to the top (marked with a
+                // pin icon since there's no "Pinned" section header here). No outer
+                // horizontal padding: ThreadRow already insets its content 14pt, so
+                // this matches the grouped rows' left alignment exactly.
+                let items = SessionGrouping.pinnedFirst(sessionStore.sessionItems)
+                ThreadRowList(
+                    items: items,
+                    shortcuts: threadShortcutMap(for: items),
+                    showsPinIcon: true
+                )
+                .padding(.vertical, 4)
+            }
+            .scrollDismissesKeyboard(.interactively)
         }
     }
 
@@ -230,22 +249,11 @@ struct ThreadListView: View {
                     )
                 }
             } else {
-                let items = searchListItems
-                LazyVStack(alignment: .leading, spacing: 5) {
-                    ForEach(items) { item in
-                        ThreadRow(
-                            item: item,
-                            selected: navigation.selectedSessionID == item.session.id,
-                            shortcutIndex: nil
-                        ) {
-                            navigation.selectSession(item.session.id)
-                        }
-                    }
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 14)
-                .frame(maxWidth: 680, alignment: .leading)
-                .frame(maxWidth: .infinity, alignment: .center)
+                ThreadRowList(items: searchListItems)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 14)
+                    .frame(maxWidth: 680, alignment: .leading)
+                    .frame(maxWidth: .infinity, alignment: .center)
             }
         }
         .scrollDismissesKeyboard(.interactively)
@@ -423,22 +431,11 @@ struct AllThreadsView: View {
         } else {
             ScrollView {
                 let items = sessionStore.sessionItems
-                let shortcutByID = threadShortcutMap(for: items)
-                LazyVStack(alignment: .leading, spacing: 5) {
-                    ForEach(items) { item in
-                        ThreadRow(
-                            item: item,
-                            selected: navigation.selectedSessionID == item.session.id,
-                            shortcutIndex: shortcutByID[item.session.id]
-                        ) {
-                            navigation.selectSession(item.session.id)
-                        }
-                    }
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 14)
-                .frame(maxWidth: 680, alignment: .leading)
-                .frame(maxWidth: .infinity, alignment: .center)
+                ThreadRowList(items: items, shortcuts: threadShortcutMap(for: items))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 14)
+                    .frame(maxWidth: 680, alignment: .leading)
+                    .frame(maxWidth: .infinity, alignment: .center)
             }
             .refreshable {
                 await sessionStore.refreshSessions()
@@ -538,6 +535,30 @@ private struct ThreadSectionView: View {
     }
 }
 
+/// Flat list of thread rows shared by the ungrouped list, search results, and
+/// the All-threads view — they differ only in their outer scroll/padding/frame.
+private struct ThreadRowList: View {
+    @Environment(NavigationStore.self) private var navigation
+    var items: [SessionListItem]
+    var shortcuts: [String: Int] = [:]
+    var showsPinIcon = false
+
+    var body: some View {
+        LazyVStack(alignment: .leading, spacing: 5) {
+            ForEach(items) { item in
+                ThreadRow(
+                    item: item,
+                    selected: navigation.selectedSessionID == item.session.id,
+                    shortcutIndex: shortcuts[item.session.id],
+                    showsPinIcon: showsPinIcon
+                ) {
+                    navigation.selectSession(item.session.id)
+                }
+            }
+        }
+    }
+}
+
 private struct ThreadRow: View {
     @Environment(SessionStore.self) private var sessionStore
     @Environment(NavigationStore.self) private var navigation
@@ -546,6 +567,7 @@ private struct ThreadRow: View {
     var item: SessionListItem
     var selected: Bool
     var shortcutIndex: Int?
+    var showsPinIcon = false
     var action: () -> Void
 
     @State private var busy = false
@@ -603,6 +625,12 @@ private struct ThreadRow: View {
                             updatedAt: item.session.updatedAt,
                             lastActivityAt: item.session.lastAttentionAt
                         )
+                    }
+                    if showsPinIcon, item.session.pinned == true {
+                        Image(systemName: "pin.fill")
+                            .font(.jazSystem(10, weight: .semibold))
+                            .foregroundStyle(JazTheme.ink3)
+                            .accessibilityLabel("Pinned")
                     }
                     Text(item.session.displayTitle)
                         .font(.jazSystem(16, weight: .regular))

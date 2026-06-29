@@ -263,12 +263,6 @@ private struct ChildAgentMessage: View {
                 onOpenWebURL: onOpenWebURL
             )
         }
-        .padding(.leading, 10)
-        .overlay(alignment: .leading) {
-            Rectangle()
-                .fill(JazTheme.border)
-                .frame(width: 1)
-        }
     }
 }
 
