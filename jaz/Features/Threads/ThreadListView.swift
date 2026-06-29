@@ -11,24 +11,25 @@ private struct FeedToolbarButton: View {
     var count: Int
 
     var body: some View {
-        ZStack(alignment: .topTrailing) {
-            Image(systemName: "tray.full")
-                .font(.jazSystem(15, weight: .semibold))
-                .foregroundStyle(JazTheme.ink)
-                .frame(width: 34, height: 34)
-
-            if count > 0 {
-                Text(count > 99 ? "99+" : "\(count)")
-                    .font(JazFont.mono(9, weight: .semibold))
-                    .foregroundStyle(JazTheme.onPrimary)
-                    .padding(.horizontal, 4)
-                    .frame(minWidth: 16, minHeight: 16)
-                    .background(Capsule().fill(JazTheme.primary))
-                    .offset(x: 8, y: -4)
-                    .accessibilityHidden(true)
+        Image(systemName: "bell")
+            .font(.jazSystem(16, weight: .semibold))
+            .foregroundStyle(JazTheme.ink)
+            .frame(width: 44, height: 40)
+            .overlay(alignment: .topTrailing) {
+                if count > 0 {
+                    Text(count > 99 ? "99+" : "\(count)")
+                        .font(JazFont.mono(8, weight: .semibold))
+                        .foregroundStyle(JazTheme.onPrimary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .padding(.horizontal, 4)
+                        .frame(minWidth: 15, minHeight: 15)
+                        .background(Capsule().fill(JazTheme.primary))
+                        .padding(.top, 1)
+                        .padding(.trailing, 1)
+                        .accessibilityHidden(true)
+                }
             }
-        }
-        .frame(width: 44, height: 36)
         .contentShape(Rectangle())
     }
 }
