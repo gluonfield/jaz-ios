@@ -677,6 +677,7 @@ struct ChatView: View {
         let livenessUpdatedAtDate = detail.sessionUpdated?.date ?? ISODate.parse(detail.session.updatedAt)
         let livenessLastActivityDate = livenessLastActivity?.date
         let showsLivenessTail = grouped && running && !(liveTurn != nil && renderSeparateLiveTurn) && session != nil
+        let shouldOpenAtBottom = running || liveTurn != nil || renderSeparateLiveTurn
 
         return ScrollViewReader { proxy in
             ZStack(alignment: .bottom) {
@@ -787,7 +788,7 @@ struct ChatView: View {
                     .padding(.bottom, bottomPadding)
                     .frame(maxWidth: .infinity)
                 }
-                .defaultScrollAnchor(.bottom)
+                .defaultScrollAnchor(.top, for: .alignment)
                 .scrollDismissesKeyboard(.interactively)
                 .contentShape(Rectangle())
                 .simultaneousGesture(
@@ -841,14 +842,20 @@ struct ChatView: View {
             }
             .onAppear {
                 visibleHistoryCount = effectiveVisibleCount
-                if !focusPendingMessageIfPossible(proxy: proxy, entry: entry, grouped: grouped) {
+                if focusPendingMessageIfPossible(proxy: proxy, entry: entry, grouped: grouped) {
+                    revealTranscript(afterInitialScroll: true)
+                } else if shouldOpenAtBottom {
                     scrollToBottom(proxy, animated: false, retry: true)
+                    revealTranscript(afterInitialScroll: true)
+                } else {
+                    revealTranscript(afterInitialScroll: false)
                 }
-                revealTranscript()
             }
             .onChange(of: grouped) { _, isGrouped in
                 visibleHistoryCount = isGrouped ? initialVisibleTurns : initialVisibleItems
-                scrollToBottom(proxy, animated: false, retry: true)
+                if shouldOpenAtBottom {
+                    scrollToBottom(proxy, animated: false, retry: true)
+                }
             }
             .onChange(of: historyCount) { oldCount, nextCount in
                 if nextCount > oldCount && !transcriptNearBottom && !findActive {
@@ -884,9 +891,13 @@ struct ChatView: View {
                 if focusPendingMessageIfPossible(proxy: proxy, entry: entry, grouped: grouped) {
                     return
                 }
-                if transcriptNearBottom {
-                    scrollToBottom(proxy, animated: true)
-                } else {
+                if shouldOpenAtBottom {
+                    if transcriptNearBottom {
+                        scrollToBottom(proxy, animated: true)
+                    } else {
+                        showScrollToBottom = true
+                    }
+                } else if !transcriptNearBottom {
                     showScrollToBottom = true
                 }
             }
@@ -1039,8 +1050,12 @@ struct ChatView: View {
     /// after the `scrollToBottom` retry), so the first paint is already at the
     /// bottom rather than flashing the top and visibly jumping down. Keep this
     /// instant: an entrance fade makes opening threads feel slower.
-    private func revealTranscript() {
+    private func revealTranscript(afterInitialScroll: Bool) {
         guard !transcriptReady else { return }
+        guard afterInitialScroll else {
+            transcriptReady = true
+            return
+        }
         let target = sessionID
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
             // Ignore a stale reveal from a thread we've since navigated away from.
