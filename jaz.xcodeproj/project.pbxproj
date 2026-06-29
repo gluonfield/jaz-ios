@@ -6,6 +6,10 @@
 	objectVersion = 77;
 	objects = {
 
+/* Begin PBXBuildFile section */
+		D8A000000000000000000003 /* iosMath in Frameworks */ = {isa = PBXBuildFile; productRef = D8A000000000000000002 /* iosMath */; };
+/* End PBXBuildFile section */
+
 /* Begin PBXFileReference section */
 		2AF501642FDEB9A100617E8A /* jaz.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = jaz.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
@@ -36,6 +40,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				D8A000000000000000000003 /* iosMath in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -78,6 +83,7 @@
 			);
 			name = jaz;
 			packageProductDependencies = (
+				D8A000000000000000000002 /* iosMath */,
 			);
 			productName = jaz;
 			productReference = 2AF501642FDEB9A100617E8A /* jaz.app */;
@@ -107,6 +113,9 @@
 			);
 			mainGroup = 2AF5015B2FDEB9A100617E8A;
 			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				D8A000000000000000000001 /* XCRemoteSwiftPackageReference "iosMath" */,
+			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 2AF501652FDEB9A100617E8A /* Products */;
 			projectDirPath = "";
@@ -346,6 +355,25 @@
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		D8A000000000000000000001 /* XCRemoteSwiftPackageReference "iosMath" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/kostub/iosMath.git";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 2.3.1;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		D8A000000000000000000002 /* iosMath */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = D8A000000000000000000001 /* XCRemoteSwiftPackageReference "iosMath" */;
+			productName = iosMath;
+		};
+/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = 2AF5015C2FDEB9A100617E8A /* Project object */;
 }

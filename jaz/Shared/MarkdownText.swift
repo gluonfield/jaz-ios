@@ -25,7 +25,7 @@ struct MarkdownText: View {
                 case let .code(language, value):
                     MarkdownCodeBlock(language: language, code: value, findHighlight: findHighlight)
                 case let .math(value):
-                    MarkdownMathBlock(expression: value, findHighlight: findHighlight)
+                    MarkdownMathBlock(expression: value)
                 case let .heading(level, value):
                     MarkdownHeading(
                         level: level,
@@ -1045,7 +1045,6 @@ private enum MarkdownBlockParser {
 
 private struct MarkdownProseText: View {
     @Environment(SkillCatalogStore.self) private var skillCatalog
-    @Environment(\.colorScheme) private var colorScheme
 
     var text: String
     var fontSize: CGFloat
@@ -1056,20 +1055,9 @@ private struct MarkdownProseText: View {
     var findHighlight: TextFindHighlight?
     var onOpenFileReference: (FileReference) -> Void
     var onOpenWebURL: (URL) -> Void
-    @State private var latexReady = false
-    @State private var latexError: String?
 
     var body: some View {
-        let source = linkedSource
-        if latexError == nil, Self.containsInlineLatex(source) {
-            stableLatexOverlay(source)
-                .onChange(of: source) { _, _ in
-                    latexReady = false
-                    latexError = nil
-                }
-        } else {
-            nativeText
-        }
+        nativeText
     }
 
     private var attributed: AttributedString {
@@ -1143,54 +1131,6 @@ private struct MarkdownProseText: View {
             })
     }
 
-    private func stableLatexOverlay(_ source: String) -> some View {
-        nativeText
-            // The native text owns layout from the first render. MathJax only
-            // paints over it once ready, so script load does not move the thread.
-            .opacity(latexReady ? 0 : 1)
-            .overlay(alignment: .topLeading) {
-                GeometryReader { proxy in
-                    MarkdownLatexWebView(
-                        document: MarkdownLatexDocument.markdownProse(
-                            source: source,
-                            fontSize: fontSize,
-                            fontWeight: cssFontWeight,
-                            textAlignment: textAlignment,
-                            colorScheme: colorScheme
-                        ),
-                        scrollEnabled: false,
-                        onOpenURL: openURLFromWebView,
-                        onHeightChange: { _ in
-                            latexReady = true
-                        },
-                        onError: { error in
-                            latexError = error
-                        }
-                    )
-                    .frame(width: proxy.size.width, height: proxy.size.height)
-                    .opacity(latexReady ? 1 : 0)
-                }
-                .allowsHitTesting(latexReady)
-            }
-    }
-
-    private var cssFontWeight: Int {
-        switch weight {
-        case .black, .heavy, .bold:
-            return 700
-        case .semibold:
-            return 600
-        case .medium:
-            return 500
-        default:
-            return 400
-        }
-    }
-
-    private func openURLFromWebView(_ url: URL) {
-        _ = openURL(url)
-    }
-
     private func openURL(_ url: URL) -> Bool {
         if let reference = FileReferenceParser.reference(from: url) {
             onOpenFileReference(reference)
@@ -1205,10 +1145,6 @@ private struct MarkdownProseText: View {
             return true
         }
         return false
-    }
-
-    private static func containsInlineLatex(_ source: String) -> Bool {
-        source.contains("\\(") && source.contains("\\)")
     }
 
     private func linkifyKnownSkills(_ source: String, sortedSkills: [SkillInfo]) -> String {
@@ -1671,63 +1607,18 @@ private let markdownImageOutlineColor = Color(uiColor: UIColor { trait in
 })
 
 private struct MarkdownMathBlock: View {
-    @Environment(\.colorScheme) private var colorScheme
-
     var expression: String
-    var findHighlight: TextFindHighlight?
-    @State private var latexReady = false
-    @State private var latexError: String?
 
     var body: some View {
-        ZStack(alignment: .topLeading) {
-            ScrollView(.horizontal) {
-                Text(renderedExpression)
-                    .textSelection(.enabled)
-                    .padding(.vertical, 4)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .opacity(latexReady ? 0 : 1)
-
-            if latexError == nil {
-                GeometryReader { proxy in
-                    MarkdownLatexWebView(
-                        document: MarkdownLatexDocument.displayMath(
-                            expression: expression,
-                            colorScheme: colorScheme
-                        ),
-                        scrollEnabled: true,
-                        onHeightChange: { _ in
-                            latexReady = true
-                        },
-                        onError: { error in
-                            latexError = error
-                        }
-                    )
-                    .frame(width: proxy.size.width, height: displayHeight)
-                    .opacity(latexReady ? 1 : 0)
-                }
-                .allowsHitTesting(latexReady)
-            }
+        ScrollView(.horizontal) {
+            NativeLatexText(
+                latex: expression,
+                fontSize: 18,
+                textColor: JazTheme.ink
+            )
+            .padding(.vertical, 3)
         }
-        .frame(height: displayHeight)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .onChange(of: expression) { _, _ in
-            latexReady = false
-            latexError = nil
-        }
-    }
-
-    private var displayHeight: CGFloat {
-        let lineCount = max(1, expression.components(separatedBy: .newlines).count)
-        return min(180, max(44, CGFloat(lineCount) * 24 + 20))
-    }
-
-    private var renderedExpression: AttributedString {
-        var attributed = AttributedString(expression.isEmpty ? " " : expression)
-        attributed.font = JazFont.mono(13, weight: .medium)
-        attributed.foregroundColor = JazTheme.ink
-        TextFindHighlighter.apply(to: &attributed, highlight: findHighlight)
-        return attributed
     }
 }
 
