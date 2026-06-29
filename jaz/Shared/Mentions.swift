@@ -50,9 +50,7 @@ enum TextFindHighlighter {
             let activeOccurrence = highlight.activeOccurrence
             let globalOccurrence = highlight.occurrenceOffset + occurrence
             let isActive = highlight.active && (activeOccurrence == nil || activeOccurrence == globalOccurrence)
-            attributed[range].backgroundColor = isActive
-                ? JazTheme.accent.opacity(0.52)
-                : JazTheme.accentSoft.opacity(0.78)
+            attributed[range].backgroundColor = backgroundColor(active: isActive)
             occurrence += 1
             cursor = range.upperBound
         }
@@ -65,6 +63,18 @@ enum TextFindHighlighter {
 
     static func contains(in text: String, highlight: TextFindHighlight?) -> Bool {
         occurrenceCount(in: text, highlight: highlight) > 0
+    }
+
+    static func backgroundColor(in text: String, highlight: TextFindHighlight?) -> Color? {
+        guard let highlight else { return nil }
+        let count = occurrenceCount(in: text, highlight: highlight)
+        guard count > 0 else { return nil }
+        guard highlight.active else { return backgroundColor(active: false) }
+        guard let activeOccurrence = highlight.activeOccurrence else {
+            return backgroundColor(active: true)
+        }
+        let localOccurrence = activeOccurrence - highlight.occurrenceOffset
+        return backgroundColor(active: (0..<count).contains(localOccurrence))
     }
 
     static func occurrenceCount(in text: String, query: String) -> Int {
@@ -83,6 +93,12 @@ enum TextFindHighlighter {
             cursor = range.upperBound
         }
         return count
+    }
+
+    private static func backgroundColor(active: Bool) -> Color {
+        active
+            ? JazTheme.accent.opacity(0.52)
+            : JazTheme.accentSoft.opacity(0.78)
     }
 }
 

@@ -12,18 +12,18 @@ struct MarkdownInlineContent {
         findHighlight: TextFindHighlight?
     ) -> MarkdownInlineContent {
         var containsMath = false
-        let rows = source
-            .components(separatedBy: .newlines)
-            .map { row in
-                rowRuns(
-                    in: row,
-                    fontSize: fontSize,
-                    weight: weight,
-                    foreground: foreground,
-                    findHighlight: findHighlight,
-                    containsMath: &containsMath
-                )
-            }
+        var highlightCursor = MarkdownInlineHighlightCursor(findHighlight: findHighlight)
+        var rows: [[MarkdownInlineFlowRun]] = []
+        for row in source.components(separatedBy: .newlines) {
+            rows.append(rowRuns(
+                in: row,
+                fontSize: fontSize,
+                weight: weight,
+                foreground: foreground,
+                highlightCursor: &highlightCursor,
+                containsMath: &containsMath
+            ))
+        }
         return MarkdownInlineContent(rows: rows, containsMath: containsMath)
     }
 
@@ -32,7 +32,7 @@ struct MarkdownInlineContent {
         fontSize: CGFloat,
         weight: Font.Weight,
         foreground: Color,
-        findHighlight: TextFindHighlight?,
+        highlightCursor: inout MarkdownInlineHighlightCursor,
         containsMath: inout Bool
     ) -> [MarkdownInlineFlowRun] {
         var runs: [MarkdownInlineFlowRun] = []
@@ -51,7 +51,7 @@ struct MarkdownInlineContent {
         for segment in MentionCodec.decode(source) {
             if segment.mention != nil {
                 var mention = MentionTextStyle.attributedToken(segment.text, fontSize: fontSize)
-                TextFindHighlighter.apply(to: &mention, highlight: findHighlight)
+                TextFindHighlighter.apply(to: &mention, highlight: highlightCursor.highlight(for: segment.text))
                 appendText(mention)
                 continue
             }
@@ -59,14 +59,15 @@ struct MarkdownInlineContent {
             for inline in InlineMathSegmenter.parse(segment.text) {
                 if inline.isMath {
                     containsMath = true
-                    append(.math(inline.text, findHighlight))
+                    append(.math(inline.text, highlightCursor.highlight(for: inline.text)))
                 } else {
+                    let inlineHighlight = highlightCursor.highlight(for: inline.text)
                     for token in MarkdownInlineStyle.attributedTokens(
                         inline.text,
                         fontSize: fontSize,
                         weight: weight,
                         foreground: foreground,
-                        findHighlight: findHighlight
+                        findHighlight: inlineHighlight
                     ) {
                         appendText(token)
                     }
@@ -75,6 +76,18 @@ struct MarkdownInlineContent {
         }
 
         return runs
+    }
+}
+
+private struct MarkdownInlineHighlightCursor {
+    var findHighlight: TextFindHighlight?
+    var occurrenceOffset = 0
+
+    mutating func highlight(for text: String) -> TextFindHighlight? {
+        defer {
+            occurrenceOffset += TextFindHighlighter.occurrenceCount(in: text, highlight: findHighlight)
+        }
+        return findHighlight?.offset(by: occurrenceOffset)
     }
 }
 
