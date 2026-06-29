@@ -338,10 +338,7 @@ struct MentionText: View {
             if segment.mention != nil {
                 value += MentionTextStyle.attributedToken(segment.text, fontSize: fontSize)
             } else {
-                var attributed = AttributedString(segment.text)
-                attributed.font = JazFont.ui(fontSize)
-                attributed.foregroundColor = JazTheme.ink
-                value += attributed
+                value += MarkdownInlineStyle.attributedString(segment.text, fontSize: fontSize)
             }
         }
         TextFindHighlighter.apply(to: &value, highlight: findHighlight)
