@@ -216,11 +216,9 @@ struct ThreadListView: View {
             .scrollDismissesKeyboard(.interactively)
         } else {
             ScrollView {
-                // Date order with pinned threads floated to the top (marked with a
-                // pin icon since there's no "Pinned" section header here). No outer
-                // horizontal padding: ThreadRow already insets its content 14pt, so
-                // this matches the grouped rows' left alignment exactly.
-                let items = SessionGrouping.pinnedFirst(sessionStore.sessionItems)
+                // No outer horizontal padding: ThreadRow already insets its content
+                // 14pt, so this matches the grouped rows' left alignment exactly.
+                let items = sessionStore.sessionItems
                 ThreadRowList(
                     items: items,
                     shortcuts: threadShortcutMap(for: items),
