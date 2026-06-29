@@ -59,7 +59,12 @@ struct MarkdownInlineContent {
             for inline in InlineMathSegmenter.parse(segment.text) {
                 if inline.isMath {
                     containsMath = true
-                    append(.math(inline.text, highlightCursor.highlight(for: inline.text)))
+                    append(.math(MarkdownInlineMathRun(
+                        expression: inline.text,
+                        fontSize: fontSize,
+                        foreground: foreground,
+                        findHighlight: highlightCursor.highlight(for: inline.text)
+                    )))
                 } else {
                     let inlineHighlight = highlightCursor.highlight(for: inline.text)
                     for token in MarkdownInlineStyle.attributedTokens(
@@ -145,11 +150,18 @@ private enum InlineMathSegmenter {
 private struct MarkdownInlineFlowRun: Identifiable {
     enum Kind {
         case text(AttributedString)
-        case math(String, TextFindHighlight?)
+        case math(MarkdownInlineMathRun)
     }
 
     var id: Int
     var kind: Kind
+}
+
+private struct MarkdownInlineMathRun {
+    var expression: String
+    var fontSize: CGFloat
+    var foreground: Color
+    var findHighlight: TextFindHighlight?
 }
 
 struct MarkdownInlineFlowText: View {
@@ -188,21 +200,24 @@ struct MarkdownInlineFlowText: View {
         case let .text(attributed):
             Text(attributed)
                 .lineSpacing(4)
-        case let .math(expression, findHighlight):
+        case let .math(math):
             NativeLatexText(
-                latex: expression,
-                fontSize: 16,
+                latex: math.expression,
+                fontSize: math.fontSize,
                 mode: .inline,
-                textColor: JazTheme.ink
+                textColor: math.foreground
             )
             .padding(.horizontal, 1)
             .background {
-                if let highlightColor = markdownMathHighlightColor(expression: expression, findHighlight: findHighlight) {
+                if let highlightColor = markdownMathHighlightColor(
+                    expression: math.expression,
+                    findHighlight: math.findHighlight
+                ) {
                     RoundedRectangle(cornerRadius: 3, style: .continuous)
                         .fill(highlightColor)
                 }
             }
-            .accessibilityLabel(expression)
+            .accessibilityLabel(math.expression)
         }
     }
 }
