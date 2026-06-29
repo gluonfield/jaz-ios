@@ -1691,7 +1691,8 @@ private struct MarkdownMathBlock: View {
             }
             .accessibilityLabel(expression)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .defaultScrollAnchor(.center, for: .alignment)
+        .frame(maxWidth: .infinity, alignment: .center)
     }
 }
 
