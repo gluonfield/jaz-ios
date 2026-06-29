@@ -3,7 +3,6 @@ import SwiftUI
 struct FeedView: View {
     @Environment(FeedStore.self) private var feedStore
     @Environment(SessionStore.self) private var sessionStore
-    @Environment(StreamCoordinator.self) private var streams
     @Environment(NavigationStore.self) private var navigation
 
     @State private var expandedID: String?
@@ -69,7 +68,6 @@ struct FeedView: View {
                             detail: detail,
                             detailError: sessionStore.detailErrors[item.id],
                             loadingDetail: expanded && detail == nil && sessionStore.detailErrors[item.id] == nil,
-                            running: isRunning(detail),
                             fileRoot: fileRoot(for: detail?.session),
                             onToggle: { toggle(item.id) },
                             onOpenThread: { navigation.selectSession(item.id) },
@@ -79,7 +77,6 @@ struct FeedView: View {
                             onSend: { text, planRequested, attachments in
                                 sendReply(
                                     sessionID: item.id,
-                                    running: isRunning(detail),
                                     text: text,
                                     planRequested: planRequested,
                                     attachments: attachments
@@ -145,7 +142,6 @@ struct FeedView: View {
 
     private func sendReply(
         sessionID: String,
-        running: Bool,
         text: String,
         planRequested: Bool,
         attachments: [AttachmentUpload]
@@ -156,32 +152,17 @@ struct FeedView: View {
                 return
             }
 
-            if running {
-                actionError = await sessionStore.queuePrompt(
-                    sessionID: sessionID,
-                    text: text,
-                    planRequested: planRequested,
-                    attachments: attachments
-                )
-            } else {
-                streams.sendMessage(
-                    sessionID: sessionID,
-                    text: text,
-                    planRequested: planRequested,
-                    attachments: attachments
-                )
-            }
+            actionError = await sessionStore.queuePrompt(
+                sessionID: sessionID,
+                text: text,
+                planRequested: planRequested,
+                attachments: attachments
+            )
 
             if expandedID == sessionID {
                 expandedID = nil
             }
         }
-    }
-
-    private func isRunning(_ detail: ThreadDetail?) -> Bool {
-        let status = detail?.session.status.trimmed.lowercased() ?? ""
-        let acpState = detail?.acpState?.trimmed.lowercased() ?? ""
-        return status == "running" || acpState == "running" || acpState == "starting"
     }
 
     private func fileRoot(for session: JazSession?) -> String? {
@@ -202,7 +183,6 @@ private struct FeedThreadRow: View {
     var detail: ThreadDetail?
     var detailError: String?
     var loadingDetail: Bool
-    var running: Bool
     var fileRoot: String?
     var onToggle: () -> Void
     var onOpenThread: () -> Void
@@ -324,6 +304,7 @@ private struct FeedThreadRow: View {
                                 item: item,
                                 timeline: preview.timeline,
                                 sessionID: self.item.id,
+                                onOpenThread: onOpenThread,
                                 onOpenSession: onOpenSession,
                                 onArtifactPrompt: { prompt in
                                     onSend(prompt, false, [])
@@ -336,7 +317,7 @@ private struct FeedThreadRow: View {
                 ChatComposer(
                     sessionID: item.id,
                     fileRoot: fileRoot,
-                    running: running,
+                    running: false,
                     planAvailable: true,
                     draftKey: "feed:\(item.id)",
                     horizontalPadding: 0,
@@ -433,6 +414,7 @@ private struct FeedPreviewTimelineItem: View {
     var item: TimelineItem
     var timeline: TimelineBuild
     var sessionID: String
+    var onOpenThread: () -> Void
     var onOpenSession: (String) -> Void
     var onArtifactPrompt: (String) -> Void
 
@@ -442,6 +424,8 @@ private struct FeedPreviewTimelineItem: View {
             MessageBubble(
                 message: message,
                 sessionID: sessionID,
+                onOpenFileReference: { _ in onOpenThread() },
+                onOpenWebURL: { _ in onOpenThread() },
                 onArtifactPrompt: onArtifactPrompt
             )
         case .event, .tools:
@@ -450,6 +434,8 @@ private struct FeedPreviewTimelineItem: View {
                 timeline: timeline,
                 currentSessionID: sessionID,
                 onOpenSession: onOpenSession,
+                onOpenFileReference: { _ in onOpenThread() },
+                onOpenWebURL: { _ in onOpenThread() },
                 onArtifactPrompt: onArtifactPrompt
             )
         }
