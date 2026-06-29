@@ -25,7 +25,7 @@ struct MarkdownText: View {
                 case let .code(language, value):
                     MarkdownCodeBlock(language: language, code: value, findHighlight: findHighlight)
                 case let .math(value):
-                    MarkdownMathBlock(expression: value)
+                    MarkdownMathBlock(expression: value, findHighlight: findHighlight)
                 case let .heading(level, value):
                     MarkdownHeading(
                         level: level,
@@ -226,62 +226,6 @@ private final class MarkdownAttributedCacheKey: NSObject {
         return text == other.text &&
             styleSignature == other.styleSignature &&
             skillSignature == other.skillSignature
-    }
-}
-
-enum MarkdownInlineStyle {
-    static func attributedString(
-        _ source: String,
-        fontSize: CGFloat,
-        weight: Font.Weight = .regular,
-        foreground: Color = JazTheme.ink
-    ) -> AttributedString {
-        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        var attributed = (try? AttributedString(markdown: source, options: options)) ?? AttributedString(source)
-        apply(to: &attributed, fontSize: fontSize, weight: weight, foreground: foreground)
-        return attributed
-    }
-
-    private static func apply(
-        to attributed: inout AttributedString,
-        fontSize: CGFloat,
-        weight: Font.Weight,
-        foreground: Color
-    ) {
-        let runs = attributed.runs.map { run in
-            (
-                range: run.range,
-                intent: run.inlinePresentationIntent,
-                link: run.link
-            )
-        }
-
-        for run in runs {
-            let isCode = run.intent?.contains(.code) == true
-            let isEmphasized = run.intent?.contains(.emphasized) == true
-            let isStrong = run.intent?.contains(.stronglyEmphasized) == true
-            let isStruck = run.intent?.contains(.strikethrough) == true
-
-            var font = isCode
-                ? JazFont.mono(max(10, fontSize - 1), weight: isStrong ? .semibold : .medium)
-                : JazFont.ui(fontSize, weight: isStrong ? .semibold : weight)
-            if isEmphasized {
-                font = font.italic()
-            }
-
-            attributed[run.range].font = font
-            attributed[run.range].foregroundColor = run.link == nil ? foreground : JazTheme.primaryStrong
-
-            if run.link != nil {
-                attributed[run.range].underlineStyle = .single
-            }
-            if isCode {
-                attributed[run.range].backgroundColor = JazTheme.surface2
-            }
-            if isStruck {
-                attributed[run.range].strikethroughStyle = .single
-            }
-        }
     }
 }
 
@@ -1057,7 +1001,15 @@ private struct MarkdownProseText: View {
     var onOpenWebURL: (URL) -> Void
 
     var body: some View {
-        nativeText
+        if containsInlineMath {
+            MarkdownInlineFlowText(
+                rows: inlineRows,
+                frameAlignment: frameAlignment,
+                openURL: openURL
+            )
+        } else {
+            nativeText
+        }
     }
 
     private var attributed: AttributedString {
@@ -1089,6 +1041,58 @@ private struct MarkdownProseText: View {
         }
 
         return value
+    }
+
+    private var containsInlineMath: Bool {
+        linkedSource.contains("\\(") && linkedSource.contains("\\)")
+    }
+
+    private var inlineRows: [[MarkdownInlineFlowRun]] {
+        linkedSource
+            .components(separatedBy: .newlines)
+            .map(inlineRuns)
+    }
+
+    private func inlineRuns(in source: String) -> [MarkdownInlineFlowRun] {
+        var runs: [MarkdownInlineFlowRun] = []
+        var nextID = 0
+
+        func append(_ kind: MarkdownInlineFlowRun.Kind) {
+            runs.append(MarkdownInlineFlowRun(id: nextID, kind: kind))
+            nextID += 1
+        }
+
+        func appendText(_ attributed: AttributedString) {
+            guard !attributed.characters.isEmpty else { return }
+            append(.text(attributed))
+        }
+
+        for segment in MentionCodec.decode(source) {
+            if segment.mention != nil {
+                var mention = MentionTextStyle.attributedToken(segment.text, fontSize: fontSize)
+                TextFindHighlighter.apply(to: &mention, highlight: findHighlight)
+                appendText(mention)
+                continue
+            }
+
+            for inline in InlineMathSegmenter.parse(segment.text) {
+                if inline.isMath {
+                    append(.math(inline.text, findHighlight))
+                } else {
+                    for token in MarkdownInlineStyle.attributedTokens(
+                        inline.text,
+                        fontSize: fontSize,
+                        weight: weight,
+                        foreground: foreground,
+                        findHighlight: findHighlight
+                    ) {
+                        appendText(token)
+                    }
+                }
+            }
+        }
+
+        return runs
     }
 
     private var styleSignature: String {
@@ -1248,6 +1252,66 @@ private enum InlineMathSegmenter {
 
         appendPlain(upTo: source.endIndex)
         return segments
+    }
+}
+
+private struct MarkdownInlineFlowRun: Identifiable {
+    enum Kind {
+        case text(AttributedString)
+        case math(String, TextFindHighlight?)
+    }
+
+    var id: Int
+    var kind: Kind
+}
+
+private struct MarkdownInlineFlowText: View {
+    var rows: [[MarkdownInlineFlowRun]]
+    var frameAlignment: Alignment
+    var openURL: (URL) -> Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(rows.indices, id: \.self) { rowIndex in
+                FlowLayout(spacing: 0, lineSpacing: 4) {
+                    ForEach(rows[rowIndex]) { run in
+                        inlineView(for: run)
+                    }
+                }
+            }
+        }
+        .textSelection(.enabled)
+        .frame(maxWidth: .infinity, alignment: frameAlignment)
+        .environment(\.openURL, OpenURLAction { url in
+            if openURL(url) {
+                return .handled
+            }
+            return .systemAction
+        })
+    }
+
+    @ViewBuilder
+    private func inlineView(for run: MarkdownInlineFlowRun) -> some View {
+        switch run.kind {
+        case let .text(attributed):
+            Text(attributed)
+                .lineSpacing(4)
+        case let .math(expression, findHighlight):
+            NativeLatexText(
+                latex: expression,
+                fontSize: 16,
+                mode: .inline,
+                textColor: JazTheme.ink
+            )
+            .padding(.horizontal, 1)
+            .background {
+                if let highlightColor = mathHighlightColor(expression: expression, findHighlight: findHighlight) {
+                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                        .fill(highlightColor)
+                }
+            }
+            .accessibilityLabel(expression)
+        }
     }
 }
 
@@ -1608,18 +1672,34 @@ private let markdownImageOutlineColor = Color(uiColor: UIColor { trait in
 
 private struct MarkdownMathBlock: View {
     var expression: String
+    var findHighlight: TextFindHighlight?
 
     var body: some View {
         ScrollView(.horizontal) {
             NativeLatexText(
                 latex: expression,
                 fontSize: 18,
+                mode: .display,
                 textColor: JazTheme.ink
             )
             .padding(.vertical, 3)
+            .background {
+                if let highlightColor = mathHighlightColor(expression: expression, findHighlight: findHighlight) {
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(highlightColor)
+                }
+            }
+            .accessibilityLabel(expression)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
+}
+
+private func mathHighlightColor(expression: String, findHighlight: TextFindHighlight?) -> Color? {
+    guard TextFindHighlighter.contains(in: expression, highlight: findHighlight) else { return nil }
+    return findHighlight?.active == true
+        ? JazTheme.accent.opacity(0.52)
+        : JazTheme.accentSoft.opacity(0.78)
 }
 
 private let markdownTableColumnWidth: CGFloat = 132

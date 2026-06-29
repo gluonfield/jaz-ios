@@ -11,6 +11,7 @@ build/
 .build/
 Packages/
 Package.resolved
+!jaz.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
 
 # Misc
 **/.DS_Store

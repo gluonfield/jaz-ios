@@ -63,6 +63,10 @@ enum TextFindHighlighter {
         return occurrenceCount(in: text, query: highlight.normalizedQuery)
     }
 
+    static func contains(in text: String, highlight: TextFindHighlight?) -> Bool {
+        occurrenceCount(in: text, highlight: highlight) > 0
+    }
+
     static func occurrenceCount(in text: String, query: String) -> Int {
         let needle = query.trimmed
         guard !needle.isEmpty, !text.isEmpty else { return 0 }
