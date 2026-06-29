@@ -370,7 +370,6 @@ struct ChatView: View {
             }
         }
         .padding(.top, dockTopPadding(decision: decision))
-        .padding(.bottom, 4)
     }
 
     private func dockTopPadding(decision: TimelinePlanDecision?) -> CGFloat {

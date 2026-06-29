@@ -40,7 +40,7 @@ struct ChatComposer: View {
             composerCard
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 4)
+        .padding(.top, 4)
         .jazAttachmentDropTarget(dropTargeted)
         .onDrop(
             of: AttachmentUploadLoader.droppedFileTypeIdentifiers,
@@ -140,12 +140,7 @@ struct ChatComposer: View {
                         }
                     }
                 } label: {
-                    Image(systemName: "plus")
-                        .font(.jazSystem(16, weight: .semibold))
-                        .foregroundStyle(JazTheme.ink)
-                        .frame(width: 32, height: 32)
-                        .background(Circle().fill(JazTheme.surface3))
-                        .contentShape(Circle())
+                    ComposerChromeButton(systemImage: "plus", iconSize: 14, tint: JazTheme.ink)
                 }
                 .menuStyle(.button)
                 .accessibilityLabel("Composer options")
@@ -198,13 +193,11 @@ struct ChatComposer: View {
                     .accessibilityLabel(stopping ? "Stopping" : "Stop")
                 } else {
                     Button(action: submitComposer) {
-                        Image(systemName: running ? "text.badge.plus" : "arrow.up")
-                            .font(.jazSystem(15, weight: .bold))
-                            .foregroundStyle(sendDisabled ? JazTheme.ink3 : JazTheme.onPrimary)
-                            .frame(width: 32, height: 32)
-                            .background(
-                                Circle().fill(sendDisabled ? JazTheme.surface2 : JazTheme.primary)
-                            )
+                        ComposerChromeButton(
+                            systemImage: running ? "text.badge.plus" : "arrow.up",
+                            iconSize: running ? 13 : 15,
+                            tint: sendDisabled ? JazTheme.ink3 : JazTheme.ink
+                        )
                     }
                     .buttonStyle(PressableButtonStyle())
                     .disabled(sendDisabled)
@@ -380,6 +373,22 @@ struct ChatComposer: View {
             ComposerDraft(text: text, tokens: mentionTokens),
             for: sessionID
         )
+    }
+}
+
+private struct ComposerChromeButton: View {
+    var systemImage: String
+    var iconSize: CGFloat
+    var tint: Color
+
+    var body: some View {
+        Image(systemName: systemImage)
+            .font(.jazSystem(iconSize, weight: .semibold))
+            .foregroundStyle(tint)
+            .frame(width: 36, height: 36)
+            .background(Circle().fill(JazTheme.surface2))
+            .overlay(Circle().strokeBorder(JazTheme.border, lineWidth: 0.5))
+            .contentShape(Circle())
     }
 }
 
