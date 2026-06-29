@@ -1001,10 +1001,11 @@ private struct MarkdownProseText: View {
     var onOpenWebURL: (URL) -> Void
 
     var body: some View {
-        if containsInlineMath {
+        if let inlineContent, inlineContent.containsMath {
             MarkdownInlineFlowText(
-                rows: inlineRows,
+                content: inlineContent,
                 frameAlignment: frameAlignment,
+                textAlignment: textAlignment,
                 openURL: openURL
             )
         } else {
@@ -1032,67 +1033,22 @@ private struct MarkdownProseText: View {
             if segment.mention != nil {
                 value += MentionTextStyle.attributedToken(segment.text, fontSize: fontSize)
             } else {
-                for inline in InlineMathSegmenter.parse(segment.text) {
-                    value += inline.isMath
-                        ? inlineMathAttributedString(inline.text)
-                        : proseAttributedString(inline.text)
-                }
+                value += proseAttributedString(segment.text)
             }
         }
 
         return value
     }
 
-    private var containsInlineMath: Bool {
-        linkedSource.contains("\\(") && linkedSource.contains("\\)")
-    }
-
-    private var inlineRows: [[MarkdownInlineFlowRun]] {
-        linkedSource
-            .components(separatedBy: .newlines)
-            .map(inlineRuns)
-    }
-
-    private func inlineRuns(in source: String) -> [MarkdownInlineFlowRun] {
-        var runs: [MarkdownInlineFlowRun] = []
-        var nextID = 0
-
-        func append(_ kind: MarkdownInlineFlowRun.Kind) {
-            runs.append(MarkdownInlineFlowRun(id: nextID, kind: kind))
-            nextID += 1
-        }
-
-        func appendText(_ attributed: AttributedString) {
-            guard !attributed.characters.isEmpty else { return }
-            append(.text(attributed))
-        }
-
-        for segment in MentionCodec.decode(source) {
-            if segment.mention != nil {
-                var mention = MentionTextStyle.attributedToken(segment.text, fontSize: fontSize)
-                TextFindHighlighter.apply(to: &mention, highlight: findHighlight)
-                appendText(mention)
-                continue
-            }
-
-            for inline in InlineMathSegmenter.parse(segment.text) {
-                if inline.isMath {
-                    append(.math(inline.text, findHighlight))
-                } else {
-                    for token in MarkdownInlineStyle.attributedTokens(
-                        inline.text,
-                        fontSize: fontSize,
-                        weight: weight,
-                        foreground: foreground,
-                        findHighlight: findHighlight
-                    ) {
-                        appendText(token)
-                    }
-                }
-            }
-        }
-
-        return runs
+    private var inlineContent: MarkdownInlineContent? {
+        guard linkedSource.contains("\\("), linkedSource.contains("\\)") else { return nil }
+        return MarkdownInlineContent.parse(
+            linkedSource,
+            fontSize: fontSize,
+            weight: weight,
+            foreground: foreground,
+            findHighlight: findHighlight
+        )
     }
 
     private var styleSignature: String {
@@ -1102,13 +1058,6 @@ private struct MarkdownProseText: View {
     private var skillSignature: String {
         guard text.contains("$") else { return "" }
         return skillCatalog.markdownSkillSignature
-    }
-
-    private func inlineMathAttributedString(_ expression: String) -> AttributedString {
-        var attributed = AttributedString(expression)
-        attributed.font = JazFont.mono(fontSize - 1, weight: .medium)
-        attributed.foregroundColor = JazTheme.primaryStrong
-        return attributed
     }
 
     private func proseAttributedString(_ source: String) -> AttributedString {
@@ -1201,117 +1150,6 @@ private struct MarkdownProseText: View {
     private static func isPreviewableWebURL(_ url: URL) -> Bool {
         guard let scheme = url.scheme?.lowercased() else { return false }
         return scheme == "http" || scheme == "https"
-    }
-}
-
-private struct InlineMathSegment: Hashable {
-    var text: String
-    var isMath: Bool
-}
-
-private enum InlineMathSegmenter {
-    static func parse(_ source: String) -> [InlineMathSegment] {
-        guard source.contains("\\(") else {
-            return source.isEmpty ? [] : [InlineMathSegment(text: source, isMath: false)]
-        }
-
-        var segments: [InlineMathSegment] = []
-        var plainStart = source.startIndex
-        var cursor = source.startIndex
-        var inInlineCode = false
-
-        func appendPlain(upTo end: String.Index) {
-            guard plainStart < end else { return }
-            segments.append(InlineMathSegment(text: String(source[plainStart..<end]), isMath: false))
-        }
-
-        while cursor < source.endIndex {
-            if source[cursor] == "`" {
-                inInlineCode.toggle()
-                cursor = source.index(after: cursor)
-                continue
-            }
-
-            if !inInlineCode,
-               source[cursor...].hasPrefix("\\(") {
-                let expressionStart = source.index(cursor, offsetBy: 2)
-                if let closeRange = source.range(of: "\\)", range: expressionStart..<source.endIndex) {
-                    let expression = String(source[expressionStart..<closeRange.lowerBound]).trimmed
-                    if !expression.isEmpty {
-                        appendPlain(upTo: cursor)
-                        segments.append(InlineMathSegment(text: expression, isMath: true))
-                        cursor = closeRange.upperBound
-                        plainStart = cursor
-                        continue
-                    }
-                }
-            }
-
-            cursor = source.index(after: cursor)
-        }
-
-        appendPlain(upTo: source.endIndex)
-        return segments
-    }
-}
-
-private struct MarkdownInlineFlowRun: Identifiable {
-    enum Kind {
-        case text(AttributedString)
-        case math(String, TextFindHighlight?)
-    }
-
-    var id: Int
-    var kind: Kind
-}
-
-private struct MarkdownInlineFlowText: View {
-    var rows: [[MarkdownInlineFlowRun]]
-    var frameAlignment: Alignment
-    var openURL: (URL) -> Bool
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            ForEach(rows.indices, id: \.self) { rowIndex in
-                FlowLayout(spacing: 0, lineSpacing: 4) {
-                    ForEach(rows[rowIndex]) { run in
-                        inlineView(for: run)
-                    }
-                }
-            }
-        }
-        .textSelection(.enabled)
-        .frame(maxWidth: .infinity, alignment: frameAlignment)
-        .environment(\.openURL, OpenURLAction { url in
-            if openURL(url) {
-                return .handled
-            }
-            return .systemAction
-        })
-    }
-
-    @ViewBuilder
-    private func inlineView(for run: MarkdownInlineFlowRun) -> some View {
-        switch run.kind {
-        case let .text(attributed):
-            Text(attributed)
-                .lineSpacing(4)
-        case let .math(expression, findHighlight):
-            NativeLatexText(
-                latex: expression,
-                fontSize: 16,
-                mode: .inline,
-                textColor: JazTheme.ink
-            )
-            .padding(.horizontal, 1)
-            .background {
-                if let highlightColor = mathHighlightColor(expression: expression, findHighlight: findHighlight) {
-                    RoundedRectangle(cornerRadius: 3, style: .continuous)
-                        .fill(highlightColor)
-                }
-            }
-            .accessibilityLabel(expression)
-        }
     }
 }
 
@@ -1669,39 +1507,6 @@ private let markdownImageOutlineColor = Color(uiColor: UIColor { trait in
         ? UIColor.white.withAlphaComponent(0.1)
         : UIColor.black.withAlphaComponent(0.1)
 })
-
-private struct MarkdownMathBlock: View {
-    var expression: String
-    var findHighlight: TextFindHighlight?
-
-    var body: some View {
-        ScrollView(.horizontal) {
-            NativeLatexText(
-                latex: expression,
-                fontSize: 18,
-                mode: .display,
-                textColor: JazTheme.ink
-            )
-            .padding(.vertical, 3)
-            .background {
-                if let highlightColor = mathHighlightColor(expression: expression, findHighlight: findHighlight) {
-                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                        .fill(highlightColor)
-                }
-            }
-            .accessibilityLabel(expression)
-        }
-        .defaultScrollAnchor(.center, for: .alignment)
-        .frame(maxWidth: .infinity, alignment: .center)
-    }
-}
-
-private func mathHighlightColor(expression: String, findHighlight: TextFindHighlight?) -> Color? {
-    guard TextFindHighlighter.contains(in: expression, highlight: findHighlight) else { return nil }
-    return findHighlight?.active == true
-        ? JazTheme.accent.opacity(0.52)
-        : JazTheme.accentSoft.opacity(0.78)
-}
 
 private let markdownTableColumnWidth: CGFloat = 132
 

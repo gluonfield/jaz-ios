@@ -44,11 +44,6 @@ struct NativeLatexText: UIViewRepresentable {
         let intrinsic = uiView.sizeThatFits(.zero)
         let minimumHeight = mode == .display ? fontSize * 1.35 : fontSize * 1.1
         let height = max(ceil(intrinsic.height), ceil(minimumHeight))
-
-        if let width = proposal.width, width.isFinite {
-            return CGSize(width: width, height: height)
-        }
-
         return CGSize(width: ceil(intrinsic.width), height: height)
     }
 }
