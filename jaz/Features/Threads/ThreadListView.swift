@@ -26,6 +26,32 @@ struct CircularChromeButton: View {
     }
 }
 
+private struct FeedToolbarButton: View {
+    var count: Int
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            Image(systemName: "tray.full")
+                .font(.jazSystem(15, weight: .semibold))
+                .foregroundStyle(JazTheme.ink)
+                .frame(width: 34, height: 34)
+
+            if count > 0 {
+                Text(count > 99 ? "99+" : "\(count)")
+                    .font(JazFont.mono(9, weight: .semibold))
+                    .foregroundStyle(JazTheme.onPrimary)
+                    .padding(.horizontal, 4)
+                    .frame(minWidth: 16, minHeight: 16)
+                    .background(Capsule().fill(JazTheme.primary))
+                    .offset(x: 8, y: -4)
+                    .accessibilityHidden(true)
+            }
+        }
+        .frame(width: 44, height: 36)
+        .contentShape(Rectangle())
+    }
+}
+
 struct ThreadListView: View {
     @Environment(AppServices.self) private var services
     @Environment(ConnectionStore.self) private var connection
@@ -47,6 +73,7 @@ struct ThreadListView: View {
             // content jumping on focus). Defaults keep those animations smooth.
             .refreshable {
                 await sessionStore.refreshSessions()
+                await sessionStore.refreshFeed()
             }
             .background(JazTheme.bg.ignoresSafeArea())
             .navigationTitle("Chats")
@@ -92,6 +119,14 @@ struct ThreadListView: View {
     @ToolbarContentBuilder
     private var threadListToolbar: some ToolbarContent {
         ToolbarItem(placement: .topBarLeading) {
+            Button {
+                navigation.showFeed()
+            } label: {
+                FeedToolbarButton(count: sessionStore.feedItems.count)
+            }
+            .accessibilityLabel(feedAccessibilityLabel)
+        }
+        ToolbarItem(placement: .topBarTrailing) {
             Menu {
                 Button {
                     navigation.showQuickSwitcher()
@@ -139,6 +174,12 @@ struct ThreadListView: View {
             }
             .accessibilityLabel("Sort threads")
         }
+    }
+
+    private var feedAccessibilityLabel: String {
+        let count = sessionStore.feedItems.count
+        guard count > 0 else { return "Open feed" }
+        return "Open feed, \(count) unread \(count == 1 ? "thread" : "threads")"
     }
 
     @ViewBuilder
@@ -629,6 +670,12 @@ private struct ThreadRow: View {
                             .font(.jazSystem(10, weight: .semibold))
                             .foregroundStyle(JazTheme.ink3)
                             .accessibilityLabel("Pinned")
+                    }
+                    if item.session.unread == true {
+                        Circle()
+                            .fill(JazTheme.primary)
+                            .frame(width: 6, height: 6)
+                            .accessibilityLabel("Unread")
                     }
                     Text(item.session.displayTitle)
                         .font(.jazSystem(16, weight: .regular))

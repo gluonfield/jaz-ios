@@ -127,6 +127,7 @@ struct JazSession: Codable, Identifiable, Hashable, Sendable {
     var error: String?
     var archived: Bool?
     var pinned: Bool?
+    var unread: Bool?
     var runtime: String
     var runtimeRef: RuntimeRef?
     var modelProvider: String?
@@ -147,6 +148,7 @@ struct JazSession: Codable, Identifiable, Hashable, Sendable {
         case error
         case archived
         case pinned
+        case unread
         case runtime
         case runtimeRef = "runtime_ref"
         case modelProvider = "model_provider"
@@ -223,6 +225,53 @@ struct SessionsResponse: Decodable, Sendable {
 
 struct ThreadSearchResponse: Decodable, Sendable {
     var results: [ThreadSearchResult]?
+}
+
+struct FeedResponse: Decodable, Sendable {
+    var items: [FeedItem]?
+}
+
+struct FeedItem: Decodable, Identifiable, Hashable, Sendable {
+    var id: String
+    var slug: String
+    var title: String?
+    var parentID: String?
+    var lastMessage: FeedMessage
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case slug
+        case title
+        case parentID = "parent_id"
+        case lastMessage = "last_message"
+    }
+
+    var displayTitle: String {
+        if let title, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return title
+        }
+        let label = slug.replacingOccurrences(of: "-", with: " ")
+        return label.isEmpty ? id : label
+    }
+}
+
+struct FeedMessage: Decodable, Hashable, Sendable {
+    var role: String
+    var text: String?
+    var tools: [FeedMessageTool]?
+    var createdAt: String
+
+    enum CodingKeys: String, CodingKey {
+        case role
+        case text
+        case tools
+        case createdAt = "created_at"
+    }
+}
+
+struct FeedMessageTool: Decodable, Hashable, Sendable {
+    var name: String?
+    var detail: String?
 }
 
 struct ThreadSearchResult: Decodable, Identifiable, Hashable, Sendable {

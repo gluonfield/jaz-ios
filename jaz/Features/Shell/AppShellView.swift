@@ -40,6 +40,10 @@ struct AppShellView: View {
             }
             await sessionStore.pollSessionsUntilCancelled()
         }
+        .task {
+            await sessionStore.refreshFeed()
+            await sessionStore.pollFeedUntilCancelled()
+        }
     }
 
     private var quickSwitcherBinding: Binding<Bool> {
@@ -86,6 +90,8 @@ struct AppShellView: View {
     @ViewBuilder
     private func detail(for route: NavigationStore.Route?) -> some View {
         switch route {
+        case .feed:
+            FeedView()
         case .allThreads:
             AllThreadsView()
         case let .newChat(projectPath):

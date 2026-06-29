@@ -16,6 +16,7 @@ struct PendingMessageFocus: Hashable, Sendable {
 @Observable
 final class NavigationStore {
     enum Route: Hashable {
+        case feed
         case allThreads
         case newChat(projectPath: String?)
         case session(String)
@@ -52,6 +53,10 @@ final class NavigationStore {
 
     func showNewChat(projectPath: String? = nil) {
         route = .newChat(projectPath: projectPath)
+    }
+
+    func showFeed() {
+        route = .feed
     }
 
     func showAllThreads() {

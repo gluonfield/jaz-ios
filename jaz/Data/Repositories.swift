@@ -11,6 +11,7 @@ protocol SessionRepository {
     func filesystemDirs(path: String) async throws -> FilesystemDirs
     func listSessions() async throws -> [JazSession]
     func listArchivedSessions() async throws -> [JazSession]
+    func listFeed() async throws -> [FeedItem]
     func searchSessions(query: String, limit: Int, includeArchived: Bool) async throws -> [ThreadSearchResult]
     func createSession(_ request: CreateSessionRequest) async throws -> JazSession
     func sessionMessages(id: String) async throws -> SessionMessagesPayload
@@ -31,6 +32,7 @@ protocol SessionRepository {
     func skills() async throws -> [SkillInfo]
     func setSessionArchived(id: String, archived: Bool) async throws -> JazSession
     func setSessionPinned(id: String, pinned: Bool) async throws -> JazSession
+    func markThreadSeen(id: String) async throws -> JazSession
     func cancelSession(id: String) async throws
     func answerInteractive(sessionID: String, request: InteractiveResponseRequest) async throws
     func terminalWebSocket(sessionID: String, cols: Int, rows: Int) throws -> URLSessionWebSocketTask
@@ -83,6 +85,11 @@ final class RemoteSessionRepository: SessionRepository {
     func listArchivedSessions() async throws -> [JazSession] {
         let response: SessionsResponse = try await client.get("/v1/sessions?archived=true&include_children=true")
         return response.sessions ?? []
+    }
+
+    func listFeed() async throws -> [FeedItem] {
+        let response: FeedResponse = try await client.get("/v1/feed")
+        return response.items ?? []
     }
 
     func searchSessions(query: String, limit: Int, includeArchived: Bool) async throws -> [ThreadSearchResult] {
@@ -224,6 +231,10 @@ final class RemoteSessionRepository: SessionRepository {
 
     func setSessionPinned(id: String, pinned: Bool) async throws -> JazSession {
         try await client.post("/v1/sessions/\(id)/\(pinned ? "pin" : "unpin")", body: Optional<EmptyBody>.none)
+    }
+
+    func markThreadSeen(id: String) async throws -> JazSession {
+        try await client.post("/v1/sessions/\(id)/seen", body: Optional<EmptyBody>.none)
     }
 
     func cancelSession(id: String) async throws {
