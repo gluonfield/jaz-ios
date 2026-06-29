@@ -1045,6 +1045,7 @@ private enum MarkdownBlockParser {
 
 private struct MarkdownProseText: View {
     @Environment(SkillCatalogStore.self) private var skillCatalog
+    @Environment(\.colorScheme) private var colorScheme
 
     var text: String
     var fontSize: CGFloat
@@ -1055,28 +1056,43 @@ private struct MarkdownProseText: View {
     var findHighlight: TextFindHighlight?
     var onOpenFileReference: (FileReference) -> Void
     var onOpenWebURL: (URL) -> Void
+    @State private var latexHeight: CGFloat = 34
+    @State private var latexError: String?
 
     var body: some View {
-        Text(attributed)
-            .lineSpacing(4)
-            .multilineTextAlignment(textAlignment)
-            .textSelection(.enabled)
-            .frame(maxWidth: .infinity, alignment: frameAlignment)
-            .environment(\.openURL, OpenURLAction { url in
-                if let reference = FileReferenceParser.reference(from: url) {
-                    onOpenFileReference(reference)
-                    return .handled
-                }
-                if JazDeepLink.parse(url) != nil {
-                    onOpenWebURL(url)
-                    return .handled
-                }
-                if Self.isPreviewableWebURL(url) {
-                    onOpenWebURL(url)
-                    return .handled
-                }
-                return .systemAction
-            })
+        let source = linkedSource
+        Group {
+            if latexError == nil, Self.containsInlineLatex(source) {
+                MarkdownLatexWebView(
+                    document: MarkdownLatexDocument.markdownProse(
+                        source: source,
+                        fontSize: fontSize,
+                        fontWeight: cssFontWeight,
+                        textAlignment: textAlignment,
+                        colorScheme: colorScheme
+                    ),
+                    scrollEnabled: false,
+                    onOpenURL: openURLFromWebView,
+                    onHeightChange: { height in
+                        let clamped = clampLatexHeight(height, minimum: 22, maximum: 520)
+                        if abs(latexHeight - clamped) > 1 {
+                            latexHeight = clamped
+                        }
+                    },
+                    onError: { error in
+                        latexError = error
+                    }
+                )
+                .frame(height: latexHeight)
+                .frame(maxWidth: .infinity, alignment: frameAlignment)
+            } else {
+                nativeText
+            }
+        }
+        .onChange(of: source) { _, _ in
+            latexHeight = 34
+            latexError = nil
+        }
     }
 
     private var attributed: AttributedString {
@@ -1092,10 +1108,7 @@ private struct MarkdownProseText: View {
     }
 
     private var baseAttributed: AttributedString {
-        let linked = FileReferenceParser.markdownLinkifyFileReferences(
-            in: linkifyKnownSkills(text, sortedSkills: skillCatalog.markdownLinkSkills)
-        )
-        let segments = MentionCodec.decode(linked)
+        let segments = MentionCodec.decode(linkedSource)
         var value = AttributedString()
 
         for segment in segments {
@@ -1131,6 +1144,63 @@ private struct MarkdownProseText: View {
 
     private func proseAttributedString(_ source: String) -> AttributedString {
         MarkdownInlineStyle.attributedString(source, fontSize: fontSize, weight: weight, foreground: foreground)
+    }
+
+    private var linkedSource: String {
+        FileReferenceParser.markdownLinkifyFileReferences(
+            in: linkifyKnownSkills(text, sortedSkills: skillCatalog.markdownLinkSkills)
+        )
+    }
+
+    private var nativeText: some View {
+        Text(attributed)
+            .lineSpacing(4)
+            .multilineTextAlignment(textAlignment)
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: frameAlignment)
+            .environment(\.openURL, OpenURLAction { url in
+                if openURL(url) {
+                    return .handled
+                }
+                return .systemAction
+            })
+    }
+
+    private var cssFontWeight: Int {
+        switch weight {
+        case .black, .heavy, .bold:
+            return 700
+        case .semibold:
+            return 600
+        case .medium:
+            return 500
+        default:
+            return 400
+        }
+    }
+
+    private func openURLFromWebView(_ url: URL) {
+        _ = openURL(url)
+    }
+
+    private func openURL(_ url: URL) -> Bool {
+        if let reference = FileReferenceParser.reference(from: url) {
+            onOpenFileReference(reference)
+            return true
+        }
+        if JazDeepLink.parse(url) != nil {
+            onOpenWebURL(url)
+            return true
+        }
+        if Self.isPreviewableWebURL(url) {
+            onOpenWebURL(url)
+            return true
+        }
+        return false
+    }
+
+    private static func containsInlineLatex(_ source: String) -> Bool {
+        source.contains("\\(") && source.contains("\\)")
     }
 
     private func linkifyKnownSkills(_ source: String, sortedSkills: [SkillInfo]) -> String {
@@ -1593,17 +1663,44 @@ private let markdownImageOutlineColor = Color(uiColor: UIColor { trait in
 })
 
 private struct MarkdownMathBlock: View {
+    @Environment(\.colorScheme) private var colorScheme
+
     var expression: String
     var findHighlight: TextFindHighlight?
+    @State private var latexHeight: CGFloat = 54
+    @State private var latexError: String?
 
     var body: some View {
-        ScrollView(.horizontal) {
-            Text(renderedExpression)
-                .textSelection(.enabled)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-                .frame(maxWidth: .infinity, alignment: .leading)
+        Group {
+            if latexError == nil {
+                MarkdownLatexWebView(
+                    document: MarkdownLatexDocument.displayMath(
+                        expression: expression,
+                        colorScheme: colorScheme
+                    ),
+                    scrollEnabled: true,
+                    onHeightChange: { height in
+                        let clamped = clampLatexHeight(height, minimum: 32, maximum: 320)
+                        if abs(latexHeight - clamped) > 1 {
+                            latexHeight = clamped
+                        }
+                    },
+                    onError: { error in
+                        latexError = error
+                    }
+                )
+                .frame(height: latexHeight)
+            } else {
+                ScrollView(.horizontal) {
+                    Text(renderedExpression)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
         }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: JazTheme.radiusControl, style: .continuous)
                 .fill(JazTheme.surface)
@@ -1612,6 +1709,10 @@ private struct MarkdownMathBlock: View {
             RoundedRectangle(cornerRadius: JazTheme.radiusControl, style: .continuous)
                 .strokeBorder(JazTheme.border, lineWidth: 0.5)
         )
+        .onChange(of: expression) { _, _ in
+            latexHeight = 54
+            latexError = nil
+        }
     }
 
     private var renderedExpression: AttributedString {
@@ -1622,6 +1723,8 @@ private struct MarkdownMathBlock: View {
         return attributed
     }
 }
+
+private let markdownTableColumnWidth: CGFloat = 132
 
 private struct MarkdownTable: View {
     var header: [String]
@@ -1699,13 +1802,28 @@ private struct MarkdownTableRow: View {
                     header: header,
                     fontSize: fontSize,
                     findHighlight: findHighlight,
-                    isLast: offset == cells.count - 1,
                     onOpenFileReference: onOpenFileReference,
                     onOpenWebURL: onOpenWebURL
                 )
             }
         }
         .background(header ? JazTheme.surface : JazTheme.bg)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(JazTheme.border)
+                .frame(height: 0.5)
+        }
+        .overlay(alignment: .topLeading) {
+            GeometryReader { proxy in
+                ForEach(1..<cells.count, id: \.self) { column in
+                    Rectangle()
+                        .fill(JazTheme.border)
+                        .frame(width: 0.5, height: proxy.size.height)
+                        .offset(x: CGFloat(column) * markdownTableColumnWidth - 0.25)
+                }
+            }
+            .allowsHitTesting(false)
+        }
     }
 
     private func alignment(for offset: Int) -> MarkdownTableAlignment {
@@ -1720,7 +1838,6 @@ private struct MarkdownTableCell: View {
     var header: Bool
     var fontSize: CGFloat
     var findHighlight: TextFindHighlight?
-    var isLast: Bool
     var onOpenFileReference: (FileReference) -> Void
     var onOpenWebURL: (URL) -> Void
 
@@ -1738,19 +1855,7 @@ private struct MarkdownTableCell: View {
         )
         .padding(.horizontal, 9)
         .padding(.vertical, 7)
-        .frame(width: 132, alignment: alignment.frameAlignment)
-        .overlay(alignment: .trailing) {
-            if !isLast {
-                Rectangle()
-                    .fill(JazTheme.border)
-                    .frame(width: 0.5)
-            }
-        }
-        .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(JazTheme.border)
-                .frame(height: 0.5)
-        }
+        .frame(width: markdownTableColumnWidth, alignment: alignment.frameAlignment)
     }
 }
 
