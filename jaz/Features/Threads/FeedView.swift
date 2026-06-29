@@ -2,22 +2,26 @@ import SwiftUI
 
 struct FeedView: View {
     @Environment(FeedStore.self) private var feedStore
+    @Environment(SessionStore.self) private var sessionStore
+    @Environment(StreamCoordinator.self) private var streams
     @Environment(NavigationStore.self) private var navigation
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
+    @State private var expandedID: String?
     @State private var actionError: String?
 
     var body: some View {
         content
-            .jazScrollEdgeFade(top: 92)
             .background(JazTheme.bg.ignoresSafeArea())
-            .safeAreaBar(edge: .top, spacing: 0) {
-                header
-            }
+            .navigationTitle("Feed")
+            .navigationBarTitleDisplayMode(.inline)
             .task {
                 if feedStore.items.isEmpty {
                     await feedStore.refresh()
                 }
+            }
+            .task(id: expandedID) {
+                guard let expandedID else { return }
+                await sessionStore.loadThread(id: expandedID)
             }
             .alert("Feed action failed", isPresented: Binding(
                 get: { actionError != nil },
@@ -29,64 +33,21 @@ struct FeedView: View {
             }
     }
 
-    private var header: some View {
-        HStack(spacing: 10) {
-            if horizontalSizeClass == .compact {
-                Button {
-                    navigation.route = nil
-                } label: {
-                    CircularChromeButton(systemImage: "chevron.left")
-                }
-                .buttonStyle(PressableButtonStyle())
-                .accessibilityLabel("Back to thread list")
-            }
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Feed")
-                    .font(.jazSystem(17, weight: .semibold))
-                    .foregroundStyle(JazTheme.ink)
-                Text(countLabel)
-                    .font(.jazSystem(12, weight: .medium))
-                    .foregroundStyle(JazTheme.ink3)
-                    .monospacedDigit()
-            }
-
-            Spacer(minLength: 12)
-
-            Button {
-                Task { await feedStore.refresh() }
-            } label: {
-                CircularChromeButton(systemImage: "arrow.clockwise")
-            }
-            .disabled(feedStore.isLoading)
-            .buttonStyle(PressableButtonStyle())
-            .accessibilityLabel("Refresh feed")
-        }
-        .padding(.horizontal, 16)
-        .padding(.top, 8)
-        .padding(.bottom, 12)
-    }
-
     @ViewBuilder
     private var content: some View {
         if feedStore.isLoading && feedStore.items.isEmpty {
             ScrollView {
-                SkeletonRows(count: 7)
+                SkeletonRows(count: 5)
                     .padding(18)
                     .frame(maxWidth: 680)
                     .frame(maxWidth: .infinity)
-            }
-            .refreshable {
-                await feedStore.refresh()
             }
         } else if let error = feedStore.error, feedStore.items.isEmpty {
             feedStatus(
                 icon: "wifi.exclamationmark",
                 tint: JazTheme.danger,
                 title: "Could not load feed",
-                detail: error,
-                actionTitle: "Retry",
-                action: { Task { await feedStore.refresh() } }
+                detail: error
             )
         } else if feedStore.items.isEmpty {
             feedStatus(
@@ -97,13 +58,32 @@ struct FeedView: View {
             )
         } else {
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 8) {
+                LazyVStack(alignment: .leading, spacing: 10) {
                     ForEach(feedStore.items) { item in
+                        let expanded = expandedID == item.id
+                        let detail = sessionStore.details[item.id]
                         FeedThreadRow(
                             item: item,
-                            marking: feedStore.markingIDs.contains(item.id),
-                            onOpen: { open(item.id) },
-                            onDone: { markDone(item.id) }
+                            expanded: expanded,
+                            busy: feedStore.busyIDs.contains(item.id),
+                            detail: detail,
+                            detailError: sessionStore.detailErrors[item.id],
+                            loadingDetail: expanded && detail == nil && sessionStore.detailErrors[item.id] == nil,
+                            running: isRunning(detail),
+                            fileRoot: fileRoot(for: detail?.session),
+                            onToggle: { toggle(item.id) },
+                            onOpenThread: { navigation.selectSession(item.id) },
+                            onDone: { markDone(item.id) },
+                            onArchive: { archive(item.id) },
+                            onSend: { text, planRequested, attachments in
+                                sendReply(
+                                    sessionID: item.id,
+                                    running: isRunning(detail),
+                                    text: text,
+                                    planRequested: planRequested,
+                                    attachments: attachments
+                                )
+                            }
                         )
                     }
                 }
@@ -112,27 +92,14 @@ struct FeedView: View {
                 .frame(maxWidth: 680, alignment: .leading)
                 .frame(maxWidth: .infinity, alignment: .center)
             }
-            .refreshable {
-                await feedStore.refresh()
-            }
         }
-    }
-
-    private var countLabel: String {
-        if feedStore.isLoading && feedStore.items.isEmpty {
-            return "Loading"
-        }
-        let count = feedStore.items.count
-        return "\(count) unread \(count == 1 ? "thread" : "threads")"
     }
 
     private func feedStatus(
         icon: String,
         tint: Color,
         title: String,
-        detail: String,
-        actionTitle: String? = nil,
-        action: (() -> Void)? = nil
+        detail: String
     ) -> some View {
         VStack(spacing: 12) {
             Image(systemName: icon)
@@ -146,72 +113,113 @@ struct FeedView: View {
                 .foregroundStyle(JazTheme.ink3)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 360)
-            if let actionTitle, let action {
-                Button(action: action) {
-                    Label(actionTitle, systemImage: "arrow.clockwise")
-                        .font(JazFont.ui(13, weight: .semibold))
-                        .foregroundStyle(JazTheme.onPrimary)
-                        .padding(.horizontal, 14)
-                        .frame(minHeight: 40)
-                        .background(Capsule().fill(JazTheme.primary))
-                }
-                .buttonStyle(PressableButtonStyle())
-                .padding(.top, 2)
-            }
         }
         .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private func open(_ sessionID: String) {
-        navigation.selectSession(sessionID)
+    private func toggle(_ sessionID: String) {
+        expandedID = expandedID == sessionID ? nil : sessionID
     }
 
     private func markDone(_ sessionID: String) {
-        guard !feedStore.markingIDs.contains(sessionID) else { return }
+        guard !feedStore.busyIDs.contains(sessionID) else { return }
         Task {
             actionError = await feedStore.markSeen(sessionID: sessionID)
+            if actionError == nil, expandedID == sessionID {
+                expandedID = nil
+            }
         }
+    }
+
+    private func archive(_ sessionID: String) {
+        guard !feedStore.busyIDs.contains(sessionID) else { return }
+        Task {
+            actionError = await feedStore.archive(sessionID: sessionID)
+            if actionError == nil, expandedID == sessionID {
+                expandedID = nil
+            }
+        }
+    }
+
+    private func sendReply(
+        sessionID: String,
+        running: Bool,
+        text: String,
+        planRequested: Bool,
+        attachments: [AttachmentUpload]
+    ) {
+        Task {
+            if let seenError = await feedStore.markSeen(sessionID: sessionID) {
+                actionError = seenError
+                return
+            }
+
+            if running {
+                actionError = await sessionStore.queuePrompt(
+                    sessionID: sessionID,
+                    text: text,
+                    planRequested: planRequested,
+                    attachments: attachments
+                )
+            } else {
+                streams.sendMessage(
+                    sessionID: sessionID,
+                    text: text,
+                    planRequested: planRequested,
+                    attachments: attachments
+                )
+            }
+
+            if expandedID == sessionID {
+                expandedID = nil
+            }
+        }
+    }
+
+    private func isRunning(_ detail: ThreadDetail?) -> Bool {
+        let status = detail?.session.status.trimmed.lowercased() ?? ""
+        let acpState = detail?.acpState?.trimmed.lowercased() ?? ""
+        return status == "running" || acpState == "running" || acpState == "starting"
+    }
+
+    private func fileRoot(for session: JazSession?) -> String? {
+        if let cwd = session?.runtimeRef?.cwd?.trimmed, !cwd.isEmpty {
+            return cwd
+        }
+        if let projectPath = session?.runtimeRef?.projectPath?.trimmed, !projectPath.isEmpty {
+            return projectPath
+        }
+        return nil
     }
 }
 
 private struct FeedThreadRow: View {
     var item: FeedItem
-    var marking: Bool
-    var onOpen: () -> Void
+    var expanded: Bool
+    var busy: Bool
+    var detail: ThreadDetail?
+    var detailError: String?
+    var loadingDetail: Bool
+    var running: Bool
+    var fileRoot: String?
+    var onToggle: () -> Void
+    var onOpenThread: () -> Void
     var onDone: () -> Void
+    var onArchive: () -> Void
+    var onSend: (String, Bool, [AttachmentUpload]) -> Void
 
     var body: some View {
-        HStack(spacing: 2) {
-            Button(action: onOpen) {
-                rowContent
-            }
-            .buttonStyle(.plain)
-            .frame(maxWidth: .infinity)
-            .accessibilityLabel("Open thread \(item.displayTitle)")
+        VStack(alignment: .leading, spacing: 0) {
+            header
 
-            Button(action: onDone) {
-                Group {
-                    if marking {
-                        ProgressView()
-                            .controlSize(.small)
-                            .tint(JazTheme.primary)
-                    } else {
-                        Image(systemName: "checkmark")
-                            .font(.jazSystem(13, weight: .semibold))
-                            .foregroundStyle(JazTheme.primary)
-                    }
-                }
-                .frame(width: 40, height: 40)
-                .background(Circle().fill(JazTheme.surface2))
+            if expanded {
+                expandedContent
+                    .transition(.opacity.combined(with: .move(edge: .top)))
             }
-            .disabled(marking)
-            .buttonStyle(PressableButtonStyle())
-            .accessibilityLabel("Mark thread read")
+
+            actions
         }
-        .padding(.leading, 12)
-        .padding(.trailing, 6)
-        .padding(.vertical, 4)
         .background(
             RoundedRectangle(cornerRadius: JazTheme.radiusPanel, style: .continuous)
                 .fill(JazTheme.surface)
@@ -220,51 +228,159 @@ private struct FeedThreadRow: View {
             RoundedRectangle(cornerRadius: JazTheme.radiusPanel, style: .continuous)
                 .strokeBorder(JazTheme.borderDim, lineWidth: 0.5)
         )
-        .contentShape(Rectangle())
+        .clipShape(RoundedRectangle(cornerRadius: JazTheme.radiusPanel, style: .continuous))
+        .animation(.easeOut(duration: 0.18), value: expanded)
         .contextMenu {
-            Button(action: onOpen) {
-                Label("Open thread", systemImage: "bubble.left.and.text.bubble.right")
+            Button(action: onOpenThread) {
+                Label("Open thread", systemImage: "arrow.up.right")
             }
             Button(action: onDone) {
                 Label("Mark read", systemImage: "checkmark")
             }
-            .disabled(marking)
+            .disabled(busy)
+            Button(role: .destructive, action: onArchive) {
+                Label("Archive", systemImage: "archivebox")
+            }
+            .disabled(busy)
         }
     }
 
-    private var rowContent: some View {
-        HStack(alignment: .top, spacing: 10) {
-            if item.parentID != nil {
-                Image(systemName: "arrow.turn.down.right")
-                    .font(.jazSystem(10, weight: .medium))
-                    .foregroundStyle(JazTheme.ink3)
-                    .frame(width: 12)
-                    .padding(.top, 3)
-            }
-
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 8) {
-                    Text(item.displayTitle)
-                        .font(JazFont.ui(14, weight: .semibold))
-                        .foregroundStyle(JazTheme.ink)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    Spacer(minLength: 8)
-                    Text(RelativeTime.string(from: item.lastMessage.createdAt))
-                        .font(JazFont.mono(11))
+    private var header: some View {
+        Button(action: onToggle) {
+            HStack(alignment: .top, spacing: 10) {
+                if item.parentID != nil {
+                    Image(systemName: "arrow.turn.down.right")
+                        .font(.jazSystem(10, weight: .medium))
                         .foregroundStyle(JazTheme.ink3)
-                        .monospacedDigit()
+                        .frame(width: 12)
+                        .padding(.top, 3)
                 }
 
-                Text(snippet)
-                    .font(JazFont.ui(13))
-                    .foregroundStyle(JazTheme.ink2)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 8) {
+                        Text(item.displayTitle)
+                            .font(JazFont.ui(14, weight: .semibold))
+                            .foregroundStyle(JazTheme.ink)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        Spacer(minLength: 8)
+                        Text(RelativeTime.string(from: item.lastMessage.createdAt))
+                            .font(JazFont.mono(11))
+                            .foregroundStyle(JazTheme.ink3)
+                            .monospacedDigit()
+                    }
+
+                    if !expanded {
+                        Text(snippet)
+                            .font(JazFont.ui(13))
+                            .foregroundStyle(JazTheme.ink2)
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+
+                Button(action: onOpenThread) {
+                    Image(systemName: "arrow.up.right")
+                        .font(.jazSystem(13, weight: .semibold))
+                        .foregroundStyle(JazTheme.ink3)
+                        .frame(width: 34, height: 34)
+                        .background(Circle().fill(JazTheme.surface2))
+                }
+                .buttonStyle(PressableButtonStyle())
+                .accessibilityLabel("Open thread")
+            }
+            .padding(.leading, 12)
+            .padding(.trailing, 8)
+            .padding(.vertical, 12)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(expanded ? "Collapse thread preview" : "Expand thread preview")
+    }
+
+    @ViewBuilder
+    private var expandedContent: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if loadingDetail {
+                SkeletonRows(count: 3)
+                    .padding(.top, 2)
+            } else if let detailError {
+                Text(detailError)
+                    .font(JazFont.ui(12))
+                    .foregroundStyle(JazTheme.danger)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else if let detail {
+                let messages = previewMessages(from: detail)
+                if messages.isEmpty {
+                    Text("No recent messages to preview.")
+                        .font(JazFont.ui(12))
+                        .foregroundStyle(JazTheme.ink3)
+                } else {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(messages) { message in
+                            FeedPreviewMessage(message: message)
+                        }
+                    }
+                }
+
+                ChatComposer(
+                    sessionID: item.id,
+                    fileRoot: fileRoot,
+                    running: running,
+                    planAvailable: true,
+                    draftKey: "feed:\(item.id)",
+                    horizontalPadding: 0,
+                    topPadding: 0,
+                    onSend: onSend,
+                    onCancel: {}
+                )
+                .padding(.top, 2)
             }
         }
-        .padding(.vertical, 9)
-        .contentShape(Rectangle())
+        .padding(.horizontal, 12)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(JazTheme.surface2)
+    }
+
+    private var actions: some View {
+        HStack(spacing: 4) {
+            Spacer()
+
+            Button(action: onDone) {
+                actionIcon(systemImage: "checkmark")
+            }
+            .disabled(busy)
+            .buttonStyle(PressableButtonStyle())
+            .accessibilityLabel("Mark thread read")
+
+            Button(role: .destructive, action: onArchive) {
+                actionIcon(systemImage: "archivebox")
+            }
+            .disabled(busy)
+            .buttonStyle(PressableButtonStyle())
+            .accessibilityLabel("Archive thread")
+        }
+        .padding(.horizontal, 8)
+        .padding(.top, expanded ? 8 : 0)
+        .padding(.bottom, 8)
+        .background(expanded ? JazTheme.surface2 : JazTheme.surface)
+    }
+
+    private func actionIcon(systemImage: String) -> some View {
+        Group {
+            if busy {
+                ProgressView()
+                    .controlSize(.small)
+                    .tint(JazTheme.primary)
+            } else {
+                Image(systemName: systemImage)
+                    .font(.jazSystem(13, weight: .semibold))
+                    .foregroundStyle(JazTheme.primary)
+            }
+        }
+        .frame(width: 36, height: 36)
+        .background(Circle().fill(JazTheme.surface))
     }
 
     private var snippet: String {
@@ -280,5 +396,65 @@ private struct FeedThreadRow: View {
             return toolText
         }
         return "No text - open the thread to see tool activity."
+    }
+
+    private func previewMessages(from detail: ThreadDetail) -> [ChatMessage] {
+        guard let latestUserAt = detail.latestUserMessage?.date else {
+            return Array(detail.messages.suffix(4))
+        }
+        let messages = detail.messages.filter { message in
+            guard let date = ISODate.parse(message.createdAt) else { return false }
+            return date >= latestUserAt
+        }
+        return Array((messages.isEmpty ? detail.messages : messages).suffix(6))
+    }
+}
+
+private struct FeedPreviewMessage: View {
+    var message: ChatMessage
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(roleLabel)
+                .font(JazFont.mono(10, weight: .semibold))
+                .foregroundStyle(JazTheme.ink3)
+                .textCase(.uppercase)
+            Text(text)
+                .font(JazFont.ui(13))
+                .foregroundStyle(JazTheme.ink2)
+                .lineLimit(5)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: JazTheme.radiusCard, style: .continuous)
+                .fill(message.role == "user" ? JazTheme.surface : JazTheme.bg)
+        )
+    }
+
+    private var roleLabel: String {
+        message.role.isEmpty ? "message" : message.role
+    }
+
+    private var text: String {
+        let textBlocks = message.blocks
+            .filter { $0.type == "text" }
+            .compactMap { $0.text?.trimmed }
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n\n")
+        if !textBlocks.isEmpty { return textBlocks }
+        if !message.content.trimmed.isEmpty { return message.content.trimmed }
+        let toolText = message.blocks
+            .filter { $0.type == "tool" }
+            .compactMap { ($0.result ?? $0.text ?? $0.name)?.trimmed }
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n\n")
+        if !toolText.isEmpty { return toolText }
+        if let reasoning = message.reasoning?.trimmed, !reasoning.isEmpty {
+            return reasoning
+        }
+        return "No text."
     }
 }

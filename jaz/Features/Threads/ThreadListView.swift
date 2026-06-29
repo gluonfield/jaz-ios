@@ -7,35 +7,8 @@ func threadShortcutMap(for items: [SessionListItem]) -> [String: Int] {
     })
 }
 
-private struct FeedToolbarButton: View {
-    var count: Int
-
-    var body: some View {
-        ZStack(alignment: .topTrailing) {
-            Image(systemName: "tray.full")
-                .font(.jazSystem(15, weight: .semibold))
-                .foregroundStyle(JazTheme.ink)
-                .frame(width: 34, height: 34)
-
-            if count > 0 {
-                Text(count > 99 ? "99+" : "\(count)")
-                    .font(JazFont.mono(9, weight: .semibold))
-                    .foregroundStyle(JazTheme.onPrimary)
-                    .padding(.horizontal, 4)
-                    .frame(minWidth: 16, minHeight: 16)
-                    .background(Capsule().fill(JazTheme.primary))
-                    .offset(x: 8, y: -4)
-                    .accessibilityHidden(true)
-            }
-        }
-        .frame(width: 44, height: 36)
-        .contentShape(Rectangle())
-    }
-}
-
 struct ThreadListView: View {
     @Environment(AppServices.self) private var services
-    @Environment(ConnectionStore.self) private var connection
     @Environment(SessionStore.self) private var sessionStore
     @Environment(FeedStore.self) private var feedStore
     @Environment(NavigationStore.self) private var navigation
@@ -101,39 +74,20 @@ struct ThreadListView: View {
     @ToolbarContentBuilder
     private var threadListToolbar: some ToolbarContent {
         ToolbarItem(placement: .topBarLeading) {
-            Button {
-                navigation.showFeed()
-            } label: {
-                FeedToolbarButton(count: feedStore.items.count)
-            }
-            .accessibilityLabel(feedAccessibilityLabel)
-        }
-        ToolbarItem(placement: .topBarTrailing) {
             Menu {
                 Button {
-                    navigation.showQuickSwitcher()
+                    navigation.showFeed()
                 } label: {
-                    Label("Quick switcher", systemImage: "command")
-                }
-                .keyboardShortcut("k", modifiers: .command)
-
-                Button {
-                    Task { await sessionStore.refreshSessions() }
-                } label: {
-                    Label("Refresh threads", systemImage: "arrow.clockwise")
+                    Label("Feed", systemImage: "tray.full")
                 }
 
                 Button {
                     showArchivedThreads = true
                 } label: {
-                    Label("Archived threads", systemImage: "archivebox")
+                    Label("Archived Threads", systemImage: "archivebox")
                 }
 
                 Divider()
-
-                if !connection.baseURL.isEmpty {
-                    Text(connection.baseURL)
-                }
 
                 Button(role: .destructive) {
                     services.signOut()
@@ -156,12 +110,6 @@ struct ThreadListView: View {
             }
             .accessibilityLabel("Sort threads")
         }
-    }
-
-    private var feedAccessibilityLabel: String {
-        let count = feedStore.items.count
-        guard count > 0 else { return "Open feed" }
-        return "Open feed, \(count) unread \(count == 1 ? "thread" : "threads")"
     }
 
     @ViewBuilder

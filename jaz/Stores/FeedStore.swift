@@ -8,7 +8,7 @@ final class FeedStore {
     private let sessions: SessionStore
 
     private(set) var items: [FeedItem] = []
-    private(set) var markingIDs: Set<String> = []
+    private(set) var busyIDs: Set<String> = []
     var isLoading = false
     var error: String?
 
@@ -22,7 +22,7 @@ final class FeedStore {
 
     func reset() {
         items = []
-        markingIDs = []
+        busyIDs = []
         isLoading = false
         error = nil
         refreshInFlight = false
@@ -65,15 +65,15 @@ final class FeedStore {
         guard let repository = connection.repository else {
             return APIError.missingRepository.localizedDescription
         }
-        guard !markingIDs.contains(sessionID) else { return nil }
+        guard !busyIDs.contains(sessionID) else { return nil }
 
         let removedItem = removeItem(id: sessionID)
         let optimisticRevision = itemsRevision
         let previousUnread = sessions.unreadState(sessionID)
 
-        markingIDs.insert(sessionID)
+        busyIDs.insert(sessionID)
         sessions.setUnread(sessionID: sessionID, unread: false)
-        defer { markingIDs.remove(sessionID) }
+        defer { busyIDs.remove(sessionID) }
 
         do {
             let session = try await repository.markThreadSeen(id: sessionID)
@@ -86,6 +86,22 @@ final class FeedStore {
             }
             return error.localizedDescription
         }
+    }
+
+    func archive(sessionID: String) async -> String? {
+        guard !busyIDs.contains(sessionID) else { return nil }
+
+        let removedItem = removeItem(id: sessionID)
+        let optimisticRevision = itemsRevision
+
+        busyIDs.insert(sessionID)
+        defer { busyIDs.remove(sessionID) }
+
+        if let error = await sessions.archive(sessionID: sessionID) {
+            restoreRemovedItem(removedItem, ifCurrentRevisionIs: optimisticRevision)
+            return error
+        }
+        return nil
     }
 
     private func refreshSilently() async {

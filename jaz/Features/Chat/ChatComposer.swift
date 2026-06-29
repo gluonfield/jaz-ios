@@ -15,6 +15,9 @@ struct ChatComposer: View {
     var running: Bool
     var stopping: Bool = false
     var planAvailable: Bool = true
+    var draftKey: String? = nil
+    var horizontalPadding: CGFloat = 12
+    var topPadding: CGFloat = 4
     var onSend: (String, Bool, [AttachmentUpload]) -> Void
     var onVoice: (() -> Void)? = nil
     var onCancel: () -> Void
@@ -39,8 +42,8 @@ struct ChatComposer: View {
 
             composerCard
         }
-        .padding(.horizontal, 12)
-        .padding(.top, 4)
+        .padding(.horizontal, horizontalPadding)
+        .padding(.top, topPadding)
         .jazAttachmentDropTarget(dropTargeted)
         .onDrop(
             of: AttachmentUploadLoader.droppedFileTypeIdentifiers,
@@ -219,6 +222,10 @@ struct ChatComposer: View {
         return root.isEmpty ? nil : root
     }
 
+    private var effectiveDraftKey: String {
+        draftKey ?? sessionID
+    }
+
     private var showStopButton: Bool {
         running && text.trimmed.isEmpty
     }
@@ -359,11 +366,11 @@ struct ChatComposer: View {
         attachments = []
         mentionTokens = [:]
         planRequested = false
-        preferences.setDraft(ComposerDraft(text: "", tokens: [:]), for: sessionID)
+        preferences.setDraft(ComposerDraft(text: "", tokens: [:]), for: effectiveDraftKey)
     }
 
     private func restoreDraft() {
-        let draft = preferences.composerDraft(for: sessionID)
+        let draft = preferences.composerDraft(for: effectiveDraftKey)
         mentionTokens = draft.tokens
         text = draft.text
     }
@@ -371,7 +378,7 @@ struct ChatComposer: View {
     private func persistDraft() {
         preferences.setDraft(
             ComposerDraft(text: text, tokens: mentionTokens),
-            for: sessionID
+            for: effectiveDraftKey
         )
     }
 }
