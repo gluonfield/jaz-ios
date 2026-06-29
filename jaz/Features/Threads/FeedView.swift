@@ -73,6 +73,7 @@ struct FeedView: View {
                             fileRoot: fileRoot(for: detail?.session),
                             onToggle: { toggle(item.id) },
                             onOpenThread: { navigation.selectSession(item.id) },
+                            onOpenSession: { navigation.selectSession($0) },
                             onDone: { markDone(item.id) },
                             onArchive: { archive(item.id) },
                             onSend: { text, planRequested, attachments in
@@ -205,6 +206,7 @@ private struct FeedThreadRow: View {
     var fileRoot: String?
     var onToggle: () -> Void
     var onOpenThread: () -> Void
+    var onOpenSession: (String) -> Void
     var onDone: () -> Void
     var onArchive: () -> Void
     var onSend: (String, Bool, [AttachmentUpload]) -> Void
@@ -310,15 +312,23 @@ private struct FeedThreadRow: View {
                     .foregroundStyle(JazTheme.danger)
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else if let detail {
-                let messages = previewMessages(from: detail)
-                if messages.isEmpty {
+                let preview = previewTimeline(from: detail)
+                if preview.items.isEmpty {
                     Text("No recent messages to preview.")
                         .font(JazFont.ui(12))
                         .foregroundStyle(JazTheme.ink3)
                 } else {
                     VStack(alignment: .leading, spacing: 8) {
-                        ForEach(messages) { message in
-                            FeedPreviewMessage(message: message)
+                        ForEach(preview.items) { item in
+                            FeedPreviewTimelineItem(
+                                item: item,
+                                timeline: preview.timeline,
+                                sessionID: self.item.id,
+                                onOpenSession: onOpenSession,
+                                onArtifactPrompt: { prompt in
+                                    onSend(prompt, false, [])
+                                }
+                            )
                         }
                     }
                 }
@@ -398,63 +408,50 @@ private struct FeedThreadRow: View {
         return "No text - open the thread to see tool activity."
     }
 
-    private func previewMessages(from detail: ThreadDetail) -> [ChatMessage] {
-        guard let latestUserAt = detail.latestUserMessage?.date else {
-            return Array(detail.messages.suffix(4))
+    private func previewTimeline(from detail: ThreadDetail) -> FeedPreviewTimeline {
+        let timeline = TimelineBuilder.build(
+            messages: detail.messages,
+            events: detail.events,
+            ownSnapshot: detail.ownACPSnapshot,
+            childSnapshots: detail.acpChildren,
+            sessionID: item.id
+        )
+        guard let turn = timeline.turns.last else {
+            return FeedPreviewTimeline(timeline: timeline, items: Array(timeline.items.suffix(6)))
         }
-        let messages = detail.messages.filter { message in
-            guard let date = ISODate.parse(message.createdAt) else { return false }
-            return date >= latestUserAt
-        }
-        return Array((messages.isEmpty ? detail.messages : messages).suffix(6))
+        let opener = turn.opener.map { [$0] } ?? []
+        return FeedPreviewTimeline(timeline: timeline, items: opener + turn.items)
     }
 }
 
-private struct FeedPreviewMessage: View {
-    var message: ChatMessage
+private struct FeedPreviewTimeline: Sendable {
+    var timeline: TimelineBuild
+    var items: [TimelineItem]
+}
+
+private struct FeedPreviewTimelineItem: View {
+    var item: TimelineItem
+    var timeline: TimelineBuild
+    var sessionID: String
+    var onOpenSession: (String) -> Void
+    var onArtifactPrompt: (String) -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(roleLabel)
-                .font(JazFont.mono(10, weight: .semibold))
-                .foregroundStyle(JazTheme.ink3)
-                .textCase(.uppercase)
-            Text(text)
-                .font(JazFont.ui(13))
-                .foregroundStyle(JazTheme.ink2)
-                .lineLimit(5)
-                .fixedSize(horizontal: false, vertical: true)
+        switch item {
+        case let .message(message):
+            MessageBubble(
+                message: message,
+                sessionID: sessionID,
+                onArtifactPrompt: onArtifactPrompt
+            )
+        case .event, .tools:
+            EventRow(
+                item: item,
+                timeline: timeline,
+                currentSessionID: sessionID,
+                onOpenSession: onOpenSession,
+                onArtifactPrompt: onArtifactPrompt
+            )
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: JazTheme.radiusCard, style: .continuous)
-                .fill(message.role == "user" ? JazTheme.surface : JazTheme.bg)
-        )
-    }
-
-    private var roleLabel: String {
-        message.role.isEmpty ? "message" : message.role
-    }
-
-    private var text: String {
-        let textBlocks = message.blocks
-            .filter { $0.type == "text" }
-            .compactMap { $0.text?.trimmed }
-            .filter { !$0.isEmpty }
-            .joined(separator: "\n\n")
-        if !textBlocks.isEmpty { return textBlocks }
-        if !message.content.trimmed.isEmpty { return message.content.trimmed }
-        let toolText = message.blocks
-            .filter { $0.type == "tool" }
-            .compactMap { ($0.result ?? $0.text ?? $0.name)?.trimmed }
-            .filter { !$0.isEmpty }
-            .joined(separator: "\n\n")
-        if !toolText.isEmpty { return toolText }
-        if let reasoning = message.reasoning?.trimmed, !reasoning.isEmpty {
-            return reasoning
-        }
-        return "No text."
     }
 }
