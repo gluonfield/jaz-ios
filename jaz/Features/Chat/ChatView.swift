@@ -1053,16 +1053,15 @@ struct ChatView: View {
 
     /// Reveal the transcript once the initial scroll-to-bottom has settled (just
     /// after the `scrollToBottom` retry), so the first paint is already at the
-    /// bottom rather than flashing the top and visibly jumping down.
+    /// bottom rather than flashing the top and visibly jumping down. Keep this
+    /// instant: an entrance fade makes opening threads feel slower.
     private func revealTranscript() {
         guard !transcriptReady else { return }
         let target = sessionID
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
             // Ignore a stale reveal from a thread we've since navigated away from.
             guard sessionID == target, !transcriptReady else { return }
-            withAnimation(.easeOut(duration: 0.12)) {
-                transcriptReady = true
-            }
+            transcriptReady = true
         }
     }
 
