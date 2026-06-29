@@ -10,6 +10,7 @@ struct jazApp: App {
                 .environment(services)
                 .environment(services.connection)
                 .environment(services.sessions)
+                .environment(services.feed)
                 .environment(services.threadContext)
                 .environment(services.workspaceFiles)
                 .environment(services.skills)

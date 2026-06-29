@@ -3,6 +3,7 @@ import SwiftUI
 struct AppShellView: View {
     @Environment(AppServices.self) private var services
     @Environment(SessionStore.self) private var sessionStore
+    @Environment(FeedStore.self) private var feedStore
     @Environment(NavigationStore.self) private var navigation
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
@@ -41,8 +42,13 @@ struct AppShellView: View {
             await sessionStore.pollSessionsUntilCancelled()
         }
         .task {
-            await sessionStore.refreshFeed()
-            await sessionStore.pollFeedUntilCancelled()
+            await feedStore.refresh()
+            await feedStore.pollUntilCancelled()
+        }
+        .task(id: navigation.selectedSessionID) {
+            let sessionID = navigation.selectedSessionID
+            guard let sessionID else { return }
+            _ = await feedStore.markSeen(sessionID: sessionID)
         }
     }
 

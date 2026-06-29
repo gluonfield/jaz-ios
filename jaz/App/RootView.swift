@@ -83,5 +83,6 @@ private struct CheckingView: View {
     let services = AppServices()
     RootView()
         .environment(services.connection)
+        .environment(services.feed)
         .environment(services.toasts)
 }

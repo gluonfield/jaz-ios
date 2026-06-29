@@ -1,11 +1,10 @@
 import SwiftUI
 
 struct FeedView: View {
-    @Environment(SessionStore.self) private var sessionStore
+    @Environment(FeedStore.self) private var feedStore
     @Environment(NavigationStore.self) private var navigation
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
-    @State private var markingIDs: Set<String> = []
     @State private var actionError: String?
 
     var body: some View {
@@ -16,8 +15,8 @@ struct FeedView: View {
                 header
             }
             .task {
-                if sessionStore.feedItems.isEmpty {
-                    await sessionStore.refreshFeed()
+                if feedStore.items.isEmpty {
+                    await feedStore.refresh()
                 }
             }
             .alert("Feed action failed", isPresented: Binding(
@@ -55,11 +54,11 @@ struct FeedView: View {
             Spacer(minLength: 12)
 
             Button {
-                Task { await sessionStore.refreshFeed() }
+                Task { await feedStore.refresh() }
             } label: {
                 CircularChromeButton(systemImage: "arrow.clockwise")
             }
-            .disabled(sessionStore.isLoadingFeed)
+            .disabled(feedStore.isLoading)
             .buttonStyle(PressableButtonStyle())
             .accessibilityLabel("Refresh feed")
         }
@@ -70,7 +69,7 @@ struct FeedView: View {
 
     @ViewBuilder
     private var content: some View {
-        if sessionStore.isLoadingFeed && sessionStore.feedItems.isEmpty {
+        if feedStore.isLoading && feedStore.items.isEmpty {
             ScrollView {
                 SkeletonRows(count: 7)
                     .padding(18)
@@ -78,18 +77,18 @@ struct FeedView: View {
                     .frame(maxWidth: .infinity)
             }
             .refreshable {
-                await sessionStore.refreshFeed()
+                await feedStore.refresh()
             }
-        } else if let error = sessionStore.feedError, sessionStore.feedItems.isEmpty {
+        } else if let error = feedStore.error, feedStore.items.isEmpty {
             feedStatus(
                 icon: "wifi.exclamationmark",
                 tint: JazTheme.danger,
                 title: "Could not load feed",
                 detail: error,
                 actionTitle: "Retry",
-                action: { Task { await sessionStore.refreshFeed() } }
+                action: { Task { await feedStore.refresh() } }
             )
-        } else if sessionStore.feedItems.isEmpty {
+        } else if feedStore.items.isEmpty {
             feedStatus(
                 icon: "tray",
                 tint: JazTheme.ink3,
@@ -99,10 +98,10 @@ struct FeedView: View {
         } else {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 8) {
-                    ForEach(sessionStore.feedItems) { item in
+                    ForEach(feedStore.items) { item in
                         FeedThreadRow(
                             item: item,
-                            marking: markingIDs.contains(item.id),
+                            marking: feedStore.markingIDs.contains(item.id),
                             onOpen: { open(item.id) },
                             onDone: { markDone(item.id) }
                         )
@@ -114,16 +113,16 @@ struct FeedView: View {
                 .frame(maxWidth: .infinity, alignment: .center)
             }
             .refreshable {
-                await sessionStore.refreshFeed()
+                await feedStore.refresh()
             }
         }
     }
 
     private var countLabel: String {
-        if sessionStore.isLoadingFeed && sessionStore.feedItems.isEmpty {
+        if feedStore.isLoading && feedStore.items.isEmpty {
             return "Loading"
         }
-        let count = sessionStore.feedItems.count
+        let count = feedStore.items.count
         return "\(count) unread \(count == 1 ? "thread" : "threads")"
     }
 
@@ -165,16 +164,13 @@ struct FeedView: View {
     }
 
     private func open(_ sessionID: String) {
-        Task { _ = await sessionStore.markThreadSeen(sessionID: sessionID) }
         navigation.selectSession(sessionID)
     }
 
     private func markDone(_ sessionID: String) {
-        guard !markingIDs.contains(sessionID) else { return }
-        markingIDs.insert(sessionID)
+        guard !feedStore.markingIDs.contains(sessionID) else { return }
         Task {
-            actionError = await sessionStore.markThreadSeen(sessionID: sessionID)
-            markingIDs.remove(sessionID)
+            actionError = await feedStore.markSeen(sessionID: sessionID)
         }
     }
 }

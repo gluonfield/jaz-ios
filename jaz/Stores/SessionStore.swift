@@ -14,7 +14,6 @@ final class SessionStore {
     private(set) var sessionItems: [SessionListItem] = []
     private(set) var archivedSessions: [JazSession] = []
     private(set) var archivedSessionItems: [SessionListItem] = []
-    private(set) var feedItems: [FeedItem] = []
     private(set) var details: [String: ThreadDetail] = [:]
     private(set) var detailRevisions: [String: Int] = [:]
     private(set) var agentSettings: AgentSettings?
@@ -27,17 +26,14 @@ final class SessionStore {
 
     var isLoadingSessions = false
     var isLoadingArchivedSessions = false
-    var isLoadingFeed = false
     var isLoadingMetadata = false
     var loadingFilesystemDirs: Set<String> = []
     var sessionsError: String?
     var archivedSessionsError: String?
-    var feedError: String?
     var metadataError: String?
     var detailErrors: [String: String] = [:]
     var filesystemDirErrors: [String: String] = [:]
     private var sessionsRefreshInFlight = false
-    private var feedRefreshInFlight = false
 
     init(connection: ConnectionStore, cache: any ThreadCache) {
         self.connection = connection
@@ -52,7 +48,6 @@ final class SessionStore {
         sessionItems = []
         archivedSessions = []
         archivedSessionItems = []
-        feedItems = []
         details = [:]
         detailRevisions = [:]
         agentSettings = nil
@@ -60,17 +55,14 @@ final class SessionStore {
         filesystemDirs = [:]
         isLoadingSessions = false
         isLoadingArchivedSessions = false
-        isLoadingFeed = false
         isLoadingMetadata = false
         loadingFilesystemDirs = []
         sessionsError = nil
         archivedSessionsError = nil
-        feedError = nil
         metadataError = nil
         detailErrors = [:]
         filesystemDirErrors = [:]
         sessionsRefreshInFlight = false
-        feedRefreshInFlight = false
     }
 
     func refreshSessions() async {
@@ -104,38 +96,6 @@ final class SessionStore {
             }
             guard !Task.isCancelled else { return }
             await refreshSessionsSilently()
-        }
-    }
-
-    func pollFeedUntilCancelled() async {
-        while !Task.isCancelled {
-            do {
-                try await Task.sleep(for: .seconds(15))
-            } catch {
-                return
-            }
-            guard !Task.isCancelled else { return }
-            await refreshFeedSilently()
-        }
-    }
-
-    func refreshFeed() async {
-        guard let repository = connection.repository else {
-            feedError = APIError.missingRepository.localizedDescription
-            return
-        }
-        guard !feedRefreshInFlight else { return }
-        feedRefreshInFlight = true
-        isLoadingFeed = true
-        feedError = nil
-        defer {
-            isLoadingFeed = false
-            feedRefreshInFlight = false
-        }
-        do {
-            feedItems = try await repository.listFeed()
-        } catch {
-            feedError = error.localizedDescription
         }
     }
 
@@ -340,10 +300,8 @@ final class SessionStore {
         do {
             let session = try await repository.setSessionArchived(id: sessionID, archived: true)
             removeSession(id: sessionID)
-            removeFeedItem(id: sessionID)
             updateDetailSession(session)
             await refreshSessionsSilently()
-            await refreshFeedSilently()
             await loadArchivedSessions()
             return nil
         } catch {
@@ -365,31 +323,6 @@ final class SessionStore {
             return nil
         } catch {
             setArchivedSessions(previous)
-            return error.localizedDescription
-        }
-    }
-
-    func markThreadSeen(sessionID: String) async -> String? {
-        guard let repository = connection.repository else {
-            return APIError.missingRepository.localizedDescription
-        }
-
-        let previousFeedItems = feedItems
-        let previousUnread = sessions.first { $0.id == sessionID }?.unread ??
-            details[sessionID]?.session.unread
-        removeFeedItem(id: sessionID)
-        setSessionUnread(sessionID: sessionID, unread: false)
-
-        do {
-            let session = try await repository.markThreadSeen(id: sessionID)
-            upsertSession(session)
-            updateDetailSession(session)
-            return nil
-        } catch {
-            feedItems = previousFeedItems
-            if let previousUnread {
-                setSessionUnread(sessionID: sessionID, unread: previousUnread)
-            }
             return error.localizedDescription
         }
     }
@@ -551,6 +484,28 @@ final class SessionStore {
         cache.setSessions(sessions)
     }
 
+    func applySessionUpdate(_ session: JazSession) {
+        upsertSession(session)
+        updateDetailSession(session)
+    }
+
+    func unreadState(_ sessionID: String) -> Bool? {
+        sessions.first { $0.id == sessionID }?.unread ??
+            details[sessionID]?.session.unread
+    }
+
+    func setUnread(sessionID: String, unread: Bool) {
+        if let index = sessions.firstIndex(where: { $0.id == sessionID }) {
+            sessions[index].unread = unread
+            sessionItems = SessionGrouping.groupForDisplay(sessions)
+            cache.setSessions(sessions)
+        }
+        if var detail = details[sessionID] {
+            detail.session.unread = unread
+            setDetail(detail, for: sessionID)
+        }
+    }
+
     private func setSessions(_ loaded: [JazSession]) {
         sessions = loaded
         sessionItems = SessionGrouping.groupForDisplay(loaded)
@@ -579,19 +534,6 @@ final class SessionStore {
         }
     }
 
-    private func refreshFeedSilently() async {
-        guard let repository = connection.repository else { return }
-        guard !feedRefreshInFlight else { return }
-        feedRefreshInFlight = true
-        defer { feedRefreshInFlight = false }
-        do {
-            feedItems = try await repository.listFeed()
-            feedError = nil
-        } catch {
-            feedError = error.localizedDescription
-        }
-    }
-
     private func setArchivedSessions(_ loaded: [JazSession]) {
         archivedSessions = loaded
         archivedSessionItems = SessionGrouping.groupForDisplay(loaded)
@@ -610,22 +552,6 @@ final class SessionStore {
         guard var detail = details[session.id] else { return }
         detail.session = session
         setDetail(detail, for: session.id)
-    }
-
-    private func setSessionUnread(sessionID: String, unread: Bool) {
-        if let index = sessions.firstIndex(where: { $0.id == sessionID }) {
-            sessions[index].unread = unread
-            sessionItems = SessionGrouping.groupForDisplay(sessions)
-            cache.setSessions(sessions)
-        }
-        if var detail = details[sessionID] {
-            detail.session.unread = unread
-            setDetail(detail, for: sessionID)
-        }
-    }
-
-    private func removeFeedItem(id: String) {
-        feedItems.removeAll { $0.id == id }
     }
 
     private func uploadAttachments(

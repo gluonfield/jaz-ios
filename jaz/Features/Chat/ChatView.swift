@@ -219,10 +219,6 @@ struct ChatView: View {
             let hadDetailBeforeLoad = detail != nil
             loading = true
             await sessionStore.loadThread(id: sessionID)
-            if sessionStore.details[sessionID]?.session.unread == true ||
-                sessionStore.feedItems.contains(where: { $0.id == sessionID }) {
-                _ = await sessionStore.markThreadSeen(sessionID: sessionID)
-            }
             syncEventSubscription()
             let loadMS = chatElapsedMilliseconds(since: loadStart)
             chatPerformanceLog.info(

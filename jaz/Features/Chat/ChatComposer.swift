@@ -140,7 +140,7 @@ struct ChatComposer: View {
                         }
                     }
                 } label: {
-                    ComposerChromeButton(systemImage: "plus", iconSize: 14, tint: JazTheme.ink)
+                    CircularChromeButton(systemImage: "plus", iconSize: 14)
                 }
                 .menuStyle(.button)
                 .accessibilityLabel("Composer options")
@@ -193,7 +193,7 @@ struct ChatComposer: View {
                     .accessibilityLabel(stopping ? "Stopping" : "Stop")
                 } else {
                     Button(action: submitComposer) {
-                        ComposerChromeButton(
+                        CircularChromeButton(
                             systemImage: running ? "text.badge.plus" : "arrow.up",
                             iconSize: running ? 13 : 15,
                             tint: sendDisabled ? JazTheme.ink3 : JazTheme.ink
@@ -373,22 +373,6 @@ struct ChatComposer: View {
             ComposerDraft(text: text, tokens: mentionTokens),
             for: sessionID
         )
-    }
-}
-
-private struct ComposerChromeButton: View {
-    var systemImage: String
-    var iconSize: CGFloat
-    var tint: Color
-
-    var body: some View {
-        Image(systemName: systemImage)
-            .font(.jazSystem(iconSize, weight: .semibold))
-            .foregroundStyle(tint)
-            .frame(width: 36, height: 36)
-            .background(Circle().fill(JazTheme.surface2))
-            .overlay(Circle().strokeBorder(JazTheme.border, lineWidth: 0.5))
-            .contentShape(Circle())
     }
 }
 

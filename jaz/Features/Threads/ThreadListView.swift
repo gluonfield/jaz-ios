@@ -7,25 +7,6 @@ func threadShortcutMap(for items: [SessionListItem]) -> [String: Int] {
     })
 }
 
-struct CircularChromeButton: View {
-    var systemImage: String
-    var size: CGFloat = 36
-    var iconSize: CGFloat = 14
-
-    var body: some View {
-        Image(systemName: systemImage)
-            .font(.jazSystem(iconSize, weight: .semibold))
-            .foregroundStyle(JazTheme.ink)
-            .frame(width: size, height: size)
-            .background(
-                Circle().fill(JazTheme.surface2)
-            )
-            .overlay(
-                Circle().strokeBorder(JazTheme.border, lineWidth: 0.5)
-            )
-    }
-}
-
 private struct FeedToolbarButton: View {
     var count: Int
 
@@ -56,6 +37,7 @@ struct ThreadListView: View {
     @Environment(AppServices.self) private var services
     @Environment(ConnectionStore.self) private var connection
     @Environment(SessionStore.self) private var sessionStore
+    @Environment(FeedStore.self) private var feedStore
     @Environment(NavigationStore.self) private var navigation
 
     @State private var expandedSections: Set<String> = []
@@ -73,7 +55,7 @@ struct ThreadListView: View {
             // content jumping on focus). Defaults keep those animations smooth.
             .refreshable {
                 await sessionStore.refreshSessions()
-                await sessionStore.refreshFeed()
+                await feedStore.refresh()
             }
             .background(JazTheme.bg.ignoresSafeArea())
             .navigationTitle("Chats")
@@ -122,7 +104,7 @@ struct ThreadListView: View {
             Button {
                 navigation.showFeed()
             } label: {
-                FeedToolbarButton(count: sessionStore.feedItems.count)
+                FeedToolbarButton(count: feedStore.items.count)
             }
             .accessibilityLabel(feedAccessibilityLabel)
         }
@@ -177,7 +159,7 @@ struct ThreadListView: View {
     }
 
     private var feedAccessibilityLabel: String {
-        let count = sessionStore.feedItems.count
+        let count = feedStore.items.count
         guard count > 0 else { return "Open feed" }
         return "Open feed, \(count) unread \(count == 1 ? "thread" : "threads")"
     }

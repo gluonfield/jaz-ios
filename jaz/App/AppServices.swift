@@ -9,6 +9,7 @@ final class AppServices {
     let deviceIdentity: DeviceIdentity
     let connection: ConnectionStore
     let sessions: SessionStore
+    let feed: FeedStore
     let threadContext: ThreadContextStore
     let workspaceFiles: WorkspaceFileStore
     let skills: SkillCatalogStore
@@ -23,6 +24,7 @@ final class AppServices {
         let connection = ConnectionStore(settings: backendSettings, identity: deviceIdentity)
         let cache = InMemoryThreadCache()
         let sessions = SessionStore(connection: connection, cache: cache)
+        let feed = FeedStore(connection: connection, sessions: sessions)
         let threadContext = ThreadContextStore(connection: connection)
         let workspaceFiles = WorkspaceFileStore(connection: connection)
         let skills = SkillCatalogStore(connection: connection)
@@ -35,6 +37,7 @@ final class AppServices {
         self.deviceIdentity = deviceIdentity
         self.connection = connection
         self.sessions = sessions
+        self.feed = feed
         self.threadContext = threadContext
         self.workspaceFiles = workspaceFiles
         self.skills = skills
@@ -46,6 +49,7 @@ final class AppServices {
     func signOut() {
         streams.clear()
         toasts.clear()
+        feed.reset()
         sessions.reset()
         threadContext.reset()
         workspaceFiles.reset()
