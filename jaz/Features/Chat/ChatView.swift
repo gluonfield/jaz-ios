@@ -33,7 +33,6 @@ struct ChatView: View {
     var sessionID: String
 
     @State private var loading = true
-    @State private var loadingPhase = "Loading thread"
     @State private var visibleHistoryCount = initialVisibleItems
     @State private var findOpen = false
     @State private var findQuery = ""
@@ -174,18 +173,6 @@ struct ChatView: View {
                     }
                 }
             }
-            .overlay(alignment: .top) {
-                // The bar is its own isolated overlay with a locally-scoped
-                // opacity animation. It must NOT carry a body-level
-                // `.animation(value: loading)` — that would animate the whole
-                // skeleton→transcript swap and freeze the main thread when a
-                // large thread finishes loading.
-                let blocksVisibleTranscript = (loading && detail == nil) || timelineNeedsBlockingPreparation
-                ThreadLoadingBar(active: blocksVisibleTranscript)
-                    .opacity(blocksVisibleTranscript ? 1 : 0)
-                    .allowsHitTesting(false)
-                    .animation(.easeInOut(duration: 0.25), value: blocksVisibleTranscript)
-            }
         .onChange(of: sessionID) { _, _ in
             visibleHistoryCount = groupTurns ? initialVisibleTurns : initialVisibleItems
             timelineCache.reset()
@@ -230,7 +217,6 @@ struct ChatView: View {
         .task(id: sessionID) {
             let loadStart = Date()
             let hadDetailBeforeLoad = detail != nil
-            loadingPhase = "Loading thread"
             loading = true
             await sessionStore.loadThread(id: sessionID)
             syncEventSubscription()
@@ -238,7 +224,6 @@ struct ChatView: View {
             chatPerformanceLog.info(
                 "thread_open_load session=\(sessionID, privacy: .public) had_detail_before_load=\(hadDetailBeforeLoad, privacy: .public) elapsed_ms=\(loadMS, privacy: .public)"
             )
-            loadingPhase = "Preparing transcript"
             loading = false
             consumePendingMessageFocus()
             if let pending = navigation.takePendingMessage(for: sessionID) {
@@ -630,7 +615,7 @@ struct ChatView: View {
     @ViewBuilder
     private var bodyContent: some View {
         if loading && detail == nil {
-            TimelinePreparingView(message: loadingPhase)
+            TimelinePreparingView()
         } else if let error = sessionStore.detailErrors[sessionID], detail == nil {
             VStack(spacing: 12) {
                 ErrorNotice(message: error)
@@ -649,7 +634,7 @@ struct ChatView: View {
                 transcript(detail, entry: entry)
                     .id(sessionID)
             } else {
-                TimelinePreparingView(message: loading ? "Refreshing thread" : loadingPhase)
+                TimelinePreparingView()
             }
         } else {
             Color.clear
@@ -960,7 +945,6 @@ struct ChatView: View {
             return
         }
         guard preparedTimelineEntry?.signature != request.signature else { return }
-        loadingPhase = "Preparing transcript"
         let backgroundRefresh = timelineEntryToDisplay(for: request) != nil
         if backgroundRefresh {
             do {
@@ -2028,23 +2012,14 @@ private struct EmptyThreadView: View {
 }
 
 private struct TimelinePreparingView: View {
-    var message: String
-
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(spacing: 8) {
-                    ProgressView()
-                        .controlSize(.small)
-                        .tint(JazTheme.primary)
-                    Text(message)
-                        .font(JazFont.ui(12, weight: .medium))
-                        .foregroundStyle(JazTheme.ink3)
-                }
-                SkeletonRows(count: 8)
-            }
-            .padding(18)
-        }
+        ProgressView()
+            .controlSize(.small)
+            .tint(JazTheme.ink3.opacity(0.72))
+            .padding(12)
+            .background(Circle().fill(JazTheme.surface2.opacity(0.56)))
+            .accessibilityLabel("Opening thread")
+            .accessibilityHidden(false)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
@@ -2185,46 +2160,5 @@ struct TokenUsageSheet: View {
             + (usage.cachedInputTokens ?? 0)
             + (usage.cachedWriteTokens ?? 0)
             + (usage.outputTokens ?? 0)
-    }
-}
-
-/// Slim indeterminate top progress bar shown while a thread loads or refreshes.
-/// A short segment sweeps across a faint track — non-blocking, fixed height so
-/// it never shifts the transcript, and silent feedback for background refreshes
-/// of already-cached threads.
-private struct ThreadLoadingBar: View {
-    var active: Bool
-    @State private var phase: CGFloat = 0
-
-    var body: some View {
-        GeometryReader { geo in
-            let width = geo.size.width
-            Capsule()
-                .fill(JazTheme.primary)
-                .frame(width: width * 0.35)
-                .offset(x: -width * 0.35 + width * 1.35 * phase)
-        }
-        .frame(height: 2)
-        .frame(maxWidth: .infinity)
-        .background(JazTheme.primary.opacity(0.12))
-        .clipped()
-        .onAppear { updateSweep(active) }
-        .onChange(of: active) { _, active in updateSweep(active) }
-    }
-
-    // Only run the repeating sweep while loading. The bar stays in the tree
-    // (opacity-controlled) so its fade can be scoped locally, but an idle
-    // repeatForever animation would otherwise run for the life of the view.
-    private func updateSweep(_ active: Bool) {
-        if active {
-            phase = 0
-            withAnimation(.easeInOut(duration: 0.95).repeatForever(autoreverses: false)) {
-                phase = 1
-            }
-        } else {
-            var transaction = Transaction()
-            transaction.disablesAnimations = true
-            withTransaction(transaction) { phase = 0 }
-        }
     }
 }
