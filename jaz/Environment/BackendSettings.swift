@@ -71,14 +71,39 @@ final class BackendSettings {
         guard var components = URLComponents(string: trimmed) else {
             return BackendConnection(url: normalizeBaseURL(raw), key: "")
         }
-        let key = components.queryItems?
-            .first(where: { $0.name == "key" })?
-            .value?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let key = extractKey(from: components)
         components.queryItems = nil
         components.fragment = nil
         components.path = ""
         return BackendConnection(url: normalizeBaseURL(components.string ?? raw), key: key)
+    }
+
+    private static func extractKey(from components: URLComponents) -> String {
+        if let key = extractKey(fromQueryItems: components.queryItems) {
+            return key
+        }
+
+        guard var fragment = components.percentEncodedFragment?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !fragment.isEmpty
+        else { return "" }
+
+        if let queryStart = fragment.firstIndex(of: "?") {
+            fragment = String(fragment[fragment.index(after: queryStart)...])
+        } else if fragment.hasPrefix("#") || fragment.hasPrefix("?") {
+            fragment.removeFirst()
+        }
+
+        var fragmentComponents = URLComponents()
+        fragmentComponents.percentEncodedQuery = fragment
+        return extractKey(fromQueryItems: fragmentComponents.queryItems) ?? ""
+    }
+
+    private static func extractKey(fromQueryItems queryItems: [URLQueryItem]?) -> String? {
+        let key = queryItems?
+            .first(where: { $0.name == "key" })?
+            .value?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return key?.isEmpty == false ? key : nil
     }
 }
 
