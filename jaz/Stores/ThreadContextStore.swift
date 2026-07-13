@@ -141,6 +141,11 @@ final class ThreadContextStore {
         }
     }
 
+    func previewURL(for url: URL) async throws -> URL {
+        guard let repository = connection.repository else { throw APIError.missingRepository }
+        return try await repository.previewURL(for: url)
+    }
+
     func runRepoAction(_ action: RepoActionKind, sessionID: String, message: String? = nil) async -> RepoActionResult? {
         guard repoActionBusy[sessionID] == nil else { return nil }
         guard let repository = connection.repository else {

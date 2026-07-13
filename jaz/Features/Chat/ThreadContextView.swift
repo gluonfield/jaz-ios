@@ -27,6 +27,7 @@ struct ThreadContextView: View {
     @State private var previewCanGoBack = false
     @State private var previewCanGoForward = false
     @State private var previewCommand: PreviewWebCommand?
+    @State private var previewRequestID: UUID?
     @State private var manageBusy = false
     @State private var pinBusy = false
     @State private var manageError: String?
@@ -106,6 +107,7 @@ struct ThreadContextView: View {
             previewCanGoBack = false
             previewCanGoForward = false
             previewCommand = nil
+            previewRequestID = nil
             manageBusy = false
             pinBusy = false
             manageError = nil
@@ -556,10 +558,25 @@ struct ThreadContextView: View {
     }
 
     private func openPreview(_ url: URL) {
-        previewURL = url
+        let requestID = UUID()
+        previewRequestID = requestID
+        previewURL = nil
         previewDraft = url.absoluteString
         previewError = nil
+        previewLoading = true
         tab = .preview
+        Task {
+            do {
+                let source = try await contextStore.previewURL(for: url)
+                guard previewRequestID == requestID else { return }
+                previewURL = source
+                previewLoading = false
+            } catch {
+                guard previewRequestID == requestID else { return }
+                previewLoading = false
+                previewError = error.localizedDescription
+            }
+        }
     }
 
     private func previewSuggestionLabel(_ url: URL) -> String {

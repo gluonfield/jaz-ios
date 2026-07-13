@@ -28,6 +28,7 @@ protocol SessionRepository {
     func mergeRepoFromMain(sessionID: String) async throws -> RepoInfo
     func restoreRepoWorktree(sessionID: String) async throws -> RepoInfo
     func sessionFile(sessionID: String, path: String) async throws -> SessionFileRead
+    func previewURL(for url: URL) async throws -> URL
     func workspaceFiles(path: String) async throws -> WorkspaceFileIndex
     func skills() async throws -> [SkillInfo]
     func setSessionArchived(id: String, archived: Bool) async throws -> JazSession
@@ -197,6 +198,15 @@ final class RemoteSessionRepository: SessionRepository {
             "/v1/sessions/\(sessionID)/file",
             queryItems: [URLQueryItem(name: "path", value: path)]
         ))
+    }
+
+    func previewURL(for url: URL) async throws -> URL {
+        guard PreviewProxy.requiresRegistration(url) else { return url }
+        let proxy: PreviewProxyResponse = try await client.post(
+            "/v1/preview/proxies",
+            body: PreviewProxyRequest(url: url.absoluteString)
+        )
+        return try await PreviewProxy.verifiedURL(from: proxy)
     }
 
     func workspaceFiles(path: String) async throws -> WorkspaceFileIndex {
