@@ -265,7 +265,7 @@ nonisolated enum TimelineBuilder {
                     SessionEventLogic.isACPStateRunning(acp.state) ||
                     (acp.error?.isEmpty == false)
                 guard hasSurface else { return nil }
-                if isWorkingLinkOnly(event), acp.id == sessionID {
+                if isWorkingLinkOnly(event) {
                     return nil
                 }
                 if hasPlan, latestPlanEvent[acp.id] != index, event.content?.isEmpty != false, acp.toolCalls?.isEmpty != false {
@@ -292,13 +292,7 @@ nonisolated enum TimelineBuilder {
             }
             return false
         }
-        let workingLinks = merged.filter { item in
-            guard pendingCards.isEmpty,
-                  case let .event(event, _) = item
-            else { return false }
-            return isWorkingLinkOnly(event) && event.acp?.id != sessionID
-        }
-        let anchored = workingLinks + pendingCards
+        let anchored = pendingCards
         let anchoredIDs = Set(anchored.map(\.id))
         let chronological = merged.filter { item in
             !anchoredIDs.contains(item.id)
