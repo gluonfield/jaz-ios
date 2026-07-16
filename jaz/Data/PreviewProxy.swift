@@ -6,25 +6,13 @@ struct PreviewProxyRequest: Encodable {
 
 struct PreviewProxyResponse: Decodable {
     var url: String
-    var probeURL: String?
-
-    enum CodingKeys: String, CodingKey {
-        case url
-        case probeURL = "probe_url"
-    }
 }
 
 enum PreviewProxyError: LocalizedError {
-    case missingProbe
     case unreachable
 
     var errorDescription: String? {
-        switch self {
-        case .missingProbe:
-            "This Jaz backend cannot verify remote preview routing. Update the backend and configure its preview URL template."
-        case .unreachable:
-            "Remote preview is unreachable. Check the server preview URL template and its DNS, TLS, and reverse-proxy routing."
-        }
+        "Remote preview is unreachable. Check the server preview URL template and its DNS, TLS, and reverse-proxy routing."
     }
 }
 
@@ -39,17 +27,19 @@ enum PreviewProxy {
     }
 
     static func verifiedURL(from proxy: PreviewProxyResponse) async throws -> URL {
-        guard let source = URL(string: proxy.url),
-              let rawProbe = proxy.probeURL
-        else { throw PreviewProxyError.missingProbe }
+        guard let source = URL(string: proxy.url) else { throw PreviewProxyError.unreachable }
         guard let sourceScheme = source.scheme,
-              ["http", "https"].contains(sourceScheme),
-              !requiresRegistration(source),
-              let probe = URL(string: rawProbe),
-              sourceScheme == probe.scheme,
-              source.host == probe.host,
-              source.port == probe.port
+              ["http", "https"].contains(sourceScheme)
         else { throw PreviewProxyError.unreachable }
+        if requiresRegistration(source) { return source }
+
+        guard var components = URLComponents(url: source, resolvingAgainstBaseURL: false) else {
+            throw PreviewProxyError.unreachable
+        }
+        components.path = "/.well-known/jaz-preview"
+        components.query = nil
+        components.fragment = nil
+        guard let probe = components.url else { throw PreviewProxyError.unreachable }
 
         let configuration = URLSessionConfiguration.ephemeral
         configuration.httpCookieStorage = nil
