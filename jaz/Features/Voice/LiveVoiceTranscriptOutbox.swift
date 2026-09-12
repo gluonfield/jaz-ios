@@ -1,18 +1,22 @@
 import CryptoKit
 import Foundation
+import Observation
 
-/// A call can be dismissed while its final transcript is still saving. Keep those
-/// updates ordered and journaled until the backend acknowledges them.
+/// Owns transcript journaling, batching and retry even after the call is dismissed.
 @MainActor
+@Observable
 final class LiveVoiceTranscriptOutbox {
+    private(set) var error = ""
+
     private static var active: [String: WeakOutbox] = [:]
-    private var client: APIClient
-    private let sessionID: String
-    private let journalURL: URL
-    private var pending: [LiveVoiceMessage] = []
-    private var saving: Task<Void, Error>?
-    private var retry: Task<Void, Never>?
-    private var retryDelay: Double = 1
+    @ObservationIgnored private var client: APIClient
+    @ObservationIgnored private let sessionID: String
+    @ObservationIgnored private let journalURL: URL
+    @ObservationIgnored private var pending: [LiveVoiceMessage] = []
+    @ObservationIgnored private var saving: Task<Void, Error>?
+    @ObservationIgnored private var scheduledFlush: Task<Void, Never>?
+    @ObservationIgnored private var retryDelay: Double = 1
+    @ObservationIgnored private var automaticRetryBlocked = false
 
     static func shared(client: APIClient, sessionID: String) -> LiveVoiceTranscriptOutbox {
         active = active.filter { $0.value.value != nil }
@@ -43,12 +47,7 @@ final class LiveVoiceTranscriptOutbox {
         }
     }
 
-    func save(_ messages: [LiveVoiceMessage]) async throws {
-        try enqueue(messages)
-        try await flush()
-    }
-
-    func enqueue(_ messages: [LiveVoiceMessage]) throws {
+    func enqueue(_ messages: [LiveVoiceMessage], final: Bool = false) throws {
         for message in messages {
             if let index = pending.firstIndex(where: { $0.callID == message.callID && $0.id == message.id }) {
                 pending[index] = message
@@ -56,57 +55,80 @@ final class LiveVoiceTranscriptOutbox {
                 pending.append(message)
             }
         }
-        try journal()
+        defer { scheduleFlush(after: final ? .zero : .milliseconds(250)) }
+        do {
+            try journal()
+        } catch {
+            self.error = "Could not preserve voice transcript: \(error.localizedDescription)"
+            throw error
+        }
+    }
+
+    /// Close/failure flushes respect permanent HTTP rejection. Reopening voice
+    /// explicitly calls `flush` to retry with the current device credentials.
+    func flushPending() {
+        scheduleFlush(after: .zero)
     }
 
     func flush() async throws {
-        retry?.cancel()
-        retry = nil
+        scheduledFlush?.cancel()
+        scheduledFlush = nil
+        automaticRetryBlocked = false
         if let saving {
             try await saving.value
             return
         }
         guard !pending.isEmpty else { return }
         let task = Task { @MainActor in
-            defer { saving = nil }
-            while !pending.isEmpty {
-                var batch: [LiveVoiceMessage] = []
-                var bytes = 2
-                for message in pending.prefix(32) {
-                    let size = try JSONEncoder().encode(message).count + 1
-                    if !batch.isEmpty && bytes + size > 256 * 1024 {
-                        break
+            do {
+                while !pending.isEmpty {
+                    var batch: [LiveVoiceMessage] = []
+                    var bytes = 2
+                    for message in pending.prefix(32) {
+                        let size = try JSONEncoder().encode(message).count + 1
+                        if !batch.isEmpty && bytes + size > 256 * 1024 {
+                            break
+                        }
+                        batch.append(message)
+                        bytes += size
                     }
-                    batch.append(message)
-                    bytes += size
+                    _ = try await client.postData("/v1/sessions/\(sessionID)/voice/transcript", body: batch)
+                    pending.removeAll { batch.contains($0) }
+                    try journal()
                 }
-                _ = try await client.postData("/v1/sessions/\(sessionID)/voice/transcript", body: batch)
-                pending.removeAll { batch.contains($0) }
-                try journal()
+                saving = nil
+                retryDelay = 1
+                error = ""
+            } catch {
+                // Publish completion and retry policy in this task before another
+                // enqueue can observe an idle writer with an unclassified failure.
+                saving = nil
+                if case APIError.http(let status, _) = error {
+                    automaticRetryBlocked = (400..<500).contains(status) && status != 408 && status != 429
+                }
+                let recovery = automaticRetryBlocked ? "Reconnect voice to retry." : "Retrying…"
+                self.error = "Couldn't save voice conversation: \(error.localizedDescription). \(recovery)"
+                let delay = retryDelay
+                retryDelay = min(retryDelay * 2, 30)
+                scheduleFlush(after: .seconds(delay))
+                throw error
             }
         }
         saving = task
-        do {
-            try await task.value
-            retryDelay = 1
-        } catch {
-            if case APIError.http(let status, _) = error,
-               (400..<500).contains(status),
-               status != 408,
-               status != 429 {
-                throw error
+        try await task.value
+    }
+
+    private func scheduleFlush(after delay: Duration) {
+        guard !automaticRetryBlocked, saving == nil, !pending.isEmpty else { return }
+        scheduledFlush?.cancel()
+        scheduledFlush = Task { @MainActor in
+            do {
+                try await Task.sleep(for: delay)
+                scheduledFlush = nil
+                try await flush()
+            } catch {
+                // Flush exposes failure and owns the next retry; the journal remains.
             }
-            let delay = retryDelay
-            retryDelay = min(retryDelay * 2, 30)
-            retry = Task { @MainActor in
-                do {
-                    try await Task.sleep(for: .seconds(delay))
-                    try await flush()
-                } catch {
-                    // flush retains the journal and schedules its next retry.
-                }
-            }
-            throw error
         }
     }
 

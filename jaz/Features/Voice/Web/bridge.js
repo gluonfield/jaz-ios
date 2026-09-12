@@ -70,10 +70,6 @@ export function sendVoiceTask(_sessionID, message, contexts, signal) {
   return request('input', { message, contexts }, signal)
 }
 
-export function saveVoiceTranscript(_sessionID, messages) {
-  return request('transcript', messages)
-}
-
 export function openSessionEvents(_sessionID, after, onEvent, onConnection) {
   const id = crypto.randomUUID()
   subscriptions.set(id, { onEvent, onConnection })

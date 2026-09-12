@@ -1,37 +1,29 @@
 import { post } from './bridge.js'
 import { getSessionMessagesPage } from "./bridge.js";
-import { saveVoiceTranscript, sendVoiceTask } from "./bridge.js";
+import { sendVoiceTask } from "./bridge.js";
 import { VoiceConnection } from "./connection.js";
 import { openSessionEvents } from "./bridge.js";
 import { VoiceTaskStream } from "./taskStream.js";
 import { VoiceRecorder } from "./recorder.js";
-import { VoiceTranscriptWriter } from "./writer.js";
 export const initialVoiceState = { phase: "off", muted: false, speakerMuted: false, working: false, error: "", analyser: null };
 
 export class VoiceSession {
   sessionId;
   onState;
-  refresh;
   state = initialVoiceState;
   connection;
   stop = () => {};
-  transcript;
   sendText = () => false;
   get phase() {
     return this.state.phase;
   }
-  constructor(sessionId, onState, refresh) {
+  constructor(sessionId, onState) {
     this.sessionId = sessionId;
     this.onState = onState;
-    this.refresh = refresh;
-    this.transcript = new VoiceTranscriptWriter((messages) => saveVoiceTranscript(sessionId, messages), () => {
-      this.update({});
-      this.refresh();
-    });
   }
   update(change) {
     this.state = { ...this.state, ...change };
-    this.onState({ ...this.state, error: [this.state.error, this.transcript.error].filter(Boolean).join(" ") });
+    this.onState(this.state);
   }
   start = () => {
     this.stop();
@@ -54,7 +46,6 @@ export class VoiceSession {
       followError = error;
     });
     this.stop = () => {
-      this.transcript.flush();
       abort.abort();
       stream.stop();
     };
@@ -86,7 +77,6 @@ export class VoiceSession {
         this.update({ error: "", working: true });
         append(`Agent request accepted: ${JSON.stringify({ request: request.text, status: "running" })}`, false, event.id);
         stream.follow(task);
-        this.refresh();
       }).catch((error) => {
         if (abort.signal.aborted) {
           return;
@@ -101,8 +91,7 @@ export class VoiceSession {
       }
       const message = recorder.acceptText(text.trim());
       if (message) {
-        post({ type: 'transcript', value: message });
-        this.transcript.append(message, true);
+        post({ type: 'transcript', value: message, final: true });
       }
       const id = crypto.randomUUID();
       clientRequests.add(id);
@@ -126,8 +115,7 @@ export class VoiceSession {
         if (event.type === "transcript" || event.type === "transcript_done") {
           const message = recorder.accept(event);
           if (message) {
-            post({ type: "transcript", value: message });
-            this.transcript.append(message, event.type === "transcript_done");
+            post({ type: "transcript", value: message, final: event.type === "transcript_done" });
           }
         }
         if (abort.signal.aborted) {

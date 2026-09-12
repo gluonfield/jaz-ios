@@ -3,7 +3,6 @@ import SwiftUI
 struct LiveVoiceSettingsView: View {
     var voice: LiveVoiceSession
     @Environment(\.dismiss) private var dismiss
-    @State private var saving = false
 
     var body: some View {
         NavigationStack {
@@ -35,7 +34,7 @@ struct LiveVoiceSettingsView: View {
                                     .disabled(!provider.available)
                             }
                         }
-                        .disabled(saving)
+                        .disabled(voice.settingsBusy)
 
                         if let selected = settings.providers.first(where: { $0.id == settings.provider }),
                            !selected.available,
@@ -67,7 +66,7 @@ struct LiveVoiceSettingsView: View {
                                 .frame(minHeight: 32)
                                 .contentShape(Rectangle())
                             }
-                            .disabled(saving)
+                            .disabled(voice.settingsBusy)
                             .accessibilityValue(settings.voice == name ? "Selected" : "")
                         }
                     } header: {
@@ -77,7 +76,7 @@ struct LiveVoiceSettingsView: View {
                     }
                 } else {
                     Section {
-                        if voice.error.isEmpty {
+                        if voice.settingsError.isEmpty {
                             Text("Loading voices…")
                                 .liveShimmer()
                         } else {
@@ -88,9 +87,9 @@ struct LiveVoiceSettingsView: View {
                     }
                 }
 
-                if !voice.error.isEmpty {
+                if !voice.settingsError.isEmpty {
                     Section {
-                        Text(voice.error)
+                        Text(voice.settingsError)
                             .font(.footnote)
                             .foregroundStyle(.red)
                     }
@@ -113,11 +112,8 @@ struct LiveVoiceSettingsView: View {
     }
 
     private func save(provider: String, voiceName: String) {
-        guard !saving else { return }
-        saving = true
         Task {
             await voice.updateSettings(provider: provider, voice: voiceName)
-            saving = false
         }
     }
 }

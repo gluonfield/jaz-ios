@@ -112,7 +112,7 @@ function fixture(provider = 'openai') {
     }
     close() {}
   })
-  currentSession = new VoiceSession('thread', (state) => states.push(state), () => {})
+  currentSession = new VoiceSession('thread', (state) => states.push(state))
   const emit = (event) => channel.onmessage({ data: JSON.stringify(event) })
   return { session: currentSession, native, wire, states, track, audio: () => audio, emit }
 }
@@ -134,7 +134,10 @@ test('continuous call signals natively, deduplicates delegation, journals final 
   expect(tasks).toHaveLength(1)
   expect(tasks[0].body.message).toBe('Check the changed files.')
   expect(tasks[0].body.contexts[0]).toMatchObject({ type: 'voice', request_id: 'delegation-1' })
-  expect(f.native.filter((event) => event.type === 'transcript').at(-1).value.text).toBe('Check the changed files.')
+  const speech = f.native.filter((event) => event.type === 'transcript')
+  expect(speech.at(-1).value.text).toBe('Check the changed files.')
+  expect(speech.map((event) => event.final)).toEqual([false, true])
+  expect(f.native.some((event) => event.operation === 'transcript')).toBe(false)
   f.session.mute()
   f.session.muteSpeaker()
   expect(f.track.enabled).toBe(false)
@@ -156,6 +159,7 @@ test.each(['openai', 'openai-api-key'])('typed requests on %s preserve backend i
   const typed = f.native.find((event) => event.type === 'transcript')
   const request = f.native.find((event) => event.operation === 'input')
   expect(typed.value.text).toBe('Please summarize the changes')
+  expect(typed.final).toBe(true)
   expect(request.body.contexts[0].id).toBe(typed.value.call_id)
   expect(request.body.contexts[0].request_id).toBeTruthy()
   expect(request.body.message).toBe(typed.value.text)

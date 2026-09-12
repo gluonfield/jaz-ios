@@ -12,6 +12,12 @@ iOS additions are the native bridge, audio permission handling, typed input,
 observable transcript/level updates and a protected native transcript outbox.
 The backend chooses the provider, model and voice; iOS sends SDP and chat context.
 
+The document emits each transcript update once, with a `final` flag. The native
+outbox owns the protected journal, 250 ms delta debounce, immediate final/close
+flush, HTTP batch limits and retry. A permanent HTTP rejection
+retains the journal and waits for explicit voice reconnection; transport state
+cannot erase persistence or voice-settings failures.
+
 Rebuild the checked-in document after editing Web sources:
 
 ```sh
@@ -24,6 +30,8 @@ Run `LiveVoiceNativeTests` on an iOS simulator. Its microphone test requires an
 explicit simulator permission grant to `jazresearch.jaz`; it exercises the actual
 bundled document, microphone, authenticated signaling and failure cleanup.
 Simulator tests cover secure file origin, real audio/data SDP, lifecycle, 204
-writes and transcript recovery. They do not establish physical audio quality or
+writes and transcript recovery. Scripted-peer tests run the bundled document
+through the native authenticated client to verify permanent rejection, debounce,
+final/close flush and persistence after screen dismissal. They do not establish physical audio quality or
 connectivity to a live provider. An attempted second local simulator peer reached
 signaling but failed local ICE; it is not counted as a successful connected call.

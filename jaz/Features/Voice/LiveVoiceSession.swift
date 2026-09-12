@@ -14,11 +14,16 @@ final class LiveVoiceSession {
     private(set) var muted = false
     private(set) var speakerMuted = false
     private(set) var working = false
-    private(set) var error = ""
+    private var connectionError = ""
     private(set) var level: Double = 0
     private(set) var messages: [LiveVoiceMessage] = []
     private(set) var settings: LiveVoiceSettings?
-    private(set) var refreshVersion = 0
+    private(set) var settingsError = ""
+    private(set) var settingsBusy = false
+
+    var error: String {
+        [connectionError, outbox.error].filter { !$0.isEmpty }.joined(separator: " ")
+    }
 
     @ObservationIgnored private let client: APIClient
     @ObservationIgnored private let sessionID: String
@@ -26,14 +31,12 @@ final class LiveVoiceSession {
     @ObservationIgnored private var bridge: LiveVoiceWebBridge?
     @ObservationIgnored private var startTask: Task<Void, Never>?
     @ObservationIgnored private var requests: [String: Task<Void, Never>] = [:]
-    @ObservationIgnored private var persistenceRequests = Set<String>()
     @ObservationIgnored private var subscriptions: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var loaded = false
     @ObservationIgnored private var disposed = false
     @ObservationIgnored private var wantsStart = false
     @ObservationIgnored private var audioActive = false
     @ObservationIgnored private var transportStarted = false
-    @ObservationIgnored private var settingsFailure = ""
     @ObservationIgnored private var interruptionObserver: NSObjectProtocol?
 
     init(client: APIClient, sessionID: String) {
@@ -56,7 +59,7 @@ final class LiveVoiceSession {
 
     func start() {
         guard !disposed, phase != .connecting, phase != .listening else { return }
-        error = ""
+        connectionError = ""
         phase = .connecting
         muted = false
         speakerMuted = false
@@ -91,6 +94,7 @@ final class LiveVoiceSession {
         wantsStart = false
         startTask?.cancel()
         phase = .ending
+        outbox.flushPending()
         muted = true
         if transportStarted {
             bridge?.command("end")
@@ -116,10 +120,8 @@ final class LiveVoiceSession {
         phase = .off
         level = 0
         working = false
-        // The outbox owns acknowledged persistence independently of the screen.
-        Task { [outbox] in
-            try? await outbox.flush()
-        }
+        // Accepted transcripts remain owned by the outbox after this screen closes.
+        outbox.flushPending()
     }
 
     func toggleMute() {
@@ -142,9 +144,9 @@ final class LiveVoiceSession {
             let accepted = try await bridge.sendText(text)
             let rejectedMessage = "Your message wasn’t sent. Reconnect voice and try again."
             if !accepted {
-                error = rejectedMessage
-            } else if error == rejectedMessage {
-                error = ""
+                connectionError = rejectedMessage
+            } else if connectionError == rejectedMessage {
+                connectionError = ""
             }
             return accepted
         } catch {
@@ -154,12 +156,14 @@ final class LiveVoiceSession {
     }
 
     func loadSettings() async {
+        guard !settingsBusy else { return }
+        settingsBusy = true
+        settingsError = ""
+        defer { settingsBusy = false }
         do {
             settings = try await client.get("/v1/settings/voice")
-            clearSettingsFailure()
         } catch {
-            settingsFailure = error.localizedDescription
-            self.error = settingsFailure
+            settingsError = error.localizedDescription
         }
     }
 
@@ -169,12 +173,14 @@ final class LiveVoiceSession {
             var provider: String
             var voice: String
         }
+        guard !settingsBusy else { return }
+        settingsBusy = true
+        settingsError = ""
+        defer { settingsBusy = false }
         do {
             settings = try await client.put("/v1/settings/voice", body: Update(provider: provider, voice: voice))
-            clearSettingsFailure()
         } catch {
-            settingsFailure = error.localizedDescription
-            self.error = settingsFailure
+            settingsError = error.localizedDescription
         }
     }
 
@@ -203,7 +209,10 @@ final class LiveVoiceSession {
             muted = value["muted"] as? Bool ?? false
             speakerMuted = value["speakerMuted"] as? Bool ?? false
             working = value["working"] as? Bool ?? false
-            error = value["error"] as? String ?? ""
+            connectionError = value["error"] as? String ?? ""
+            if phase == .ending || phase == .off || phase == .error {
+                outbox.flushPending()
+            }
             if phase == .off || phase == .error {
                 wantsStart = false
                 transportStarted = false
@@ -218,11 +227,8 @@ final class LiveVoiceSession {
                   let data = try? JSONSerialization.data(withJSONObject: value),
                   let transcript = try? JSONDecoder().decode(LiveVoiceMessage.self, from: data)
             else { return }
-            do {
-                try outbox.enqueue([transcript])
-            } catch {
-                self.error = "Could not preserve voice transcript: \(error.localizedDescription)"
-            }
+            // The outbox exposes journal/write failures independently of transport state.
+            try? outbox.enqueue([transcript], final: message["final"] as? Bool == true)
             if let index = messages.firstIndex(where: { $0.id == transcript.id }) {
                 messages[index] = transcript
             } else {
@@ -243,8 +249,6 @@ final class LiveVoiceSession {
                 subscriptions[id]?.cancel()
                 subscriptions.removeValue(forKey: id)
             }
-        case "refresh":
-            refreshVersion += 1
         default:
             break
         }
@@ -259,7 +263,8 @@ final class LiveVoiceSession {
         cancelSubscriptions()
         transportStarted = false
         phase = .error
-        error = message
+        outbox.flushPending()
+        connectionError = message
         working = false
         level = 0
         releaseAudio()
@@ -269,13 +274,6 @@ final class LiveVoiceSession {
         loaded = false
         fail("Voice disconnected. Start voice again to reconnect.")
         bridge?.reload()
-    }
-
-    private func clearSettingsFailure() {
-        if error == settingsFailure {
-            error = ""
-        }
-        settingsFailure = ""
     }
 
     private func startIfReady() {
@@ -294,16 +292,12 @@ final class LiveVoiceSession {
     private func handleRequest(_ message: [String: Any]) {
         guard let id = message["id"] as? String,
               let operation = message["operation"] as? String,
-              !disposed || operation == "transcript"
+              !disposed
         else { return }
         let body = message["body"] ?? NSNull()
-        if operation == "transcript" {
-            persistenceRequests.insert(id)
-        }
         requests[id] = Task { @MainActor in
             defer {
                 requests.removeValue(forKey: id)
-                persistenceRequests.remove(id)
             }
             do {
                 let result: LiveVoiceJSON
@@ -314,12 +308,6 @@ final class LiveVoiceSession {
                     result = try await client.get("/v1/sessions/\(sessionID)/messages?turns=32")
                 case "input":
                     _ = try await client.postData("/v1/sessions/\(sessionID)/agent/input", body: LiveVoiceJSON.decode(body))
-                    result = .null
-                case "transcript":
-                    // Every delta was journaled synchronously by `transcript`.
-                    // Flush the current versions, including updates that arrived
-                    // while a previous HTTP write was in flight.
-                    try await outbox.flush()
                     result = .null
                 default:
                     throw APIError.invalidResponse
@@ -332,7 +320,7 @@ final class LiveVoiceSession {
     }
 
     private func cancelRequests() {
-        for (id, task) in requests where !persistenceRequests.contains(id) {
+        for task in requests.values {
             task.cancel()
         }
     }

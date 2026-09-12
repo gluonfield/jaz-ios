@@ -28,7 +28,7 @@ window.jazVoice = {
   command(command, value) {
     if (command === 'start') {
       session?.dispose()
-      session = new VoiceSession(value, update, () => post({ type: 'refresh' }))
+      session = new VoiceSession(value, update)
       session.start()
     } else if (command === 'end') {
       session?.end()

@@ -52,11 +52,11 @@ final class LiveVoiceNativeTests: XCTestCase {
         XCTAssertEqual(value?["data"] as? Bool, true)
         XCTAssertEqual(value?["bridge"] as? String, "function")
         XCTAssertEqual(session.phase, .off)
-        _ = try await webView.evaluateJavaScript("window.webkit.messageHandlers.liveVoice.postMessage({type: 'refresh'})\nnull")
-        for _ in 0..<20 where session.refreshVersion == 0 {
+        _ = try await webView.evaluateJavaScript("window.webkit.messageHandlers.liveVoice.postMessage({type: 'state', value: {phase: 'listening'}})\nnull")
+        for _ in 0..<20 where session.phase != .listening {
             try await Task.sleep(for: .milliseconds(20))
         }
-        XCTAssertEqual(session.refreshVersion, 1, "Only the trusted bundled main frame should reach the native bridge")
+        XCTAssertEqual(session.phase, .listening, "Only the trusted bundled main frame should reach the native bridge")
         // Native state can lag behind a closed JavaScript session. The native
         // send result must tell the UI to retain its draft in that interval.
         session.receive(["type": "state", "value": ["phase": "listening"]])
@@ -196,7 +196,8 @@ final class LiveVoiceNativeTests: XCTestCase {
         let partial = LiveVoiceMessage(id: "turn", callID: "call", role: "user", text: "Hello", at: "2026-09-12T14:00:00Z")
         var final = partial
         final.text = "Hello, this is the final version."
-        let saving = Task { try await outbox.save([partial]) }
+        try outbox.enqueue([partial])
+        let saving = Task { try await outbox.flush() }
         await fulfillment(of: [firstStarted], timeout: 2)
         try outbox.enqueue([final])
         try await saving.value
@@ -218,7 +219,8 @@ final class LiveVoiceNativeTests: XCTestCase {
         }
         let failed = LiveVoiceTranscriptOutbox(client: client, sessionID: "retry", directory: directory)
         do {
-            try await failed.save([message])
+            try failed.enqueue([message])
+            try await failed.flush()
             XCTFail("Expected rejected authentication")
         } catch {
             XCTAssertEqual(error.localizedDescription, "Pairing expired")
@@ -251,7 +253,8 @@ final class LiveVoiceNativeTests: XCTestCase {
         }
         let message = LiveVoiceMessage(id: "turn", callID: "call", role: "user", text: "Retained after pairing", at: "2026-09-12T14:00:00Z")
         do {
-            try await outbox.save([message])
+            try outbox.enqueue([message])
+            try await outbox.flush()
             XCTFail("Expected the old device credential to fail")
         } catch {
             XCTAssertTrue(error is APIError)
@@ -260,6 +263,298 @@ final class LiveVoiceNativeTests: XCTestCase {
         XCTAssertTrue(outbox === reused)
         try await reused.flush()
         XCTAssertEqual(credentials, ["Bearer old-device", "Bearer new-device"])
+    }
+
+
+    func testBundledTranscriptStopsAutomaticRetryAfterPermanentRejection() async throws {
+        var writes = 0
+        let fixture = try await scriptedVoice { _ in
+            writes += 1
+            return (401, Data("{\"error\":\"Pairing expired\"}".utf8))
+        }
+        defer {
+            fixture.session.dispose()
+            fixture.webView.removeFromSuperview()
+            fixture.window.isHidden = true
+        }
+        try await emitVoiceEvent(fixture.webView, event: [
+            "type": "turn.done",
+            "turn": ["role": "user", "transcript": "Keep this rejected transcript"],
+        ])
+        try await Task.sleep(for: .milliseconds(1350))
+        XCTAssertEqual(writes, 1, "The integrated JS/native path must respect native permanent-failure policy")
+        XCTAssertTrue(fixture.session.error.contains("Pairing expired"))
+        fixture.session.receive(["type": "state", "value": ["phase": "listening", "error": ""]])
+        XCTAssertTrue(fixture.session.error.contains("Pairing expired"), "A transport update cannot clear an unsaved transcript error")
+        try await emitVoiceEvent(fixture.webView, event: [
+            "type": "turn.done",
+            "turn": ["role": "user", "transcript": "Keep later rejected speech too"],
+        ])
+        fixture.session.dispose()
+        try await Task.sleep(for: .milliseconds(350))
+        XCTAssertEqual(writes, 1, "New speech and closing must not override a permanent rejection")
+    }
+
+    func testSettingsFailureSurvivesOrdinaryTransportState() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [VoiceURLProtocol.self]
+        let client = APIClient(baseURL: "https://voice.invalid", token: "fixture", session: URLSession(configuration: configuration))
+        let session = LiveVoiceSession(client: client, sessionID: UUID().uuidString)
+        defer { session.dispose() }
+        VoiceURLProtocol.handler = { _ in
+            (503, Data("{\"error\":\"Voices unavailable\"}".utf8))
+        }
+        await session.loadSettings()
+        session.receive(["type": "state", "value": ["phase": "listening", "error": ""]])
+        XCTAssertEqual(session.settingsError, "Voices unavailable")
+        XCTAssertFalse(session.settingsBusy)
+        XCTAssertTrue(session.error.isEmpty)
+        XCTAssertNil(session.settings)
+        session.receive(["type": "state", "value": ["phase": "listening", "error": "Agent updates disconnected"]])
+        VoiceURLProtocol.handler = { _ in
+            (200, Data("{\"agent\":\"openai\",\"provider\":\"openai\",\"voice\":\"cedar\",\"voices\":[\"cedar\"],\"providers\":[]}".utf8))
+        }
+        await session.loadSettings()
+        XCTAssertEqual(session.settings?.voice, "cedar")
+        XCTAssertTrue(session.settingsError.isEmpty)
+        XCTAssertFalse(session.settingsBusy)
+        XCTAssertEqual(session.error, "Agent updates disconnected")
+    }
+
+
+    func testBundledTranscriptDebouncesDeltasAndFlushesFinalAndClose() async throws {
+        var writes: [[LiveVoiceMessage]] = []
+        let partialSaved = expectation(description: "coalesced partial saved")
+        let finalSaved = expectation(description: "final saved immediately")
+        let closeSaved = expectation(description: "last partial saved on close")
+        let expected = [partialSaved, finalSaved, closeSaved]
+        let fixture = try await scriptedVoice { request in
+            writes.append(try JSONDecoder().decode([LiveVoiceMessage].self, from: VoiceURLProtocol.body(request)))
+            if writes.count <= expected.count {
+                expected[writes.count - 1].fulfill()
+            }
+            return (204, Data())
+        }
+        defer {
+            fixture.session.dispose()
+            fixture.webView.removeFromSuperview()
+            fixture.window.isHidden = true
+        }
+        try await emitVoiceEvent(fixture.webView, event: [
+            "type": "input_transcript.added", "item": ["text": "Keep"],
+        ])
+        try await Task.sleep(for: .milliseconds(100))
+        try await emitVoiceEvent(fixture.webView, event: [
+            "type": "input_transcript.added", "item": ["text": " these words"],
+        ])
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(writes.isEmpty, "A delta should be journaled immediately and coalesced before HTTP")
+        await fulfillment(of: [partialSaved], timeout: 2)
+        XCTAssertEqual(writes.first?.first?.text, "Keep these words")
+        try await emitVoiceEvent(fixture.webView, event: [
+            "type": "turn.done", "turn": ["role": "user", "transcript": "Keep these final words."],
+        ])
+        await fulfillment(of: [finalSaved], timeout: 0.2)
+        XCTAssertEqual(writes.last?.first?.text, "Keep these final words.")
+        XCTAssertEqual(writes.first?.first?.id, writes.last?.first?.id)
+        try await emitVoiceEvent(fixture.webView, event: [
+            "type": "input_transcript.added", "item": ["text": "One last partial"],
+        ])
+        _ = try await fixture.webView.callAsyncJavaScript(
+            "window.jazVoice.command('end')\nreturn null",
+            contentWorld: .page
+        )
+        await fulfillment(of: [closeSaved], timeout: 0.2)
+        XCTAssertEqual(writes.last?.first?.text, "One last partial")
+        XCTAssertEqual(writes.count, 3)
+    }
+
+    func testNativeTranscriptRetryContinuesAfterScreenDisposal() async throws {
+        var writes = 0
+        let saved = expectation(description: "transcript recovered after dismissal")
+        let fixture = try await scriptedVoice { _ in
+            writes += 1
+            if writes == 1 {
+                return (503, Data("{\"error\":\"Offline\"}".utf8))
+            }
+            saved.fulfill()
+            return (204, Data())
+        }
+        try await emitVoiceEvent(fixture.webView, event: [
+            "type": "turn.done", "turn": ["role": "user", "transcript": "Preserve this on dismissal"],
+        ])
+        for _ in 0..<50 where !fixture.session.error.contains("Offline") {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(writes, 1)
+        XCTAssertTrue(fixture.session.error.contains("Offline"))
+        fixture.session.dispose()
+        fixture.webView.removeFromSuperview()
+        fixture.window.isHidden = true
+        await fulfillment(of: [saved], timeout: 3)
+        XCTAssertEqual(writes, 2)
+        for _ in 0..<20 where !fixture.session.error.isEmpty {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(fixture.session.error.isEmpty)
+    }
+
+    func testNativeTranscriptBatchLimitsAndLateFinal() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [VoiceURLProtocol.self]
+        let client = APIClient(baseURL: "https://voice.invalid", token: "fixture", session: URLSession(configuration: configuration))
+        let outbox = LiveVoiceTranscriptOutbox(client: client, sessionID: "limits", directory: directory)
+        var writes: [[LiveVoiceMessage]] = []
+        VoiceURLProtocol.handler = { request in
+            let data = try VoiceURLProtocol.body(request)
+            XCTAssertLessThanOrEqual(data.count, 256 * 1024)
+            let batch = try JSONDecoder().decode([LiveVoiceMessage].self, from: data)
+            XCTAssertLessThanOrEqual(batch.count, 32)
+            writes.append(batch)
+            return (204, Data())
+        }
+        let entries = (0..<35).map { index in
+            LiveVoiceMessage(id: "\(index)", callID: "call", role: "user", text: "Words", at: "2026-09-12T14:00:00Z")
+        }
+        try outbox.enqueue(entries)
+        let journal = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil).first)
+        XCTAssertEqual(try JSONDecoder().decode([LiveVoiceMessage].self, from: Data(contentsOf: journal)), entries)
+        try await outbox.flush()
+        XCTAssertEqual(writes.map(\.count), [32, 3])
+        XCTAssertEqual(writes.flatMap { $0 }, entries)
+        writes.removeAll()
+        let unicode = (0..<5).map { index in
+            LiveVoiceMessage(id: "\(index)", callID: "unicode", role: "user", text: String(repeating: "🗣", count: 14000), at: "2026-09-12T14:00:00Z")
+        }
+        try outbox.enqueue(unicode)
+        try await outbox.flush()
+        XCTAssertEqual(writes.map(\.count), [4, 1])
+        XCTAssertEqual(writes.flatMap { $0 }, unicode)
+        writes.removeAll()
+        outbox.flushPending()
+        let late = LiveVoiceMessage(id: "late", callID: "closing", role: "user", text: "Late final", at: "2026-09-12T14:00:00Z")
+        try outbox.enqueue([late], final: true)
+        for _ in 0..<20 where writes.isEmpty {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(writes, [[late]])
+        try await outbox.flush()
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), [])
+    }
+
+    private func scriptedVoice(
+        transcriptResponse: @escaping (URLRequest) async throws -> (Int, Data)
+    ) async throws -> (session: LiveVoiceSession, webView: WKWebView, window: UIWindow) {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [VoiceURLProtocol.self]
+        let client = APIClient(baseURL: "https://voice.invalid", token: "fixture", session: URLSession(configuration: configuration))
+        let sessionID = UUID().uuidString
+        VoiceURLProtocol.handler = { request in
+            if request.url?.path.hasSuffix("/voice/transcript") == true {
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer fixture")
+                return try await transcriptResponse(request)
+            }
+            if request.url?.path.hasSuffix("/messages") == true {
+                let snapshot: [String: Any] = [
+                    "session": ["id": sessionID, "title": "Transcript", "status": "idle"],
+                    "messages": [], "events": [], "latest_event_seq": 0,
+                ]
+                return (200, try JSONSerialization.data(withJSONObject: snapshot))
+            }
+            if request.url?.path == "/v1/voice/connect" {
+                return (200, Data("{\"provider\":\"openai\",\"sdp\":\"answer\"}".utf8))
+            }
+            return (200, Data())
+        }
+        let session = LiveVoiceSession(client: client, sessionID: sessionID)
+        let webView = session.makeWebView()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+        let controller = UIViewController()
+        window.rootViewController = controller
+        controller.view.addSubview(webView)
+        webView.frame = CGRect(x: 0, y: 0, width: 1, height: 1)
+        window.makeKeyAndVisible()
+        try await waitForDocument(webView)
+        _ = try await webView.callAsyncJavaScript(
+            """
+            const track = { enabled: true, stop() {} }
+            navigator.mediaDevices.getUserMedia = async () => ({
+                getTracks: () => [track],
+                getAudioTracks: () => [track]
+            })
+            window.Audio = class {
+                play() {
+                    return Promise.resolve()
+                }
+                pause() {}
+            }
+            window.AudioContext = class {
+                createAnalyser() {
+                    return {
+                        getByteTimeDomainData(array) {
+                            array.fill(128)
+                        }
+                    }
+                }
+                createMediaStreamSource() {
+                    return { connect() {} }
+                }
+                resume() {
+                    return Promise.resolve()
+                }
+                close() {
+                    return Promise.resolve()
+                }
+            }
+            window.scriptedChannel = {
+                readyState: 'open',
+                send(data) {
+                    if (JSON.parse(data).type === 'session.close') {
+                        queueMicrotask(() => this.onmessage({ data: '{"type":"session.closed"}' }))
+                    }
+                },
+                close() {
+                    this.readyState = 'closed'
+                }
+            }
+            window.RTCPeerConnection = class {
+                iceGatheringState = 'complete'
+                createDataChannel() {
+                    return window.scriptedChannel
+                }
+                addTrack() {}
+                createOffer() {
+                    return Promise.resolve({ type: 'offer', sdp: 'offer' })
+                }
+                async setLocalDescription(offer) {
+                    this.localDescription = offer
+                }
+                async setRemoteDescription() {
+                    queueMicrotask(() => window.scriptedChannel.onmessage({ data: '{"type":"session.started"}' }))
+                }
+                close() {}
+            }
+            window.jazVoice.command('start', sessionID)
+            return null
+            """,
+            arguments: ["sessionID": sessionID],
+            contentWorld: .page
+        )
+        for _ in 0..<50 where session.phase != .listening {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(session.phase, .listening)
+        return (session, webView, window)
+    }
+
+    private func emitVoiceEvent(_ webView: WKWebView, event: [String: Any]) async throws {
+        _ = try await webView.callAsyncJavaScript(
+            "window.scriptedChannel.onmessage({ data: JSON.stringify(event) })\nreturn null",
+            arguments: ["event": event],
+            contentWorld: .page
+        )
     }
 
     private func waitForDocument(_ webView: WKWebView) async throws {
