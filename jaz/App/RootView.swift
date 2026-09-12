@@ -40,19 +40,14 @@ struct RootView: View {
 private struct CheckingView: View {
     @Environment(ConnectionStore.self) private var connection
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var pulse = false
     @State private var showEscape = false
 
     var body: some View {
         VStack(spacing: 14) {
-            Circle()
-                .fill(JazTheme.primary)
-                .frame(width: 10, height: 10)
-                .opacity(pulse ? 1 : 0.35)
-                .scaleEffect(pulse ? 1.1 : 0.9)
             Text("Connecting")
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(JazTheme.ink3)
+                .liveShimmer()
             if showEscape {
                 Button {
                     connection.signOut()
@@ -69,11 +64,6 @@ private struct CheckingView: View {
             }
         }
         .task {
-            if !reduceMotion {
-                withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
-                    pulse = true
-                }
-            }
             try? await Task.sleep(for: .seconds(4))
             guard !Task.isCancelled else { return }
             withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {

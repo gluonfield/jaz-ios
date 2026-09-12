@@ -53,7 +53,7 @@ struct ThreadListView: View {
             // Default scroll-edge behavior here: suppressing it broke the native
             // nav/search bar transitions (title/search font snapping on restore,
             // content jumping on focus). Defaults keep those animations smooth.
-            .refreshable {
+            .shimmerRefreshable {
                 await sessionStore.refreshSessions()
                 await feedStore.refresh()
             }
@@ -382,7 +382,7 @@ struct AllThreadsView: View {
                     .frame(maxWidth: 680)
                     .frame(maxWidth: .infinity)
             }
-            .refreshable {
+            .shimmerRefreshable {
                 await sessionStore.refreshSessions()
             }
         } else if let error = sessionStore.sessionsError, sessionStore.sessionItems.isEmpty {
@@ -441,7 +441,7 @@ struct AllThreadsView: View {
                     .frame(maxWidth: 680, alignment: .leading)
                     .frame(maxWidth: .infinity, alignment: .center)
             }
-            .refreshable {
+            .shimmerRefreshable {
                 await sessionStore.refreshSessions()
             }
         }
@@ -645,6 +645,7 @@ private struct ThreadRow: View {
                     Text(item.session.displayTitle)
                         .font(.jazSystem(16, weight: .regular))
                         .foregroundStyle(JazTheme.ink)
+                        .liveShimmer(active: busy)
                         .lineLimit(1)
                         .truncationMode(.tail)
                 }
@@ -657,11 +658,7 @@ private struct ThreadRow: View {
 
             Spacer(minLength: 8)
 
-            if busy {
-                ProgressView()
-                    .controlSize(.small)
-                    .tint(JazTheme.ink3)
-            } else if let shortcutIndex, horizontalSizeClass != .compact {
+            if let shortcutIndex, horizontalSizeClass != .compact {
                 Text("⌘\(shortcutIndex)")
                     .font(JazFont.mono(10, weight: .medium))
                     .foregroundStyle(JazTheme.ink3)

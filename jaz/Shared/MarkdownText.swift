@@ -1733,6 +1733,9 @@ struct SkeletonRows: View {
                     .redacted(reason: .placeholder)
             }
         }
+        .liveShimmer(color: JazTheme.surface2)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Loading")
     }
 }
 

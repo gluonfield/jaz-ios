@@ -236,7 +236,7 @@ struct ThreadContextView: View {
             .frame(maxWidth: 860, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
-        .refreshable {
+        .shimmerRefreshable {
             await contextStore.loadRepoContext(sessionID: sessionID, force: true)
         }
     }
@@ -416,20 +416,16 @@ struct ThreadContextView: View {
                 }
 
                 if previewLoading {
-                    VStack(spacing: 8) {
-                        ProgressView()
-                            .controlSize(.regular)
-                            .tint(JazTheme.primary)
-                        Text("Loading preview")
-                            .font(JazFont.mono(12))
-                            .foregroundStyle(JazTheme.ink3)
-                    }
-                    .padding(12)
-                    .background(
-                        RoundedRectangle(cornerRadius: JazTheme.radiusCard, style: .continuous)
-                            .fill(JazTheme.surface)
-                            .shadow(color: .black.opacity(0.08), radius: 14, y: 6)
-                    )
+                    Text("Loading preview")
+                        .font(JazFont.mono(12))
+                        .foregroundStyle(JazTheme.ink3)
+                        .liveShimmer()
+                        .padding(12)
+                        .background(
+                            RoundedRectangle(cornerRadius: JazTheme.radiusCard, style: .continuous)
+                                .fill(JazTheme.surface)
+                                .shadow(color: .black.opacity(0.08), radius: 14, y: 6)
+                        )
                 }
             }
         }
@@ -941,7 +937,7 @@ private struct ThreadProgressRow: View {
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
             if showsState {
-                ThreadProgressIcon(state: state, working: working)
+                ThreadProgressIcon(state: state)
                     .padding(.top, 1)
             }
             Text(entry.content)
@@ -951,6 +947,7 @@ private struct ThreadProgressRow: View {
                 .lineLimit(3)
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
+                .liveShimmer(active: working && state == .active, color: rowColor)
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 10)
@@ -968,22 +965,14 @@ private struct ThreadProgressRow: View {
 
 private struct ThreadProgressIcon: View {
     var state: PlanStepState?
-    var working: Bool
 
     var body: some View {
         switch state {
         case .active:
-            if working {
-                ProgressView()
-                    .controlSize(.small)
-                    .tint(JazTheme.running)
-                    .frame(width: 16, height: 16)
-            } else {
-                Circle()
-                    .strokeBorder(JazTheme.running, lineWidth: 1.4)
-                    .frame(width: 12, height: 12)
-                    .frame(width: 16, height: 16)
-            }
+            Circle()
+                .strokeBorder(JazTheme.running, lineWidth: 1.4)
+                .frame(width: 12, height: 12)
+                .frame(width: 16, height: 16)
         case .completed:
             Image(systemName: "checkmark.circle.fill")
                 .font(.jazSystem(14, weight: .medium))
@@ -1101,21 +1090,15 @@ private struct ManageActionButton: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 10) {
-                if working {
-                    ProgressView()
-                        .controlSize(.mini)
-                        .tint(JazTheme.ink3)
-                        .frame(width: 14, height: 14)
-                } else {
-                    Image(systemName: systemImage)
-                        .font(.jazSystem(13, weight: .medium))
-                        .foregroundStyle(JazTheme.ink3)
-                        .frame(width: 14)
-                }
+                Image(systemName: systemImage)
+                    .font(.jazSystem(13, weight: .medium))
+                    .foregroundStyle(JazTheme.ink3)
+                    .frame(width: 14)
 
                 Text(title)
                     .font(JazFont.ui(13))
                     .foregroundStyle(JazTheme.ink)
+                    .liveShimmer(active: working, color: JazTheme.ink)
                     .lineLimit(1)
 
                 Spacer(minLength: 8)
@@ -1454,20 +1437,14 @@ private struct RepoActionButton: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 10) {
-                if busy {
-                    ProgressView()
-                        .controlSize(.mini)
-                        .tint(JazTheme.ink3)
-                        .frame(width: 14, height: 14)
-                } else {
-                    Image(systemName: systemImage)
-                        .font(.jazSystem(13, weight: .medium))
-                        .foregroundStyle(JazTheme.ink3)
-                        .frame(width: 14)
-                }
+                Image(systemName: systemImage)
+                    .font(.jazSystem(13, weight: .medium))
+                    .foregroundStyle(JazTheme.ink3)
+                    .frame(width: 14)
                 Text(title)
                     .font(JazFont.ui(13))
                     .foregroundStyle(disabled ? JazTheme.ink3 : JazTheme.ink)
+                    .liveShimmer(active: busy, color: disabled ? JazTheme.ink3 : JazTheme.ink)
                 Spacer(minLength: 8)
             }
             .padding(.horizontal, 4)
@@ -1605,15 +1582,11 @@ private struct DiffFileDisclosure: View {
                 .padding(.top, 10)
 
                 if contextStore.loadingDiffs.contains(key) {
-                    HStack(spacing: 8) {
-                        ProgressView()
-                            .controlSize(.small)
-                            .tint(JazTheme.running)
-                        Text("Loading diff")
-                            .font(JazFont.mono(12))
-                            .foregroundStyle(JazTheme.ink3)
-                    }
-                    .padding(12)
+                    Text("Loading diff")
+                        .font(JazFont.mono(12))
+                        .foregroundStyle(JazTheme.ink3)
+                        .liveShimmer()
+                        .padding(12)
                 } else if let error = contextStore.diffErrors[key] {
                     Text(error)
                         .font(JazFont.ui(12))

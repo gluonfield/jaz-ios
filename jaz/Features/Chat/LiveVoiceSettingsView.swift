@@ -78,7 +78,8 @@ struct LiveVoiceSettingsView: View {
                 } else {
                     Section {
                         if voice.error.isEmpty {
-                            ProgressView("Loading voices…")
+                            Text("Loading voices…")
+                                .liveShimmer()
                         } else {
                             Button("Try loading voices again") {
                                 Task { await voice.loadSettings() }

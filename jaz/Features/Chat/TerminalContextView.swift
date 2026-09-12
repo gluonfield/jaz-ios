@@ -161,7 +161,7 @@ private struct LiveTerminalConsole: View {
                 .truncationMode(.middle)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-            terminalButton(systemImage: "arrow.clockwise", label: "Restart terminal", disabled: !canOpenTerminal, spinning: status == .connecting) {
+            terminalButton(systemImage: "arrow.clockwise", label: "Restart terminal", disabled: !canOpenTerminal, loading: status == .connecting) {
                 restart()
             }
             terminalButton(systemImage: copied ? "checkmark" : "doc.on.doc", label: copied ? "Copied terminal output" : "Copy terminal output", disabled: output.isEmpty) {
@@ -188,6 +188,7 @@ private struct LiveTerminalConsole: View {
                 Text(output.isEmpty ? terminalPlaceholder : output.text)
                     .font(JazFont.mono(11))
                     .foregroundStyle(output.isEmpty ? Color.white.opacity(0.46) : Color.white.opacity(0.92))
+                    .liveShimmer(active: output.isEmpty && status == .connecting, color: .white.opacity(0.46))
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(11)
@@ -268,7 +269,7 @@ private struct LiveTerminalConsole: View {
         label: String,
         disabled: Bool,
         danger: Bool = false,
-        spinning: Bool = false,
+        loading: Bool = false,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
@@ -278,8 +279,7 @@ private struct LiveTerminalConsole: View {
                     ? JazTheme.ink3.opacity(0.55)
                     : (danger ? JazTheme.danger : JazTheme.ink2))
                 .frame(width: 28, height: 28)
-                .rotationEffect(.degrees(spinning ? 360 : 0))
-                .animation(spinning ? .linear(duration: 0.9).repeatForever(autoreverses: false) : .default, value: spinning)
+                .liveShimmer(active: loading, color: JazTheme.ink2)
         }
         .buttonStyle(PressableButtonStyle())
         .disabled(disabled)

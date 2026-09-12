@@ -173,11 +173,8 @@ struct LaunchView: View {
                 Task { await submit() }
             } label: {
                 HStack(spacing: 10) {
-                    if busy {
-                        ProgressView()
-                            .tint(JazTheme.onPrimary)
-                    }
                     Text(busy ? "Connecting…" : "Connect")
+                        .liveShimmer(active: busy, color: JazTheme.onPrimary)
                     if !busy {
                         Image(systemName: "arrow.right")
                     }

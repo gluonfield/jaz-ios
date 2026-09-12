@@ -359,17 +359,10 @@ private struct FeedThreadRow: View {
     }
 
     private func actionIcon(systemImage: String) -> some View {
-        Group {
-            if busy {
-                ProgressView()
-                    .controlSize(.small)
-                    .tint(JazTheme.primary)
-            } else {
-                Image(systemName: systemImage)
-                    .font(.jazSystem(13, weight: .semibold))
-                    .foregroundStyle(JazTheme.primary)
-            }
-        }
+        Image(systemName: systemImage)
+        .font(.jazSystem(13, weight: .semibold))
+        .foregroundStyle(JazTheme.primary)
+        .liveShimmer(active: busy, color: JazTheme.primary)
         .frame(width: 36, height: 36)
         .background(Circle().fill(JazTheme.surface))
     }

@@ -75,7 +75,7 @@ struct ArchivedThreadsSheet: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 14)
             }
-            .refreshable {
+            .shimmerRefreshable {
                 await sessionStore.loadArchivedSessions()
             }
         }

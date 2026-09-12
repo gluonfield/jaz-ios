@@ -62,15 +62,10 @@ struct PairingWaitView: View {
                     .tracking(3)
                     .foregroundStyle(JazTheme.ink)
                     .textSelection(.enabled)
-                HStack(spacing: 8) {
-                    ProgressView()
-                        .controlSize(.small)
-                        .tint(JazTheme.primary)
-                    Text("Waiting for approval")
-                        .font(.footnote)
-                        .foregroundStyle(JazTheme.ink2)
-                }
-                .accessibilityElement(children: .combine)
+                Text("Waiting for approval")
+                    .font(.footnote)
+                    .foregroundStyle(JazTheme.ink2)
+                    .liveShimmer(color: JazTheme.ink2)
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 24)

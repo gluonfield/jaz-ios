@@ -181,6 +181,10 @@ struct LiveVoiceScreen: View {
             Text(status)
                 .font(.system(size: 14))
                 .foregroundStyle(.white.opacity(0.5))
+                .liveShimmer(
+                    active: voice.phase == .connecting || voice.phase == .ending || (voice.phase == .listening && voice.working && !voice.muted),
+                    color: .white.opacity(0.5)
+                )
                 .contentTransition(.opacity)
                 .accessibilityAddTraits(.updatesFrequently)
             if !voice.error.isEmpty {
@@ -267,17 +271,12 @@ struct LiveVoiceScreen: View {
             .accessibilityLabel(voice.muted ? "Unmute microphone" : "Mute microphone")
             .accessibilityValue(voice.muted ? "Muted" : "On")
             Button(action: onExit) {
-                Group {
-                    if voice.phase == .ending {
-                        ProgressView().tint(.black)
-                    } else {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 22, weight: .medium))
-                    }
-                }
-                .foregroundStyle(.black)
-                .frame(width: 50, height: 50)
-                .background(.white, in: Circle())
+                Image(systemName: "xmark")
+                    .font(.system(size: 22, weight: .medium))
+                    .foregroundStyle(.black)
+                    .liveShimmer(active: voice.phase == .ending, color: .black)
+                    .frame(width: 50, height: 50)
+                    .background(.white, in: Circle())
             }
             .disabled(voice.phase == .ending)
             .accessibilityLabel("End voice conversation")
