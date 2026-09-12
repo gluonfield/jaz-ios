@@ -125,7 +125,7 @@ struct ChatComposer: View {
                 .transition(.scale.combined(with: .opacity))
             }
 
-            HStack(alignment: .bottom, spacing: 10) {
+            HStack(alignment: .bottom, spacing: 2) {
                 Menu {
                     Button {
                         importingFiles = true
@@ -143,7 +143,11 @@ struct ChatComposer: View {
                         }
                     }
                 } label: {
-                    CircularChromeButton(systemImage: "plus", iconSize: 14)
+                    Image(systemName: "plus")
+                        .font(.jazSystem(25, weight: .regular))
+                        .foregroundStyle(JazTheme.ink)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .menuStyle(.button)
                 .accessibilityLabel("Composer options")
@@ -153,7 +157,7 @@ struct ChatComposer: View {
                     text: $text,
                     axis: .vertical
                 )
-                .font(.jazSystem(16))
+                .font(.jazSystem(18))
                 .foregroundStyle(JazTheme.ink)
                 // Prose composer: keep native iOS text behaviour (autocorrect,
                 // predictive/inline suggestions, smart punctuation, sentence
@@ -162,7 +166,8 @@ struct ChatComposer: View {
                 .focused($focused)
                 .lineLimit(1...6)
                 .padding(.horizontal, 4)
-                .padding(.vertical, 6)
+                .padding(.vertical, 9)
+                .frame(minHeight: 44)
                 .onChange(of: text) { _, value in
                     pruneMentionTokens(for: value)
                     if MentionCodec.activeTrigger(atEndOf: value)?.startOffset != dismissedMentionStart {
@@ -174,12 +179,13 @@ struct ChatComposer: View {
                 if let onVoice {
                     Button(action: onVoice) {
                         Image(systemName: "waveform")
-                            .font(.jazSystem(14, weight: .semibold))
-                            .foregroundStyle(running ? JazTheme.ink3 : JazTheme.ink2)
-                            .frame(width: 32, height: 32)
+                            .font(.jazSystem(21, weight: .medium))
+                            .foregroundStyle(JazTheme.ink)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(PressableButtonStyle())
-                    .disabled(running)
+                    .disabled(stopping)
                     .accessibilityLabel("Voice mode")
                 }
 
@@ -187,20 +193,24 @@ struct ChatComposer: View {
                     Button(action: onCancel) {
                         Image(systemName: stopping ? "ellipsis" : "square.fill")
                             .font(.jazSystem(12, weight: .bold))
-                            .foregroundStyle(JazTheme.onPrimary)
-                            .frame(width: 32, height: 32)
-                            .background(Circle().fill(JazTheme.primary))
+                            .foregroundStyle(JazTheme.bg)
+                            .frame(width: 36, height: 36)
+                            .background(Circle().fill(JazTheme.ink))
+                            .frame(width: 44, height: 44)
+                            .contentShape(Circle())
                     }
                     .buttonStyle(PressableButtonStyle())
                     .disabled(stopping)
                     .accessibilityLabel(stopping ? "Stopping" : "Stop")
                 } else {
                     Button(action: submitComposer) {
-                        CircularChromeButton(
-                            systemImage: running ? "text.badge.plus" : "arrow.up",
-                            iconSize: running ? 13 : 15,
-                            tint: sendDisabled ? JazTheme.ink3 : JazTheme.ink
-                        )
+                        Image(systemName: running ? "text.badge.plus" : "arrow.up")
+                            .font(.jazSystem(running ? 17 : 21, weight: .bold))
+                            .foregroundStyle(JazTheme.bg)
+                            .frame(width: 36, height: 36)
+                            .background(Circle().fill(JazTheme.ink.opacity(sendDisabled ? 0.5 : 1)))
+                            .frame(width: 44, height: 44)
+                            .contentShape(Circle())
                     }
                     .buttonStyle(PressableButtonStyle())
                     .disabled(sendDisabled)
@@ -210,11 +220,15 @@ struct ChatComposer: View {
             }
             .animation(.easeOut(duration: 0.16), value: planRequested)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        // Match the thread-list search field: native Liquid Glass instead of a
-        // flat material + hairline border + shadow.
-        .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 26))
+        .padding(8)
+        .background(
+            RoundedRectangle(cornerRadius: 28, style: .continuous)
+                .fill(JazTheme.surface)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 28, style: .continuous)
+                .strokeBorder(JazTheme.borderDim, lineWidth: 0.5)
+        )
     }
 
     private var normalizedFileRoot: String? {
