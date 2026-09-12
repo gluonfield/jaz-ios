@@ -349,7 +349,7 @@ struct MentionText: View {
     var body: some View {
         Text(rendered)
             .lineSpacing(4)
-            .textSelection(.enabled)
+            .messageTextSelection()
     }
 
     private var rendered: AttributedString {
