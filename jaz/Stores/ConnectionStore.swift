@@ -14,18 +14,17 @@ final class ConnectionStore {
 
     private let settings: BackendSettings
     private let identity: DeviceIdentity
+    private let session: URLSession?
     private(set) var status: Status = .unpaired
     private(set) var baseURL: String = ""
     private(set) var repository: (any SessionRepository)?
-
-    /// In-memory only: the pairing secret returned alongside a pending pairing request.
-    /// Never written to disk.
-    private var pendingPairingSecret: String?
+    private var operationID = UUID()
     private var pollTask: Task<Void, Never>?
 
-    init(settings: BackendSettings, identity: DeviceIdentity) {
+    init(settings: BackendSettings, identity: DeviceIdentity, session: URLSession? = nil) {
         self.settings = settings
         self.identity = identity
+        self.session = session
 #if DEBUG
         if let debugURL = ProcessInfo.processInfo.environment["JAZ_CONNECT_URL"],
            !debugURL.trimmed.isEmpty {
@@ -37,69 +36,67 @@ final class ConnectionStore {
         if let saved = settings.storedBaseURL(), !saved.isEmpty {
             baseURL = saved
             status = .checking
-            Task { await verifyStored() }
+            let operation = operationID
+            Task { await verifyStored(target: saved, operation: operation) }
         }
     }
 
-    /// Entry point called from `LaunchView`. Returns a user-facing error string, or nil on success
-    /// (including the case where we successfully transitioned to `.pairingPending`).
+    /// Returns a user-facing error, or nil after connection, pending approval, or cancellation.
     @discardableResult
     func connect(rawURL: String) async -> String? {
         let parsed = BackendSettings.parseConnectURL(rawURL)
         let target = BackendSettings.normalizeBaseURL(parsed.url)
         guard !target.isEmpty else { return "Enter a server URL" }
 
-        cancelPollingTask()
+        invalidateOperation()
+        let operation = operationID
         status = .checking
         baseURL = target
+        repository = nil
 
-        // 1) If we already have a stored device token for this base URL, try it.
         let stored = settings.token(for: target)
         if !stored.isEmpty {
-            if await activateToken(target: target, token: stored) == nil {
+            let outcome = await verify(target: target, token: stored)
+            guard isCurrent(operation) else { return nil }
+            switch outcome {
+            case let .success(authKind):
+                await activateVerifiedToken(target: target, token: stored, authKind: authKind, operation: operation)
                 return nil
+            case let .failure(message, invalidToken):
+                guard invalidToken else {
+                    status = .failed(message)
+                    return message
+                }
+                settings.setToken(nil, for: target)
             }
-            // Stored token is invalid; wipe it and fall through to device-auth registration.
-            settings.setToken(nil, for: target)
-            status = .checking
         }
 
-        // 2) Run device-auth registration.
         let rootKey = parsed.key.isEmpty ? nil : parsed.key
-        let service = DeviceAuthService(identityHeaders: identity.registrationHeaders())
         do {
-            let outcome = try await service.register(baseURL: target, rootKey: rootKey)
+            let outcome = try await authService().register(baseURL: target, rootKey: rootKey)
+            guard isCurrent(operation) else { return nil }
             switch outcome {
             case let .approved(token, _):
-                return await activateToken(target: target, token: token)
+                return await activateToken(target: target, token: token, operation: operation)
             case let .pending(pairingID, secret, deviceID):
-                pendingPairingSecret = secret
                 status = .pairingPending(pairingID: pairingID, deviceID: deviceID)
-                startPolling(target: target, pairingID: pairingID, secret: secret)
+                startPolling(target: target, pairingID: pairingID, secret: secret, operation: operation)
                 return nil
             }
         } catch {
-            let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            guard isCurrent(operation) else { return nil }
+            let message = error.localizedDescription
             status = .failed(message)
             return message
         }
     }
 
     func cancelPairing() {
-        cancelPollingTask()
-        pendingPairingSecret = nil
-        if !baseURL.isEmpty {
-            settings.setToken(nil, for: baseURL)
-        }
-        settings.clearBaseURL()
-        repository = nil
-        baseURL = ""
-        status = .unpaired
+        signOut()
     }
 
     func signOut() {
-        cancelPollingTask()
-        pendingPairingSecret = nil
+        invalidateOperation()
         if !baseURL.isEmpty {
             settings.setToken(nil, for: baseURL)
         }
@@ -109,151 +106,162 @@ final class ConnectionStore {
         status = .unpaired
     }
 
-    // MARK: - Internal flow helpers
+    // MARK: - Verification and activation
 
-    /// Tries the given token against the target. Returns nil on success and a user-facing
-    /// error string on failure. Persists the token + base URL on success, transitions
-    /// to `.failed` on failure.
-    @discardableResult
-    private func activateToken(target: String, token: String) async -> String? {
-        switch await verify(target: target, token: token) {
-        case let .failure(error):
-            status = .failed(error)
-            return error
-        case let .success(authKind):
-            let client = APIClient(baseURL: target, token: token)
-            let remote = RemoteSessionRepository(client: client)
-            settings.setToken(token, for: target)
-            settings.setBaseURL(target)
-            repository = remote
-            baseURL = target
-            status = .connected
-            // If the server says we authenticated via the root key, silently
-            // upgrade to a real device token so we don't lose access when another
-            // device pairs in the future.
-            if authKind == "root" {
-                await migrateRootKeyToDeviceToken(target: target, rootKey: token)
+    private func activateToken(target: String, token: String, operation: UUID) async -> String? {
+        let outcome = await verify(target: target, token: token)
+        guard isCurrent(operation) else { return nil }
+        switch outcome {
+        case let .failure(message, invalidToken):
+            if !invalidToken {
+                // Approval already issued a durable device credential. Retain it
+                // so a temporary outage does not force another approval.
+                settings.setToken(token, for: target)
+                settings.setBaseURL(target)
             }
+            status = .failed(message)
+            return message
+        case let .success(authKind):
+            await activateVerifiedToken(target: target, token: token, authKind: authKind, operation: operation)
             return nil
         }
     }
 
-    private func migrateRootKeyToDeviceToken(target: String, rootKey: String) async {
-        let service = DeviceAuthService(identityHeaders: identity.registrationHeaders())
-        do {
-            let outcome = try await service.register(baseURL: target, rootKey: rootKey)
-            if case let .approved(token, _) = outcome {
-                settings.setToken(token, for: target)
-                let client = APIClient(baseURL: target, token: token)
-                repository = RemoteSessionRepository(client: client)
-            }
-            // `.pending` would require user approval; leave the root key in place
-            // until the user explicitly re-pairs.
-        } catch {
-            // Migration is best-effort; root key still works until another device joins.
+    private func activateVerifiedToken(target: String, token: String, authKind: String?, operation: UUID) async {
+        guard isCurrent(operation) else { return }
+        settings.setToken(token, for: target)
+        settings.setBaseURL(target)
+        repository = RemoteSessionRepository(client: APIClient(baseURL: target, token: token, session: session))
+        baseURL = target
+        status = .connected
+        if authKind == "root" {
+            await migrateRootKeyToDeviceToken(target: target, rootKey: token, operation: operation)
         }
     }
 
-    private func verifyStored() async {
-        let target = baseURL
+    private func migrateRootKeyToDeviceToken(target: String, rootKey: String, operation: UUID) async {
+        do {
+            let outcome = try await authService().register(baseURL: target, rootKey: rootKey)
+            guard isCurrent(operation) else { return }
+            if case let .approved(token, _) = outcome {
+                settings.setToken(token, for: target)
+                repository = RemoteSessionRepository(client: APIClient(baseURL: target, token: token, session: session))
+            }
+        } catch {
+            // Migration is best-effort; keep the currently verified credential.
+        }
+    }
+
+    private func verifyStored(target: String, operation: UUID) async {
+        guard isCurrent(operation) else { return }
         let token = settings.token(for: target)
-        if token.isEmpty {
+        guard !token.isEmpty else {
             status = .unpaired
             return
         }
-        switch await verify(target: target, token: token) {
-        case let .failure(error):
-            // Stored token rejected. Likely revoked or a stale root key on a backend
-            // that now requires device auth. Wipe and force re-pair.
-            settings.setToken(nil, for: target)
-            repository = nil
-            status = .failed(error)
-        case let .success(authKind):
-            let client = APIClient(baseURL: target, token: token)
-            repository = RemoteSessionRepository(client: client)
-            status = .connected
-            if authKind == "root" {
-                await migrateRootKeyToDeviceToken(target: target, rootKey: token)
+        let outcome = await verify(target: target, token: token)
+        guard isCurrent(operation) else { return }
+        switch outcome {
+        case let .failure(message, invalidToken):
+            if invalidToken {
+                settings.setToken(nil, for: target)
             }
+            repository = nil
+            status = .failed(message)
+        case let .success(authKind):
+            await activateVerifiedToken(target: target, token: token, authKind: authKind, operation: operation)
         }
     }
 
     private enum VerifyOutcome {
         case success(authKind: String?)
-        case failure(String)
+        case failure(String, invalidToken: Bool = false)
     }
 
-    /// Fast pre-flight check against a target server. Uses a short timeout and does
-    /// not wait for connectivity, so a wrong or unreachable URL fails quickly instead
-    /// of hanging the launch screen for minutes.
     private func verify(target: String, token: String) async -> VerifyOutcome {
-        let probeClient = APIClient(
+        let probe = RemoteSessionRepository(client: APIClient(
             baseURL: target,
             token: token,
+            session: session,
             timeoutSeconds: 10
-        )
-        let probe = RemoteSessionRepository(client: probeClient)
+        ))
         do {
             let health = try await probe.health()
             guard health.ok else { return .failure("Server at \(target) is unhealthy") }
             guard health.authRequired == true else { return .success(authKind: nil) }
-            guard !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                return .failure("Pair this device with the Jaz server to continue.")
-            }
+        } catch {
+            // A failed health request says nothing about whether the saved token is valid.
+            return .failure(error.localizedDescription)
+        }
+        guard !token.trimmed.isEmpty else {
+            return .failure("Pair this device with the Jaz server to continue.", invalidToken: true)
+        }
+        do {
             let check = try await probe.authCheck()
             return .success(authKind: check.authKind)
         } catch let error as APIError {
+            if case let .http(status, _) = error, status == 401 || status == 403 {
+                return .failure(error.localizedDescription, invalidToken: true)
+            }
             return .failure(error.localizedDescription)
         } catch {
-            return .failure("No Jaz server responded at \(target)")
+            return .failure(error.localizedDescription)
         }
     }
 
     // MARK: - Pairing poll loop
 
-    private func startPolling(target: String, pairingID: String, secret: String) {
-        cancelPollingTask()
-        let service = DeviceAuthService(identityHeaders: identity.registrationHeaders())
+    private func startPolling(target: String, pairingID: String, secret: String, operation: UUID) {
+        let service = authService()
         pollTask = Task { @MainActor [weak self] in
-            // Small initial delay so the server commits the pairing row before we poll.
             try? await Task.sleep(for: .seconds(1))
             while !Task.isCancelled {
-                guard let self else { return }
-                // Bail out if the user moved us off this state (cancel/signOut).
-                if case .pairingPending = self.status {} else { return }
+                guard let self, self.isCurrent(operation) else { return }
                 do {
-                    let outcome = try await service.pollPairing(
-                        baseURL: target,
-                        pairingID: pairingID,
-                        secret: secret
-                    )
+                    let outcome = try await service.pollPairing(baseURL: target, pairingID: pairingID, secret: secret)
+                    guard self.isCurrent(operation) else { return }
                     switch outcome {
                     case .pending:
                         try? await Task.sleep(for: .seconds(2))
-                        continue
                     case .expired:
-                        self.pendingPairingSecret = nil
                         self.pollTask = nil
                         self.status = .failed("Pairing request expired. Scan a fresh QR code from your other Jaz device.")
                         return
-                    case let .approved(token):
-                        self.pendingPairingSecret = nil
+                    case .rejected:
                         self.pollTask = nil
-                        _ = await self.activateToken(target: target, token: token)
+                        self.status = .failed("Pairing request declined. Start a new request to try again.")
+                        return
+                    case let .approved(token):
+                        _ = await self.activateToken(target: target, token: token, operation: operation)
+                        if self.isCurrent(operation) {
+                            self.pollTask = nil
+                        }
                         return
                     }
-                } catch is CancellationError {
-                    return
                 } catch {
-                    // Transient network failure — back off and try again.
+                    guard self.isCurrent(operation) else { return }
+                    if case let DeviceAuthError.http(status, message) = error,
+                       [400, 401, 403, 404].contains(status) {
+                        self.pollTask = nil
+                        self.status = .failed(message)
+                        return
+                    }
                     try? await Task.sleep(for: .seconds(3))
-                    continue
                 }
             }
         }
     }
 
-    private func cancelPollingTask() {
+    private func authService() -> DeviceAuthService {
+        DeviceAuthService(identityHeaders: identity.registrationHeaders(), session: session)
+    }
+
+    private func isCurrent(_ operation: UUID) -> Bool {
+        operationID == operation && !Task.isCancelled
+    }
+
+    private func invalidateOperation() {
+        operationID = UUID()
         pollTask?.cancel()
         pollTask = nil
     }

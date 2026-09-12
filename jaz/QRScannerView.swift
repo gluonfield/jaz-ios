@@ -25,6 +25,7 @@ struct QRScannerView: UIViewControllerRepresentable {
         let onScan: (String) -> Void
         let onError: (String) -> Void
         private var hasFired = false
+        var isActive = false
 
         init(onScan: @escaping (String) -> Void, onError: @escaping (String) -> Void) {
             self.onScan = onScan
@@ -37,7 +38,7 @@ struct QRScannerView: UIViewControllerRepresentable {
             guard let obj = metadataObjects.first as? AVMetadataMachineReadableCodeObject,
                   let value = obj.stringValue else { return }
             Task { @MainActor in
-                guard !self.hasFired else { return }
+                guard self.isActive, !self.hasFired else { return }
                 self.hasFired = true
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
                 self.onScan(value)
@@ -50,6 +51,9 @@ final class QRScannerController: UIViewController {
     private let coordinator: QRScannerView.Coordinator
     private let session = AVCaptureSession()
     private var previewLayer: AVCaptureVideoPreviewLayer?
+    private let captureQueue = DispatchQueue(label: "jaz.qr-capture")
+    private var configureTask: Task<Void, Never>?
+    private var isVisible = false
 
     init(coordinator: QRScannerView.Coordinator) {
         self.coordinator = coordinator
@@ -61,18 +65,31 @@ final class QRScannerController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .black
-        Task { await configure() }
     }
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        isVisible = true
+        coordinator.isActive = true
         startIfReady()
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        if session.inputs.isEmpty {
+            configureTask = Task { await configure() }
+        }
     }
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        if session.isRunning {
-            Task.detached { [session] in session.stopRunning() }
+        isVisible = false
+        coordinator.isActive = false
+        configureTask?.cancel()
+        configureTask = nil
+        // Queue stop even if a previously queued start has not run yet.
+        captureQueue.async { [session] in
+            session.stopRunning()
         }
     }
 
@@ -87,6 +104,7 @@ final class QRScannerController: UIViewController {
             break
         case .notDetermined:
             let granted = await AVCaptureDevice.requestAccess(for: .video)
+            guard isVisible, !Task.isCancelled else { return }
             guard granted else {
                 coordinator.onError("Camera access is required to scan the QR code.")
                 return
@@ -96,6 +114,7 @@ final class QRScannerController: UIViewController {
             return
         }
 
+        guard isVisible, !Task.isCancelled else { return }
         guard let device = AVCaptureDevice.default(for: .video),
               let input = try? AVCaptureDeviceInput(device: device) else {
             coordinator.onError("This device can't access the camera.")
@@ -129,7 +148,11 @@ final class QRScannerController: UIViewController {
     }
 
     private func startIfReady() {
-        guard !session.inputs.isEmpty, !session.isRunning else { return }
-        Task.detached { [session] in session.startRunning() }
+        guard isVisible, !session.inputs.isEmpty else { return }
+        captureQueue.async { [session] in
+            if !session.isRunning {
+                session.startRunning()
+            }
+        }
     }
 }

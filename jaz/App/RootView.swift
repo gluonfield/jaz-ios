@@ -39,6 +39,7 @@ struct RootView: View {
 
 private struct CheckingView: View {
     @Environment(ConnectionStore.self) private var connection
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var pulse = false
     @State private var showEscape = false
 
@@ -49,31 +50,34 @@ private struct CheckingView: View {
                 .frame(width: 10, height: 10)
                 .opacity(pulse ? 1 : 0.35)
                 .scaleEffect(pulse ? 1.1 : 0.9)
-            Text("Reconnecting")
-                .font(JazFont.ui(12, weight: .medium))
+            Text("Connecting")
+                .font(.subheadline.weight(.medium))
                 .foregroundStyle(JazTheme.ink3)
             if showEscape {
                 Button {
                     connection.signOut()
                 } label: {
                     Text("Use a different server")
-                        .font(JazFont.ui(13, weight: .semibold))
+                        .font(.subheadline.weight(.semibold))
                         .foregroundStyle(JazTheme.primary)
                         .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
+                        .frame(minHeight: 44)
                 }
                 .buttonStyle(.plain)
                 .padding(.top, 6)
                 .transition(.opacity)
             }
         }
-        .onAppear {
-            withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
-                pulse = true
+        .task {
+            if !reduceMotion {
+                withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
+                    pulse = true
+                }
             }
-            Task {
-                try? await Task.sleep(for: .seconds(4))
-                withAnimation(.easeOut(duration: 0.2)) { showEscape = true }
+            try? await Task.sleep(for: .seconds(4))
+            guard !Task.isCancelled else { return }
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
+                showEscape = true
             }
         }
     }

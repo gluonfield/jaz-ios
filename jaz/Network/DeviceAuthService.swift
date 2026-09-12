@@ -25,7 +25,7 @@ enum DeviceAuthError: LocalizedError, Equatable {
 
 /// Outcome of `POST /v1/devices/register` or `POST /v1/devices/pairing-requests`.
 enum DeviceRegistrationOutcome: Equatable {
-    /// First-device-on-server path: token issued immediately.
+    /// Authorized root-key registration: token issued immediately.
     case approved(token: String, deviceID: String)
     /// A pairing request was created and must be approved from another device.
     /// `secret` is the one-shot pairing secret to be used for polling and discarded.
@@ -37,6 +37,7 @@ enum DevicePairingPollOutcome: Equatable {
     case approved(token: String)
     case pending
     case expired
+    case rejected
 }
 
 /// Talks to the jaz device-auth endpoints. Does NOT use `APIClient` because:
@@ -63,8 +64,7 @@ final class DeviceAuthService {
     /// Registers this device with the server.
     ///
     /// When `rootKey` is provided, calls `POST /v1/devices/register` with it as the bearer.
-    /// The server returns `200 {device, token}` if this is the first device (auto-approved),
-    /// or `202 {device, pairing, pairing_secret}` if other devices already exist.
+    /// The server returns `200 {device, token}` for an authorized root key.
     ///
     /// When `rootKey` is nil, falls back to the public `POST /v1/devices/pairing-requests`
     /// which always creates a pairing request needing approval.
@@ -95,6 +95,12 @@ final class DeviceAuthService {
         switch http.statusCode {
         case 200:
             let dto = try decode(PollResponseDTO.self, from: data)
+            if dto.pairing?.status == "rejected" {
+                return .rejected
+            }
+            if dto.pairing?.status == "expired" {
+                return .expired
+            }
             if let token = dto.token, !token.isEmpty {
                 return .approved(token: token)
             }
@@ -151,8 +157,8 @@ final class DeviceAuthService {
         if let pairing = dto.pairing,
            let secret = dto.pairing_secret,
            !secret.isEmpty,
-           let device = dto.device {
-            return .pending(pairingID: pairing.id, secret: secret, deviceID: device.id)
+           let deviceID = pairing.device_id ?? pairing.device?.id ?? dto.device?.id {
+            return .pending(pairingID: pairing.id, secret: secret, deviceID: deviceID)
         }
         throw DeviceAuthError.malformedRegisterResponse
     }
@@ -196,4 +202,6 @@ private struct DeviceDTO: Decodable {
 private struct PairingDTO: Decodable {
     let id: String
     let status: String?
+    let device_id: String?
+    let device: DeviceDTO?
 }

@@ -266,16 +266,17 @@ private struct ScannerSheet: View {
                         Image(systemName: "xmark")
                             .font(.jazSystem(16, weight: .semibold))
                             .foregroundStyle(.white)
-                            .frame(width: 40, height: 40)
+                            .frame(width: 44, height: 44)
                             .background(.ultraThinMaterial, in: Circle())
                     }
+                    .accessibilityLabel("Close scanner")
                     .padding(.top, 12)
                     .padding(.trailing, 16)
                 }
                 Spacer()
                 if let error {
                     Text(error)
-                        .font(JazFont.ui(13, weight: .medium))
+                        .font(.subheadline.weight(.medium))
                         .foregroundStyle(.white)
                         .multilineTextAlignment(.center)
                         .padding(14)
