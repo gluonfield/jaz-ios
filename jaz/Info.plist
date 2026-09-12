@@ -41,7 +41,7 @@
 	<key>NSCameraUsageDescription</key>
 	<string>Scan the Jaz server pairing QR code.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Record voice prompts for Jaz conversations.</string>
+	<string>Talk with Jaz using live voice conversations.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

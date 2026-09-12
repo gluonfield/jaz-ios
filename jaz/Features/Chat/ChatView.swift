@@ -209,7 +209,12 @@ struct ChatView: View {
                 .presentationDetents([.medium])
                 .presentationDragIndicator(.visible)
         }
-        .fullScreenCover(isPresented: $voiceMode) {
+        .fullScreenCover(isPresented: $voiceMode, onDismiss: {
+            Task {
+                await sessionStore.loadThread(id: sessionID)
+                streams.subscribeEvents(for: sessionID, afterSeq: latestLoadedEventSeq)
+            }
+        }) {
             VoiceModeView(sessionID: sessionID) {
                 voiceMode = false
             }
@@ -281,7 +286,7 @@ struct ChatView: View {
 
     private var voiceAvailable: Bool {
         guard let session else { return false }
-        return !session.isACP
+        return session.archived != true
     }
 
     private var composerDock: some View {

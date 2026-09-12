@@ -50,6 +50,11 @@ final class RemoteSessionRepository: SessionRepository {
         self.client = client
     }
 
+    @MainActor
+    func makeLiveVoiceSession(sessionID: String) -> LiveVoiceSession {
+        LiveVoiceSession(client: client, sessionID: sessionID)
+    }
+
     func health() async throws -> HealthResponse {
         try await client.get("/health")
     }

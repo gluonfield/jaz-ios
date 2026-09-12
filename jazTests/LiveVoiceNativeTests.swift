@@ -1,0 +1,304 @@
+import AVFoundation
+import UIKit
+import WebKit
+import XCTest
+@testable import jaz
+
+@MainActor
+final class LiveVoiceNativeTests: XCTestCase {
+    func testEndingBeforeTransportStartsCompletesImmediately() {
+        let session = LiveVoiceSession(client: APIClient(baseURL: "https://voice.invalid", token: ""), sessionID: UUID().uuidString)
+        session.receive(["type": "state", "value": ["phase": "connecting"]])
+        session.end()
+        XCTAssertEqual(session.phase, .off)
+        session.dispose()
+    }
+
+    func testBundledWebViewIsSecureAndCanCreateAnActualWebRTCOffer() async throws {
+        let session = LiveVoiceSession(client: APIClient(baseURL: "https://voice.invalid", token: ""), sessionID: UUID().uuidString)
+        let webView = session.makeWebView()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+        let controller = UIViewController()
+        window.rootViewController = controller
+        controller.view.addSubview(webView)
+        webView.frame = CGRect(x: 0, y: 0, width: 1, height: 1)
+        window.makeKeyAndVisible()
+        defer {
+            session.dispose()
+            webView.removeFromSuperview()
+            window.isHidden = true
+        }
+        try await waitForDocument(webView)
+        let value = try await webView.callAsyncJavaScript(
+            """
+            const peer = new RTCPeerConnection()
+            peer.addTransceiver('audio', { direction: 'sendrecv' })
+            peer.createDataChannel('oai-events')
+            const offer = await peer.createOffer()
+            peer.close()
+            return {
+                secure: isSecureContext,
+                microphoneAPI: typeof navigator.mediaDevices.getUserMedia,
+                audio: offer.sdp.includes('m=audio'),
+                data: offer.sdp.includes('m=application'),
+                bridge: typeof window.jazVoice.command
+            }
+            """,
+            contentWorld: .page
+        ) as? [String: Any]
+        XCTAssertEqual(value?["secure"] as? Bool, true)
+        XCTAssertEqual(value?["microphoneAPI"] as? String, "function")
+        XCTAssertEqual(value?["audio"] as? Bool, true)
+        XCTAssertEqual(value?["data"] as? Bool, true)
+        XCTAssertEqual(value?["bridge"] as? String, "function")
+        XCTAssertEqual(session.phase, .off)
+        _ = try await webView.evaluateJavaScript("window.webkit.messageHandlers.liveVoice.postMessage({type: 'refresh'})\nnull")
+        for _ in 0..<20 where session.refreshVersion == 0 {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(session.refreshVersion, 1, "Only the trusted bundled main frame should reach the native bridge")
+        // Native state can lag behind a closed JavaScript session. The native
+        // send result must tell the UI to retain its draft in that interval.
+        session.receive(["type": "state", "value": ["phase": "listening"]])
+        let accepted = await session.sendText("Keep this unsent draft")
+        XCTAssertFalse(accepted)
+        XCTAssertTrue(session.messages.isEmpty)
+        XCTAssertTrue(session.error.contains("wasn’t sent"))
+        _ = try await webView.evaluateJavaScript("window.jazVoice.command = () => true\nnull")
+        let retried = await session.sendText("Keep this unsent draft")
+        XCTAssertTrue(retried)
+        XCTAssertTrue(session.error.isEmpty)
+        session.receive(["type": "state", "value": ["phase": "listening", "error": "Agent updates are reconnecting"]])
+        let acceptedWithOtherError = await session.sendText("Another message")
+        XCTAssertTrue(acceptedWithOtherError)
+        XCTAssertEqual(session.error, "Agent updates are reconnecting")
+    }
+
+    func testRealMicrophoneCaptureReachesNativeSignalingAndCleansUpRejectedCall() async throws {
+        guard AVAudioApplication.shared.recordPermission == .granted else {
+            throw XCTSkip("Grant simulator microphone access to jazresearch.jaz to run the capture probe.")
+        }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [VoiceURLProtocol.self]
+        let client = APIClient(baseURL: "https://voice.invalid", token: "fixture", session: URLSession(configuration: configuration))
+        let session = LiveVoiceSession(client: client, sessionID: "capture-probe")
+        let webView = session.makeWebView()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+        let controller = UIViewController()
+        window.rootViewController = controller
+        controller.view.addSubview(webView)
+        webView.frame = CGRect(x: 0, y: 0, width: 1, height: 1)
+        window.makeKeyAndVisible()
+        defer {
+            session.dispose()
+            webView.removeFromSuperview()
+            window.isHidden = true
+        }
+        try await waitForDocument(webView)
+        _ = try await webView.evaluateJavaScript("""
+        window.OriginalPeer = RTCPeerConnection
+        window.RTCPeerConnection = class extends OriginalPeer {
+            addTrack(track, stream) {
+                window.capturedTrack = track
+                return super.addTrack(track, stream)
+            }
+        }
+        null
+        """)
+        var signaled = false
+        VoiceURLProtocol.handler = { request in
+            if request.url?.path == "/v1/voice/connect" {
+                signaled = true
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer fixture")
+                let body = try JSONSerialization.jsonObject(with: VoiceURLProtocol.body(request)) as? [String: Any]
+                XCTAssertNil(body?["model"], "The backend owns the provider model")
+                let offer = try XCTUnwrap(body?["sdp"] as? String)
+                XCTAssertTrue(offer.contains("m=audio"))
+                XCTAssertTrue(offer.contains("m=application"))
+                let track = try await webView.evaluateJavaScript("window.capturedTrack.readyState") as? String
+                XCTAssertEqual(track, "live", "The real microphone must be live before signaling")
+                return (503, Data("{\"error\":\"Fixture rejected the live call\"}".utf8))
+            }
+            if request.url?.path.hasSuffix("/messages") == true {
+                let snapshot: [String: Any] = [
+                    "session": ["id": "capture-probe", "title": "Capture probe", "status": "idle"],
+                    "messages": [], "events": [], "latest_event_seq": 0,
+                ]
+                return (200, try JSONSerialization.data(withJSONObject: snapshot))
+            }
+            return (204, Data())
+        }
+        session.start()
+        for _ in 0..<150 where session.phase == .connecting {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        XCTAssertTrue(signaled, "Actual microphone capture must produce the SDP sent to the native client")
+        XCTAssertEqual(session.phase, .error)
+        XCTAssertEqual(session.error, "Fixture rejected the live call")
+        let ended = try await webView.evaluateJavaScript("window.capturedTrack.readyState") as? String
+        XCTAssertEqual(ended, "ended", "Rejected signaling must release the real microphone")
+    }
+
+    func testDisposingReleasesWebViewAndMessageHandler() async throws {
+        var session: LiveVoiceSession? = LiveVoiceSession(client: APIClient(baseURL: "https://voice.invalid", token: ""), sessionID: UUID().uuidString)
+        weak var releasedView = session?.makeWebView()
+        session?.dispose()
+        session = nil
+        for _ in 0..<30 where releasedView != nil {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertNil(releasedView)
+    }
+
+    func testTranscript204PreservesLatestVersionAcrossInflightSave() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [VoiceURLProtocol.self]
+        let client = APIClient(baseURL: "https://voice.invalid", token: "fixture", session: URLSession(configuration: configuration))
+        let outbox = LiveVoiceTranscriptOutbox(client: client, sessionID: "thread", directory: directory)
+        let firstStarted = expectation(description: "first transcript reached server")
+        var writes: [[LiveVoiceMessage]] = []
+        VoiceURLProtocol.handler = { request in
+            XCTAssertEqual(request.url?.path, "/v1/sessions/thread/voice/transcript")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer fixture")
+            writes.append(try JSONDecoder().decode([LiveVoiceMessage].self, from: VoiceURLProtocol.body(request)))
+            if writes.count == 1 {
+                firstStarted.fulfill()
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            return (204, Data())
+        }
+        let partial = LiveVoiceMessage(id: "turn", callID: "call", role: "user", text: "Hello", at: "2026-09-12T14:00:00Z")
+        var final = partial
+        final.text = "Hello, this is the final version."
+        let saving = Task { try await outbox.save([partial]) }
+        await fulfillment(of: [firstStarted], timeout: 2)
+        try outbox.enqueue([final])
+        try await saving.value
+        XCTAssertEqual(writes, [[partial], [final]])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), [])
+    }
+
+    func testPermanentFailureKeepsJournalForExplicitRetry() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [VoiceURLProtocol.self]
+        let client = APIClient(baseURL: "https://voice.invalid", token: "fixture", session: URLSession(configuration: configuration))
+        let message = LiveVoiceMessage(id: "turn", callID: "call", role: "assistant", text: "Saved after reconnect", at: "2026-09-12T14:00:00Z")
+        var writes = 0
+        VoiceURLProtocol.handler = { _ in
+            writes += 1
+            return (401, Data("{\"error\":\"Pairing expired\"}".utf8))
+        }
+        let failed = LiveVoiceTranscriptOutbox(client: client, sessionID: "retry", directory: directory)
+        do {
+            try await failed.save([message])
+            XCTFail("Expected rejected authentication")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, "Pairing expired")
+        }
+        try await Task.sleep(for: .milliseconds(1200))
+        XCTAssertEqual(writes, 1)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path).count, 1)
+        VoiceURLProtocol.handler = { request in
+            XCTAssertEqual(try JSONDecoder().decode([LiveVoiceMessage].self, from: VoiceURLProtocol.body(request)), [message])
+            return (204, Data())
+        }
+        let restored = LiveVoiceTranscriptOutbox(client: client, sessionID: "retry", directory: directory)
+        try await restored.flush()
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), [])
+    }
+
+    func testSharedOutboxUsesRefreshedDeviceCredentials() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [VoiceURLProtocol.self]
+        let network = URLSession(configuration: configuration)
+        let sessionID = UUID().uuidString
+        let old = APIClient(baseURL: "https://voice.invalid", token: "old-device", session: network)
+        let replacement = APIClient(baseURL: "https://voice.invalid", token: "new-device", session: network)
+        let outbox = LiveVoiceTranscriptOutbox.shared(client: old, sessionID: sessionID)
+        var credentials: [String] = []
+        VoiceURLProtocol.handler = { request in
+            let credential = request.value(forHTTPHeaderField: "Authorization") ?? ""
+            credentials.append(credential)
+            return credential == "Bearer new-device" ? (204, Data()) : (401, Data())
+        }
+        let message = LiveVoiceMessage(id: "turn", callID: "call", role: "user", text: "Retained after pairing", at: "2026-09-12T14:00:00Z")
+        do {
+            try await outbox.save([message])
+            XCTFail("Expected the old device credential to fail")
+        } catch {
+            XCTAssertTrue(error is APIError)
+        }
+        let reused = LiveVoiceTranscriptOutbox.shared(client: replacement, sessionID: sessionID)
+        XCTAssertTrue(outbox === reused)
+        try await reused.flush()
+        XCTAssertEqual(credentials, ["Bearer old-device", "Bearer new-device"])
+    }
+
+    private func waitForDocument(_ webView: WKWebView) async throws {
+        for _ in 0..<100 {
+            if let ready = try? await webView.evaluateJavaScript("Boolean(window.jazVoice)") as? Bool, ready {
+                return
+            }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        XCTFail("Bundled voice JavaScript did not load")
+        throw URLError(.timedOut)
+    }
+}
+
+private final class VoiceURLProtocol: URLProtocol, @unchecked Sendable {
+    @MainActor static var handler: ((URLRequest) async throws -> (Int, Data))?
+
+    nonisolated override class func canInit(with request: URLRequest) -> Bool {
+        request.url?.host == "voice.invalid"
+    }
+
+    nonisolated override class func canonicalRequest(for request: URLRequest) -> URLRequest {
+        request
+    }
+
+    nonisolated override func startLoading() {
+        Task { @MainActor in
+            do {
+                guard let handler = Self.handler, let url = request.url else {
+                    throw URLError(.badURL)
+                }
+                let (status, data) = try await handler(request)
+                let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: nil)!
+                client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                client?.urlProtocol(self, didLoad: data)
+                client?.urlProtocolDidFinishLoading(self)
+            } catch {
+                client?.urlProtocol(self, didFailWithError: error)
+            }
+        }
+    }
+
+    nonisolated override func stopLoading() {}
+
+    @MainActor static func body(_ request: URLRequest) throws -> Data {
+        if let body = request.httpBody {
+            return body
+        }
+        guard let stream = request.httpBodyStream else { return Data() }
+        stream.open()
+        defer { stream.close() }
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        while stream.hasBytesAvailable {
+            let count = stream.read(&buffer, maxLength: buffer.count)
+            if count < 0 {
+                throw stream.streamError ?? URLError(.cannotDecodeRawData)
+            }
+            if count == 0 {
+                break
+            }
+            data.append(buffer, count: count)
+        }
+        return data
+    }
+}
