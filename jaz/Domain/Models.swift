@@ -76,45 +76,37 @@ extension QueuedMessage {
 // Backend ops are `append | delete | edit | reorder | steer`. `delete`/`edit`/
 // `steer` target a queued message by `id`; `reorder` sends the full ordered
 // `ids` array.
-struct QueueMutationRequest: Encodable, Sendable {
-    var op: String
-    var id: String?
-    var ids: [String]?
-    var message: QueuedMessage?
+enum QueueMutationRequest: Encodable, Sendable {
+    case append(QueuedMessage)
+    case delete(id: String)
+    case edit(id: String, text: String)
+    case reorder(ids: [String])
+    case steer(id: String)
 
     private enum CodingKeys: String, CodingKey {
         case op, id, ids, message
     }
 
-    // Manual encoder so we emit only the keys the backend expects for each op
-    // (`null` fields would be alongside a `oneof`-style payload and could be
-    // rejected, depending on backend's strictness).
     func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(op, forKey: .op)
-        try c.encodeIfPresent(id, forKey: .id)
-        try c.encodeIfPresent(ids, forKey: .ids)
-        try c.encodeIfPresent(message, forKey: .message)
-    }
-
-    static func append(_ message: QueuedMessage) -> QueueMutationRequest {
-        QueueMutationRequest(op: "append", message: message)
-    }
-
-    static func delete(id: String) -> QueueMutationRequest {
-        QueueMutationRequest(op: "delete", id: id)
-    }
-
-    static func edit(id: String, text: String) -> QueueMutationRequest {
-        QueueMutationRequest(op: "edit", id: id, message: QueuedMessage(text: text))
-    }
-
-    static func reorder(ids: [String]) -> QueueMutationRequest {
-        QueueMutationRequest(op: "reorder", ids: ids)
-    }
-
-    static func steer(id: String) -> QueueMutationRequest {
-        QueueMutationRequest(op: "steer", id: id)
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case let .append(message):
+            try container.encode("append", forKey: .op)
+            try container.encode(message, forKey: .message)
+        case let .delete(id):
+            try container.encode("delete", forKey: .op)
+            try container.encode(id, forKey: .id)
+        case let .edit(id, text):
+            try container.encode("edit", forKey: .op)
+            try container.encode(id, forKey: .id)
+            try container.encode(QueuedMessage(text: text), forKey: .message)
+        case let .reorder(ids):
+            try container.encode("reorder", forKey: .op)
+            try container.encode(ids, forKey: .ids)
+        case let .steer(id):
+            try container.encode("steer", forKey: .op)
+            try container.encode(id, forKey: .id)
+        }
     }
 }
 
