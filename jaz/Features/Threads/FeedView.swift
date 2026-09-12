@@ -325,6 +325,7 @@ private struct FeedThreadRow: View {
                     onSend: onSend,
                     onCancel: {}
                 )
+                .id("feed:\(item.id)")
                 .padding(.top, 2)
             }
         }

@@ -368,6 +368,7 @@ struct ChatView: View {
                         Task { await streams.cancel(sessionID: sessionID) }
                     }
                 )
+                .id(sessionID)
             }
         }
         .padding(.top, dockTopPadding(decision: decision))
