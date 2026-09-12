@@ -2,12 +2,15 @@ import SwiftUI
 
 struct LaunchView: View {
     @Environment(ConnectionStore.self) private var connection
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     @State private var step: Step = .welcome
     @State private var rawURL = ""
     @State private var busy = false
     @State private var actionError: String?
     @State private var showScanner = false
+    @FocusState private var urlFocused: Bool
 
     enum Step {
         case welcome
@@ -15,20 +18,27 @@ struct LaunchView: View {
     }
 
     var body: some View {
-        ZStack {
-            JazTheme.bg.ignoresSafeArea()
-            PixelField(calm: step == .form || busy)
-                .ignoresSafeArea()
+        GeometryReader { geometry in
+            ZStack(alignment: .bottom) {
+                JazTheme.bg.ignoresSafeArea()
+                ConnectionLandscape()
+                    .opacity(step == .welcome && geometry.size.height > 650 && !dynamicTypeSize.isAccessibilitySize ? 0.65 : 0)
+                    .ignoresSafeArea(.container, edges: .bottom)
 
-            VStack(spacing: 0) {
-                Spacer()
-                content
-                    .padding(.horizontal, 28)
-                    .frame(maxWidth: 430)
-                Spacer()
-                errorText
-                    .padding(.horizontal, 32)
-                    .padding(.bottom, 24)
+                ScrollView {
+                    VStack(spacing: 0) {
+                        Spacer(minLength: 40)
+                        content
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.horizontal, 28)
+                            .frame(maxWidth: 430)
+                        Spacer(minLength: step == .welcome ? 260 : 40)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .frame(minHeight: geometry.size.height)
+                }
+                .scrollIndicators(.hidden)
+                .scrollDismissesKeyboard(.interactively)
             }
         }
         .sheet(isPresented: $showScanner) {
@@ -44,200 +54,196 @@ struct LaunchView: View {
         .onAppear {
             if case let .failed(message) = connection.status {
                 actionError = message
+                rawURL = connection.baseURL
                 step = .form
             }
         }
-        .animation(.easeOut(duration: 0.18), value: actionError)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: step)
     }
 
     private var content: some View {
-        VStack(spacing: 22) {
-            VStack(spacing: 14) {
-                JazWordmark(fontSize: 78)
-                Text(step == .welcome ? "Welcome to Jaz" : "Pair with your Jaz server")
-                    .font(JazFont.ui(15, weight: .semibold))
-                    .foregroundStyle(JazTheme.ink)
-                Text(step == .welcome ? "Connect this device to your remote backend." : "Scan the QR code your server prints, or paste the URL.")
-                    .font(JazFont.ui(13))
-                    .foregroundStyle(JazTheme.ink3)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 10)
-            }
-            .padding(.bottom, 8)
+        VStack(spacing: 30) {
+            ConnectionWordmark()
+                .frame(width: 250)
+                .padding(.bottom, 8)
 
-            Group {
-                switch step {
-                case .welcome:
+            VStack(spacing: 12) {
+                Text(step == .welcome ? "Bring Jaz with you." : "Connect to Jaz")
+                    .font(.title.weight(.semibold))
+                    .tracking(-0.6)
+                    .foregroundStyle(JazTheme.ink)
+                    .multilineTextAlignment(.center)
+                    .accessibilityAddTraits(.isHeader)
+                Text(step == .welcome
+                     ? "Your conversations, agents and ideas.\nRight where you left them."
+                     : "Paste the connection link from Jaz\non your computer.")
+                    .font(.subheadline)
+                    .foregroundStyle(JazTheme.ink2)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .lineSpacing(3)
+            }
+
+            VStack(spacing: 18) {
+                if step == .welcome {
                     welcomeButtons
-                case .form:
+                } else {
                     connectForm
                 }
+                errorText
             }
-            .animation(.spring(response: 0.36, dampingFraction: 0.88), value: step)
         }
     }
 
     private var welcomeButtons: some View {
-        VStack(spacing: 10) {
-            PrimaryButton(title: "Scan QR code", systemImage: "qrcode.viewfinder") {
+        VStack(spacing: 12) {
+            Button {
                 actionError = nil
                 showScanner = true
+            } label: {
+                Label("Scan QR code", systemImage: "qrcode.viewfinder")
             }
-            SecondaryButton(title: "Paste server URL", systemImage: "link") {
+            .buttonStyle(ConnectionButtonStyle(primary: true))
+
+            Button {
                 actionError = nil
                 step = .form
+                urlFocused = true
+            } label: {
+                Label("Use a connection link", systemImage: "link")
             }
+            .buttonStyle(ConnectionButtonStyle())
+
+            Text("Find your QR code in Jaz under\nSettings → Devices.")
+                .font(.footnote)
+                .foregroundStyle(JazTheme.ink3)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .lineSpacing(3)
+                .padding(.top, 8)
         }
     }
 
     private var connectForm: some View {
         VStack(alignment: .leading, spacing: 12) {
-            URLField(text: $rawURL, isBusy: busy)
+            Text("Connection link")
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(JazTheme.ink2)
+                .padding(.leading, 3)
 
             HStack(spacing: 8) {
-                Button {
-                    actionError = nil
-                    showScanner = true
-                } label: {
-                    Label("Scan", systemImage: "qrcode.viewfinder")
-                        .font(JazFont.ui(13, weight: .medium))
-                        .foregroundStyle(JazTheme.ink2)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                        .background(Capsule().fill(JazTheme.surface2))
-                }
-                .buttonStyle(.plain)
-
-                Spacer()
-
-                Button {
-                    Task { await submit() }
-                } label: {
-                    HStack(spacing: 8) {
-                        if busy {
-                            ProgressView()
-                                .controlSize(.small)
-                                .tint(JazTheme.onPrimary)
-                        }
-                        Text(busy ? "Connecting" : "Connect")
+                TextField("https://your-jaz-server", text: $rawURL)
+                    .font(.body)
+                    .foregroundStyle(JazTheme.ink)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.URL)
+                    .submitLabel(.go)
+                    .focused($urlFocused)
+                    .disabled(busy)
+                    .accessibilityLabel("Connection link")
+                    .onSubmit {
+                        Task { await submit() }
                     }
-                    .font(JazFont.ui(13, weight: .semibold))
-                    .foregroundStyle(JazTheme.onPrimary)
-                    .padding(.horizontal, 18)
-                    .frame(height: 40)
-                    .background(Capsule().fill(JazTheme.primary))
+
+                if !rawURL.isEmpty {
+                    Button {
+                        rawURL = ""
+                        urlFocused = true
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(JazTheme.ink3)
+                            .frame(width: 44, height: 44)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(busy)
+                    .accessibilityLabel("Clear connection link")
                 }
-                .buttonStyle(PressableButtonStyle())
-                .disabled(busy || rawURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .opacity(rawURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.5 : 1)
+            }
+            .padding(.leading, 16)
+            .padding(.trailing, rawURL.isEmpty ? 16 : 4)
+            .frame(minHeight: 58)
+            .background(JazTheme.surface, in: RoundedRectangle(cornerRadius: 18))
+            .overlay {
+                RoundedRectangle(cornerRadius: 18)
+                    .strokeBorder(urlFocused ? JazTheme.primary.opacity(0.65) : JazTheme.borderDim, lineWidth: 1)
             }
 
             Button {
-                actionError = nil
-                step = .welcome
+                Task { await submit() }
             } label: {
-                Text("Back")
-                    .font(JazFont.ui(12, weight: .medium))
-                    .foregroundStyle(JazTheme.ink3)
+                HStack(spacing: 10) {
+                    if busy {
+                        ProgressView()
+                            .tint(JazTheme.onPrimary)
+                    }
+                    Text(busy ? "Connecting…" : "Connect")
+                    if !busy {
+                        Image(systemName: "arrow.right")
+                    }
+                }
             }
+            .buttonStyle(ConnectionButtonStyle(primary: true))
+            .disabled(busy || rawURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .opacity(rawURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.5 : 1)
+
+            HStack {
+                Button {
+                    actionError = nil
+                    urlFocused = false
+                    step = .welcome
+                } label: {
+                    Label("Back", systemImage: "chevron.left")
+                        .frame(minHeight: 44)
+                }
+                Spacer()
+                Button {
+                    actionError = nil
+                    urlFocused = false
+                    showScanner = true
+                } label: {
+                    Label("Scan QR code", systemImage: "qrcode.viewfinder")
+                        .frame(minHeight: 44)
+                }
+            }
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(JazTheme.ink2)
             .buttonStyle(.plain)
+            .disabled(busy)
         }
-        .padding(16)
-        .jazPanelBackground(cornerRadius: 16)
     }
 
     @ViewBuilder
     private var errorText: some View {
         if let actionError {
-            Text(actionError)
-                .font(JazFont.ui(12))
-                .foregroundStyle(JazTheme.danger)
-                .multilineTextAlignment(.center)
-                .transition(.opacity.combined(with: .move(edge: .bottom)))
+            Label {
+                Text(actionError)
+                    .fixedSize(horizontal: false, vertical: true)
+            } icon: {
+                Image(systemName: "exclamationmark.circle")
+            }
+            .font(.footnote)
+            .foregroundStyle(JazTheme.danger)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(14)
+            .background(JazTheme.dangerSoft, in: RoundedRectangle(cornerRadius: 14))
         }
     }
 
     private func submit() async {
         let value = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !value.isEmpty else { return }
+        guard !value.isEmpty, !busy else {
+            return
+        }
+        urlFocused = false
         busy = true
         actionError = nil
-        defer { busy = false }
+        defer {
+            busy = false
+        }
         if let error = await connection.connect(rawURL: value) {
             actionError = error
         }
-    }
-}
-
-private struct URLField: View {
-    @Binding var text: String
-    var isBusy: Bool
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "link")
-                .font(.jazSystem(13, weight: .medium))
-                .foregroundStyle(JazTheme.ink3)
-            TextField("http://127.0.0.1:1111?key=...", text: $text)
-                .font(JazFont.mono(13))
-                .foregroundStyle(JazTheme.ink)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .keyboardType(.URL)
-                .submitLabel(.go)
-                .disabled(isBusy)
-            if !text.isEmpty {
-                Button {
-                    text = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(JazTheme.ink3)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Clear URL")
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 11)
-        .background(Capsule().fill(JazTheme.bg))
-        .overlay(Capsule().strokeBorder(JazTheme.border, lineWidth: 0.5))
-    }
-}
-
-private struct PrimaryButton: View {
-    var title: String
-    var systemImage: String
-    var action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Label(title, systemImage: systemImage)
-                .font(JazFont.ui(15, weight: .semibold))
-                .foregroundStyle(JazTheme.onPrimary)
-                .frame(maxWidth: .infinity)
-                .frame(height: 48)
-                .background(Capsule().fill(JazTheme.primary))
-        }
-        .buttonStyle(PressableButtonStyle())
-    }
-}
-
-private struct SecondaryButton: View {
-    var title: String
-    var systemImage: String
-    var action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Label(title, systemImage: systemImage)
-                .font(JazFont.ui(15, weight: .semibold))
-                .foregroundStyle(JazTheme.ink)
-                .frame(maxWidth: .infinity)
-                .frame(height: 48)
-                .background(Capsule().fill(JazTheme.surface))
-                .overlay(Capsule().strokeBorder(JazTheme.border, lineWidth: 0.5))
-        }
-        .buttonStyle(PressableButtonStyle())
     }
 }
 

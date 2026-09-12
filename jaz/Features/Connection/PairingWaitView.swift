@@ -2,71 +2,86 @@ import SwiftUI
 
 struct PairingWaitView: View {
     @Environment(ConnectionStore.self) private var connection
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var pairingID: String
     var deviceID: String
 
     var body: some View {
-        ZStack {
-            JazTheme.bg.ignoresSafeArea()
+        GeometryReader { geometry in
+            ZStack(alignment: .bottom) {
+                JazTheme.bg.ignoresSafeArea()
+                ConnectionLandscape()
+                    .opacity(geometry.size.height > 650 && !dynamicTypeSize.isAccessibilitySize ? 0.5 : 0)
+                    .ignoresSafeArea(.container, edges: .bottom)
 
-            VStack(spacing: 0) {
-                Spacer()
-
-                VStack(spacing: 22) {
-                    ProgressView()
-                        .controlSize(.large)
-                        .tint(JazTheme.ink)
-
-                    VStack(spacing: 8) {
-                        Text("Waiting for approval")
-                            .font(.jazSystem(20, weight: .semibold))
-                            .foregroundStyle(JazTheme.ink)
-                        Text("Open Jaz on one of your other paired devices and approve this request to finish pairing this iPhone.")
-                            .font(.jazSystem(14))
-                            .foregroundStyle(JazTheme.ink3)
-                            .multilineTextAlignment(.center)
+                ScrollView {
+                    VStack(spacing: 0) {
+                        Spacer(minLength: 40)
+                        content
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: 374)
                             .padding(.horizontal, 28)
+                        Spacer(minLength: 260)
                     }
-
-                    VStack(spacing: 6) {
-                        Text("Pairing code")
-                            .font(.jazSystem(11, weight: .semibold))
-                            .foregroundStyle(JazTheme.ink3)
-                            .tracking(0.8)
-                        Text(shortPairingCode)
-                            .font(.jazSystem(18, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(JazTheme.ink)
-                            .padding(.horizontal, 18)
-                            .padding(.vertical, 10)
-                            .background(
-                                Capsule().fill(JazTheme.surface)
-                            )
-                    }
-                    .padding(.top, 6)
+                    .frame(maxWidth: .infinity)
+                    .frame(minHeight: geometry.size.height)
                 }
-                .padding(.horizontal, 28)
-                .frame(maxWidth: 420)
-
-                Spacer()
-
-                Button {
-                    connection.cancelPairing()
-                } label: {
-                    Text("Cancel")
-                        .font(.jazSystem(16, weight: .semibold))
-                        .foregroundStyle(JazTheme.ink)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 50)
-                        .background(Capsule().fill(JazTheme.surface))
-                        .overlay(
-                            Capsule().strokeBorder(JazTheme.borderDim, lineWidth: 0.5)
-                        )
-                }
-                .buttonStyle(PressableButtonStyle())
-                .padding(.horizontal, 28)
-                .padding(.bottom, 28)
+                .scrollIndicators(.hidden)
             }
+        }
+    }
+
+    private var content: some View {
+        VStack(spacing: 28) {
+            ConnectionWordmark()
+                .frame(width: 210)
+                .padding(.bottom, 4)
+
+            VStack(spacing: 12) {
+                Text("One more step.")
+                    .font(.title.weight(.semibold))
+                    .tracking(-0.6)
+                    .foregroundStyle(JazTheme.ink)
+                    .accessibilityAddTraits(.isHeader)
+                Text("Approve this device in Jaz under Settings → Devices. You’ll connect automatically.")
+                    .font(.subheadline)
+                    .foregroundStyle(JazTheme.ink2)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .lineSpacing(3)
+            }
+
+            VStack(spacing: 14) {
+                Text("Pairing request")
+                    .font(.subheadline)
+                    .foregroundStyle(JazTheme.ink2)
+                Text(shortPairingCode)
+                    .font(.title2.monospaced().weight(.semibold))
+                    .monospacedDigit()
+                    .tracking(3)
+                    .foregroundStyle(JazTheme.ink)
+                    .textSelection(.enabled)
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(JazTheme.primary)
+                    Text("Waiting for approval")
+                        .font(.footnote)
+                        .foregroundStyle(JazTheme.ink2)
+                }
+                .accessibilityElement(children: .combine)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 24)
+            .background(JazTheme.surface, in: RoundedRectangle(cornerRadius: 22))
+
+            Button {
+                connection.cancelPairing()
+            } label: {
+                Text("Cancel pairing")
+            }
+            .buttonStyle(ConnectionButtonStyle())
         }
     }
 
