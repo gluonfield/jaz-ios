@@ -1,5 +1,8 @@
 import { voiceThreadEvents } from "./transcript.js";
 export function voiceAgentRunning(snapshot) {
+  if (snapshot.session.status === "interrupted") {
+    return false;
+  }
   return snapshot.session.status === "running" || ["running", "starting"].includes(snapshot.acp_state ?? "");
 }
 function voiceTaskWindow(user, snapshot) {

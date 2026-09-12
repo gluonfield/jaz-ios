@@ -184,3 +184,20 @@ test('text is rejected before start and after close so the native draft can be p
   expect(f.native.some((event) => event.type === 'transcript')).toBe(false)
   expect(f.native.some((event) => event.operation === 'input')).toBe(false)
 })
+
+test('typing during a spoken turn preserves both transcript identities and the final speech', async () => {
+  const f = fixture()
+  f.session.start()
+  await delay(5)
+  f.emit({ type: 'input_transcript.added', item: { text: 'Check the repository' } })
+  const spoken = f.native.find((event) => event.type === 'transcript').value
+  expect(f.session.sendText('Include the tests.')).toBe(true)
+  const typed = f.native.filter((event) => event.type === 'transcript').at(-1).value
+  expect(typed.id).not.toBe(spoken.id)
+  await delay(5)
+  const request = f.native.find((event) => event.operation === 'input')
+  expect(request.body.contexts[0].text).toBe('User: Check the repository\nUser: Include the tests.')
+  f.emit({ type: 'turn.done', turn: { role: 'user', transcript: 'Check the repository carefully.' } })
+  const final = f.native.filter((event) => event.type === 'transcript').at(-1).value
+  expect(final).toEqual({ ...spoken, text: 'Check the repository carefully.' })
+})

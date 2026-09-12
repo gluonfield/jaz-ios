@@ -69,3 +69,12 @@ test('a late native final does not replay the already delegated spoken instructi
   recorder.accept({ type: 'transcript_done', role: 'user', text: 'Check disk size.' })
   expect(recorder.request({ type: 'delegation', id: 'third' }).context).toBe('User: Check disk size.')
 })
+
+test('consecutive finalized user turns retain their boundaries in delegated context', () => {
+  const recorder = new VoiceRecorder()
+  recorder.accept({ type: 'transcript_done', role: 'user', text: 'List files.' })
+  recorder.accept({ type: 'transcript_done', role: 'user', text: 'Include hidden files.' })
+  const request = recorder.request({ type: 'delegation', id: 'request' })
+  expect(request.context).toBe('User: List files.\nUser: Include hidden files.')
+  expect(request.text).toBe('Include hidden files.')
+})

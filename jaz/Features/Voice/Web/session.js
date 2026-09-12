@@ -99,7 +99,7 @@ export class VoiceSession {
       if (abort.signal.aborted || this.state.phase !== 'listening' || !text.trim()) {
         return false;
       }
-      const message = recorder.accept({ type: 'transcript_done', role: 'user', text: text.trim() });
+      const message = recorder.acceptText(text.trim());
       if (message) {
         post({ type: 'transcript', value: message });
         this.transcript.append(message, true);

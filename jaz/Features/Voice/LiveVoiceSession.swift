@@ -107,10 +107,7 @@ final class LiveVoiceSession {
         startTask?.cancel()
         bridge?.command("dispose")
         cancelRequests()
-        for task in subscriptions.values {
-            task.cancel()
-        }
-        subscriptions.removeAll()
+        cancelSubscriptions()
         if let interruptionObserver {
             NotificationCenter.default.removeObserver(interruptionObserver)
             self.interruptionObserver = nil
@@ -259,6 +256,7 @@ final class LiveVoiceSession {
         startTask?.cancel()
         bridge?.command("dispose")
         cancelRequests()
+        cancelSubscriptions()
         transportStarted = false
         phase = .error
         error = message
@@ -337,6 +335,13 @@ final class LiveVoiceSession {
         for (id, task) in requests where !persistenceRequests.contains(id) {
             task.cancel()
         }
+    }
+
+    private func cancelSubscriptions() {
+        for task in subscriptions.values {
+            task.cancel()
+        }
+        subscriptions.removeAll()
     }
 
     private func subscribe(id: String, after: Int) {

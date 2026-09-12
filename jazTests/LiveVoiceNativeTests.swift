@@ -150,6 +150,30 @@ final class LiveVoiceNativeTests: XCTestCase {
         XCTAssertNil(releasedView)
     }
 
+    func testTransportTerminationStopsNativeEventReconnects() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [VoiceURLProtocol.self]
+        let client = APIClient(baseURL: "https://voice.invalid", token: "fixture", session: URLSession(configuration: configuration))
+        let session = LiveVoiceSession(client: client, sessionID: UUID().uuidString)
+        defer { session.dispose() }
+        let subscribed = expectation(description: "Native event subscription opened")
+        var reads = 0
+        VoiceURLProtocol.handler = { request in
+            XCTAssertTrue(request.url?.path.hasSuffix("/events") == true)
+            reads += 1
+            if reads == 1 {
+                subscribed.fulfill()
+            }
+            return (200, Data())
+        }
+        session.receive(["type": "subscribe", "id": "terminated-webview", "after": 0])
+        await fulfillment(of: [subscribed], timeout: 2)
+        session.transportTerminated()
+        try await Task.sleep(for: .milliseconds(1250))
+        XCTAssertEqual(session.phase, .error)
+        XCTAssertEqual(reads, 1, "A dead WebKit document cannot unsubscribe its native stream; native failure must stop reconnecting")
+    }
+
     func testTranscript204PreservesLatestVersionAcrossInflightSave() async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

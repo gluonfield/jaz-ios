@@ -4,6 +4,17 @@ export class VoiceRecorder {
   lastRole = "";
   pending = [];
   delivered = new Set;
+  acceptText(text) {
+    const message = {
+      id: crypto.randomUUID(),
+      call_id: this.callId,
+      role: "user",
+      text,
+      at: new Date().toISOString()
+    };
+    this.pending.push({ id: message.id, role: message.role, text });
+    return message;
+  }
   accept(event) {
     if (event.type === "transcript" && !event.turnBased && this.lastRole !== event.role) {
       this.active.delete(event.role);
@@ -40,10 +51,10 @@ export class VoiceRecorder {
     const lines = [];
     for (const turn of included) {
       const previous = lines.at(-1);
-      if (previous?.role === turn.role) {
+      if (previous?.role === turn.role && previous.id === turn.id) {
         previous.text += turn.text;
       } else {
-        lines.push({ role: turn.role, text: turn.text });
+        lines.push({ id: turn.id, role: turn.role, text: turn.text });
       }
     }
     for (const turn of included) {

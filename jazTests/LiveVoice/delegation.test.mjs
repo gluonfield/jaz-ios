@@ -42,6 +42,17 @@ describe('voice follows the selected thread without treating speech as task comp
     expect(voiceTaskUpdate(task(), snapshot(messages, { session: { status: 'error', error: 'Provider disconnected' } })).state).toBe('failed')
   })
 
+  test('an interrupted session ends voice following despite an older running ACP snapshot', () => {
+    const messages = [user(11, 'Check the repository'), answer(12, 'Partial output')]
+    const update = voiceTaskUpdate(task(), snapshot(messages, {
+      session: { status: 'interrupted' },
+      acp_state: 'running',
+    }))
+    expect(update.state).toBe('cancelled')
+    expect(taskFinished(update)).toBe(true)
+    expect(update.text).not.toContain('Partial output')
+  })
+
   test('typed queue entries do not affect voice task tracking', () => {
     const update = voiceTaskUpdate(task(), snapshot([], { session: { queued_messages: [{ id: 'typed', text: 'Later task' }] } }))
     expect(update.state).toBe('running')
