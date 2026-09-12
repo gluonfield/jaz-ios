@@ -67,7 +67,7 @@ private struct MessageContextMenuModifier: ViewModifier {
                         Label("Share…", systemImage: "square.and.arrow.up")
                     }
                 } preview: {
-                    content
+                    previewText
                         .environment(\.messageTextSelectionEnabled, false)
                         .frame(width: messageWidth > 0 ? min(messageWidth, 360) : 320)
                         .padding(isUser ? 0 : 12)
@@ -103,6 +103,17 @@ private struct MessageContextMenuModifier: ViewModifier {
                     }
                     .presentationDragIndicator(.visible)
                 }
+        }
+    }
+
+    @ViewBuilder
+    private var previewText: some View {
+        if isUser {
+            MentionText(text: text, fontSize: 16)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+        } else {
+            BoundedMarkdownText(text: text)
         }
     }
 
