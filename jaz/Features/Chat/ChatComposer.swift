@@ -30,6 +30,8 @@ struct ChatComposer: View {
     @State private var selectedPhotos: [PhotosPickerItem] = []
     @State private var dropTargeted = false
     @State private var importError: String?
+    @State private var attachmentDraftID = UUID()
+    @State private var pickerDraftID: UUID?
     @State private var mentionTokens: [String: InlineMentionToken] = [:]
     @State private var dismissedMentionStart: Int?
     @FocusState private var focused: Bool
@@ -72,7 +74,17 @@ struct ChatComposer: View {
         .onAppear {
             restoreDraft()
         }
-        .onChange(of: sessionID) { _, _ in
+        .onChange(of: effectiveDraftKey) { _, _ in
+            attachmentDraftID = UUID()
+            planRequested = false
+            attachments = []
+            selectedPhotos = []
+            importingFiles = false
+            pickingPhotos = false
+            pickerDraftID = nil
+            dropTargeted = false
+            dismissedMentionStart = nil
+            importError = nil
             restoreDraft()
         }
         .onChange(of: planAvailable) { _, available in
@@ -128,11 +140,13 @@ struct ChatComposer: View {
             HStack(alignment: .bottom, spacing: 2) {
                 Menu {
                     Button {
+                        pickerDraftID = attachmentDraftID
                         importingFiles = true
                     } label: {
                         Label("Attach file", systemImage: "paperclip")
                     }
                     Button {
+                        pickerDraftID = attachmentDraftID
                         pickingPhotos = true
                     } label: {
                         Label("Attach image", systemImage: "photo")
@@ -159,6 +173,7 @@ struct ChatComposer: View {
                 )
                 .font(.jazSystem(18))
                 .foregroundStyle(JazTheme.ink)
+                .accessibilityLabel(running ? "Queue a message" : "Reply to jaz")
                 // Prose composer: keep native iOS text behaviour (autocorrect,
                 // predictive/inline suggestions, smart punctuation, sentence
                 // capitalisation). Identifier fields like search/URL still opt out.
@@ -325,6 +340,7 @@ struct ChatComposer: View {
     }
 
     private func handleImport(_ result: Result<[URL], Error>) {
+        guard pickerDraftID == attachmentDraftID else { return }
         do {
             let urls = try result.get()
             let loaded = try urls.map(loadAttachment)
@@ -335,12 +351,15 @@ struct ChatComposer: View {
     }
 
     private func handlePhotoSelection(_ items: [PhotosPickerItem]) {
-        guard !items.isEmpty else { return }
+        guard !items.isEmpty, pickerDraftID == attachmentDraftID else { return }
+        let draftID = attachmentDraftID
         Task {
             do {
                 let loaded = try await AttachmentUploadLoader.loadPhotos(items)
+                guard attachmentDraftID == draftID else { return }
                 attachments.append(contentsOf: loaded)
             } catch {
+                guard attachmentDraftID == draftID else { return }
                 importError = error.localizedDescription
             }
             selectedPhotos = []
@@ -350,11 +369,14 @@ struct ChatComposer: View {
     private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
         let fileProviders = providers.filter { AttachmentUploadLoader.canLoadDroppedFile(from: $0) }
         guard !fileProviders.isEmpty else { return false }
+        let draftID = attachmentDraftID
         Task {
             do {
                 let loaded = try await AttachmentUploadLoader.loadDroppedFiles(from: fileProviders)
+                guard attachmentDraftID == draftID else { return }
                 attachments.append(contentsOf: loaded)
             } catch {
+                guard attachmentDraftID == draftID else { return }
                 importError = error.localizedDescription
             }
         }
