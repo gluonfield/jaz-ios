@@ -35,6 +35,7 @@ private struct MessageSelection: Identifiable {
 }
 
 private struct MessageContextMenuModifier: ViewModifier {
+    @Environment(\.self) private var inheritedEnvironment
     @Environment(ToastStore.self) private var toastStore
     @State private var selection: MessageSelection?
     @State private var messageWidth: CGFloat = 0
@@ -69,6 +70,7 @@ private struct MessageContextMenuModifier: ViewModifier {
                 } preview: {
                     previewText
                         .environment(\.messageTextSelectionEnabled, false)
+                        .environment(\.self, inheritedEnvironment)
                         .frame(width: messageWidth > 0 ? min(messageWidth, 360) : 320)
                         .padding(isUser ? 0 : 12)
                         .fixedSize(horizontal: false, vertical: true)
