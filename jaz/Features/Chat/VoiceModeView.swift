@@ -65,7 +65,6 @@ struct LiveVoiceScreen: View {
     @Bindable var voice: LiveVoiceSession
     var onExit: () -> Void
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var transcriptPresented = false
     @State private var settingsPresented = false
     @State private var draft = ""
@@ -86,7 +85,7 @@ struct LiveVoiceScreen: View {
                     if geometry.size.height < 360 {
                         HStack(spacing: 24) {
                             if geometry.size.height > 160 {
-                                orb(size: min(geometry.size.height * 0.7, 180))
+                                character(size: min(geometry.size.height * 0.7, 180))
                             }
                             ScrollView {
                                 statusView
@@ -100,7 +99,7 @@ struct LiveVoiceScreen: View {
                     } else {
                         VStack(spacing: 24) {
                             Spacer(minLength: 8)
-                            orb(size: min(geometry.size.width * 0.56, 320))
+                            character(size: min(geometry.size.width * 0.56, 320))
                             statusView
                                 .frame(maxWidth: 360)
                                 .padding(.horizontal, 28)
@@ -164,12 +163,12 @@ struct LiveVoiceScreen: View {
         }
     }
 
-    private func orb(size: CGFloat) -> some View {
-        LiveVoiceOrb(
+    private func character(size: CGFloat) -> some View {
+        LiveVoiceCharacter(
             level: voice.level,
-            active: voice.phase == .listening,
-            working: voice.working,
-            reduceMotion: reduceMotion
+            phase: voice.phase,
+            muted: voice.muted,
+            working: voice.working
         )
         .frame(width: size, height: size)
         .accessibilityLabel("Jaz voice")
