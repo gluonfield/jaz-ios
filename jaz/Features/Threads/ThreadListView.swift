@@ -49,10 +49,9 @@ struct ThreadListView: View {
     private var searching: Bool { !trimmedQuery.isEmpty }
 
     var body: some View {
-        content
-            // Default scroll-edge behavior here: suppressing it broke the native
-            // nav/search bar transitions (title/search font snapping on restore,
-            // content jumping on focus). Defaults keep those animations smooth.
+        ZStack {
+            content
+        }
             .shimmerRefreshable {
                 await sessionStore.refreshSessions()
                 await feedStore.refresh()
@@ -61,11 +60,11 @@ struct ThreadListView: View {
             .navigationTitle("Chats")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { threadListToolbar }
-            .toolbar { bottomBarItems }
-            // iOS 26 default placement puts this in a Liquid Glass field at the
-            // bottom on iPhone, with native activation: nav collapses, content
-            // shifts smoothly, keyboard stays, and a circular clear button.
-            .searchable(text: $searchQuery, prompt: "Search threads")
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                ThreadSearchDock(query: $searchQuery) {
+                    navigation.showNewChat()
+                }
+            }
             .task(id: searchQuery) {
                 let query = trimmedQuery
                 guard !query.isEmpty else {
@@ -82,21 +81,6 @@ struct ThreadListView: View {
         }
     }
 
-    @ToolbarContentBuilder
-    private var bottomBarItems: some ToolbarContent {
-        DefaultToolbarItem(kind: .search, placement: .bottomBar)
-        ToolbarSpacer(.flexible, placement: .bottomBar)
-        ToolbarItem(placement: .bottomBar) {
-            Button {
-                navigation.showNewChat()
-            } label: {
-                Label("New chat", systemImage: "plus")
-            }
-            .tint(JazTheme.primary)
-            .accessibilityLabel("Start new chat")
-            .keyboardShortcut("n", modifiers: .command)
-        }
-    }
 
     @ToolbarContentBuilder
     private var threadListToolbar: some ToolbarContent {
@@ -722,4 +706,80 @@ private extension KeyEquivalent {
         else { return nil }
         return KeyEquivalent(character)
     }
+}
+
+private struct ThreadSearchDock: View {
+    @Binding var query: String
+    let onNewChat: () -> Void
+    @FocusState private var searchFocused: Bool
+
+    var body: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 2) {
+                Image(systemName: "magnifyingglass")
+                    .font(.jazSystem(21, weight: .regular))
+                    .foregroundStyle(JazTheme.ink)
+                    .frame(width: 44, height: 44)
+                    .accessibilityHidden(true)
+                TextField("Search threads", text: $query)
+                    .font(.jazSystem(18))
+                    .foregroundStyle(JazTheme.ink)
+                    .textFieldStyle(.plain)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    .submitLabel(.search)
+                    .focused($searchFocused)
+                    .accessibilityLabel("Search threads")
+                if !query.isEmpty {
+                    Button {
+                        query = ""
+                        searchFocused = true
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.jazSystem(15, weight: .semibold))
+                            .foregroundStyle(JazTheme.ink)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Clear search")
+                }
+            }
+            .jazInputSurface()
+            if searchFocused {
+                Button {
+                    query = ""
+                    searchFocused = false
+                } label: {
+                    Text("Cancel")
+                        .font(.jazSystem(18))
+                        .foregroundStyle(JazTheme.ink)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Cancel search")
+                .keyboardShortcut(.cancelAction)
+            } else {
+                Button {
+                    onNewChat()
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.jazSystem(21, weight: .semibold))
+                        .foregroundStyle(JazTheme.bg)
+                        .frame(width: 36, height: 36)
+                        .background(Circle().fill(JazTheme.ink))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(PressableButtonStyle())
+                .accessibilityLabel("Start new chat")
+                .keyboardShortcut("n", modifiers: .command)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 4)
+        .padding(.bottom, 6)
+    }
+
 }

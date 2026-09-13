@@ -134,14 +134,15 @@ struct QuickSwitcherView: View {
     }
 
     private var searchField: some View {
-        HStack(spacing: 9) {
+        HStack(spacing: 2) {
             Image(systemName: "magnifyingglass")
-                .font(.jazSystem(14, weight: .medium))
-                .foregroundStyle(searchFocused ? JazTheme.primary : JazTheme.ink3)
-                .frame(width: 18, height: 18)
+                .font(.jazSystem(21, weight: .regular))
+                .foregroundStyle(JazTheme.ink)
+                .frame(width: 44, height: 44)
+                .accessibilityHidden(true)
 
             TextField("Search threads, actions", text: $query)
-                .font(JazFont.ui(15))
+                .font(.jazSystem(18))
                 .foregroundStyle(JazTheme.ink)
                 .textFieldStyle(.plain)
                 .autocorrectionDisabled()
@@ -156,17 +157,18 @@ struct QuickSwitcherView: View {
                     searchFocused = true
                 } label: {
                     Image(systemName: "xmark")
-                        .font(.jazSystem(10, weight: .bold))
-                        .foregroundStyle(JazTheme.ink3)
-                        .frame(width: 40, height: 40)
+                        .font(.jazSystem(15, weight: .semibold))
+                        .foregroundStyle(JazTheme.ink)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Clear search")
             }
         }
-        .padding(.leading, 14)
-        .padding(.trailing, query.isEmpty ? 14 : 4)
-        .padding(.vertical, 10)
+        .jazInputSurface()
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
     }
 
     @ViewBuilder

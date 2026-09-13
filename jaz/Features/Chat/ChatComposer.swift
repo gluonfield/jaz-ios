@@ -219,15 +219,7 @@ struct ChatComposer: View {
             }
             .animation(.easeOut(duration: 0.16), value: planRequested)
         }
-        .padding(8)
-        .background(
-            RoundedRectangle(cornerRadius: 28, style: .continuous)
-                .fill(JazTheme.surface)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 28, style: .continuous)
-                .strokeBorder(JazTheme.borderDim, lineWidth: 0.5)
-        )
+        .jazInputSurface()
     }
 
     private var normalizedFileRoot: String? {

@@ -167,10 +167,7 @@ struct ChatView: View {
             .toolbar { threadToolbar }
             .safeAreaBar(edge: .top, spacing: 0) {
                 if findOpen {
-                    VStack(spacing: 0) {
-                        findBar
-                        Divider().overlay(JazTheme.borderDim)
-                    }
+                    findBar
                 }
             }
         .onChange(of: sessionID) { _, _ in
@@ -194,6 +191,7 @@ struct ChatView: View {
         }
         .safeAreaBar(edge: .bottom, spacing: 0) {
             composerDock
+                .padding(.bottom, 6)
         }
         .sheet(isPresented: $showContext) {
             ThreadContextView(
@@ -513,12 +511,15 @@ struct ChatView: View {
         let hasQuery = !findQuery.trimmed.isEmpty
         let activeMatch = matches.isEmpty ? 0 : normalizedFindIndex(matchCount: matches.count) + 1
 
-        return HStack(spacing: 8) {
+        return HStack(spacing: 2) {
             Image(systemName: "magnifyingglass")
-                .font(.jazSystem(13, weight: .medium))
-                .foregroundStyle(JazTheme.ink3)
+                .font(.jazSystem(21, weight: .regular))
+                .foregroundStyle(JazTheme.ink)
+                .frame(width: 44, height: 44)
+                .accessibilityHidden(true)
             TextField("Find in thread", text: $findQuery)
-                .font(JazFont.ui(14))
+                .font(.jazSystem(18))
+                .foregroundStyle(JazTheme.ink)
                 .textFieldStyle(.plain)
                 .autocorrectionDisabled()
                 .textInputAutocapitalization(.never)
@@ -527,49 +528,53 @@ struct ChatView: View {
                 .onSubmit {
                     activeFindIndex += 1
                 }
-            Spacer(minLength: 8)
+                .accessibilityLabel("Find in thread")
             Text(hasQuery ? "\(activeMatch)/\(matches.count)" : "")
-                .font(JazFont.mono(11))
+                .font(.jazSystem(12, weight: .medium).monospacedDigit())
                 .foregroundStyle(JazTheme.ink3)
-                .monospacedDigit()
-                .frame(minWidth: 42, alignment: .trailing)
+                .frame(minWidth: 32, alignment: .trailing)
             Button {
                 activeFindIndex -= 1
             } label: {
                 Image(systemName: "chevron.up")
-                    .font(.jazSystem(11, weight: .bold))
-                    .frame(width: 40, height: 40)
+                    .font(.jazSystem(15, weight: .semibold))
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .foregroundStyle(JazTheme.ink2)
+            .foregroundStyle(JazTheme.ink)
             .disabled(matches.isEmpty)
+            .accessibilityLabel("Previous match")
             .keyboardShortcut(.upArrow, modifiers: .command)
             Button {
                 activeFindIndex += 1
             } label: {
                 Image(systemName: "chevron.down")
-                    .font(.jazSystem(11, weight: .bold))
-                    .frame(width: 40, height: 40)
+                    .font(.jazSystem(15, weight: .semibold))
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .foregroundStyle(JazTheme.ink2)
+            .foregroundStyle(JazTheme.ink)
             .disabled(matches.isEmpty)
+            .accessibilityLabel("Next match")
             .keyboardShortcut(.downArrow, modifiers: .command)
             Button {
                 closeFind()
             } label: {
                 Image(systemName: "xmark")
-                    .font(.jazSystem(11, weight: .bold))
-                    .frame(width: 40, height: 40)
+                    .font(.jazSystem(15, weight: .semibold))
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .foregroundStyle(JazTheme.ink2)
+            .foregroundStyle(JazTheme.ink)
             .accessibilityLabel("Close thread search")
             .keyboardShortcut(.cancelAction)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(JazTheme.surface)
+        .jazInputSurface()
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
         .onAppear {
             DispatchQueue.main.async {
                 findFocused = true
