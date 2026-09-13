@@ -628,6 +628,12 @@ final class LiveVoiceNativeTests: XCTestCase {
                 window.fixtureClient = this
             }
         }
+        window.OriginalAudio = Audio
+        window.Audio = function(...args) {
+            const audio = new window.OriginalAudio(...args)
+            window.fixturePlaybackAudio = audio
+            return audio
+        }
         const originalCommand = window.jazVoice.command
         window.jazVoice.command = function(command, value) {
             window.fixtureCommands.push(command)
@@ -681,13 +687,41 @@ final class LiveVoiceNativeTests: XCTestCase {
         XCTAssertGreaterThan(diagnostics?["inbound"] as? Int ?? 0, 0, "Actual remote audio must reach the WebRTC client")
         XCTAssertGreaterThan(diagnostics?["outbound"] as? Int ?? 0, 0, "Actual captured microphone audio must reach the fixture")
         print("CONNECTED_VOICE_MEDIA \(diagnostics ?? [:])")
+        session.toggleMute()
+        for _ in 0..<50 where !session.muted {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(session.muted)
+        let mutedTracks = try await webView.evaluateJavaScript("window.fixtureClient.getSenders().filter(sender => sender.track?.kind === 'audio').map(sender => sender.track.enabled)") as? [Bool]
+        XCTAssertEqual(mutedTracks, [false], "The microphone control must disable the actual outgoing audio track")
+        session.toggleMute()
+        for _ in 0..<50 where session.muted {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertFalse(session.muted)
+        let unmutedTracks = try await webView.evaluateJavaScript("window.fixtureClient.getSenders().filter(sender => sender.track?.kind === 'audio').map(sender => sender.track.enabled)") as? [Bool]
+        XCTAssertEqual(unmutedTracks, [true])
+        session.toggleSpeaker()
+        for _ in 0..<50 where !session.speakerMuted {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(session.speakerMuted)
+        let playbackMuted = try await webView.evaluateJavaScript("window.fixturePlaybackAudio.muted") as? Bool
+        XCTAssertEqual(playbackMuted, true, "The speaker control must mute the actual remote audio element")
+        session.toggleSpeaker()
+        for _ in 0..<50 where session.speakerMuted {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertFalse(session.speakerMuted)
+        let playbackUnmuted = try await webView.evaluateJavaScript("window.fixturePlaybackAudio.muted") as? Bool
+        XCTAssertEqual(playbackUnmuted, false)
         await webView.setMicrophoneCaptureState(.muted)
         XCTAssertEqual(webView.microphoneCaptureState, .muted)
-        XCTAssertEqual(session.phase, .listening, "WebKit capture interruption must preserve the conversation")
+        XCTAssertEqual(session.phase, .listening, "A WebKit capture-state request must preserve the conversation")
         await webView.setMicrophoneCaptureState(.active)
         XCTAssertEqual(webView.microphoneCaptureState, .active)
         try await Task.sleep(for: .milliseconds(250))
-        XCTAssertEqual(session.phase, .listening, "WebKit must resume capture without reconnecting voice")
+        XCTAssertEqual(session.phase, .listening, "A WebKit capture-state request must not reconnect voice")
         let resumed = try await webView.evaluateJavaScript("window.fixtureClient.connectionState") as? String
         XCTAssertEqual(resumed, "connected")
         session.end()
