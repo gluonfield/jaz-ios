@@ -69,6 +69,7 @@ struct LiveVoiceScreen: View {
     @State private var draft = ""
     @State private var sendingText = false
     @FocusState private var textFocused: Bool
+    @ScaledMetric(relativeTo: .body) private var responseTextSize = 18
 
     var body: some View {
         NavigationStack {
@@ -86,12 +87,8 @@ struct LiveVoiceScreen: View {
                             if geometry.size.height > 160 {
                                 character(size: min(geometry.size.height * 0.7, 180) * 0.8)
                             }
-                            ScrollView {
-                                statusView
-                                    .frame(maxWidth: 360)
-                                    .padding(.vertical, 12)
-                            }
-                            .frame(maxWidth: 360)
+                            statusPanel
+                                .frame(maxWidth: 360)
                         }
                         .padding(.horizontal, 24)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -99,8 +96,9 @@ struct LiveVoiceScreen: View {
                         VStack(spacing: 24) {
                             Spacer(minLength: 8)
                             character(size: min(geometry.size.width * 0.56, 320) * 0.8)
-                            statusView
+                            statusPanel
                                 .frame(maxWidth: 360)
+                                .frame(maxHeight: min(geometry.size.height * 0.32, 200))
                                 .padding(.horizontal, 28)
                             Spacer(minLength: 8)
                         }
@@ -135,14 +133,14 @@ struct LiveVoiceScreen: View {
         .tint(.white)
     }
 
-    private var status: String {
+    private var status: String? {
         switch voice.phase {
         case .off:
             "Voice ended"
         case .connecting:
             "Connecting…"
         case .listening:
-            voice.muted ? "Microphone muted" : voice.working ? "Your agent is working" : "Listening"
+            nil
         case .ending:
             "Ending conversation…"
         case .error:
@@ -159,20 +157,40 @@ struct LiveVoiceScreen: View {
         )
         .frame(width: size, height: size)
         .accessibilityLabel("Jaz voice")
-        .accessibilityValue(status)
+        .accessibilityValue(status ?? (voice.muted ? "Microphone muted" : voice.working ? "Working" : "Microphone on"))
+    }
+
+    private var statusPanel: some View {
+        ScrollView {
+            statusView
+                .padding(.vertical, 12)
+        }
+        .defaultScrollAnchor(.bottom)
+        .defaultScrollAnchor(.top, for: .alignment)
+        .accessibilityIdentifier("voice-response-scroll")
     }
 
     private var statusView: some View {
         VStack(spacing: 12) {
-            Text(status)
-                .font(.system(size: 14))
-                .foregroundStyle(.white.opacity(0.5))
-                .liveShimmer(
-                    active: voice.phase == .connecting || voice.phase == .ending || (voice.phase == .listening && voice.working && !voice.muted),
-                    color: .white.opacity(0.5)
-                )
-                .contentTransition(.opacity)
-                .accessibilityAddTraits(.updatesFrequently)
+            if let status {
+                Text(status)
+                    .font(.system(size: 14))
+                    .foregroundStyle(.white.opacity(0.5))
+                    .liveShimmer(
+                        active: voice.phase == .connecting || voice.phase == .ending,
+                        color: .white.opacity(0.5)
+                    )
+                    .contentTransition(.opacity)
+                    .accessibilityAddTraits(.updatesFrequently)
+            } else if let response = voice.messages.last(where: { $0.role == "assistant" }), !response.text.trimmed.isEmpty {
+                Text(response.text)
+                    .font(.system(size: responseTextSize))
+                    .foregroundStyle(.white.opacity(0.9))
+                    .multilineTextAlignment(.center)
+                    .textSelection(.enabled)
+                    .accessibilityIdentifier("voice-response-caption")
+                    .accessibilityAddTraits(.updatesFrequently)
+            }
             if !voice.error.isEmpty {
                 ScrollView {
                     Text(voice.error)
@@ -200,7 +218,7 @@ struct LiveVoiceScreen: View {
                 .font(.system(size: 13))
             }
         }
-        .frame(minHeight: 40)
+        .frame(maxWidth: .infinity, minHeight: 40)
     }
 
     private var controls: some View {

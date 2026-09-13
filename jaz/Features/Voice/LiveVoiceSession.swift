@@ -180,6 +180,10 @@ final class LiveVoiceSession {
         case "state":
             guard !disposed, let value = message["value"] as? [String: Any] else { return }
             phase = Phase(rawValue: value["phase"] as? String ?? "") ?? .error
+            if phase == .connecting {
+                // The bridge starts a fresh call here; the outbox owns saved transcripts.
+                messages.removeAll()
+            }
             muted = value["muted"] as? Bool ?? false
             speakerMuted = value["speakerMuted"] as? Bool ?? false
             working = value["working"] as? Bool ?? false
