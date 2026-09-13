@@ -12,6 +12,7 @@ struct PairingWaitView: View {
             ZStack(alignment: .bottom) {
                 JazTheme.bg.ignoresSafeArea()
                 ConnectionLandscape()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                     .opacity(geometry.size.height > 650 && !dynamicTypeSize.isAccessibilitySize ? 0.5 : 0)
                     .ignoresSafeArea(.container, edges: .bottom)
 

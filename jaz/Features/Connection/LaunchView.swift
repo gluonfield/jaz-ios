@@ -22,6 +22,7 @@ struct LaunchView: View {
             ZStack(alignment: .bottom) {
                 JazTheme.bg.ignoresSafeArea()
                 ConnectionLandscape()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                     .opacity(step == .welcome && geometry.size.height > 650 && !dynamicTypeSize.isAccessibilitySize ? 0.65 : 0)
                     .ignoresSafeArea(.container, edges: .bottom)
 
@@ -67,21 +68,21 @@ struct LaunchView: View {
                 .frame(width: 250)
                 .padding(.bottom, 8)
 
-            VStack(spacing: 12) {
-                Text(step == .welcome ? "Bring Jaz with you." : "Connect to Jaz")
-                    .font(.title.weight(.semibold))
-                    .tracking(-0.6)
-                    .foregroundStyle(JazTheme.ink)
-                    .multilineTextAlignment(.center)
-                    .accessibilityAddTraits(.isHeader)
-                Text(step == .welcome
-                     ? "Your conversations, agents and ideas.\nRight where you left them."
-                     : "Paste the connection link from Jaz\non your computer.")
-                    .font(.subheadline)
-                    .foregroundStyle(JazTheme.ink2)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .lineSpacing(3)
+            if step == .form {
+                VStack(spacing: 12) {
+                    Text("Connect to Jaz")
+                        .font(.title.weight(.semibold))
+                        .tracking(-0.6)
+                        .foregroundStyle(JazTheme.ink)
+                        .multilineTextAlignment(.center)
+                        .accessibilityAddTraits(.isHeader)
+                    Text("Paste the connection link from Jaz\non your computer.")
+                        .font(.subheadline)
+                        .foregroundStyle(JazTheme.ink2)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .lineSpacing(3)
+                }
             }
 
             VStack(spacing: 18) {
