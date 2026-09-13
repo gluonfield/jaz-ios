@@ -65,7 +65,6 @@ struct LiveVoiceScreen: View {
     @Bindable var voice: LiveVoiceSession
     var onExit: () -> Void
 
-    @State private var transcriptPresented = false
     @State private var settingsPresented = false
     @State private var draft = ""
     @State private var sendingText = false
@@ -85,7 +84,7 @@ struct LiveVoiceScreen: View {
                     if geometry.size.height < 360 {
                         HStack(spacing: 24) {
                             if geometry.size.height > 160 {
-                                character(size: min(geometry.size.height * 0.7, 180))
+                                character(size: min(geometry.size.height * 0.7, 180) * 0.8)
                             }
                             ScrollView {
                                 statusView
@@ -99,7 +98,7 @@ struct LiveVoiceScreen: View {
                     } else {
                         VStack(spacing: 24) {
                             Spacer(minLength: 8)
-                            character(size: min(geometry.size.width * 0.56, 320))
+                            character(size: min(geometry.size.width * 0.56, 320) * 0.8)
                             statusView
                                 .frame(maxWidth: 360)
                                 .padding(.horizontal, 28)
@@ -110,15 +109,6 @@ struct LiveVoiceScreen: View {
                 }
             }
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button {
-                        transcriptPresented = true
-                    } label: {
-                        Image(systemName: "text.alignleft")
-                            .font(.system(size: 21, weight: .medium))
-                    }
-                    .accessibilityLabel("Show conversation transcript")
-                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         settingsPresented = true
@@ -137,9 +127,6 @@ struct LiveVoiceScreen: View {
                     .padding(.top, 12)
                     .padding(.bottom, 12)
                     .background(.black)
-            }
-            .sheet(isPresented: $transcriptPresented) {
-                transcript
             }
             .sheet(isPresented: $settingsPresented) {
                 LiveVoiceSettingsView(voice: voice)
@@ -219,20 +206,16 @@ struct LiveVoiceScreen: View {
     private var controls: some View {
         HStack(alignment: .bottom, spacing: 10) {
             HStack(alignment: .bottom, spacing: 2) {
-                Menu {
-                    Button("Conversation transcript", systemImage: "text.alignleft") {
-                        transcriptPresented = true
-                    }
-                    Button("Type a message", systemImage: "keyboard") {
-                        textFocused = true
-                    }
+                Button {
+                    textFocused = true
                 } label: {
                     Image(systemName: "plus")
                         .font(.system(size: 22, weight: .regular))
                         .frame(width: 44, height: 48)
                         .contentShape(Rectangle())
                 }
-                .accessibilityLabel("Conversation options")
+                .disabled(voice.phase != .listening)
+                .accessibilityLabel("Type a message")
                 TextField("Ask Jaz", text: $draft, axis: .vertical)
                     .font(.system(size: 17))
                     .lineLimit(1...4)
@@ -296,52 +279,5 @@ struct LiveVoiceScreen: View {
                 textFocused = false
             }
         }
-    }
-
-    private var transcript: some View {
-        NavigationStack {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 24) {
-                        if voice.messages.isEmpty {
-                            ContentUnavailableView(
-                                "Your conversation appears here",
-                                systemImage: "waveform",
-                                description: Text("Speak naturally or type a message.")
-                            )
-                        }
-                        ForEach(voice.messages) { message in
-                            VStack(alignment: .leading, spacing: 7) {
-                                Text(message.role == "user" ? "You" : "Jaz")
-                                    .font(.system(size: 12, weight: .medium))
-                                    .foregroundStyle(.secondary)
-                                Text(message.text)
-                                    .font(.system(size: 17))
-                                    .textSelection(.enabled)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .id(message.id)
-                        }
-                    }
-                    .padding(24)
-                }
-                .defaultScrollAnchor(.bottom)
-                .onChange(of: voice.messages.count) { _, _ in
-                    if let last = voice.messages.last {
-                        proxy.scrollTo(last.id, anchor: .bottom)
-                    }
-                }
-            }
-            .navigationTitle("Conversation")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") {
-                        transcriptPresented = false
-                    }
-                }
-            }
-        }
-        .presentationDragIndicator(.visible)
     }
 }
