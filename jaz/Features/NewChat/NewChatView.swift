@@ -101,17 +101,6 @@ struct NewChatView: View {
             .background(JazTheme.bg.ignoresSafeArea())
             .navigationTitle("New chat")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        navigation.showQuickSwitcher()
-                    } label: {
-                        Image(systemName: "command")
-                    }
-                    .keyboardShortcut("k", modifiers: .command)
-                    .accessibilityLabel("Open quick switcher")
-                }
-            }
             .safeAreaBar(edge: .bottom, spacing: 0) {
                 composerDock
             }

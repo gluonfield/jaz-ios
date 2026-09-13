@@ -336,14 +336,6 @@ struct AllThreadsView: View {
             Spacer()
 
             Button {
-                navigation.showQuickSwitcher()
-            } label: {
-                CircularChromeButton(systemImage: "command")
-            }
-            .buttonStyle(PressableButtonStyle())
-            .accessibilityLabel("Open quick switcher")
-
-            Button {
                 navigation.showNewChat()
             } label: {
                 CircularChromeButton(systemImage: "plus")

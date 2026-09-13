@@ -18,19 +18,6 @@ struct AppShellView: View {
                 splitShell
             }
         }
-        .sheet(isPresented: quickSwitcherBinding) {
-            QuickSwitcherView()
-        }
-        .overlay(alignment: .topLeading) {
-            Button {
-                navigation.showQuickSwitcher()
-            } label: {
-                Color.clear
-                    .frame(width: 1, height: 1)
-            }
-            .keyboardShortcut("k", modifiers: .command)
-            .accessibilityHidden(true)
-        }
         .task {
             await sessionStore.refreshSessions()
             await sessionStore.loadMetadata()
@@ -50,13 +37,6 @@ struct AppShellView: View {
             guard let sessionID else { return }
             _ = await feedStore.markSeen(sessionID: sessionID)
         }
-    }
-
-    private var quickSwitcherBinding: Binding<Bool> {
-        Binding(
-            get: { navigation.quickSwitcherPresented },
-            set: { navigation.quickSwitcherPresented = $0 }
-        )
     }
 
     private var splitShell: some View {

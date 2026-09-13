@@ -23,7 +23,6 @@ final class NavigationStore {
     }
 
     var route: Route?
-    var quickSwitcherPresented = false
 
     /// The session currently shown in the detail pane, if any. Canonical home
     /// for the route-unwrap that the thread lists used to each re-implement.
@@ -63,10 +62,6 @@ final class NavigationStore {
         route = .allThreads
     }
 
-    func showQuickSwitcher() {
-        quickSwitcherPresented = true
-    }
-
     func takePendingVoice(for sessionID: String) -> Bool {
         pendingVoiceSessions.remove(sessionID) != nil
     }
@@ -81,7 +76,6 @@ final class NavigationStore {
 
     func clear() {
         route = nil
-        quickSwitcherPresented = false
         messageFocusRequests = [:]
         pendingVoiceSessions = []
         pendingMessages = [:]
