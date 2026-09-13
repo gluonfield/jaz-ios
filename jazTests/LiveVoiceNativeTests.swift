@@ -672,6 +672,7 @@ final class LiveVoiceNativeTests: XCTestCase {
         let diagnostics = try await webView.callAsyncJavaScript(
             """
             const stats = await window.fixtureClient.getStats()
+            window.fixtureCapturedTracks = window.fixtureClient.getSenders().map(sender => sender.track).filter(track => track?.kind === 'audio')
             return {
                 state: window.fixtureClient.connectionState,
                 commands: window.fixtureCommands,
@@ -729,8 +730,8 @@ final class LiveVoiceNativeTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(50))
         }
         XCTAssertEqual(session.phase, .off)
-        let tracksEnded = try await webView.evaluateJavaScript("window.fixtureClient.getSenders().every(sender => !sender.track || sender.track.readyState === 'ended')") as? Bool
-        XCTAssertEqual(tracksEnded, true)
+        let capturedTrackStates = try await webView.evaluateJavaScript("window.fixtureCapturedTracks.map(track => track.readyState)") as? [String]
+        XCTAssertEqual(capturedTrackStates, ["ended"], "End must stop the captured microphone track even after the peer clears its sender list")
     }
 
     private func waitForDocument(_ webView: WKWebView) async throws {
