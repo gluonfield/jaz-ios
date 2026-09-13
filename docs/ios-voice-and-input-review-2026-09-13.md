@@ -1,5 +1,7 @@
 # Voice startup and input polish — 13 September 2026
 
+Follow-up: the [independent thermo-nuclear review](ios-voice-input-thermo-review-2026-09-13.md) found and fixed a Mote transition jump and a false-positive shutdown assertion. Its final results supersede the corresponding animation/cleanup acceptance claims below.
+
 The native audio interruption handler could end a voice conversation while WebKit was starting its own media session. Native code now requests microphone permission and leaves capture, playback, routing and interruptions to WebKit. A negative regression reproduces the old hang-up, and a separate local WebRTC peer now establishes a successful call through the production native/JavaScript bridge.
 
 Desktop Jaz's blue Mote replaces the silver orb. Chat and New Chat have a 6 pt keyboard gap, and all three search surfaces share composer styling. Three parallel implementation/review scopes covered transport, character and inputs; the parent reviewed the integrated source and ran the final application suite.
