@@ -44,10 +44,10 @@ struct LiveVoiceCharacter: View {
                         .offset(x: moving ? pose.gaze * sin(cycle) : 0)
                 }
                 .frame(width: 320, height: 320)
-                .animation(reduceMotion ? nil : .spring(duration: 0.55, bounce: 0), value: activity)
                 .rotationEffect(.degrees(moving ? pose.tilt * cos(cycle) : pose.tilt))
                 .offset(y: moving ? cos(cycle) * 3 - 3 : 0)
                 .scaleEffect(amplitude)
+                .animation(reduceMotion ? nil : .spring(duration: 0.55, bounce: 0), value: activity)
                 .animation(moving ? .easeOut(duration: 0.12) : nil, value: level)
                 .scaleEffect(min(geometry.size.width, geometry.size.height) / 260)
                 .frame(width: geometry.size.width, height: geometry.size.height)
