@@ -35,26 +35,12 @@ final class LiveVoiceSession {
     @ObservationIgnored private var loaded = false
     @ObservationIgnored private var disposed = false
     @ObservationIgnored private var wantsStart = false
-    @ObservationIgnored private var audioActive = false
     @ObservationIgnored private var transportStarted = false
-    @ObservationIgnored private var interruptionObserver: NSObjectProtocol?
 
     init(client: APIClient, sessionID: String) {
         self.client = client
         self.sessionID = sessionID
         outbox = LiveVoiceTranscriptOutbox.shared(client: client, sessionID: sessionID)
-        interruptionObserver = NotificationCenter.default.addObserver(
-            forName: AVAudioSession.interruptionNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] notification in
-            guard let raw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
-                  raw == AVAudioSession.InterruptionType.began.rawValue
-            else { return }
-            Task { @MainActor [weak self] in
-                self?.end()
-            }
-        }
     }
 
     func start() {
@@ -63,29 +49,23 @@ final class LiveVoiceSession {
         phase = .connecting
         muted = false
         speakerMuted = false
-        wantsStart = true
+        wantsStart = false
         startTask?.cancel()
         startTask = Task { @MainActor [weak self] in
             guard let self else { return }
             let permitted = await AVAudioApplication.requestRecordPermission()
-            guard !Task.isCancelled, wantsStart, !disposed else { return }
+            guard !Task.isCancelled, !disposed else { return }
             guard permitted else {
                 fail("Allow Jaz to use the microphone in iPhone Settings, then try again.")
                 return
             }
-            do {
-                let audio = AVAudioSession.sharedInstance()
-                try audio.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetoothHFP])
-                try audio.setActive(true)
-                audioActive = true
-                Task { [outbox] in
-                    try? await outbox.flush()
-                }
-                guard !Task.isCancelled, wantsStart, !disposed else { return }
-                startIfReady()
-            } catch {
-                fail(error.localizedDescription)
+            // WebKit owns capture, playback and audio interruptions. Activating a
+            // second native audio session competes with its WebRTC session on iOS.
+            wantsStart = true
+            Task { [outbox] in
+                try? await outbox.flush()
             }
+            startIfReady()
         }
     }
 
@@ -100,7 +80,6 @@ final class LiveVoiceSession {
             bridge?.command("end")
         } else {
             phase = .off
-            releaseAudio()
         }
     }
 
@@ -112,11 +91,6 @@ final class LiveVoiceSession {
         bridge?.command("dispose")
         cancelRequests()
         cancelSubscriptions()
-        if let interruptionObserver {
-            NotificationCenter.default.removeObserver(interruptionObserver)
-            self.interruptionObserver = nil
-        }
-        releaseAudio()
         phase = .off
         level = 0
         working = false
@@ -216,7 +190,6 @@ final class LiveVoiceSession {
             if phase == .off || phase == .error {
                 wantsStart = false
                 transportStarted = false
-                releaseAudio()
                 level = 0
             }
         case "level":
@@ -267,7 +240,6 @@ final class LiveVoiceSession {
         connectionError = message
         working = false
         level = 0
-        releaseAudio()
     }
 
     func transportTerminated() {
@@ -277,16 +249,10 @@ final class LiveVoiceSession {
     }
 
     private func startIfReady() {
-        guard loaded, wantsStart, audioActive, !disposed else { return }
+        guard loaded, wantsStart, !disposed else { return }
         wantsStart = false
         transportStarted = true
         bridge?.command("start", value: sessionID)
-    }
-
-    private func releaseAudio() {
-        guard audioActive else { return }
-        audioActive = false
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 
     private func handleRequest(_ message: [String: Any]) {

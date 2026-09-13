@@ -445,6 +445,7 @@ final class LiveVoiceNativeTests: XCTestCase {
     }
 
     private func scriptedVoice(
+        startNatively: Bool = false,
         transcriptResponse: @escaping (URLRequest) async throws -> (Int, Data)
     ) async throws -> (session: LiveVoiceSession, webView: WKWebView, window: UIWindow) {
         let configuration = URLSessionConfiguration.ephemeral
@@ -464,7 +465,7 @@ final class LiveVoiceNativeTests: XCTestCase {
                 return (200, try JSONSerialization.data(withJSONObject: snapshot))
             }
             if request.url?.path == "/v1/voice/connect" {
-                return (200, Data("{\"provider\":\"openai\",\"sdp\":\"answer\"}".utf8))
+                return (201, Data("{\"provider\":\"openai\",\"sdp\":\"answer\"}".utf8))
             }
             return (200, Data())
         }
@@ -536,12 +537,17 @@ final class LiveVoiceNativeTests: XCTestCase {
                 }
                 close() {}
             }
-            window.jazVoice.command('start', sessionID)
+            if (!startNatively) {
+                window.jazVoice.command('start', sessionID)
+            }
             return null
             """,
-            arguments: ["sessionID": sessionID],
+            arguments: ["sessionID": sessionID, "startNatively": startNatively],
             contentWorld: .page
         )
+        if startNatively {
+            session.start()
+        }
         for _ in 0..<50 where session.phase != .listening {
             try await Task.sleep(for: .milliseconds(20))
         }
@@ -555,6 +561,142 @@ final class LiveVoiceNativeTests: XCTestCase {
             arguments: ["event": event],
             contentWorld: .page
         )
+    }
+
+
+
+    func testNativeAudioInterruptionDoesNotEndWebKitOwnedCall() async throws {
+        guard AVAudioApplication.shared.recordPermission == .granted else {
+            throw XCTSkip("Grant simulator microphone access to run native voice startup.")
+        }
+        let fixture = try await scriptedVoice(startNatively: true) { _ in
+            (204, Data())
+        }
+        defer {
+            fixture.session.dispose()
+            fixture.webView.removeFromSuperview()
+            fixture.window.isHidden = true
+        }
+        NotificationCenter.default.post(
+            name: AVAudioSession.interruptionNotification,
+            object: AVAudioSession.sharedInstance(),
+            userInfo: [
+                AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.began.rawValue,
+                AVAudioSessionInterruptionReasonKey: AVAudioSession.InterruptionReason.default.rawValue,
+            ]
+        )
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(fixture.session.phase, .listening, "The native audio session does not own WebKit's call and cannot terminate it")
+        fixture.session.end()
+        for _ in 0..<20 where fixture.session.phase == .ending {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(fixture.session.phase, .off, "An explicit end action must still close the WebKit call")
+    }
+
+    func testRealMicrophoneAndRemoteAudioStayConnectedUntilExplicitEnd() async throws {
+        guard let peerAddress = ProcessInfo.processInfo.environment["JAZ_VOICE_TEST_PEER_URL"],
+              let peerURL = URL(string: peerAddress) else {
+            throw XCTSkip("Set JAZ_VOICE_TEST_PEER_URL to a local WebRTC fixture's offer endpoint for the connected-media probe.")
+        }
+        guard AVAudioApplication.shared.recordPermission == .granted else {
+            throw XCTSkip("Grant microphone access to run the connected-media probe.")
+        }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [VoiceURLProtocol.self]
+        let client = APIClient(baseURL: "https://voice.invalid", token: "fixture", session: URLSession(configuration: configuration))
+        let session = LiveVoiceSession(client: client, sessionID: "connected-media")
+        let webView = session.makeWebView()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+        let controller = UIViewController()
+        window.rootViewController = controller
+        controller.view.addSubview(webView)
+        webView.frame = CGRect(x: 0, y: 0, width: 1, height: 1)
+        window.makeKeyAndVisible()
+        defer {
+            session.dispose()
+            webView.removeFromSuperview()
+            window.isHidden = true
+        }
+        try await waitForDocument(webView)
+        _ = try await webView.evaluateJavaScript("""
+        window.fixtureCommands = []
+        window.OriginalPeer = RTCPeerConnection
+        window.RTCPeerConnection = class extends OriginalPeer {
+            constructor() {
+                super()
+                window.fixtureClient = this
+            }
+        }
+        const originalCommand = window.jazVoice.command
+        window.jazVoice.command = function(command, value) {
+            window.fixtureCommands.push(command)
+            return originalCommand(command, value)
+        }
+        null
+        """)
+        VoiceURLProtocol.handler = { request in
+            if request.url?.path == "/v1/voice/connect" {
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer fixture")
+                let body = try JSONSerialization.jsonObject(with: VoiceURLProtocol.body(request)) as? [String: Any]
+                let offer = try XCTUnwrap(body?["sdp"] as? String)
+                var fixtureRequest = URLRequest(url: peerURL)
+                fixtureRequest.httpMethod = "POST"
+                fixtureRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                fixtureRequest.httpBody = try JSONSerialization.data(withJSONObject: ["sdp": offer])
+                let (answer, response) = try await URLSession.shared.data(for: fixtureRequest)
+                XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 201)
+                return (201, answer)
+            }
+            if request.url?.path.hasSuffix("/messages") == true {
+                let snapshot: [String: Any] = [
+                    "session": ["id": "connected-media", "title": "Connected media", "status": "idle"],
+                    "messages": [], "events": [], "latest_event_seq": 0,
+                ]
+                return (200, try JSONSerialization.data(withJSONObject: snapshot))
+            }
+            return (200, Data())
+        }
+        session.start()
+        for _ in 0..<400 where session.phase == .connecting {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertEqual(session.phase, .listening, session.error)
+        try await Task.sleep(for: .milliseconds(1500))
+        let diagnostics = try await webView.callAsyncJavaScript(
+            """
+            const stats = await window.fixtureClient.getStats()
+            return {
+                state: window.fixtureClient.connectionState,
+                commands: window.fixtureCommands,
+                inbound: [...stats.values()].filter(item => item.type === 'inbound-rtp' && item.kind === 'audio').reduce((sum, item) => sum + (item.packetsReceived ?? 0), 0),
+                outbound: [...stats.values()].filter(item => item.type === 'outbound-rtp' && item.kind === 'audio').reduce((sum, item) => sum + (item.packetsSent ?? 0), 0)
+            }
+            """,
+            contentWorld: .page
+        ) as? [String: Any]
+        XCTAssertEqual(session.phase, .listening, session.error)
+        XCTAssertEqual(diagnostics?["state"] as? String, "connected")
+        XCTAssertEqual(diagnostics?["commands"] as? [String], ["start"], "No automatic native end command should be issued")
+        XCTAssertGreaterThan(diagnostics?["inbound"] as? Int ?? 0, 0, "Actual remote audio must reach the WebRTC client")
+        XCTAssertGreaterThan(diagnostics?["outbound"] as? Int ?? 0, 0, "Actual captured microphone audio must reach the fixture")
+        print("CONNECTED_VOICE_MEDIA \(diagnostics ?? [:])")
+        await webView.setMicrophoneCaptureState(.muted)
+        XCTAssertEqual(webView.microphoneCaptureState, .muted)
+        XCTAssertEqual(session.phase, .listening, "WebKit capture interruption must preserve the conversation")
+        await webView.setMicrophoneCaptureState(.active)
+        XCTAssertEqual(webView.microphoneCaptureState, .active)
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(session.phase, .listening, "WebKit must resume capture without reconnecting voice")
+        let resumed = try await webView.evaluateJavaScript("window.fixtureClient.connectionState") as? String
+        XCTAssertEqual(resumed, "connected")
+        session.end()
+        for _ in 0..<100 where session.phase == .ending {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertEqual(session.phase, .off)
+        let tracksEnded = try await webView.evaluateJavaScript("window.fixtureClient.getSenders().every(sender => !sender.track || sender.track.readyState === 'ended')") as? Bool
+        XCTAssertEqual(tracksEnded, true)
     }
 
     private func waitForDocument(_ webView: WKWebView) async throws {
