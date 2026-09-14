@@ -20,13 +20,15 @@ struct AppShellView: View {
         }
         .task {
             await sessionStore.refreshSessions()
-            await sessionStore.loadMetadata()
             if horizontalSizeClass != .compact,
                navigation.route == nil,
                let first = sessionStore.sessionItems.first {
                 navigation.selectSession(first.session.id)
             }
             await sessionStore.pollSessionsUntilCancelled()
+        }
+        .task {
+            await sessionStore.loadMetadata()
         }
         .task {
             await feedStore.refresh()
