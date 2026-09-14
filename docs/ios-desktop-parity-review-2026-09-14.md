@@ -1,5 +1,7 @@
 # iOS tool activity, links and New Chat — 14 September 2026
 
+Correction after user review: the tool previews below bypassed the mobile API, which stripped tool calls to ID, title and status. These component checks did not establish the claimed end-to-end tool parity. The subsequent [tool-row correction](ios-tool-rows-correction-2026-09-14.md) repairs history/live transport and verifies captured events through the native renderer. The link and New Chat results below remain independently scoped.
+
 The scoped changes pass independent strict review, the app build, 37 focused app tests and six native UI scenarios. Desktop's actual ActivityBlock, ToolCallContent, MessageMarkdown and Favicon implementations were the reference; temporary native fixtures exercised the production SwiftUI views.
 
 ## Tool presentation
