@@ -74,7 +74,13 @@ struct FlowLayout: Layout {
         }
 
         for index in subviews.indices {
-            let size = subviews[index].sizeThatFits(.unspecified)
+            var size = subviews[index].sizeThatFits(.unspecified)
+            if let availableWidth, size.width > availableWidth {
+                size = subviews[index].sizeThatFits(ProposedViewSize(width: availableWidth, height: nil))
+                // A wrapped item owns this row; following punctuation belongs
+                // after its final line, rather than beside its first line.
+                size.width = availableWidth
+            }
             let proposedWidth = items.isEmpty ? size.width : rowWidth + spacing + size.width
             if let availableWidth, !items.isEmpty, proposedWidth > availableWidth {
                 flushRow()

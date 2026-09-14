@@ -1,28 +1,89 @@
 import SwiftUI
 
 enum MarkdownInlineStyle {
+    private static let linkDetector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+
     static func attributedString(
         _ source: String,
         fontSize: CGFloat,
         weight: Font.Weight = .regular,
         foreground: Color = JazTheme.ink
     ) -> AttributedString {
-        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        var attributed = (try? AttributedString(markdown: source, options: options)) ?? AttributedString(source)
+        var attributed = parse(source)
+        linkifyWebURLs(in: &attributed)
         apply(to: &attributed, fontSize: fontSize, weight: weight, foreground: foreground)
         return attributed
     }
 
-    static func attributedTokens(
-        _ source: String,
-        fontSize: CGFloat,
-        weight: Font.Weight = .regular,
-        foreground: Color = JazTheme.ink,
-        findHighlight: TextFindHighlight?
-    ) -> [AttributedString] {
-        var attributed = attributedString(source, fontSize: fontSize, weight: weight, foreground: foreground)
-        TextFindHighlighter.apply(to: &attributed, highlight: findHighlight)
-        return wordWrappedTokens(from: attributed)
+    private static func parse(_ source: String) -> AttributedString {
+        let options = AttributedString.MarkdownParsingOptions(
+            interpretedSyntax: .inlineOnlyPreservingWhitespace,
+            appliesSourcePositionAttributes: true
+        )
+        guard let parsed = try? AttributedString(markdown: source, options: options) else {
+            return AttributedString(source)
+        }
+        var result = AttributedString()
+        for run in parsed.runs {
+            var fragment = AttributedString(parsed[run.range])
+            // Foundation removes formatting inside link labels. Its source range
+            // lets the same parser recover that label without reparsing link syntax.
+            if let url = run.link,
+               let position = run.markdownSourcePosition,
+               let range = Range(position, in: source),
+               var label = try? AttributedString(
+                   markdown: linkLabelSource(in: source, range: range),
+                   options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+               ),
+               label.characters.elementsEqual(fragment.characters) {
+                label.link = url
+                label.markdownSourcePosition = position
+                if let inheritedIntent = run.inlinePresentationIntent {
+                    let labelRuns = label.runs.map { ($0.range, $0.inlinePresentationIntent) }
+                    for (range, intent) in labelRuns {
+                        label[range].inlinePresentationIntent = (intent ?? []).union(inheritedIntent)
+                    }
+                }
+                fragment = label
+            }
+            result += fragment
+        }
+        return result
+    }
+
+    private static func linkLabelSource(in source: String, range: Range<String.Index>) -> String {
+        // Source positions omit the delimiters of code spans at a label's edges.
+        // Include the complete backtick run so the canonical parser sees the span.
+        var lower = range.lowerBound
+        var upper = range.upperBound
+        while lower > source.startIndex && source[source.index(before: lower)] == "`" {
+            lower = source.index(before: lower)
+        }
+        while upper < source.endIndex && source[upper] == "`" {
+            upper = source.index(after: upper)
+        }
+        return String(source[lower..<upper])
+    }
+
+    private static func linkifyWebURLs(in attributed: inout AttributedString) {
+        let text = String(attributed.characters)
+        let matches = linkDetector?.matches(in: text, range: NSRange(text.startIndex..., in: text)) ?? []
+        for match in matches {
+            guard let url = match.url, FaviconSource.host(for: url) != nil,
+                  let range = Range(match.range, in: text),
+                  ["https://", "http://", "www."].contains(where: text[range].lowercased().hasPrefix),
+                  let lower = AttributedString.Index(range.lowerBound, within: attributed),
+                  let upper = AttributedString.Index(range.upperBound, within: attributed) else {
+                continue
+            }
+            let attributedRange = lower..<upper
+            guard attributed[attributedRange].runs.allSatisfy({
+                $0.link == nil && $0.inlinePresentationIntent?.contains(.code) != true
+            }) else {
+                continue
+            }
+            attributed[attributedRange].link = url
+        }
     }
 
     private static func apply(
@@ -53,11 +114,8 @@ enum MarkdownInlineStyle {
             }
 
             attributed[run.range].font = font
-            attributed[run.range].foregroundColor = run.link == nil ? foreground : JazTheme.primaryStrong
+            attributed[run.range].foregroundColor = run.link == nil ? foreground : JazTheme.primary
 
-            if run.link != nil {
-                attributed[run.range].underlineStyle = .single
-            }
             if isCode {
                 attributed[run.range].backgroundColor = JazTheme.surface2
             }
@@ -67,7 +125,7 @@ enum MarkdownInlineStyle {
         }
     }
 
-    private static func wordWrappedTokens(from attributed: AttributedString) -> [AttributedString] {
+    static func wordWrappedTokens(from attributed: AttributedString) -> [AttributedString] {
         guard !attributed.characters.isEmpty else { return [] }
 
         var tokens: [AttributedString] = []

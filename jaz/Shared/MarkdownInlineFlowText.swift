@@ -1,8 +1,13 @@
 import SwiftUI
 
 struct MarkdownInlineContent {
-    fileprivate var rows: [[MarkdownInlineFlowRun]]
+    var rows: [[MarkdownInlineFlowRun]]
     private(set) var containsMath: Bool
+    private(set) var containsLinks: Bool
+
+    var requiresInlineLayout: Bool {
+        containsMath || containsLinks
+    }
 
     static func parse(
         _ source: String,
@@ -12,6 +17,7 @@ struct MarkdownInlineContent {
         findHighlight: TextFindHighlight?
     ) -> MarkdownInlineContent {
         var containsMath = false
+        var containsLinks = false
         var highlightCursor = MarkdownInlineHighlightCursor(findHighlight: findHighlight)
         var rows: [[MarkdownInlineFlowRun]] = []
         for row in source.components(separatedBy: .newlines) {
@@ -21,10 +27,11 @@ struct MarkdownInlineContent {
                 weight: weight,
                 foreground: foreground,
                 highlightCursor: &highlightCursor,
-                containsMath: &containsMath
+                containsMath: &containsMath,
+                containsLinks: &containsLinks
             ))
         }
-        return MarkdownInlineContent(rows: rows, containsMath: containsMath)
+        return MarkdownInlineContent(rows: rows, containsMath: containsMath, containsLinks: containsLinks)
     }
 
     private static func rowRuns(
@@ -33,7 +40,8 @@ struct MarkdownInlineContent {
         weight: Font.Weight,
         foreground: Color,
         highlightCursor: inout MarkdownInlineHighlightCursor,
-        containsMath: inout Bool
+        containsMath: inout Bool,
+        containsLinks: inout Bool
     ) -> [MarkdownInlineFlowRun] {
         var runs: [MarkdownInlineFlowRun] = []
         var nextID = 0
@@ -45,14 +53,23 @@ struct MarkdownInlineContent {
 
         func appendText(_ attributed: AttributedString) {
             guard !attributed.characters.isEmpty else { return }
-            append(.text(attributed))
+            for segment in MarkdownLinkSegment.parse(attributed) {
+                if let url = segment.url {
+                    containsLinks = true
+                    append(.link(segment.text, url, fontSize))
+                } else {
+                    for token in MarkdownInlineStyle.wordWrappedTokens(from: segment.text) {
+                        append(.text(token))
+                    }
+                }
+            }
         }
 
         for segment in MentionCodec.decode(source) {
             if segment.mention != nil {
                 var mention = MentionTextStyle.attributedToken(segment.text, fontSize: fontSize)
-                TextFindHighlighter.apply(to: &mention, highlight: highlightCursor.highlight(for: segment.text))
-                appendText(mention)
+                highlightCursor.apply(to: &mention)
+                append(.text(mention))
                 continue
             }
 
@@ -66,16 +83,14 @@ struct MarkdownInlineContent {
                         findHighlight: highlightCursor.highlight(for: inline.text)
                     )))
                 } else {
-                    let inlineHighlight = highlightCursor.highlight(for: inline.text)
-                    for token in MarkdownInlineStyle.attributedTokens(
+                    var attributed = MarkdownInlineStyle.attributedString(
                         inline.text,
                         fontSize: fontSize,
                         weight: weight,
-                        foreground: foreground,
-                        findHighlight: inlineHighlight
-                    ) {
-                        appendText(token)
-                    }
+                        foreground: foreground
+                    )
+                    highlightCursor.apply(to: &attributed)
+                    appendText(attributed)
                 }
             }
         }
@@ -87,6 +102,11 @@ struct MarkdownInlineContent {
 private struct MarkdownInlineHighlightCursor {
     var findHighlight: TextFindHighlight?
     var occurrenceOffset = 0
+
+    mutating func apply(to attributed: inout AttributedString) {
+        let highlight = highlight(for: String(attributed.characters))
+        TextFindHighlighter.apply(to: &attributed, highlight: highlight)
+    }
 
     mutating func highlight(for text: String) -> TextFindHighlight? {
         defer {
@@ -147,9 +167,10 @@ private enum InlineMathSegmenter {
     }
 }
 
-private struct MarkdownInlineFlowRun: Identifiable {
+struct MarkdownInlineFlowRun: Identifiable {
     enum Kind {
         case text(AttributedString)
+        case link(AttributedString, URL, CGFloat)
         case math(MarkdownInlineMathRun)
     }
 
@@ -157,7 +178,7 @@ private struct MarkdownInlineFlowRun: Identifiable {
     var kind: Kind
 }
 
-private struct MarkdownInlineMathRun {
+struct MarkdownInlineMathRun {
     var expression: String
     var fontSize: CGFloat
     var foreground: Color
@@ -200,6 +221,8 @@ struct MarkdownInlineFlowText: View {
         case let .text(attributed):
             Text(attributed)
                 .lineSpacing(4)
+        case let .link(text, url, fontSize):
+            MarkdownLinkText(text: text, url: url, fontSize: fontSize)
         case let .math(math):
             NativeLatexText(
                 latex: math.expression,

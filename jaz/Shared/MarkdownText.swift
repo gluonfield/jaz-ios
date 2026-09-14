@@ -1001,7 +1001,7 @@ private struct MarkdownProseText: View {
     var onOpenWebURL: (URL) -> Void
 
     var body: some View {
-        if let inlineContent, inlineContent.containsMath {
+        if let inlineContent, inlineContent.requiresInlineLayout {
             MarkdownInlineFlowText(
                 content: inlineContent,
                 frameAlignment: frameAlignment,
@@ -1041,7 +1041,10 @@ private struct MarkdownProseText: View {
     }
 
     private var inlineContent: MarkdownInlineContent? {
-        guard linkedSource.contains("\\("), linkedSource.contains("\\)") else { return nil }
+        guard (linkedSource.contains("\\(") && linkedSource.contains("\\)")) ||
+                attributed.runs.contains(where: { $0.link.map(MarkdownLinkSegment.isDecorated) == true }) else {
+            return nil
+        }
         return MarkdownInlineContent.parse(
             linkedSource,
             fontSize: fontSize,
