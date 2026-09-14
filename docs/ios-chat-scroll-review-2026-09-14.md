@@ -41,3 +41,21 @@ This is a local, unreleased implementation. It sits beside the preexisting uncom
 - [Evidence, test logs, source hashes and independent review](/Users/wins/.jaz/workspaces/default/jaz-ios/.jaz-attachments/20260914-chat-scroll/)
 
 Detailed Xcode results and disposable harness builds remain outside the repository at `/tmp/jaz-ios-chat-scroll-20260914/`.
+
+## Activity label follow-up
+
+Augustinas requested desktop activity wording, larger text, and removal of “Working live.” The live-age suffix is omitted as requested; current desktop source still includes it. Activity labels otherwise follow the desktop's semantics.
+
+| Before | After |
+| --- | --- |
+| Always `Working` beside `live, 1s ago` | `Thinking` or `Working` follows the latest own current-turn activity, with no live-age suffix. Quiet detail uses the desktop separator; stale warnings remain. |
+| 12-point UI label, 11-point mono detail, 12-point warning icon | 16-point UI label and detail, 14-point warning icon; existing shimmer retained. Jaz's existing global type scale still applies. |
+| Separate streaming fallback says `Working` in mono 12 | Desktop's `Thinking…` in UI 16. |
+| Current operation snapshot discarded | Optional `acp_active_operation` reaches the label; reported compaction shows `Compacting`, and refreshed empty/omitted snapshots clear it. Older history cannot overwrite the current operation. |
+| Coalesced thought text can retain an earlier array slot | Latest activity uses canonical timestamp/sequence ordering, so thought → tool → more thought restores `Thinking`. |
+
+Latest validation: actual app build, native preview build and **25 focused tests pass with zero failures**. The production chat route was visually inspected in Thinking, Working and reported Compacting states using normalized RL Robotic Arm history. Independent review caught the interleaved projection-ordering bug; its exact regression now passes, with no remaining scoped code findings.
+
+Compaction uses the existing snapshot-refresh boundary shared with desktop. This change does not add an operation lifecycle: starting compaction in an already-open chat can wait for a fresh snapshot before showing its label. Physical-device activation remains unverified. The standalone suffix formatter is committed; UI/model integration remains local beside the prior refactors.
+
+This follow-up's [patch, final source hashes, screenshots and passing logs](/Users/wins/.jaz/workspaces/default/jaz-ios/.jaz-attachments/20260914-chat-status/) record the latest source for the files it changes. [Thinking screenshot](/Users/wins/.jaz/workspaces/default/jaz-ios/.jaz-attachments/20260914-chat-status/thinking.png).

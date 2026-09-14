@@ -94,9 +94,9 @@ enum SessionLiveness {
         case .idle:
             return ""
         case .live:
-            return age.isEmpty ? "live" : "live, \(age) ago"
+            return ""
         case .quiet:
-            return age.isEmpty ? "quiet" : "quiet for \(age)"
+            return age.isEmpty ? "- quiet" : "- quiet for \(age)"
         case .stale:
             return age.isEmpty ? "no recent updates" : "no updates for \(age)"
         }
