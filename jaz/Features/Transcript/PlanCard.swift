@@ -65,16 +65,13 @@ struct PlanCard: View {
                             Label("Implement plan", systemImage: "checkmark")
                                 .font(JazFont.ui(12, weight: .semibold))
                                 .foregroundStyle(JazTheme.onPrimary)
+                                .liveShimmer(active: pending, color: JazTheme.onPrimary)
                                 .padding(.horizontal, 12)
                                 .frame(minHeight: 40)
                                 .background(Capsule().fill(JazTheme.primary))
                         }
                         .buttonStyle(PressableButtonStyle())
                         .disabled(pending)
-                        if pending {
-                            ProgressView()
-                                .controlSize(.small)
-                        }
                     }
                     HStack(spacing: 8) {
                         TextField("Ask for changes", text: $clarification)
@@ -244,6 +241,7 @@ private struct PlanEntryRow: View {
                 .strikethrough(strikeCompleted && state == .completed)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
+                .liveShimmer(active: state == .active, color: JazTheme.ink2)
         }
     }
 
@@ -301,9 +299,9 @@ private struct PlanIcon: View {
     var body: some View {
         switch state {
         case .active:
-            ProgressView()
-                .controlSize(.small)
-                .tint(JazTheme.running)
+            Circle()
+                .fill(JazTheme.running)
+                .frame(width: 6, height: 6)
                 .frame(width: 16, height: 16)
         case .completed:
             Image(systemName: "checkmark.circle.fill")

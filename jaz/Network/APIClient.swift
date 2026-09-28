@@ -26,6 +26,26 @@ enum APIError: LocalizedError, Equatable {
     }
 }
 
+/// The server accepted a streaming request and returned a successful response,
+/// but the client-side connection ended before the response body completed.
+///
+/// For message streams this is not an agent failure: the backend deliberately
+/// keeps the accepted turn running after the requesting client disconnects.
+/// Callers can therefore hand off to the resumable session-event stream and
+/// reconcile persisted state without showing a terminal error.
+struct AcceptedStreamInterruption: LocalizedError, Equatable, Sendable {
+    var message: String
+
+    init(_ error: Error) {
+        let description = error.localizedDescription.trimmed
+        message = description.isEmpty ? "The live connection was interrupted." : description
+    }
+
+    var errorDescription: String? {
+        message
+    }
+}
+
 final class APIClient {
     private static let backgroundDecodeThreshold = 64 * 1024
 
@@ -245,16 +265,20 @@ final class APIClient {
                         throw APIError.http(status: http.statusCode, message: detail)
                     }
 
-                    for try await line in bytes.lines {
-                        if Task.isCancelled { break }
-                        guard line.hasPrefix("data: ") else { continue }
-                        let raw = String(line.dropFirst(6))
-                        guard let data = raw.data(using: .utf8) else { continue }
-                        do {
-                            continuation.yield(try decoder.decode(T.self, from: data))
-                        } catch {
-                            continue
+                    do {
+                        for try await line in bytes.lines {
+                            if Task.isCancelled { break }
+                            guard line.hasPrefix("data: ") else { continue }
+                            let raw = String(line.dropFirst(6))
+                            guard let data = raw.data(using: .utf8) else { continue }
+                            do {
+                                continuation.yield(try decoder.decode(T.self, from: data))
+                            } catch {
+                                continue
+                            }
                         }
+                    } catch {
+                        throw AcceptedStreamInterruption(error)
                     }
                     continuation.finish()
                 } catch {

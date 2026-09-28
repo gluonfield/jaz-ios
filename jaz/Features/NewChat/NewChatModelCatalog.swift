@@ -1,0 +1,122 @@
+import Foundation
+
+enum NewChatReasoningAvailability: Equatable, Sendable {
+    case ready([ReasoningEffortOption])
+    case pending
+    case unavailable
+
+    var options: [ReasoningEffortOption] {
+        guard case .ready(let options) = self else { return [] }
+        return options
+    }
+}
+
+enum NewChatModelCatalog {
+    private static let reasoningLabels: [String: String] = [
+        "": "Default",
+        "none": "None",
+        "minimal": "Minimal",
+        "low": "Low",
+        "medium": "Medium",
+        "high": "High",
+        "xhigh": "Extra high",
+        "max": "Max",
+        "ultracode": "Ultracode",
+    ]
+
+    static func models(_ catalog: [ModelCatalogEntry], defaultModel: String) -> [ModelCatalogEntry] {
+        let models = deduped(catalog)
+        let defaultModel = defaultModel.trimmed
+        guard !defaultModel.isEmpty,
+              let defaultIndex = models.firstIndex(where: { matches($0, value: defaultModel) })
+        else { return models }
+
+        var ordered = models
+        let defaultEntry = ordered.remove(at: defaultIndex)
+        return [defaultEntry] + ordered
+    }
+
+    static func reasoningLabel(for value: String) -> String {
+        reasoningLabels[value] ?? value.replacingOccurrences(of: "_", with: " ").capitalized
+    }
+
+    static func reasoningAvailability(
+        agentOptions: [ReasoningEffortOption],
+        model: String,
+        models: [ModelCatalogEntry]
+    ) -> NewChatReasoningAvailability {
+        guard let model = NewChatModelCatalog.model(for: model, models: models) else {
+            return .ready(dedupedReasoning(agentOptions))
+        }
+        switch model.reasoning.status {
+        case .pending:
+            return .pending
+        case .unavailable:
+            return .unavailable
+        case .ready:
+            break
+        }
+        if model.reasoning.automatic == true {
+            return .ready([ReasoningEffortOption(value: "none", label: "Automatic")])
+        }
+        let values = model.reasoning.efforts ?? []
+        if values.isEmpty {
+            return .ready([ReasoningEffortOption(value: "none", label: "None")])
+        }
+        let options = values
+            .map { ReasoningEffortOption(value: $0, label: reasoningLabel(for: $0)) }
+        return .ready(dedupedReasoning([ReasoningEffortOption(value: "", label: "Default")] + options))
+    }
+
+    static func supportedReasoningEffort(_ value: String, options: [ReasoningEffortOption]) -> Bool {
+        let effort = value.trimmed
+        return effort.isEmpty || options.contains { $0.value == effort }
+    }
+
+    static func effectiveReasoningEffort(_ value: String, options: [ReasoningEffortOption]) -> String {
+        let effort = value.trimmed
+        if effort.isEmpty || supportedReasoningEffort(effort, options: options) {
+            return effort
+        }
+        return options.contains { $0.value == "none" } ? "none" : ""
+    }
+
+    static func inheritedReasoningEffortOverride(
+        _ inherited: String,
+        options: [ReasoningEffortOption]
+    ) -> String? {
+        let effort = inherited.trimmed
+        if effort.isEmpty || supportedReasoningEffort(effort, options: options) {
+            return nil
+        }
+        return options.contains { $0.value == "none" } ? "none" : nil
+    }
+
+    static func model(for model: String, models: [ModelCatalogEntry]) -> ModelCatalogEntry? {
+        let value = model.trimmed
+        guard !value.isEmpty else { return nil }
+        return models.first { matches($0, value: value) }
+    }
+
+    private static func matches(_ model: ModelCatalogEntry, value: String) -> Bool {
+        model.value == value || model.aliases?.contains(value) == true
+    }
+
+    private static func deduped(_ models: [ModelCatalogEntry]) -> [ModelCatalogEntry] {
+        var seen: Set<String> = []
+        return models.filter { model in
+            guard !seen.contains(model.value) else { return false }
+            seen.insert(model.value)
+            return true
+        }
+    }
+
+    private static func dedupedReasoning(_ options: [ReasoningEffortOption]) -> [ReasoningEffortOption] {
+        var seen: Set<String> = []
+        return options.filter { option in
+            guard !seen.contains(option.value) else { return false }
+            seen.insert(option.value)
+            return true
+        }
+    }
+}

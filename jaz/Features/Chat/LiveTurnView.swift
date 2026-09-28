@@ -6,8 +6,9 @@ import SwiftUI
 
 struct LiveTurnView: View {
     var live: LiveTurn
-    var userFindID: String?
-    var assistantFindID: String?
+    var showsUser = true
+    var userFindID: String
+    var assistantFindID: String
     var userFindHighlight: TextFindHighlight?
     var assistantFindHighlight: TextFindHighlight?
     var onOpenFileReference: (FileReference) -> Void = { _ in }
@@ -25,28 +26,34 @@ struct LiveTurnView: View {
             let liveToolFindHighlight = liveAssistantFindHighlight?.offset(
                 by: TextFindHighlighter.occurrenceCount(in: live.assistant, highlight: liveAssistantFindHighlight)
             )
-            let liveVisibleTools = live.tools.filter(\.isVisibleTool)
-            let liveToolItems = liveToolFindItems(tools: liveVisibleTools, findHighlight: liveToolFindHighlight)
+            let liveToolRows = ToolRendering.displayGroups(tools: live.tools)
             let liveErrorFindHighlight = liveToolFindHighlight?.offset(
-                by: liveToolOccurrenceCount(tools: liveVisibleTools, highlight: liveToolFindHighlight)
-            )
-            HStack(spacing: 0) {
-                Spacer(minLength: userMessageLeadingGutter)
-                VStack(alignment: .leading, spacing: 6) {
-                    MentionText(text: live.user, findHighlight: userFindHighlight)
-                    LiveAttachmentChips(
-                        attachments: live.attachments,
-                        findHighlight: liveAttachmentFindHighlight,
-                        onOpenFileReference: onOpenFileReference,
-                        onOpenWebURL: onOpenWebURL
-                    )
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .background(
-                    RoundedRectangle(cornerRadius: JazTheme.radiusCard, style: .continuous)
-                        .fill(JazTheme.surface2)
+                by: TextFindHighlighter.occurrenceCount(
+                    in: ToolRendering.searchableText(groups: liveToolRows),
+                    highlight: liveToolFindHighlight
                 )
+            )
+            if showsUser {
+                HStack(spacing: 0) {
+                    Spacer(minLength: userMessageLeadingGutter)
+                    VStack(alignment: .leading, spacing: 6) {
+                        MentionText(text: live.user, findHighlight: userFindHighlight)
+                        LiveAttachmentChips(
+                            attachments: live.attachments,
+                            findHighlight: liveAttachmentFindHighlight,
+                            onOpenFileReference: onOpenFileReference,
+                            onOpenWebURL: onOpenWebURL
+                        )
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(
+                        RoundedRectangle(cornerRadius: JazTheme.radiusCard, style: .continuous)
+                            .fill(JazTheme.surface2)
+                    )
+                    .messageContextMenu(text: live.user, isUser: true)
+                }
+                .id(userFindID)
             }
             VStack(alignment: .leading, spacing: 8) {
                 ThinkingDisclosure(
@@ -64,113 +71,25 @@ struct LiveTurnView: View {
                         onOpenFileReference: onOpenFileReference,
                         onOpenWebURL: onOpenWebURL
                     )
+                    .messageContextMenu(text: live.assistant)
                 } else if live.error == nil {
-                    HStack(spacing: 8) {
-                        ProgressView()
-                            .controlSize(.small)
-                            .tint(JazTheme.running)
-                        Text("Waiting for response")
-                            .font(JazFont.mono(12))
-                            .foregroundStyle(JazTheme.ink3)
-                    }
+                    Text("Thinking…")
+                        .font(JazFont.ui(16))
+                        .foregroundStyle(JazTheme.ink3)
+                        .liveShimmer()
                 }
-                ForEach(liveToolItems) { item in
-                    LiveToolBlockView(
-                        tool: item.tool,
-                        findHighlight: item.findHighlight,
-                        onOpenWebURL: onOpenWebURL,
-                        onArtifactPrompt: onArtifactPrompt
-                    )
-                }
+                ToolDisplayRows(
+                    groups: liveToolRows,
+                    active: true,
+                    findHighlight: liveToolFindHighlight,
+                    onOpenWebURL: onOpenWebURL,
+                    onArtifactPrompt: onArtifactPrompt
+                )
                 if let error = live.error {
                     ErrorNotice(message: error, findHighlight: liveErrorFindHighlight)
                 }
             }
             .id(assistantFindID)
-        }
-        .id(userFindID)
-    }
-}
-
-private extension LiveTool {
-    var isVisibleTool: Bool {
-        !ToolRendering.isHiddenToolName(name)
-    }
-}
-
-private struct LiveToolFindItem: Identifiable, Hashable {
-    var tool: LiveTool
-    var findHighlight: TextFindHighlight?
-
-    var id: String {
-        tool.id
-    }
-}
-
-private func liveToolFindItems(tools: [LiveTool], findHighlight: TextFindHighlight?) -> [LiveToolFindItem] {
-    guard let findHighlight else {
-        return tools.map { tool in
-            LiveToolFindItem(tool: tool, findHighlight: nil)
-        }
-    }
-
-    var offset = 0
-    return tools.map { tool in
-        let item = LiveToolFindItem(
-            tool: tool,
-            findHighlight: findHighlight.offset(by: offset)
-        )
-        offset += TextFindHighlighter.occurrenceCount(
-            in: liveToolSearchableText(tool),
-            highlight: findHighlight
-        )
-        return item
-    }
-}
-
-private func liveToolOccurrenceCount(tools: [LiveTool], highlight: TextFindHighlight?) -> Int {
-    tools.reduce(0) { partial, tool in
-        partial + TextFindHighlighter.occurrenceCount(in: liveToolSearchableText(tool), highlight: highlight)
-    }
-}
-
-private func liveToolSearchableText(_ tool: LiveTool) -> String {
-    ToolRendering.visibleToolSearchableText(
-        name: tool.name,
-        arguments: tool.arguments,
-        result: tool.result,
-        pending: tool.result == nil
-    )
-}
-
-private struct LiveToolBlockView: View {
-    var tool: LiveTool
-    var findHighlight: TextFindHighlight?
-    var onOpenWebURL: (URL) -> Void
-    var onArtifactPrompt: (String) -> Void
-
-    var body: some View {
-        if ToolRendering.isArtifactToolName(tool.name) {
-            if let artifact = ToolRendering.artifact(fromArguments: tool.arguments) {
-                ArtifactCard(
-                    artifact: artifact,
-                    pending: tool.result == nil,
-                    executionError: ToolRendering.artifactError(fromResult: tool.result),
-                    onOpenURL: onOpenWebURL,
-                    onSendPrompt: onArtifactPrompt,
-                    findHighlight: findHighlight
-                )
-            } else {
-                ErrorNotice(message: "Could not render artifact: invalid visualize:show_widget input.")
-            }
-        } else {
-            ToolCallDisclosure(
-                title: tool.name,
-                arguments: tool.arguments,
-                result: tool.result,
-                pending: tool.result == nil,
-                findHighlight: findHighlight
-            )
         }
     }
 }

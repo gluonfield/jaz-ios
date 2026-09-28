@@ -69,13 +69,7 @@ nonisolated enum TimelineItem: Identifiable, Hashable, Sendable {
     }
 
     private func toolSearchableText(_ calls: [ACPToolCall]) -> String {
-        let groups = SessionEventLogic.toolCallGroups(calls)
-        let callLabels = calls.map { call in
-            [call.title, call.status, call.id].compactMap { $0 }.joined(separator: " ")
-        }
-        return ([SessionEventLogic.toolRunLabel(calls)] + groups.map(\.label) + callLabels)
-            .filter { !$0.trimmed.isEmpty }
-            .joined(separator: " ")
+        ToolRendering.searchableText(calls: calls)
     }
 
     private func messageSearchableText(_ message: ChatMessage) -> String {
@@ -105,20 +99,13 @@ nonisolated enum TimelineItem: Identifiable, Hashable, Sendable {
                     .joined(separator: " ")
             }
 
-        let toolText = message.blocks
-            .filter { $0.type == "tool" && !ToolRendering.isHiddenToolName($0.name) }
-            .map { block in
-                ToolRendering.visibleToolSearchableText(
-                    name: block.name,
-                    arguments: block.inputJSON,
-                    result: block.result,
-                    pending: block.result?.trimmed.isEmpty != false
-                )
-            }
+        let toolText = ToolRendering.searchableText(
+            groups: ToolRendering.displayGroups(blocks: message.blocks)
+        )
 
         let ordered: [String]
         if message.role == "assistant" {
-            ordered = [renderedReasoning, renderedText] + toolText
+            ordered = [renderedReasoning, renderedText, toolText]
         } else {
             ordered = [renderedText] + attachmentText
         }
@@ -176,6 +163,7 @@ nonisolated struct TimelineBuild: Sendable {
     var latestPlanSurface: PlanSurface?
     var latestPlanDecision: TimelinePlanDecision?
     var latestProgressSurface: PlanSurface?
+    var isThinking: Bool
 }
 
 nonisolated struct TimelinePlanDecision: Hashable, Sendable {
@@ -299,6 +287,18 @@ nonisolated enum TimelineBuilder {
         }
         let turns = splitTurns(chronological)
         let eventHeaderIDs = childEventHeaderIDs(in: chronological + anchored, sessionID: sessionID)
+        let latestUserAt = messages.lazy
+            .filter { $0.role == "user" }
+            .compactMap { ISODate.parse($0.createdAt) }
+            .max() ?? Date(timeIntervalSince1970: 0)
+        let latestActivity = events.enumerated().filter { _, event in
+            event.acp?.id == sessionID &&
+                ["acp_thought", "acp_message", "acp_tool"].contains(event.type) &&
+                ISODate.parse(event.at).map { $0 >= latestUserAt } == true
+        }.max { lhs, rhs in
+            SessionEventLogic.eventSortKey(lhs.element, sourceIndex: lhs.offset) <
+                SessionEventLogic.eventSortKey(rhs.element, sourceIndex: rhs.offset)
+        }?.element
 
         return TimelineBuild(
             items: chronological,
@@ -310,7 +310,8 @@ nonisolated enum TimelineBuilder {
             latestPlanEvent: latestPlanEvent,
             latestPlanSurface: latestPlanSurface,
             latestPlanDecision: latestPlanDecision,
-            latestProgressSurface: latestProgressSurface
+            latestProgressSurface: latestProgressSurface,
+            isThinking: latestActivity?.type == "acp_thought"
         )
     }
 

@@ -3,10 +3,19 @@
 
 import SwiftUI
 
+struct ErrorNoticeAction {
+    var label: String
+    var systemImage: String
+    var disabled = false
+    var accessibilityHint: String? = nil
+    var action: @MainActor () -> Void
+}
+
 struct ErrorNotice: View {
     var message: String
     var context: String? = nil
     var findHighlight: TextFindHighlight? = nil
+    var action: ErrorNoticeAction? = nil
     @State private var copied = false
     @State private var copyToken = UUID()
 
@@ -44,6 +53,25 @@ struct ErrorNotice: View {
             Text(renderedMessage)
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
+
+            if let action {
+                Button {
+                    action.action()
+                } label: {
+                    Label(action.label, systemImage: action.systemImage)
+                        .font(JazFont.ui(13, weight: .medium))
+                        .foregroundStyle(action.disabled ? JazTheme.ink3 : JazTheme.ink)
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 40)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(action.disabled ? JazTheme.surface2.opacity(0.7) : JazTheme.surface2)
+                        )
+                }
+                .buttonStyle(PressableButtonStyle())
+                .disabled(action.disabled)
+                .accessibilityHint(action.accessibilityHint ?? "")
+            }
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)

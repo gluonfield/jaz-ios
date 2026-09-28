@@ -12,15 +12,14 @@ private let initialVisibleItems = 90
 private let visibleItemBatch = 120
 private let initialVisibleSectionsPerTurn = 80
 private let visibleTurnSectionBatch = 120
-private let nearBottomThreshold: CGFloat = 80
-private let bottomAnchorID = "bottom"
 private let liveUserFindID = "live-turn:user"
 private let liveAssistantFindID = "live-turn:assistant"
 
-private func liveAttachmentSizeLabel(_ size: Int) -> String {
-    if size < 1_024 { return "\(size) B" }
-    if size < 1_024 * 1_024 { return "\(size / 1_024) KB" }
-    return String(format: "%.1f MB", Double(size) / Double(1_024 * 1_024))
+private struct TranscriptContentVersion: Equatable {
+    var timeline: ChatTimelineSignature
+    var liveTurnRevision: Int
+    var queuedPromptCount: Int
+    var showsCurrentWork: Bool
 }
 
 struct ChatView: View {
@@ -29,15 +28,17 @@ struct ChatView: View {
     @Environment(NavigationStore.self) private var navigation
     @Environment(ToastStore.self) private var toastStore
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var sessionID: String
 
     @State private var loading = true
-    @State private var visibleHistoryCount = initialVisibleItems
+    @State private var visibleHistoryCount = 0
     @State private var findOpen = false
     @State private var findQuery = ""
     @State private var activeFindIndex = 0
     @State private var queueError: String?
+    @State private var queueContext = UUID()
     @State private var archivedActionError: String?
     @State private var restoringArchived = false
     @State private var showContext = false
@@ -45,10 +46,8 @@ struct ChatView: View {
     @State private var contextFileReference: FileReference?
     @State private var contextPreviewURL: URL?
     @State private var transcriptNearBottom = true
-    // Gates transcript visibility until the initial scroll-to-bottom settles, so
-    // opening a thread doesn't flash the top of the content before it jumps down.
-    @State private var transcriptReady = false
-    @State private var showScrollToBottom = false
+    @State private var transcriptScrollPosition = ScrollPosition(idType: String.self)
+    @State private var transcriptScrollPolicy = TranscriptScrollPolicy()
     @State private var voiceMode = false
     @State private var timelineCache = ChatTimelineCache()
     @State private var preparedTimelineEntry: ChatTimelineEntry?
@@ -56,6 +55,7 @@ struct ChatView: View {
     @State private var pendingMessageFocus: PendingMessageFocus?
     @State private var highlightedMessageSeq: Int?
     @State private var highlightedMessageToken: UUID?
+    @State private var historyPrependAnchor: String?
     @FocusState private var findFocused: Bool
 
     private var detail: ThreadDetail? {
@@ -67,7 +67,7 @@ struct ChatView: View {
     }
 
     private var latestLoadedEventSeq: Int? {
-        detail?.events.compactMap(\.seq).max()
+        detail?.latestEventSeq ?? detail?.events.compactMap(\.seq).max()
     }
 
     private var session: JazSession? {
@@ -115,42 +115,19 @@ struct ChatView: View {
             liveTurn != nil
     }
 
-    private var remotelyMarkedRunning: Bool {
-        let status = session?.status.trimmed.lowercased() ?? ""
-        if status == "running" { return true }
-        // A persisted idle/error status is authoritative — ignore a stale ACP
-        // runtime `acpState: running` left behind by an orphaned session. The
-        // backend can leave the live ACP state "running" after a turn ends and,
-        // unlike desktop's backend, may not clear it; trusting it showed a false
-        // "<agent> is working" on threads that are actually idle.
-        if status == "idle" || status == "error" { return false }
-        return acpStateRunning
-    }
-
-    private var remoteRunSignal: SessionRunSignal {
-        SessionLiveness.signal(
-            running: remotelyMarkedRunning,
-            updatedAtDate: livenessUpdatedAt?.date,
-            lastActivityDate: livenessLastActivity?.date
+    private var runPolicy: ChatRunPolicy {
+        ChatRunPolicy.resolve(
+            locallyActive: locallyRunning,
+            sessionStatus: session?.status,
+            isACP: session?.isACP == true,
+            acpState: detail?.acpState,
+            updatedAt: livenessUpdatedAt?.date,
+            lastActivityAt: livenessLastActivity?.date
         )
-    }
-
-    private var running: Bool {
-        locallyRunning || remoteRunSignal.countsAsCurrentWork
-    }
-
-    private var shouldSubscribeSessionEvents: Bool {
-        locallyRunning || remoteRunSignal.countsAsCurrentWork
     }
 
     private var cancelling: Bool {
         streams.isCancelling(sessionID: sessionID)
-    }
-
-    private var acpStateRunning: Bool {
-        guard groupTurns else { return false }
-        let state = detail?.acpState?.trimmed.lowercased() ?? ""
-        return state == "running" || state == "starting"
     }
 
     private var groupTurns: Bool {
@@ -158,7 +135,13 @@ struct ChatView: View {
     }
 
     var body: some View {
-        bodyContent
+        VStack(spacing: 0) {
+            bodyContent
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .clipped()
+            composerDock
+                .padding(.bottom, 6)
+        }
             .background(JazTheme.bg.ignoresSafeArea())
             // No title at the top of the thread page — keep the nav bar chrome
             // (back button + toolbar actions) but show no title text.
@@ -170,7 +153,9 @@ struct ChatView: View {
                     findBar
                 }
             }
-        .onChange(of: sessionID) { _, _ in
+        .onChange(of: sessionID) { previousSessionID, _ in
+            queueContext = UUID()
+            streams.disconnectEvents(for: previousSessionID)
             visibleHistoryCount = groupTurns ? initialVisibleTurns : initialVisibleItems
             timelineCache.reset()
             preparedTimelineEntry = nil
@@ -182,16 +167,13 @@ struct ChatView: View {
             contextFileReference = nil
             contextPreviewURL = nil
             transcriptNearBottom = true
-            transcriptReady = false
-            showScrollToBottom = false
+            transcriptScrollPosition = ScrollPosition(idType: String.self)
+            transcriptScrollPolicy.reset()
             voiceMode = false
             pendingMessageFocus = nil
             highlightedMessageSeq = nil
             highlightedMessageToken = nil
-        }
-        .safeAreaBar(edge: .bottom, spacing: 0) {
-            composerDock
-                .padding(.bottom, 6)
+            historyPrependAnchor = nil
         }
         .sheet(isPresented: $showContext) {
             ThreadContextView(
@@ -222,29 +204,20 @@ struct ChatView: View {
             let hadDetailBeforeLoad = detail != nil
             loading = true
             await sessionStore.loadThread(id: sessionID)
-            syncEventSubscription()
+            guard !Task.isCancelled else { return }
+            streams.subscribeEvents(for: sessionID, afterSeq: latestLoadedEventSeq)
             let loadMS = chatElapsedMilliseconds(since: loadStart)
             chatPerformanceLog.info(
                 "thread_open_load session=\(sessionID, privacy: .public) had_detail_before_load=\(hadDetailBeforeLoad, privacy: .public) elapsed_ms=\(loadMS, privacy: .public)"
             )
             loading = false
             consumePendingMessageFocus()
-            if let pending = navigation.takePendingMessage(for: sessionID) {
-                streams.sendMessage(
-                    sessionID: sessionID,
-                    text: pending.text,
-                    planRequested: pending.planRequested,
-                    attachments: pending.attachments
-                )
-            } else if navigation.takePendingVoice(for: sessionID), voiceAvailable {
+            if navigation.takePendingVoice(for: sessionID), voiceAvailable {
                 voiceMode = true
             }
         }
         .task(id: timelineTaskKey) {
             await prepareTimelineForCurrentState()
-        }
-        .onChange(of: shouldSubscribeSessionEvents) { _, _ in
-            syncEventSubscription()
         }
         .onChange(of: navigation.messageFocusRequests[sessionID]?.token) { _, _ in
             consumePendingMessageFocus()
@@ -254,20 +227,12 @@ struct ChatView: View {
         }
     }
 
-    private func syncEventSubscription() {
-        if shouldSubscribeSessionEvents {
-            streams.subscribeEvents(for: sessionID, afterSeq: latestLoadedEventSeq)
-        } else {
-            streams.disconnectEvents(for: sessionID)
-        }
-    }
-
     private var queuedPrompts: [QueuedMessage] {
         sessionStore.queuedMessages(for: sessionID)
     }
 
     private var steerDisabled: Bool {
-        running && session?.isACP != true
+        runPolicy.showsCurrentWork && session?.isACP != true
     }
 
     private var planAvailable: Bool {
@@ -339,25 +304,28 @@ struct ChatView: View {
                 QueuedPromptListView(
                     prompts: queuedPrompts,
                     steerDisabled: steerDisabled,
-                    onSteer: { index in
-                        Task { await applyQueueMutation { await sessionStore.steerQueuedPrompt(sessionID: sessionID, index: index) } }
+                    onSteer: { id in
+                        await applyQueueMutation { await sessionStore.steerQueuedPrompt(sessionID: sessionID, id: id) }
                     },
-                    onDelete: { index in
-                        Task { await applyQueueMutation { await sessionStore.deleteQueuedPrompt(sessionID: sessionID, index: index) } }
+                    onDelete: { id in
+                        await applyQueueMutation { await sessionStore.deleteQueuedPrompt(sessionID: sessionID, id: id) }
                     },
-                    onEdit: { index, text in
-                        Task { await applyQueueMutation { await sessionStore.editQueuedPrompt(sessionID: sessionID, index: index, text: text) } }
+                    onEdit: { id, text in
+                        await applyQueueMutation { await sessionStore.editQueuedPrompt(sessionID: sessionID, id: id, text: text) }
                     },
-                    onMove: { from, to in
-                        Task { await applyQueueMutation { await sessionStore.moveQueuedPrompt(sessionID: sessionID, from: from, to: to) } }
+                    onReorder: { ids in
+                        await applyQueueMutation { await sessionStore.reorderQueuedPrompts(sessionID: sessionID, ids: ids) }
                     }
                 )
+                .id(sessionID)
                 .padding(.horizontal, 12)
 
                 ChatComposer(
                     sessionID: sessionID,
                     fileRoot: fileMentionRoot,
-                    running: running,
+                    // Non-decayed so the queue icon / stop button match the actual
+                    // queue-vs-send behaviour in `sendComposerMessage`.
+                    running: runPolicy.messageDisposition == .queue,
                     stopping: cancelling,
                     planAvailable: planAvailable,
                     onSend: sendComposerMessage,
@@ -406,7 +374,7 @@ struct ChatView: View {
             archivedActionError = "Restore this thread before sending a message."
             return
         }
-        if running {
+        if runPolicy.messageDisposition == .queue {
             Task {
                 await applyQueueMutation {
                     await sessionStore.queuePrompt(
@@ -449,6 +417,10 @@ struct ChatView: View {
         sendComposerMessage(trimmed, false, [])
     }
 
+    private func sendContinueFromError() {
+        sendComposerMessage("Continue", false, [])
+    }
+
     private var fileMentionRoot: String? {
         if let cwd = session?.runtimeRef?.cwd?.trimmed, !cwd.isEmpty {
             return cwd
@@ -459,12 +431,13 @@ struct ChatView: View {
         return nil
     }
 
-    private func applyQueueMutation(_ operation: () async -> String?) async {
-        if let error = await operation() {
-            queueError = error
-        } else {
-            queueError = nil
-        }
+    @discardableResult
+    private func applyQueueMutation(_ operation: () async -> String?) async -> String? {
+        let context = queueContext
+        let error = await operation()
+        guard context == queueContext else { return error }
+        queueError = error
+        return error
     }
 
     @ToolbarContentBuilder
@@ -609,17 +582,23 @@ struct ChatView: View {
         findQuery = ""
         activeFindIndex = 0
         findFocused = false
-        showScrollToBottom = !transcriptNearBottom
     }
 
     private var currentFindMatches: [FindMatch] {
         let query = findQuery.trimmed
         guard findOpen, !query.isEmpty, detail != nil else { return [] }
         let renderSeparateLive = shouldRenderSeparateLiveTurn
-        guard let entry = timelineEntryToDisplay(for: timelineRequest(for: detail))
+        guard let request = timelineRequest(for: detail),
+              let entry = timelineEntryToDisplay(for: request)
         else { return [] }
         return cachedFindMatches(in: entry, query: query) +
-            (renderSeparateLive ? liveFindMatches(liveTurn: liveTurn, query: query) : [])
+            (renderSeparateLive
+                ? liveFindMatches(
+                    liveTurn: liveTurn,
+                    query: query,
+                    includeUser: request.showsSeparateLiveUser
+                )
+                : [])
     }
 
     @ViewBuilder
@@ -641,7 +620,11 @@ struct ChatView: View {
         } else if let detail {
             if let request = timelineRequest(for: detail),
                let entry = timelineEntryToDisplay(for: request) {
-                transcript(detail, entry: entry)
+                transcript(
+                    detail,
+                    entry: entry,
+                    showsSeparateLiveUser: request.showsSeparateLiveUser
+                )
                     .id(sessionID)
             } else {
                 TimelinePreparingView()
@@ -652,7 +635,11 @@ struct ChatView: View {
         }
     }
 
-    private func transcript(_ detail: ThreadDetail, entry: ChatTimelineEntry) -> some View {
+    private func transcript(
+        _ detail: ThreadDetail,
+        entry: ChatTimelineEntry,
+        showsSeparateLiveUser: Bool
+    ) -> some View {
         let grouped = groupTurns
         let renderSeparateLiveTurn = shouldRenderSeparateLiveTurn
         let liveTurnRevision = streams.liveTurnRevision(for: sessionID)
@@ -675,154 +662,190 @@ struct ChatView: View {
         let visibleTurns = timeline.turns.dropFirst(historyStart)
         let findMatches = findActive
             ? cachedFindMatches(in: entry, query: trimmedFindQuery) +
-                (renderSeparateLiveTurn ? liveFindMatches(liveTurn: liveTurn, query: trimmedFindQuery) : [])
+                (renderSeparateLiveTurn
+                    ? liveFindMatches(
+                        liveTurn: liveTurn,
+                        query: trimmedFindQuery,
+                        includeUser: showsSeparateLiveUser
+                    )
+                    : [])
             : []
         let findMatchIDs = findActive ? Set(findMatches.map(\.id)) : []
         let activeFindMatch = findActive ? normalizedMatch(findMatches) : nil
         let activeMatchID = activeFindMatch?.id
-        let bottomPadding = transcriptBottomPadding
         let timelineEmpty = timeline.items.isEmpty && timeline.anchored.isEmpty && (liveTurn == nil || !renderSeparateLiveTurn)
-        let roundedBottomPadding = Int(bottomPadding.rounded())
-        let contentVersion = "\(entry.signature.detailRevision):\(entry.signature.liveEventRevision):\(entry.signature.syntheticMessageRevision):\(liveTurnRevision):\(queuedPrompts.count):\(running):\(roundedBottomPadding)"
+        let contentVersion = TranscriptContentVersion(
+            timeline: entry.signature,
+            liveTurnRevision: liveTurnRevision,
+            queuedPromptCount: queuedPrompts.count,
+            showsCurrentWork: runPolicy.showsCurrentWork
+        )
         let livenessUpdatedAtDate = detail.sessionUpdated?.date ?? ISODate.parse(detail.session.updatedAt)
         let livenessLastActivityDate = livenessLastActivity?.date
-        let showsLivenessTail = grouped && running && !(liveTurn != nil && renderSeparateLiveTurn) && session != nil
-        let shouldOpenAtBottom = running || liveTurn != nil || renderSeparateLiveTurn
-
+        let showsLivenessTail = grouped && runPolicy.showsCurrentWork && !(liveTurn != nil && renderSeparateLiveTurn) && session != nil
+        let sessionError = detail.session.status == "error" ? detail.session.error : nil
+        let continueErrorAction = continueFromErrorAction(timeline: timeline)
+        let timelineItemActions = TimelineItemActions(
+            errorItemID: sessionError == nil ? trailingErrorItemID(in: timeline) : nil,
+            errorAction: continueErrorAction
+        )
         return ScrollViewReader { proxy in
             ZStack(alignment: .bottom) {
-                ScrollView {
-                    VStack(spacing: 0) {
-                        LazyVStack(alignment: .leading, spacing: 18) {
-                            if timelineEmpty && !running {
-                                EmptyThreadView()
-                            }
+                TranscriptScrollContainer(
+                    position: $transcriptScrollPosition,
+                    isNearBottom: $transcriptNearBottom,
+                    sizeChangeAnchor: transcriptScrollPolicy.sizeChangeAnchor,
+                    onUserInteraction: { transcriptScrollPolicy.stopFollowing() },
+                    onTap: dismissKeyboard
+                ) {
+                    VStack(alignment: .leading, spacing: 18) {
+                        if timelineEmpty && !runPolicy.showsCurrentWork {
+                            EmptyThreadView()
+                        }
 
-                            EarlierHistoryButton(
-                                hiddenCount: hiddenHistoryCount,
-                                unit: grouped ? "turns" : "history items"
-                            ) {
-                                let anchorID = firstVisibleHistoryAnchorID(
+                        if detail.hasEarlier && hiddenHistoryCount == 0 {
+                            Button {
+                                transcriptScrollPolicy.stopFollowing()
+                                historyPrependAnchor = firstVisibleHistoryAnchorID(
                                     grouped: grouped,
                                     visibleTurns: visibleTurns,
                                     visibleItems: visibleItems
                                 )
-                                visibleHistoryCount = min(historyCount, effectiveVisibleCount + historyBatchSize)
-                                if let anchorID {
-                                    DispatchQueue.main.async {
-                                        withAnimation(.easeOut(duration: 0.16)) {
-                                            proxy.scrollTo(anchorID, anchor: .top)
-                                        }
+                                Task {
+                                    await sessionStore.loadEarlierMessages(id: sessionID)
+                                    if sessionStore.historyErrors[sessionID] != nil ||
+                                        sessionStore.details[sessionID]?.historyCursor == detail.historyCursor {
+                                        historyPrependAnchor = nil
+                                    }
+                                }
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "arrow.up")
+                                    Text("Load earlier messages")
+                                }
+                                .liveShimmer(active: sessionStore.loadingEarlierMessages.contains(sessionID))
+                                .font(JazFont.ui(13, weight: .medium))
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(JazTheme.ink2)
+                            .disabled(sessionStore.loadingEarlierMessages.contains(sessionID))
+                        }
+
+                        if let historyError = sessionStore.historyErrors[sessionID] {
+                            ErrorNotice(message: historyError)
+                        }
+
+                        EarlierHistoryButton(
+                            hiddenCount: hiddenHistoryCount,
+                            unit: grouped ? "turns" : "history items"
+                        ) {
+                            transcriptScrollPolicy.stopFollowing()
+                            let anchorID = firstVisibleHistoryAnchorID(
+                                grouped: grouped,
+                                visibleTurns: visibleTurns,
+                                visibleItems: visibleItems
+                            )
+                            visibleHistoryCount = min(historyCount, effectiveVisibleCount + historyBatchSize)
+                            if let anchorID {
+                                DispatchQueue.main.async {
+                                    withAnimation(.easeOut(duration: 0.16)) {
+                                        proxy.scrollTo(anchorID, anchor: .top)
                                     }
                                 }
                             }
+                        }
 
-                            if grouped {
-                                ForEach(visibleTurns.indices, id: \.self) { turnIndex in
-                                    let turn = timeline.turns[turnIndex]
-                                    turnView(
-                                        turn,
-                                        entry: entry,
-                                        timeline: timeline,
-                                        active: running && turnIndex == timeline.turns.count - 1,
-                                        findActive: findActive,
-                                        findMatches: findMatchIDs,
-                                        activeFindMatch: activeFindMatch
-                                    )
-                                }
-                            } else {
-                                ForEach(visibleItems) { item in
-                                    timelineView(
-                                        item,
-                                        timeline: timeline,
-                                        active: running && item.id == timeline.items.last?.id,
-                                        findState: findState(for: item.id, matches: findMatchIDs, activeID: activeMatchID),
-                                        activeFindMatch: activeFindMatch
-                                    )
-                                        .id(item.id)
-                                }
-                            }
-
-                            if let liveTurn, renderSeparateLiveTurn {
-                                LiveTurnView(
-                                    live: liveTurn,
-                                    userFindID: liveUserFindID,
-                                    assistantFindID: liveAssistantFindID,
-                                    userFindHighlight: textFindHighlight(
-                                        for: findState(for: liveUserFindID, matches: findMatchIDs, activeID: activeMatchID),
-                                        itemID: liveUserFindID,
-                                        activeMatch: activeFindMatch
-                                    ),
-                                    assistantFindHighlight: textFindHighlight(
-                                        for: findState(for: liveAssistantFindID, matches: findMatchIDs, activeID: activeMatchID),
-                                        itemID: liveAssistantFindID,
-                                        activeMatch: activeFindMatch
-                                    ),
-                                    onOpenFileReference: openFileReference,
-                                    onOpenWebURL: openPreviewURL,
-                                    onArtifactPrompt: sendArtifactPrompt
+                        if grouped {
+                            ForEach(visibleTurns) { turn in
+                                turnView(
+                                    turn,
+                                    entry: entry,
+                                    timeline: timeline,
+                                    active: runPolicy.showsCurrentWork && turn.id == timeline.turns.last?.id,
+                                    findActive: findActive,
+                                    findMatches: findMatchIDs,
+                                    activeFindMatch: activeFindMatch,
+                                    itemActions: timelineItemActions
                                 )
-                            } else if showsLivenessTail, let session {
-                                SessionLivenessTail(
-                                    session: session,
-                                    updatedAtDate: livenessUpdatedAtDate,
-                                    lastActivityDate: livenessLastActivityDate
+                                .id(turn.id)
+                            }
+                        } else {
+                            ForEach(visibleItems) { item in
+                                timelineView(
+                                    item,
+                                    timeline: timeline,
+                                    active: runPolicy.showsCurrentWork && item.id == timeline.items.last?.id,
+                                    findState: findState(for: item.id, matches: findMatchIDs, activeID: activeMatchID),
+                                    activeFindMatch: activeFindMatch,
+                                    itemActions: timelineItemActions
                                 )
-                            }
-
-                            if !timeline.anchored.isEmpty {
-                                ForEach(timeline.anchored) { item in
-                                    timelineView(
-                                        item,
-                                        timeline: timeline,
-                                        findState: findState(for: item.id, matches: findMatchIDs, activeID: activeMatchID),
-                                        activeFindMatch: activeFindMatch
-                                    )
-                                        .id(item.id)
-                                }
-                            }
-
-                            if let error = detail.session.error, detail.session.status == "error" {
-                                ErrorNotice(message: error, context: sessionErrorContext(detail.session))
+                                    .id(item.id)
                             }
                         }
-                        .padding(.horizontal, 12)
-                        .padding(.top, 12)
-                        .frame(maxWidth: 760, alignment: .leading)
-                        .frame(maxWidth: .infinity)
 
-                        Color.clear
-                            .frame(height: 1)
-                            .id(bottomAnchorID)
+                        if let liveTurn, renderSeparateLiveTurn {
+                            LiveTurnView(
+                                live: liveTurn,
+                                showsUser: showsSeparateLiveUser,
+                                userFindID: liveUserFindID,
+                                assistantFindID: liveAssistantFindID,
+                                userFindHighlight: textFindHighlight(
+                                    for: findState(for: liveUserFindID, matches: findMatchIDs, activeID: activeMatchID),
+                                    itemID: liveUserFindID,
+                                    activeMatch: activeFindMatch
+                                ),
+                                assistantFindHighlight: textFindHighlight(
+                                    for: findState(for: liveAssistantFindID, matches: findMatchIDs, activeID: activeMatchID),
+                                    itemID: liveAssistantFindID,
+                                    activeMatch: activeFindMatch
+                                ),
+                                onOpenFileReference: openFileReference,
+                                onOpenWebURL: openPreviewURL,
+                                onArtifactPrompt: sendArtifactPrompt
+                            )
+                        } else if showsLivenessTail, let session {
+                            SessionLivenessTail(
+                                session: session,
+                                thinking: timeline.isThinking,
+                                activeOperation: detail.acpActiveOperation,
+                                updatedAtDate: livenessUpdatedAtDate,
+                                lastActivityDate: livenessLastActivityDate
+                            )
+                        }
+
+                        if !timeline.anchored.isEmpty {
+                            ForEach(timeline.anchored) { item in
+                                timelineView(
+                                    item,
+                                    timeline: timeline,
+                                    findState: findState(for: item.id, matches: findMatchIDs, activeID: activeMatchID),
+                                    activeFindMatch: activeFindMatch,
+                                    itemActions: timelineItemActions
+                                )
+                                    .id(item.id)
+                            }
+                        }
+
+                        if let error = sessionError {
+                            ErrorNotice(
+                                message: error,
+                                context: sessionErrorContext(detail.session),
+                                action: continueErrorAction
+                            )
+                        }
                     }
-                    .padding(.bottom, bottomPadding)
+                    .scrollTargetLayout()
+                    .padding(.horizontal, 12)
+                    .padding(.top, 12)
+                    .frame(maxWidth: 760, alignment: .leading)
                     .frame(maxWidth: .infinity)
                 }
-                .defaultScrollAnchor(.top, for: .alignment)
-                .scrollDismissesKeyboard(.interactively)
-                .contentShape(Rectangle())
-                .simultaneousGesture(
-                    TapGesture().onEnded {
-                        dismissKeyboard()
-                    }
-                )
-                .onScrollGeometryChange(for: Bool.self) { geometry in
-                    geometry.visibleRect.maxY >= max(0, geometry.contentSize.height - nearBottomThreshold)
-                } action: { _, isNearBottom in
-                    transcriptNearBottom = isNearBottom
-                    showScrollToBottom = !isNearBottom && !findActive
-                }
-                // Mask the transcript only — the scroll-to-bottom button below is
-                // a ZStack sibling and must stay crisp. The bottom fade is small so
-                // it dissolves content into the composer / home-indicator safe area
-                // without reaching the latest message resting at the composer top.
-                .jazScrollEdgeFade(top: 104, bottom: 72)
-                .opacity(transcriptReady ? 1 : 0)
-                .allowsHitTesting(transcriptReady)
 
-                let scrollButtonVisible = showScrollToBottom && !findActive
+                let scrollButtonVisible = !transcriptNearBottom && !findActive
                 Button {
-                    scrollToBottom(proxy, animated: false, retry: true)
+                    scrollToTranscriptBottom()
                 } label: {
                     Image(systemName: "arrow.down")
                         .font(.jazSystem(15, weight: .bold))
@@ -834,11 +857,6 @@ struct ChatView: View {
                 }
                 .buttonStyle(PressableButtonStyle())
                 .contentShape(Circle())
-                .highPriorityGesture(
-                    TapGesture().onEnded {
-                        scrollToBottom(proxy, animated: false, retry: true)
-                    }
-                )
                 .padding(.bottom, 6)
                 .opacity(scrollButtonVisible ? 1 : 0)
                 .scaleEffect(scrollButtonVisible ? 1 : 0.85)
@@ -847,31 +865,27 @@ struct ChatView: View {
                 .accessibilityHidden(!scrollButtonVisible)
                 .accessibilityLabel("Jump to latest message")
             }
-            .refreshable {
+            .shimmerRefreshable {
                 await sessionStore.loadThread(id: sessionID, force: true)
             }
             .onAppear {
                 visibleHistoryCount = effectiveVisibleCount
-                if focusPendingMessageIfPossible(proxy: proxy, entry: entry, grouped: grouped) {
-                    revealTranscript(afterInitialScroll: true)
-                } else if shouldOpenAtBottom {
-                    scrollToBottom(proxy, animated: false, retry: true)
-                    revealTranscript(afterInitialScroll: true)
-                } else {
-                    revealTranscript(afterInitialScroll: false)
-                }
+                focusPendingMessageIfPossible(proxy: proxy, entry: entry, grouped: grouped)
             }
             .onChange(of: grouped) { _, isGrouped in
                 visibleHistoryCount = isGrouped ? initialVisibleTurns : initialVisibleItems
-                if shouldOpenAtBottom {
-                    scrollToBottom(proxy, animated: false, retry: true)
-                }
             }
             .onChange(of: historyCount) { oldCount, nextCount in
-                if nextCount > oldCount && !transcriptNearBottom && !findActive {
+                if nextCount > oldCount && (historyPrependAnchor != nil || (!transcriptScrollPolicy.isFollowing && !findActive)) {
                     visibleHistoryCount = min(nextCount, visibleHistoryCount + (nextCount - oldCount))
                 } else {
                     visibleHistoryCount = min(nextCount, max(visibleHistoryCount, baselineVisibleHistory))
+                }
+                if let anchorID = historyPrependAnchor, !sessionStore.loadingEarlierMessages.contains(sessionID) {
+                    historyPrependAnchor = nil
+                    DispatchQueue.main.async {
+                        proxy.scrollTo(anchorID, anchor: .top)
+                    }
                 }
                 focusPendingMessageIfPossible(proxy: proxy, entry: entry, grouped: grouped)
             }
@@ -881,14 +895,14 @@ struct ChatView: View {
             // way — re-anchor the active match in view.
             .onChange(of: activeMatchID) { _, id in
                 guard let id else { return }
-                showScrollToBottom = false
+                transcriptScrollPolicy.stopFollowing()
                 withAnimation(.easeOut(duration: 0.18)) {
                     proxy.scrollTo(id, anchor: .center)
                 }
             }
             .onChange(of: activeFindIndex) { _, _ in
                 guard let id = activeMatchID else { return }
-                showScrollToBottom = false
+                transcriptScrollPolicy.stopFollowing()
                 withAnimation(.easeOut(duration: 0.18)) {
                     proxy.scrollTo(id, anchor: .center)
                 }
@@ -898,18 +912,7 @@ struct ChatView: View {
             }
             .onChange(of: contentVersion) { _, _ in
                 guard !findActive else { return }
-                if focusPendingMessageIfPossible(proxy: proxy, entry: entry, grouped: grouped) {
-                    return
-                }
-                if shouldOpenAtBottom {
-                    if transcriptNearBottom {
-                        scrollToBottom(proxy, animated: true)
-                    } else {
-                        showScrollToBottom = true
-                    }
-                } else if !transcriptNearBottom {
-                    showScrollToBottom = true
-                }
+                focusPendingMessageIfPossible(proxy: proxy, entry: entry, grouped: grouped)
             }
         }
     }
@@ -918,34 +921,28 @@ struct ChatView: View {
         liveTurn != nil && !groupTurns
     }
 
-    private func timelineMessages(for detail: ThreadDetail) -> [ChatMessage] {
-        guard groupTurns,
-              let liveTurn,
-              detail.messages.last(where: { $0.role == "user" })?.content.trimmed != liveTurn.user.trimmed
-        else { return detail.messages }
-        return detail.messages + [liveTurn.syntheticUserMessage(after: detail.messages.last?.seq)]
-    }
-
     private func timelineRequest(for detail: ThreadDetail?) -> ChatTimelineRequest? {
         guard let detail else { return nil }
-        let includeLiveEvents = preparedTimelineEntry?.signature.sessionID == sessionID && running
+        let includeLiveEvents = preparedTimelineEntry?.signature.sessionID == sessionID && runPolicy.showsCurrentWork
         let liveEvents = includeLiveEvents ? streams.events(for: sessionID) : []
-        let renderedMessages = timelineMessages(for: detail)
-        let liveTurnRevision = streams.liveTurnRevision(for: sessionID)
-        let syntheticMessageRevision = renderedMessages.count == detail.messages.count ? 0 : liveTurnRevision
+        let liveInput = LiveTurnReconciler.reconcile(
+            messages: detail.messages,
+            liveTurn: liveTurn,
+            grouped: groupTurns
+        )
         let signature = ChatTimelineSignature(
             sessionID: sessionID,
             detailRevision: detailRevision,
             liveEventRevision: includeLiveEvents ? streams.liveEventRevision(for: sessionID) : 0,
-            syntheticMessageRevision: syntheticMessageRevision,
-            renderedMessageCount: renderedMessages.count
+            syntheticUserSignature: liveInput.syntheticUserSignature
         )
         return ChatTimelineRequest(
             signature: signature,
-            messages: renderedMessages,
+            messages: liveInput.messages,
             detail: detail,
             liveEvents: liveEvents,
-            sessionID: sessionID
+            sessionID: sessionID,
+            showsSeparateLiveUser: liveInput.showsSeparateUser
         )
     }
 
@@ -954,9 +951,6 @@ struct ChatView: View {
               let entry = preparedTimelineEntry,
               entry.signature.sessionID == request.sessionID
         else { return nil }
-        if entry.signature == request.signature {
-            return entry
-        }
         return entry
     }
 
@@ -1015,20 +1009,21 @@ struct ChatView: View {
         return visibleItems.first?.id
     }
 
-    private var transcriptBottomPadding: CGFloat {
-        // `safeAreaBar(.bottom)` already reserves the composer height. Extra
-        // padding after the bottom marker creates a reachable empty region.
-        0
-    }
-
     private func cachedFindMatches(in entry: ChatTimelineEntry, query: String) -> [FindMatch] {
         timelineCache.findMatches(entry: entry, query: query, groupTurns: groupTurns)
     }
 
-    private func liveFindMatches(liveTurn: LiveTurn?, query: String) -> [FindMatch] {
+    private func liveFindMatches(
+        liveTurn: LiveTurn?,
+        query: String,
+        includeUser: Bool
+    ) -> [FindMatch] {
         let needle = query.trimmed
         guard !needle.isEmpty, let liveTurn else { return [] }
-        return FindMatcher.matches(id: liveUserFindID, text: liveTurn.userSearchableText, needle: needle) +
+        let userMatches = includeUser
+            ? FindMatcher.matches(id: liveUserFindID, text: liveTurn.userSearchableText, needle: needle)
+            : []
+        return userMatches +
             FindMatcher.matches(id: liveAssistantFindID, text: liveTurn.assistantSearchableText, needle: needle)
     }
 
@@ -1042,35 +1037,15 @@ struct ChatView: View {
         return ((activeFindIndex % matchCount) + matchCount) % matchCount
     }
 
-    private func scrollToBottom(_ proxy: ScrollViewProxy, animated: Bool, retry: Bool = false) {
+    private func scrollToTranscriptBottom() {
+        transcriptScrollPolicy.resumeFollowing()
         let action = {
-            proxy.scrollTo(bottomAnchorID, anchor: .bottom)
+            transcriptScrollPosition.scrollTo(edge: .bottom)
         }
-        if animated {
+        if !reduceMotion {
             withAnimation(.easeOut(duration: 0.22), action)
         } else {
             action()
-        }
-        if retry {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: action)
-        }
-    }
-
-    /// Reveal the transcript once the initial scroll-to-bottom has settled (just
-    /// after the `scrollToBottom` retry), so the first paint is already at the
-    /// bottom rather than flashing the top and visibly jumping down. Keep this
-    /// instant: an entrance fade makes opening threads feel slower.
-    private func revealTranscript(afterInitialScroll: Bool) {
-        guard !transcriptReady else { return }
-        guard afterInitialScroll else {
-            transcriptReady = true
-            return
-        }
-        let target = sessionID
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-            // Ignore a stale reveal from a thread we've since navigated away from.
-            guard sessionID == target, !transcriptReady else { return }
-            transcriptReady = true
         }
     }
 
@@ -1107,7 +1082,7 @@ struct ChatView: View {
         highlightedMessageSeq = request.seq
         highlightedMessageToken = token
         transcriptNearBottom = false
-        showScrollToBottom = true
+        transcriptScrollPolicy.stopFollowing()
 
         DispatchQueue.main.async {
             withAnimation(.easeOut(duration: 0.18)) {
@@ -1133,7 +1108,8 @@ struct ChatView: View {
         timeline: TimelineBuild,
         active: Bool = false,
         findState: FindMatchState = .none,
-        activeFindMatch: FindMatch? = nil
+        activeFindMatch: FindMatch? = nil,
+        itemActions: TimelineItemActions = .none
     ) -> some View {
         switch item {
         case let .message(message):
@@ -1157,7 +1133,8 @@ struct ChatView: View {
                 onOpenSession: { navigation.selectSession($0) },
                 onOpenFileReference: openFileReference,
                 onOpenWebURL: openPreviewURL,
-                onArtifactPrompt: sendArtifactPrompt
+                onArtifactPrompt: sendArtifactPrompt,
+                errorAction: itemActions.errorAction(for: item.id)
             )
             .modifier(FindMatchHighlight(state: findState))
         }
@@ -1171,7 +1148,8 @@ struct ChatView: View {
         active: Bool,
         findActive: Bool,
         findMatches: Set<String>,
-        activeFindMatch: FindMatch?
+        activeFindMatch: FindMatch?,
+        itemActions: TimelineItemActions
     ) -> some View {
         let activeMatchID = activeFindMatch?.id
         let allSections = entry.sections(for: turn, active: active)
@@ -1193,7 +1171,8 @@ struct ChatView: View {
                         timeline: timeline,
                         active: active,
                         findState: findState(for: item.id, matches: findMatches, activeID: activeMatchID),
-                        activeFindMatch: activeFindMatch
+                        activeFindMatch: activeFindMatch,
+                        itemActions: itemActions
                     )
                         .id(item.id)
                 case let .work(items, duration, _):
@@ -1210,7 +1189,8 @@ struct ChatView: View {
                         onOpenSession: { navigation.selectSession($0) },
                         onOpenFileReference: openFileReference,
                         onOpenWebURL: openPreviewURL,
-                        onArtifactPrompt: sendArtifactPrompt
+                        onArtifactPrompt: sendArtifactPrompt,
+                        itemActions: itemActions
                     )
                     .id(section.id)
                 }
@@ -1267,923 +1247,26 @@ struct ChatView: View {
         return context.isEmpty ? nil : context
     }
 
-}
-
-private struct ArchivedHeaderBadge: View {
-    var body: some View {
-        Label {
-            Text("archived")
-                .lineLimit(1)
-        } icon: {
-            Image(systemName: "archivebox")
-                .font(.jazSystem(9, weight: .semibold))
-        }
-        .font(JazFont.mono(10, weight: .medium))
-        .foregroundStyle(JazTheme.ink2)
-        .padding(.horizontal, 6)
-        .frame(height: 20)
-        .background(Capsule().fill(JazTheme.surface2))
-        .accessibilityLabel("Archived thread")
-    }
-}
-
-private struct ArchivedThreadDock: View {
-    var error: String?
-    var restoring: Bool
-    var onRestore: () -> Void
-    var onDismissError: () -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .center, spacing: 10) {
-                Image(systemName: "archivebox")
-                    .font(.jazSystem(14, weight: .semibold))
-                    .foregroundStyle(JazTheme.primary)
-                    .frame(width: 32, height: 32)
-                    .background(Circle().fill(JazTheme.primarySoft))
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Archived thread")
-                        .font(JazFont.ui(13, weight: .semibold))
-                        .foregroundStyle(JazTheme.ink)
-                    Text("Restore it to continue the conversation.")
-                        .font(JazFont.ui(12))
-                        .foregroundStyle(JazTheme.ink3)
-                        .lineLimit(2)
-                }
-
-                Spacer(minLength: 10)
-
-                Button(action: onRestore) {
-                    HStack(spacing: 7) {
-                        if restoring {
-                            ProgressView()
-                                .controlSize(.small)
-                                .tint(JazTheme.onPrimary)
-                        } else {
-                            Image(systemName: "arrow.uturn.backward")
-                                .font(.jazSystem(12, weight: .semibold))
-                        }
-                        Text(restoring ? "Restoring" : "Restore")
-                    }
-                    .font(JazFont.ui(12, weight: .semibold))
-                    .foregroundStyle(JazTheme.onPrimary)
-                    .padding(.horizontal, 12)
-                    .frame(minHeight: 40)
-                    .background(Capsule().fill(restoring ? JazTheme.primary.opacity(0.72) : JazTheme.primary))
-                }
-                .buttonStyle(PressableButtonStyle())
-                .disabled(restoring)
-                .accessibilityLabel(restoring ? "Restoring archived thread" : "Restore archived thread")
-            }
-
-            if let error, !error.isEmpty {
-                HStack(spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.jazSystem(12, weight: .semibold))
-                        .foregroundStyle(JazTheme.danger)
-                    Text(error)
-                        .font(JazFont.ui(12))
-                        .foregroundStyle(JazTheme.ink2)
-                        .lineLimit(2)
-                    Spacer(minLength: 8)
-                    Button(action: onDismissError) {
-                        Image(systemName: "xmark")
-                            .font(.jazSystem(10, weight: .bold))
-                            .foregroundStyle(JazTheme.ink3)
-                            .frame(width: 40, height: 40)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Dismiss restore error")
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-                .background(
-                    RoundedRectangle(cornerRadius: JazTheme.radiusCard, style: .continuous)
-                        .fill(JazTheme.dangerSoft)
-                )
-            }
-        }
-        .padding(12)
-        .background(
-            RoundedRectangle(cornerRadius: JazTheme.radiusPanel, style: .continuous)
-                .fill(JazTheme.surface)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: JazTheme.radiusPanel, style: .continuous)
-                .strokeBorder(JazTheme.borderDim, lineWidth: 0.5)
-        )
-        .accessibilityElement(children: .contain)
-    }
-}
-
-private struct PlanDecisionDockCard: View {
-    @Environment(StreamCoordinator.self) private var streams
-
-    var surface: PlanSurface
-    var currentSessionID: String
-
-    @State private var clarifying = false
-    @State private var clarification = ""
-    @State private var pending = false
-    @State private var error: String?
-    @FocusState private var clarificationFocused: Bool
-
-    private var approvalSessionID: String? {
-        let id = surface.approvalSessionID?.trimmed ?? ""
-        return id.isEmpty ? nil : id
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Image(systemName: "list.bullet.clipboard")
-                    .font(.jazSystem(13, weight: .semibold))
-                    .foregroundStyle(JazTheme.primary)
-                    .frame(width: 22, height: 22)
-                    .background(Circle().fill(JazTheme.primarySoft))
-
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Implement this plan?")
-                        .font(JazFont.ui(14, weight: .semibold))
-                        .foregroundStyle(JazTheme.ink)
-                    Text(planSummary)
-                        .font(JazFont.ui(12))
-                        .foregroundStyle(JazTheme.ink3)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 8)
-            }
-
-            Button {
-                Task { await sendApproval() }
-            } label: {
-                HStack(spacing: 8) {
-                    if pending && !clarifying {
-                        ProgressView()
-                            .controlSize(.small)
-                            .tint(JazTheme.primary)
-                    } else {
-                        Image(systemName: "checkmark")
-                            .font(.jazSystem(12, weight: .bold))
-                            .foregroundStyle(JazTheme.primary)
-                    }
-                    Text(pending && !clarifying ? "Starting implementation..." : "Yes, implement this plan")
-                        .font(JazFont.ui(13, weight: .semibold))
-                        .foregroundStyle(JazTheme.ink)
-                    Spacer()
-                }
-                .padding(.horizontal, 12)
-                .frame(minHeight: 40)
-                .background(Capsule().fill(JazTheme.bg))
-            }
-            .buttonStyle(PressableButtonStyle())
-            .disabled(pending || approvalSessionID == nil)
-
-            if clarifying {
-                HStack(spacing: 8) {
-                    TextField("What should change in this plan?", text: $clarification)
-                        .font(JazFont.ui(13))
-                        .textFieldStyle(.plain)
-                        .focused($clarificationFocused)
-                        .submitLabel(.send)
-                        .onSubmit {
-                            Task { await sendClarification() }
-                        }
-
-                    Button {
-                        Task { await sendClarification() }
-                    } label: {
-                        if pending {
-                            ProgressView()
-                                .controlSize(.small)
-                                .tint(JazTheme.onPrimary)
-                                .frame(width: 40, height: 40)
-                        } else {
-                            Image(systemName: "arrow.up")
-                                .font(.jazSystem(12, weight: .bold))
-                                .foregroundStyle(canSendClarification ? JazTheme.onPrimary : JazTheme.ink3)
-                                .frame(width: 40, height: 40)
-                        }
-                    }
-                    .buttonStyle(.plain)
-                    .background(Circle().fill(canSendClarification ? JazTheme.primary : JazTheme.surface3))
-                    .disabled(!canSendClarification || pending)
-                }
-                .padding(.leading, 13)
-                .padding(.trailing, 3)
-                .frame(minHeight: 40)
-                .background(Capsule().fill(JazTheme.bg))
-                .onAppear {
-                    clarificationFocused = true
-                }
-            } else {
-                Button {
-                    withAnimation(.easeOut(duration: 0.16)) {
-                        clarifying = true
-                    }
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "text.bubble")
-                            .font(.jazSystem(12, weight: .semibold))
-                            .foregroundStyle(JazTheme.ink3)
-                        Text("Ask for changes")
-                            .font(JazFont.ui(13, weight: .semibold))
-                            .foregroundStyle(JazTheme.ink2)
-                        Spacer()
-                    }
-                    .padding(.horizontal, 12)
-                    .frame(minHeight: 40)
-                }
-                .buttonStyle(PressableButtonStyle())
-                .disabled(pending)
-            }
-
-            if let error {
-                Text(error)
-                    .font(JazFont.ui(12))
-                    .foregroundStyle(JazTheme.danger)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .padding(10)
-        .jazPanelBackground(cornerRadius: JazTheme.radiusCard)
-    }
-
-    private var planSummary: String {
-        let count = surface.entries.count
-        if count == 0 { return "Plan waiting for approval" }
-        if count == 1 { return "1 step waiting for approval" }
-        return "\(count) steps waiting for approval"
-    }
-
-    private var canSendClarification: Bool {
-        !clarification.trimmed.isEmpty && approvalSessionID != nil
-    }
-
-    private func sendApproval() async {
-        guard let approvalSessionID else { return }
-        pending = true
-        error = nil
-        do {
-            if let requestID = surface.approvalRequestID, let optionID = surface.approveOptionID {
-                try await streams.answer(
-                    sessionID: approvalSessionID,
-                    request: InteractiveResponseRequest(
-                        requestID: requestID,
-                        optionID: optionID,
-                        text: nil,
-                        planRequested: nil,
-                        parentVisible: approvalSessionID != currentSessionID,
-                        answers: nil
-                    )
-                )
-            } else {
-                try await streams.sendFallback(
-                    sessionID: approvalSessionID,
-                    text: "Implement the plan.",
-                    parentVisible: approvalSessionID != currentSessionID
-                )
-            }
-        } catch {
-            self.error = error.localizedDescription
-        }
-        pending = false
-    }
-
-    private func sendClarification() async {
-        guard let approvalSessionID, canSendClarification else { return }
-        let text = clarification.trimmed
-        pending = true
-        error = nil
-        do {
-            if let requestID = surface.approvalRequestID {
-                try await streams.answer(
-                    sessionID: approvalSessionID,
-                    request: InteractiveResponseRequest(
-                        requestID: requestID,
-                        optionID: surface.clarifyOptionID,
-                        text: text,
-                        planRequested: true,
-                        parentVisible: approvalSessionID != currentSessionID,
-                        answers: nil
-                    )
-                )
-            } else {
-                try await streams.sendFallback(
-                    sessionID: approvalSessionID,
-                    text: text,
-                    planRequested: true,
-                    parentVisible: approvalSessionID != currentSessionID
-                )
-            }
-            clarification = ""
-            clarifying = false
-        } catch {
-            self.error = error.localizedDescription
-        }
-        pending = false
-    }
-}
-
-private extension LiveTurn {
-    var userSearchableText: String {
-        let attachmentText = attachments.map { attachment in
-            let detail = attachment.uploading ? "Uploading" : attachment.size.map(liveAttachmentSizeLabel) ?? ""
-            return [
-                attachment.name,
-                detail
-            ]
-                .map(\.trimmed)
-                .filter { !$0.isEmpty }
-                .joined(separator: " ")
-        }
-        return ([user] + attachmentText)
-            .filter { !$0.trimmed.isEmpty }
-            .joined(separator: " ")
-    }
-
-    var assistantSearchableText: String {
-        let toolText = tools
-            .filter { !ToolRendering.isHiddenToolName($0.name) }
-            .map { tool in
-                ToolRendering.visibleToolSearchableText(
-                    name: tool.name,
-                    arguments: tool.arguments,
-                    result: tool.result,
-                    pending: tool.result == nil
-                )
-        }
-        return ([reasoning, assistant].compactMap { $0 } + toolText + [error].compactMap { $0 })
-            .filter { !$0.trimmed.isEmpty }
-            .joined(separator: " ")
-    }
-
-    func syntheticUserMessage(after lastSequence: Int?) -> ChatMessage {
-        let textBlock = MessageBlock(
-            type: "text",
-            text: user,
-            id: "live-user-text",
-            name: nil,
-            uri: nil,
-            mimeType: nil,
-            size: nil,
-            serverPath: nil,
-            inputJSON: nil,
-            result: nil
-        )
-        let attachmentBlocks = attachments.map { attachment in
-            MessageBlock(
-                type: "attachment",
-                text: nil,
-                id: attachment.id,
-                name: attachment.name,
-                uri: attachment.uri,
-                mimeType: attachment.mimeType,
-                size: attachment.size,
-                serverPath: attachment.serverPath,
-                inputJSON: nil,
-                result: nil
-            )
-        }
-        return ChatMessage(
-            seq: (lastSequence ?? 0) + 1_000_000,
-            role: "user",
-            content: user,
-            reasoning: nil,
-            blocks: [textBlock] + attachmentBlocks,
-            createdAt: ISODate.format(at)
-        )
-    }
-}
-
-private struct SessionLivenessIndicator: View {
-    var session: JazSession
-    var running: Bool
-    var updatedAtDate: Date?
-    var lastActivityDate: Date?
-
-    private var agentName: String {
-        displayAgentName(session.runtimeRef?.agent ?? session.runtime)
-    }
-
-    var body: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { timeline in
-            let signal = SessionLiveness.signal(
-                running: running,
-                updatedAtDate: updatedAtDate,
-                lastActivityDate: lastActivityDate,
-                now: timeline.date
-            )
-            if signal.isVisible {
-                HStack(spacing: 5) {
-                    if signal.isStale {
-                        Image(systemName: "exclamationmark.circle")
-                            .font(.jazSystem(12, weight: .medium))
-                    } else {
-                        ProgressView()
-                            .controlSize(.mini)
-                            .tint(JazTheme.running)
-                    }
-                    Text(signal.isStale ? "\(agentName) is still marked running" : "\(agentName) is working")
-                        .lineLimit(1)
-                    Text(SessionLiveness.detailText(for: signal))
-                        .font(JazFont.mono(11))
-                        .lineLimit(1)
-                        .monospacedDigit()
-                }
-                .font(JazFont.ui(12))
-                .foregroundStyle(signal.isStale ? JazTheme.danger : JazTheme.ink3)
-                .accessibilityElement(children: .combine)
-            }
-        }
-    }
-}
-
-private struct SessionLivenessTail: View {
-    var session: JazSession
-    var updatedAtDate: Date?
-    var lastActivityDate: Date?
-
-    var body: some View {
-        HStack {
-            SessionLivenessIndicator(
-                session: session,
-                running: true,
-                updatedAtDate: updatedAtDate,
-                lastActivityDate: lastActivityDate
-            )
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .frame(maxWidth: 720, alignment: .leading)
-        .accessibilityElement(children: .combine)
-    }
-}
-
-private func displayAgentName(_ value: String?) -> String {
-    let slug = (value ?? "").trimmed
-    if slug.isEmpty { return "Agent" }
-    switch slug.lowercased().replacingOccurrences(of: "-", with: "_") {
-    case "codex":
-        return "Codex"
-    case "claude":
-        return "Claude"
-    case "grok":
-        return "Grok"
-    default:
-        return slug
-            .split { $0 == "_" || $0 == "-" || $0 == " " }
-            .map { part in
-                part.prefix(1).uppercased() + part.dropFirst()
-            }
-            .joined(separator: " ")
-    }
-}
-
-private struct TokenUsageButton: View {
-    var session: JazSession
-    var usage: Usage
-    @State private var open = false
-
-    private var summary: UsageSummary {
-        UsageSummary(usage: usage, session: session)
-    }
-
-    var body: some View {
-        Button {
-            open.toggle()
-        } label: {
-            Image(systemName: "chart.bar.xaxis")
-                .font(.jazSystem(14, weight: .medium))
-                .foregroundStyle(open ? JazTheme.primary : JazTheme.ink3)
-                .frame(width: 40, height: 40)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Token usage")
-        .popover(isPresented: $open, arrowEdge: .top) {
-            TokenUsagePopover(summary: summary)
-                .presentationCompactAdaptation(.popover)
-        }
-    }
-}
-
-private struct TokenUsagePopover: View {
-    var summary: UsageSummary
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            TokenUsageRow(label: "Input", value: formatTokens(summary.input))
-            TokenUsageRow(label: "Output", value: formatTokens(summary.output))
-            TokenUsageRow(label: "Cached", value: formatTokens(summary.cached))
-            if summary.cacheWrite > 0 {
-                TokenUsageRow(label: "Cache write", value: formatTokens(summary.cacheWrite))
-            }
-            if summary.reasoning > 0 {
-                TokenUsageRow(label: "Reasoning", value: formatTokens(summary.reasoning))
-            }
-            if summary.context > 0 {
-                Divider().overlay(JazTheme.borderDim)
-                TokenUsageRow(label: "Context", value: summary.contextLabel)
-                if let percent = summary.contextPercent {
-                    HStack(spacing: 8) {
-                        ProgressView(value: percent, total: 1)
-                            .tint(JazTheme.primary)
-                        Text("\(Int((percent * 100).rounded()))%")
-                            .font(JazFont.mono(10, weight: .medium))
-                            .foregroundStyle(JazTheme.ink3)
-                            .monospacedDigit()
-                    }
-                }
-            }
-        }
-        .padding(12)
-        .frame(width: 220)
-        .background(JazTheme.surface)
-    }
-}
-
-private struct TokenUsageRow: View {
-    var label: String
-    var value: String
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 14) {
-            Text(label)
-                .font(JazFont.ui(12))
-                .foregroundStyle(JazTheme.ink2)
-            Spacer(minLength: 12)
-            Text(value)
-                .font(JazFont.mono(12, weight: .semibold))
-                .foregroundStyle(JazTheme.ink)
-                .monospacedDigit()
-        }
-    }
-}
-
-private enum FindMatchState: Equatable {
-    case none
-    case passive
-    case active
-}
-
-private struct FindMatchHighlight: ViewModifier {
-    var state: FindMatchState
-
-    func body(content: Content) -> some View {
-        content
-            .background {
-                if state != .none {
-                    RoundedRectangle(cornerRadius: JazTheme.radiusCard, style: .continuous)
-                        .fill(fill)
-                        .padding(-6)
-                }
-            }
-            .overlay {
-                if state != .none {
-                    RoundedRectangle(cornerRadius: JazTheme.radiusCard, style: .continuous)
-                        .strokeBorder(stroke, lineWidth: state == .active ? 1.25 : 0.75)
-                        .padding(-6)
-                }
-            }
-            .animation(.easeOut(duration: 0.16), value: state)
-    }
-
-    private var fill: Color {
-        switch state {
-        case .none: .clear
-        case .passive: JazTheme.accentSoft.opacity(0.42)
-        case .active: JazTheme.primarySoft.opacity(0.78)
-        }
-    }
-
-    private var stroke: Color {
-        switch state {
-        case .none: .clear
-        case .passive: JazTheme.accent.opacity(0.24)
-        case .active: JazTheme.primary.opacity(0.58)
-        }
-    }
-}
-
-private struct MessageFocusHighlight: ViewModifier {
-    var active: Bool
-
-    func body(content: Content) -> some View {
-        content
-            .overlay {
-                if active {
-                    RoundedRectangle(cornerRadius: JazTheme.radiusCard, style: .continuous)
-                        .strokeBorder(JazTheme.primary.opacity(0.55), lineWidth: 1.25)
-                        .padding(-7)
-                }
-            }
-            .background {
-                if active {
-                    RoundedRectangle(cornerRadius: JazTheme.radiusCard, style: .continuous)
-                        .fill(JazTheme.primarySoft.opacity(0.52))
-                        .padding(-7)
-                        .shadow(color: JazTheme.primary.opacity(0.14), radius: 10, y: 4)
-                }
-            }
-            .animation(.easeOut(duration: 0.18), value: active)
-    }
-}
-
-private struct EarlierHistoryButton: View {
-    var hiddenCount: Int
-    var unit: String
-    var action: () -> Void
-
-    var body: some View {
-        if hiddenCount > 0 {
-            HStack {
-                Spacer()
-                Button(action: action) {
-                    Label("Earlier history", systemImage: "chevron.up")
-                        .font(JazFont.ui(12, weight: .semibold))
-                        .foregroundStyle(JazTheme.ink2)
-                        .padding(.horizontal, 12)
-                        .frame(minHeight: 40)
-                        .background(Capsule().fill(JazTheme.bg))
-                        .overlay(Capsule().strokeBorder(JazTheme.border, lineWidth: 0.5))
-                }
-                .buttonStyle(PressableButtonStyle())
-                .accessibilityHint("\(hiddenCount) earlier \(unit)")
-                Spacer()
-            }
-        }
-    }
-}
-
-private struct WorkSectionView: View {
-    var items: [TimelineItem]
-    var duration: TimeInterval
-    var timeline: TimelineBuild
-    var currentSessionID: String
-    var active = false
-    var forceOpen = false
-    var findQuery = ""
-    var findMatches: Set<String> = []
-    var activeFindMatch: FindMatch?
-    var onOpenSession: (String) -> Void = { _ in }
-    var onOpenFileReference: (FileReference) -> Void = { _ in }
-    var onOpenWebURL: (URL) -> Void = { _ in }
-    var onArtifactPrompt: (String) -> Void = { _ in }
-
-    @State private var open = false
-
-    private var effectiveOpen: Bool {
-        open || forceOpen
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Button {
-                withAnimation(.easeOut(duration: 0.16)) { open.toggle() }
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "chevron.right")
-                        .font(.jazSystem(10, weight: .bold))
-                        .rotationEffect(.degrees(effectiveOpen ? 90 : 0))
-                    Text("Worked for \(formatDuration(duration))")
-                        .font(JazFont.ui(12, weight: .medium))
-                }
-                .foregroundStyle(JazTheme.ink3)
-                .padding(.horizontal, 4)
-                .frame(minHeight: 40)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(effectiveOpen ? "Collapse work details" : "Expand work details")
-
-            if effectiveOpen {
-                LazyVStack(alignment: .leading, spacing: 14) {
-                    ForEach(items) { item in
-                        switch item {
-                        case let .message(message):
-                            MessageBubble(
-                                message: message,
-                                sessionID: currentSessionID,
-                                findHighlight: textFindHighlight(for: findState(for: item.id), itemID: item.id),
-                                onOpenFileReference: onOpenFileReference,
-                                onOpenWebURL: onOpenWebURL,
-                                onArtifactPrompt: onArtifactPrompt
-                            )
-                            .modifier(FindMatchHighlight(state: findState(for: item.id)))
-                                .id(item.id)
-                        case .event, .tools:
-                            EventRow(
-                                item: item,
-                                timeline: timeline,
-                                currentSessionID: currentSessionID,
-                                active: active,
-                                findHighlight: textFindHighlight(for: findState(for: item.id), itemID: item.id),
-                                onOpenSession: onOpenSession,
-                                onOpenFileReference: onOpenFileReference,
-                                onOpenWebURL: onOpenWebURL,
-                                onArtifactPrompt: onArtifactPrompt
-                            )
-                            .modifier(FindMatchHighlight(state: findState(for: item.id)))
-                                .id(item.id)
-                        }
-                    }
-                }
-                .transition(.opacity)
-            }
-        }
-    }
-
-    private func formatDuration(_ seconds: TimeInterval) -> String {
-        let totalSeconds = max(1, Int(seconds.rounded()))
-        let hours = totalSeconds / 3600
-        let minutes = (totalSeconds % 3600) / 60
-        let remainingSeconds = totalSeconds % 60
-        if hours > 0 { return "\(hours)h \(minutes)m" }
-        if minutes > 0 { return "\(minutes)m \(remainingSeconds)s" }
-        return "\(remainingSeconds)s"
-    }
-
-    private func findState(for id: String) -> FindMatchState {
-        guard findMatches.contains(id) else { return .none }
-        return id == activeFindMatch?.id ? .active : .passive
-    }
-
-    private func textFindHighlight(for state: FindMatchState, itemID: String) -> TextFindHighlight? {
-        let query = findQuery.trimmed
-        guard state != .none, !query.isEmpty else { return nil }
-        let activeOccurrence = state == .active && activeFindMatch?.id == itemID ? activeFindMatch?.occurrence : nil
-        return TextFindHighlight(query: query, active: state == .active, activeOccurrence: activeOccurrence)
-    }
-}
-
-private struct EmptyThreadView: View {
-    var body: some View {
-        VStack(spacing: 10) {
-            Image(systemName: "bubble.left")
-                .font(.jazSystem(24, weight: .medium))
-                .foregroundStyle(JazTheme.ink3)
-            Text("No messages yet")
-                .font(JazFont.ui(14, weight: .semibold))
-                .foregroundStyle(JazTheme.ink)
-            Text("Use the composer below to start this thread.")
-                .font(JazFont.ui(13))
-                .foregroundStyle(JazTheme.ink3)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.top, 80)
-    }
-}
-
-private struct TimelinePreparingView: View {
-    var body: some View {
-        ProgressView()
-            .controlSize(.small)
-            .tint(JazTheme.ink3.opacity(0.72))
-            .padding(12)
-            .background(Circle().fill(JazTheme.surface2.opacity(0.56)))
-            .accessibilityLabel("Opening thread")
-            .accessibilityHidden(false)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-}
-
-private func chatElapsedMilliseconds(since start: Date) -> Int {
-    max(0, Int(Date().timeIntervalSince(start) * 1_000))
-}
-
-// MARK: - Token usage
-
-struct TokenUsageSheet: View {
-    let usage: Usage?
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    if let usage, hasAnyTokens(usage) {
-                        let input = computedInput(usage)
-                        let total = computedTotal(usage)
-                        statRow("Input", value: input)
-                        statRow("Output", value: usage.outputTokens ?? 0)
-                        if total > 0 {
-                            statRow("Total", value: total)
-                        }
-                        statRow("Cache read", value: usage.cachedInputTokens ?? 0)
-                        if let write = usage.cachedWriteTokens, write > 0 {
-                            statRow("Cache write", value: write)
-                        }
-                        if let reasoning = usage.reasoningOutputTokens, reasoning > 0 {
-                            statRow("Reasoning", value: reasoning)
-                        }
-                        if let context = usage.contextTokens, context > 0 {
-                            let window = usage.contextWindowTokens
-                            VStack(alignment: .leading, spacing: 8) {
-                                HStack {
-                                    Text("Latest context")
-                                        .font(JazFont.ui(13))
-                                        .foregroundStyle(JazTheme.ink2)
-                                    Spacer()
-                                    if let window {
-                                        Text("\(formatTokens(context)) / \(formatTokens(window))")
-                                            .font(JazFont.mono(12))
-                                            .foregroundStyle(JazTheme.ink)
-                                    } else {
-                                        Text(formatTokens(context))
-                                            .font(JazFont.mono(12))
-                                            .foregroundStyle(JazTheme.ink)
-                                    }
-                                }
-                                if let window, window > 0 {
-                                    let pct = min(100, max(0, Int(round(Double(context) / Double(window) * 100))))
-                                    HStack(spacing: 8) {
-                                        GeometryReader { proxy in
-                                            ZStack(alignment: .leading) {
-                                                Capsule().fill(JazTheme.surface2)
-                                                Capsule()
-                                                    .fill(JazTheme.primary)
-                                                    .frame(width: proxy.size.width * Double(pct) / 100)
-                                            }
-                                        }
-                                        .frame(height: 4)
-                                        Text("\(pct)%")
-                                            .font(JazFont.mono(11))
-                                            .foregroundStyle(JazTheme.ink3)
-                                            .monospacedDigit()
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        VStack(spacing: 8) {
-                            Image(systemName: "chart.bar")
-                                .font(.jazSystem(22))
-                                .foregroundStyle(JazTheme.ink3)
-                            Text("No usage yet")
-                                .font(JazFont.ui(14, weight: .semibold))
-                                .foregroundStyle(JazTheme.ink)
-                            Text("Send a message to record token usage for this thread.")
-                                .font(JazFont.ui(12))
-                                .foregroundStyle(JazTheme.ink3)
-                                .multilineTextAlignment(.center)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 40)
-                    }
-                }
-                .padding(20)
-            }
-            .background(JazTheme.bg.ignoresSafeArea())
-            .navigationTitle("Token usage")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") { dismiss() }
-                        .font(JazFont.ui(14, weight: .medium))
-                }
-            }
-        }
-    }
-
-    private func statRow(_ label: String, value: Int) -> some View {
-        HStack {
-            Text(label)
-                .font(JazFont.ui(13))
-                .foregroundStyle(JazTheme.ink2)
-            Spacer()
-            Text(formatTokens(value))
-                .font(JazFont.mono(12))
-                .foregroundStyle(JazTheme.ink)
-        }
-    }
-
-    private func hasAnyTokens(_ usage: Usage) -> Bool {
-        (usage.inputTokens ?? 0) +
-            (usage.outputTokens ?? 0) +
-            (usage.totalTokens ?? 0) +
-            (usage.cachedInputTokens ?? 0) +
-            (usage.cachedWriteTokens ?? 0) +
-            (usage.reasoningOutputTokens ?? 0) +
-            (usage.contextTokens ?? 0) > 0
-    }
-
-    // Net "fresh input" excludes the cache lines that show up in their own
-    // rows below — otherwise we'd double-count.
-    private func computedInput(_ usage: Usage) -> Int {
-        max(
-            0,
-            (usage.inputTokens ?? 0)
-                - (usage.cachedInputTokens ?? 0)
-                - (usage.cachedWriteTokens ?? 0)
+    private func continueFromErrorAction(timeline: TimelineBuild) -> ErrorNoticeAction? {
+        guard !isArchived,
+              runPolicy.allowsErrorRecovery,
+              liveTurn == nil,
+              timeline.pendingPermissionIDs.isEmpty
+        else { return nil }
+        return ErrorNoticeAction(
+            label: "Continue",
+            systemImage: "play.fill",
+            accessibilityHint: "Continues this thread after the error",
+            action: sendContinueFromError
         )
     }
 
-    private func computedTotal(_ usage: Usage) -> Int {
-        computedInput(usage)
-            + (usage.cachedInputTokens ?? 0)
-            + (usage.cachedWriteTokens ?? 0)
-            + (usage.outputTokens ?? 0)
+    private func trailingErrorItemID(in timeline: TimelineBuild) -> String? {
+        guard let item = (timeline.anchored.isEmpty ? timeline.items : timeline.anchored).last,
+              case let .event(event, _) = item,
+              event.acp?.error?.trimmed.isEmpty == false
+        else { return nil }
+        return item.id
     }
+
 }

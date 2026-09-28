@@ -10,20 +10,15 @@ struct NewChatView: View {
     @Environment(WorkspaceFileStore.self) private var workspaceFiles
     @Environment(SkillCatalogStore.self) private var skillCatalog
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     private let initialProjectPath: String?
 
+    @State private var configuration: NewChatConfiguration
     @State private var prompt = ""
-    @State private var selectedAgent = ""
-    @State private var selectedProjectPath: String
-    @State private var selectedModel = ""
-    @State private var selectedReasoningEffort = ""
-    @State private var worktreeRequested = false
-    @State private var runtimeInitialized = false
-    @State private var projectInitialized = false
     @State private var planRequested = false
     @State private var sending = false
-    @State private var startingVoice = false
+    @State private var pendingLaunch: NewChatLaunch?
     @State private var attachments: [AttachmentUpload] = []
     @State private var importingFiles = false
     @State private var pickingPhotos = false
@@ -41,100 +36,50 @@ struct NewChatView: View {
 
     init(initialProjectPath: String? = nil) {
         self.initialProjectPath = initialProjectPath
-        _selectedProjectPath = State(initialValue: initialProjectPath?.trimmed ?? "")
-    }
-
-    private var enabledAgents: [String] {
-        sessionStore.agentSettings?.enabledAgents ?? []
-    }
-
-    private var hasAgent: Bool {
-        !selectedAgent.isEmpty
-    }
-
-    private var selectedProject: Project? {
-        sessionStore.projects.first { $0.path == selectedProjectPath }
-    }
-
-    private var canUseWorktree: Bool {
-        selectedProject?.git == true
-    }
-
-    private var defaultModel: String {
-        guard let settings = sessionStore.agentSettings, hasAgent else { return "" }
-        return settings.acp[selectedAgent]?.model?.trimmed ?? ""
-    }
-
-    private var effectiveModel: String {
-        selectedModel.trimmed.isEmpty ? defaultModel : selectedModel.trimmed
-    }
-
-    private var modelSuggestions: [ModelSuggestion] {
-        guard hasAgent else { return [] }
-        return NewChatModelCatalog.acp(agent: selectedAgent, defaultModel: defaultModel)
-    }
-
-    private var modelLabel: String {
-        let value = effectiveModel
-        guard !value.isEmpty else { return "Default" }
-        return modelSuggestions.first { $0.value == value }?.label ?? value
-    }
-
-    private var defaultReasoningEffort: String {
-        guard let settings = sessionStore.agentSettings, hasAgent else { return "" }
-        return settings.acp[selectedAgent]?.reasoningEffort?.trimmed ?? ""
-    }
-
-    private var effectiveReasoningEffort: String {
-        selectedReasoningEffort.trimmed.isEmpty ? defaultReasoningEffort : selectedReasoningEffort.trimmed
-    }
-
-    private var reasoningEffortOptions: [ReasoningEffortOption] {
-        guard hasAgent else { return [] }
-        return sessionStore.agentSettings?.acpOptions?[selectedAgent]?.reasoningEfforts
-            ?? NewChatModelCatalog.reasoningEfforts
+        _configuration = State(initialValue: NewChatConfiguration(initialProjectPath: initialProjectPath))
     }
 
     var body: some View {
-        emptyTranscript
+        @Bindable var configuration = configuration
+        return emptyTranscript
             .jazScrollEdgeFade(top: 60)
             .background(JazTheme.bg.ignoresSafeArea())
             .navigationTitle("New chat")
             .navigationBarTitleDisplayMode(.inline)
             .safeAreaBar(edge: .bottom, spacing: 0) {
                 composerDock
-            }
+        }
         .sheet(isPresented: $projectBrowserPresented) {
-            ProjectBrowserSheet(selectedPath: $selectedProjectPath)
+            ProjectBrowserSheet(selectedPath: selectedProjectBinding)
         }
         .sheet(isPresented: $agentPickerPresented) {
-            AgentPickerSheet(agents: enabledAgents, selection: $selectedAgent)
+            AgentPickerSheet(agents: configuration.enabledAgents, selection: selectedAgentBinding)
         }
         .sheet(isPresented: $modelPickerPresented) {
             ModelPickerSheet(
-                agent: selectedAgent,
-                selectedModel: $selectedModel,
-                selectedReasoningEffort: $selectedReasoningEffort,
-                defaultModel: defaultModel,
-                suggestions: modelSuggestions,
-                reasoningOptions: reasoningEffortOptions
+                agent: configuration.selectedAgent,
+                selectedModel: $configuration.selectedModel,
+                selectedReasoningEffort: $configuration.selectedReasoningEffort,
+                defaultModel: configuration.defaultModel,
+                models: configuration.availableModels,
+                reasoningOptions: configuration.reasoningEffortOptions
             )
         }
         .onAppear {
             restorePromptDraft()
+            reconcileConfiguration()
         }
         .task {
             await sessionStore.loadMetadata()
-            applyDefaults()
+            reconcileConfiguration()
         }
-        .onChange(of: sessionStore.agentSettings?.enabledAgents ?? []) { _, _ in applyDefaults() }
-        .onChange(of: sessionStore.projects) { _, _ in applyDefaults() }
-        .onChange(of: selectedAgent) { _, _ in
-            selectedModel = ""
-            selectedReasoningEffort = ""
-        }
-        .onChange(of: selectedProjectPath) { _, _ in
-            if !canUseWorktree { worktreeRequested = false }
+        .onChange(of: sessionStore.agentSettings) { _, _ in reconcileConfiguration() }
+        .onChange(of: sessionStore.projects) { _, _ in reconcileConfiguration() }
+        .onChange(of: sessionStore.hasLoadedProjects) { _, _ in reconcileConfiguration() }
+        .onChange(of: configuration.selectedModel) { _, _ in configuration.normalizeReasoningEffort() }
+        .onChange(of: configuration.reasoningEffortOptions) { _, _ in configuration.normalizeReasoningEffort() }
+        .onChange(of: configuration.selectedProjectPath) { _, _ in
+            configuration.projectSelectionChanged()
             dismissedMentionStart = nil
         }
         .onChange(of: prompt) { _, value in
@@ -145,9 +90,20 @@ struct NewChatView: View {
             persistPromptDraft()
         }
         .onChange(of: initialProjectPath) { _, path in
-            selectedProjectPath = path?.trimmed ?? ""
-            projectInitialized = false
-            applyDefaults()
+            configuration.updateInitialProjectPath(
+                path,
+                settings: sessionStore.agentSettings,
+                projects: sessionStore.hasLoadedProjects ? sessionStore.projects : nil,
+                preferences: preferences
+            )
+        }
+        .onChange(of: navigation.route) { _, route in
+            if pendingLaunch?.owns(route: route) == false {
+                abandonLaunch()
+            }
+        }
+        .onDisappear {
+            abandonLaunch()
         }
         .task(id: normalizedFileRoot) {
             guard let normalizedFileRoot else { return }
@@ -159,203 +115,104 @@ struct NewChatView: View {
     }
 
     private var emptyTranscript: some View {
-        ScrollView {
-            VStack(spacing: 22) {
-                welcomeHeader
-                    .padding(.top, 28)
-                settingsCard
-                if let metadataError = sessionStore.metadataError {
-                    Text(metadataError)
-                        .font(JazFont.ui(12))
-                        .foregroundStyle(JazTheme.danger)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 24)
+        Color.clear
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .onTapGesture { promptFocused = false }
+    }
+
+    private var selectionRows: some View {
+        Group {
+            if verticalSizeClass == .compact {
+                HStack(spacing: 16) {
+                    agentSelectionButton
+                        .frame(maxWidth: 180)
+                    projectSelectionButton
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 2) {
+                    agentSelectionButton
+                    projectSelectionButton
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 24)
-            .frame(maxWidth: .infinity)
         }
-        .scrollDismissesKeyboard(.interactively)
+        .font(.jazSystem(verticalSizeClass == .compact ? 16 : 18))
+        .foregroundStyle(JazTheme.ink2)
+        .buttonStyle(.plain)
+        .padding(.horizontal, 14)
+        .padding(.bottom, verticalSizeClass == .compact ? 0 : 8)
     }
 
-    private var welcomeHeader: some View {
-        VStack(spacing: 12) {
-            Group {
-                if hasAgent {
-                    AgentLogoView(agent: selectedAgent, size: 36)
-                } else {
-                    Image(systemName: "sparkles")
-                        .font(.jazSystem(30, weight: .light))
+    private var agentSelectionButton: some View {
+        Button {
+            agentPickerPresented = true
+        } label: {
+            HStack(spacing: 12) {
+                Group {
+                    if configuration.hasAgent {
+                        AgentLogoView(agent: configuration.selectedAgent, size: 24)
+                    } else {
+                        Image(systemName: "cpu")
+                            .font(.jazSystem(21))
+                    }
                 }
-            }
-            .foregroundStyle(JazTheme.ink)
-            .frame(width: 72, height: 72)
-            .background(Circle().fill(JazTheme.surface))
-            .overlay(Circle().strokeBorder(JazTheme.border, lineWidth: 0.5))
-
-            Text(welcomeTitle)
-                .font(JazFont.ui(22, weight: .semibold))
-                .foregroundStyle(JazTheme.ink)
-                .multilineTextAlignment(.center)
-            Text(welcomeSubtitle)
-                .font(JazFont.ui(14))
-                .foregroundStyle(JazTheme.ink3)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 12)
-        }
-    }
-
-    private static let settingsRowIconSize: CGFloat = 22
-    private static let settingsRowHorizontalInset: CGFloat = 16
-    private static let settingsRowIconSpacing: CGFloat = 12
-    private static let settingsDividerInset: CGFloat =
-        settingsRowHorizontalInset + settingsRowIconSize + settingsRowIconSpacing + 2
-
-    private var selectedAgentVisual: AgentVisual {
-        AgentCatalog.visual(for: selectedAgent)
-    }
-
-    private var settingsCard: some View {
-        VStack(spacing: 0) {
-            settingsNavRow(
-                title: "Agent",
-                value: hasAgent ? selectedAgentVisual.displayName : "Choose",
-                action: { agentPickerPresented = true }
-            ) {
-                if hasAgent {
-                    AgentLogoView(agent: selectedAgent, size: 18)
-                        .foregroundStyle(JazTheme.ink)
-                } else {
-                    Image(systemName: "cpu")
-                        .font(.jazSystem(14, weight: .semibold))
-                        .foregroundStyle(JazTheme.ink3)
-                }
-            }
-            settingsDivider
-            settingsNavRow(
-                title: "Project",
-                value: projectRowLabel,
-                action: { projectBrowserPresented = true }
-            ) {
-                Image(systemName: selectedProject == nil ? "folder" : "folder.fill")
-                    .font(.jazSystem(14, weight: .semibold))
-                    .foregroundStyle(JazTheme.accent)
-            }
-            settingsDivider
-            settingsNavRow(
-                title: "Model",
-                value: modelLabel,
-                disabled: !hasAgent,
-                action: { modelPickerPresented = true }
-            ) {
-                Image(systemName: "cube")
-                    .font(.jazSystem(14, weight: .semibold))
-                    .foregroundStyle(JazTheme.primary)
-            }
-            settingsDivider
-            settingsToggleRow(
-                title: "Plan mode",
-                systemImage: "list.bullet.clipboard",
-                isOn: $planRequested
-            )
-            if canUseWorktree {
-                settingsDivider
-                settingsToggleRow(
-                    title: "Worktree",
-                    systemImage: "arrow.triangle.branch",
-                    isOn: $worktreeRequested
-                )
-            }
-        }
-        .jazPanelBackground(cornerRadius: 16)
-    }
-
-    private var settingsDivider: some View {
-        Divider()
-            .overlay(JazTheme.border)
-            .padding(.leading, Self.settingsDividerInset)
-    }
-
-    @ViewBuilder
-    private func settingsNavRow<Leading: View>(
-        title: String,
-        value: String,
-        disabled: Bool = false,
-        action: @escaping () -> Void,
-        @ViewBuilder leading: () -> Leading
-    ) -> some View {
-        Button(action: action) {
-            HStack(spacing: Self.settingsRowIconSpacing) {
-                leading()
-                    .frame(width: Self.settingsRowIconSize, height: Self.settingsRowIconSize)
-                Text(title)
-                    .font(.jazSystem(15))
-                    .foregroundStyle(JazTheme.ink)
-                Spacer(minLength: 8)
-                Text(value)
-                    .font(.jazSystem(14))
-                    .foregroundStyle(JazTheme.ink3)
+                .frame(width: 28, height: 28)
+                Text(configuration.hasAgent ? AgentCatalog.visual(for: configuration.selectedAgent).displayName : "Choose an agent")
                     .lineLimit(1)
-                    .truncationMode(.middle)
-                if !disabled {
-                    Image(systemName: "chevron.right")
-                        .font(.jazSystem(11, weight: .semibold))
-                        .foregroundStyle(JazTheme.ink3)
-                }
+                Image(systemName: "chevron.down")
+                    .font(.jazSystem(10, weight: .semibold))
+                    .foregroundStyle(JazTheme.ink3)
+                Spacer(minLength: 0)
             }
-            .padding(.horizontal, Self.settingsRowHorizontalInset)
-            .frame(minHeight: 52)
+            .frame(minHeight: verticalSizeClass == .compact ? 44 : 48)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .disabled(disabled)
-        .opacity(disabled ? 0.5 : 1)
+        .accessibilityLabel("Choose agent")
+        .accessibilityValue(configuration.selectedAgent)
     }
 
-    private func settingsToggleRow(
-        title: String,
-        systemImage: String,
-        isOn: Binding<Bool>
-    ) -> some View {
-        HStack(spacing: Self.settingsRowIconSpacing) {
-            Image(systemName: systemImage)
-                .font(.jazSystem(13, weight: .semibold))
-                .foregroundStyle(JazTheme.ink2)
-                .frame(width: Self.settingsRowIconSize, height: Self.settingsRowIconSize)
-            Text(title)
-                .font(.jazSystem(15))
-                .foregroundStyle(JazTheme.ink)
-            Spacer()
-            Toggle("", isOn: isOn)
-                .labelsHidden()
-                .tint(JazTheme.primary)
+    private var projectSelectionButton: some View {
+        Button {
+            projectBrowserPresented = true
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "folder")
+                    .font(.jazSystem(22))
+                    .frame(width: 28, height: 28)
+                Text(projectRowLabel)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Image(systemName: "chevron.down")
+                    .font(.jazSystem(10, weight: .semibold))
+                    .foregroundStyle(JazTheme.ink3)
+                Spacer(minLength: 0)
+            }
+            .frame(minHeight: verticalSizeClass == .compact ? 44 : 48)
+            .contentShape(Rectangle())
         }
-        .padding(.horizontal, Self.settingsRowHorizontalInset)
-        .frame(minHeight: 52)
+        .accessibilityLabel("Choose project")
+        .accessibilityValue(projectRowLabel)
     }
 
     private var projectRowLabel: String {
-        if let project = selectedProject { return project.name }
-        let path = selectedProjectPath.trimmed
-        return path.isEmpty ? "Default" : ProjectPathFormatter.displayName(path)
-    }
-
-    private var welcomeTitle: String {
-        if !hasAgent { return "New thread" }
-        return "Chatting with \(selectedAgentVisual.displayName)"
-    }
-
-    private var welcomeSubtitle: String {
-        if enabledAgents.isEmpty {
-            return "No agents configured on this server yet."
+        if let project = configuration.selectedProject {
+            return project.name
         }
-        if !hasAgent { return "Pick an agent below to begin." }
-        return "Tap a setting to adjust it, then type your first message below."
+        let path = configuration.selectedProjectPath.trimmed
+        return path.isEmpty ? "No Project" : ProjectPathFormatter.displayName(path)
     }
 
     private var composerDock: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: verticalSizeClass == .compact ? 4 : 8) {
+            if configuration.reasoningLaunchBlocked {
+                Text("Checking reasoning support for this model…")
+                    .font(JazFont.ui(12))
+                    .foregroundStyle(JazTheme.ink3)
+            }
+            if let metadataError = sessionStore.metadataError {
+                ErrorNotice(message: metadataError)
+            }
+            selectionRows
             DraftAttachmentChips(attachments: attachments, onRemove: removeAttachment)
             MentionTokenChips(tokens: visibleMentionTokens, onRemove: removeMention)
             mentionSuggestions
@@ -367,7 +224,8 @@ struct NewChatView: View {
             }
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 4)
+        .padding(.top, 4)
+        .padding(.bottom, 6)
         .fileImporter(
             isPresented: $importingFiles,
             allowedContentTypes: [.item],
@@ -390,80 +248,124 @@ struct NewChatView: View {
     }
 
     private var composerCard: some View {
-        HStack(alignment: .bottom, spacing: 10) {
-            Menu {
-                Button {
-                    importingFiles = true
-                } label: {
-                    Label("Attach file", systemImage: "paperclip")
-                }
-                Button {
-                    pickingPhotos = true
-                } label: {
-                    Label("Attach image", systemImage: "photo")
-                }
-            } label: {
-                Image(systemName: "plus")
-                    .font(.jazSystem(16, weight: .semibold))
-                    .foregroundStyle(JazTheme.ink)
-                    .frame(width: 32, height: 32)
-                    .background(Circle().fill(JazTheme.surface3))
-                    .contentShape(Circle())
-            }
-            .menuStyle(.button)
-            .accessibilityLabel("Composer options")
-
+        @Bindable var configuration = configuration
+        let layout = verticalSizeClass == .compact
+            ? AnyLayout(HStackLayout(alignment: .bottom, spacing: 4))
+            : AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+        return layout {
             TextField(
-                hasAgent ? "Message your assistant…" : "Pick an agent to begin",
+                configuration.hasAgent ? "Message your assistant…" : "Pick an agent to begin",
                 text: $prompt,
                 axis: .vertical
             )
-            .font(.jazSystem(16))
+            .font(.jazSystem(18))
             .foregroundStyle(JazTheme.ink)
-            // Prose composer: keep native iOS text behaviour (autocorrect,
-            // predictive/inline suggestions, smart punctuation, sentence
-            // capitalisation), matching the in-thread composer.
+            .accessibilityLabel("Message your assistant")
             .textInputAutocapitalization(.sentences)
             .focused($promptFocused)
-            .lineLimit(1...6)
-            .padding(.horizontal, 4)
-            .padding(.vertical, 6)
-            .disabled(!hasAgent)
+            .lineLimit(1...(verticalSizeClass == .compact ? 2 : 6))
+            .padding(.horizontal, 12)
+            .padding(.top, 8)
+            .padding(.bottom, 4)
+            .frame(minHeight: 48)
+            .disabled(!configuration.hasAgent)
 
-            Button {
-                Task { await send() }
-            } label: {
-                if sending {
-                    ProgressView()
-                        .controlSize(.small)
-                        .tint(JazTheme.onPrimary)
-                        .frame(width: 32, height: 32)
-                        .background(Circle().fill(JazTheme.primary))
-                } else {
-                    Image(systemName: "arrow.up")
-                        .font(.jazSystem(15, weight: .bold))
-                        .foregroundStyle(canSend ? JazTheme.onPrimary : JazTheme.ink3)
-                        .frame(width: 32, height: 32)
-                        .background(Circle().fill(canSend ? JazTheme.primary : JazTheme.surface2))
+            HStack(spacing: 4) {
+                Menu {
+                    Button {
+                        importingFiles = true
+                    } label: {
+                        Label("Attach file", systemImage: "paperclip")
+                    }
+                    Button {
+                        pickingPhotos = true
+                    } label: {
+                        Label("Attach image", systemImage: "photo")
+                    }
+                    Toggle(isOn: $planRequested) {
+                        Label("Plan mode", systemImage: "list.bullet.clipboard")
+                    }
+                    if configuration.canUseWorktree {
+                        Toggle(isOn: $configuration.worktreeRequested) {
+                            Label("Worktree", systemImage: "arrow.triangle.branch")
+                        }
+                    }
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.jazSystem(25, weight: .regular))
+                        .foregroundStyle(planRequested ? JazTheme.primary : JazTheme.ink)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
+                .menuStyle(.button)
+                .accessibilityLabel("Composer options")
+                .accessibilityValue(planRequested ? "Plan mode on" : "Plan mode off")
+
+                Spacer(minLength: 0)
+
+                Button {
+                    modelPickerPresented = true
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(configuration.modelLabel)
+                            .font(.jazSystem(14, weight: .medium))
+                        if !configuration.effectiveReasoningEffort.isEmpty {
+                            Text(configuration.reasoningEffortOptions.first { $0.value == configuration.effectiveReasoningEffort }?.label
+                                 ?? NewChatModelCatalog.reasoningLabel(for: configuration.effectiveReasoningEffort))
+                                .font(.jazSystem(13))
+                                .foregroundStyle(JazTheme.ink3)
+                        }
+                        Image(systemName: "chevron.down")
+                            .font(.jazSystem(9, weight: .semibold))
+                            .foregroundStyle(JazTheme.ink3)
+                    }
+                    .foregroundStyle(JazTheme.ink)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!configuration.hasAgent)
+                .accessibilityLabel("Choose model and reasoning")
+                .accessibilityValue(configuration.modelLabel)
+
+                if prompt.trimmed.isEmpty && attachments.isEmpty {
+                    Button {
+                        Task { await startVoice() }
+                    } label: {
+                        Image(systemName: "waveform")
+                            .font(.jazSystem(21, weight: .medium))
+                            .foregroundStyle(JazTheme.ink)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(PressableButtonStyle())
+                    .disabled(!canStartVoice)
+                    .accessibilityLabel("Start voice conversation")
+                }
+
+                Button {
+                    Task { await send() }
+                } label: {
+                    Image(systemName: "arrow.up")
+                        .font(.jazSystem(21, weight: .bold))
+                        .foregroundStyle(JazTheme.bg)
+                        .liveShimmer(active: sending, color: JazTheme.bg)
+                        .frame(width: 36, height: 36)
+                        .background(Circle().fill(JazTheme.ink.opacity(canSend || sending ? 1 : 0.5)))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(PressableButtonStyle())
+                .disabled(!canSend)
+                .keyboardShortcut(.return, modifiers: .command)
+                .accessibilityLabel("Send message")
             }
-            .buttonStyle(PressableButtonStyle())
-            .disabled(!canSend)
-            .keyboardShortcut(.return, modifiers: .command)
-            .accessibilityLabel("Send message")
+            .fixedSize(horizontal: verticalSizeClass == .compact, vertical: false)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(
-            RoundedRectangle(cornerRadius: 26, style: .continuous)
-                .fill(JazTheme.surface2)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 26, style: .continuous)
-                .strokeBorder(JazTheme.border, lineWidth: 0.5)
-        )
-        .shadow(color: .black.opacity(0.18), radius: 14, y: 4)
-        .jazAttachmentDropTarget(dropTargeted && !isStarting)
+        .jazInputSurface()
+        .jazAttachmentDropTarget(dropTargeted && !sending)
         .onDrop(
             of: AttachmentUploadLoader.droppedFileTypeIdentifiers,
             isTargeted: $dropTargeted,
@@ -492,15 +394,24 @@ struct NewChatView: View {
     }
 
     private var canSend: Bool {
-        !isStarting && !prompt.trimmed.isEmpty && hasAgent && enabledAgents.contains(selectedAgent)
+        !sending
+            && !prompt.trimmed.isEmpty
+            && configuration.hasAgent
+            && configuration.enabledAgents.contains(configuration.selectedAgent)
+            && !configuration.projectLaunchBlocked
+            && !configuration.reasoningLaunchBlocked
     }
 
-    private var isStarting: Bool {
-        sending || startingVoice
+    private var canStartVoice: Bool {
+        !sending
+            && configuration.hasAgent
+            && configuration.enabledAgents.contains(configuration.selectedAgent)
+            && !configuration.projectLaunchBlocked
+            && !configuration.reasoningLaunchBlocked
     }
 
     private var normalizedFileRoot: String? {
-        let root = selectedProjectPath.trimmed
+        let root = configuration.selectedProjectPath.trimmed
         return root.isEmpty ? nil : root
     }
 
@@ -541,108 +452,109 @@ struct NewChatView: View {
         }
     }
 
-    private func applyDefaults() {
-        if sessionStore.agentSettings != nil {
-            if !runtimeInitialized {
-                let remembered = preferences.lastAgent
-                if enabledAgents.contains(remembered) {
-                    selectedAgent = remembered
-                } else if let first = enabledAgents.first {
-                    selectedAgent = first
-                } else {
-                    selectedAgent = ""
-                }
-                runtimeInitialized = true
-            } else if !selectedAgent.isEmpty, !enabledAgents.contains(selectedAgent) {
-                selectedAgent = enabledAgents.first ?? ""
-            } else if selectedAgent.isEmpty, let first = enabledAgents.first {
-                selectedAgent = first
+    private var selectedProjectBinding: Binding<String> {
+        Binding(
+            get: { configuration.selectedProjectPath },
+            set: { configuration.selectProject($0, projects: sessionStore.projects) }
+        )
+    }
+
+    private var selectedAgentBinding: Binding<String> {
+        Binding(
+            get: { configuration.selectedAgent },
+            set: {
+                configuration.selectAgent(
+                    $0,
+                    explicit: true,
+                    preferences: preferences
+                )
             }
-        }
-        if !projectInitialized {
-            projectInitialized = true
-            let preferred = initialProjectPath?.trimmed ?? ""
-            let remembered = preferences.lastProjectPath.trimmed
-            if !preferred.isEmpty, sessionStore.projects.contains(where: { $0.path == preferred }) {
-                selectedProjectPath = preferred
-            } else if !remembered.isEmpty, sessionStore.projects.contains(where: { $0.path == remembered }) {
-                selectedProjectPath = remembered
-            } else if !selectedProjectPath.isEmpty,
-                      !sessionStore.projects.contains(where: { $0.path == selectedProjectPath }) {
-                selectedProjectPath = ""
-            }
-        } else if !selectedProjectPath.isEmpty,
-                  !sessionStore.projects.contains(where: { $0.path == selectedProjectPath }) {
-            selectedProjectPath = ""
-        }
-        if !canUseWorktree {
-            worktreeRequested = false
-        }
+        )
+    }
+
+    private func reconcileConfiguration() {
+        configuration.reconcile(
+            settings: sessionStore.agentSettings,
+            projects: sessionStore.hasLoadedProjects ? sessionStore.projects : nil,
+            preferences: preferences
+        )
     }
 
     private func send() async {
-        let text = MentionCodec.expandMentions(
-            in: prompt.trimmed,
-            insertedTokens: mentionTokens,
-            fileIndex: currentFileIndex,
-            skills: skillCatalog.skills
-        )
-        guard !text.isEmpty else { return }
-        let wantsPlan = planRequested
-        let outgoingAttachments = attachments
-        sending = true
-        error = nil
-        do {
-            let session = try await createConfiguredSession(title: text)
-            persistSelection()
-            prompt = ""
-            attachments = []
-            mentionTokens = [:]
-            clearPromptDraft()
-            planRequested = false
-            navigation.selectSession(
-                session.id,
-                pendingMessage: PendingThreadMessage(
-                    text: text,
-                    planRequested: wantsPlan,
-                    attachments: outgoingAttachments
-                )
-            )
-        } catch {
-            self.error = error.localizedDescription
-        }
-        sending = false
+        guard canSend else { return }
+        await submit(captureSubmission(voice: false))
     }
 
     private func startVoice() async {
-        guard hasAgent else { return }
-        startingVoice = true
+        guard canStartVoice else { return }
+        promptFocused = false
+        await submit(captureSubmission(voice: true))
+    }
+
+    private func captureSubmission(voice: Bool) -> NewChatSubmission {
+        NewChatSubmission(
+            agent: configuration.selectedAgent,
+            project: configuration.selectedProject,
+            worktree: configuration.canUseWorktree && configuration.worktreeRequested,
+            model: configuration.selectedModel,
+            reasoningEffort: configuration.reasoningEffortToSend,
+            prompt: prompt,
+            mentionTokens: mentionTokens,
+            attachments: attachments,
+            planRequested: planRequested,
+            intent: voice ? .voice : .message(MentionCodec.expandMentions(
+                in: prompt.trimmed,
+                insertedTokens: mentionTokens,
+                fileIndex: currentFileIndex,
+                skills: skillCatalog.skills
+            ))
+        )
+    }
+
+    private func submit(_ submission: NewChatSubmission) async {
+        let launch: NewChatLaunch
+        if let pendingLaunch, pendingLaunch.submission == submission,
+           pendingLaunch.owns(route: navigation.route) {
+            launch = pendingLaunch
+        } else {
+            pendingLaunch?.abandon()
+            launch = NewChatLaunch(submission: submission, route: navigation.route)
+            pendingLaunch = launch
+        }
+        sending = true
         error = nil
-        do {
-            let session = try await createConfiguredSession()
-            persistSelection()
+        defer {
+            if pendingLaunch === launch {
+                sending = false
+            }
+        }
+        let failure = await launch.perform(store: sessionStore)
+        guard pendingLaunch === launch, launch.owns(route: navigation.route) else { return }
+        if let failure {
+            error = failure
+            return
+        }
+        guard let sessionID = launch.sessionID else { return }
+        pendingLaunch = nil
+        sending = false
+        // Typing or changing settings during submission starts the next draft.
+        // Keep that draft visible, including any newly attached files.
+        guard captureSubmission(voice: submission.voice) == submission else { return }
+        configuration.persistSelection(preferences: preferences)
+        if !submission.voice {
             prompt = ""
             attachments = []
             mentionTokens = [:]
             clearPromptDraft()
             planRequested = false
-            navigation.selectSession(session.id, voice: true)
-        } catch {
-            self.error = error.localizedDescription
         }
-        startingVoice = false
+        navigation.selectSession(sessionID, voice: submission.voice)
     }
 
-    private func createConfiguredSession(title: String? = nil) async throws -> JazSession {
-        try await sessionStore.createSession(
-            agent: selectedAgent,
-            project: selectedProject,
-            title: title,
-            worktree: canUseWorktree && worktreeRequested,
-            modelProvider: nil,
-            model: selectedModel,
-            reasoningEffort: selectedReasoningEffort
-        )
+    private func abandonLaunch() {
+        pendingLaunch?.abandon()
+        pendingLaunch = nil
+        sending = false
     }
 
     private func restorePromptDraft() {
@@ -729,7 +641,7 @@ struct NewChatView: View {
     }
 
     private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
-        guard !isStarting else { return false }
+        guard !sending else { return false }
         let fileProviders = providers.filter { AttachmentUploadLoader.canLoadDroppedFile(from: $0) }
         guard !fileProviders.isEmpty else { return false }
         Task {
@@ -743,967 +655,4 @@ struct NewChatView: View {
         return true
     }
 
-    private func persistSelection() {
-        preferences.lastAgent = selectedAgent
-        preferences.lastProjectPath = selectedProject?.path ?? ""
-    }
-}
-
-struct ModelSuggestion: Identifiable, Hashable {
-    var value: String
-    var label: String
-    var description: String?
-
-    var id: String { value }
-}
-
-private enum NewChatModelCatalog {
-    static let reasoningEfforts: [ReasoningEffortOption] = [
-        ReasoningEffortOption(value: "", label: "Default"),
-        ReasoningEffortOption(value: "minimal", label: "Minimal"),
-        ReasoningEffortOption(value: "low", label: "Low"),
-        ReasoningEffortOption(value: "medium", label: "Medium"),
-        ReasoningEffortOption(value: "high", label: "High"),
-        ReasoningEffortOption(value: "xhigh", label: "Extra high"),
-    ]
-
-    static func native(providerID: String, defaultModel: String) -> [ModelSuggestion] {
-        let base: [ModelSuggestion]
-        switch providerID {
-        case "openrouter":
-            base = [
-                ModelSuggestion(value: "openai/gpt-5.5", label: "GPT-5.5", description: "OpenRouter"),
-                ModelSuggestion(value: "openai/gpt-5.4-mini", label: "GPT-5.4 Mini", description: "OpenRouter"),
-                ModelSuggestion(value: "openai/gpt-5.3-codex-spark", label: "GPT-5.3 Codex Spark", description: "OpenRouter"),
-            ]
-        default:
-            base = [
-                ModelSuggestion(value: "gpt-5.5", label: "GPT-5.5", description: "Most capable"),
-                ModelSuggestion(value: "gpt-5.4-mini", label: "GPT-5.4 Mini", description: "Fast"),
-                ModelSuggestion(value: "gpt-5.3-codex-spark", label: "GPT-5.3 Codex Spark", description: "Coding"),
-            ]
-        }
-        return withDefault(defaultModel, base)
-    }
-
-    static func acp(agent: String, defaultModel: String) -> [ModelSuggestion] {
-        let base: [ModelSuggestion]
-        switch agent {
-        case "claude":
-            base = [
-                ModelSuggestion(value: "default", label: "Default (Opus 4.8)", description: "1M context"),
-                ModelSuggestion(value: "claude-fable-5[1m]", label: "Fable 5", description: "1M context"),
-                ModelSuggestion(value: "sonnet", label: "Sonnet 4.6", description: "Efficient"),
-                ModelSuggestion(value: "sonnet[1m]", label: "Sonnet 4.6 (1M)", description: "1M context"),
-                ModelSuggestion(value: "haiku", label: "Haiku 4.5", description: "Fastest"),
-            ]
-        case "codex":
-            base = [
-                ModelSuggestion(value: "gpt-5.5", label: "GPT-5.5", description: "Most capable"),
-                ModelSuggestion(value: "gpt-5.3-codex-spark", label: "GPT-5.3 Codex Spark", description: "Coding"),
-                ModelSuggestion(value: "gpt-5.4", label: "GPT-5.4", description: "Strong"),
-                ModelSuggestion(value: "gpt-5.4-mini", label: "GPT-5.4 Mini", description: "Fast"),
-            ]
-        case "grok":
-            base = [
-                ModelSuggestion(value: "grok-build", label: "Grok Build", description: "Coding"),
-                ModelSuggestion(value: "grok-composer-2.5-fast", label: "Composer 2.5", description: "Fast"),
-            ]
-        case "opencode":
-            // Mirrors `OPENCODE_MODELS` in jaz/frontend/.../lib/models.ts
-            base = [
-                ModelSuggestion(value: "openrouter/openai/gpt-5.4-mini", label: "GPT-5.4 Mini", description: "via OpenRouter · fast"),
-                ModelSuggestion(value: "openrouter/openai/gpt-5.5", label: "GPT-5.5", description: "via OpenRouter · most capable"),
-                ModelSuggestion(value: "openai/gpt-5.4-mini", label: "GPT-5.4 Mini", description: "via OpenAI · direct"),
-                ModelSuggestion(value: "openai/gpt-5.5", label: "GPT-5.5", description: "via OpenAI · direct"),
-            ]
-        default:
-            base = []
-        }
-        return withDefault(defaultModel, base)
-    }
-
-    static func reasoningLabel(for value: String) -> String {
-        reasoningEfforts.first { $0.value == value }?.label
-            ?? value.replacingOccurrences(of: "_", with: " ").capitalized
-    }
-
-    private static func withDefault(_ defaultModel: String, _ suggestions: [ModelSuggestion]) -> [ModelSuggestion] {
-        let defaultModel = defaultModel.trimmed
-        guard !defaultModel.isEmpty else { return deduped(suggestions) }
-        let defaultSuggestion = ModelSuggestion(value: defaultModel, label: readableModelName(defaultModel), description: nil)
-        return deduped([defaultSuggestion] + suggestions)
-    }
-
-    private static func deduped(_ suggestions: [ModelSuggestion]) -> [ModelSuggestion] {
-        var seen: Set<String> = []
-        return suggestions.filter { suggestion in
-            guard !seen.contains(suggestion.value) else { return false }
-            seen.insert(suggestion.value)
-            return true
-        }
-    }
-
-    private static func readableModelName(_ value: String) -> String {
-        value
-            .split(separator: "/")
-            .last
-            .map(String.init)?
-            .replacingOccurrences(of: "-", with: " ")
-            .capitalized ?? value
-    }
-}
-
-// MARK: - Agent iconography
-
-struct AgentVisual {
-    let assetName: String?
-    let displayName: String
-
-    var hasAssetLogo: Bool { assetName != nil }
-}
-
-enum AgentCatalog {
-    static let supportedAgents = ["claude", "codex", "grok", "opencode"]
-    static let fallbackSymbol = "cpu"
-
-    static func visual(for agent: String) -> AgentVisual {
-        let key = canonical(agent)
-        return AgentVisual(
-            assetName: assetName(for: key),
-            displayName: displayName(for: key, raw: agent)
-        )
-    }
-
-    static func canonical(_ agent: String) -> String {
-        switch agent.lowercased() {
-        case "claude-code", "anthropic": return "claude"
-        case "openai": return "codex"
-        case "xai": return "grok"
-        default: return agent.lowercased()
-        }
-    }
-
-    private static func displayName(for key: String, raw: String) -> String {
-        switch key {
-        case "claude": return "Claude"
-        case "codex": return "Codex"
-        case "grok": return "Grok"
-        case "opencode": return "OpenCode"
-        default: return raw
-        }
-    }
-
-    private static func assetName(for key: String) -> String? {
-        switch key {
-        case "claude": return "AgentLogo-claude"
-        case "codex": return "AgentLogo-codex"
-        case "grok": return "AgentLogo-grok"
-        case "opencode": return "AgentLogo-opencode"
-        default: return nil
-        }
-    }
-
-    // Per-mark optical sizing so the four glyphs read at the same visual
-    // weight — mirrors `SIZES` in AgentLogo.tsx.
-    static func opticalScale(forCanonical key: String) -> CGFloat {
-        switch key {
-        case "claude": return 1.0
-        case "codex": return 17.0 / 18.0
-        case "grok": return 16.0 / 18.0
-        case "opencode": return 15.0 / 18.0
-        default: return 16.0 / 18.0
-        }
-    }
-}
-
-struct AgentLogoView: View {
-    let agent: String
-    var size: CGFloat = 16
-
-    var body: some View {
-        let key = AgentCatalog.canonical(agent)
-        let scaled = size * AgentCatalog.opticalScale(forCanonical: key)
-        if let asset = AgentCatalog.visual(for: agent).assetName {
-            Image(asset)
-                .renderingMode(.template)
-                .resizable()
-                .scaledToFit()
-                .frame(width: scaled, height: scaled)
-        } else {
-            Image(systemName: AgentCatalog.fallbackSymbol)
-                .font(.jazSystem(scaled * 0.85, weight: .semibold))
-        }
-    }
-}
-
-
-
-// MARK: - Agent picker sheet
-
-struct AgentPickerSheet: View {
-    let agents: [String]
-    @Binding var selection: String
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                LazyVStack(spacing: 6) {
-                    if agents.isEmpty {
-                        emptyState
-                    } else {
-                        ForEach(agents, id: \.self) { agent in
-                            Button {
-                                selection = agent
-                                dismiss()
-                            } label: {
-                                AgentPickerRow(agent: agent, selected: agent == selection)
-                            }
-                            .buttonStyle(PressableButtonStyle())
-                        }
-                    }
-                }
-                .padding(16)
-            }
-            .background(JazTheme.bg.ignoresSafeArea())
-            .navigationTitle("Choose agent")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") { dismiss() }
-                        .font(JazFont.ui(14, weight: .medium))
-                }
-            }
-        }
-        .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
-    }
-
-    private var emptyState: some View {
-        VStack(spacing: 10) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.jazSystem(22))
-                .foregroundStyle(JazTheme.warning)
-            Text("No agents available")
-                .font(JazFont.ui(15, weight: .semibold))
-                .foregroundStyle(JazTheme.ink)
-            Text("Configure an ACP agent on your Jaz server to start chatting.")
-                .font(JazFont.ui(12))
-                .foregroundStyle(JazTheme.ink3)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 24)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 40)
-    }
-}
-
-private struct AgentPickerRow: View {
-    let agent: String
-    let selected: Bool
-
-    var body: some View {
-        let visual = AgentCatalog.visual(for: agent)
-        HStack(spacing: 12) {
-            AgentLogoView(agent: agent, size: 22)
-                .foregroundStyle(JazTheme.ink)
-                .frame(width: 40, height: 40)
-                .background(Circle().fill(JazTheme.surface2))
-            VStack(alignment: .leading, spacing: 2) {
-                Text(visual.displayName)
-                    .font(JazFont.ui(15, weight: .semibold))
-                    .foregroundStyle(JazTheme.ink)
-                Text(agent)
-                    .font(JazFont.mono(11))
-                    .foregroundStyle(JazTheme.ink3)
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 4)
-            if selected {
-                Image(systemName: "checkmark")
-                    .font(.jazSystem(12, weight: .bold))
-                    .foregroundStyle(JazTheme.onPrimary)
-                    .frame(width: 22, height: 22)
-                    .background(Circle().fill(JazTheme.primary))
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(selected ? JazTheme.primarySoft.opacity(0.4) : JazTheme.surface)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(selected ? JazTheme.primary.opacity(0.4) : JazTheme.border, lineWidth: 0.5)
-        )
-    }
-}
-
-// MARK: - Model picker sheet
-
-struct ModelPickerSheet: View {
-    let agent: String
-    @Binding var selectedModel: String
-    @Binding var selectedReasoningEffort: String
-    let defaultModel: String
-    let suggestions: [ModelSuggestion]
-    let reasoningOptions: [ReasoningEffortOption]
-    @Environment(\.dismiss) private var dismiss
-    @State private var query = ""
-
-    private var filtered: [ModelSuggestion] {
-        let q = query.trimmed.lowercased()
-        guard !q.isEmpty else { return suggestions }
-        return suggestions.filter {
-            $0.label.lowercased().contains(q)
-                || $0.value.lowercased().contains(q)
-                || ($0.description?.lowercased().contains(q) ?? false)
-        }
-    }
-
-    var body: some View {
-        NavigationStack {
-            List {
-                if !reasoningOptions.isEmpty {
-                    Section("Reasoning effort") {
-                        ForEach(reasoningOptions, id: \.value) { option in
-                            Button { selectedReasoningEffort = option.value } label: {
-                                HStack {
-                                    Text(option.label)
-                                        .foregroundStyle(JazTheme.ink)
-                                    Spacer()
-                                    if isReasoningSelected(option.value) {
-                                        Image(systemName: "checkmark")
-                                            .font(.jazSystem(13, weight: .bold))
-                                            .foregroundStyle(JazTheme.primary)
-                                    }
-                                }
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-
-                Section {
-                    if filtered.isEmpty {
-                        emptyState
-                    } else {
-                        ForEach(filtered) { suggestion in
-                            Button {
-                                selectedModel = suggestion.value == defaultModel ? "" : suggestion.value
-                                dismiss()
-                            } label: {
-                                modelRow(suggestion)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                } header: {
-                    Text(modelsSectionTitle)
-                } footer: {
-                    if !suggestions.isEmpty {
-                        Text("Tap a model to select it. Search by name, id, or description.")
-                    }
-                }
-            }
-            .listStyle(.insetGrouped)
-            .scrollContentBackground(.hidden)
-            .background(JazTheme.bg.ignoresSafeArea())
-            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search models")
-            .autocorrectionDisabled()
-            .textInputAutocapitalization(.never)
-            .navigationTitle(navTitle)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") { dismiss() }
-                        .font(JazFont.ui(14, weight: .medium))
-                }
-            }
-        }
-        .presentationDetents([.large])
-        .presentationDragIndicator(.visible)
-    }
-
-    private var navTitle: String {
-        agent.isEmpty ? "Model" : "Model · \(AgentCatalog.visual(for: agent).displayName)"
-    }
-
-    private var modelsSectionTitle: String {
-        let total = suggestions.count
-        let visible = filtered.count
-        if total == 0 { return "Models" }
-        if visible == total { return "Models · \(total)" }
-        return "Models · \(visible) of \(total)"
-    }
-
-    private func isReasoningSelected(_ value: String) -> Bool {
-        if value.isEmpty { return selectedReasoningEffort.isEmpty }
-        return value == selectedReasoningEffort
-    }
-
-    private func isModelSelected(_ suggestion: ModelSuggestion) -> Bool {
-        selectedModel == suggestion.value || (selectedModel.isEmpty && suggestion.value == defaultModel)
-    }
-
-    @ViewBuilder
-    private func modelRow(_ suggestion: ModelSuggestion) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(suggestion.label)
-                    .font(.jazSystem(15, weight: .medium))
-                    .foregroundStyle(JazTheme.ink)
-                Text(suggestion.value)
-                    .font(JazFont.mono(11))
-                    .foregroundStyle(JazTheme.ink3)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                if let description = suggestion.description, !description.isEmpty {
-                    Text(description)
-                        .font(.jazSystem(12))
-                        .foregroundStyle(JazTheme.ink3)
-                        .lineLimit(2)
-                }
-            }
-            Spacer(minLength: 4)
-            if isModelSelected(suggestion) {
-                Image(systemName: "checkmark")
-                    .font(.jazSystem(13, weight: .bold))
-                    .foregroundStyle(JazTheme.primary)
-                    .padding(.top, 2)
-            }
-        }
-        .padding(.vertical, 2)
-        .contentShape(Rectangle())
-    }
-
-    private var emptyState: some View {
-        VStack(spacing: 8) {
-            Image(systemName: "cube.transparent")
-                .font(.jazSystem(22))
-                .foregroundStyle(JazTheme.ink3)
-            Text(query.isEmpty ? "No models available" : "No matches")
-                .font(.jazSystem(14, weight: .semibold))
-                .foregroundStyle(JazTheme.ink)
-            Text(query.isEmpty
-                ? "This agent has no preset models."
-                : "No models match \"\(query)\".")
-                .font(.jazSystem(12))
-                .foregroundStyle(JazTheme.ink3)
-                .multilineTextAlignment(.center)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 20)
-    }
-}
-
-private struct ProjectBrowserSheet: View {
-    @Environment(SessionStore.self) private var sessionStore
-    @Environment(\.dismiss) private var dismiss
-
-    @Binding var selectedPath: String
-    @State private var adding = false
-    @State private var browsePath = ""
-    @State private var addingPath: String?
-    @State private var addError: String?
-
-    private var browseKey: String {
-        browsePath.trimmed
-    }
-
-    private var browseTaskID: String {
-        adding ? "browse:\(browseKey)" : "projects"
-    }
-
-    private var currentDirs: FilesystemDirs? {
-        sessionStore.filesystemDirs[browseKey]
-    }
-
-    private var currentPath: String {
-        currentDirs?.path.trimmed.isEmpty == false ? currentDirs?.path ?? "" : browseKey
-    }
-
-    private var loadingCurrentPath: Bool {
-        sessionStore.loadingFilesystemDirs.contains(browseKey)
-    }
-
-    private var currentError: String? {
-        sessionStore.filesystemDirErrors[browseKey]
-    }
-
-    var body: some View {
-        NavigationStack {
-            content
-                .background(JazTheme.bg)
-                .navigationTitle(adding ? "Add Project" : "Project")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .topBarLeading) {
-                        if adding {
-                            Button("Projects") { adding = false }
-                                .font(JazFont.ui(14, weight: .medium))
-                        } else {
-                            Button("Done") { dismiss() }
-                                .font(JazFont.ui(14, weight: .medium))
-                        }
-                    }
-                    ToolbarItem(placement: .topBarTrailing) {
-                        if adding {
-                            Button {
-                                Task { await sessionStore.loadFilesystemDirs(path: browseKey, force: true) }
-                            } label: {
-                                Image(systemName: "arrow.clockwise")
-                                    .font(.jazSystem(14, weight: .semibold))
-                            }
-                            .disabled(loadingCurrentPath)
-                            .accessibilityLabel("Refresh folder")
-                        }
-                    }
-                }
-        }
-        .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
-        .onAppear {
-            browsePath = selectedPath.trimmed
-        }
-        .task(id: browseTaskID) {
-            guard adding else { return }
-            await sessionStore.loadFilesystemDirs(path: browseKey)
-        }
-        .alert("Could not add project", isPresented: Binding(
-            get: { addError != nil },
-            set: { if !$0 { addError = nil } }
-        )) {
-            Button("OK", role: .cancel) { addError = nil }
-        } message: {
-            Text(addError ?? "")
-        }
-    }
-
-    @ViewBuilder
-    private var content: some View {
-        if adding {
-            addProjectContent
-        } else {
-            projectListContent
-        }
-    }
-
-    private var projectListContent: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 8) {
-                Button {
-                    selectedPath = ""
-                    dismiss()
-                } label: {
-                    ProjectBrowserRow(
-                        title: "Default directory",
-                        detail: "Backend workspace",
-                        avatar: .folder("house"),
-                        selected: selectedPath.trimmed.isEmpty
-                    )
-                }
-                .buttonStyle(.plain)
-
-                if !sessionStore.projects.isEmpty {
-                    VStack(alignment: .leading, spacing: 5) {
-                        ForEach(sessionStore.projects) { project in
-                            Button {
-                                selectedPath = project.path
-                                dismiss()
-                            } label: {
-                                ProjectBrowserRow(
-                                    title: project.name,
-                                    detail: project.path,
-                                    avatar: .monogram(project.name),
-                                    selected: selectedPath == project.path,
-                                    git: project.git
-                                )
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-
-                Button {
-                    browsePath = selectedPath.trimmed
-                    adding = true
-                } label: {
-                    HStack(spacing: 11) {
-                        Image(systemName: "plus")
-                            .font(.jazSystem(17, weight: .bold))
-                            .foregroundStyle(JazTheme.primary)
-                            .frame(width: 40, height: 40)
-                            .background(
-                                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                    .fill(JazTheme.primarySoft)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                    .strokeBorder(JazTheme.primary.opacity(0.28), lineWidth: 0.6)
-                            )
-                        Text("Add new project")
-                            .font(JazFont.ui(14, weight: .semibold))
-                            .foregroundStyle(JazTheme.ink)
-                        Spacer()
-                        Image(systemName: "chevron.right")
-                            .font(.jazSystem(12, weight: .semibold))
-                            .foregroundStyle(JazTheme.ink3.opacity(0.7))
-                    }
-                    .padding(.horizontal, 11)
-                    .frame(height: 56)
-                    .background(
-                        RoundedRectangle(cornerRadius: JazTheme.radiusCard, style: .continuous)
-                            .fill(JazTheme.surface)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: JazTheme.radiusCard, style: .continuous)
-                            .strokeBorder(JazTheme.border, lineWidth: 0.5)
-                    )
-                }
-                .buttonStyle(PressableButtonStyle())
-
-                if let metadataError = sessionStore.metadataError {
-                    Text(metadataError)
-                        .font(JazFont.ui(12))
-                        .foregroundStyle(JazTheme.danger)
-                        .padding(.horizontal, 4)
-                        .padding(.top, 4)
-                }
-            }
-            .padding(14)
-        }
-        .refreshable {
-            await sessionStore.loadMetadata()
-        }
-    }
-
-    private var addProjectContent: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                currentFolderHeader
-
-                if let currentError, currentDirs == nil {
-                    ErrorNotice(message: currentError)
-                }
-
-                if loadingCurrentPath, currentDirs == nil {
-                    VStack(spacing: 10) {
-                        ProgressView()
-                            .tint(JazTheme.primary)
-                        Text("Loading folders")
-                            .font(JazFont.ui(12, weight: .medium))
-                            .foregroundStyle(JazTheme.ink3)
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 150)
-                } else if let currentDirs {
-                    if !currentDirs.dirs.isEmpty {
-                        LazyVStack(alignment: .leading, spacing: 5) {
-                            ForEach(currentDirs.dirs) { dir in
-                                Button {
-                                    browsePath = dir.path
-                                } label: {
-                                    ProjectBrowserRow(
-                                        title: dir.name,
-                                        detail: dir.path,
-                                        avatar: .folder("folder"),
-                                        selected: false,
-                                        git: dir.git,
-                                        trailingImage: "chevron.right"
-                                    )
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    } else {
-                        EmptyProjectBrowserState(
-                            systemImage: "folder",
-                            title: "No subfolders",
-                            detail: "This folder can still be used as a project."
-                        )
-                    }
-
-                    projectBrowserFooter(currentDirs)
-                } else {
-                    EmptyProjectBrowserState(
-                        systemImage: "folder.badge.questionmark",
-                        title: "Folder unavailable",
-                        detail: "Refresh to try reading this location again."
-                    )
-                }
-
-                if let currentError, currentDirs != nil {
-                    Text(currentError)
-                        .font(JazFont.ui(12))
-                        .foregroundStyle(JazTheme.danger)
-                        .padding(.horizontal, 4)
-                }
-            }
-            .padding(14)
-        }
-    }
-
-    private var currentFolderHeader: some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text("Current folder")
-                    .font(JazFont.ui(11, weight: .semibold))
-                    .foregroundStyle(JazTheme.ink3)
-                Text(currentPath.isEmpty ? "Home" : currentPath)
-                    .font(JazFont.mono(12, weight: .medium))
-                    .foregroundStyle(JazTheme.ink)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
-            Spacer(minLength: 8)
-            if let parent = currentDirs?.parent.trimmed, !parent.isEmpty {
-                Button {
-                    browsePath = parent
-                } label: {
-                    Image(systemName: "arrow.up.left")
-                        .font(.jazSystem(13, weight: .semibold))
-                        .foregroundStyle(JazTheme.ink2)
-                        .frame(width: 34, height: 34)
-                        .background(Circle().fill(JazTheme.surface2))
-                }
-                .buttonStyle(PressableButtonStyle())
-                .accessibilityLabel("Parent directory")
-            }
-        }
-        .padding(12)
-        .background(
-            RoundedRectangle(cornerRadius: JazTheme.radiusControl, style: .continuous)
-                .fill(JazTheme.surface)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: JazTheme.radiusControl, style: .continuous)
-                .strokeBorder(JazTheme.border, lineWidth: 0.5)
-        )
-    }
-
-    private func projectBrowserFooter(_ dirs: FilesystemDirs) -> some View {
-        VStack(spacing: 8) {
-            Button {
-                Task { await useFolder(dirs.path) }
-            } label: {
-                HStack(spacing: 8) {
-                    if addingPath == dirs.path {
-                        ProgressView()
-                            .controlSize(.small)
-                            .tint(JazTheme.onPrimary)
-                    } else {
-                        Image(systemName: "checkmark")
-                            .font(.jazSystem(13, weight: .bold))
-                    }
-                    Text(addingPath == dirs.path ? "Adding" : "Use this folder")
-                }
-                .font(JazFont.ui(13, weight: .semibold))
-                .foregroundStyle(JazTheme.onPrimary)
-                .frame(maxWidth: .infinity)
-                .frame(height: 42)
-                .background(Capsule().fill(dirs.path.trimmed.isEmpty ? JazTheme.surface3 : JazTheme.primary))
-            }
-            .buttonStyle(PressableButtonStyle())
-            .disabled(dirs.path.trimmed.isEmpty || addingPath != nil)
-
-            Button {
-                adding = false
-            } label: {
-                Label("Back to projects", systemImage: "arrow.left")
-                    .font(JazFont.ui(13, weight: .medium))
-                    .foregroundStyle(JazTheme.ink2)
-                    .frame(maxWidth: .infinity)
-                    .frame(minHeight: 40)
-                    .background(Capsule().fill(JazTheme.surface))
-            }
-            .buttonStyle(PressableButtonStyle())
-        }
-        .padding(.top, 4)
-    }
-
-    private func useFolder(_ path: String) async {
-        let trimmed = path.trimmed
-        guard !trimmed.isEmpty, addingPath == nil else { return }
-        addingPath = trimmed
-        do {
-            let project = try await sessionStore.addProject(path: trimmed)
-            selectedPath = project.path
-            adding = false
-            dismiss()
-        } catch {
-            addError = error.localizedDescription
-        }
-        addingPath = nil
-    }
-}
-
-private enum ProjectAvatar {
-    case folder(String)    // SF Symbol for a directory / non-project entry
-    case monogram(String)  // project name → initials + a stable color
-}
-
-private struct ProjectBrowserRow: View {
-    var title: String
-    var detail: String
-    var avatar: ProjectAvatar
-    var selected: Bool
-    var git: Bool = false
-    var trailingImage: String?
-
-    var body: some View {
-        HStack(spacing: 11) {
-            ProjectAvatarView(avatar: avatar, selected: selected)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(JazFont.ui(14, weight: .semibold))
-                    .foregroundStyle(JazTheme.ink)
-                    .lineLimit(1)
-                HStack(spacing: 5) {
-                    if git {
-                        Image(systemName: "arrow.triangle.branch")
-                            .font(.jazSystem(10, weight: .semibold))
-                            .foregroundStyle(JazTheme.ink3)
-                    }
-                    Text(detail)
-                        .font(JazFont.mono(11))
-                        .foregroundStyle(JazTheme.ink3)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-            }
-            Spacer(minLength: 8)
-            if selected {
-                Image(systemName: "checkmark")
-                    .font(.jazSystem(13, weight: .bold))
-                    .foregroundStyle(JazTheme.primary)
-            } else if let trailingImage {
-                Image(systemName: trailingImage)
-                    .font(.jazSystem(12, weight: .semibold))
-                    .foregroundStyle(JazTheme.ink3.opacity(0.7))
-            }
-        }
-        .padding(.horizontal, 11)
-        .frame(minHeight: 56)
-        .background(
-            RoundedRectangle(cornerRadius: JazTheme.radiusCard, style: .continuous)
-                .fill(selected ? JazTheme.primarySoft : JazTheme.surface)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: JazTheme.radiusCard, style: .continuous)
-                .strokeBorder(selected ? JazTheme.primary.opacity(0.38) : JazTheme.border, lineWidth: 0.5)
-        )
-        .contentShape(RoundedRectangle(cornerRadius: JazTheme.radiusCard, style: .continuous))
-    }
-}
-
-private struct ProjectAvatarView: View {
-    var avatar: ProjectAvatar
-    var selected: Bool
-
-    private let size: CGFloat = 40
-    private let radius: CGFloat = 11
-
-    var body: some View {
-        RoundedRectangle(cornerRadius: radius, style: .continuous)
-            .fill(backgroundFill)
-            .frame(width: size, height: size)
-            .overlay(content)
-            .overlay(
-                RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .strokeBorder(strokeColor, lineWidth: 0.6)
-            )
-    }
-
-    @ViewBuilder private var content: some View {
-        switch avatar {
-        case let .folder(symbol):
-            Image(systemName: symbol)
-                .font(.jazSystem(16, weight: .semibold))
-                .foregroundStyle(selected ? JazTheme.primary : JazTheme.ink2)
-        case let .monogram(name):
-            Text(ProjectAvatarStyle.initials(name))
-                .font(JazFont.ui(15, weight: .bold))
-                .foregroundStyle(ProjectAvatarStyle.color(name))
-                .minimumScaleFactor(0.7)
-                .lineLimit(1)
-        }
-    }
-
-    private var backgroundFill: Color {
-        switch avatar {
-        case .folder:
-            return selected ? JazTheme.primarySoft : JazTheme.surface2
-        case let .monogram(name):
-            return ProjectAvatarStyle.color(name).opacity(0.18)
-        }
-    }
-
-    private var strokeColor: Color {
-        switch avatar {
-        case .folder:
-            return JazTheme.border
-        case let .monogram(name):
-            return ProjectAvatarStyle.color(name).opacity(0.28)
-        }
-    }
-}
-
-private enum ProjectAvatarStyle {
-    /// Up to two letters: initials of the first two words, else the first two
-    /// characters of a single word.
-    static func initials(_ name: String) -> String {
-        let words = name.split(whereSeparator: { !$0.isLetter && !$0.isNumber })
-        if words.count >= 2, let first = words[0].first, let second = words[1].first {
-            return String([first, second]).uppercased()
-        }
-        if let word = words.first {
-            return String(word.prefix(2)).uppercased()
-        }
-        return "#"
-    }
-
-    /// A deterministic on-brand color so each project keeps the same identity
-    /// across launches (Swift's `hashValue` is per-launch randomized, so use a
-    /// stable djb2 hash over the name).
-    static func color(_ name: String) -> Color {
-        let palette = JazTheme.rainbow
-        guard !palette.isEmpty else { return JazTheme.primary }
-        let hash = name.unicodeScalars.reduce(5381) { ($0 &* 33) &+ Int($1.value) }
-        let index = ((hash % palette.count) + palette.count) % palette.count
-        return palette[index]
-    }
-}
-
-private struct EmptyProjectBrowserState: View {
-    var systemImage: String
-    var title: String
-    var detail: String
-
-    var body: some View {
-        VStack(spacing: 8) {
-            Image(systemName: systemImage)
-                .font(.jazSystem(24, weight: .medium))
-                .foregroundStyle(JazTheme.ink3)
-            Text(title)
-                .font(JazFont.ui(14, weight: .semibold))
-                .foregroundStyle(JazTheme.ink)
-            Text(detail)
-                .font(JazFont.ui(12))
-                .foregroundStyle(JazTheme.ink3)
-                .multilineTextAlignment(.center)
-        }
-        .padding(18)
-        .frame(maxWidth: .infinity)
-    }
-}
-
-private enum ProjectPathFormatter {
-    static func displayName(_ path: String) -> String {
-        let parts = path.split { $0 == "/" || $0 == "\\" }
-        return parts.last.map(String.init) ?? path
-    }
 }

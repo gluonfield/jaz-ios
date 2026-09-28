@@ -22,14 +22,6 @@ nonisolated struct PlanSurface: Hashable, Sendable {
     var strikeCompleted: Bool
 }
 
-nonisolated struct ToolCallGroup: Identifiable, Hashable, Sendable {
-    var key: String
-    var label: String
-    var calls: [ACPToolCall]
-
-    var id: String { key }
-}
-
 nonisolated private struct EventSeqKey: Hashable {
     var sessionID: String
     var seq: Int
@@ -231,8 +223,9 @@ nonisolated enum SessionEventLogic {
             let key = eventCoalesceKey(event)
             if !key.isEmpty, let index = coalesceIndexes[key] {
                 clearIndexes(for: out[index], at: index)
-                out[index] = event
-                indexEvent(event, at: index)
+                let next = mergeACPText(out[index], event) ?? event
+                out[index] = next
+                indexEvent(next, at: index)
                 continue
             }
 
@@ -434,7 +427,7 @@ nonisolated enum SessionEventLogic {
         guard !key.isEmpty else { return previous + [event] }
         if let index = previous.firstIndex(where: { eventCoalesceKey($0) == key }) {
             var next = previous
-            next[index] = event
+            next[index] = mergeACPText(next[index], event) ?? event
             return next
         }
         return previous + [event]
@@ -489,70 +482,10 @@ nonisolated enum SessionEventLogic {
             !["selected", "cancelled", "approved", "rejected"].contains(status)
     }
 
-    static func toolRunLabel(_ calls: [ACPToolCall]) -> String {
-        let grouped = Dictionary(grouping: calls) { toolGroupKey($0) }
-        let order = ["read", "search", "command", "edit", "image", "tool"]
-        let phrases = order.compactMap { key -> String? in
-            guard let count = grouped[key]?.count, count > 0 else { return nil }
-            switch key {
-            case "read": return "explored \(count) file\(count == 1 ? "" : "s")"
-            case "search": return "searched \(count) time\(count == 1 ? "" : "s")"
-            case "command": return "ran \(count) command\(count == 1 ? "" : "s")"
-            case "edit": return "edited \(count) file\(count == 1 ? "" : "s")"
-            case "image": return "viewed \(count) image\(count == 1 ? "" : "s")"
-            default: return "used \(count) tool\(count == 1 ? "" : "s")"
-            }
-        }
-        let label = phrases.joined(separator: ", ")
-        return label.isEmpty ? "Used tool" : label.prefix(1).uppercased() + String(label.dropFirst())
-    }
-
-    static func toolCallGroups(_ calls: [ACPToolCall]) -> [ToolCallGroup] {
-        let order = ["edit", "read", "search", "image", "command", "tool"]
-        let grouped = Dictionary(grouping: calls) { toolGroupKey($0) }
-        return order.compactMap { key -> ToolCallGroup? in
-            guard let groupCalls = grouped[key], !groupCalls.isEmpty else { return nil }
-            let failed = groupCalls.filter { normalized($0.status) == "failed" }.count
-            let suffix = failed > 0 ? ", \(failed) failed" : ""
-            return ToolCallGroup(
-                key: key,
-                label: "\(toolGroupBaseLabel(key, count: groupCalls.count))\(suffix)",
-                calls: groupCalls
-            )
-        }
-    }
-
-    static func toolGroupKey(_ call: ACPToolCall) -> String {
-        let title = call.title ?? call.id
-        if title.range(of: #"^edit\s"#, options: [.regularExpression, .caseInsensitive]) != nil { return "edit" }
-        if title.range(of: #"^read\s"#, options: [.regularExpression, .caseInsensitive]) != nil { return "read" }
-        if title.range(of: #"^search\s"#, options: [.regularExpression, .caseInsensitive]) != nil { return "search" }
-        if title.range(of: #"^view image\s"#, options: [.regularExpression, .caseInsensitive]) != nil { return "image" }
-        if title.range(of: #"^(command\s+-v|npx\s|npm\s|bun\s|go\s|git\s|python3?\s|tidy\s|wc\s|rg\s)"#, options: [.regularExpression, .caseInsensitive]) != nil {
-            return "command"
-        }
-        return "tool"
-    }
-
-    private static func toolGroupBaseLabel(_ key: String, count: Int) -> String {
-        let plural = count == 1 ? "" : "s"
-        switch key {
-        case "edit":
-            return "Edited \(count) file\(plural)"
-        case "read":
-            return "Read \(count) file\(plural)"
-        case "search":
-            return "Searched \(count) time\(plural)"
-        case "image":
-            return "Viewed \(count) image\(plural)"
-        case "command":
-            return "Ran \(count) command\(plural)"
-        default:
-            return "Used \(count) tool\(plural)"
-        }
-    }
-
     private static func eventCoalesceKey(_ event: SessionEvent) -> String {
+        if let key = event.projectionKey, !key.isEmpty {
+            return key
+        }
         let progressKey = progressSignalKey(event)
         if !progressKey.isEmpty { return progressKey }
         if let surface = planSurface(from: event) { return surface.key }
@@ -647,10 +580,16 @@ nonisolated enum SessionEventLogic {
               previous.type == event.type,
               ["acp_message", "acp_thought"].contains(event.type)
         else { return false }
+        if previous.projectionKey != nil || event.projectionKey != nil {
+            return previous.projectionKey == event.projectionKey && event.projectionOp == "append"
+        }
         return previousACP.id == eventACP.id
     }
 
     private static func preferredDuplicate(existing: SessionEvent, incoming: SessionEvent) -> SessionEvent {
+        if incoming.projectionKey != nil, incoming.projectionOp == "replace" {
+            return incoming
+        }
         guard existing.type == incoming.type,
               ["acp_message", "acp_thought"].contains(existing.type),
               existing.acp?.id == incoming.acp?.id

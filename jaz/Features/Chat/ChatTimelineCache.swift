@@ -37,20 +37,6 @@ enum FindMatcher {
     }
 }
 
-nonisolated enum TurnSection: Identifiable, Sendable {
-    case item(TimelineItem)
-    case work([TimelineItem], duration: TimeInterval, key: String)
-
-    var id: String {
-        switch self {
-        case let .item(item):
-            return item.id
-        case let .work(_, _, key):
-            return key
-        }
-    }
-}
-
 nonisolated struct ChatTimelineEntry: Sendable {
     var signature: ChatTimelineSignature
     var timeline: TimelineBuild
@@ -69,62 +55,20 @@ nonisolated struct ChatTimelineEntry: Sendable {
 
     func sections(for turn: TimelineTurn, active: Bool) -> [TurnSection] {
         if active {
-            return Self.activeSections(for: turn)
+            return TranscriptTurnSections.activeSections(for: turn)
         }
-        return inactiveTurnSections[turn.id] ?? Self.activeSections(for: turn)
-    }
-
-    private static func activeSections(for turn: TimelineTurn) -> [TurnSection] {
-        var sections: [TurnSection] = []
-        if let opener = turn.opener {
-            sections.append(.item(opener))
-        }
-        sections += turn.items.map(TurnSection.item)
-        return sections
+        return inactiveTurnSections[turn.id] ?? TranscriptTurnSections.activeSections(for: turn)
     }
 }
 
 final class ChatTimelineCache {
-    private var cachedEntry: ChatTimelineEntry?
     private var cachedFindSignature: ChatTimelineSignature?
     private var cachedFindGrouped = false
     private var cachedFindQuery = ""
     private var cachedFindMatches: [FindMatch] = []
 
     func reset() {
-        cachedEntry = nil
         resetFindCache()
-    }
-
-    func entry(
-        messages: [ChatMessage],
-        detail: ThreadDetail,
-        liveEvents: [SessionEvent],
-        sessionID: String,
-        detailRevision: Int,
-        liveEventRevision: Int,
-        syntheticMessageRevision: Int
-    ) -> ChatTimelineEntry {
-        let signature = ChatTimelineSignature(
-            sessionID: sessionID,
-            detailRevision: detailRevision,
-            liveEventRevision: liveEventRevision,
-            syntheticMessageRevision: syntheticMessageRevision,
-            renderedMessageCount: messages.count
-        )
-        if let cachedEntry, cachedEntry.signature == signature {
-            return cachedEntry
-        }
-        let entry = Self.buildEntry(
-            messages: messages,
-            detail: detail,
-            liveEvents: liveEvents,
-            sessionID: sessionID,
-            signature: signature
-        )
-        cachedEntry = entry
-        resetFindCache()
-        return entry
     }
 
     nonisolated static func buildEntry(
@@ -149,7 +93,7 @@ final class ChatTimelineCache {
             messageItemIDs: derived.messageItemIDs,
             ungroupedVisibleCountsByMessage: derived.ungroupedVisibleCountsByMessage,
             groupedVisibleCountsByMessage: derived.groupedVisibleCountsByMessage,
-            inactiveTurnSections: inactiveTurnSections(for: timeline)
+            inactiveTurnSections: TranscriptTurnSections.inactiveSectionsByTurnID(for: timeline)
         )
     }
 
@@ -212,32 +156,6 @@ final class ChatTimelineCache {
         return (messageItemIDs, ungrouped, grouped)
     }
 
-    nonisolated private static func inactiveTurnSections(for timeline: TimelineBuild) -> [String: [TurnSection]] {
-        Dictionary(uniqueKeysWithValues: timeline.turns.map { turn in
-            (turn.id, turnSections(for: turn, timeline: timeline))
-        })
-    }
-
-    nonisolated private static func turnSections(for turn: TimelineTurn, timeline: TimelineBuild) -> [TurnSection] {
-        var sections: [TurnSection] = []
-        if let opener = turn.opener {
-            sections.append(.item(opener))
-        }
-
-        // One "Worked for" disclosure per turn holds all folded work, placed right
-        // after the opener, so a shown message can't split the turn into a
-        // staircase of tiny disclosures. Result items follow in order.
-        let (workItems, resultItems) = TimelineBuilder.classifyTurnItems(turn.items, timeline: timeline)
-        if !workItems.isEmpty {
-            let start = turn.opener?.timeInterval ?? workItems.first?.timeInterval ?? 0
-            let end = workItems.last?.timeInterval ?? start
-            let key = "work:\(turn.index):\(workItems.first?.id ?? "")"
-            sections.append(.work(workItems, duration: max(0, end - start), key: key))
-        }
-        sections += resultItems.map(TurnSection.item)
-        return sections
-    }
-
     private static func findMatches(timeline: TimelineBuild, needle: String, groupTurns: Bool) -> [FindMatch] {
         let anchoredMatches = timeline.anchored.flatMap { item in
             FindMatcher.matches(id: item.id, text: item.searchableText, needle: needle)
@@ -266,8 +184,7 @@ nonisolated struct ChatTimelineSignature: Equatable, Sendable {
     var sessionID: String
     var detailRevision: Int
     var liveEventRevision: Int
-    var syntheticMessageRevision: Int
-    var renderedMessageCount: Int
+    var syntheticUserSignature: LiveUserSignature?
 }
 
 nonisolated struct ChatTimelineRequest: Sendable {
@@ -276,4 +193,5 @@ nonisolated struct ChatTimelineRequest: Sendable {
     var detail: ThreadDetail
     var liveEvents: [SessionEvent]
     var sessionID: String
+    var showsSeparateLiveUser: Bool
 }

@@ -1,0 +1,78 @@
+import Foundation
+
+struct TranscriptHistoryCursor: Hashable, Sendable {
+    var beforeMessageSeq: Int
+    var beforeEventSeq: Int
+    var historyRevision: Int
+
+    init?(payload: SessionMessagesPayload) {
+        guard payload.hasEarlier == true,
+              let revision = payload.historyRevision,
+              revision > 0,
+              (payload.beforeMessageSeq ?? 0) > 0 || (payload.beforeEventSeq ?? 0) > 0
+        else {
+            return nil
+        }
+        beforeMessageSeq = payload.beforeMessageSeq ?? 0
+        beforeEventSeq = payload.beforeEventSeq ?? 0
+        historyRevision = revision
+    }
+}
+
+extension ThreadDetail {
+    mutating func prependHistory(_ payload: SessionMessagesPayload) {
+        guard historyRevision == payload.historyRevision else {
+            return
+        }
+        messages = Self.mergeMessages(payload.messages ?? [], messages)
+        events = Self.mergeEventPages(payload.events ?? [], events)
+        hasEarlier = payload.hasEarlier == true
+        historyCursor = TranscriptHistoryCursor(payload: payload)
+    }
+
+    mutating func preserveHistory(from previous: ThreadDetail) {
+        guard let revision = historyRevision,
+              revision == previous.historyRevision,
+              latestPageEventBoundary == previous.latestPageEventBoundary,
+              let firstMessage = messages.first?.seq,
+              previous.messages.contains(where: { $0.seq == firstMessage })
+        else {
+            return
+        }
+        messages = Self.mergeMessages(previous.messages, messages)
+        // HTTP text events are complete snapshots for their page, even when
+        // they carry projection_op=append. Keep older pages as separate chunks
+        // and replace the latest page instead of appending its refreshed text.
+        // A moved event boundary can bisect a text run, so that refresh uses the
+        // server's new cursor and lets earlier pages be fetched again.
+        let earlierEvents = previous.events.filter {
+            guard let sequence = $0.seq else { return false }
+            return sequence < latestPageEventBoundary
+        }
+        events = Self.mergeEventPages(earlierEvents, events)
+        hasEarlier = previous.hasEarlier
+        historyCursor = previous.historyCursor
+    }
+
+    private static func mergeEventPages(_ earlier: [SessionEvent], _ later: [SessionEvent]) -> [SessionEvent] {
+        var result: [SessionEvent] = []
+        var indices: [String: Int] = [:]
+        for event in earlier + later {
+            if let index = indices[event.id] {
+                result[index] = event
+            } else {
+                indices[event.id] = result.count
+                result.append(event)
+            }
+        }
+        return result
+    }
+
+    private static func mergeMessages(_ earlier: [ChatMessage], _ later: [ChatMessage]) -> [ChatMessage] {
+        var bySequence: [Int: ChatMessage] = [:]
+        for message in earlier + later {
+            bySequence[message.seq] = message
+        }
+        return bySequence.values.sorted { $0.seq < $1.seq }
+    }
+}

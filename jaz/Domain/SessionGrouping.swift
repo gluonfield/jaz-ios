@@ -36,27 +36,6 @@ enum SessionGrouping {
     static let projectSessionLimit = 5
     static let defaultSessionLimit = 5
 
-    static func filterItems(
-        _ items: [SessionListItem],
-        projects: [Project],
-        query: String
-    ) -> [SessionListItem] {
-        let tokens = searchTokens(query)
-        guard !tokens.isEmpty else { return items }
-
-        var projectsByPath: [String: Project] = [:]
-        for project in projects where projectsByPath[project.path] == nil {
-            projectsByPath[project.path] = project
-        }
-        return items.filter { item in
-            let searchable = searchableText(for: item, projectsByPath: projectsByPath)
-            return tokens.allSatisfy { token in
-                searchable.localizedStandardContains(token) ||
-                    FuzzyMatcher.match(query: token, candidate: searchable) != nil
-            }
-        }
-    }
-
     static func groupForDisplay(_ sessions: [JazSession]) -> [SessionListItem] {
         let byID = Dictionary(uniqueKeysWithValues: sessions.map { ($0.id, $0) })
         var children: [String: [JazSession]] = [:]
@@ -116,7 +95,7 @@ enum SessionGrouping {
     static func displaySections(
         from items: [SessionListItem],
         projects: [Project],
-        expandedKeys: Set<String>
+        expandedProjectKeys: Set<String>
     ) -> [SessionDisplaySection] {
         var sections: [SessionDisplaySection] = []
 
@@ -136,29 +115,34 @@ enum SessionGrouping {
             projects: projects
         )
 
-        for group in savedProjectSections.groups {
-            let expanded = expandedKeys.contains(group.key)
-            sections.append(SessionDisplaySection(
+        var projectSections = savedProjectSections.groups.map { group in
+            let expanded = expandedProjectKeys.contains(group.key)
+            return SessionDisplaySection(
                 kind: .project,
                 key: group.key,
                 label: group.label,
                 items: expanded ? group.items : Array(group.items.prefix(projectSessionLimit)),
                 total: group.items.count
-            ))
+            )
         }
 
         if !savedProjectSections.ungrouped.isEmpty {
-            let expanded = expandedKeys.contains("ungrouped")
-            sections.append(SessionDisplaySection(
+            let recentSection = SessionDisplaySection(
                 kind: .ungrouped,
                 key: "ungrouped",
                 label: nil,
-                items: expanded
-                    ? savedProjectSections.ungrouped
-                    : Array(savedProjectSections.ungrouped.prefix(defaultSessionLimit)),
+                items: Array(savedProjectSections.ungrouped.prefix(defaultSessionLimit)),
                 total: savedProjectSections.ungrouped.count
-            ))
+            )
+
+            let recentTime = latestSessionTime(in: savedProjectSections.ungrouped)
+            let insertionIndex = savedProjectSections.groups.firstIndex { group in
+                recentTime > latestSessionTime(in: group.items)
+            } ?? projectSections.endIndex
+            projectSections.insert(recentSection, at: insertionIndex)
         }
+
+        sections.append(contentsOf: projectSections)
 
         return sections
     }
@@ -174,20 +158,21 @@ enum SessionGrouping {
         session.attentionDate?.timeIntervalSince1970 ?? 0
     }
 
+    private static func latestSessionTime(in items: [SessionListItem]) -> TimeInterval {
+        items.map { sessionTime($0.session) }.max() ?? 0
+    }
+
     private static func sessionsBySavedProject(
         items: [SessionListItem],
         projects: [Project]
     ) -> (groups: [SessionProjectGroup], ungrouped: [SessionListItem]) {
-        var projectByPath: [String: Project] = [:]
-        for project in projects where projectByPath[project.path] == nil {
-            projectByPath[project.path] = project
-        }
+        let resolver = SessionProjectResolver(items: items, projects: projects)
 
         var groupedItems: [String: [SessionListItem]] = [:]
         var ungrouped: [SessionListItem] = []
 
         for item in items {
-            guard let project = projectByPath[sessionProjectPath(item)] else {
+            guard let project = resolver.project(for: item) else {
                 ungrouped.append(item)
                 continue
             }
@@ -215,46 +200,97 @@ enum SessionGrouping {
         }
     }
 
-    private static func sessionProjectPath(_ item: SessionListItem) -> String {
-        if let projectPath = item.session.runtimeRef?.projectPath?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !projectPath.isEmpty {
-            return projectPath
+    /// Resolves one project for each connected parent/child hierarchy. All
+    /// members then use that path for grouping.
+    private struct SessionProjectResolver {
+        private let projectsByPath: [String: Project]
+        private let pathBySessionID: [String: String]
+
+        init(items: [SessionListItem], projects: [Project]) {
+            projectsByPath = Dictionary(
+                projects.map { ($0.path, $0) },
+                uniquingKeysWith: { first, _ in first }
+            )
+            let itemsByID = Dictionary(
+                items.map { ($0.session.id, $0) },
+                uniquingKeysWith: { first, _ in first }
+            )
+
+            var membersByComponent: [String: [SessionListItem]] = [:]
+            for item in items {
+                let componentID = Self.componentID(for: item, itemsByID: itemsByID)
+                membersByComponent[componentID, default: []].append(item)
+            }
+
+            var resolved: [String: String] = [:]
+            for members in membersByComponent.values {
+                let ordered = members.sorted {
+                    let leftDepth = Self.depth(of: $0, itemsByID: itemsByID)
+                    let rightDepth = Self.depth(of: $1, itemsByID: itemsByID)
+                    if leftDepth != rightDepth { return leftDepth < rightDepth }
+                    return $0.session.id < $1.session.id
+                }
+                let path = ordered.lazy
+                    .compactMap { item -> String? in
+                        let value = item.session.runtimeRef?.projectPath?
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        return value?.isEmpty == false ? value : nil
+                    }
+                    .first
+                    ?? ordered.lazy
+                    .compactMap { item -> String? in
+                        let value = item.session.runtimeRef?.cwd?
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        return value?.isEmpty == false ? value : nil
+                    }
+                    .first
+                    ?? ""
+                for item in members {
+                    resolved[item.session.id] = path
+                }
+            }
+            pathBySessionID = resolved
         }
-        return item.session.runtimeRef?.cwd?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-    }
 
-    private static func searchTokens(_ query: String) -> [String] {
-        query
-            .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
-            .split(whereSeparator: \.isWhitespace)
-            .map(String.init)
-            .filter { !$0.isEmpty }
-    }
+        func project(for item: SessionListItem) -> Project? {
+            projectsByPath[path(for: item)]
+        }
 
-    private static func searchableText(for item: SessionListItem, projectsByPath: [String: Project]) -> String {
-        let session = item.session
-        let projectPath = sessionProjectPath(item)
-        let project = projectsByPath[projectPath]
-        return [
-            session.displayTitle,
-            session.title,
-            session.slug,
-            session.id,
-            session.status,
-            session.error,
-            session.runtime,
-            session.runtimeRef?.type,
-            session.runtimeRef?.agent,
-            session.runtimeRef?.cwd,
-            session.runtimeRef?.projectPath,
-            session.modelProvider,
-            session.model,
-            project?.name,
-            projectPath,
-        ]
-        .compactMap { $0?.trimmed }
-        .filter { !$0.isEmpty }
-        .joined(separator: " ")
-        .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+        func path(for item: SessionListItem) -> String {
+            pathBySessionID[item.session.id] ?? ""
+        }
+
+        private static func componentID(
+            for item: SessionListItem,
+            itemsByID: [String: SessionListItem]
+        ) -> String {
+            var current = item
+            var visited: Set<String> = []
+            while let parentID = current.session.parentID {
+                if visited.contains(parentID) {
+                    return (visited.union([current.session.id, parentID])).min() ?? item.session.id
+                }
+                guard let parent = itemsByID[parentID] else { return parentID }
+                visited.insert(current.session.id)
+                current = parent
+            }
+            return current.session.id
+        }
+
+        private static func depth(
+            of item: SessionListItem,
+            itemsByID: [String: SessionListItem]
+        ) -> Int {
+            var current = item
+            var visited: Set<String> = []
+            var depth = 0
+            while let parentID = current.session.parentID,
+                  let parent = itemsByID[parentID],
+                  visited.insert(current.session.id).inserted {
+                depth += 1
+                current = parent
+            }
+            return depth
+        }
     }
 }

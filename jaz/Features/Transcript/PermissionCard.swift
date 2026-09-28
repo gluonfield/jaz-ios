@@ -269,15 +269,10 @@ struct PermissionCard: View {
                         Task { await submitQuestions(questions) }
                     } label: {
                         HStack(spacing: 6) {
-                            if pending {
-                                ProgressView()
-                                    .controlSize(.small)
-                                    .tint(JazTheme.onPrimary)
-                            } else {
-                                Image(systemName: "checkmark")
-                                    .font(.jazSystem(12, weight: .semibold))
-                            }
+                            Image(systemName: "checkmark")
+                                .font(.jazSystem(12, weight: .semibold))
                             Text(pending ? "Submitting" : "Submit")
+                                .liveShimmer(active: pending, color: JazTheme.onPrimary)
                         }
                         .font(JazFont.ui(12, weight: .semibold))
                         .foregroundStyle(JazTheme.onPrimary)
@@ -611,14 +606,8 @@ private struct PermissionOptionChip: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 6) {
-                if pending {
-                    ProgressView()
-                        .controlSize(.small)
-                        .tint(selected ? JazTheme.primaryStrong : JazTheme.ink2)
-                } else {
-                    Image(systemName: selected ? "checkmark.circle.fill" : iconName)
-                        .font(.jazSystem(12, weight: .semibold))
-                }
+                Image(systemName: selected ? "checkmark.circle.fill" : iconName)
+                    .font(.jazSystem(12, weight: .semibold))
                 Text(highlightedInlineText(
                     option.name,
                     font: JazFont.ui(12, weight: .semibold),
@@ -626,6 +615,7 @@ private struct PermissionOptionChip: View {
                     findHighlight: findHighlight
                 ))
                     .lineLimit(1)
+                    .liveShimmer(active: pending, color: selected ? JazTheme.primaryStrong : JazTheme.ink)
             }
             .foregroundStyle(selected ? JazTheme.primaryStrong : JazTheme.ink)
             .padding(.horizontal, 10)

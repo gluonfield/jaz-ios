@@ -15,9 +15,8 @@ protocol SessionRepository {
     func searchSessions(query: String, limit: Int, includeArchived: Bool) async throws -> [ThreadSearchResult]
     func createSession(_ request: CreateSessionRequest) async throws -> JazSession
     func sessionMessages(id: String) async throws -> SessionMessagesPayload
+    func sessionMessages(id: String, before cursor: TranscriptHistoryCursor) async throws -> SessionMessagesPayload
     func uploadAttachment(sessionID: String, attachment: AttachmentUpload) async throws -> Attachment
-    func transcribeAudio(data: Data, fileName: String, mimeType: String) async throws -> String
-    func speakAudio(text: String) async throws -> Data
     func mutateQueue(sessionID: String, mutation: QueueMutationRequest) async throws -> JazSession
     func repoInfo(sessionID: String) async throws -> RepoInfo
     func repoChanges(sessionID: String) async throws -> RepoChanges
@@ -125,6 +124,19 @@ final class RemoteSessionRepository: SessionRepository {
         return payload
     }
 
+    func sessionMessages(id: String, before cursor: TranscriptHistoryCursor) async throws -> SessionMessagesPayload {
+        var payload: SessionMessagesPayload = try await client.get(Self.queryPath(
+            "/v1/sessions/\(id)/messages",
+            queryItems: [
+                URLQueryItem(name: "before_message_seq", value: String(cursor.beforeMessageSeq)),
+                URLQueryItem(name: "before_event_seq", value: String(cursor.beforeEventSeq)),
+                URLQueryItem(name: "history_revision", value: String(cursor.historyRevision)),
+            ]
+        ))
+        payload.events = SessionEventLogic.hydrateEventLabels(payload)
+        return payload
+    }
+
     func uploadAttachment(sessionID: String, attachment: AttachmentUpload) async throws -> Attachment {
         try await client.uploadMultipart(
             "/v1/sessions/\(sessionID)/attachments",
@@ -133,21 +145,6 @@ final class RemoteSessionRepository: SessionRepository {
             mimeType: attachment.mimeType ?? "application/octet-stream",
             data: attachment.data
         )
-    }
-
-    func transcribeAudio(data: Data, fileName: String, mimeType: String) async throws -> String {
-        let response: AudioTranscriptionResponse = try await client.uploadMultipart(
-            "/v1/audio/transcribe",
-            fieldName: "file",
-            fileName: fileName,
-            mimeType: mimeType,
-            data: data
-        )
-        return response.text
-    }
-
-    func speakAudio(text: String) async throws -> Data {
-        try await client.postData("/v1/audio/speak", body: SpeakRequest(text: text), accept: "audio/*")
     }
 
     func mutateQueue(sessionID: String, mutation: QueueMutationRequest) async throws -> JazSession {
@@ -332,6 +329,7 @@ nonisolated struct ThreadDetail: Hashable, Sendable {
     var events: [SessionEvent]
     var activity: [ActivityEntry]
     var acpState: String?
+    var acpActiveOperation: String?
     var acpAssistant: String?
     var acpThought: String?
     var acpModes: ACPModeState?
@@ -343,6 +341,11 @@ nonisolated struct ThreadDetail: Hashable, Sendable {
     var sessionUpdated: ParsedTimestamp?
     var latestActivity: ParsedTimestamp?
     var latestUserMessage: ParsedTimestamp?
+    var hasEarlier: Bool
+    var historyCursor: TranscriptHistoryCursor?
+    var historyRevision: Int?
+    var latestEventSeq: Int?
+    var latestPageEventBoundary: Int
 
     init(payload: SessionMessagesPayload) {
         session = payload.session
@@ -350,6 +353,7 @@ nonisolated struct ThreadDetail: Hashable, Sendable {
         events = payload.events ?? []
         activity = payload.activity ?? []
         acpState = payload.acpState
+        acpActiveOperation = payload.acpActiveOperation
         acpAssistant = payload.acpAssistant
         acpThought = payload.acpThought
         acpModes = payload.acpModes
@@ -361,6 +365,11 @@ nonisolated struct ThreadDetail: Hashable, Sendable {
         sessionUpdated = ParsedTimestamp(raw: session.updatedAt)
         latestActivity = Self.latestActivity(events: events, activity: activity)
         latestUserMessage = Self.latestUserMessage(messages: messages)
+        hasEarlier = payload.hasEarlier == true
+        historyCursor = TranscriptHistoryCursor(payload: payload)
+        historyRevision = payload.historyRevision
+        latestEventSeq = payload.latestEventSeq
+        latestPageEventBoundary = payload.beforeEventSeq ?? 0
     }
 
     var ownACPSnapshot: ACPJobSnapshot? {

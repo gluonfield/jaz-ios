@@ -113,7 +113,8 @@ final class AppPreferences {
     static let newSessionDraftKey = "newSession.prompt"
 
     private let defaults: UserDefaults
-    private let lastAgentKey = "jaz.lastAgent"
+    private let explicitAgentKey = "jaz.newSession.explicitAgent"
+    private let legacyLastAgentKey = "jaz.lastAgent"
     private let lastProjectPathKey = "jaz.lastProjectPath"
     private let draftPrefix = "jaz.draft."
     private let draftTokenPrefix = "jaz.draftTokens."
@@ -122,9 +123,17 @@ final class AppPreferences {
         self.defaults = defaults
     }
 
-    var lastAgent: String {
-        get { defaults.string(forKey: lastAgentKey) ?? "" }
-        set { defaults.set(newValue, forKey: lastAgentKey) }
+    var explicitAgent: String {
+        get { defaults.string(forKey: explicitAgentKey) ?? defaults.string(forKey: legacyLastAgentKey) ?? "" }
+        set {
+            let value = newValue.trimmed
+            if value.isEmpty {
+                defaults.removeObject(forKey: explicitAgentKey)
+                defaults.removeObject(forKey: legacyLastAgentKey)
+            } else {
+                defaults.set(value, forKey: explicitAgentKey)
+            }
+        }
     }
 
     var lastProjectPath: String {

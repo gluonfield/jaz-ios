@@ -18,6 +18,7 @@ final class SessionStore {
     private(set) var detailRevisions: [String: Int] = [:]
     private(set) var agentSettings: AgentSettings?
     private(set) var projects: [Project] = []
+    private(set) var hasLoadedProjects = false
     private(set) var filesystemDirs: [String: FilesystemDirs] = [:]
 
     private(set) var threadSearchResults: [ThreadSearchResult] = []
@@ -32,8 +33,13 @@ final class SessionStore {
     var archivedSessionsError: String?
     var metadataError: String?
     var detailErrors: [String: String] = [:]
+    private(set) var loadingEarlierMessages: Set<String> = []
+    private(set) var historyErrors: [String: String] = [:]
     var filesystemDirErrors: [String: String] = [:]
     private var sessionsRefreshInFlight = false
+    private var queueGeneration = UUID()
+    @ObservationIgnored private var metadataLoad: (id: UUID, task: Task<Void, Never>)?
+    @ObservationIgnored private var queueMutations: [String: (id: UUID, task: Task<String?, Never>)] = [:]
 
     init(connection: ConnectionStore, cache: any ThreadCache) {
         self.connection = connection
@@ -43,6 +49,13 @@ final class SessionStore {
     }
 
     func reset() {
+        metadataLoad?.task.cancel()
+        metadataLoad = nil
+        queueGeneration = UUID()
+        for mutation in queueMutations.values {
+            mutation.task.cancel()
+        }
+        queueMutations = [:]
         cache.clear()
         sessions = []
         sessionItems = []
@@ -52,6 +65,7 @@ final class SessionStore {
         detailRevisions = [:]
         agentSettings = nil
         projects = []
+        hasLoadedProjects = false
         filesystemDirs = [:]
         isLoadingSessions = false
         isLoadingArchivedSessions = false
@@ -61,6 +75,8 @@ final class SessionStore {
         archivedSessionsError = nil
         metadataError = nil
         detailErrors = [:]
+        loadingEarlierMessages = []
+        historyErrors = [:]
         filesystemDirErrors = [:]
         sessionsRefreshInFlight = false
     }
@@ -143,22 +159,50 @@ final class SessionStore {
     }
 
     func loadMetadata() async {
+        if let metadataLoad {
+            await metadataLoad.task.value
+            return
+        }
         guard let repository = connection.repository else {
             metadataError = APIError.missingRepository.localizedDescription
             return
         }
         isLoadingMetadata = true
         metadataError = nil
-        async let settingsLoad = repository.agentSettings()
-        async let projectsLoad = repository.projects()
+        let id = UUID()
+        let task = Task {
+            async let settings: Void = loadAgentSettings(repository: repository)
+            async let projects: Void = loadProjects(repository: repository)
+            _ = await (settings, projects)
+        }
+        metadataLoad = (id, task)
+        await task.value
+        guard metadataLoad?.id == id else { return }
+        metadataLoad = nil
+        isLoadingMetadata = false
+    }
+
+    private func loadAgentSettings(repository: any SessionRepository) async {
         do {
-            let (settings, loadedProjects) = try await (settingsLoad, projectsLoad)
+            let settings = try await repository.agentSettings()
+            guard !Task.isCancelled else { return }
             agentSettings = settings
-            projects = loadedProjects
         } catch {
+            guard !Task.isCancelled else { return }
             metadataError = error.localizedDescription
         }
-        isLoadingMetadata = false
+    }
+
+    private func loadProjects(repository: any SessionRepository) async {
+        do {
+            let loaded = try await repository.projects()
+            guard !Task.isCancelled else { return }
+            projects = loaded
+            hasLoadedProjects = true
+        } catch {
+            guard !Task.isCancelled else { return }
+            metadataError = error.localizedDescription
+        }
     }
 
     func loadFilesystemDirs(path: String, force: Bool = false) async {
@@ -187,6 +231,7 @@ final class SessionStore {
         let project = try await repository.addProject(path: path)
         do {
             projects = try await repository.projects()
+            hasLoadedProjects = true
         } catch {
             upsertProject(project)
         }
@@ -208,9 +253,12 @@ final class SessionStore {
             let payload = try await repository.sessionMessages(id: id)
             let fetchMS = elapsedMilliseconds(since: fetchStart)
             let detailStart = Date()
-            let detail = await Task.detached(priority: .userInitiated) {
+            var detail = await Task.detached(priority: .userInitiated) {
                 ThreadDetail(payload: payload)
             }.value
+            if let previous = details[id] {
+                detail.preserveHistory(from: previous)
+            }
             let detailMS = elapsedMilliseconds(since: detailStart)
             let applyStart = Date()
             setDetail(detail, for: id)
@@ -227,6 +275,30 @@ final class SessionStore {
             sessionStorePerformanceLog.error(
                 "thread_load_error id=\(id, privacy: .public) cache_hit=\(cacheHit, privacy: .public) total_ms=\(totalMS, privacy: .public) error=\(error.localizedDescription, privacy: .public)"
             )
+        }
+    }
+
+    func loadEarlierMessages(id: String) async {
+        guard let repository = connection.repository,
+              let cursor = details[id]?.historyCursor,
+              !loadingEarlierMessages.contains(id)
+        else { return }
+        loadingEarlierMessages.insert(id)
+        historyErrors[id] = nil
+        defer { loadingEarlierMessages.remove(id) }
+        do {
+            let payload = try await repository.sessionMessages(id: id, before: cursor)
+            guard var detail = details[id],
+                  detail.historyCursor == cursor,
+                  detail.historyRevision == payload.historyRevision
+            else { return }
+            detail.prependHistory(payload)
+            setDetail(detail, for: id)
+        } catch APIError.http(status: 409, message: _) {
+            await loadThread(id: id, force: true)
+            historyErrors[id] = "The conversation changed. Try loading earlier messages again."
+        } catch {
+            historyErrors[id] = error.localizedDescription
         }
     }
 
@@ -328,9 +400,10 @@ final class SessionStore {
     }
 
     func queuedMessages(for sessionID: String) -> [QueuedMessage] {
-        let messages = details[sessionID]?.session.queuedMessages ??
-            sessions.first { $0.id == sessionID }?.queuedMessages
-        return QueuedMessage.normalized(messages)
+        if let detail = details[sessionID] {
+            return QueuedMessage.normalized(detail.session.queuedMessages)
+        }
+        return QueuedMessage.normalized(sessions.first { $0.id == sessionID }?.queuedMessages)
     }
 
     func queuePrompt(
@@ -345,91 +418,44 @@ final class SessionStore {
         let trimmed = text.trimmed
         guard !trimmed.isEmpty else { return nil }
 
+        let generation = queueGeneration
         do {
             let uploaded = try await uploadAttachments(attachments, sessionID: sessionID, repository: repository)
+            guard queueIsCurrent(generation, repository: repository) else {
+                return nil
+            }
             guard let prompt = QueuedMessage(
                 text: trimmed,
                 attachmentIDs: uploaded.map(\.id),
                 planRequested: planRequested
             ).normalized else { return nil }
-            let optimistic = queuedMessages(for: sessionID) + [prompt]
-            return await mutateQueue(
-                sessionID: sessionID,
-                mutation: .append(prompt),
-                optimistic: optimistic
-            )
+            return await mutateQueue(sessionID: sessionID, mutation: .append(prompt))
         } catch {
             return error.localizedDescription
         }
     }
 
     private static let queueIdMissingMessage = "Queued prompt is still syncing — try again in a moment."
+    private static let queueChangedMessage = "Queued prompts changed — refresh and try again."
 
-    func deleteQueuedPrompt(sessionID: String, index: Int) async -> String? {
-        let prompts = queuedMessages(for: sessionID)
-        guard prompts.indices.contains(index) else { return nil }
-        guard let id = prompts[index].id, !id.isEmpty else {
-            return Self.queueIdMissingMessage
-        }
-        return await mutateQueue(
-            sessionID: sessionID,
-            mutation: .delete(id: id),
-            optimistic: prompts.enumerated().compactMap { $0.offset == index ? nil : $0.element }
-        )
+    func deleteQueuedPrompt(sessionID: String, id: String) async -> String? {
+        await mutateQueue(sessionID: sessionID, mutation: .delete(id: id))
     }
 
-    func editQueuedPrompt(sessionID: String, index: Int, text: String) async -> String? {
+    func editQueuedPrompt(sessionID: String, id: String, text: String) async -> String? {
         let trimmed = text.trimmed
-        guard !trimmed.isEmpty else { return nil }
-        var prompts = queuedMessages(for: sessionID)
-        guard prompts.indices.contains(index) else { return nil }
-        guard let id = prompts[index].id, !id.isEmpty else {
-            return Self.queueIdMissingMessage
+        guard !trimmed.isEmpty else {
+            return nil
         }
-        prompts[index].text = trimmed
-        return await mutateQueue(
-            sessionID: sessionID,
-            mutation: .edit(id: id, text: trimmed),
-            optimistic: prompts
-        )
+        return await mutateQueue(sessionID: sessionID, mutation: .edit(id: id, text: trimmed))
     }
 
-    func moveQueuedPrompt(sessionID: String, from: Int, to: Int) async -> String? {
-        var prompts = queuedMessages(for: sessionID)
-        guard prompts.indices.contains(from),
-              prompts.indices.contains(to),
-              from != to
-        else { return nil }
-        let prompt = prompts.remove(at: from)
-        prompts.insert(prompt, at: to)
-        let ids = prompts.compactMap(\.id)
-        guard ids.count == prompts.count else {
-            return Self.queueIdMissingMessage
-        }
-        return await mutateQueue(
-            sessionID: sessionID,
-            mutation: .reorder(ids: ids),
-            optimistic: prompts
-        )
+    func reorderQueuedPrompts(sessionID: String, ids: [String]) async -> String? {
+        await mutateQueue(sessionID: sessionID, mutation: .reorder(ids: ids))
     }
 
-    func steerQueuedPrompt(sessionID: String, index: Int) async -> String? {
-        let prompts = queuedMessages(for: sessionID)
-        guard prompts.indices.contains(index) else { return nil }
-        guard let id = prompts[index].id, !id.isEmpty else {
-            return Self.queueIdMissingMessage
-        }
-        let optimistic = prompts.enumerated().compactMap { $0.offset == index ? nil : $0.element }
-        let result = await mutateQueue(
-            sessionID: sessionID,
-            mutation: .steer(id: id),
-            optimistic: optimistic
-        )
-        if result == nil {
-            await loadThread(id: sessionID, force: true)
-            await refreshSessions()
-        }
-        return result
+    func steerQueuedPrompt(sessionID: String, id: String) async -> String? {
+        await mutateQueue(sessionID: sessionID, mutation: .steer(id: id))
     }
 
     func setDetail(_ detail: ThreadDetail, for id: String) {
@@ -567,25 +593,130 @@ final class SessionStore {
         return uploaded
     }
 
-    private func mutateQueue(
-        sessionID: String,
-        mutation: QueueMutationRequest,
-        optimistic: [QueuedMessage]
-    ) async -> String? {
+    private func mutateQueue(sessionID: String, mutation: QueueMutationRequest) async -> String? {
         guard let repository = connection.repository else {
             return APIError.missingRepository.localizedDescription
         }
+        let previous = queueMutations[sessionID]?.task
+        let generation = queueGeneration
+        let operationID = UUID()
+        let task = Task { @MainActor in
+            _ = await previous?.value
+            guard self.queueIsCurrent(generation, repository: repository) else {
+                return Optional<String>.none
+            }
+            return await self.performQueueMutation(
+                sessionID: sessionID,
+                mutation: mutation,
+                repository: repository,
+                generation: generation
+            )
+        }
+        queueMutations[sessionID] = (operationID, task)
+        let result = await task.value
+        if queueMutations[sessionID]?.id == operationID {
+            queueMutations[sessionID] = nil
+        }
+        return result
+    }
+
+    private func performQueueMutation(
+        sessionID: String,
+        mutation: QueueMutationRequest,
+        repository: any SessionRepository,
+        generation: UUID
+    ) async -> String? {
         let previous = queuedMessages(for: sessionID)
+        var optimistic = previous
+        switch mutation {
+        case let .append(message):
+            optimistic.append(message)
+        case let .reorder(ids):
+            let currentIDs = previous.compactMap(\.id)
+            guard currentIDs.count == previous.count, !currentIDs.contains("") else {
+                return Self.queueIdMissingMessage
+            }
+            guard ids.count == currentIDs.count,
+                  Set(ids).count == ids.count,
+                  Set(ids) == Set(currentIDs)
+            else {
+                return Self.queueChangedMessage
+            }
+            if ids == currentIDs {
+                return nil
+            }
+            let byID = Dictionary(uniqueKeysWithValues: zip(currentIDs, previous))
+            optimistic = ids.compactMap { byID[$0] }
+        case let .delete(id), let .steer(id), let .edit(id, _):
+            guard !id.isEmpty else {
+                return Self.queueIdMissingMessage
+            }
+            guard let index = previous.firstIndex(where: { $0.id == id }) else {
+                return Self.queueChangedMessage
+            }
+            if case let .edit(_, text) = mutation {
+                optimistic[index].text = text
+            } else {
+                optimistic.remove(at: index)
+            }
+        }
         setQueuedMessages(optimistic, for: sessionID)
+        let optimisticSession = queueSession(sessionID)
         do {
             let session = try await repository.mutateQueue(sessionID: sessionID, mutation: mutation)
-            upsertSession(session)
-            updateDetailSession(session)
+            guard queueIsCurrent(generation, repository: repository) else {
+                return nil
+            }
+            let sessionChanged = queueSession(sessionID) != optimisticSession
+            if !sessionChanged {
+                applySessionUpdate(session)
+            }
+            switch (mutation, sessionChanged) {
+            case (.steer, _), (_, true):
+                await refreshQueue(sessionID: sessionID, repository: repository, generation: generation)
+            default:
+                break
+            }
             return nil
         } catch {
-            setQueuedMessages(previous, for: sessionID)
-            await loadThread(id: sessionID, force: true)
+            guard queueIsCurrent(generation, repository: repository) else {
+                return nil
+            }
+            if queuedMessages(for: sessionID) == optimistic {
+                setQueuedMessages(previous, for: sessionID)
+            }
+            await refreshQueue(sessionID: sessionID, repository: repository, generation: generation)
             return error.localizedDescription
+        }
+    }
+
+    private func queueSession(_ sessionID: String) -> JazSession? {
+        details[sessionID]?.session ?? sessions.first { $0.id == sessionID }
+    }
+
+    private func queueIsCurrent(_ generation: UUID, repository: any SessionRepository) -> Bool {
+        generation == queueGeneration && !Task.isCancelled && connection.repository?.baseURL == repository.baseURL
+    }
+
+    private func refreshQueue(sessionID: String, repository: any SessionRepository, generation: UUID) async {
+        let revision = detailRevisions[sessionID]
+        let previous = queueSession(sessionID)
+        do {
+            let payload = try await repository.sessionMessages(id: sessionID)
+            guard queueIsCurrent(generation, repository: repository),
+                  queueSession(sessionID) == previous,
+                  detailRevisions[sessionID] == revision
+            else {
+                return
+            }
+            var detail = ThreadDetail(payload: payload)
+            if let existing = details[sessionID] {
+                detail.preserveHistory(from: existing)
+            }
+            setDetail(detail, for: sessionID)
+            upsertSession(payload.session)
+        } catch {
+            // Keep the latest visible queue when recovery cannot reach the server.
         }
     }
 

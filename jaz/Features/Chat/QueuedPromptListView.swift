@@ -1,413 +1,282 @@
 import SwiftUI
-import UniformTypeIdentifiers
 
 struct QueuedPromptListView: View {
     var prompts: [QueuedMessage]
     var steerDisabled: Bool
-    var onSteer: (Int) -> Void
-    var onDelete: (Int) -> Void
-    var onEdit: (Int, String) -> Void
-    var onMove: (Int, Int) -> Void
+    var onSteer: (String) async -> String?
+    var onDelete: (String) async -> String?
+    var onEdit: (String, String) async -> String?
+    var onReorder: ([String]) async -> String?
 
-    @State private var items: [KeyedQueuedPrompt]
-    @State private var nextID: Int
-    @State private var syncedSignature: String
-    @State private var editingID: Int?
-    @State private var draft = ""
-    @State private var draggingID: Int?
-    @State private var dropTargetID: Int?
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ScaledMetric(relativeTo: .body) private var estimatedRowHeight = 80.0
+    @State private var rows: [QueuedPromptRow]
+    @State private var rowHeights: [QueuedPromptRow.ID: CGFloat] = [:]
+    @State private var authoritativePrompts: [QueuedMessage]
+    @State private var collapsed = false
+    @State private var busy = false
+    @State private var editing: QueuedPromptRow?
 
     init(
         prompts: [QueuedMessage],
         steerDisabled: Bool,
-        onSteer: @escaping (Int) -> Void,
-        onDelete: @escaping (Int) -> Void,
-        onEdit: @escaping (Int, String) -> Void,
-        onMove: @escaping (Int, Int) -> Void
+        onSteer: @escaping (String) async -> String?,
+        onDelete: @escaping (String) async -> String?,
+        onEdit: @escaping (String, String) async -> String?,
+        onReorder: @escaping ([String]) async -> String?
     ) {
         self.prompts = prompts
         self.steerDisabled = steerDisabled
         self.onSteer = onSteer
         self.onDelete = onDelete
         self.onEdit = onEdit
-        self.onMove = onMove
-        let initialItems = Self.keyedItems(from: prompts, startingAt: 0)
-        _items = State(initialValue: initialItems.items)
-        _nextID = State(initialValue: initialItems.nextID)
-        _syncedSignature = State(initialValue: Self.queueSignature(prompts))
+        self.onReorder = onReorder
+        _rows = State(initialValue: QueuedPromptRow.rows(prompts))
+        _authoritativePrompts = State(initialValue: prompts)
+    }
+
+    private var canReorder: Bool {
+        !busy && editing == nil && hasReorderableRows
+    }
+
+    private var hasReorderableRows: Bool {
+        rows.count > 1 && rows.allSatisfy { $0.prompt.id?.isEmpty == false }
+    }
+
+    private var listHeight: CGFloat {
+        let contentHeight = rows.reduce(0) { height, row in
+            height + (rowHeights[row.id] ?? estimatedRowHeight)
+        }
+        return min(contentHeight, verticalSizeClass == .compact ? 100 : 220)
     }
 
     var body: some View {
         Group {
-            if !items.isEmpty {
-                let dragDisabled = editingID != nil
-
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 7) {
-                        Text("Queued")
-                            .font(JazFont.ui(12, weight: .semibold))
-                            .foregroundStyle(JazTheme.ink)
-                        Spacer()
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.top, 9)
-
-                    VStack(spacing: 2) {
-                        ForEach(items) { item in
-                            row(for: item, dragDisabled: dragDisabled)
+            if !rows.isEmpty {
+                VStack(spacing: 0) {
+                    header
+                    if !collapsed {
+                        List {
+                            ForEach(rows) { row in
+                                rowContent(row)
+                                    .onGeometryChange(for: CGFloat.self) { geometry in
+                                        ceil(geometry.size.height) + 20
+                                    } action: { height in
+                                        rowHeights[row.id] = height
+                                    }
+                                    .moveDisabled(!hasReorderableRows)
+                                    .listRowInsets(EdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 4))
+                                    .listRowBackground(Color.clear)
+                                    .listRowSeparatorTint(JazTheme.borderDim.opacity(0.65))
+                            }
+                            .onMove(perform: move)
                         }
+                        .listStyle(.plain)
+                        .scrollContentBackground(.hidden)
+                        .environment(\.editMode, .constant(.active))
+                        .environment(\.defaultMinListRowHeight, 60)
+                        .disabled(busy)
+                        .frame(height: listHeight)
+                        .accessibilityIdentifier("Queued messages")
                     }
-                    .padding(.horizontal, 4)
-                    .padding(.bottom, 7)
                 }
-                .jazPanelBackground(cornerRadius: JazTheme.radiusCard)
-                .transition(.opacity.combined(with: .move(edge: .bottom)))
-            }
-        }
-        .onChange(of: prompts) { _, prompts in
-            reconcile(with: prompts)
-        }
-    }
-
-    private func row(for item: KeyedQueuedPrompt, dragDisabled: Bool) -> some View {
-        QueuedPromptRow(
-            prompt: item.prompt,
-            editing: editingID == item.id,
-            draft: draft,
-            dragging: draggingID == item.id,
-            dropTarget: dropTargetID == item.id && draggingID != item.id,
-            dragDisabled: dragDisabled,
-            steerDisabled: steerDisabled,
-            onStartEdit: { startEdit(item) },
-            onDraftChange: { draft = $0 },
-            onSubmitEdit: { submitEdit(id: item.id) },
-            onCancelEdit: cancelEdit,
-            onSteer: { perform(onSteer, for: item.id) },
-            onDelete: { perform(onDelete, for: item.id) },
-            onDragStarted: { startDrag(id: item.id) },
-            onDropTargetChanged: { updateDropTarget(id: item.id, targeted: $0) },
-            onDrop: { performDrop(on: item.id) }
-        )
-    }
-
-    private func index(for id: KeyedQueuedPrompt.ID) -> Int? {
-        items.firstIndex { $0.id == id }
-    }
-
-    private func startEdit(_ item: KeyedQueuedPrompt) {
-        editingID = item.id
-        draft = item.prompt.text
-    }
-
-    private func submitEdit(id: KeyedQueuedPrompt.ID) {
-        let trimmed = draft.trimmed
-        if !trimmed.isEmpty, let currentIndex = index(for: id) {
-            onEdit(currentIndex, trimmed)
-        }
-        cancelEdit()
-    }
-
-    private func cancelEdit() {
-        editingID = nil
-        draft = ""
-    }
-
-    private func perform(_ action: (Int) -> Void, for id: KeyedQueuedPrompt.ID) {
-        guard let currentIndex = index(for: id) else { return }
-        action(currentIndex)
-    }
-
-    private func startDrag(id: KeyedQueuedPrompt.ID) -> NSItemProvider {
-        draggingID = id
-        dropTargetID = nil
-        return NSItemProvider(object: "\(id)" as NSString)
-    }
-
-    private func updateDropTarget(id: KeyedQueuedPrompt.ID, targeted: Bool) {
-        guard draggingID != nil, draggingID != id else {
-            if dropTargetID == id {
-                dropTargetID = nil
-            }
-            return
-        }
-        dropTargetID = targeted ? id : (dropTargetID == id ? nil : dropTargetID)
-    }
-
-    private func performDrop(on id: KeyedQueuedPrompt.ID) -> Bool {
-        defer {
-            draggingID = nil
-            dropTargetID = nil
-        }
-        guard let draggingID,
-              let from = index(for: draggingID),
-              let to = index(for: id),
-              from != to,
-              items.indices.contains(from),
-              items.indices.contains(to)
-        else { return false }
-        onMove(from, to)
-        return true
-    }
-
-    private func reconcile(with prompts: [QueuedMessage]) {
-        let signature = Self.queueSignature(prompts)
-        guard signature != syncedSignature else { return }
-        syncedSignature = signature
-
-        var pooled: [String: [KeyedQueuedPrompt]] = [:]
-        for item in items {
-            pooled[Self.queuePromptSignature(item.prompt), default: []].append(item)
-        }
-
-        var nextItems: [KeyedQueuedPrompt] = []
-        var nextAvailableID = self.nextID
-        for prompt in prompts {
-            let promptSignature = Self.queuePromptSignature(prompt)
-            if var candidates = pooled[promptSignature], !candidates.isEmpty {
-                var item = candidates.removeFirst()
-                item.prompt = prompt
-                pooled[promptSignature] = candidates
-                nextItems.append(item)
-            } else {
-                nextItems.append(KeyedQueuedPrompt(id: nextAvailableID, prompt: prompt))
-                nextAvailableID += 1
-            }
-        }
-
-        items = nextItems
-        self.nextID = nextAvailableID
-        if let editingID, !items.contains(where: { $0.id == editingID }) {
-            self.editingID = nil
-            draft = ""
-        }
-        draggingID = nil
-        dropTargetID = nil
-    }
-
-    nonisolated private static func keyedItems(
-        from prompts: [QueuedMessage],
-        startingAt startID: Int
-    ) -> (items: [KeyedQueuedPrompt], nextID: Int) {
-        var id = startID
-        let items = prompts.map { prompt in
-            defer { id += 1 }
-            return KeyedQueuedPrompt(id: id, prompt: prompt)
-        }
-        return (items, id)
-    }
-
-    nonisolated private static func queueSignature(_ prompts: [QueuedMessage]) -> String {
-        prompts.map(queuePromptSignature).joined(separator: "\u{1D}")
-    }
-
-    nonisolated private static func queuePromptSignature(_ prompt: QueuedMessage) -> String {
-        [
-            prompt.text,
-            (prompt.attachmentIDs ?? []).joined(separator: "\u{1F}"),
-            prompt.planRequested == true ? "plan" : ""
-        ].joined(separator: "\u{1E}")
-    }
-}
-
-private struct KeyedQueuedPrompt: Identifiable, Hashable {
-    var id: Int
-    var prompt: QueuedMessage
-}
-
-private struct QueuedPromptRow: View {
-    var prompt: QueuedMessage
-    var editing: Bool
-    var draft: String
-    var dragging: Bool
-    var dropTarget: Bool
-    var dragDisabled: Bool
-    var steerDisabled: Bool
-    var onStartEdit: () -> Void
-    var onDraftChange: (String) -> Void
-    var onSubmitEdit: () -> Void
-    var onCancelEdit: () -> Void
-    var onSteer: () -> Void
-    var onDelete: () -> Void
-    var onDragStarted: () -> NSItemProvider
-    var onDropTargetChanged: (Bool) -> Void
-    var onDrop: () -> Bool
-
-    @FocusState private var editFocused: Bool
-
-    var body: some View {
-        HStack(alignment: .center, spacing: 8) {
-            reorderHandle
-
-            if editing {
-                editor
-            } else {
-                content
-            }
-
-            trailing
-        }
-        .padding(.vertical, 7)
-        .padding(.trailing, 6)
-        .frame(minHeight: 52)
-        .background(rowBackground)
-        .clipShape(RoundedRectangle(cornerRadius: JazTheme.radiusControl, style: .continuous))
-        .overlay(alignment: .top) {
-            if dropTarget {
-                Capsule()
-                    .fill(JazTheme.primary)
-                    .frame(height: 2)
-                    .padding(.horizontal, 8)
-            }
-        }
-        .opacity(dragging ? 0.62 : 1)
-        .onDrop(
-            of: [UTType.text],
-            isTargeted: Binding(
-                get: { dropTarget },
-                set: onDropTargetChanged
-            ),
-            perform: { _ in onDrop() }
-        )
-        .animation(.easeOut(duration: 0.14), value: dragging)
-        .animation(.easeOut(duration: 0.14), value: dropTarget)
-        .onChange(of: editing) { _, editing in
-            if editing {
-                focusEditorIfNeeded()
-            } else {
-                editFocused = false
-            }
-        }
-    }
-
-    private var content: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            MentionText(text: prompt.text, fontSize: 13)
-                .lineLimit(2)
-            if prompt.attachmentIDs?.isEmpty == false || prompt.planRequested == true {
-                HStack(spacing: 6) {
-                    if let count = prompt.attachmentIDs?.count, count > 0 {
-                        QueuePill(systemImage: "paperclip", title: "\(count)")
-                    }
-                    if prompt.planRequested == true {
-                        QueuePill(systemImage: "list.bullet.clipboard", title: "Plan")
-                    }
+                .background(JazTheme.surface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        .strokeBorder(JazTheme.ink.opacity(0.045), lineWidth: 0.5)
+                        .allowsHitTesting(false)
                 }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private var editor: some View {
-        TextField("Queued prompt", text: Binding(get: { draft }, set: onDraftChange))
-            .font(JazFont.ui(13))
-            .textFieldStyle(.plain)
-            .padding(.horizontal, 10)
-            .frame(minHeight: 38)
-            .frame(maxWidth: .infinity)
-            .background(
-                RoundedRectangle(cornerRadius: JazTheme.radiusControl, style: .continuous)
-                    .fill(JazTheme.bg)
-            )
-            .focused($editFocused)
-            .submitLabel(.done)
-            .onSubmit(onSubmitEdit)
-            .onAppear { focusEditorIfNeeded() }
-    }
-
-    @ViewBuilder
-    private var trailing: some View {
-        if editing {
-            HStack(spacing: 4) {
-                IconButton(systemImage: "checkmark", tint: JazTheme.primary, action: onSubmitEdit)
-                    .disabled(draft.trimmed.isEmpty)
-                IconButton(systemImage: "xmark", action: onCancelEdit)
-                    .keyboardShortcut(.cancelAction)
+        .onChange(of: prompts) { _, next in
+            authoritativePrompts = next
+            rows = QueuedPromptRow.rows(next)
+            let ids = Set(rows.map(\.id))
+            rowHeights = rowHeights.filter { ids.contains($0.key) }
+        }
+        .sheet(item: $editing) { row in
+            QueuedPromptEditor(prompt: row.prompt) { text in
+                guard let id = row.prompt.id,
+                      authoritativePrompts.contains(where: { $0.id == id })
+                else {
+                    return "This message is no longer queued. You can copy your draft before closing."
+                }
+                return await onEdit(id, text)
             }
-        } else {
+        }
+    }
+
+    private var header: some View {
+        Button {
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+                collapsed.toggle()
+            }
+        } label: {
+            HStack(spacing: 7) {
+                Text("Queued")
+                    .font(.subheadline.weight(.medium))
+                    .liveShimmer(active: busy)
+                Text("\(rows.count)")
+                    .font(.caption.monospacedDigit())
+                Spacer()
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 11, weight: .semibold))
+                    .rotationEffect(.degrees(collapsed ? -90 : 0))
+            }
+            .foregroundStyle(JazTheme.ink3)
+            .padding(.horizontal, 16)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Queued messages, \(rows.count)")
+        .accessibilityValue(collapsed ? "Collapsed" : "Expanded")
+        .accessibilityHint("Double tap to \(collapsed ? "expand" : "collapse")")
+    }
+
+    private func rowContent(_ row: QueuedPromptRow) -> some View {
+        HStack(alignment: .center, spacing: 4) {
+            QueuedPromptLabel(prompt: row.prompt)
+                .frame(maxWidth: .infinity, alignment: .leading)
             Menu {
-                Button(action: onSteer) {
-                    Label("Steer", systemImage: "arrow.turn.down.right")
+                if row.prompt.action?.isEmpty != false {
+                    Button {
+                        perform(row) { await onSteer($0) }
+                    } label: {
+                        Label("Send now", systemImage: "arrow.turn.up.right")
+                    }
+                    .disabled(steerDisabled)
+                    Button {
+                        editing = row
+                    } label: {
+                        Label("Edit", systemImage: "pencil")
+                    }
                 }
-                .disabled(steerDisabled)
-
-                Button(action: onStartEdit) {
-                    Label("Edit", systemImage: "pencil")
-                }
-
-                Button(role: .destructive, action: onDelete) {
+                Button(role: .destructive) {
+                    perform(row) { await onDelete($0) }
+                } label: {
                     Label("Delete", systemImage: "trash")
                 }
             } label: {
                 Image(systemName: "ellipsis")
-                    .font(.jazSystem(13, weight: .bold))
-                    .foregroundStyle(JazTheme.ink2)
-                    .frame(width: 32, height: 32)
-                    .background(Circle().fill(JazTheme.surface2))
-                    .contentShape(Circle())
+                    .font(.system(size: 17, weight: .medium))
+                    .foregroundStyle(JazTheme.ink3)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
-            .buttonStyle(PressableButtonStyle())
-            .accessibilityLabel("Queued prompt actions")
+            .buttonStyle(.borderless)
+            .disabled(busy || row.prompt.id?.isEmpty != false)
+            .accessibilityLabel("Actions for \(row.prompt.queueDisplayText)")
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("queue-row-\(row.prompt.id ?? "syncing")")
+    }
+
+    private func move(from source: IndexSet, to destination: Int) {
+        guard canReorder else { return }
+        var reordered = rows
+        reordered.move(fromOffsets: source, toOffset: destination)
+        guard reordered.map(\.id) != rows.map(\.id) else { return }
+        let ids = reordered.compactMap { $0.prompt.id }
+        rows = reordered
+        busy = true
+        Task {
+            let error = await onReorder(ids)
+            if error != nil {
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+                    rows = QueuedPromptRow.rows(authoritativePrompts)
+                }
+            }
+            busy = false
         }
     }
 
-    private var rowBackground: Color {
-        if editing { return JazTheme.surface2.opacity(0.7) }
-        if dropTarget { return JazTheme.primarySoft.opacity(0.5) }
-        if dragging { return JazTheme.primarySoft.opacity(0.3) }
-        return .clear
-    }
-
-    @ViewBuilder
-    private var reorderHandle: some View {
-        let handle = Image(systemName: "line.3.horizontal")
-            .font(.jazSystem(12, weight: .semibold))
-            .foregroundStyle(dragDisabled ? JazTheme.ink3.opacity(0.4) : JazTheme.ink3)
-            .frame(width: 28, height: 38)
-            .contentShape(Rectangle())
-            .accessibilityLabel("Drag to reorder queued prompt")
-
-        if dragDisabled {
-            handle
-        } else {
-            handle.onDrag(onDragStarted)
-        }
-    }
-
-    private func focusEditorIfNeeded() {
-        guard editing else { return }
-        DispatchQueue.main.async {
-            editFocused = true
+    private func perform(_ row: QueuedPromptRow, action: @escaping (String) async -> String?) {
+        guard !busy, let id = row.prompt.id, !id.isEmpty else { return }
+        busy = true
+        Task {
+            _ = await action(id)
+            busy = false
         }
     }
 }
 
-private struct QueuePill: View {
-    var systemImage: String
-    var title: String
+private struct QueuedPromptRow: Identifiable {
+    enum ID: Hashable {
+        case queued(String)
+        case syncing(Int)
+    }
 
-    var body: some View {
-        Label(title, systemImage: systemImage)
-            .font(JazFont.ui(10, weight: .medium))
-            .foregroundStyle(JazTheme.ink3)
-            .padding(.horizontal, 6)
-            .frame(height: 19)
-            .background(Capsule().fill(JazTheme.bg))
+    var id: ID
+    var prompt: QueuedMessage
+
+    static func rows(_ prompts: [QueuedMessage]) -> [Self] {
+        prompts.enumerated().map { index, prompt in
+            Self(id: prompt.id.map { .queued($0) } ?? .syncing(index), prompt: prompt)
+        }
     }
 }
 
-private struct IconButton: View {
-    var systemImage: String
-    var tint: Color = JazTheme.ink3
-    var action: () -> Void
+private struct QueuedPromptLabel: View {
+    var prompt: QueuedMessage
+    @ScaledMetric(relativeTo: .body) private var fontSize = 16.0
 
     var body: some View {
-        Button(action: action) {
-            Image(systemName: systemImage)
-                .font(.jazSystem(11, weight: .bold))
-                .foregroundStyle(tint)
-                .frame(width: 40, height: 40)
-                .background(Circle().fill(JazTheme.bg))
+        VStack(alignment: .leading, spacing: 5) {
+            MentionText(text: prompt.queueDisplayText, fontSize: fontSize)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+            if !prompt.queueMetadata.isEmpty && !prompt.text.trimmed.isEmpty {
+                Text(prompt.queueMetadata.joined(separator: " · "))
+                    .font(.caption)
+                    .foregroundStyle(JazTheme.ink3)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
-        .buttonStyle(PressableButtonStyle())
+    }
+}
+
+private extension QueuedMessage {
+    var queueDisplayText: String {
+        if !text.trimmed.isEmpty {
+            return text
+        }
+        if let action, !action.isEmpty {
+            switch action {
+            case "archive": return "Archive thread"
+            case "unarchive": return "Unarchive thread"
+            case "compact": return "Compact"
+            case "repo/commit": return "Commit changes"
+            case "repo/push": return "Push branch"
+            case "repo/merge": return "Hand off to main"
+            case "repo/merge-from-main": return "Update from main"
+            case "repo/restore-worktree": return "Restore worktree"
+            default: return action
+            }
+        }
+        return queueMetadata.joined(separator: " · ").isEmpty ? "Queued message" : queueMetadata.joined(separator: " · ")
+    }
+
+    var queueMetadata: [String] {
+        var labels: [String] = []
+        if planRequested == true {
+            labels.append("Plan")
+        }
+        if goalRequested == true {
+            labels.append("Goal")
+        }
+        if let count = attachmentIDs?.count, count > 0 {
+            labels.append("\(count) \(count == 1 ? "attachment" : "attachments")")
+        }
+        if let count = contexts?.count, count > 0 {
+            labels.append("\(count) \(count == 1 ? "reference" : "references")")
+        }
+        if let count = quotes?.count, count > 0 {
+            labels.append("\(count) \(count == 1 ? "quote" : "quotes")")
+        }
+        return labels
     }
 }

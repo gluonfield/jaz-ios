@@ -1,0 +1,500 @@
+import XCTest
+@testable import jaz
+
+@MainActor
+final class NewChatLaunchTests: XCTestCase {
+    private var connection: ConnectionStore!
+    private var store: SessionStore!
+    private var transport: URLSession!
+    private var server: NewChatTestServer!
+    private var defaults: UserDefaults!
+    private var suite: String!
+
+    override func setUp() async throws {
+        suite = "NewChatLaunchTests.\(UUID().uuidString)"
+        defaults = UserDefaults(suiteName: suite)!
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [NewChatTestURLProtocol.self]
+        transport = URLSession(configuration: configuration)
+        server = NewChatTestServer()
+        NewChatTestURLProtocol.handler = { [server] request in
+            try await server!.respond(to: request)
+        }
+        connection = ConnectionStore(
+            settings: BackendSettings(defaults: defaults),
+            identity: DeviceIdentity(),
+            session: transport
+        )
+        let target = "https://\(UUID().uuidString.lowercased()).newchat.invalid"
+        let error = await connection.connect(rawURL: target + "?key=test-root")
+        XCTAssertNil(error)
+        store = SessionStore(connection: connection, cache: InMemoryThreadCache())
+    }
+
+    override func tearDown() async throws {
+        server.creationGate?.release()
+        server.settingsGate?.release()
+        server.projectsGate?.release()
+        store.reset()
+        connection.signOut()
+        transport.invalidateAndCancel()
+        NewChatTestURLProtocol.handler = nil
+        defaults.removePersistentDomain(forName: suite)
+    }
+
+    func testImageUploadWithoutURIQueuesReturnedAttachmentID() async throws {
+        let image = try XCTUnwrap(Data(base64Encoded:
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAAEElEQVR4nGL6z8AACAAA//8DCQECWLbVUAAAAABJRU5ErkJggg=="
+        ))
+        var submission = messageSubmission()
+        submission.attachments = [
+            AttachmentUpload(name: "pixel.png", mimeType: "image/png", size: image.count, data: image)
+        ]
+        let launch = NewChatLaunch(submission: submission, route: .newChat(projectPath: nil))
+
+        let failure = await launch.perform(store: store)
+
+        XCTAssertNil(failure)
+        XCTAssertEqual(server.uploadTargets, ["created-1"])
+        let body = try XCTUnwrap(server.uploadBodies.first)
+        XCTAssertNotNil(body.range(of: image), "The multipart request must contain the original image bytes")
+        XCTAssertNotNil(body.range(of: Data("name=\"file\"; filename=\"pixel.png\"".utf8)))
+        XCTAssertEqual(server.queueTargets, ["created-1"])
+        XCTAssertEqual(
+            server.queuedMessages.last?["attachment_ids"] as? [String],
+            ["e21120e60a77f43bf28eb28e1f2e75b1"]
+        )
+        XCTAssertEqual(server.queuedMessages.last?["text"] as? String, "Expanded first message")
+    }
+
+    func testFailedMetadataLoadPreservesRequestedProjectUntilSuccessfulSnapshot() async {
+        let preferences = AppPreferences(defaults: defaults)
+        preferences.lastProjectPath = "/remembered"
+        let configuration = NewChatConfiguration(initialProjectPath: "/requested")
+        server.projectsStatus = 503
+        await store.loadMetadata()
+        XCTAssertNotNil(store.agentSettings, "A projects failure must not discard successful agent settings")
+        XCTAssertFalse(store.hasLoadedProjects)
+        XCTAssertNotNil(store.metadataError)
+        reconcile(configuration, preferences: preferences)
+        XCTAssertEqual(configuration.selectedProjectPath, "/requested")
+
+        server.projectsStatus = 200
+        await store.loadMetadata()
+        reconcile(configuration, preferences: preferences)
+        XCTAssertEqual(configuration.selectedProject?.path, "/requested")
+        XCTAssertEqual(configuration.selectedAgent, "codex")
+
+        configuration.selectedProjectPath = "/remembered"
+        server.projectsStatus = 503
+        await store.loadMetadata()
+        reconcile(configuration, preferences: preferences)
+        XCTAssertEqual(configuration.selectedProjectPath, "/remembered")
+
+        server.projectsStatus = 200
+        server.projects = []
+        await store.loadMetadata()
+        reconcile(configuration, preferences: preferences)
+        XCTAssertEqual(configuration.selectedProjectPath, "", "A successful empty snapshot is authoritative")
+    }
+
+    func testAgentsPublishWhileProjectsWaitAndConcurrentRefreshesShareRequests() async throws {
+        let gate = NewChatTestGate()
+        server.projectsGate = gate
+        let firstLoad = Task { await store.loadMetadata() }
+        try await waitUntil { gate.started && self.store.agentSettings != nil }
+        XCTAssertTrue(store.isLoadingMetadata)
+        XCTAssertFalse(store.hasLoadedProjects)
+        let preferences = AppPreferences(defaults: defaults)
+        let configuration = NewChatConfiguration(initialProjectPath: "/requested")
+        reconcile(configuration, preferences: preferences)
+        XCTAssertEqual(configuration.selectedAgent, "codex")
+        XCTAssertEqual(configuration.selectedProjectPath, "/requested")
+        XCTAssertTrue(configuration.projectLaunchBlocked)
+
+        let secondLoad = Task { await store.loadMetadata() }
+        for _ in 0..<20 {
+            await Task.yield()
+        }
+        gate.release()
+        await firstLoad.value
+        await secondLoad.value
+        XCTAssertEqual(server.settingsRequests, 1)
+        XCTAssertEqual(server.projectsRequests, 1)
+        reconcile(configuration, preferences: preferences)
+        XCTAssertEqual(configuration.selectedProject?.path, "/requested")
+        XCTAssertFalse(configuration.projectLaunchBlocked)
+        XCTAssertFalse(store.isLoadingMetadata)
+    }
+
+    func testProjectsPublishWhileAgentSettingsWait() async throws {
+        let gate = NewChatTestGate()
+        server.settingsGate = gate
+        let load = Task { await store.loadMetadata() }
+        try await waitUntil { gate.started && self.store.hasLoadedProjects }
+        XCTAssertNil(store.agentSettings)
+        let configuration = NewChatConfiguration(initialProjectPath: "/requested")
+        reconcile(configuration, preferences: AppPreferences(defaults: defaults))
+        XCTAssertEqual(configuration.selectedProject?.path, "/requested")
+        XCTAssertFalse(configuration.hasAgent)
+        gate.release()
+        await load.value
+        XCTAssertNotNil(store.agentSettings)
+    }
+
+    func testCachedSelectionsAreReadyWhileRefreshWaitsAndFailuresKeepThem() async throws {
+        await store.loadMetadata()
+        let preferences = AppPreferences(defaults: defaults)
+        preferences.lastProjectPath = "/remembered"
+        let gate = NewChatTestGate()
+        server.settingsGate = gate
+        server.projectsStatus = 503
+        let refresh = Task { await store.loadMetadata() }
+        try await waitUntil { gate.started }
+
+        let configuration = NewChatConfiguration(initialProjectPath: nil)
+        reconcile(configuration, preferences: preferences)
+        XCTAssertEqual(configuration.selectedAgent, "codex")
+        XCTAssertEqual(configuration.selectedProject?.path, "/remembered")
+        XCTAssertFalse(configuration.projectLaunchBlocked)
+        gate.release()
+        await refresh.value
+        reconcile(configuration, preferences: preferences)
+        XCTAssertEqual(configuration.selectedProject?.path, "/remembered")
+        XCTAssertNotNil(store.metadataError)
+    }
+
+    func testExplicitNoProjectBeforeFirstSnapshotSurvivesFailureAndRememberedProject() async throws {
+        let preferences = AppPreferences(defaults: defaults)
+        preferences.lastProjectPath = "/remembered"
+        let configuration = NewChatConfiguration(initialProjectPath: "/requested")
+        let gate = NewChatTestGate()
+        server.projectsGate = gate
+        server.projectsStatus = 503
+        let load = Task { await store.loadMetadata() }
+        try await waitUntil { gate.started && self.store.agentSettings != nil }
+        reconcile(configuration, preferences: preferences)
+        XCTAssertTrue(configuration.projectLaunchBlocked)
+
+        configuration.selectProject("", projects: store.projects)
+        XCTAssertEqual(configuration.selectedProjectPath, "")
+        XCTAssertNil(configuration.selectedProject)
+        XCTAssertFalse(configuration.projectLaunchBlocked)
+        gate.release()
+        await load.value
+        reconcile(configuration, preferences: preferences)
+        XCTAssertFalse(configuration.projectLaunchBlocked)
+        XCTAssertNil(configuration.selectedProject)
+
+        server.projectsStatus = 200
+        await store.loadMetadata()
+        reconcile(configuration, preferences: preferences)
+        XCTAssertEqual(configuration.selectedProjectPath, "")
+        XCTAssertNil(configuration.selectedProject, "An explicit No Project choice supersedes requested and remembered projects")
+    }
+
+    func testSettingsFailureStillPublishesProjectsAndResetDiscardsPendingResults() async throws {
+        server.settingsStatus = 503
+        await store.loadMetadata()
+        XCTAssertNil(store.agentSettings)
+        XCTAssertTrue(store.hasLoadedProjects)
+        XCTAssertEqual(store.projects.count, 2)
+        XCTAssertNotNil(store.metadataError)
+
+        server.settingsStatus = 200
+        let settingsGate = NewChatTestGate()
+        let projectsGate = NewChatTestGate()
+        server.settingsGate = settingsGate
+        server.projectsGate = projectsGate
+        let load = Task { await store.loadMetadata() }
+        try await waitUntil { settingsGate.started && projectsGate.started }
+        store.reset()
+        settingsGate.release()
+        projectsGate.release()
+        await load.value
+        XCTAssertNil(store.agentSettings)
+        XCTAssertTrue(store.projects.isEmpty)
+        XCTAssertFalse(store.hasLoadedProjects)
+        XCTAssertFalse(store.isLoadingMetadata)
+        XCTAssertNil(store.metadataError)
+    }
+
+    func testDefaultReasoningSelectionRemainsAnOverrideSeparateFromResolvedLabel() async {
+        await store.loadMetadata()
+        let configuration = NewChatConfiguration(initialProjectPath: nil)
+        reconcile(configuration, preferences: AppPreferences(defaults: defaults))
+        configuration.selectedReasoningEffort = "low"
+        XCTAssertEqual(configuration.reasoningEffortToSend, "low")
+        configuration.selectedReasoningEffort = ""
+        XCTAssertEqual(configuration.selectedReasoningEffort, "")
+        XCTAssertEqual(configuration.effectiveReasoningEffort, "high")
+        XCTAssertEqual(configuration.reasoningEffortToSend, "")
+    }
+
+    func testQueueFailureRetryKeepsCreatedSessionAndCapturedMessage() async throws {
+        let submission = messageSubmission()
+        let launch = NewChatLaunch(submission: submission, route: .newChat(projectPath: nil))
+        server.queueStatus = 500
+        let failure = await launch.perform(store: store)
+        XCTAssertNotNil(failure)
+        XCTAssertEqual(launch.sessionID, "created-1")
+        XCTAssertEqual(server.creations.count, 1)
+        server.queueStatus = 200
+        let retryFailure = await launch.perform(store: store)
+        XCTAssertNil(retryFailure)
+        XCTAssertEqual(server.creations.count, 1)
+        XCTAssertEqual(server.queueTargets, ["created-1", "created-1"])
+        XCTAssertEqual(server.queuedMessages.last?["text"] as? String, "Expanded first message")
+        XCTAssertEqual(server.queuedMessages.last?["plan_requested"] as? Bool, true)
+        XCTAssertEqual(server.creations.first?["reasoning_effort"] as? String, "low")
+    }
+
+    func testChangedSubmissionCreatesNewSessionWithoutRetargetingFailedLaunch() async {
+        let original = messageSubmission()
+        let first = NewChatLaunch(submission: original, route: .newChat(projectPath: nil))
+        server.queueStatus = 500
+        _ = await first.perform(store: store)
+        var changed = original
+        changed.model = "different-model"
+        changed.prompt = "A different message"
+        changed.intent = .message("A different message")
+        XCTAssertNotEqual(changed, first.submission)
+        first.abandon()
+        let second = NewChatLaunch(submission: changed, route: .newChat(projectPath: nil))
+        server.queueStatus = 200
+        let failure = await second.perform(store: store)
+        XCTAssertNil(failure)
+        XCTAssertEqual(server.creations.count, 2)
+        XCTAssertEqual(server.queueTargets, ["created-1", "created-2"])
+        XCTAssertEqual(first.submission, original)
+    }
+
+    func testLeavingAndReturningToNewChatCannotRevivePendingLaunch() async throws {
+        let navigation = NavigationStore()
+        navigation.showNewChat(projectPath: "/requested")
+        let launch = NewChatLaunch(submission: messageSubmission(), route: navigation.route)
+        let gate = NewChatTestGate()
+        server.creationGate = gate
+        let request = Task { await launch.perform(store: store) }
+        for _ in 0..<200 {
+            if gate.started {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(gate.started)
+        navigation.showFeed()
+        XCTAssertFalse(launch.owns(route: navigation.route))
+        launch.abandon()
+        navigation.showNewChat(projectPath: "/requested")
+        XCTAssertFalse(launch.owns(route: navigation.route))
+        gate.release()
+        _ = await request.value
+        XCTAssertTrue(server.queueTargets.isEmpty, "An abandoned creation must not advance to message submission")
+        XCTAssertEqual(navigation.route, .newChat(projectPath: "/requested"))
+    }
+
+    func testVoiceLaunchCreatesConfiguredSessionWithoutQueueingAnEmptyMessage() async {
+        var submission = messageSubmission()
+        submission.intent = .voice
+        submission.prompt = ""
+        let launch = NewChatLaunch(submission: submission, route: .newChat(projectPath: nil))
+        let failure = await launch.perform(store: store)
+        XCTAssertNil(failure)
+        XCTAssertTrue(launch.submission.voice)
+        XCTAssertEqual(launch.sessionID, "created-1")
+        XCTAssertTrue(server.queueTargets.isEmpty)
+        XCTAssertEqual(server.creations.first?["model"] as? String, "selected-model")
+        XCTAssertNil(server.creations.first?["title"])
+    }
+
+    private func reconcile(_ configuration: NewChatConfiguration, preferences: AppPreferences) {
+        configuration.reconcile(
+            settings: store.agentSettings,
+            projects: store.hasLoadedProjects ? store.projects : nil,
+            preferences: preferences
+        )
+    }
+
+    private func waitUntil(_ predicate: () -> Bool) async throws {
+        for _ in 0..<200 {
+            if predicate() {
+                return
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTFail("Metadata request did not reach the expected state")
+    }
+
+    private func messageSubmission() -> NewChatSubmission {
+        NewChatSubmission(
+            agent: "codex", project: nil, worktree: false, model: "selected-model", reasoningEffort: "low",
+            prompt: "First message", mentionTokens: [:], attachments: [], planRequested: true,
+            intent: .message("Expanded first message")
+        )
+    }
+}
+
+@MainActor
+private final class NewChatTestServer {
+    var settingsStatus = 200
+    var projectsStatus = 200
+    var settingsRequests = 0
+    var projectsRequests = 0
+    var settingsGate: NewChatTestGate?
+    var projectsGate: NewChatTestGate?
+    var projects = [Project(name: "Requested", path: "/requested", git: true), Project(name: "Remembered", path: "/remembered", git: false)]
+    var queueStatus = 200
+    var creationGate: NewChatTestGate?
+    var creations: [[String: Any]] = []
+    var uploadTargets: [String] = []
+    var uploadBodies: [Data] = []
+    var queueTargets: [String] = []
+    var queuedMessages: [[String: Any]] = []
+
+    func respond(to request: URLRequest) async throws -> (Int, Data) {
+        let path = request.url!.path
+        switch path {
+        case "/v1/devices/register":
+            return json(#"{"device":{"id":"test-device"},"token":"test-token"}"#)
+        case "/health":
+            return json(#"{"ok":true,"auth_required":true}"#)
+        case "/v1/auth/check":
+            return json(#"{"ok":true,"auth_kind":"device"}"#)
+        case "/v1/settings/agents":
+            settingsRequests += 1
+            if let settingsGate {
+                await settingsGate.wait()
+            }
+            if settingsStatus != 200 {
+                return (settingsStatus, Data(#"{"error":"Agent settings unavailable"}"#.utf8))
+            }
+            return json(#"{"agents":["codex"],"acp":{"codex":{"enabled":true,"model":"configured-model","reasoning_effort":"high"}},"acp_options":{"codex":{"models":[{"value":"configured-model","label":"Configured Model","reasoning":{"status":"ready","efforts":["low","high"]}}]}}}"#)
+        case "/v1/projects":
+            projectsRequests += 1
+            if let projectsGate {
+                await projectsGate.wait()
+            }
+            if projectsStatus != 200 {
+                return (projectsStatus, Data(#"{"error":"Projects unavailable"}"#.utf8))
+            }
+            return (200, try JSONSerialization.data(withJSONObject: ["projects": try JSONSerialization.jsonObject(with: JSONEncoder().encode(projects))]))
+        case "/v1/sessions":
+            creations.append(try requestBody(request))
+            let session = session(id: "created-\(creations.count)")
+            if let creationGate {
+                await creationGate.wait()
+            }
+            return (200, try JSONEncoder().encode(session))
+        default:
+            let id = path.components(separatedBy: "/")[3]
+            if path.hasSuffix("/attachments") {
+                XCTAssertEqual(request.httpMethod, "POST")
+                XCTAssertEqual(request.value(forHTTPHeaderField: ClientPlatformHeader.name), ClientPlatformHeader.mobile)
+                XCTAssertTrue(request.value(forHTTPHeaderField: "Content-Type")?.hasPrefix("multipart/form-data; boundary=") == true)
+                uploadTargets.append(id)
+                uploadBodies.append(try requestData(request))
+                // Captured HTTP 200 response from the real backend upload handler
+                // on 2026-09-14. Server locations are intentionally omitted.
+                return json(#"{"id":"e21120e60a77f43bf28eb28e1f2e75b1","name":"pixel.png","mime_type":"image/png","size":73}"#)
+            }
+            if path.hasSuffix("/queue") {
+                queueTargets.append(id)
+                queuedMessages.append(try requestBody(request)["message"] as? [String: Any] ?? [:])
+                if queueStatus != 200 {
+                    return (queueStatus, Data(#"{"error":"Queue unavailable"}"#.utf8))
+                }
+                return (200, try JSONEncoder().encode(session(id: id)))
+            }
+            if path.hasSuffix("/messages") {
+                return (200, try JSONEncoder().encode(SessionMessagesPayload(session: session(id: id))))
+            }
+            throw URLError(.badURL)
+        }
+    }
+
+    private func session(id: String) -> JazSession {
+        JazSession(id: id, slug: id, status: "idle", runtime: "acp", createdAt: "2026-09-12T12:00:00Z", updatedAt: "2026-09-12T12:00:00Z", lastAttentionAt: "2026-09-12T12:00:00Z")
+    }
+
+    private func json(_ value: String) -> (Int, Data) {
+        (200, Data(value.utf8))
+    }
+
+    private func requestBody(_ request: URLRequest) throws -> [String: Any] {
+        try XCTUnwrap(JSONSerialization.jsonObject(with: requestData(request)) as? [String: Any])
+    }
+
+    private func requestData(_ request: URLRequest) throws -> Data {
+        let data: Data
+        if let body = request.httpBody {
+            data = body
+        } else {
+            let stream = try XCTUnwrap(request.httpBodyStream)
+            stream.open()
+            defer { stream.close() }
+            var bytes = Data()
+            var buffer = [UInt8](repeating: 0, count: 4096)
+            while stream.hasBytesAvailable {
+                let count = stream.read(&buffer, maxLength: buffer.count)
+                guard count >= 0 else { throw URLError(.cannotDecodeContentData) }
+                if count == 0 {
+                    break
+                }
+                bytes.append(contentsOf: buffer.prefix(count))
+            }
+            data = bytes
+        }
+        return data
+    }
+}
+
+@MainActor
+private final class NewChatTestGate {
+    var started = false
+    private var continuations: [CheckedContinuation<Void, Never>] = []
+    private var released = false
+
+    func wait() async {
+        started = true
+        guard !released else { return }
+        await withCheckedContinuation { continuations.append($0) }
+    }
+
+    func release() {
+        released = true
+        for continuation in continuations {
+            continuation.resume()
+        }
+        continuations.removeAll()
+    }
+}
+
+private final class NewChatTestURLProtocol: URLProtocol, @unchecked Sendable {
+    @MainActor static var handler: ((URLRequest) async throws -> (Int, Data))?
+
+    nonisolated override class func canInit(with request: URLRequest) -> Bool {
+        request.url?.host?.hasSuffix(".newchat.invalid") == true
+    }
+
+    nonisolated override class func canonicalRequest(for request: URLRequest) -> URLRequest {
+        request
+    }
+
+    nonisolated override func startLoading() {
+        Task { @MainActor in
+            do {
+                guard let handler = Self.handler, let url = request.url else { throw URLError(.badURL) }
+                let (status, data) = try await handler(request)
+                let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: nil)!
+                client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                client?.urlProtocol(self, didLoad: data)
+                client?.urlProtocolDidFinishLoading(self)
+            } catch {
+                client?.urlProtocol(self, didFailWithError: error)
+            }
+        }
+    }
+
+    nonisolated override func stopLoading() {}
+}

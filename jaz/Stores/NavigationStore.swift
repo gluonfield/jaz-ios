@@ -1,12 +1,6 @@
 import Foundation
 import Observation
 
-struct PendingThreadMessage: Hashable, Sendable {
-    var text: String
-    var planRequested: Bool
-    var attachments: [AttachmentUpload]
-}
-
 struct PendingMessageFocus: Hashable, Sendable {
     var seq: Int
     var token = UUID()
@@ -33,7 +27,6 @@ final class NavigationStore {
 
     var messageFocusRequests: [String: PendingMessageFocus] = [:]
     private var pendingVoiceSessions: Set<String> = []
-    private var pendingMessages: [String: PendingThreadMessage] = [:]
 
     func selectSession(_ id: String, voice: Bool = false, messageSeq: Int? = nil) {
         if voice {
@@ -42,11 +35,6 @@ final class NavigationStore {
         if let messageSeq {
             messageFocusRequests[id] = PendingMessageFocus(seq: messageSeq)
         }
-        route = .session(id)
-    }
-
-    func selectSession(_ id: String, pendingMessage: PendingThreadMessage) {
-        pendingMessages[id] = pendingMessage
         route = .session(id)
     }
 
@@ -66,10 +54,6 @@ final class NavigationStore {
         pendingVoiceSessions.remove(sessionID) != nil
     }
 
-    func takePendingMessage(for sessionID: String) -> PendingThreadMessage? {
-        pendingMessages.removeValue(forKey: sessionID)
-    }
-
     func takePendingMessageFocus(for sessionID: String) -> PendingMessageFocus? {
         messageFocusRequests.removeValue(forKey: sessionID)
     }
@@ -78,6 +62,5 @@ final class NavigationStore {
         route = nil
         messageFocusRequests = [:]
         pendingVoiceSessions = []
-        pendingMessages = [:]
     }
 }

@@ -116,12 +116,12 @@ private struct MarkdownInlineHighlightCursor {
     }
 }
 
-private struct InlineMathSegment: Hashable {
+struct InlineMathSegment: Hashable {
     var text: String
     var isMath: Bool
 }
 
-private enum InlineMathSegmenter {
+enum InlineMathSegmenter {
     static func parse(_ source: String) -> [InlineMathSegment] {
         guard source.contains("\\(") else {
             return source.isEmpty ? [] : [InlineMathSegment(text: source, isMath: false)]
@@ -205,7 +205,7 @@ struct MarkdownInlineFlowText: View {
                 }
             }
         }
-        .textSelection(.enabled)
+        .messageTextSelection()
         .frame(maxWidth: .infinity, alignment: frameAlignment)
         .environment(\.openURL, OpenURLAction { url in
             if openURL(url) {

@@ -66,6 +66,7 @@ struct FeedView: View {
                             expanded: expanded,
                             busy: feedStore.busyIDs.contains(item.id),
                             detail: detail,
+                            detailRevision: sessionStore.detailRevisions[item.id] ?? 0,
                             detailError: sessionStore.detailErrors[item.id],
                             loadingDetail: expanded && detail == nil && sessionStore.detailErrors[item.id] == nil,
                             fileRoot: fileRoot(for: detail?.session),
@@ -181,6 +182,7 @@ private struct FeedThreadRow: View {
     var expanded: Bool
     var busy: Bool
     var detail: ThreadDetail?
+    var detailRevision: Int
     var detailError: String?
     var loadingDetail: Bool
     var fileRoot: String?
@@ -292,27 +294,15 @@ private struct FeedThreadRow: View {
                     .foregroundStyle(JazTheme.danger)
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else if let detail {
-                let preview = previewTimeline(from: detail)
-                if preview.items.isEmpty {
-                    Text("No recent messages to preview.")
-                        .font(JazFont.ui(12))
-                        .foregroundStyle(JazTheme.ink3)
-                } else {
-                    VStack(alignment: .leading, spacing: 8) {
-                        ForEach(preview.items) { item in
-                            FeedPreviewTimelineItem(
-                                item: item,
-                                timeline: preview.timeline,
-                                sessionID: self.item.id,
-                                onOpenThread: onOpenThread,
-                                onOpenSession: onOpenSession,
-                                onArtifactPrompt: { prompt in
-                                    onSend(prompt, false, [])
-                                }
-                            )
-                        }
+                FeedPreviewTimelineView(
+                    detail: detail,
+                    key: FeedPreviewKey(sessionID: item.id, detailRevision: detailRevision),
+                    onOpenThread: onOpenThread,
+                    onOpenSession: onOpenSession,
+                    onArtifactPrompt: { prompt in
+                        onSend(prompt, false, [])
                     }
-                }
+                )
 
                 ChatComposer(
                     sessionID: item.id,
@@ -382,26 +372,110 @@ private struct FeedThreadRow: View {
         }
         return "No text - open the thread to see tool activity."
     }
+}
 
-    private func previewTimeline(from detail: ThreadDetail) -> FeedPreviewTimeline {
+private struct FeedPreviewKey: Hashable, Sendable {
+    var sessionID: String
+    var detailRevision: Int
+}
+
+private struct FeedPreviewTimelineView: View {
+    var detail: ThreadDetail
+    var key: FeedPreviewKey
+    var onOpenThread: () -> Void
+    var onOpenSession: (String) -> Void
+    var onArtifactPrompt: (String) -> Void
+
+    @State private var preview: FeedPreviewTimeline?
+
+    var body: some View {
+        Group {
+            if let preview, preview.key == key {
+                if preview.isEmpty {
+                    Text("No recent messages to preview.")
+                        .font(JazFont.ui(12))
+                        .foregroundStyle(JazTheme.ink3)
+                } else {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(preview.sections) { section in
+                            previewSection(section, timeline: preview.timeline)
+                        }
+                    }
+                }
+            } else {
+                SkeletonRows(count: 3)
+                    .padding(.top, 2)
+            }
+        }
+        .task(id: key) {
+            preview = nil
+            let key = key
+            let detail = detail
+            let next = await Task.detached(priority: .userInitiated) {
+                FeedPreviewTimeline.build(detail: detail, key: key)
+            }.value
+            guard !Task.isCancelled else { return }
+            preview = next
+        }
+    }
+
+    @ViewBuilder
+    private func previewSection(_ section: TurnSection, timeline: TimelineBuild) -> some View {
+        switch section {
+        case let .item(item):
+            FeedPreviewTimelineItem(
+                item: item,
+                timeline: timeline,
+                sessionID: key.sessionID,
+                onOpenThread: onOpenThread,
+                onOpenSession: onOpenSession,
+                onArtifactPrompt: onArtifactPrompt
+            )
+        case let .work(items, duration, _):
+            WorkSectionView(
+                items: items,
+                duration: duration,
+                timeline: timeline,
+                currentSessionID: key.sessionID,
+                onOpenSession: onOpenSession,
+                onOpenFileReference: { _ in onOpenThread() },
+                onOpenWebURL: { _ in onOpenThread() },
+                onArtifactPrompt: onArtifactPrompt
+            )
+        }
+    }
+}
+
+private struct FeedPreviewTimeline: Sendable {
+    var key: FeedPreviewKey
+    var timeline: TimelineBuild
+    var sections: [TurnSection]
+
+    var isEmpty: Bool {
+        sections.isEmpty
+    }
+
+    nonisolated static func build(detail: ThreadDetail, key: FeedPreviewKey) -> FeedPreviewTimeline {
         let timeline = TimelineBuilder.build(
             messages: detail.messages,
             events: detail.events,
             ownSnapshot: detail.ownACPSnapshot,
             childSnapshots: detail.acpChildren,
-            sessionID: item.id
+            sessionID: key.sessionID
         )
         guard let turn = timeline.turns.last else {
-            return FeedPreviewTimeline(timeline: timeline, items: Array(timeline.items.suffix(6)))
+            return FeedPreviewTimeline(
+                key: key,
+                timeline: timeline,
+                sections: Array(timeline.items.suffix(6)).map(TurnSection.item)
+            )
         }
-        let opener = turn.opener.map { [$0] } ?? []
-        return FeedPreviewTimeline(timeline: timeline, items: opener + turn.items)
+        return FeedPreviewTimeline(
+            key: key,
+            timeline: timeline,
+            sections: TranscriptTurnSections.inactiveSections(for: turn, timeline: timeline)
+        )
     }
-}
-
-private struct FeedPreviewTimeline: Sendable {
-    var timeline: TimelineBuild
-    var items: [TimelineItem]
 }
 
 private struct FeedPreviewTimelineItem: View {

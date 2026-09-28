@@ -11,25 +11,26 @@ private struct FeedToolbarButton: View {
     var count: Int
 
     var body: some View {
-        Image(systemName: "bell")
-            .font(.jazSystem(16, weight: .semibold))
-            .foregroundStyle(JazTheme.ink)
-            .frame(width: 44, height: 40)
-            .overlay(alignment: .topTrailing) {
-                if count > 0 {
-                    Text(count > 99 ? "99+" : "\(count)")
-                        .font(JazFont.mono(8, weight: .semibold))
-                        .foregroundStyle(JazTheme.onPrimary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                        .padding(.horizontal, 4)
-                        .frame(minWidth: 15, minHeight: 15)
-                        .background(Capsule().fill(JazTheme.primary))
-                        .padding(.top, 1)
-                        .padding(.trailing, 1)
-                        .accessibilityHidden(true)
-                }
+        ZStack(alignment: .topTrailing) {
+            Image(systemName: "bell")
+                .font(.jazSystem(16, weight: .semibold))
+                .foregroundStyle(JazTheme.ink)
+                .frame(width: 44, height: 40)
+
+            if count > 0 {
+                Text(count > 99 ? "99+" : "\(count)")
+                    .font(JazFont.mono(8, weight: .semibold))
+                    .foregroundStyle(JazTheme.onPrimary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .padding(.horizontal, 4)
+                    .frame(minWidth: 15, minHeight: 15)
+                    .background(Capsule().fill(JazTheme.primary))
+                    .offset(x: -2, y: 5)
+                    .accessibilityHidden(true)
             }
+        }
+        .frame(width: 46, height: 40)
         .contentShape(Rectangle())
     }
 }
@@ -44,6 +45,7 @@ struct ThreadListView: View {
     @State private var showArchivedThreads = false
     @State private var searchQuery = ""
     @AppStorage("threadsSortByProject") private var sortByProject = true
+    @AppStorage("threadsCollapsedProjectPaths") private var collapsedProjectPathsJSON = "[]"
 
     private var trimmedQuery: String { searchQuery.trimmed }
     private var searching: Bool { !trimmedQuery.isEmpty }
@@ -182,21 +184,30 @@ struct ThreadListView: View {
         } else if sortByProject {
             ScrollView {
                 let sections = displaySections
-                let shortcutByID = threadShortcutMap(for: sections.flatMap(\.items))
+                let shortcutByID = threadShortcutMap(for: sections.flatMap { section in
+                    isCollapsed(section) ? [] : section.items
+                })
                 LazyVStack(alignment: .leading, spacing: 18) {
                     ForEach(sections) { section in
                         ThreadSectionView(
                             section: section,
+                            collapsed: isCollapsed(section),
                             title: title(for: section),
                             selectedID: navigation.selectedSessionID,
                             shortcutByID: shortcutByID,
                             onSelect: { navigation.selectSession($0) },
-                            onExpand: {
+                            onShowMore: {
                                 if section.kind == .ungrouped {
                                     navigation.showAllThreads()
                                 } else {
                                     expandedSections.insert(section.key)
                                 }
+                            },
+                            onToggleCollapse: {
+                                toggleProjectCollapse(section.key)
+                            },
+                            onNewThread: {
+                                navigation.showNewChat(projectPath: section.key)
                             }
                         )
                     }
@@ -237,11 +248,11 @@ struct ThreadListView: View {
                     )
                 }
             } else {
+                // Match the main thread list exactly: ThreadRow already insets its
+                // content 14pt, so no extra horizontal padding and the same 4pt
+                // vertical inset — search results shouldn't read wider or looser.
                 ThreadRowList(items: searchListItems)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 14)
-                    .frame(maxWidth: 680, alignment: .leading)
-                    .frame(maxWidth: .infinity, alignment: .center)
+                    .padding(.vertical, 4)
             }
         }
         .scrollDismissesKeyboard(.interactively)
@@ -281,8 +292,30 @@ struct ThreadListView: View {
         SessionGrouping.displaySections(
             from: sessionStore.sessionItems,
             projects: sessionStore.projects,
-            expandedKeys: expandedSections
+            expandedProjectKeys: expandedSections
         )
+    }
+
+    private func isCollapsed(_ section: SessionDisplaySection) -> Bool {
+        section.kind == .project && collapsedProjectPaths.contains(section.key)
+    }
+
+    private var collapsedProjectPaths: Set<String> {
+        guard let data = collapsedProjectPathsJSON.data(using: .utf8),
+              let paths = try? JSONDecoder().decode([String].self, from: data)
+        else { return [] }
+        return Set(paths)
+    }
+
+    private func toggleProjectCollapse(_ path: String) {
+        var paths = collapsedProjectPaths
+        if paths.remove(path) == nil {
+            paths.insert(path)
+        }
+        guard let data = try? JSONEncoder().encode(paths.sorted()),
+              let json = String(data: data, encoding: .utf8)
+        else { return }
+        collapsedProjectPathsJSON = json
     }
 
     private func title(for section: SessionDisplaySection) -> String? {
@@ -434,73 +467,123 @@ struct AllThreadsView: View {
 }
 
 private struct ThreadSectionView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var section: SessionDisplaySection
+    var collapsed: Bool
     var title: String?
     var selectedID: String?
     var shortcutByID: [String: Int] = [:]
     var onSelect: (String) -> Void
-    var onExpand: () -> Void
+    var onShowMore: () -> Void
+    var onToggleCollapse: () -> Void
+    var onNewThread: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 0) {
             if let title {
-                sectionHeader(title)
-            }
-
-            VStack(spacing: 2) {
-                ForEach(section.items) { item in
-                    ThreadRow(
-                        item: item,
-                        selected: selectedID == item.session.id,
-                        shortcutIndex: shortcutByID[item.session.id]
-                    ) {
-                        onSelect(item.session.id)
-                    }
+                if section.kind == .project {
+                    projectHeader(title)
+                } else {
+                    sectionHeader(title)
                 }
             }
 
-            if section.canExpand {
-                Button(action: onExpand) {
-                    HStack(spacing: 6) {
-                        Text(expandTitle)
-                            .font(.jazSystem(14, weight: .medium))
-                        Image(systemName: "chevron.down")
-                            .font(.jazSystem(10, weight: .bold))
+            CollapsibleThreadSectionContent(
+                collapsed: collapsed,
+                animation: disclosureAnimation
+            ) {
+                VStack(alignment: .leading, spacing: 6) {
+                    VStack(spacing: 2) {
+                        ForEach(section.items) { item in
+                            ThreadRow(
+                                item: item,
+                                selected: selectedID == item.session.id,
+                                shortcutIndex: shortcutByID[item.session.id]
+                            ) {
+                                onSelect(item.session.id)
+                            }
+                        }
                     }
-                    .foregroundStyle(JazTheme.ink2)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
-                    .contentShape(Rectangle())
+
+                    if section.canExpand {
+                        Button(action: onShowMore) {
+                            HStack(spacing: 6) {
+                                Text(expandTitle)
+                                    .font(.jazSystem(14, weight: .medium))
+                                Image(systemName: "chevron.down")
+                                    .font(.jazSystem(10, weight: .bold))
+                            }
+                            .foregroundStyle(JazTheme.ink2)
+                            .padding(.horizontal, 16)
+                            .frame(minHeight: 40)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(PressableButtonStyle())
+                        .accessibilityLabel(expandTitle)
+                    }
                 }
-                .buttonStyle(PressableButtonStyle())
-                .accessibilityLabel(expandTitle)
+                .padding(.top, title == nil ? 0 : 6)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func sectionHeader(_ title: String) -> some View {
-        HStack(spacing: 6) {
-            Text(title.uppercased())
-                .font(.jazSystem(11, weight: .semibold))
-                .foregroundStyle(JazTheme.ink3)
+        HStack {
+            Text(title)
+                .font(.jazSystem(15, weight: .semibold))
+                .foregroundStyle(JazTheme.ink)
                 .lineLimit(1)
                 .truncationMode(.middle)
-                .tracking(0.6)
-            if section.kind == .project, section.total > section.items.count {
-                Text("\(section.total)")
-                    .font(JazFont.mono(10, weight: .medium))
-                    .foregroundStyle(JazTheme.ink3)
-                    .padding(.horizontal, 5)
-                    .frame(height: 16)
-                    .background(Capsule().fill(JazTheme.surface))
-            }
             Spacer(minLength: 8)
         }
         .padding(.horizontal, 16)
-        .padding(.top, 4)
-        .padding(.bottom, 2)
+        .frame(minHeight: 36)
         .frame(maxWidth: .infinity)
+    }
+
+    private func projectHeader(_ title: String) -> some View {
+        HStack(spacing: 0) {
+            Button(action: onToggleCollapse) {
+                HStack(spacing: 7) {
+                    Text(title)
+                        .font(.jazSystem(15, weight: .semibold))
+                        .foregroundStyle(JazTheme.ink)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+
+                    Image(systemName: "chevron.down")
+                        .font(.jazSystem(10, weight: .bold))
+                        .foregroundStyle(JazTheme.ink3)
+                        .rotationEffect(.degrees(collapsed ? -90 : 0))
+                        .animation(disclosureAnimation, value: collapsed)
+
+                    Spacer(minLength: 8)
+                }
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PressableButtonStyle())
+            .accessibilityLabel("\(collapsed ? "Expand" : "Collapse") \(title) project")
+
+            Button(action: onNewThread) {
+                Image(systemName: "square.and.pencil")
+                    .font(.jazSystem(14, weight: .semibold))
+                    .foregroundStyle(JazTheme.ink2)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(PressableButtonStyle())
+            .accessibilityLabel("Start new chat in \(title)")
+        }
+        .padding(.leading, 16)
+        .padding(.trailing, 4)
+        .frame(maxWidth: .infinity)
+    }
+
+    private var disclosureAnimation: Animation? {
+        reduceMotion ? nil : .easeOut(duration: 0.18)
     }
 
     private var expandTitle: String {
@@ -512,6 +595,63 @@ private struct ThreadSectionView: View {
         case .pinned:
             "Show more"
         }
+    }
+}
+
+private struct CollapsibleThreadSectionContent<Content: View>: View {
+    let collapsed: Bool
+    let animation: Animation?
+    let content: Content
+
+    @State private var measuredHeight: CGFloat?
+
+    init(
+        collapsed: Bool,
+        animation: Animation?,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.collapsed = collapsed
+        self.animation = animation
+        self.content = content()
+    }
+
+    var body: some View {
+        content
+            // Keep the natural height measurable even while the outer frame is
+            // collapsed to zero. Rows never translate outside this container.
+            .fixedSize(horizontal: false, vertical: true)
+            .background {
+                GeometryReader { geometry in
+                    Color.clear.preference(
+                        key: CollapsibleThreadSectionHeightKey.self,
+                        value: geometry.size.height
+                    )
+                }
+            }
+            .frame(height: visibleHeight, alignment: .top)
+            .clipped()
+            .opacity(collapsed ? 0 : 1)
+            .allowsHitTesting(!collapsed)
+            .accessibilityHidden(collapsed)
+            .animation(animation, value: collapsed)
+            .onPreferenceChange(CollapsibleThreadSectionHeightKey.self) { height in
+                guard height > 0,
+                      measuredHeight == nil || abs((measuredHeight ?? 0) - height) > 0.5
+                else { return }
+                measuredHeight = height
+            }
+    }
+
+    private var visibleHeight: CGFloat? {
+        collapsed ? 0 : measuredHeight
+    }
+}
+
+private struct CollapsibleThreadSectionHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
     }
 }
 

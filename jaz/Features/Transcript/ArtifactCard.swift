@@ -76,17 +76,13 @@ struct ArtifactCard: View {
             if let executionError, !executionError.trimmed.isEmpty {
                 ArtifactErrorBanner(message: executionError, findHighlight: findHighlight)
             } else if pending {
-                HStack(spacing: 8) {
-                    ProgressView()
-                        .controlSize(.small)
-                        .tint(JazTheme.running)
-                    Text(highlightedInlineText(
-                        artifact.loadingMessages?.first ?? "Rendering",
-                        font: JazFont.mono(11),
-                        color: JazTheme.ink3,
-                        findHighlight: findHighlight
-                    ))
-                }
+                Text(highlightedInlineText(
+                    artifact.loadingMessages?.first ?? "Rendering",
+                    font: JazFont.mono(11),
+                    color: JazTheme.ink3,
+                    findHighlight: findHighlight
+                ))
+                .liveShimmer()
                 .padding(.horizontal, 10)
                 .frame(minHeight: 40)
                 .background(

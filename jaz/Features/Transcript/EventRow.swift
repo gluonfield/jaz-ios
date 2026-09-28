@@ -14,6 +14,7 @@ struct EventRow: View {
     var onOpenFileReference: (FileReference) -> Void = { _ in }
     var onOpenWebURL: (URL) -> Void = { _ in }
     var onArtifactPrompt: (String) -> Void = { _ in }
+    var errorAction: ErrorNoticeAction? = nil
 
     var body: some View {
         switch item {
@@ -25,7 +26,12 @@ struct EventRow: View {
                 eventView(event)
             }
         case let .tools(calls, _, _):
-            ToolRunSummary(calls: calls, active: active, findHighlight: findHighlight)
+            ToolRunSummary(
+                calls: calls,
+                active: active,
+                findHighlight: findHighlight,
+                onOpenWebURL: onOpenWebURL
+            )
         case .message:
             EmptyView()
         }
@@ -84,9 +90,14 @@ struct EventRow: View {
         } else if let acp = event.acp,
                   acp.toolCalls?.isEmpty == false,
                   !SessionEventLogic.isParentChildACPEvent(event, pageSessionID: currentSessionID) {
-            ToolRunSummary(calls: acp.toolCalls ?? [], active: active, findHighlight: findHighlight)
+            ToolRunSummary(
+                calls: acp.toolCalls ?? [],
+                active: active,
+                findHighlight: findHighlight,
+                onOpenWebURL: onOpenWebURL
+            )
         } else if let acp = event.acp, acp.error?.isEmpty == false {
-            ErrorNotice(message: acp.error ?? "Agent failed.", findHighlight: findHighlight)
+            ErrorNotice(message: acp.error ?? "Agent failed.", findHighlight: findHighlight, action: errorAction)
         } else if let content = event.content, !content.trimmed.isEmpty {
             BoundedMarkdownText(
                 text: content,
@@ -174,11 +185,6 @@ private struct ChildRunLink: View {
                 onOpenSession(acp.id)
             } label: {
                 HStack(spacing: 8) {
-                    ProgressView()
-                        .controlSize(.small)
-                        .tint(JazTheme.running)
-                        .frame(width: 16, height: 16)
-
                     Text(highlightedInlineText(
                         label,
                         font: JazFont.mono(12),
@@ -187,6 +193,7 @@ private struct ChildRunLink: View {
                     ))
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
+                        .liveShimmer()
 
                     Spacer(minLength: 8)
 
@@ -270,106 +277,16 @@ private struct ToolRunSummary: View {
     var calls: [ACPToolCall]
     var active = false
     var findHighlight: TextFindHighlight?
+    var onOpenWebURL: (URL) -> Void
 
     var body: some View {
-        let groups = SessionEventLogic.toolCallGroups(calls)
-        if !groups.isEmpty {
-            VStack(alignment: .leading, spacing: 7) {
-                ForEach(groups) { group in
-                    ToolGroupDisclosure(group: group, active: active, findHighlight: findHighlight)
-                }
-            }
+        if !calls.isEmpty {
+            ToolRunDisclosure(
+                calls: calls,
+                active: active,
+                findHighlight: findHighlight,
+                onOpenWebURL: onOpenWebURL
+            )
         }
-    }
-}
-
-private struct ToolGroupDisclosure: View {
-    var group: ToolCallGroup
-    var active = false
-    var findHighlight: TextFindHighlight?
-    @State private var open = false
-
-    private var running: Bool {
-        active && group.calls.contains { call in
-            ["pending", "in_progress", "in-progress", "running"].contains(SessionEventLogic.normalized(call.status))
-        }
-    }
-
-    private var revealForFind: Bool {
-        group.calls.contains { call in
-            containsFindQuery(callLabel(call), highlight: findHighlight)
-        }
-    }
-
-    private var effectiveOpen: Bool {
-        open || revealForFind
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Button {
-                withAnimation(.easeOut(duration: 0.16)) { open = !effectiveOpen }
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "chevron.right")
-                        .font(.jazSystem(10, weight: .bold))
-                        .rotationEffect(.degrees(effectiveOpen ? 90 : 0))
-                    Text(highlightedInlineText(
-                        group.label,
-                        font: JazFont.mono(12),
-                        color: JazTheme.ink3,
-                        findHighlight: findHighlight
-                    ))
-                        .lineLimit(1)
-                    if running {
-                        ProgressView()
-                            .controlSize(.mini)
-                            .tint(JazTheme.running)
-                            .frame(width: 14, height: 14)
-                    }
-                }
-                .foregroundStyle(JazTheme.ink3)
-                .padding(.horizontal, 4)
-                .frame(minHeight: 40)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(effectiveOpen ? "Collapse \(group.label)" : "Expand \(group.label)")
-
-            if effectiveOpen {
-                VStack(alignment: .leading, spacing: 4) {
-                    ForEach(group.calls) { call in
-                        Text(highlightedInlineText(
-                            callLabel(call),
-                            font: JazFont.mono(11),
-                            color: JazTheme.ink2,
-                            findHighlight: findHighlight
-                        ))
-                            .textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 5)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .fill(JazTheme.surface)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .strokeBorder(JazTheme.borderDim, lineWidth: 0.5)
-                            )
-                    }
-                }
-                .padding(.leading, 15)
-                .transition(.opacity.combined(with: .move(edge: .top)))
-            }
-        }
-    }
-
-    private func callLabel(_ call: ACPToolCall) -> String {
-        if let status = call.status, !status.isEmpty {
-            return "\(call.title ?? call.id) · \(status)"
-        }
-        return call.title ?? call.id
     }
 }
