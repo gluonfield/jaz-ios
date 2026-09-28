@@ -58,12 +58,6 @@ private struct ToolGroupDisclosure: View {
         calls.filter(ToolRendering.hasToolCallDetail)
     }
 
-    private var running: Bool {
-        active && calls.contains { call in
-            ToolRendering.isRunningToolStatus(call.status)
-        }
-    }
-
     private var revealForFind: Bool {
         guard findHighlight != nil else {
             return false
@@ -103,7 +97,6 @@ private struct ToolGroupDisclosure: View {
                         ))
                             .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
                             .multilineTextAlignment(.leading)
-                            .liveShimmer(active: running)
                         if !detailCalls.isEmpty {
                             Image(systemName: "chevron.right")
                                 .font(.jazSystem(10, weight: .semibold))
@@ -242,7 +235,6 @@ private struct ToolCallDetailRow: View {
                             ))
                                 .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
                                 .multilineTextAlignment(.leading)
-                                .liveShimmer(active: active && ToolRendering.isRunningToolStatus(call.status))
                             if expandable {
                                 Image(systemName: "chevron.right")
                                     .font(.system(size: 12, weight: .medium))

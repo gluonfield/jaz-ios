@@ -371,6 +371,21 @@ struct SessionLivenessIndicator: View {
     }
 }
 
+/// The transcript's one live line ("Thinking", "Working").
+struct TranscriptStatusLabel: View {
+    var text: String
+
+    var body: some View {
+        Text(text)
+            .font(JazFont.ui(16))
+            .foregroundStyle(JazTheme.ink3)
+            .lineLimit(1)
+            .liveShimmer()
+            .frame(minHeight: 32, alignment: .leading)
+            .accessibilityLabel(text)
+    }
+}
+
 struct SessionLivenessTail: View {
     var session: JazSession
     var thinking = false
@@ -390,8 +405,7 @@ struct SessionLivenessTail: View {
             )
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
+        .frame(minHeight: 32)
         .frame(maxWidth: 720, alignment: .leading)
         .accessibilityElement(children: .combine)
     }

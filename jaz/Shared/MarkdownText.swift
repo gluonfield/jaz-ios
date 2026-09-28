@@ -456,6 +456,8 @@ private struct MarkdownFootnoteList: View {
 }
 
 private struct MarkdownImageBlock: View {
+    @Environment(\.transcriptSessionID) private var sessionID
+
     var alt: String
     var source: String
     var title: String?
@@ -479,11 +481,19 @@ private struct MarkdownImageBlock: View {
     private var fileReference: FileReference? {
         let trimmed = source.trimmed
         guard previewURL == nil, !trimmed.isEmpty else { return nil }
+        let relative = !trimmed.contains("://") &&
+            (trimmed.contains("/") || TranscriptImageKind.hasImageExtension(trimmed))
         guard trimmed.hasPrefix("/") ||
             trimmed.lowercased().hasPrefix("file://") ||
-            (!trimmed.contains("://") && trimmed.contains("/"))
+            relative
         else { return nil }
-        return FileReferenceParser.parseLoose(trimmed)
+        guard var reference = FileReferenceParser.parseLoose(trimmed) else { return nil }
+        // Markdown image destinations are URL-escaped (`my%20plot.png`);
+        // `file://` URLs were already decoded by the parser.
+        if !trimmed.lowercased().hasPrefix("file://") {
+            reference.path = reference.path.removingPercentEncoding ?? reference.path
+        }
+        return reference
     }
 
     private var caption: String? {
@@ -507,6 +517,31 @@ private struct MarkdownImageBlock: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(accessibilityLabel)
+            } else if let fileReference, let sessionID {
+                TranscriptImageLoader(
+                    source: .sessionFile(sessionID: sessionID, path: fileReference.path),
+                    tier: .inline
+                ) { phase in
+                    switch phase {
+                    case let .loaded(image):
+                        Button {
+                            onOpenFileReference(fileReference)
+                        } label: {
+                            Image(uiImage: image)
+                                .resizable()
+                                .scaledToFit()
+                                .clipShape(RoundedRectangle(cornerRadius: JazTheme.radiusControl, style: .continuous))
+                                .overlay(imageOutline)
+                                .frame(maxWidth: .infinity, maxHeight: 280, alignment: .leading)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(accessibilityLabel)
+                    case .loading:
+                        imagePlaceholder
+                    case .failed:
+                        fallbackRow
+                    }
+                }
             } else {
                 fallbackRow
             }

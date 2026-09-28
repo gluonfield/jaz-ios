@@ -71,9 +71,11 @@ struct EventRow: View {
                 findHighlight: findHighlight
             )
         } else if event.type == "acp_thought", let thought = event.acp?.thought {
+            // An event's ACP state is the job's state when it was recorded, so
+            // every thought of a running turn reads "running". The liveness tail
+            // below the transcript is the single live indicator.
             ThinkingDisclosure(
                 text: thought,
-                pending: SessionEventLogic.isACPStateRunning(event.acp?.state),
                 findHighlight: findHighlight,
                 onOpenFileReference: onOpenFileReference,
                 onOpenWebURL: onOpenWebURL
@@ -193,7 +195,6 @@ private struct ChildRunLink: View {
                     ))
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
-                        .liveShimmer()
 
                     Spacer(minLength: 8)
 

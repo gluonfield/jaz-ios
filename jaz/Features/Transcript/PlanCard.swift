@@ -241,7 +241,6 @@ private struct PlanEntryRow: View {
                 .strikethrough(strikeCompleted && state == .completed)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
-                .liveShimmer(active: state == .active, color: JazTheme.ink2)
         }
     }
 

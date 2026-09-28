@@ -588,7 +588,9 @@ final class SessionStore {
         guard !attachments.isEmpty else { return [] }
         var uploaded: [Attachment] = []
         for attachment in attachments {
-            uploaded.append(try await repository.uploadAttachment(sessionID: sessionID, attachment: attachment))
+            let result = try await repository.uploadAttachment(sessionID: sessionID, attachment: attachment)
+            TranscriptImageStore.shared.seedUpload(attachment, as: result.id, sessionID: sessionID)
+            uploaded.append(result)
         }
         return uploaded
     }

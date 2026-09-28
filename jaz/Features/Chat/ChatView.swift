@@ -200,6 +200,7 @@ struct ChatView: View {
             }
         }
         .task(id: sessionID) {
+            TranscriptImageStore.shared.forgetSessionFiles(sessionID: sessionID)
             let loadStart = Date()
             let hadDetailBeforeLoad = detail != nil
             loading = true
@@ -698,7 +699,7 @@ struct ChatView: View {
                     onUserInteraction: { transcriptScrollPolicy.stopFollowing() },
                     onTap: dismissKeyboard
                 ) {
-                    VStack(alignment: .leading, spacing: 18) {
+                    VStack(alignment: .leading, spacing: TranscriptRhythm.turnGap) {
                         if timelineEmpty && !runPolicy.showsCurrentWork {
                             EmptyThreadView()
                         }
@@ -772,16 +773,21 @@ struct ChatView: View {
                                 .id(turn.id)
                             }
                         } else {
-                            ForEach(visibleItems) { item in
-                                timelineView(
-                                    item,
-                                    timeline: timeline,
-                                    active: runPolicy.showsCurrentWork && item.id == timeline.items.last?.id,
-                                    findState: findState(for: item.id, matches: findMatchIDs, activeID: activeMatchID),
-                                    activeFindMatch: activeFindMatch,
-                                    itemActions: timelineItemActions
-                                )
-                                    .id(item.id)
+                            let items = Array(visibleItems)
+                            let gaps = TranscriptRhythm.flatGaps(for: items)
+                            VStack(alignment: .leading, spacing: 0) {
+                                ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                                    timelineView(
+                                        item,
+                                        timeline: timeline,
+                                        active: runPolicy.showsCurrentWork && item.id == timeline.items.last?.id,
+                                        findState: findState(for: item.id, matches: findMatchIDs, activeID: activeMatchID),
+                                        activeFindMatch: activeFindMatch,
+                                        itemActions: timelineItemActions
+                                    )
+                                        .id(item.id)
+                                        .padding(.top, gaps[index])
+                                }
                             }
                         }
 
@@ -806,6 +812,7 @@ struct ChatView: View {
                                 onArtifactPrompt: sendArtifactPrompt
                             )
                         } else if showsLivenessTail, let session {
+                            // Sits with the active turn rather than a full turn gap below it.
                             SessionLivenessTail(
                                 session: session,
                                 thinking: timeline.isThinking,
@@ -813,6 +820,7 @@ struct ChatView: View {
                                 updatedAtDate: livenessUpdatedAtDate,
                                 lastActivityDate: livenessLastActivityDate
                             )
+                            .padding(.top, visibleTurns.isEmpty ? 0 : TranscriptRhythm.rowToBlockGap - TranscriptRhythm.turnGap)
                         }
 
                         if !timeline.anchored.isEmpty {
@@ -837,10 +845,12 @@ struct ChatView: View {
                         }
                     }
                     .scrollTargetLayout()
-                    .padding(.horizontal, 12)
+                    .padding(.horizontal, 16)
                     .padding(.top, 12)
+                    .padding(.bottom, 8)
                     .frame(maxWidth: 760, alignment: .leading)
                     .frame(maxWidth: .infinity)
+                    .environment(\.transcriptSessionID, sessionID)
                 }
 
                 let scrollButtonVisible = !transcriptNearBottom && !findActive
@@ -866,6 +876,7 @@ struct ChatView: View {
                 .accessibilityLabel("Jump to latest message")
             }
             .shimmerRefreshable {
+                TranscriptImageStore.shared.forgetSessionFiles(sessionID: sessionID)
                 await sessionStore.loadThread(id: sessionID, force: true)
             }
             .onAppear {
@@ -1155,45 +1166,50 @@ struct ChatView: View {
         let allSections = entry.sections(for: turn, active: active)
         let visibleLimit = turnSectionLimit(for: turn, sectionCount: allSections.count, findActive: findActive)
         let hiddenSectionCount = max(0, allSections.count - visibleLimit)
-        let sections = allSections.dropFirst(hiddenSectionCount)
-        VStack(alignment: .leading, spacing: 18) {
+        let sections = Array(allSections.dropFirst(hiddenSectionCount))
+        let gaps = TranscriptRhythm.gaps(for: sections)
+        VStack(alignment: .leading, spacing: 0) {
             if hiddenSectionCount > 0 {
                 EarlierHistoryButton(hiddenCount: hiddenSectionCount, unit: "events in this turn") {
                     revealMoreSections(in: turn, sectionCount: allSections.count, currentLimit: visibleLimit)
                 }
+                .padding(.bottom, TranscriptRhythm.blockGap)
             }
 
-            ForEach(sections) { section in
-                switch section {
-                case let .item(item):
-                    timelineView(
-                        item,
-                        timeline: timeline,
-                        active: active,
-                        findState: findState(for: item.id, matches: findMatches, activeID: activeMatchID),
-                        activeFindMatch: activeFindMatch,
-                        itemActions: itemActions
-                    )
-                        .id(item.id)
-                case let .work(items, duration, _):
-                    WorkSectionView(
-                        items: items,
-                        duration: duration,
-                        timeline: timeline,
-                        currentSessionID: sessionID,
-                        active: active,
-                        forceOpen: findActive,
-                        findQuery: self.findQuery.trimmed,
-                        findMatches: findMatches,
-                        activeFindMatch: activeFindMatch,
-                        onOpenSession: { navigation.selectSession($0) },
-                        onOpenFileReference: openFileReference,
-                        onOpenWebURL: openPreviewURL,
-                        onArtifactPrompt: sendArtifactPrompt,
-                        itemActions: itemActions
-                    )
-                    .id(section.id)
+            ForEach(Array(sections.enumerated()), id: \.element.id) { index, section in
+                Group {
+                    switch section {
+                    case let .item(item):
+                        timelineView(
+                            item,
+                            timeline: timeline,
+                            active: active,
+                            findState: findState(for: item.id, matches: findMatches, activeID: activeMatchID),
+                            activeFindMatch: activeFindMatch,
+                            itemActions: itemActions
+                        )
+                            .id(item.id)
+                    case let .work(items, duration, _):
+                        WorkSectionView(
+                            items: items,
+                            duration: duration,
+                            timeline: timeline,
+                            currentSessionID: sessionID,
+                            active: active,
+                            forceOpen: findActive,
+                            findQuery: self.findQuery.trimmed,
+                            findMatches: findMatches,
+                            activeFindMatch: activeFindMatch,
+                            onOpenSession: { navigation.selectSession($0) },
+                            onOpenFileReference: openFileReference,
+                            onOpenWebURL: openPreviewURL,
+                            onArtifactPrompt: sendArtifactPrompt,
+                            itemActions: itemActions
+                        )
+                        .id(section.id)
+                    }
                 }
+                .padding(.top, gaps[index])
             }
         }
     }

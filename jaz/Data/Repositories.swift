@@ -27,6 +27,8 @@ protocol SessionRepository {
     func mergeRepoFromMain(sessionID: String) async throws -> RepoInfo
     func restoreRepoWorktree(sessionID: String) async throws -> RepoInfo
     func sessionFile(sessionID: String, path: String) async throws -> SessionFileRead
+    func attachmentData(sessionID: String, attachmentID: String) async throws -> Data
+    func sessionFileData(sessionID: String, path: String) async throws -> Data
     func previewURL(for url: URL) async throws -> URL
     func workspaceFiles(path: String) async throws -> WorkspaceFileIndex
     func skills() async throws -> [SkillInfo]
@@ -202,6 +204,17 @@ final class RemoteSessionRepository: SessionRepository {
         ))
     }
 
+    func attachmentData(sessionID: String, attachmentID: String) async throws -> Data {
+        try await client.getData(Self.pathComponentPath(["v1", "sessions", sessionID, "attachments", attachmentID]))
+    }
+
+    func sessionFileData(sessionID: String, path: String) async throws -> Data {
+        try await client.getData(Self.queryPath(
+            "/v1/sessions/\(sessionID)/file",
+            queryItems: [URLQueryItem(name: "path", value: path), URLQueryItem(name: "raw", value: "1")]
+        ))
+    }
+
     func previewURL(for url: URL) async throws -> URL {
         guard PreviewProxy.requiresRegistration(url) else { return url }
         let proxy: PreviewProxyResponse = try await client.post(
@@ -279,10 +292,18 @@ final class RemoteSessionRepository: SessionRepository {
         return client.streamGet(path, as: SessionEvent.self)
     }
 
+    private static func pathComponentPath(_ components: [String]) -> String {
+        "/" + components
+            .map { $0.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: "/"))) ?? $0 }
+            .joined(separator: "/")
+    }
+
     private static func queryPath(_ path: String, queryItems: [URLQueryItem]) -> String {
         var components = URLComponents()
         components.path = path
         components.queryItems = queryItems
+        components.percentEncodedQuery = components.percentEncodedQuery?
+            .replacingOccurrences(of: "+", with: "%2B")
         return components.string ?? path
     }
 }

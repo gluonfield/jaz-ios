@@ -1,6 +1,34 @@
 import SwiftUI
 
-private let thinkingDisclosureMaxHeight: CGFloat = 288
+/// A reasoning block's collapsed label and expandable remainder. Codex
+/// reasoning summaries open with a bold step title (`**Checking the page**`),
+/// which names the row better than a generic "Thought".
+nonisolated struct ThoughtSummary: Equatable, Sendable {
+    var title: String?
+    var body: String
+
+    init(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let firstLineEnd = trimmed.firstIndex(of: "\n") ?? trimmed.endIndex
+        let firstLine = trimmed[..<firstLineEnd].trimmingCharacters(in: .whitespaces)
+        if firstLine.count > 4,
+           firstLine.hasPrefix("**"),
+           firstLine.hasSuffix("**") {
+            let inner = firstLine.dropFirst(2).dropLast(2).trimmingCharacters(in: .whitespaces)
+            if !inner.isEmpty, !inner.contains("**") {
+                title = inner
+                body = trimmed[firstLineEnd...].trimmingCharacters(in: .whitespacesAndNewlines)
+                return
+            }
+        }
+        title = nil
+        body = trimmed
+    }
+
+    var isEmpty: Bool {
+        title == nil && body.isEmpty
+    }
+}
 
 struct ThinkingDisclosure: View {
     var text: String
@@ -9,76 +37,83 @@ struct ThinkingDisclosure: View {
     var onOpenFileReference: (FileReference) -> Void = { _ in }
     var onOpenWebURL: (URL) -> Void = { _ in }
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ScaledMetric(relativeTo: .subheadline) private var labelSize = 13
     @State private var open = false
 
-    private var revealForFind: Bool {
-        containsFindQuery(text, highlight: findHighlight)
-    }
-
-    private var effectiveOpen: Bool {
-        open || revealForFind
-    }
-
     var body: some View {
-        let trimmed = text.trimmed
-        if !trimmed.isEmpty {
+        let summary = ThoughtSummary(text)
+        let expandable = !summary.body.isEmpty
+        let effectiveOpen = (open || containsFindQuery(summary.body, highlight: findHighlight)) && expandable
+        if !summary.isEmpty {
             VStack(alignment: .leading, spacing: 0) {
-                Button {
-                    withAnimation(.easeOut(duration: 0.16)) {
-                        open = !effectiveOpen
+                if expandable {
+                    Button {
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+                            open = !effectiveOpen
+                        }
+                    } label: {
+                        label(summary, chevronOpen: effectiveOpen)
                     }
-                } label: {
-                    HStack(spacing: 6) {
-                        Text(pending ? "Thinking" : "Thought process")
-                            .font(JazFont.ui(12))
-                            .liveShimmer(active: pending)
-                        Image(systemName: "chevron.right")
-                            .font(.jazSystem(10, weight: .semibold))
-                            .rotationEffect(.degrees(effectiveOpen ? 90 : 0))
-                    }
-                    .foregroundStyle(JazTheme.ink3)
-                    .padding(.horizontal, 4)
-                    .frame(minHeight: 40)
-                    .contentShape(Rectangle())
+                    .buttonStyle(.plain)
+                    .accessibilityValue(effectiveOpen ? "Expanded" : "Collapsed")
+                } else {
+                    label(summary, chevronOpen: nil)
+                        .accessibilityElement(children: .combine)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(effectiveOpen ? "Collapse thought process" : "Expand thought process")
 
                 if effectiveOpen {
-                    HStack(alignment: .top, spacing: 10) {
-                        ZStack(alignment: .top) {
-                            Rectangle()
-                                .fill(JazTheme.border.opacity(0.75))
-                                .frame(width: 0.5)
-                                .frame(maxHeight: .infinity)
-                            Circle()
-                                .fill(JazTheme.bg)
-                                .frame(width: 20, height: 20)
-                                .overlay {
-                                    Image(systemName: "clock")
-                                        .font(.jazSystem(10, weight: .medium))
-                                        .foregroundStyle(JazTheme.ink3)
-                                }
-                        }
-                        .frame(width: 20)
-
-                        ScrollView(.vertical) {
-                            BoundedMarkdownText(
-                                text: trimmed,
-                                fontSize: 12,
-                                findHighlight: findHighlight,
-                                onOpenFileReference: onOpenFileReference,
-                                onOpenWebURL: onOpenWebURL
-                            )
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        .frame(maxHeight: thinkingDisclosureMaxHeight)
+                    BoundedMarkdownText(
+                        text: summary.body,
+                        fontSize: 13,
+                        findHighlight: findHighlight?.offset(by: TextFindHighlighter.occurrenceCount(
+                            in: summary.title ?? "",
+                            highlight: findHighlight
+                        )),
+                        onOpenFileReference: onOpenFileReference,
+                        onOpenWebURL: onOpenWebURL
+                    )
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.leading, 14)
+                    .padding(.vertical, 2)
+                    .overlay(alignment: .leading) {
+                        Rectangle()
+                            .fill(JazTheme.border.opacity(0.75))
+                            .frame(width: 1)
                     }
-                    .padding(.leading, 8)
-                    .padding(.vertical, 4)
+                    .padding(.bottom, 6)
                     .transition(.opacity)
                 }
             }
         }
+    }
+
+    private func label(_ summary: ThoughtSummary, chevronOpen: Bool?) -> some View {
+        HStack(spacing: 6) {
+            Text(labelText(summary))
+                .lineLimit(2)
+                .multilineTextAlignment(.leading)
+                .liveShimmer(active: pending)
+            if let chevronOpen {
+                Image(systemName: "chevron.right")
+                    .font(.jazSystem(10, weight: .semibold))
+                    .rotationEffect(.degrees(chevronOpen ? 90 : 0))
+                    .accessibilityHidden(true)
+            }
+        }
+        .foregroundStyle(JazTheme.ink3)
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
+    }
+
+    /// The title precedes the body in the thought's searchable text, so find
+    /// highlights it first and the body continues the occurrence count.
+    private func labelText(_ summary: ThoughtSummary) -> AttributedString {
+        if !pending, let title = summary.title {
+            return highlightedInlineText(title, font: JazFont.ui(labelSize), color: JazTheme.ink3, findHighlight: findHighlight)
+        }
+        var label = AttributedString(pending ? "Thinking" : "Thought")
+        label.font = JazFont.ui(labelSize)
+        return label
     }
 }

@@ -16,6 +16,8 @@ struct WorkSectionView: View {
     var onArtifactPrompt: (String) -> Void = { _ in }
     var itemActions: TimelineItemActions = .none
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ScaledMetric(relativeTo: .subheadline) private var labelSize = 13
     @State private var open = false
 
     private var effectiveOpen: Bool {
@@ -23,58 +25,65 @@ struct WorkSectionView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 0) {
             Button {
-                withAnimation(.easeOut(duration: 0.16)) { open.toggle() }
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) { open.toggle() }
             } label: {
                 HStack(spacing: 6) {
-                    Image(systemName: "chevron.right")
-                        .font(.jazSystem(10, weight: .bold))
-                        .rotationEffect(.degrees(effectiveOpen ? 90 : 0))
                     Text("Worked for \(formatDuration(duration))")
-                        .font(JazFont.ui(12, weight: .medium))
+                        .font(JazFont.ui(labelSize, weight: .medium))
+                        .monospacedDigit()
+                    Image(systemName: "chevron.right")
+                        .font(.jazSystem(10, weight: .semibold))
+                        .rotationEffect(.degrees(effectiveOpen ? 90 : 0))
+                        .accessibilityHidden(true)
                 }
                 .foregroundStyle(JazTheme.ink3)
-                .padding(.horizontal, 4)
-                .frame(minHeight: 40)
+                .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(effectiveOpen ? "Collapse work details" : "Expand work details")
+            .accessibilityLabel("Worked for \(formatDuration(duration))")
+            .accessibilityValue(effectiveOpen ? "Expanded" : "Collapsed")
 
             if effectiveOpen {
-                LazyVStack(alignment: .leading, spacing: 14) {
-                    ForEach(items) { item in
-                        switch item {
-                        case let .message(message):
-                            MessageBubble(
-                                message: message,
-                                sessionID: currentSessionID,
-                                findHighlight: textFindHighlight(for: findState(for: item.id), itemID: item.id),
-                                onOpenFileReference: onOpenFileReference,
-                                onOpenWebURL: onOpenWebURL,
-                                onArtifactPrompt: onArtifactPrompt
-                            )
-                            .modifier(FindMatchHighlight(state: findState(for: item.id)))
-                            .id(item.id)
-                        case .event, .tools:
-                            EventRow(
-                                item: item,
-                                timeline: timeline,
-                                currentSessionID: currentSessionID,
-                                active: active,
-                                findHighlight: textFindHighlight(for: findState(for: item.id), itemID: item.id),
-                                onOpenSession: onOpenSession,
-                                onOpenFileReference: onOpenFileReference,
-                                onOpenWebURL: onOpenWebURL,
-                                onArtifactPrompt: onArtifactPrompt,
-                                errorAction: itemActions.errorAction(for: item.id)
-                            )
-                            .modifier(FindMatchHighlight(state: findState(for: item.id)))
-                            .id(item.id)
+                let gaps = TranscriptRhythm.gaps(for: items)
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                        Group {
+                            switch item {
+                            case let .message(message):
+                                MessageBubble(
+                                    message: message,
+                                    sessionID: currentSessionID,
+                                    findHighlight: textFindHighlight(for: findState(for: item.id), itemID: item.id),
+                                    onOpenFileReference: onOpenFileReference,
+                                    onOpenWebURL: onOpenWebURL,
+                                    onArtifactPrompt: onArtifactPrompt
+                                )
+                                .modifier(FindMatchHighlight(state: findState(for: item.id)))
+                                .id(item.id)
+                            case .event, .tools:
+                                EventRow(
+                                    item: item,
+                                    timeline: timeline,
+                                    currentSessionID: currentSessionID,
+                                    active: active,
+                                    findHighlight: textFindHighlight(for: findState(for: item.id), itemID: item.id),
+                                    onOpenSession: onOpenSession,
+                                    onOpenFileReference: onOpenFileReference,
+                                    onOpenWebURL: onOpenWebURL,
+                                    onArtifactPrompt: onArtifactPrompt,
+                                    errorAction: itemActions.errorAction(for: item.id)
+                                )
+                                .modifier(FindMatchHighlight(state: findState(for: item.id)))
+                                .id(item.id)
+                            }
                         }
+                        .padding(.top, gaps[index])
                     }
                 }
+                .padding(.bottom, 4)
                 .transition(.opacity)
             }
         }

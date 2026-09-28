@@ -50,3 +50,79 @@ nonisolated enum TranscriptTurnSections {
         })
     }
 }
+
+/// Vertical rhythm inside a turn. Consecutive thought and tool rows stack as
+/// one activity block (their 44pt rows already separate them), rows sit close
+/// to adjacent prose, and messages, text and cards keep the wider turn gap.
+nonisolated enum TranscriptRhythm {
+    static let turnGap: CGFloat = 28
+    static let blockGap: CGFloat = 16
+    static let rowToBlockGap: CGFloat = 6
+
+    static func isActivityRow(_ section: TurnSection) -> Bool {
+        switch section {
+        case .work:
+            return true
+        case let .item(item):
+            return isActivityRow(item)
+        }
+    }
+
+    static func isActivityRow(_ item: TimelineItem) -> Bool {
+        switch item {
+        case .tools:
+            return true
+        case .message:
+            return false
+        case let .event(event, _):
+            if event.type == "acp_thought" {
+                return true
+            }
+            if case .some = event.permission {
+                return false
+            }
+            guard event.type != "artifact",
+                  event.acp?.toolCalls?.isEmpty == false,
+                  (event.content ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            else { return false }
+            return SessionEventLogic.planSurface(from: event) == nil
+        }
+    }
+
+    static func gap(before current: Bool, after previous: Bool?) -> CGFloat {
+        guard let previous else { return 0 }
+        switch (previous, current) {
+        case (true, true):
+            return 0
+        case (false, false):
+            return blockGap
+        default:
+            return rowToBlockGap
+        }
+    }
+
+    static func gaps(for sections: [TurnSection]) -> [CGFloat] {
+        gaps(sections.map(isActivityRow))
+    }
+
+    static func gaps(for items: [TimelineItem]) -> [CGFloat] {
+        gaps(items.map(isActivityRow))
+    }
+
+    /// Ungrouped transcripts list items without turn containers, so a user
+    /// message opens a new turn with the turn gap.
+    static func flatGaps(for items: [TimelineItem]) -> [CGFloat] {
+        zip(items, gaps(for: items)).enumerated().map { index, pair in
+            guard index > 0, case let .message(message) = pair.0, message.role == "user" else {
+                return pair.1
+            }
+            return turnGap
+        }
+    }
+
+    private static func gaps(_ rows: [Bool]) -> [CGFloat] {
+        rows.indices.map { index in
+            gap(before: rows[index], after: index == 0 ? nil : rows[index - 1])
+        }
+    }
+}

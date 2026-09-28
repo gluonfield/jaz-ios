@@ -126,6 +126,9 @@ final class StreamCoordinator {
 
         sendTask?.cancel()
         flushPendingLiveText(sessionID: sessionID)
+        for attachment in attachments {
+            TranscriptImageStore.shared.seedUpload(attachment, as: attachment.id, sessionID: sessionID)
+        }
         beginLiveTurn(
             sessionID: sessionID,
             user: trimmed,
@@ -177,6 +180,7 @@ final class StreamCoordinator {
         var uploaded: [Attachment] = []
         for attachment in attachments {
             let result = try await repository.uploadAttachment(sessionID: sessionID, attachment: attachment)
+            TranscriptImageStore.shared.seedUpload(attachment, as: result.id, sessionID: sessionID)
             uploaded.append(result)
             if var live = liveTurns[sessionID],
                let index = live.attachments.firstIndex(where: { $0.id == attachment.id }) {

@@ -35,26 +35,16 @@ struct MessageBubble: View {
     var body: some View {
         switch message.role {
         case "user":
-            let attachmentFindHighlight = findHighlight?.offset(by: TextFindHighlighter.occurrenceCount(in: text, highlight: findHighlight))
-            HStack(spacing: 0) {
-                Spacer(minLength: userMessageLeadingGutter)
-                VStack(alignment: .leading, spacing: 6) {
-                    MentionText(text: text, fontSize: 16, findHighlight: findHighlight)
-                    AttachmentChips(
-                        blocks: message.blocks,
-                        findHighlight: attachmentFindHighlight,
-                        onOpenFileReference: onOpenFileReference,
-                        onOpenWebURL: onOpenWebURL
-                    )
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .background(
-                    RoundedRectangle(cornerRadius: JazTheme.radiusCard, style: .continuous)
-                        .fill(JazTheme.surface2)
-                )
-                .messageContextMenu(text: text, isUser: true)
-            }
+            UserMessageView(
+                text: text,
+                attachments: message.blocks
+                    .filter { $0.type == "attachment" }
+                    .map(MessageAttachmentItem.init(block:)),
+                sessionID: sessionID,
+                findHighlight: findHighlight,
+                onOpenFileReference: onOpenFileReference,
+                onOpenWebURL: onOpenWebURL
+            )
         case "assistant":
             let bodyFindHighlight = findHighlight?.offset(by: TextFindHighlighter.occurrenceCount(in: reasoning, highlight: findHighlight))
             let toolFindHighlight = bodyFindHighlight?.offset(by: TextFindHighlighter.occurrenceCount(in: text, highlight: bodyFindHighlight))
@@ -88,63 +78,6 @@ struct MessageBubble: View {
         }
     }
 
-}
-
-private struct AttachmentChips: View {
-    var blocks: [MessageBlock]
-    var findHighlight: TextFindHighlight?
-    var onOpenFileReference: (FileReference) -> Void
-    var onOpenWebURL: (URL) -> Void
-
-    var body: some View {
-        let attachments = attachmentItems
-        if !attachments.isEmpty {
-            FlowLayout(spacing: 6) {
-                ForEach(attachments) { attachment in
-                    AttachmentActionChip(
-                        name: attachment.name,
-                        detail: attachment.detail,
-                        uri: attachment.uri,
-                        serverPath: attachment.serverPath,
-                        uploading: false,
-                        findHighlight: attachment.findHighlight,
-                        onOpenFileReference: onOpenFileReference,
-                        onOpenWebURL: onOpenWebURL
-                    )
-                }
-            }
-        }
-    }
-
-    private var attachmentItems: [AttachmentChipFindItem] {
-        var offset = 0
-        return blocks
-            .filter { $0.type == "attachment" }
-            .map { block in
-                let name = block.name ?? block.id ?? "attachment"
-                let detail = block.size.map(formatSize) ?? ""
-                let item = AttachmentChipFindItem(
-                    id: block.stableID,
-                    name: name,
-                    detail: detail,
-                    uri: block.uri,
-                    serverPath: block.serverPath,
-                    findHighlight: findHighlight?.offset(by: offset)
-                )
-                offset += TextFindHighlighter.occurrenceCount(in: name, highlight: findHighlight)
-                offset += TextFindHighlighter.occurrenceCount(in: detail, highlight: findHighlight)
-                return item
-            }
-    }
-}
-
-private struct AttachmentChipFindItem: Identifiable, Hashable {
-    var id: String
-    var name: String
-    var detail: String
-    var uri: String?
-    var serverPath: String?
-    var findHighlight: TextFindHighlight?
 }
 
 struct AttachmentActionChip: View {
@@ -277,7 +210,7 @@ struct AttachmentActionChip: View {
     }
 }
 
-func formatSize(_ size: Int) -> String {
+nonisolated func formatSize(_ size: Int) -> String {
     if size < 1024 { return "\(size) B" }
     if size < 1024 * 1024 { return "\(size / 1024) KB" }
     let mb = Double(size) / Double(1024 * 1024)

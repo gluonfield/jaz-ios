@@ -123,6 +123,16 @@ final class APIClient {
         return responseData
     }
 
+    func getData(_ path: String, accept: String = "*/*") async throws -> Data {
+        let request = try makeRequest(path: path, method: "GET", body: nil, accept: accept)
+        let (responseData, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
+        guard (200..<300).contains(http.statusCode) else {
+            throw APIError.http(status: http.statusCode, message: errorMessage(from: responseData, response: http))
+        }
+        return responseData
+    }
+
     func put<T: Decodable, Body: Encodable>(_ path: String, body: Body?) async throws -> T {
         let data = try body.map { try encoder.encode($0) }
         return try await request(path, method: "PUT", body: data)
