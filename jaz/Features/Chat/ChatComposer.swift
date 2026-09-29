@@ -367,6 +367,8 @@ struct ChatComposer: View {
         guard !outgoing.isEmpty else { return }
         let outgoingAttachments = attachments
         onSend(outgoing, planAvailable && planRequested, outgoingAttachments)
+        // Sending hands the screen back to the transcript.
+        focused = false
         text = ""
         attachments = []
         mentionTokens = [:]
