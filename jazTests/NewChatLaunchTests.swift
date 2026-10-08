@@ -231,6 +231,36 @@ final class NewChatLaunchTests: XCTestCase {
         XCTAssertEqual(configuration.reasoningEffortToSend, "")
     }
 
+    func testModelSwitchEffortDisplayMatchesSessionCreationOverride() async throws {
+        await store.loadMetadata()
+        let configuration = NewChatConfiguration(initialProjectPath: nil)
+        reconcile(configuration, preferences: AppPreferences(defaults: defaults))
+
+        configuration.selectedModel = "compatible-model"
+        configuration.normalizeReasoningEffort()
+        XCTAssertEqual(configuration.reasoningEffortLabel, "High")
+        _ = try await store.createSession(
+            agent: configuration.selectedAgent,
+            project: nil,
+            model: configuration.selectedModel,
+            reasoningEffort: configuration.reasoningEffortToSend
+        )
+        XCTAssertEqual(server.creations.last?["model"] as? String, "compatible-model")
+        XCTAssertNil(server.creations.last?["reasoning_effort"])
+
+        configuration.selectedModel = "restricted-model"
+        configuration.normalizeReasoningEffort()
+        XCTAssertEqual(configuration.reasoningEffortLabel, "Extra high")
+        _ = try await store.createSession(
+            agent: configuration.selectedAgent,
+            project: nil,
+            model: configuration.selectedModel,
+            reasoningEffort: configuration.reasoningEffortToSend
+        )
+        XCTAssertEqual(server.creations.last?["model"] as? String, "restricted-model")
+        XCTAssertEqual(server.creations.last?["reasoning_effort"] as? String, "xhigh")
+    }
+
     func testQueueFailureRetryKeepsCreatedSessionAndCapturedMessage() async throws {
         let submission = messageSubmission()
         let launch = NewChatLaunch(submission: submission, route: .newChat(projectPath: nil))
@@ -369,7 +399,26 @@ private final class NewChatTestServer {
             if settingsStatus != 200 {
                 return (settingsStatus, Data(#"{"error":"Agent settings unavailable"}"#.utf8))
             }
-            return json(#"{"agents":["codex"],"acp":{"codex":{"enabled":true,"model":"configured-model","reasoning_effort":"high"}},"acp_options":{"codex":{"models":[{"value":"configured-model","label":"Configured Model","reasoning":{"status":"ready","efforts":["low","high"]}}]}}}"#)
+            return json("""
+            {
+              "agents": ["codex"],
+              "acp": {"codex": {"enabled": true, "model": "configured-model", "reasoning_effort": "high"}},
+              "acp_options": {"codex": {"models": [
+                {
+                  "value": "configured-model", "label": "Configured Model",
+                  "reasoning": {"status": "ready", "efforts": ["low", "high"]}
+                },
+                {
+                  "value": "compatible-model", "label": "Compatible Model",
+                  "reasoning": {"status": "ready", "efforts": ["low", "high", "xhigh"], "default_effort": "low"}
+                },
+                {
+                  "value": "restricted-model", "label": "Restricted Model",
+                  "reasoning": {"status": "ready", "efforts": ["low", "xhigh"], "default_effort": "xhigh"}
+                }
+              ]}}
+            }
+            """)
         case "/v1/projects":
             projectsRequests += 1
             if let projectsGate {

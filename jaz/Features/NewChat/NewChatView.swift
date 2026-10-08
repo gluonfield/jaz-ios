@@ -56,18 +56,7 @@ struct NewChatView: View {
             AgentPickerSheet(agents: configuration.enabledAgents, selection: selectedAgentBinding)
         }
         .sheet(isPresented: $modelPickerPresented) {
-            ModelPickerSheet(
-                agent: configuration.selectedAgent,
-                selectedModel: $configuration.selectedModel,
-                selectedReasoningEffort: Binding(
-                    get: { configuration.effectiveReasoningEffort },
-                    set: { configuration.selectedReasoningEffort = $0 }
-                ),
-                defaultModel: configuration.defaultModel,
-                models: configuration.availableModels,
-                reasoningOptions: configuration.reasoningEffortOptions,
-                reasoningLabel: configuration.reasoningEffortLabel
-            )
+            ModelPickerSheet(configuration: configuration)
         }
         .onAppear {
             restorePromptDraft()

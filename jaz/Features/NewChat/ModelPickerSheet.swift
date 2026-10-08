@@ -1,13 +1,7 @@
 import SwiftUI
 
 struct ModelPickerSheet: View {
-    let agent: String
-    @Binding var selectedModel: String
-    @Binding var selectedReasoningEffort: String
-    let defaultModel: String
-    let models: [ModelCatalogEntry]
-    let reasoningOptions: [ReasoningEffortOption]
-    let reasoningLabel: String
+    @Bindable var configuration: NewChatConfiguration
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var query = ""
@@ -15,8 +9,8 @@ struct ModelPickerSheet: View {
 
     private var filtered: [ModelCatalogEntry] {
         let q = query.trimmed.lowercased()
-        guard !q.isEmpty else { return models }
-        return models.filter {
+        guard !q.isEmpty else { return configuration.availableModels }
+        return configuration.availableModels.filter {
             $0.label.lowercased().contains(q)
                 || $0.value.lowercased().contains(q)
                 || ($0.aliases?.contains { $0.lowercased().contains(q) } ?? false)
@@ -30,7 +24,7 @@ struct ModelPickerSheet: View {
                 searchField
                     .padding(.horizontal, 16)
                     .padding(.top, 12)
-                if !reasoningOptions.isEmpty {
+                if !configuration.reasoningEffortOptions.isEmpty {
                     reasoningMenu
                         .padding(.horizontal, 24)
                 }
@@ -41,7 +35,7 @@ struct ModelPickerSheet: View {
                         } else {
                             ForEach(filtered) { suggestion in
                                 Button {
-                                    selectedModel = isConfiguredDefault(suggestion) ? "" : suggestion.value
+                                    configuration.selectedModel = isConfiguredDefault(suggestion) ? "" : suggestion.value
                                     dismiss()
                                 } label: {
                                     modelRow(suggestion)
@@ -65,8 +59,8 @@ struct ModelPickerSheet: View {
                         Text("Model")
                             .font(.headline)
                             .foregroundStyle(JazTheme.ink)
-                        if !agent.isEmpty {
-                            Text(AgentCatalog.visual(for: agent).displayName)
+                        if !configuration.selectedAgent.isEmpty {
+                            Text(AgentCatalog.visual(for: configuration.selectedAgent).displayName)
                                 .font(.caption)
                                 .foregroundStyle(JazTheme.ink2)
                         }
@@ -127,14 +121,17 @@ struct ModelPickerSheet: View {
                 .foregroundStyle(JazTheme.ink2)
                 .frame(maxWidth: .infinity, alignment: .leading)
             Menu {
-                Picker("Reasoning effort", selection: $selectedReasoningEffort) {
-                    ForEach(reasoningOptions, id: \.value) { option in
+                Picker("Reasoning effort", selection: Binding(
+                    get: { configuration.effectiveReasoningEffort },
+                    set: { configuration.selectedReasoningEffort = $0 }
+                )) {
+                    ForEach(configuration.reasoningEffortOptions, id: \.value) { option in
                         Text(option.label).tag(option.value)
                     }
                 }
             } label: {
                 HStack(spacing: 6) {
-                    Text(reasoningLabel.isEmpty ? "Choose effort" : reasoningLabel)
+                    Text(configuration.reasoningEffortLabel.isEmpty ? "Choose effort" : configuration.reasoningEffortLabel)
                     Image(systemName: "chevron.up.chevron.down")
                         .font(.system(size: 10, weight: .semibold))
                 }
@@ -144,16 +141,16 @@ struct ModelPickerSheet: View {
                 .contentShape(Rectangle())
             }
             .accessibilityLabel("Reasoning effort")
-            .accessibilityValue(reasoningLabel)
+            .accessibilityValue(configuration.reasoningEffortLabel)
         }
     }
 
     private func isModelSelected(_ model: ModelCatalogEntry) -> Bool {
-        selectedModel == model.value || (selectedModel.isEmpty && isConfiguredDefault(model))
+        configuration.selectedModel == model.value || (configuration.selectedModel.isEmpty && isConfiguredDefault(model))
     }
 
     private func isConfiguredDefault(_ model: ModelCatalogEntry) -> Bool {
-        NewChatModelCatalog.model(for: defaultModel, models: models)?.id == model.id
+        NewChatModelCatalog.model(for: configuration.defaultModel, models: configuration.availableModels)?.id == model.id
     }
 
     private func modelRow(_ suggestion: ModelCatalogEntry) -> some View {
@@ -168,7 +165,7 @@ struct ModelPickerSheet: View {
                         .foregroundStyle(JazTheme.ink2)
                         .lineLimit(2)
                 }
-                if models.contains(where: { $0.id != suggestion.id && $0.label == suggestion.label }) {
+                if configuration.availableModels.contains(where: { $0.id != suggestion.id && $0.label == suggestion.label }) {
                     Text(suggestion.value)
                         .font(.caption.monospaced())
                         .foregroundStyle(JazTheme.ink2)

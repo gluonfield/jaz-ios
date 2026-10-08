@@ -57,7 +57,7 @@ final class ModelCatalogTests: XCTestCase {
                 model: "sol",
                 models: [model]
             ).options.map(\.value),
-            ["", "low", "xhigh"]
+            ["low", "xhigh"]
         )
     }
 
@@ -134,6 +134,12 @@ final class ModelCatalogTests: XCTestCase {
         XCTAssertEqual(configuration.reasoningEffortLabel, "High")
         XCTAssertEqual(configuration.reasoningEffortToSend, "")
         XCTAssertEqual(configuration.reasoningEffortOptions.map(\.value), ["low", "medium", "high", "xhigh"])
+
+        configuration.selectedModel = "gpt-6-astra"
+        configuration.normalizeReasoningEffort()
+        XCTAssertEqual(configuration.reasoningEffortLabel, "High")
+        XCTAssertEqual(configuration.reasoningEffortToSend, "")
+        configuration.selectedModel = ""
 
         configuration.selectedReasoningEffort = "low"
         XCTAssertEqual(configuration.reasoningEffortLabel, "Low")

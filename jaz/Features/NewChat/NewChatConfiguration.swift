@@ -68,15 +68,8 @@ final class NewChatConfiguration {
         return settings?.acp[selectedAgent]?.reasoningEffort?.trimmed ?? ""
     }
 
-    /// The agent-level effort belongs to its configured default model. Once the
-    /// user overrides the model, an empty selection means that model's backend
-    /// default—not an effort inherited from a different model.
-    private var inheritedReasoningEffort: String {
-        selectedModel.trimmed.isEmpty ? defaultReasoningEffort : ""
-    }
-
     var reasoningAvailability: NewChatReasoningAvailability {
-        guard hasAgent else { return .ready([]) }
+        guard hasAgent else { return .ready([], defaultEffort: "") }
         let agentOptions = settings?.acpOptions?[selectedAgent]?.reasoningEfforts ?? []
         return NewChatModelCatalog.reasoningAvailability(
             agentOptions: agentOptions,
@@ -86,12 +79,12 @@ final class NewChatConfiguration {
     }
 
     var reasoningEffortOptions: [ReasoningEffortOption] {
-        reasoningAvailability.options.filter { !$0.value.isEmpty }
+        reasoningAvailability.options
     }
 
     private var requestedReasoningEffort: String {
         selectedReasoningEffort.trimmed.isEmpty
-            ? inheritedReasoningEffort
+            ? defaultReasoningEffort
             : selectedReasoningEffort.trimmed
     }
 
@@ -105,20 +98,12 @@ final class NewChatConfiguration {
             return requestedReasoningEffort
         case .unavailable:
             return ""
-        case .ready(let options):
-            let effort = NewChatModelCatalog.effectiveReasoningEffort(
+        case .ready(let options, let defaultEffort):
+            return NewChatModelCatalog.effectiveReasoningEffort(
                 requestedReasoningEffort,
-                options: options
+                options: options,
+                defaultEffort: defaultEffort
             )
-            if !effort.isEmpty {
-                return effort
-            }
-            let modelDefault = NewChatModelCatalog.model(for: effectiveModel, models: availableModels)?
-                .reasoning.defaultEffort?.trimmed ?? ""
-            if !modelDefault.isEmpty, options.contains(where: { $0.value == modelDefault }) {
-                return modelDefault
-            }
-            return reasoningEffortOptions.count == 1 && reasoningEffortOptions[0].value == "none" ? "none" : ""
         }
     }
 
@@ -135,22 +120,24 @@ final class NewChatConfiguration {
             return requestedReasoningEffort
         case .unavailable:
             return ""
-        case .ready(let options):
-            return reasoningEffortToSend(options: options)
+        case .ready(let options, let defaultEffort):
+            return reasoningEffortToSend(options: options, defaultEffort: defaultEffort)
         }
     }
 
-    private func reasoningEffortToSend(options: [ReasoningEffortOption]) -> String {
+    private func reasoningEffortToSend(options: [ReasoningEffortOption], defaultEffort: String) -> String {
         let effort = selectedReasoningEffort.trimmed
         if !effort.isEmpty {
             return NewChatModelCatalog.effectiveReasoningEffort(
                 effort,
-                options: options
+                options: options,
+                defaultEffort: defaultEffort
             )
         }
         return NewChatModelCatalog.inheritedReasoningEffortOverride(
-            inheritedReasoningEffort,
-            options: options
+            defaultReasoningEffort,
+            options: options,
+            defaultEffort: defaultEffort
         ) ?? ""
     }
 
@@ -217,7 +204,7 @@ final class NewChatConfiguration {
             return
         case .unavailable:
             selectedReasoningEffort = ""
-        case .ready(let options):
+        case .ready(let options, _):
             guard !selectedReasoningEffort.isEmpty,
                   !NewChatModelCatalog.supportedReasoningEffort(
                       selectedReasoningEffort,

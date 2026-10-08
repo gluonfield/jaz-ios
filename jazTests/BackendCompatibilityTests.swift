@@ -232,7 +232,7 @@ final class BackendCompatibilityTests: XCTestCase {
         let availability = NewChatModelCatalog.reasoningAvailability(agentOptions: [], model: model.value, models: [model])
 
         XCTAssertEqual(availability.options.first?.label, "Automatic")
-        XCTAssertEqual(NewChatModelCatalog.inheritedReasoningEffortOverride("high", options: availability.options), "none")
+        XCTAssertEqual(NewChatModelCatalog.inheritedReasoningEffortOverride("high", options: availability.options, defaultEffort: "none"), "none")
     }
 
     func testInterruptedSessionAcceptsResumeDespiteOldSnapshot() {

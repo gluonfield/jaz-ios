@@ -1,12 +1,12 @@
 import Foundation
 
 enum NewChatReasoningAvailability: Equatable, Sendable {
-    case ready([ReasoningEffortOption])
+    case ready([ReasoningEffortOption], defaultEffort: String)
     case pending
     case unavailable
 
     var options: [ReasoningEffortOption] {
-        guard case .ready(let options) = self else { return [] }
+        guard case .ready(let options, _) = self else { return [] }
         return options
     }
 }
@@ -46,7 +46,7 @@ enum NewChatModelCatalog {
         models: [ModelCatalogEntry]
     ) -> NewChatReasoningAvailability {
         guard let model = NewChatModelCatalog.model(for: model, models: models) else {
-            return .ready(dedupedReasoning(agentOptions))
+            return .ready(dedupedReasoning(agentOptions), defaultEffort: "")
         }
         switch model.reasoning.status {
         case .pending:
@@ -57,15 +57,15 @@ enum NewChatModelCatalog {
             break
         }
         if model.reasoning.automatic == true {
-            return .ready([ReasoningEffortOption(value: "none", label: "Automatic")])
+            return .ready([ReasoningEffortOption(value: "none", label: "Automatic")], defaultEffort: "none")
         }
         let values = model.reasoning.efforts ?? []
         if values.isEmpty {
-            return .ready([ReasoningEffortOption(value: "none", label: "None")])
+            return .ready([ReasoningEffortOption(value: "none", label: "None")], defaultEffort: "none")
         }
         let options = values
             .map { ReasoningEffortOption(value: $0, label: reasoningLabel(for: $0)) }
-        return .ready(dedupedReasoning([ReasoningEffortOption(value: "", label: "Default")] + options))
+        return .ready(dedupedReasoning(options), defaultEffort: model.reasoning.defaultEffort?.trimmed ?? "")
     }
 
     static func supportedReasoningEffort(_ value: String, options: [ReasoningEffortOption]) -> Bool {
@@ -73,23 +73,29 @@ enum NewChatModelCatalog {
         return effort.isEmpty || options.contains { $0.value == effort }
     }
 
-    static func effectiveReasoningEffort(_ value: String, options: [ReasoningEffortOption]) -> String {
+    static func effectiveReasoningEffort(
+        _ value: String,
+        options: [ReasoningEffortOption],
+        defaultEffort: String
+    ) -> String {
         let effort = value.trimmed
-        if effort.isEmpty || supportedReasoningEffort(effort, options: options) {
+        if !effort.isEmpty, supportedReasoningEffort(effort, options: options) {
             return effort
         }
-        return options.contains { $0.value == "none" } ? "none" : ""
+        return options.first { $0.value == defaultEffort }?.value ?? ""
     }
 
     static func inheritedReasoningEffortOverride(
         _ inherited: String,
-        options: [ReasoningEffortOption]
+        options: [ReasoningEffortOption],
+        defaultEffort: String
     ) -> String? {
         let effort = inherited.trimmed
         if effort.isEmpty || supportedReasoningEffort(effort, options: options) {
             return nil
         }
-        return options.contains { $0.value == "none" } ? "none" : nil
+        let fallback = effectiveReasoningEffort("", options: options, defaultEffort: defaultEffort)
+        return fallback.isEmpty ? "none" : fallback
     }
 
     static func model(for model: String, models: [ModelCatalogEntry]) -> ModelCatalogEntry? {
@@ -114,7 +120,7 @@ enum NewChatModelCatalog {
     private static func dedupedReasoning(_ options: [ReasoningEffortOption]) -> [ReasoningEffortOption] {
         var seen: Set<String> = []
         return options.filter { option in
-            guard !seen.contains(option.value) else { return false }
+            guard !option.value.isEmpty, !seen.contains(option.value) else { return false }
             seen.insert(option.value)
             return true
         }
