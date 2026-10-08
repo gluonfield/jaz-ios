@@ -86,7 +86,7 @@ final class NewChatConfiguration {
     }
 
     var reasoningEffortOptions: [ReasoningEffortOption] {
-        reasoningAvailability.options
+        reasoningAvailability.options.filter { !$0.value.isEmpty }
     }
 
     private var requestedReasoningEffort: String {
@@ -106,11 +106,27 @@ final class NewChatConfiguration {
         case .unavailable:
             return ""
         case .ready(let options):
-            return NewChatModelCatalog.effectiveReasoningEffort(
+            let effort = NewChatModelCatalog.effectiveReasoningEffort(
                 requestedReasoningEffort,
                 options: options
             )
+            if !effort.isEmpty {
+                return effort
+            }
+            let modelDefault = NewChatModelCatalog.model(for: effectiveModel, models: availableModels)?
+                .reasoning.defaultEffort?.trimmed ?? ""
+            if !modelDefault.isEmpty, options.contains(where: { $0.value == modelDefault }) {
+                return modelDefault
+            }
+            return reasoningEffortOptions.count == 1 && reasoningEffortOptions[0].value == "none" ? "none" : ""
         }
+    }
+
+    var reasoningEffortLabel: String {
+        let effort = effectiveReasoningEffort
+        guard !effort.isEmpty else { return "" }
+        return reasoningEffortOptions.first { $0.value == effort }?.label
+            ?? NewChatModelCatalog.reasoningLabel(for: effort)
     }
 
     var reasoningEffortToSend: String {

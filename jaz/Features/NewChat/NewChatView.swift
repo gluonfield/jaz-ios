@@ -59,10 +59,14 @@ struct NewChatView: View {
             ModelPickerSheet(
                 agent: configuration.selectedAgent,
                 selectedModel: $configuration.selectedModel,
-                selectedReasoningEffort: $configuration.selectedReasoningEffort,
+                selectedReasoningEffort: Binding(
+                    get: { configuration.effectiveReasoningEffort },
+                    set: { configuration.selectedReasoningEffort = $0 }
+                ),
                 defaultModel: configuration.defaultModel,
                 models: configuration.availableModels,
-                reasoningOptions: configuration.reasoningEffortOptions
+                reasoningOptions: configuration.reasoningEffortOptions,
+                reasoningLabel: configuration.reasoningEffortLabel
             )
         }
         .onAppear {
@@ -309,9 +313,8 @@ struct NewChatView: View {
                     HStack(spacing: 4) {
                         Text(configuration.modelLabel)
                             .font(.jazSystem(14, weight: .medium))
-                        if !configuration.effectiveReasoningEffort.isEmpty {
-                            Text(configuration.reasoningEffortOptions.first { $0.value == configuration.effectiveReasoningEffort }?.label
-                                 ?? NewChatModelCatalog.reasoningLabel(for: configuration.effectiveReasoningEffort))
+                        if !configuration.reasoningEffortLabel.isEmpty {
+                            Text(configuration.reasoningEffortLabel)
                                 .font(.jazSystem(13))
                                 .foregroundStyle(JazTheme.ink3)
                         }
@@ -328,7 +331,8 @@ struct NewChatView: View {
                 .buttonStyle(.plain)
                 .disabled(!configuration.hasAgent)
                 .accessibilityLabel("Choose model and reasoning")
-                .accessibilityValue(configuration.modelLabel)
+                .accessibilityValue([configuration.modelLabel, configuration.reasoningEffortLabel]
+                    .filter { !$0.isEmpty }.joined(separator: ", "))
 
                 if prompt.trimmed.isEmpty && attachments.isEmpty {
                     Button {

@@ -7,6 +7,7 @@ struct ModelPickerSheet: View {
     let defaultModel: String
     let models: [ModelCatalogEntry]
     let reasoningOptions: [ReasoningEffortOption]
+    let reasoningLabel: String
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var query = ""
@@ -21,16 +22,6 @@ struct ModelPickerSheet: View {
                 || ($0.aliases?.contains { $0.lowercased().contains(q) } ?? false)
                 || ($0.description?.lowercased().contains(q) ?? false)
         }
-    }
-
-    private var reasoningLabel: String {
-        if let option = reasoningOptions.first(where: { $0.value == selectedReasoningEffort }) {
-            return option.label
-        }
-        if selectedReasoningEffort.isEmpty {
-            return reasoningOptions.count == 1 ? reasoningOptions[0].label : "Default"
-        }
-        return selectedReasoningEffort
     }
 
     var body: some View {
@@ -143,7 +134,7 @@ struct ModelPickerSheet: View {
                 }
             } label: {
                 HStack(spacing: 6) {
-                    Text(reasoningLabel)
+                    Text(reasoningLabel.isEmpty ? "Choose effort" : reasoningLabel)
                     Image(systemName: "chevron.up.chevron.down")
                         .font(.system(size: 10, weight: .semibold))
                 }

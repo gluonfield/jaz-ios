@@ -89,6 +89,93 @@ final class ModelCatalogTests: XCTestCase {
     }
 
     @MainActor
+    func testNewChatResolvesEffortAcrossSavedSettingsModelChangesAndSelection() throws {
+        var settings = try JSONDecoder().decode(
+            AgentSettings.self,
+            from: Data(
+                """
+                {
+                  "agents": ["codex"],
+                  "acp": {
+                    "codex": {"enabled": true, "model": "sol", "reasoning_effort": "high"}
+                  },
+                  "acp_options": {
+                    "codex": {
+                      "models": [
+                        {
+                          "value": "gpt-6.1-sol", "label": "GPT-6.1 Sol", "aliases": ["sol"],
+                          "reasoning": {
+                            "status": "ready", "efforts": ["low", "medium", "high", "xhigh"],
+                            "default_effort": "medium"
+                          }
+                        },
+                        {
+                          "value": "gpt-6-astra", "label": "GPT-6 Astra",
+                          "reasoning": {
+                            "status": "ready", "efforts": ["medium", "high", "xhigh"],
+                            "default_effort": "xhigh"
+                          }
+                        }
+                      ]
+                    }
+                  }
+                }
+                """.utf8
+            )
+        )
+        let suite = "ModelCatalogTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = AppPreferences(defaults: defaults)
+        let configuration = NewChatConfiguration(initialProjectPath: nil)
+
+        configuration.reconcile(settings: settings, projects: [], preferences: preferences)
+        XCTAssertEqual(configuration.effectiveReasoningEffort, "high")
+        XCTAssertEqual(configuration.reasoningEffortLabel, "High")
+        XCTAssertEqual(configuration.reasoningEffortToSend, "")
+        XCTAssertEqual(configuration.reasoningEffortOptions.map(\.value), ["low", "medium", "high", "xhigh"])
+
+        configuration.selectedReasoningEffort = "low"
+        XCTAssertEqual(configuration.reasoningEffortLabel, "Low")
+        XCTAssertEqual(configuration.reasoningEffortToSend, "low")
+        configuration.selectedReasoningEffort = ""
+        settings.acp["codex"]?.reasoningEffort = ""
+        configuration.reconcile(settings: settings, projects: [], preferences: preferences)
+        XCTAssertEqual(configuration.effectiveReasoningEffort, "medium")
+        XCTAssertEqual(configuration.reasoningEffortLabel, "Medium")
+        XCTAssertEqual(configuration.reasoningEffortToSend, "")
+
+        configuration.selectedModel = "gpt-6-astra"
+        configuration.normalizeReasoningEffort()
+        XCTAssertEqual(configuration.effectiveReasoningEffort, "xhigh")
+        XCTAssertEqual(configuration.reasoningEffortLabel, "Extra high")
+        XCTAssertEqual(configuration.reasoningEffortToSend, "")
+
+        configuration.selectedReasoningEffort = "high"
+        XCTAssertEqual(configuration.reasoningEffortLabel, "High")
+        XCTAssertEqual(configuration.reasoningEffortToSend, "high")
+        configuration.selectedReasoningEffort = ""
+        settings.acpOptions?["codex"]?.models?[1].reasoning.defaultEffort = nil
+        configuration.reconcile(settings: settings, projects: [], preferences: preferences)
+        XCTAssertEqual(configuration.effectiveReasoningEffort, "")
+        XCTAssertEqual(configuration.reasoningEffortLabel, "")
+        XCTAssertEqual(configuration.reasoningEffortToSend, "")
+
+        settings.acpOptions?["codex"]?.models?[1].reasoning.automatic = true
+        configuration.reconcile(settings: settings, projects: [], preferences: preferences)
+        XCTAssertEqual(configuration.effectiveReasoningEffort, "none")
+        XCTAssertEqual(configuration.reasoningEffortLabel, "Automatic")
+        XCTAssertEqual(configuration.reasoningEffortToSend, "")
+
+        settings.acpOptions?["codex"]?.models?[1].reasoning.automatic = false
+        settings.acpOptions?["codex"]?.models?[1].reasoning.efforts = ["high"]
+        configuration.reconcile(settings: settings, projects: [], preferences: preferences)
+        XCTAssertEqual(configuration.effectiveReasoningEffort, "")
+        XCTAssertEqual(configuration.reasoningEffortLabel, "")
+        XCTAssertEqual(configuration.reasoningEffortToSend, "")
+    }
+
+    @MainActor
     func testPendingReasoningPreservesRequestedEffortAndBlocksLaunch() throws {
         let settings = try JSONDecoder().decode(
             AgentSettings.self,
