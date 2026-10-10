@@ -90,6 +90,20 @@ struct ThreadListView: View {
     private var threadListToolbar: some ToolbarContent {
         ToolbarItem(placement: .topBarLeading) {
             Menu {
+                Section {
+                    ForEach(apps.sidebarApps) { entry in
+                        Button {
+                            navigation.showApp(entry)
+                        } label: {
+                            Label {
+                                Text(entry.title)
+                            } icon: {
+                                appIcon(entry)
+                            }
+                        }
+                    }
+                }
+
                 Button {
                     showArchivedThreads = true
                 } label: {
@@ -127,6 +141,17 @@ struct ThreadListView: View {
             }
             .accessibilityLabel("Sort threads")
         }
+    }
+
+    /// A connected server's sidebar app icon, or its title's initial until the
+    /// icon is drawn or when the server publishes none.
+    private func appIcon(_ entry: MCPEntrypoint) -> Image {
+        if let icon = apps.icons[entry.id] {
+            return Image(uiImage: icon)
+        }
+        let initial = entry.title.prefix(1).lowercased()
+        let letter = initial.count == 1 && initial >= "a" && initial <= "z"
+        return Image(systemName: letter ? "\(initial).square" : "square.grid.2x2")
     }
 
     private var feedAccessibilityLabel: String {
@@ -190,7 +215,6 @@ struct ThreadListView: View {
                     isCollapsed(section) ? [] : section.items
                 })
                 LazyVStack(alignment: .leading, spacing: 18) {
-                    SidebarAppRows()
                     ForEach(sections) { section in
                         ThreadSectionView(
                             section: section,
@@ -223,14 +247,11 @@ struct ThreadListView: View {
                 // No outer horizontal padding: ThreadRow already insets its content
                 // 14pt, so this matches the grouped rows' left alignment exactly.
                 let items = sessionStore.sessionItems
-                VStack(alignment: .leading, spacing: 18) {
-                    SidebarAppRows()
-                    ThreadRowList(
-                        items: items,
-                        shortcuts: threadShortcutMap(for: items),
-                        showsPinIcon: true
-                    )
-                }
+                ThreadRowList(
+                    items: items,
+                    shortcuts: threadShortcutMap(for: items),
+                    showsPinIcon: true
+                )
                 .padding(.vertical, 4)
             }
             .scrollDismissesKeyboard(.interactively)

@@ -1,87 +1,11 @@
-import SwiftUI
 import UIKit
 import WebKit
-
-/// The sidebar apps at the top of the thread list. Phones have no section
-/// rail, so the apps ride at the top of the list, as on Jaz's phone layout.
-struct SidebarAppRows: View {
-    @Environment(MCPAppStore.self) private var apps
-    @Environment(NavigationStore.self) private var navigation
-
-    var body: some View {
-        if !apps.sidebarApps.isEmpty {
-            VStack(spacing: 2) {
-                ForEach(apps.sidebarApps) { entry in
-                    Button {
-                        navigation.showApp(entry)
-                    } label: {
-                        HStack(spacing: 12) {
-                            MCPAppIcon(entry: entry, size: 20)
-                                .foregroundStyle(JazTheme.ink2)
-                            Text(entry.title)
-                                .font(.jazSystem(16))
-                                .foregroundStyle(JazTheme.ink)
-                                .lineLimit(1)
-                            Spacer(minLength: 8)
-                        }
-                        .padding(.horizontal, 14)
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .background(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .fill(selected(entry) ? JazTheme.surface : Color.clear)
-                    )
-                    .accessibilityLabel(entry.title)
-                }
-            }
-        }
-    }
-
-    private func selected(_ entry: MCPEntrypoint) -> Bool {
-        navigation.route == .app(serverID: entry.serverID, tool: entry.tool)
-    }
-}
-
-/// An app's icon drawn as a template in the current foreground style, so it
-/// themes like the built-in glyphs; its title's initial stands in when the
-/// server publishes none or it can't be drawn.
-struct MCPAppIcon: View {
-    var entry: MCPEntrypoint
-    var size: CGFloat
-
-    @State private var image: UIImage?
-    @State private var failed = false
-
-    var body: some View {
-        Group {
-            if let image {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFit()
-            } else if entry.icon == nil || failed {
-                Text(entry.title.prefix(1).uppercased())
-                    .font(.system(size: (size * 0.72).rounded(), weight: .semibold))
-            } else {
-                Color.clear
-            }
-        }
-        .frame(width: size, height: size)
-        .accessibilityHidden(true)
-        .task(id: entry.icon) {
-            guard let icon = entry.icon else { return }
-            image = await MCPAppIconRenderer.shared.image(for: icon, side: size)
-            failed = image == nil
-        }
-    }
-}
 
 /// Rasterizes server-published icons (SVG data URLs included, which UIKit
 /// can't decode) through one off-screen web view, as vector PDF drawn into a
 /// template image.
 @MainActor
-private final class MCPAppIconRenderer: NSObject, WKNavigationDelegate {
+final class MCPAppIconRenderer: NSObject, WKNavigationDelegate {
     static let shared = MCPAppIconRenderer()
 
     private var images: [String: UIImage] = [:]

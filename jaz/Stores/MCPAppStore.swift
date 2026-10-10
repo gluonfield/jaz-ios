@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import UIKit
 
 /// The sidebar apps connected MCP servers declare, such as CRM and Tasks.
 /// Each app's host stays alive once opened, as the desktop keeps every
@@ -10,6 +11,7 @@ final class MCPAppStore {
     private let connection: ConnectionStore
 
     private(set) var sidebarApps: [MCPEntrypoint] = []
+    private(set) var icons: [String: UIImage] = [:]
     private(set) var hasLoaded = false
     @ObservationIgnored private var hosts: [String: MCPAppHost] = [:]
 
@@ -31,6 +33,18 @@ final class MCPAppStore {
             // Keep the last known apps through a failed refresh.
         }
         hasLoaded = true
+        await drawIcons()
+    }
+
+    // Menus can't draw an icon as it loads, so each is ready before it shows.
+    private func drawIcons() async {
+        var drawn: [String: UIImage] = [:]
+        for entry in sidebarApps {
+            if let icon = entry.icon, let image = await MCPAppIconRenderer.shared.image(for: icon, side: 20) {
+                drawn[entry.id] = image
+            }
+        }
+        icons = drawn
     }
 
     func app(serverID: String, tool: String) -> MCPEntrypoint? {
@@ -52,6 +66,7 @@ final class MCPAppStore {
         }
         hosts = [:]
         sidebarApps = []
+        icons = [:]
         hasLoaded = false
     }
 }
