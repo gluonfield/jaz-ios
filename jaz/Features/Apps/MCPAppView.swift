@@ -55,7 +55,7 @@ private struct MCPAppScreen: View {
                 MCPAppStatus(title: "Can't open \(host.entry.title)", detail: "This app doesn't support full-screen display.")
             case let .failed(message):
                 MCPAppStatus(title: "Couldn't open \(host.entry.title)", detail: message) {
-                    Task { await host.retry(colorScheme: colorScheme, bottomInset: bottomInset) }
+                    Task { await host.retry() }
                 }
             }
         }
@@ -63,8 +63,12 @@ private struct MCPAppScreen: View {
             proxy.safeAreaInsets.bottom
         } action: { inset in
             bottomInset = inset
+            host.setEnvironment(colorScheme: colorScheme, bottomInset: inset)
         }
-        .task(id: "\(colorScheme)|\(bottomInset)") {
+        .onChange(of: colorScheme, initial: true) {
+            host.setEnvironment(colorScheme: colorScheme, bottomInset: bottomInset)
+        }
+        .task {
             host.openURL = { url in openURL(url) }
             let serverID = host.entry.serverID
             host.openDeepLink = { [apps, navigation] link in
@@ -72,7 +76,7 @@ private struct MCPAppScreen: View {
                 navigation.showApp(target)
                 apps.host(for: target).deepLink(link.path)
             }
-            await host.activate(colorScheme: colorScheme, bottomInset: bottomInset)
+            await host.activate()
         }
     }
 }

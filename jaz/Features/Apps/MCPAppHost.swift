@@ -57,9 +57,9 @@ final class MCPAppHost {
     }
 
     /// Opens the app, or reopens it when its server publishes a new version;
-    /// unchanged HTML keeps the running app as it is.
-    func activate(colorScheme: ColorScheme, bottomInset: CGFloat) async {
-        updateHostContext(Self.hostContext(colorScheme: colorScheme, bottomInset: bottomInset))
+    /// unchanged HTML keeps the running app as it is. A load cancelled by
+    /// leaving the screen is not a failure.
+    func activate() async {
         guard documentURL != nil, let repository = connection.repository else { return }
         do {
             let html = try await repository.mcpAppHTML(serverID: entry.serverID, tool: entry.tool)
@@ -69,16 +69,21 @@ final class MCPAppHost {
             }
             open(html: html)
         } catch {
-            if openedHTML == nil {
+            if openedHTML == nil && !Task.isCancelled {
                 phase = .failed(error.localizedDescription)
             }
         }
     }
 
-    func retry(colorScheme: ColorScheme, bottomInset: CGFloat) async {
+    func retry() async {
         openedHTML = nil
         phase = .loading
-        await activate(colorScheme: colorScheme, bottomInset: bottomInset)
+        await activate()
+    }
+
+    /// Themes the app and reports its insets; a running app updates in place.
+    func setEnvironment(colorScheme: ColorScheme, bottomInset: CGFloat) {
+        updateHostContext(Self.hostContext(colorScheme: colorScheme, bottomInset: bottomInset))
     }
 
     /// Delivers an app-relative path, now if the app is running or once it is.
