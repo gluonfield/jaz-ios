@@ -31,7 +31,9 @@ This is the iOS client for jaz (sibling backend + Electron frontend live at `../
 - `Stores/` — `@Observable` reactive state stores (Session, Connection, Navigation,
   Stream, Toast, etc.).
 - `Features/` — view modules grouped by feature (`Chat`, `NewChat`, `Threads`,
-  `Connection`, `Shell`).
+  `Connection`, `Shell`, `Apps`). `Apps` hosts sidebar MCP apps through
+  `mcp-app-host.html`; regenerate it with `bun jaz/Features/Apps/Web/build.mjs`
+  (see `docs/ios-mcp-sidebar-apps-2026-10-10.md`).
 - `Shared/` — cross-feature view helpers (Markdown, attachments, mentions, toasts,
   tool rendering, etc.).
 

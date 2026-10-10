@@ -13,6 +13,7 @@ final class AppServices {
     let threadContext: ThreadContextStore
     let workspaceFiles: WorkspaceFileStore
     let skills: SkillCatalogStore
+    let apps: MCPAppStore
     let navigation: NavigationStore
     let toasts: ToastStore
     let streams: StreamCoordinator
@@ -28,6 +29,7 @@ final class AppServices {
         let threadContext = ThreadContextStore(connection: connection)
         let workspaceFiles = WorkspaceFileStore(connection: connection)
         let skills = SkillCatalogStore(connection: connection)
+        let apps = MCPAppStore(connection: connection)
         let navigation = NavigationStore()
         let toasts = ToastStore()
         let streams = StreamCoordinator(connection: connection, sessionStore: sessions, toastStore: toasts)
@@ -41,6 +43,7 @@ final class AppServices {
         self.threadContext = threadContext
         self.workspaceFiles = workspaceFiles
         self.skills = skills
+        self.apps = apps
         self.navigation = navigation
         self.toasts = toasts
         self.streams = streams
@@ -54,6 +57,7 @@ final class AppServices {
         threadContext.reset()
         workspaceFiles.reset()
         skills.reset()
+        apps.reset()
         navigation.clear()
         connection.signOut()
     }

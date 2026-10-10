@@ -29,6 +29,8 @@
 		2AF501722FDEB9A200617E8A /* Exceptions for "jaz" folder in "jaz" target */ = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
+				Features/Apps/Web/build.mjs,
+				Features/Apps/Web/main.js,
 				Info.plist,
 			);
 			target = 2AF501632FDEB9A100617E8A /* jaz */;

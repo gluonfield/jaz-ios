@@ -32,6 +32,9 @@ protocol SessionRepository {
     func previewURL(for url: URL) async throws -> URL
     func workspaceFiles(path: String) async throws -> WorkspaceFileIndex
     func skills() async throws -> [SkillInfo]
+    func mcpEntrypoints() async throws -> [MCPEntrypoint]
+    func mcpAppHTML(serverID: String, tool: String) async throws -> String
+    func callMCPAppTool(serverID: String, request: Data) async throws -> Data
     func setSessionArchived(id: String, archived: Bool) async throws -> JazSession
     func setSessionPinned(id: String, pinned: Bool) async throws -> JazSession
     func markThreadSeen(id: String) async throws -> JazSession
@@ -248,6 +251,25 @@ final class RemoteSessionRepository: SessionRepository {
         return (response.skills ?? []).sorted {
             $0.name.localizedStandardCompare($1.name) == .orderedAscending
         }
+    }
+
+    func mcpEntrypoints() async throws -> [MCPEntrypoint] {
+        let response: MCPEntrypointsResponse = try await client.get("/v1/mcp/apps")
+        return response.entrypoints ?? []
+    }
+
+    func mcpAppHTML(serverID: String, tool: String) async throws -> String {
+        let unreserved = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+        let encodedTool = tool.addingPercentEncoding(withAllowedCharacters: unreserved) ?? tool
+        let path = Self.pathComponentPath(["v1", "mcp", "apps", serverID, "resource"]) + "?tool=" + encodedTool
+        let response: MCPAppResourceResponse = try await client.get(path)
+        return response.html
+    }
+
+    /// Calls a tool on an app's own server through Jaz, which holds the
+    /// authenticated MCP session; request and result stay in the wire format.
+    func callMCPAppTool(serverID: String, request: Data) async throws -> Data {
+        try await client.postJSON(Self.pathComponentPath(["v1", "mcp", "apps", serverID, "tools", "call"]), json: request)
     }
 
     func setSessionArchived(id: String, archived: Bool) async throws -> JazSession {

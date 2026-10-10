@@ -14,6 +14,7 @@ struct jazApp: App {
                 .environment(services.threadContext)
                 .environment(services.workspaceFiles)
                 .environment(services.skills)
+                .environment(services.apps)
                 .environment(services.navigation)
                 .environment(services.toasts)
                 .environment(services.streams)

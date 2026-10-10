@@ -39,6 +39,7 @@ struct ThreadListView: View {
     @Environment(AppServices.self) private var services
     @Environment(SessionStore.self) private var sessionStore
     @Environment(FeedStore.self) private var feedStore
+    @Environment(MCPAppStore.self) private var apps
     @Environment(NavigationStore.self) private var navigation
 
     @State private var expandedSections: Set<String> = []
@@ -57,6 +58,7 @@ struct ThreadListView: View {
             .shimmerRefreshable {
                 await sessionStore.refreshSessions()
                 await feedStore.refresh()
+                await apps.refresh()
             }
             .background(JazTheme.bg.ignoresSafeArea())
             .navigationTitle("Chats")
@@ -188,6 +190,7 @@ struct ThreadListView: View {
                     isCollapsed(section) ? [] : section.items
                 })
                 LazyVStack(alignment: .leading, spacing: 18) {
+                    SidebarAppRows()
                     ForEach(sections) { section in
                         ThreadSectionView(
                             section: section,
@@ -220,11 +223,14 @@ struct ThreadListView: View {
                 // No outer horizontal padding: ThreadRow already insets its content
                 // 14pt, so this matches the grouped rows' left alignment exactly.
                 let items = sessionStore.sessionItems
-                ThreadRowList(
-                    items: items,
-                    shortcuts: threadShortcutMap(for: items),
-                    showsPinIcon: true
-                )
+                VStack(alignment: .leading, spacing: 18) {
+                    SidebarAppRows()
+                    ThreadRowList(
+                        items: items,
+                        shortcuts: threadShortcutMap(for: items),
+                        showsPinIcon: true
+                    )
+                }
                 .padding(.vertical, 4)
             }
             .scrollDismissesKeyboard(.interactively)

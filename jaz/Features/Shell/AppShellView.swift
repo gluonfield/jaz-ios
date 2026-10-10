@@ -4,6 +4,7 @@ struct AppShellView: View {
     @Environment(AppServices.self) private var services
     @Environment(SessionStore.self) private var sessionStore
     @Environment(FeedStore.self) private var feedStore
+    @Environment(MCPAppStore.self) private var apps
     @Environment(NavigationStore.self) private var navigation
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
@@ -29,6 +30,9 @@ struct AppShellView: View {
         }
         .task {
             await sessionStore.loadMetadata()
+        }
+        .task {
+            await apps.refresh()
         }
         .task {
             await feedStore.refresh()
@@ -86,6 +90,8 @@ struct AppShellView: View {
             NewChatView(initialProjectPath: projectPath)
         case let .session(id):
             ChatView(sessionID: id)
+        case let .app(serverID, tool):
+            MCPAppView(serverID: serverID, tool: tool)
         case nil:
             EmptyThreadSelectionView()
         }

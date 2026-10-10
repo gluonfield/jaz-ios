@@ -17,3 +17,6 @@ Package.resolved
 **/.DS_Store
 *.swp
 *.swo
+
+# Local verification runs
+runs/

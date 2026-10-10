@@ -123,6 +123,18 @@ final class APIClient {
         return responseData
     }
 
+    /// Posts an already-encoded JSON body and returns the raw response, for
+    /// payloads the client relays without decoding.
+    func postJSON(_ path: String, json: Data) async throws -> Data {
+        let request = try makeRequest(path: path, method: "POST", body: json)
+        let (responseData, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
+        guard (200..<300).contains(http.statusCode) else {
+            throw APIError.http(status: http.statusCode, message: errorMessage(from: responseData, response: http))
+        }
+        return responseData
+    }
+
     func getData(_ path: String, accept: String = "*/*") async throws -> Data {
         let request = try makeRequest(path: path, method: "GET", body: nil, accept: accept)
         let (responseData, response) = try await session.data(for: request)

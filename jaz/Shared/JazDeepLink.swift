@@ -4,6 +4,7 @@ enum JazDeepLink: Hashable, Sendable {
     case newChat(projectPath: String?)
     case session(id: String, messageSeq: Int?)
     case allThreads
+    case app(serverID: String, tool: String)
 
     static func parse(_ url: URL) -> JazDeepLink? {
         guard url.scheme?.lowercased() == "jaz",
@@ -34,6 +35,11 @@ enum JazDeepLink: Hashable, Sendable {
             return .session(id: sessionID, messageSeq: messageSeq)
         }
 
+        // jaz://apps/{serverID}/{tool}, the desktop's /apps/$serverId/$tool route.
+        if host == "apps", pathParts.count == 2 {
+            return .app(serverID: pathParts[0], tool: pathParts[1])
+        }
+
         return nil
     }
 }
@@ -47,6 +53,8 @@ extension NavigationStore {
             selectSession(id, messageSeq: messageSeq)
         case .allThreads:
             showAllThreads()
+        case let .app(serverID, tool):
+            route = .app(serverID: serverID, tool: tool)
         }
     }
 }
