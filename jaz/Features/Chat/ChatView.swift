@@ -697,6 +697,7 @@ struct ChatView: View {
                     isNearBottom: $transcriptNearBottom,
                     sizeChangeAnchor: transcriptScrollPolicy.sizeChangeAnchor,
                     onUserInteraction: { transcriptScrollPolicy.stopFollowing() },
+                    onUserScrollSettled: { transcriptScrollPolicy.userScrollSettled(atBottom: $0) },
                     onTap: dismissKeyboard
                 ) {
                     VStack(alignment: .leading, spacing: TranscriptRhythm.turnGap) {

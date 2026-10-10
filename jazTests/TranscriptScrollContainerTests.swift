@@ -83,7 +83,7 @@ final class TranscriptScrollContainerTests: XCTestCase {
         XCTAssertFalse(fixture.model.policy.isFollowing)
     }
 
-    func testViewportResizePreservesReadingAndFollowingIntent() async throws {
+    func testViewportResizeKeepsTheBottomEdgeWhileReadingAndFollowing() async throws {
         let fixture = try await hostedTranscript()
         defer { fixture.close() }
         fixture.model.policy.stopFollowing()
@@ -93,23 +93,39 @@ final class TranscriptScrollContainerTests: XCTestCase {
         }
         XCTAssertTrue(reachedReadingPosition)
         let readingY = try XCTUnwrap(fixture.model.frames["row-7"]).minY
+        let edgeRow = try XCTUnwrap(
+            fixture.model.frames
+                .filter { $0.value.maxY <= fixture.visibleBottom }
+                .max { $0.value.maxY < $1.value.maxY }?
+                .key
+        )
+        let edgeGap = fixture.visibleBottom - (try XCTUnwrap(fixture.model.frames[edgeRow])).maxY
 
+        // Like the keyboard opening: the text just above the bottom edge stays there.
         fixture.model.viewportHeight = 390
-        let resizedWhileReading = await eventually(fixture) {
-            abs((fixture.visibleBottom - fixture.visibleTop) - 390) <= 2
+        let keptBottomEdge = await eventually(fixture) {
+            abs((fixture.visibleBottom - fixture.visibleTop) - 390) <= 2 &&
+                fixture.model.frames[edgeRow].map { abs((fixture.visibleBottom - $0.maxY) - edgeGap) < 2 } == true
         }
-        XCTAssertTrue(resizedWhileReading, fixture.scrollView.geometryDescription)
-        XCTAssertEqual(try XCTUnwrap(fixture.model.frames["row-7"]).minY, readingY, accuracy: 2)
+        XCTAssertTrue(keptBottomEdge, fixture.scrollView.geometryDescription)
         XCTAssertFalse(fixture.model.policy.isFollowing)
+
+        // Like the keyboard closing: the reader is back where they were.
+        fixture.model.viewportHeight = 600
+        let restoredReading = await eventually(fixture) {
+            abs((fixture.visibleBottom - fixture.visibleTop) - 600) <= 2 &&
+                fixture.model.frames["row-7"].map { abs($0.minY - readingY) < 2 } == true
+        }
+        XCTAssertTrue(restoredReading, fixture.scrollView.geometryDescription)
 
         fixture.model.policy.resumeFollowing()
         fixture.model.position.scrollTo(edge: .bottom)
         let resumedFollowing = await eventually(fixture) { fixture.scrollView.isAtBottom }
         XCTAssertTrue(resumedFollowing)
 
-        fixture.model.viewportHeight = 600
+        fixture.model.viewportHeight = 390
         let resizedWhileFollowing = await eventually(fixture) {
-            abs((fixture.visibleBottom - fixture.visibleTop) - 600) <= 2 && fixture.scrollView.isAtBottom
+            abs((fixture.visibleBottom - fixture.visibleTop) - 390) <= 2 && fixture.scrollView.isAtBottom
         }
         XCTAssertTrue(resizedWhileFollowing, fixture.scrollView.geometryDescription)
         assertWithinScrollBounds(fixture.scrollView)

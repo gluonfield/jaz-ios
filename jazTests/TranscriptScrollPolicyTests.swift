@@ -29,6 +29,18 @@ final class TranscriptScrollPolicyTests: XCTestCase {
         XCTAssertEqual(policy.sizeChangeAnchor, .bottom)
     }
 
+    func testScrollingBackToTheBottomEdgeResumesFollowing() {
+        var policy = TranscriptScrollPolicy()
+        policy.stopFollowing()
+        policy.userScrollSettled(atBottom: false)
+
+        XCTAssertNil(policy.sizeChangeAnchor)
+
+        policy.userScrollSettled(atBottom: true)
+
+        XCTAssertEqual(policy.sizeChangeAnchor, .bottom)
+    }
+
     func testResetRestoresOpeningPolicy() {
         var policy = TranscriptScrollPolicy()
         policy.stopFollowing()
