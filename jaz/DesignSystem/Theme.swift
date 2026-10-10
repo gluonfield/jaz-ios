@@ -17,14 +17,12 @@ enum JazTheme {
     static let ink2 = pair(lL: 0.5, cL: 0.01, hL: 262, lD: 0.76, cD: 0.006, hD: 262)
     static let ink3 = pair(lL: 0.57, cL: 0.01, hL: 262, lD: 0.62, cD: 0.007, hD: 262)
 
-    static let primary = pair(lL: 0.5, cL: 0.13, hL: 262, lD: 0.79, cD: 0.11, hD: 262)
-    static let primaryStrong = pair(lL: 0.43, cL: 0.13, hL: 262, lD: 0.85, cD: 0.11, hD: 262)
-    static let primarySoft = pair(lL: 0.92, cL: 0.035, hL: 262, lD: 0.35, cD: 0.05, hD: 262)
-    static let onPrimary = Color(uiColor: UIColor { trait in
-        trait.userInterfaceStyle == .dark
-            ? UIColor.oklch(l: 0.21, c: 0.03, h: 262)
-            : UIColor.white
-    })
+    // The interface is monochrome: primary actions, selection, focus and
+    // icons use ink with background-coloured glyphs, like the New Chat button.
+    static let primary = ink
+    static let primaryStrong = ink
+    static let primarySoft = surface2
+    static let onPrimary = bg
 
     static let accent = pair(lL: 0.62, cL: 0.13, hL: 55, lD: 0.72, cD: 0.12, hD: 55)
     static let accentStrong = pair(lL: 0.52, cL: 0.12, hL: 55, lD: 0.78, cD: 0.12, hD: 55)
