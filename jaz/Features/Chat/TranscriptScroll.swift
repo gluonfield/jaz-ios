@@ -196,9 +196,6 @@ struct TranscriptScrollContainer<Content: View>: View {
                 onUserScrollSettled(atBottom)
             }
         }
-        // ChatView reserves the composer below the viewport. Keep the newest
-        // message fully visible at the bottom, including when the keyboard opens.
-        .jazScrollEdgeFade(top: 104)
     }
 
     /// The native bottom anchor moves pinned content in one frame. Draw it at

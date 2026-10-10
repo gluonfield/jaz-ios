@@ -138,7 +138,6 @@ struct ChatView: View {
         VStack(spacing: 0) {
             bodyContent
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .clipped()
             composerDock
                 .padding(.bottom, 6)
         }
