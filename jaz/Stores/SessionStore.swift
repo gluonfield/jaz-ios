@@ -416,7 +416,7 @@ final class SessionStore {
             return APIError.missingRepository.localizedDescription
         }
         let trimmed = text.trimmed
-        guard !trimmed.isEmpty else { return nil }
+        guard !trimmed.isEmpty || !attachments.isEmpty else { return nil }
 
         let generation = queueGeneration
         do {

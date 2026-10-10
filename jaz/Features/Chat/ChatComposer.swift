@@ -38,7 +38,6 @@ struct ChatComposer: View {
 
     var body: some View {
         VStack(spacing: 8) {
-            DraftAttachmentChips(attachments: attachments, onRemove: removeAttachment)
             MentionTokenChips(tokens: visibleMentionTokens, onRemove: removeMention)
             mentionSuggestions
 
@@ -110,6 +109,8 @@ struct ChatComposer: View {
 
     private var composerCard: some View {
         VStack(alignment: .leading, spacing: 6) {
+            DraftAttachmentTiles(attachments: attachments, onRemove: removeAttachment)
+                .padding([.horizontal, .top], 4)
             if planRequested {
                 HStack(spacing: 3) {
                     Image(systemName: "list.bullet.clipboard")
@@ -234,11 +235,11 @@ struct ChatComposer: View {
     }
 
     private var showStopButton: Bool {
-        running && text.trimmed.isEmpty
+        running && text.trimmed.isEmpty && attachments.isEmpty
     }
 
     private var sendDisabled: Bool {
-        text.trimmed.isEmpty
+        text.trimmed.isEmpty && attachments.isEmpty
     }
 
     private var currentFileIndex: WorkspaceFileIndex? {
@@ -366,8 +367,8 @@ struct ChatComposer: View {
             fileIndex: currentFileIndex,
             skills: skillCatalog.skills
         )
-        guard !outgoing.isEmpty else { return }
         let outgoingAttachments = attachments
+        guard !outgoing.isEmpty || !outgoingAttachments.isEmpty else { return }
         submissions += 1
         onSend(outgoing, planAvailable && planRequested, outgoingAttachments)
         // Sending hands the screen back to the transcript.
@@ -661,48 +662,6 @@ private struct MentionSuggestionRow: View {
         switch suggestion.kind {
         case .directory: JazTheme.accent
         case .skill, .file: JazTheme.primary
-        }
-    }
-}
-
-struct DraftAttachmentChips: View {
-    var attachments: [AttachmentUpload]
-    var onRemove: (AttachmentUpload.ID) -> Void
-
-    var body: some View {
-        if !attachments.isEmpty {
-            FlowLayout(spacing: 6) {
-                ForEach(attachments) { attachment in
-                    HStack(spacing: 5) {
-                        Image(systemName: "doc")
-                            .font(.jazSystem(11, weight: .medium))
-                            .foregroundStyle(JazTheme.primary)
-                        Text(attachment.name)
-                            .font(JazFont.ui(11, weight: .medium))
-                            .foregroundStyle(JazTheme.ink)
-                            .lineLimit(1)
-                        Text(formatSize(attachment.size))
-                            .font(JazFont.ui(10))
-                            .foregroundStyle(JazTheme.ink3)
-                        Button {
-                            onRemove(attachment.id)
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.jazSystem(9, weight: .bold))
-                                .foregroundStyle(JazTheme.ink3)
-                                .frame(width: 18, height: 18)
-                                .background(Circle().fill(JazTheme.surface2))
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Remove \(attachment.name)")
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
-                    .background(Capsule().fill(JazTheme.surface))
-                    .overlay(Capsule().strokeBorder(JazTheme.border, lineWidth: 0.5))
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 }

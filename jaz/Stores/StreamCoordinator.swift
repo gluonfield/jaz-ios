@@ -122,7 +122,7 @@ final class StreamCoordinator {
 
     func sendMessage(sessionID: String, text: String, planRequested: Bool, attachments: [AttachmentUpload] = [], voice: Bool = false) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let repository = connection.repository else { return }
+        guard !trimmed.isEmpty || !attachments.isEmpty, let repository = connection.repository else { return }
 
         sendTask?.cancel()
         flushPendingLiveText(sessionID: sessionID)

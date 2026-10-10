@@ -206,7 +206,6 @@ struct NewChatView: View {
                 ErrorNotice(message: metadataError)
             }
             selectionRows
-            DraftAttachmentChips(attachments: attachments, onRemove: removeAttachment)
             MentionTokenChips(tokens: visibleMentionTokens, onRemove: removeMention)
             mentionSuggestions
 
@@ -245,117 +244,121 @@ struct NewChatView: View {
         let layout = verticalSizeClass == .compact
             ? AnyLayout(HStackLayout(alignment: .bottom, spacing: 4))
             : AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
-        return layout {
-            TextField(
-                configuration.hasAgent ? "Message your assistant…" : "Pick an agent to begin",
-                text: $prompt,
-                axis: .vertical
-            )
-            .font(.jazSystem(18))
-            .foregroundStyle(JazTheme.ink)
-            .accessibilityLabel("Message your assistant")
-            .textInputAutocapitalization(.sentences)
-            .focused($promptFocused)
-            .lineLimit(1...(verticalSizeClass == .compact ? 2 : 6))
-            .padding(.horizontal, 12)
-            .padding(.top, 8)
-            .padding(.bottom, 4)
-            .frame(minHeight: 48)
-            .disabled(!configuration.hasAgent)
-
-            HStack(spacing: 4) {
-                Menu {
-                    Button {
-                        importingFiles = true
-                    } label: {
-                        Label("Attach file", systemImage: "paperclip")
-                    }
-                    Button {
-                        pickingPhotos = true
-                    } label: {
-                        Label("Attach image", systemImage: "photo")
-                    }
-                    Toggle(isOn: $planRequested) {
-                        Label("Plan mode", systemImage: "list.bullet.clipboard")
-                    }
-                    if configuration.canUseWorktree {
-                        Toggle(isOn: $configuration.worktreeRequested) {
-                            Label("Worktree", systemImage: "arrow.triangle.branch")
-                        }
-                    }
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.jazSystem(25, weight: .regular))
-                        .foregroundStyle(planRequested ? JazTheme.primary : JazTheme.ink)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .menuStyle(.button)
-                .accessibilityLabel("Composer options")
-                .accessibilityValue(planRequested ? "Plan mode on" : "Plan mode off")
-
-                Spacer(minLength: 0)
-
-                Button {
-                    modelPickerPresented = true
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(configuration.modelLabel)
-                            .font(.jazSystem(14, weight: .medium))
-                        if !configuration.reasoningEffortLabel.isEmpty {
-                            Text(configuration.reasoningEffortLabel)
-                                .font(.jazSystem(13))
-                                .foregroundStyle(JazTheme.ink3)
-                        }
-                        Image(systemName: "chevron.down")
-                            .font(.jazSystem(9, weight: .semibold))
-                            .foregroundStyle(JazTheme.ink3)
-                    }
-                    .foregroundStyle(JazTheme.ink)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
+        return VStack(alignment: .leading, spacing: 6) {
+            DraftAttachmentTiles(attachments: attachments, onRemove: removeAttachment)
+                .padding([.horizontal, .top], 4)
+            layout {
+                TextField(
+                    configuration.hasAgent ? "Message your assistant…" : "Pick an agent to begin",
+                    text: $prompt,
+                    axis: .vertical
+                )
+                .font(.jazSystem(18))
+                .foregroundStyle(JazTheme.ink)
+                .accessibilityLabel("Message your assistant")
+                .textInputAutocapitalization(.sentences)
+                .focused($promptFocused)
+                .lineLimit(1...(verticalSizeClass == .compact ? 2 : 6))
+                .padding(.horizontal, 12)
+                .padding(.top, 8)
+                .padding(.bottom, 4)
+                .frame(minHeight: 48)
                 .disabled(!configuration.hasAgent)
-                .accessibilityLabel("Choose model and reasoning")
-                .accessibilityValue([configuration.modelLabel, configuration.reasoningEffortLabel]
-                    .filter { !$0.isEmpty }.joined(separator: ", "))
 
-                if prompt.trimmed.isEmpty && attachments.isEmpty {
-                    Button {
-                        Task { await startVoice() }
+                HStack(spacing: 4) {
+                    Menu {
+                        Button {
+                            importingFiles = true
+                        } label: {
+                            Label("Attach file", systemImage: "paperclip")
+                        }
+                        Button {
+                            pickingPhotos = true
+                        } label: {
+                            Label("Attach image", systemImage: "photo")
+                        }
+                        Toggle(isOn: $planRequested) {
+                            Label("Plan mode", systemImage: "list.bullet.clipboard")
+                        }
+                        if configuration.canUseWorktree {
+                            Toggle(isOn: $configuration.worktreeRequested) {
+                                Label("Worktree", systemImage: "arrow.triangle.branch")
+                            }
+                        }
                     } label: {
-                        Image(systemName: "waveform")
-                            .font(.jazSystem(21, weight: .medium))
-                            .foregroundStyle(JazTheme.ink)
+                        Image(systemName: "plus")
+                            .font(.jazSystem(25, weight: .regular))
+                            .foregroundStyle(planRequested ? JazTheme.primary : JazTheme.ink)
                             .frame(width: 44, height: 44)
                             .contentShape(Rectangle())
                     }
-                    .buttonStyle(PressableButtonStyle())
-                    .disabled(!canStartVoice)
-                    .accessibilityLabel("Start voice conversation")
-                }
+                    .menuStyle(.button)
+                    .accessibilityLabel("Composer options")
+                    .accessibilityValue(planRequested ? "Plan mode on" : "Plan mode off")
 
-                Button {
-                    Task { await send() }
-                } label: {
-                    Image(systemName: "arrow.up")
-                        .font(.jazSystem(21, weight: .bold))
-                        .foregroundStyle(JazTheme.bg)
-                        .liveShimmer(active: sending, color: JazTheme.bg)
-                        .frame(width: 36, height: 36)
-                        .background(Circle().fill(JazTheme.ink.opacity(canSend || sending ? 1 : 0.5)))
-                        .frame(width: 44, height: 44)
-                        .contentShape(Circle())
+                    Spacer(minLength: 0)
+
+                    Button {
+                        modelPickerPresented = true
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(configuration.modelLabel)
+                                .font(.jazSystem(14, weight: .medium))
+                            if !configuration.reasoningEffortLabel.isEmpty {
+                                Text(configuration.reasoningEffortLabel)
+                                    .font(.jazSystem(13))
+                                    .foregroundStyle(JazTheme.ink3)
+                            }
+                            Image(systemName: "chevron.down")
+                                .font(.jazSystem(9, weight: .semibold))
+                                .foregroundStyle(JazTheme.ink3)
+                        }
+                        .foregroundStyle(JazTheme.ink)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!configuration.hasAgent)
+                    .accessibilityLabel("Choose model and reasoning")
+                    .accessibilityValue([configuration.modelLabel, configuration.reasoningEffortLabel]
+                        .filter { !$0.isEmpty }.joined(separator: ", "))
+
+                    if prompt.trimmed.isEmpty && attachments.isEmpty {
+                        Button {
+                            Task { await startVoice() }
+                        } label: {
+                            Image(systemName: "waveform")
+                                .font(.jazSystem(21, weight: .medium))
+                                .foregroundStyle(JazTheme.ink)
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(PressableButtonStyle())
+                        .disabled(!canStartVoice)
+                        .accessibilityLabel("Start voice conversation")
+                    }
+
+                    Button {
+                        Task { await send() }
+                    } label: {
+                        Image(systemName: "arrow.up")
+                            .font(.jazSystem(21, weight: .bold))
+                            .foregroundStyle(JazTheme.bg)
+                            .liveShimmer(active: sending, color: JazTheme.bg)
+                            .frame(width: 36, height: 36)
+                            .background(Circle().fill(JazTheme.ink.opacity(canSend || sending ? 1 : 0.5)))
+                            .frame(width: 44, height: 44)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(PressableButtonStyle())
+                    .disabled(!canSend)
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .accessibilityLabel("Send message")
                 }
-                .buttonStyle(PressableButtonStyle())
-                .disabled(!canSend)
-                .keyboardShortcut(.return, modifiers: .command)
-                .accessibilityLabel("Send message")
+                .fixedSize(horizontal: verticalSizeClass == .compact, vertical: false)
             }
-            .fixedSize(horizontal: verticalSizeClass == .compact, vertical: false)
         }
         .jazInputSurface()
         .jazAttachmentDropTarget(dropTargeted && !sending)
@@ -388,7 +391,7 @@ struct NewChatView: View {
 
     private var canSend: Bool {
         !sending
-            && !prompt.trimmed.isEmpty
+            && (!prompt.trimmed.isEmpty || !attachments.isEmpty)
             && configuration.hasAgent
             && configuration.enabledAgents.contains(configuration.selectedAgent)
             && !configuration.projectLaunchBlocked
