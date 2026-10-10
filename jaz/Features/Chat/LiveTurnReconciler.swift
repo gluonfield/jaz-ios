@@ -20,6 +20,9 @@ struct LiveTurnTimelineInput: Sendable {
     var messages: [ChatMessage]
     var showsSeparateUser: Bool
     var syntheticUserSignature: LiveUserSignature?
+    /// The grouped transcript's user message for the live turn, under the
+    /// sequence its persisted copy takes, so both share one timeline identity.
+    var optimisticUser: ChatMessage?
 }
 
 enum LiveTurnReconciler {
@@ -32,7 +35,8 @@ enum LiveTurnReconciler {
             return LiveTurnTimelineInput(
                 messages: messages,
                 showsSeparateUser: false,
-                syntheticUserSignature: nil
+                syntheticUserSignature: nil,
+                optimisticUser: nil
             )
         }
 
@@ -40,7 +44,8 @@ enum LiveTurnReconciler {
             return LiveTurnTimelineInput(
                 messages: messages,
                 showsSeparateUser: matchingUserIndex(in: messages, liveTurn: liveTurn) == nil,
-                syntheticUserSignature: nil
+                syntheticUserSignature: nil,
+                optimisticUser: nil
             )
         }
 
@@ -53,16 +58,20 @@ enum LiveTurnReconciler {
                 showsSeparateUser: false,
                 syntheticUserSignature: synthetic == messages[index]
                     ? nil
-                    : signature(for: liveTurn, sequence: synthetic.seq)
+                    : signature(for: liveTurn, sequence: synthetic.seq),
+                optimisticUser: synthetic
             )
         }
 
+        // The backend numbers messages per thread, so the next sequence is the
+        // one the persisted copy will take.
         let sequence = (messages.map(\.seq).max() ?? 0) + 1
         let synthetic = syntheticUserMessage(liveTurn, sequence: sequence)
         return LiveTurnTimelineInput(
             messages: messages + [synthetic],
             showsSeparateUser: false,
-            syntheticUserSignature: signature(for: liveTurn, sequence: synthetic.seq)
+            syntheticUserSignature: signature(for: liveTurn, sequence: synthetic.seq),
+            optimisticUser: synthetic
         )
     }
 

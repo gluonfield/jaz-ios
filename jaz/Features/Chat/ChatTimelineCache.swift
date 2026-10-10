@@ -53,6 +53,14 @@ nonisolated struct ChatTimelineEntry: Sendable {
         grouped ? groupedVisibleCountsByMessage[seq] : ungroupedVisibleCountsByMessage[seq]
     }
 
+    /// The turn for a just-sent message this entry does not contain yet. It
+    /// carries the identity the rebuilt timeline gives the same message, so
+    /// the bubble appears at once and the rebuild adopts it in place.
+    func optimisticTurn(for user: ChatMessage?) -> TimelineTurn? {
+        guard let user, messageItemIDs[user.seq] == nil else { return nil }
+        return TimelineTurn(index: timeline.turns.count, opener: .message(user), items: [])
+    }
+
     func sections(for turn: TimelineTurn, active: Bool) -> [TurnSection] {
         if active {
             return TranscriptTurnSections.activeSections(for: turn)
@@ -194,4 +202,5 @@ nonisolated struct ChatTimelineRequest: Sendable {
     var liveEvents: [SessionEvent]
     var sessionID: String
     var showsSeparateLiveUser: Bool
+    var optimisticUser: ChatMessage?
 }

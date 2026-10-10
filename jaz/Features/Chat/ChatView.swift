@@ -388,13 +388,31 @@ struct ChatView: View {
             }
         } else {
             queueError = nil
+            // The optimistic message is laid out at once so the native bottom
+            // anchor pins it above the composer; the transcript presents that
+            // as a glide. A reader in history is brought down to it.
+            let browsing = !transcriptScrollPolicy.isFollowing
+            transcriptScrollPolicy.resumeFollowing()
             streams.sendMessage(
                 sessionID: sessionID,
                 text: text,
                 planRequested: planRequested,
                 attachments: attachments
             )
+            if browsing {
+                withAnimation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.86)) {
+                    transcriptScrollPosition.scrollTo(edge: .bottom)
+                }
+            }
         }
+    }
+
+    private func turnTransition(isOptimistic: Bool) -> AnyTransition {
+        guard isOptimistic else { return .identity }
+        let appearance: AnyTransition = reduceMotion
+            ? .opacity
+            : .opacity.combined(with: .scale(scale: 0.94, anchor: .bottomTrailing))
+        return appearance.animation(.spring(response: 0.32, dampingFraction: 0.86))
     }
 
     private func restoreArchivedThread() {
@@ -624,7 +642,8 @@ struct ChatView: View {
                 transcript(
                     detail,
                     entry: entry,
-                    showsSeparateLiveUser: request.showsSeparateLiveUser
+                    showsSeparateLiveUser: request.showsSeparateLiveUser,
+                    optimisticUser: request.optimisticUser
                 )
                     .id(sessionID)
             } else {
@@ -639,7 +658,8 @@ struct ChatView: View {
     private func transcript(
         _ detail: ThreadDetail,
         entry: ChatTimelineEntry,
-        showsSeparateLiveUser: Bool
+        showsSeparateLiveUser: Bool,
+        optimisticUser: ChatMessage?
     ) -> some View {
         let grouped = groupTurns
         let renderSeparateLiveTurn = shouldRenderSeparateLiveTurn
@@ -661,6 +681,11 @@ struct ChatView: View {
         let hiddenHistoryCount = historyStart
         let visibleItems = timeline.items.dropFirst(historyStart)
         let visibleTurns = timeline.turns.dropFirst(historyStart)
+        // A sent message shows before the background timeline rebuild includes
+        // it. It is the active turn, so the previous turn stays folded.
+        let optimisticTurn = grouped ? entry.optimisticTurn(for: optimisticUser) : nil
+        let displayedTurns = Array(visibleTurns) + (optimisticTurn.map { [$0] } ?? [])
+        let activeTurnID = runPolicy.showsCurrentWork ? displayedTurns.last?.id : nil
         let findMatches = findActive
             ? cachedFindMatches(in: entry, query: trimmedFindQuery) +
                 (renderSeparateLiveTurn
@@ -696,6 +721,7 @@ struct ChatView: View {
                     position: $transcriptScrollPosition,
                     isNearBottom: $transcriptNearBottom,
                     sizeChangeAnchor: transcriptScrollPolicy.sizeChangeAnchor,
+                    leadingContentID: grouped ? displayedTurns.first?.id : visibleItems.first?.id,
                     onUserInteraction: { transcriptScrollPolicy.stopFollowing() },
                     onUserScrollSettled: { transcriptScrollPolicy.userScrollSettled(atBottom: $0) },
                     onTap: dismissKeyboard
@@ -760,18 +786,19 @@ struct ChatView: View {
                         }
 
                         if grouped {
-                            ForEach(visibleTurns) { turn in
+                            ForEach(displayedTurns) { turn in
                                 turnView(
                                     turn,
                                     entry: entry,
                                     timeline: timeline,
-                                    active: runPolicy.showsCurrentWork && turn.id == timeline.turns.last?.id,
+                                    active: turn.id == activeTurnID,
                                     findActive: findActive,
                                     findMatches: findMatchIDs,
                                     activeFindMatch: activeFindMatch,
                                     itemActions: timelineItemActions
                                 )
                                 .id(turn.id)
+                                .transition(turnTransition(isOptimistic: turn.id == optimisticTurn?.id))
                             }
                         } else {
                             let items = Array(visibleItems)
@@ -821,7 +848,9 @@ struct ChatView: View {
                                 updatedAtDate: livenessUpdatedAtDate,
                                 lastActivityDate: livenessLastActivityDate
                             )
-                            .padding(.top, visibleTurns.isEmpty ? 0 : TranscriptRhythm.rowToBlockGap - TranscriptRhythm.turnGap)
+                            .padding(.top, displayedTurns.isEmpty ? 0 : TranscriptRhythm.rowToBlockGap - TranscriptRhythm.turnGap)
+                            // Settles in after a sent message lands.
+                            .transition(.opacity.animation(.easeOut(duration: 0.25).delay(reduceMotion ? 0 : 0.15)))
                         }
 
                         if !timeline.anchored.isEmpty {
@@ -954,7 +983,8 @@ struct ChatView: View {
             detail: detail,
             liveEvents: liveEvents,
             sessionID: sessionID,
-            showsSeparateLiveUser: liveInput.showsSeparateUser
+            showsSeparateLiveUser: liveInput.showsSeparateUser,
+            optimisticUser: liveInput.optimisticUser
         )
     }
 

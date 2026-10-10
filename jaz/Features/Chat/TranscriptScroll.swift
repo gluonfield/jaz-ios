@@ -7,6 +7,8 @@ private let keyboardSizedGrowth: CGFloat = 150
 /// The iOS 26 keyboard's motion as measured frame by frame in the simulator:
 /// critically damped with a 0.28 s response.
 private let keyboardMotion = Animation.spring(response: 0.28, dampingFraction: 1)
+/// How content added or removed at the pinned bottom edge settles into place.
+private let settleMotion = Animation.spring(response: 0.32, dampingFraction: 0.86)
 
 /// Owns the one sticky choice behind transcript size-change anchoring.
 /// Content updates never resume following; only the reader does, by sending,
@@ -77,6 +79,21 @@ struct TranscriptViewport: Equatable {
         guard abs(drift) > 0.5 else { return nil }
         return max(0, next.offsetY + drift)
     }
+
+    /// How far the native bottom anchor just moved content that grew or
+    /// shrank at the bottom edge (a sent message, a new activity row, a
+    /// finished turn folding up), when that shift is small enough to show as
+    /// motion rather than a jump.
+    func pinnedContentShift(after next: TranscriptViewport) -> CGFloat? {
+        guard contentHeight > 0,
+              abs(next.height - height) <= 0.5,
+              isAtBottom,
+              next.isAtBottom
+        else { return nil }
+        let shift = next.contentHeight - contentHeight
+        guard abs(shift) > 0.5, abs(shift) <= next.height / 2 else { return nil }
+        return shift
+    }
 }
 
 /// The sole SwiftUI owner of transcript scrolling mechanics. The parent owns
@@ -88,18 +105,23 @@ struct TranscriptScrollContainer<Content: View>: View {
     @Binding private var isNearBottom: Bool
 
     private let sizeChangeAnchor: UnitPoint?
+    private let leadingContentID: String?
     private let onUserInteraction: () -> Void
     private let onUserScrollSettled: (Bool) -> Void
     private let onTap: () -> Void
     private let content: Content
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var phase: ScrollPhase = .idle
     @State private var atBottom = true
+    @State private var settleOffset: CGFloat = 0
+    @State private var settledLeadingID: String?
 
     init(
         position: Binding<ScrollPosition>,
         isNearBottom: Binding<Bool>,
         sizeChangeAnchor: UnitPoint?,
+        leadingContentID: String? = nil,
         onUserInteraction: @escaping () -> Void,
         onUserScrollSettled: @escaping (Bool) -> Void = { _ in },
         onTap: @escaping () -> Void,
@@ -108,6 +130,7 @@ struct TranscriptScrollContainer<Content: View>: View {
         _position = position
         _isNearBottom = isNearBottom
         self.sizeChangeAnchor = sizeChangeAnchor
+        self.leadingContentID = leadingContentID
         self.onUserInteraction = onUserInteraction
         self.onUserScrollSettled = onUserScrollSettled
         self.onTap = onTap
@@ -117,6 +140,7 @@ struct TranscriptScrollContainer<Content: View>: View {
     var body: some View {
         ScrollView {
             content
+                .offset(y: settleOffset)
         }
         .scrollPosition($position)
         .defaultScrollAnchor(.bottom, for: .initialOffset)
@@ -134,11 +158,18 @@ struct TranscriptScrollContainer<Content: View>: View {
         } action: { old, new in
             isNearBottom = new.isNearBottom
             atBottom = new.isAtBottom
-            // A following transcript is pinned by the native bottom anchor.
-            guard sizeChangeAnchor == nil,
-                  phase == .idle,
-                  let offset = old.offsetKeepingBottomEdge(after: new)
-            else { return }
+            // A changed first item means the change is at the top (history
+            // window), where the anchor already keeps the view still.
+            let changedAtBottom = settledLeadingID == leadingContentID
+            settledLeadingID = leadingContentID
+            guard phase == .idle else { return }
+            if sizeChangeAnchor != nil {
+                if changedAtBottom {
+                    settle(old.pinnedContentShift(after: new))
+                }
+                return
+            }
+            guard let offset = old.offsetKeepingBottomEdge(after: new) else { return }
             if new.height - old.height >= keyboardSizedGrowth {
                 // The viewport grows before the closing keyboard moves, and a
                 // tap on this scroll view that closed it cuts short any scroll
@@ -168,5 +199,21 @@ struct TranscriptScrollContainer<Content: View>: View {
         // ChatView reserves the composer below the viewport. Keep the newest
         // message fully visible at the bottom, including when the keyboard opens.
         .jazScrollEdgeFade(top: 104)
+    }
+
+    /// The native bottom anchor moves pinned content in one frame. Draw it at
+    /// its previous place for that frame, then let it glide into position.
+    private func settle(_ shift: CGFloat?) {
+        guard let shift, !reduceMotion else { return }
+        var transaction = Transaction(animation: nil)
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            settleOffset = shift
+        }
+        DispatchQueue.main.async {
+            withAnimation(settleMotion) {
+                settleOffset = 0
+            }
+        }
     }
 }

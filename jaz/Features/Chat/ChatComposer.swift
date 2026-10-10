@@ -33,6 +33,7 @@ struct ChatComposer: View {
     @State private var importError: String?
     @State private var mentionTokens: [String: InlineMentionToken] = [:]
     @State private var dismissedMentionStart: Int?
+    @State private var submissions = 0
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -213,6 +214,7 @@ struct ChatComposer: View {
                     }
                     .buttonStyle(PressableButtonStyle())
                     .disabled(sendDisabled)
+                    .sensoryFeedback(.impact(weight: .light), trigger: submissions)
                     .keyboardShortcut(.return, modifiers: .command)
                     .accessibilityLabel(running ? "Queue message" : "Send message")
                 }
@@ -366,6 +368,7 @@ struct ChatComposer: View {
         )
         guard !outgoing.isEmpty else { return }
         let outgoingAttachments = attachments
+        submissions += 1
         onSend(outgoing, planAvailable && planRequested, outgoingAttachments)
         // Sending hands the screen back to the transcript.
         focused = false
