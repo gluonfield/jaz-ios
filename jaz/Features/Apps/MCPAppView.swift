@@ -44,6 +44,7 @@ private struct MCPAppScreen: View {
             // runs under the home indicator and learns its inset.
             MCPAppWebView(webView: host.webView)
                 .ignoresSafeArea(.container, edges: .bottom)
+                .ignoresSafeArea(.keyboard)
 
             switch host.phase {
             case .loading:
