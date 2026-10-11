@@ -36,6 +36,9 @@ final class BotChatTests: XCTestCase {
         XCTAssertEqual(BotDirectory.plainPreview(try XCTUnwrap(bots[2].preview)), "Planner: Done, see @Researcher")
         XCTAssertEqual(BotDirectory.mentionCandidates(for: bots[2], in: bots).map(\.id), ["bot-a", "bot-b"], "A group mentions its members")
         XCTAssertEqual(BotDirectory.mentionCandidates(for: bots[0], in: bots).map(\.id), ["bot-b"], "A bot mentions the other bots")
+        XCTAssertEqual(BotDirectory.groupCandidates(bots).map(\.id), ["bot-b", "bot-a"], "A pinned bot can join a group")
+        XCTAssertEqual(BotDirectory.groupCandidates(bots, excluding: ["bot-b"]).map(\.id), ["bot-a"])
+        XCTAssertEqual(bots.map(\.indicator), [.unread, .working, .working])
     }
 
     func testChatShowsWhatPeopleTypedAndWhatBotsSentButNotTheirWork() throws {

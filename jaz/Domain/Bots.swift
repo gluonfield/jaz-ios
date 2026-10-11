@@ -46,6 +46,19 @@ nonisolated struct Bot: Codable, Identifiable, Hashable, Sendable {
         isGroup ? !(working ?? []).isEmpty : status == "running"
     }
 
+    /// What a bot's dot says, most pressing first.
+    enum Indicator {
+        case working
+        case failed
+        case unread
+    }
+
+    var indicator: Indicator? {
+        if isWorking { return .working }
+        if status == "error" { return .failed }
+        return unread ? .unread : nil
+    }
+
     var updatedDate: Date? {
         ISODate.parse(updatedAt)
     }
@@ -170,37 +183,6 @@ nonisolated struct GroupMessageRequest: Encodable, Sendable {
     }
 }
 
-// MARK: - Events a bot's thread carries
-
-struct RoomMessageEvent: Codable, Hashable, Sendable {
-    var speaker: String
-    var botID: String?
-    var name: String
-    var text: String
-    var attachments: [Attachment]?
-
-    enum CodingKeys: String, CodingKey {
-        case speaker
-        case botID = "bot_id"
-        case name
-        case text
-        case attachments
-    }
-}
-
-struct BotActivityEvent: Codable, Hashable, Sendable {
-    var kind: String
-    var label: String
-}
-
-struct LoopCreatedEvent: Codable, Hashable, Sendable {
-    var loopName: String
-
-    enum CodingKeys: String, CodingKey {
-        case loopName = "loop_name"
-    }
-}
-
 // MARK: - Routines: loops a bot owns
 
 nonisolated struct BotRoutine: Codable, Identifiable, Hashable, Sendable {
@@ -228,6 +210,20 @@ nonisolated struct BotRoutine: Codable, Identifiable, Hashable, Sendable {
 
     var isPaused: Bool {
         status == "paused"
+    }
+
+    /// A last run worth saying: one in progress or one that failed.
+    enum LastRun {
+        case running
+        case failed
+    }
+
+    var lastRun: LastRun? {
+        switch lastRunStatus {
+        case "running": .running
+        case "failed", "error": .failed
+        default: nil
+        }
     }
 
     /// What starts the routine when an event does; nil for a schedule.
@@ -267,14 +263,21 @@ nonisolated enum BotDirectory {
 
     /// Everything else, most recently active first.
     static func unpinned(_ bots: [Bot]) -> [Bot] {
-        bots
-            .filter { $0.pinned == nil }
-            .sorted { lhs, rhs in
-                let left = lhs.updatedDate ?? .distantPast
-                let right = rhs.updatedDate ?? .distantPast
-                if left != right { return left > right }
-                return lhs.id > rhs.id
-            }
+        byActivity(bots.filter { $0.pinned == nil })
+    }
+
+    /// Bots a group can include, pinned or not, most recently active first.
+    static func groupCandidates(_ bots: [Bot], excluding members: [String] = []) -> [Bot] {
+        byActivity(bots.filter { !$0.isGroup && !members.contains($0.id) })
+    }
+
+    private static func byActivity(_ bots: [Bot]) -> [Bot] {
+        bots.sorted { lhs, rhs in
+            let left = lhs.updatedDate ?? .distantPast
+            let right = rhs.updatedDate ?? .distantPast
+            if left != right { return left > right }
+            return lhs.id > rhs.id
+        }
     }
 
     /// The full pin list after pinning or unpinning one bot; pinning appends.

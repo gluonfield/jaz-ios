@@ -27,7 +27,7 @@ struct BotsView: View {
                         } label: {
                             Label("New group chat", systemImage: "person.2")
                         }
-                        .disabled(bots.bots.filter { !$0.isGroup }.count < 2)
+                        .disabled(BotDirectory.groupCandidates(bots.bots).count < 2)
                     } label: {
                         Image(systemName: "plus")
                     }
@@ -141,7 +141,7 @@ struct BotsView: View {
             navigation.showBot(bot.id)
         } label: {
             HStack(spacing: 12) {
-                BotIcon(avatars: bots.avatars(for: bot), size: 40, working: bot.isWorking, badge: BotIcon.Badge(bot))
+                BotIcon(bot: bot, size: 40)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(bot.name)
                         .font(JazFont.ui(16, weight: bot.unread ? .semibold : .medium))
@@ -172,7 +172,7 @@ struct BotsView: View {
             navigation.showBot(bot.id)
         } label: {
             VStack(spacing: 6) {
-                BotIcon(avatars: bots.avatars(for: bot), size: 48, working: bot.isWorking, badge: BotIcon.Badge(bot))
+                BotIcon(bot: bot, size: 48)
                 Text(bot.name)
                     .font(JazFont.ui(12, weight: .medium))
                     .foregroundStyle(JazTheme.ink)
@@ -212,12 +212,11 @@ struct BotsView: View {
 
     private func accessibilityLabel(_ bot: Bot) -> String {
         var parts = [bot.name]
-        if bot.isWorking {
-            parts.append("working")
-        } else if bot.status == "error" {
-            parts.append("failed")
-        } else if bot.unread {
-            parts.append("unread reply")
+        switch bot.indicator {
+        case .working: parts.append("working")
+        case .failed: parts.append("failed")
+        case .unread: parts.append("unread reply")
+        case nil: break
         }
         if let preview = bot.preview, !preview.isEmpty {
             parts.append(BotDirectory.plainPreview(preview))

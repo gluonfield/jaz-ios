@@ -152,23 +152,19 @@ struct BotFace: View {
 }
 
 /// One face for a bot; a group overlaps its first two members. A working bot
-/// wears a green dot, like someone online; otherwise an unread reply or a
-/// failure marks it.
+/// wears a green dot, like someone online; otherwise a failure or an unread
+/// reply marks it.
 struct BotIcon: View {
-    enum Badge {
-        case unread
-        case failed
-    }
-
-    var avatars: [BotAvatar]
+    let bot: Bot
     var size: CGFloat
-    var working = false
-    var badge: Badge?
+
+    @Environment(BotStore.self) private var bots
 
     var body: some View {
+        let avatars = bots.avatars(for: bot)
         ZStack(alignment: .topLeading) {
             if avatars.count < 2 {
-                BotFace(avatar: avatars.first ?? .missing, size: size, working: working)
+                BotFace(avatar: avatars.first ?? .missing, size: size, working: bot.indicator == .working)
             } else {
                 let member = (size * 0.72).rounded()
                 BotFace(avatar: avatars[0], size: member)
@@ -178,10 +174,10 @@ struct BotIcon: View {
         }
         .frame(width: size, height: size, alignment: .topLeading)
         .overlay(alignment: .topTrailing) {
-            if let dotColor {
+            if let indicator = bot.indicator {
                 let side = max(7, (size * 0.24).rounded())
                 Circle()
-                    .fill(dotColor)
+                    .fill(Self.color(indicator))
                     .frame(width: side, height: side)
                     .overlay(Circle().stroke(JazTheme.bg, lineWidth: 2))
                     .offset(x: 1, y: -1)
@@ -189,24 +185,11 @@ struct BotIcon: View {
         }
     }
 
-    private var dotColor: Color? {
-        if working { return JazTheme.ok }
-        switch badge {
-        case .unread: return JazTheme.primary
-        case .failed: return JazTheme.danger
-        case nil: return nil
-        }
-    }
-}
-
-extension BotIcon.Badge {
-    init?(_ bot: Bot) {
-        if bot.status == "error" {
-            self = .failed
-        } else if bot.unread {
-            self = .unread
-        } else {
-            return nil
+    private static func color(_ indicator: Bot.Indicator) -> Color {
+        switch indicator {
+        case .working: JazTheme.ok
+        case .failed: JazTheme.danger
+        case .unread: JazTheme.primary
         }
     }
 }

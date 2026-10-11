@@ -12,7 +12,7 @@ struct NewBotGroupSheet: View {
     @State private var creating = false
 
     private var candidates: [Bot] {
-        BotDirectory.unpinned(bots.bots.filter { !$0.isGroup })
+        BotDirectory.groupCandidates(bots.bots)
     }
 
     var body: some View {

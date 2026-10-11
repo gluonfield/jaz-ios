@@ -17,7 +17,6 @@ final class BotStore {
 
     private(set) var bots: [Bot] = []
     private(set) var hasLoaded = false
-    private(set) var isLoading = false
     private(set) var error: String?
     /// Each bot's routines once loaded; a missing entry is still loading.
     private(set) var routines: [String: [BotRoutine]] = [:]
@@ -57,17 +56,26 @@ final class BotStore {
         }
         guard !refreshInFlight else { return }
         refreshInFlight = true
-        isLoading = true
         defer {
             refreshInFlight = false
-            isLoading = false
         }
+        // Polling repeats the same answer; assigning it anyway would redraw
+        // every view that reads the list.
         do {
-            bots = try await repository.listBots()
-            error = nil
-            hasLoaded = true
+            let loaded = try await repository.listBots()
+            if loaded != bots {
+                bots = loaded
+            }
+            if error != nil {
+                error = nil
+            }
+            if !hasLoaded {
+                hasLoaded = true
+            }
         } catch {
-            self.error = error.localizedDescription
+            if self.error != error.localizedDescription {
+                self.error = error.localizedDescription
+            }
         }
     }
 
@@ -98,15 +106,11 @@ final class BotStore {
         return group
     }
 
-    @discardableResult
-    func update(_ id: String, _ patch: BotPatch) async -> Bool {
+    func update(_ id: String, _ patch: BotPatch) async {
         guard let updated = await request("Couldn't update \(name(of: id))", {
             try await $0.updateBot(id: id, patch: patch)
-        }) else { return false }
-        if let index = bots.firstIndex(where: { $0.id == updated.id }) {
-            bots[index] = updated
-        }
-        return true
+        }), let index = bots.firstIndex(where: { $0.id == updated.id }) else { return }
+        bots[index] = updated
     }
 
     func rename(_ id: String, to name: String) async {
@@ -182,8 +186,9 @@ final class BotStore {
 
     func runRoutine(_ routine: BotRoutine, botID: String) async {
         guard await request("Couldn't run \(routine.name)", { try await $0.runRoutine(id: routine.id) }) != nil else { return }
-        await loadRoutines(botID: botID)
-        await refresh()
+        async let reloadedRoutines: Void = loadRoutines(botID: botID)
+        async let reloadedList: Void = refresh()
+        _ = await (reloadedRoutines, reloadedList)
     }
 
     func deleteRoutine(_ routine: BotRoutine, botID: String) async {
@@ -194,7 +199,6 @@ final class BotStore {
     func reset() {
         bots = []
         hasLoaded = false
-        isLoading = false
         error = nil
         routines = [:]
         pendingPosts = [:]

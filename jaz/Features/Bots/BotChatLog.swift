@@ -8,7 +8,6 @@ struct BotChatLogView: View {
     var onOpenRoutines: () -> Void
     var onStarter: (String) -> Void
 
-    @Environment(BotStore.self) private var bots
     @Environment(SessionStore.self) private var sessionStore
     @Environment(StreamCoordinator.self) private var streams
 
@@ -18,21 +17,11 @@ struct BotChatLogView: View {
             messages: detail?.messages ?? [],
             events: mergedEvents(detail?.events ?? [])
         )
-        let inFlight = BotChatInFlight(bot: bot, log: log, bots: bots, sessions: sessionStore, streams: streams)
 
         LazyVStack(alignment: .leading, spacing: 0) {
             if let detail {
                 if detail.hasEarlier {
                     earlierButton
-                }
-                if log.entries.isEmpty, inFlight.isEmpty {
-                    if bot.isGroup {
-                        TranscriptStatusLabel(text: "Say something to the group")
-                            .frame(maxWidth: .infinity)
-                            .padding(.top, 40)
-                    } else {
-                        BotWelcome(onPick: onStarter)
-                    }
                 }
             } else if let error = sessionStore.detailErrors[bot.id] {
                 ErrorNotice(message: "Couldn't load this chat", context: error)
@@ -41,7 +30,15 @@ struct BotChatLogView: View {
                 BotChatEntryView(entry: entry, bot: bot, onOpenURL: onOpenURL, onOpenRoutines: onOpenRoutines)
                     .id(entry.id)
             }
-            BotChatInFlightView(inFlight: inFlight)
+            // A turn in progress redraws only the tail: its live state is
+            // read there, not in the log.
+            BotChatTail(
+                bot: bot,
+                doing: log.doing,
+                waiting: log.waiting,
+                startsChat: detail != nil && log.entries.isEmpty,
+                onStarter: onStarter
+            )
         }
         // Mentions and links in every bubble open here: a bot opens its chat.
         .environment(\.openURL, OpenURLAction { url in
@@ -104,7 +101,7 @@ struct BotChatInFlight {
         outgoing.isEmpty && workers.isEmpty && error == nil
     }
 
-    init(bot: Bot, log: BotChatLog, bots: BotStore, sessions: SessionStore, streams: StreamCoordinator) {
+    init(bot: Bot, doing: String?, waiting: Bool, bots: BotStore, sessions: SessionStore, streams: StreamCoordinator) {
         if bot.isGroup {
             outgoing = (bots.pendingPosts[bot.id] ?? []).map { post in
                 Outgoing(
@@ -134,16 +131,47 @@ struct BotChatInFlight {
         error = live?.error
         let policy = ChatRunPolicy.current(sessionID: bot.id, session: detail?.session, detail: detail, streams: streams)
         // A failed send is not work, and a bot held on a question waits.
-        if error == nil, policy.showsCurrentWork, !log.waiting {
-            workers = [Worker(id: bot.id, avatar: bot.avatar, text: "\(bot.name) is \(log.doing ?? "working")…")]
+        if error == nil, policy.showsCurrentWork, !waiting {
+            workers = [Worker(id: bot.id, avatar: bot.avatar, text: "\(bot.name) is \(doing ?? "working")…")]
         }
     }
 }
 
-private struct BotChatInFlightView: View {
-    let inFlight: BotChatInFlight
+/// The end of the chat: a new chat's opening, or what is in flight.
+private struct BotChatTail: View {
+    let bot: Bot
+    var doing: String?
+    var waiting: Bool
+    var startsChat: Bool
+    var onStarter: (String) -> Void
+
+    @Environment(BotStore.self) private var bots
+    @Environment(SessionStore.self) private var sessionStore
+    @Environment(StreamCoordinator.self) private var streams
 
     var body: some View {
+        let inFlight = BotChatInFlight(
+            bot: bot,
+            doing: doing,
+            waiting: waiting,
+            bots: bots,
+            sessions: sessionStore,
+            streams: streams
+        )
+        if startsChat, inFlight.isEmpty {
+            if bot.isGroup {
+                TranscriptStatusLabel(text: "Say something to the group")
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 40)
+            } else {
+                BotWelcome(onPick: onStarter)
+            }
+        } else {
+            inFlightRows(inFlight)
+        }
+    }
+
+    private func inFlightRows(_ inFlight: BotChatInFlight) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             ForEach(inFlight.outgoing) { message in
                 UserMessageView(text: message.text, attachments: message.attachments, sessionID: message.sessionID)
@@ -301,7 +329,6 @@ private struct BotActivityRow: View {
         switch activity {
         case .messaged: "arrow.up.right"
         case .messageFrom: "arrow.down.left"
-        case .inGroup: "person.2"
         case .unreachable: "exclamationmark.circle"
         case .switchedAgent: "arrow.left.arrow.right"
         case .createdRoutine: "calendar.badge.plus"
@@ -312,7 +339,6 @@ private struct BotActivityRow: View {
         switch activity {
         case let .messaged(label): "Messaged \(label)"
         case let .messageFrom(label): "Message from \(label)"
-        case let .inGroup(label): "In \(label)"
         case let .unreachable(label): "Couldn't reach \(label)"
         case let .switchedAgent(agent): "Switched to \(AgentCatalog.visual(for: agent).displayName)"
         case let .createdRoutine(name): "Created routine · \(name)"
@@ -377,8 +403,8 @@ private struct BotWelcome: View {
 
 enum BotChatTime {
     /// The time today, otherwise the date and time.
-    static func string(_ date: Date, now: Date = .now) -> String {
-        if Calendar.current.isDate(date, inSameDayAs: now) {
+    static func string(_ date: Date) -> String {
+        if Calendar.current.isDateInToday(date) {
             return date.formatted(date: .omitted, time: .shortened)
         }
         return date.formatted(.dateTime.month(.abbreviated).day().hour().minute())

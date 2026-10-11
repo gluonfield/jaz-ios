@@ -46,7 +46,7 @@ struct BotChatView: View {
                         openDetails()
                     } label: {
                         HStack(spacing: 6) {
-                            BotIcon(avatars: bots.avatars(for: bot), size: 22, working: bot.isWorking)
+                            BotIcon(bot: bot, size: 22)
                             Text(bot.name)
                                 .font(JazFont.ui(15, weight: .semibold))
                                 .foregroundStyle(JazTheme.ink)

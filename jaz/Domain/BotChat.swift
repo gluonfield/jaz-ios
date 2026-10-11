@@ -1,9 +1,59 @@
 import Foundation
 
+// MARK: - Events a bot's thread carries
+
+struct RoomMessageEvent: Codable, Hashable, Sendable {
+    var speaker: String
+    var botID: String?
+    var name: String
+    var text: String
+    var attachments: [Attachment]?
+
+    enum CodingKeys: String, CodingKey {
+        case speaker
+        case botID = "bot_id"
+        case name
+        case text
+        case attachments
+    }
+
+    var isFromUser: Bool {
+        speaker == "user"
+    }
+}
+
+struct BotActivityEvent: Codable, Hashable, Sendable {
+    enum Kind: String, Codable, Sendable {
+        case routine
+        case messageSent = "message_sent"
+        case messageReceived = "message_received"
+        case unreachable
+        /// A kind this app does not show.
+        case other
+
+        init(from decoder: Decoder) throws {
+            let raw = try decoder.singleValueContainer().decode(String.self)
+            self = Kind(rawValue: raw) ?? .other
+        }
+    }
+
+    var kind: Kind
+    var label: String
+}
+
+struct LoopCreatedEvent: Codable, Hashable, Sendable {
+    var loopName: String
+
+    enum CodingKeys: String, CodingKey {
+        case loopName = "loop_name"
+    }
+}
+
+// MARK: - The chat they read as
+
 nonisolated enum BotChatActivity: Hashable, Sendable {
     case messaged(String)
     case messageFrom(String)
-    case inGroup(String)
     case unreachable(String)
     case switchedAgent(String)
     case createdRoutine(String)
@@ -46,8 +96,8 @@ enum BotChatBuilder {
     /// a routine or another bot's message, starts work; messaging another bot
     /// does not.
     static func opensTurn(_ event: SessionEvent) -> Bool {
-        if event.roomMessage?.speaker == "user" { return true }
-        if let activity = event.botActivity { return activity.kind != "message_sent" }
+        if event.roomMessage?.isFromUser == true { return true }
+        if let activity = event.botActivity { return activity.kind != .messageSent }
         return false
     }
 
@@ -95,16 +145,16 @@ enum BotChatBuilder {
                     turnActivity = event.botActivity
                 }
                 if let room = event.roomMessage {
-                    let content: BotChatEntry.Content = room.speaker == "user"
+                    let content: BotChatEntry.Content = room.isFromUser
                         ? .user(text: room.text, attachments: (room.attachments ?? []).map(MessageAttachmentItem.init(attachment:)))
                         : .bot(botID: room.botID, name: room.name, text: room.text)
                     entries.append(BotChatEntry(id: key, date: date, content: content))
                 } else if let activity = event.botActivity {
                     let shown: BotChatActivity? = switch activity.kind {
-                    case "message_sent": .messaged(activity.label)
-                    case "message_received": .messageFrom(activity.label)
-                    case "unreachable": .unreachable(activity.label)
-                    default: nil
+                    case .messageSent: .messaged(activity.label)
+                    case .messageReceived: .messageFrom(activity.label)
+                    case .unreachable: .unreachable(activity.label)
+                    case .routine, .other: nil
                     }
                     if let shown {
                         entries.append(BotChatEntry(id: key, date: date, content: .activity(shown)))
@@ -144,8 +194,8 @@ enum BotChatBuilder {
         markRuns(&entries)
 
         let doing: String? = switch turnActivity?.kind {
-        case "message_received": "working on \(turnActivity?.label ?? "")'s message"
-        case "routine": "running \(turnActivity?.label ?? "")"
+        case .messageReceived: "working on \(turnActivity?.label ?? "")'s message"
+        case .routine: "running \(turnActivity?.label ?? "")"
         default: nil
         }
         return BotChatLog(entries: entries, doing: doing, waiting: waiting)

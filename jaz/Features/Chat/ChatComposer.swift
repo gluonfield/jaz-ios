@@ -168,7 +168,7 @@ struct ChatComposer: View {
                 )
                 .font(.jazSystem(16))
                 .foregroundStyle(JazTheme.ink)
-                .accessibilityLabel(placeholder.replacingOccurrences(of: "…", with: ""))
+                .accessibilityLabel(queues ? "Queue a message" : placeholder)
                 // Prose composer: keep native iOS text behaviour (autocorrect,
                 // predictive/inline suggestions, smart punctuation, sentence
                 // capitalisation). Identifier fields like search/URL still opt out.
@@ -254,6 +254,13 @@ struct ChatComposer: View {
         planAvailable && messaging == nil
     }
 
+    /// A messaging chat mentions bots; a thread mentions skills, and files
+    /// when it has a workspace.
+    private var allowedMentionSigils: Set<Character> {
+        if messaging != nil { return ["@"] }
+        return normalizedFileRoot == nil ? ["$"] : ["@", "$"]
+    }
+
     private var effectiveDraftKey: String {
         draftKey ?? sessionID
     }
@@ -273,8 +280,7 @@ struct ChatComposer: View {
 
     private var activeMentionTrigger: ActiveMentionTrigger? {
         guard focused else { return nil }
-        let allowedSigils: Set<Character> = messaging != nil ? ["@"] : normalizedFileRoot == nil ? ["$"] : ["@", "$"]
-        guard let trigger = MentionCodec.activeTrigger(atEndOf: text, allowedSigils: allowedSigils) else { return nil }
+        guard let trigger = MentionCodec.activeTrigger(atEndOf: text, allowedSigils: allowedMentionSigils) else { return nil }
         if trigger.startOffset == dismissedMentionStart { return nil }
         return trigger
     }
@@ -452,7 +458,7 @@ enum ComposerMentionKind: Hashable {
     case skill
     case file
     case directory
-    case bot
+    case bot(BotAvatar)
 }
 
 struct ComposerMentionSuggestion: Identifiable, Hashable {
@@ -462,7 +468,6 @@ struct ComposerMentionSuggestion: Identifiable, Hashable {
     var badge: String?
     var match: FuzzyMatch
     var token: InlineMentionToken
-    var avatar: BotAvatar? = nil
 
     var id: String { token.display }
 }
@@ -474,7 +479,7 @@ enum ComposerMentionSuggester {
             let label = BotDirectory.mentionLabel(bot.name)
             guard !label.isEmpty, let match = FuzzyMatcher.match(query: trigger.query, candidate: label) else { return nil }
             return ComposerMentionSuggestion(
-                kind: .bot,
+                kind: .bot(bot.avatar),
                 label: label,
                 detail: nil,
                 badge: nil,
@@ -482,8 +487,7 @@ enum ComposerMentionSuggester {
                 token: InlineMentionToken(
                     display: "@\(label)",
                     expansion: MentionCodec.encode(sigil: "@", name: label, target: BotDirectory.target(for: bot.id))
-                ),
-                avatar: bot.avatar
+                )
             )
         }
         return Array(matches.sorted(by: skillOrderedBefore).prefix(6))
@@ -694,17 +698,10 @@ private struct MentionSuggestionRow: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            if let avatar = suggestion.avatar {
-                BotFace(avatar: avatar, size: 18)
-            } else {
-                Image(systemName: icon)
-                    .font(.jazSystem(13, weight: .medium))
-                    .foregroundStyle(iconColor)
-                    .frame(width: 18)
-            }
+            icon
             VStack(alignment: .leading, spacing: 1) {
                 Text(suggestion.label)
-                    .font(suggestion.kind == .skill || suggestion.kind == .bot ? JazFont.ui(12, weight: .medium) : JazFont.mono(12))
+                    .font(namesPath ? JazFont.mono(12) : JazFont.ui(12, weight: .medium))
                     .foregroundStyle(JazTheme.ink)
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -731,20 +728,29 @@ private struct MentionSuggestionRow: View {
         .contentShape(Rectangle())
     }
 
-    private var icon: String {
+    @ViewBuilder
+    private var icon: some View {
         switch suggestion.kind {
-        case .skill: "sparkles"
-        case .directory: "folder"
-        case .file: "doc.text"
-        case .bot: "at"
+        case let .bot(avatar):
+            BotFace(avatar: avatar, size: 18)
+        case .skill:
+            symbol("sparkles", color: JazTheme.primary)
+        case .directory:
+            symbol("folder", color: JazTheme.accent)
+        case .file:
+            symbol("doc.text", color: JazTheme.primary)
         }
     }
 
-    private var iconColor: Color {
-        switch suggestion.kind {
-        case .directory: JazTheme.accent
-        case .skill, .file, .bot: JazTheme.primary
-        }
+    private var namesPath: Bool {
+        suggestion.kind == .file || suggestion.kind == .directory
+    }
+
+    private func symbol(_ name: String, color: Color) -> some View {
+        Image(systemName: name)
+            .font(.jazSystem(13, weight: .medium))
+            .foregroundStyle(color)
+            .frame(width: 18)
     }
 }
 

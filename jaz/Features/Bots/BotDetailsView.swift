@@ -61,7 +61,7 @@ struct BotDetailsView: View {
         List {
             Section {
                 VStack(spacing: 14) {
-                    BotIcon(avatars: bots.avatars(for: bot), size: 72, working: bot.isWorking)
+                    BotIcon(bot: bot, size: 72)
                     TextField("Name", text: $name)
                         .font(JazFont.ui(20, weight: .semibold))
                         .multilineTextAlignment(.center)
@@ -276,7 +276,7 @@ struct BotDetailsView: View {
                     .lineLimit(1)
                 Text(routineDetail(routine))
                     .font(JazFont.ui(12))
-                    .foregroundStyle(routineTone(routine))
+                    .foregroundStyle(routineTone(routine.lastRun))
                     .lineLimit(1)
             }
             Spacer(minLength: 8)
@@ -309,10 +309,10 @@ struct BotDetailsView: View {
 
     private func routineDetail(_ routine: BotRoutine) -> String {
         var parts: [String] = []
-        switch routine.lastRunStatus {
-        case "running": parts.append("Running now")
-        case "failed", "error": parts.append("Last run failed")
-        default: break
+        switch routine.lastRun {
+        case .running: parts.append("Running now")
+        case .failed: parts.append("Last run failed")
+        case nil: break
         }
         if let trigger = routine.triggerText {
             parts.append(trigger)
@@ -325,11 +325,11 @@ struct BotDetailsView: View {
         return parts.isEmpty ? "Scheduled" : parts.joined(separator: " · ")
     }
 
-    private func routineTone(_ routine: BotRoutine) -> Color {
-        switch routine.lastRunStatus {
-        case "running": JazTheme.running
-        case "failed", "error": JazTheme.danger
-        default: JazTheme.ink3
+    private func routineTone(_ lastRun: BotRoutine.LastRun?) -> Color {
+        switch lastRun {
+        case .running: JazTheme.running
+        case .failed: JazTheme.danger
+        case nil: JazTheme.ink3
         }
     }
 
@@ -337,7 +337,7 @@ struct BotDetailsView: View {
 
     private func membersSection(_ bot: Bot) -> some View {
         let members = bot.members ?? []
-        let others = BotDirectory.unpinned(bots.bots.filter { !$0.isGroup && !members.contains($0.id) })
+        let others = BotDirectory.groupCandidates(bots.bots, excluding: members)
         return Section {
             ForEach(members, id: \.self) { memberID in
                 let member = bots.bot(memberID)
