@@ -342,8 +342,11 @@ enum ToolRendering {
         ["pending", "in_progress", "in-progress", "running"].contains(normalized(status))
     }
 
+    /// Desktop's run summary. Agent actions and a lone call of no known
+    /// category name the action itself; otherwise the phrase grows with the
+    /// run ("Ran a command", then "Ran commands") instead of changing shape.
     static func toolRunLabel(_ calls: [ACPToolCall]) -> String {
-        if calls.count == 1, let call = calls.first {
+        if calls.count == 1, let call = calls.first, [.agent, .tool].contains(category(for: call)) {
             return presentation(for: call).label
         }
         var counts: [Category: Int] = [:]
@@ -370,7 +373,7 @@ enum ToolRendering {
             case .search: return "searched \(singular ? "once" : "files")"
             case .image: return "viewed \(singular ? "an image" : "images")"
             case .command: return "ran \(singular ? "a command" : "commands")"
-            case .tool: return "\(counts[category] ?? 0) tool call\(singular ? "" : "s")"
+            case .tool: return "used \(singular ? "a tool" : "\(counts[category] ?? 0) tools")"
             }
         }.joined(separator: ", ")
         let sentence = label.prefix(1).uppercased() + String(label.dropFirst())
@@ -392,12 +395,31 @@ enum ToolRendering {
         return hasRawValue(call.rawInput) || hasRawValue(rendered.output)
     }
 
+    /// Whether a call has anything to open: raw input or output, a result
+    /// preview or a diff.
+    static func hasOpenableDetails(_ call: ACPToolCall) -> Bool {
+        hasRawDetails(call) || presentation(for: call).preview != nil || !diffContent(call).isEmpty
+    }
+
+    static func isFailed(_ call: ACPToolCall) -> Bool {
+        normalized(call.status) == "failed"
+    }
+
     static func searchableText(calls: [ACPToolCall]) -> String {
         activityGroups(calls).map { group in
-            let summary = group.calls.count > 1 ? [toolRunLabel(group.calls)] : []
+            let summary = showsRunSummary(group.calls) ? [toolRunLabel(group.calls)] : []
             return (summary + group.calls.map { searchableText(call: $0) })
                 .joined(separator: " ")
         }.joined(separator: " ")
+    }
+
+    /// Whether a run is drawn as a summary line over its calls. Only a lone call
+    /// of no known category is drawn directly, under its own action.
+    static func showsRunSummary(_ calls: [ACPToolCall]) -> Bool {
+        guard calls.count == 1, let call = calls.first else {
+            return true
+        }
+        return category(for: call) != .tool
     }
 
     static func searchableText(call: ACPToolCall) -> String {

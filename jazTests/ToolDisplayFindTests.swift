@@ -5,11 +5,11 @@ final class ToolDisplayFindTests: XCTestCase {
     func testPersistedAndLiveDocumentsIncludeOnlyRenderedGroupSummaries() throws {
         let message = try fixtureMessage()
         let live = fixtureLive(message: message)
-        let expected = "Read reasoning Read assistant Read files Read Read Read chart html <div>Read data</div> Read Read result"
+        let expected = "Read reasoning Read assistant Read files Read Read Read chart html <div>Read data</div> Read a file Read Read result"
 
         XCTAssertEqual(TimelineItem.message(message).searchableText, expected)
         XCTAssertEqual(live.assistantSearchableText, expected + " Read error")
-        XCTAssertEqual(TextFindHighlighter.occurrenceCount(in: expected, query: "Read"), 9)
+        XCTAssertEqual(TextFindHighlighter.occurrenceCount(in: expected, query: "Read"), 10)
         XCTAssertFalse(expected.contains("Read hidden"))
     }
 
@@ -27,7 +27,7 @@ final class ToolDisplayFindTests: XCTestCase {
         XCTAssertEqual(groups.map { ToolRendering.searchableText(group: $0) }, [
             "Read files Read Read",
             "Read chart html <div>Read data</div>",
-            "Read Read result"
+            "Read a file Read Read result"
         ])
         XCTAssertEqual(highlights["run:first"]?.occurrenceOffset, 2)
         XCTAssertEqual(highlights["artifact:chart"]?.occurrenceOffset, 5)
@@ -40,15 +40,15 @@ final class ToolDisplayFindTests: XCTestCase {
             in: ToolRendering.searchableText(groups: liveGroups),
             highlight: highlight
         ))
-        XCTAssertEqual(errorOffset.occurrenceOffset, 9)
+        XCTAssertEqual(errorOffset.occurrenceOffset, 10)
     }
 
-    func testAppendingASecondLiveToolAddsOneSummaryOccurrence() {
+    func testAppendingASecondLiveToolGrowsTheSummaryInPlace() {
         var live = LiveTurn(sessionID: "session", user: "", tools: [
             LiveTool(id: "first", name: "read")
         ])
 
-        XCTAssertEqual(live.assistantSearchableText, "Read")
+        XCTAssertEqual(live.assistantSearchableText, "Read a file Read")
         live.tools.append(LiveTool(id: "second", name: "read"))
         XCTAssertEqual(live.assistantSearchableText, "Read files Read Read")
         XCTAssertEqual(TextFindHighlighter.occurrenceCount(in: live.assistantSearchableText, query: "Read"), 3)
@@ -63,7 +63,7 @@ final class ToolDisplayFindTests: XCTestCase {
         XCTAssertEqual(groups.map(\.id), ["artifact:invalid", "run:next"])
         XCTAssertEqual(
             ToolRendering.searchableText(groups: groups),
-            "Could not render artifact: invalid visualize:show_widget input. Read"
+            "Could not render artifact: invalid visualize:show_widget input. Read a file Read"
         )
     }
 

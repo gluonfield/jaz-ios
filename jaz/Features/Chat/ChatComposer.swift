@@ -166,7 +166,7 @@ struct ChatComposer: View {
                     text: $text,
                     axis: .vertical
                 )
-                .font(.jazSystem(18))
+                .font(.jazSystem(16))
                 .foregroundStyle(JazTheme.ink)
                 .accessibilityLabel(placeholder.replacingOccurrences(of: "…", with: ""))
                 // Prose composer: keep native iOS text behaviour (autocorrect,

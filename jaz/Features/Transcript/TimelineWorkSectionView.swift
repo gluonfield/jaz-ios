@@ -17,7 +17,6 @@ struct WorkSectionView: View {
     var itemActions: TimelineItemActions = .none
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @ScaledMetric(relativeTo: .subheadline) private var labelSize = 13
     @State private var open = false
 
     private var effectiveOpen: Bool {
@@ -27,20 +26,14 @@ struct WorkSectionView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Button {
-                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) { open.toggle() }
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { open.toggle() }
             } label: {
-                HStack(spacing: 6) {
-                    Text("Worked for \(formatDuration(duration))")
-                        .font(JazFont.ui(labelSize, weight: .medium))
-                        .monospacedDigit()
-                    Image(systemName: "chevron.right")
-                        .font(.jazSystem(10, weight: .semibold))
-                        .rotationEffect(.degrees(effectiveOpen ? 90 : 0))
-                        .accessibilityHidden(true)
-                }
-                .foregroundStyle(JazTheme.ink3)
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
+                ActivityRowLabel(
+                    title: "Worked for \(formatDuration(duration))",
+                    weight: .medium,
+                    expandable: true,
+                    open: effectiveOpen
+                )
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Worked for \(formatDuration(duration))")

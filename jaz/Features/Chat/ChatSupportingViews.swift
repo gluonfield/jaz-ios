@@ -325,6 +325,8 @@ struct SessionLivenessIndicator: View {
     var updatedAtDate: Date?
     var lastActivityDate: Date?
 
+    @ScaledMetric(relativeTo: .subheadline) private var labelSize = ActivityRowMetrics.labelSize
+
     private var agentName: String {
         displayAgentName(session.runtimeRef?.agent ?? session.runtime)
     }
@@ -362,7 +364,7 @@ struct SessionLivenessIndicator: View {
                             .monospacedDigit()
                     }
                 }
-                .font(JazFont.ui(16))
+                .font(JazFont.ui(labelSize))
                 .foregroundStyle(signal.isStale ? JazTheme.danger : JazTheme.ink3)
                 .liveShimmer(active: !signal.isStale)
                 .accessibilityElement(children: .combine)
@@ -375,13 +377,16 @@ struct SessionLivenessIndicator: View {
 struct TranscriptStatusLabel: View {
     var text: String
 
+    @ScaledMetric(relativeTo: .subheadline) private var labelSize = ActivityRowMetrics.labelSize
+    @ScaledMetric(relativeTo: .subheadline) private var rowHeight = ActivityRowMetrics.rowHeight
+
     var body: some View {
         Text(text)
-            .font(JazFont.ui(16))
+            .font(JazFont.ui(labelSize))
             .foregroundStyle(JazTheme.ink3)
             .lineLimit(1)
             .liveShimmer()
-            .frame(minHeight: 32, alignment: .leading)
+            .frame(minHeight: rowHeight, alignment: .leading)
             .accessibilityLabel(text)
     }
 }
@@ -392,6 +397,8 @@ struct SessionLivenessTail: View {
     var activeOperation: String?
     var updatedAtDate: Date?
     var lastActivityDate: Date?
+
+    @ScaledMetric(relativeTo: .subheadline) private var rowHeight = ActivityRowMetrics.rowHeight
 
     var body: some View {
         HStack {
@@ -405,7 +412,7 @@ struct SessionLivenessTail: View {
             )
             Spacer(minLength: 0)
         }
-        .frame(minHeight: 32)
+        .frame(minHeight: rowHeight)
         .frame(maxWidth: 720, alignment: .leading)
         .accessibilityElement(children: .combine)
     }

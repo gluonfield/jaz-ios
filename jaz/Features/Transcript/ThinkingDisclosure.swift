@@ -38,7 +38,6 @@ struct ThinkingDisclosure: View {
     var onOpenWebURL: (URL) -> Void = { _ in }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @ScaledMetric(relativeTo: .subheadline) private var labelSize = 13
     @State private var open = false
 
     var body: some View {
@@ -49,16 +48,16 @@ struct ThinkingDisclosure: View {
             VStack(alignment: .leading, spacing: 0) {
                 if expandable {
                     Button {
-                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
                             open = !effectiveOpen
                         }
                     } label: {
-                        label(summary, chevronOpen: effectiveOpen)
+                        label(summary, expandable: true, open: effectiveOpen)
                     }
                     .buttonStyle(.plain)
                     .accessibilityValue(effectiveOpen ? "Expanded" : "Collapsed")
                 } else {
-                    label(summary, chevronOpen: nil)
+                    label(summary, expandable: false, open: false)
                         .accessibilityElement(children: .combine)
                 }
 
@@ -88,32 +87,17 @@ struct ThinkingDisclosure: View {
         }
     }
 
-    private func label(_ summary: ThoughtSummary, chevronOpen: Bool?) -> some View {
-        HStack(spacing: 6) {
-            Text(labelText(summary))
-                .lineLimit(2)
-                .multilineTextAlignment(.leading)
-                .liveShimmer(active: pending)
-            if let chevronOpen {
-                Image(systemName: "chevron.right")
-                    .font(.jazSystem(10, weight: .semibold))
-                    .rotationEffect(.degrees(chevronOpen ? 90 : 0))
-                    .accessibilityHidden(true)
-            }
-        }
-        .foregroundStyle(JazTheme.ink3)
-        .frame(minHeight: 44)
-        .contentShape(Rectangle())
-    }
-
     /// The title precedes the body in the thought's searchable text, so find
     /// highlights it first and the body continues the occurrence count.
-    private func labelText(_ summary: ThoughtSummary) -> AttributedString {
-        if !pending, let title = summary.title {
-            return highlightedInlineText(title, font: JazFont.ui(labelSize), color: JazTheme.ink3, findHighlight: findHighlight)
-        }
-        var label = AttributedString(pending ? "Thinking" : "Thought")
-        label.font = JazFont.ui(labelSize)
-        return label
+    private func label(_ summary: ThoughtSummary, expandable: Bool, open: Bool) -> some View {
+        let title = pending ? nil : summary.title
+        return ActivityRowLabel(
+            symbol: "scroll",
+            title: title ?? (pending ? "Thinking" : "Thought"),
+            findHighlight: title == nil ? nil : findHighlight,
+            expandable: expandable,
+            open: open
+        )
+        .liveShimmer(active: pending)
     }
 }

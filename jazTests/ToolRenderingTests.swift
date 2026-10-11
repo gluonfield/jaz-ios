@@ -268,25 +268,39 @@ final class ToolRenderingTests: XCTestCase {
         let call = try XCTUnwrap(coalesced.first?.acp?.toolCalls?.first)
         XCTAssertNil(call.toolName)
         XCTAssertEqual(ToolRendering.category(for: call), .command)
-        XCTAssertEqual(ToolRendering.toolRunLabel([call]), "Check working tree")
+        XCTAssertEqual(ToolRendering.toolRunLabel([call]), "Ran a command")
+        XCTAssertEqual(ToolRendering.presentation(for: call).label, "Check working tree")
         XCTAssertEqual(ToolRendering.presentation(for: call).command, "git status --short")
         XCTAssertEqual(ToolRendering.presentation(for: call).output, .string("working tree clean"))
         XCTAssertTrue(ToolRendering.hasRawDetails(call))
     }
 
-    func testUnknownToolGroupUsesACountInsteadOfGenericUsedAToolText() {
+    func testUnknownToolsAreCountedAndALoneOneNamesItsAction() {
         let calls = [
             ACPToolCall(id: "one", title: "Look up a contact"),
             ACPToolCall(id: "two", title: "Inspect the conversation")
         ]
-        XCTAssertEqual(ToolRendering.toolRunLabel(calls), "2 tool calls")
+        XCTAssertEqual(ToolRendering.toolRunLabel(calls), "Used 2 tools")
         XCTAssertEqual(
             ToolRendering.searchableText(calls: calls),
-            "2 tool calls Look up a contact Inspect the conversation"
+            "Used 2 tools Look up a contact Inspect the conversation"
         )
+        XCTAssertEqual(ToolRendering.toolRunLabel([calls[0]]), "Look up a contact")
+        XCTAssertFalse(ToolRendering.showsRunSummary([calls[0]]))
     }
 
-    func testFindIndexCountsMultiCallSummaryOnceAndSingletonDirectly() {
+    func testRunSummaryGrowsInPlaceAsCallsArrive() {
+        let first = ACPToolCall(id: "first", title: "git status", kind: "execute")
+        let second = ACPToolCall(id: "second", title: "git log", kind: "execute")
+        let read = ACPToolCall(id: "read", title: "Read ChatView.swift", kind: "read")
+        XCTAssertEqual(ToolRendering.toolRunLabel([first]), "Ran a command")
+        XCTAssertEqual(ToolRendering.toolRunLabel([first, second]), "Ran commands")
+        XCTAssertEqual(ToolRendering.toolRunLabel([first, second, read]), "Ran commands, read a file")
+        XCTAssertEqual(ToolRendering.activityGroups([first, second, read]).map(\.id), ["first"])
+        XCTAssertTrue(ToolRendering.showsRunSummary([first]))
+    }
+
+    func testFindIndexCountsEachRunSummaryOnce() {
         let calls = [
             ACPToolCall(id: "one", title: "Read first", kind: "read"),
             ACPToolCall(id: "two", title: "Read second", kind: "read"),
@@ -301,7 +315,7 @@ final class ToolRenderingTests: XCTestCase {
         )
         XCTAssertEqual(
             ToolRendering.searchableText(calls: calls),
-            "Read files Read first Read second Created an agent Read third"
+            "Read files Read first Read second Created an agent Created an agent Read a file Read third"
         )
         XCTAssertEqual(offsets["three"]?.occurrenceOffset, 3)
     }
@@ -314,25 +328,29 @@ final class ToolRenderingTests: XCTestCase {
         ]
         XCTAssertEqual(
             ToolRendering.searchableText(calls: calls),
-            "Read one Created an agent Read two"
+            "Read a file Read one Created an agent Created an agent Read a file Read two"
         )
 
         let groups = ToolRendering.activityGroups(calls)
-        let highlight = TextFindHighlight(query: "Read", active: true, activeOccurrence: 1)
+        let highlight = TextFindHighlight(query: "Read", active: true, activeOccurrence: 3)
         let offsets = toolFindHighlights(
             groups.map { ($0.id, ToolRendering.searchableText(calls: $0.calls)) },
             startingAt: highlight
         )
         XCTAssertEqual(offsets["read-1"]?.occurrenceOffset, 0)
-        XCTAssertEqual(offsets["agent"]?.occurrenceOffset, 1)
-        XCTAssertEqual(offsets["read-2"]?.occurrenceOffset, 1)
+        XCTAssertEqual(offsets["agent"]?.occurrenceOffset, 2)
+        XCTAssertEqual(offsets["read-2"]?.occurrenceOffset, 2)
 
+        // The run's detail rows continue after its summary line.
         let detailOffsets = toolFindHighlights(
             [("read-2", ToolRendering.searchableText(call: calls[2]))],
-            startingAt: offsets["read-2"]
+            startingAt: offsets["read-2"]?.offset(by: TextFindHighlighter.occurrenceCount(
+                in: ToolRendering.toolRunLabel([calls[2]]),
+                highlight: highlight
+            ))
         )
-        XCTAssertEqual(detailOffsets["read-2"]?.occurrenceOffset, 1)
-        XCTAssertEqual(detailOffsets["read-2"]?.activeOccurrence, 1)
+        XCTAssertEqual(detailOffsets["read-2"]?.occurrenceOffset, 3)
+        XCTAssertEqual(detailOffsets["read-2"]?.activeOccurrence, 3)
     }
 
 }

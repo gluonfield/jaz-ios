@@ -42,6 +42,10 @@ func toolFindHighlights(
     return highlights
 }
 
+/// A run of tool calls as desktop's activity log shows it: one line that
+/// grows in place ("Ran a command", then "Ran commands"), opening onto each
+/// call along a rail. A lone call of no known category is its own line,
+/// opening straight onto its details.
 private struct ToolGroupDisclosure: View {
     var calls: [ACPToolCall]
     var active = false
@@ -49,127 +53,118 @@ private struct ToolGroupDisclosure: View {
     var onOpenWebURL: (URL) -> Void = { _ in }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @ScaledMetric(relativeTo: .subheadline) private var labelSize = 13
+    @ScaledMetric(relativeTo: .subheadline) private var railOffset: CGFloat = 9.5
     @State private var open = false
-    @State private var expandedCallIDs: Set<String> = []
+    @State private var openCallIDs: Set<String> = []
 
-    private var detailCalls: [ACPToolCall] {
+    private var lone: ACPToolCall? {
+        ToolRendering.showsRunSummary(calls) ? nil : calls.first
+    }
+
+    private var railCalls: [ACPToolCall] {
         calls.filter(ToolRendering.hasToolCallDetail)
     }
 
-    private var revealForFind: Bool {
-        guard findHighlight != nil else {
-            return false
-        }
-        return containsFindQuery(ToolRendering.searchableText(calls: calls), highlight: findHighlight)
+    private var expandable: Bool {
+        lone.map(ToolRendering.hasOpenableDetails) ?? !railCalls.isEmpty
     }
 
     private var effectiveOpen: Bool {
-        (open || revealForFind) && !detailCalls.isEmpty
+        let revealForFind = findHighlight != nil &&
+            containsFindQuery(ToolRendering.searchableText(calls: calls), highlight: findHighlight)
+        return (open || revealForFind) && expandable
     }
 
     var body: some View {
-        if calls.count == 1, let call = calls.first {
-            ToolCallDetailRow(
-                call: call,
-                active: active,
-                findHighlight: findHighlight,
-                onOpenWebURL: onOpenWebURL,
-                open: expansion(for: call.id)
-            )
-        } else {
-            VStack(alignment: .leading, spacing: 0) {
-                Button {
-                    guard !detailCalls.isEmpty else {
-                        return
-                    }
-                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
-                        open = !effectiveOpen
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        Text(highlightedInlineText(
-                            ToolRendering.toolRunLabel(calls),
-                            font: JazFont.ui(labelSize),
-                            color: JazTheme.ink3,
-                            findHighlight: findHighlight
-                        ))
-                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
-                            .multilineTextAlignment(.leading)
-                        if !detailCalls.isEmpty {
-                            Image(systemName: "chevron.right")
-                                .font(.jazSystem(10, weight: .semibold))
-                                .rotationEffect(.degrees(effectiveOpen ? 90 : 0))
-                                .accessibilityHidden(true)
-                        }
-                    }
-                    .foregroundStyle(JazTheme.ink3)
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
+        let label = ToolRendering.toolRunLabel(calls)
+        let meta = lone.map { ToolRendering.presentation(for: $0).meta } ?? ""
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                guard expandable else {
+                    return
                 }
-                .buttonStyle(.plain)
-                .disabled(detailCalls.isEmpty)
-                .accessibilityLabel(ToolRendering.toolRunLabel(calls))
-                .accessibilityValue(effectiveOpen ? "Expanded" : "Collapsed")
-                .accessibilityIdentifier("tool-run-\(calls.first?.id ?? "empty")")
-
-                if effectiveOpen {
-                    let highlights = findHighlight == nil ? [:] : toolFindHighlights(
-                        detailCalls.map { ($0.id, ToolRendering.searchableText(call: $0)) },
-                        startingAt: findHighlight?.offset(by: TextFindHighlighter.occurrenceCount(
-                            in: ToolRendering.toolRunLabel(calls), highlight: findHighlight
-                        ))
-                    )
-                    ZStack(alignment: .leading) {
-                        Rectangle()
-                            .fill(JazTheme.border.opacity(0.75))
-                            .frame(width: 0.5)
-                            .padding(.vertical, 16)
-                            .offset(x: 10)
-
-                        LazyVStack(alignment: .leading, spacing: 0) {
-                            ForEach(detailCalls) { call in
-                                ToolCallDetailRow(
-                                    call: call,
-                                    active: active,
-                                    showsCategoryIcon: true,
-                                    findHighlight: highlights[call.id],
-                                    onOpenWebURL: onOpenWebURL,
-                                    open: expansion(for: call.id)
-                                )
-                            }
-                        }
-                    }
-                    .padding(.vertical, 2)
-                    .transition(.opacity)
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+                    open = !effectiveOpen
                 }
+            } label: {
+                ActivityRowLabel(
+                    symbol: lone.map { ToolRendering.category(for: $0).symbolName } ?? ToolRendering.runSymbol(calls),
+                    title: label,
+                    findHighlight: findHighlight,
+                    meta: meta,
+                    failed: lone.map(ToolRendering.isFailed) ?? false,
+                    running: active && calls.contains { ToolRendering.isRunningToolStatus($0.status) },
+                    expandable: expandable,
+                    open: effectiveOpen
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(!expandable)
+            .accessibilityLabel(label)
+            .accessibilityValue([meta, expandable ? (effectiveOpen ? "Expanded" : "Collapsed") : ""]
+                .filter { !$0.isEmpty }
+                .joined(separator: ", "))
+            .accessibilityIdentifier("tool-run-\(calls.first?.id ?? "empty")")
+
+            if effectiveOpen {
+                let detailHighlight = findHighlight?.offset(by: TextFindHighlighter.occurrenceCount(
+                    in: "\(label) \(meta)", highlight: findHighlight
+                ))
+                Group {
+                    if let lone {
+                        ToolCallDetails(call: lone, findHighlight: detailHighlight, onOpenWebURL: onOpenWebURL)
+                            .padding(.leading, ActivityRowMetrics.detailIndent)
+                    } else {
+                        rail(findHighlight: detailHighlight)
+                    }
+                }
+                .padding(.bottom, 4)
+                .transition(.opacity)
             }
         }
     }
 
-    private func expansion(for callID: String) -> Binding<Bool> {
-        Binding(
-            get: { expandedCallIDs.contains(callID) },
-            set: { expanded in
-                if calls.count == 1 {
-                    open = expanded
-                }
-                if expanded {
-                    expandedCallIDs.insert(callID)
-                } else {
-                    expandedCallIDs.remove(callID)
+    private func rail(findHighlight: TextFindHighlight?) -> some View {
+        let highlights = toolFindHighlights(
+            railCalls.map { ($0.id, ToolRendering.searchableText(call: $0)) },
+            startingAt: findHighlight
+        )
+        return ZStack(alignment: .topLeading) {
+            Rectangle()
+                .fill(JazTheme.border.opacity(0.75))
+                .frame(width: 1)
+                .padding(.vertical, 16)
+                .offset(x: railOffset)
+
+            LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(railCalls) { call in
+                    ToolCallRailRow(
+                        call: call,
+                        active: active,
+                        findHighlight: highlights[call.id],
+                        onOpenWebURL: onOpenWebURL,
+                        open: Binding(
+                            get: { openCallIDs.contains(call.id) },
+                            set: { isOpen in
+                                if isOpen {
+                                    openCallIDs.insert(call.id)
+                                } else {
+                                    openCallIDs.remove(call.id)
+                                }
+                            }
+                        )
+                    )
                 }
             }
-        )
+        }
     }
-
 }
 
-private struct ToolCallDetailRow: View {
+/// One call on a run's rail: its category glyph in a circle, its action, and
+/// its details when opened, as desktop's detail row.
+private struct ToolCallRailRow: View {
     var call: ACPToolCall
     var active: Bool
-    var showsCategoryIcon = false
     var findHighlight: TextFindHighlight?
     var onOpenWebURL: (URL) -> Void
     @Binding var open: Bool
@@ -177,83 +172,70 @@ private struct ToolCallDetailRow: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .subheadline) private var labelSize = 13
-    @ScaledMetric(relativeTo: .caption) private var metadataSize = 11.5
-
-    private var presentation: ToolRendering.Presentation {
-        ToolRendering.presentation(for: call)
-    }
-
-    private var expandable: Bool {
-        ToolRendering.hasRawDetails(call) ||
-            presentation.preview != nil ||
-            !ToolRendering.diffContent(call).isEmpty
-    }
-
-    private var revealForFind: Bool {
-        guard findHighlight != nil else {
-            return false
-        }
-        return containsFindQuery(ToolRendering.searchableText(call: call), highlight: findHighlight)
-    }
-
-    private var effectiveOpen: Bool {
-        (open || revealForFind) && expandable
-    }
+    @ScaledMetric(relativeTo: .caption) private var metaSize = ActivityRowMetrics.metaSize
+    @ScaledMetric(relativeTo: .subheadline) private var iconSize = 11
+    @ScaledMetric(relativeTo: .subheadline) private var chevronSize = ActivityRowMetrics.chevronSize
+    @ScaledMetric(relativeTo: .subheadline) private var circleSize = 20
+    @ScaledMetric(relativeTo: .subheadline) private var rowHeight = 36
 
     var body: some View {
+        let presentation = ToolRendering.presentation(for: call)
+        let expandable = ToolRendering.hasOpenableDetails(call)
+        let effectiveOpen = (open || containsFindQuery(ToolRendering.searchableText(call: call), highlight: findHighlight))
+            && expandable
         VStack(alignment: .leading, spacing: 0) {
             Button {
                 guard expandable else {
                     return
                 }
-                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
                     open = !effectiveOpen
                 }
             } label: {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    if showsCategoryIcon {
-                        Group {
-                            if let symbolName = presentation.category.symbolName {
-                                Image(systemName: symbolName)
-                                    .font(.system(size: 12, weight: .medium))
-                                    .foregroundStyle(JazTheme.ink3)
-                            } else {
-                                Color.clear
-                            }
-                        }
-                        .frame(width: 20, height: 20)
+                HStack(spacing: 6) {
+                    Image(systemName: presentation.category.symbolName)
+                        .font(.jazSystem(iconSize, weight: .medium))
+                        .foregroundStyle(JazTheme.ink3)
+                        .frame(width: circleSize, height: circleSize)
                         .background(JazTheme.bg, in: Circle())
                         .accessibilityHidden(true)
+                    Text(highlightedInlineText(
+                        presentation.label,
+                        font: JazFont.ui(labelSize),
+                        color: JazTheme.ink2,
+                        findHighlight: findHighlight
+                    ))
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                    .truncationMode(.tail)
+                    .multilineTextAlignment(.leading)
+                    if expandable {
+                        Image(systemName: "chevron.right")
+                            .font(.jazSystem(chevronSize, weight: .semibold))
+                            .foregroundStyle(JazTheme.ink3)
+                            .rotationEffect(.degrees(effectiveOpen ? 90 : 0))
+                            .accessibilityHidden(true)
                     }
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 6) {
-                            Text(highlightedInlineText(
-                                presentation.label,
-                                font: JazFont.ui(labelSize),
-                                color: JazTheme.ink2,
-                                findHighlight: findHighlight
+                    if !presentation.meta.isEmpty {
+                        Text(highlightedInlineText(
+                            presentation.meta,
+                            font: JazFont.ui(metaSize),
+                            color: ToolRendering.isFailed(call) ? JazTheme.danger : JazTheme.ink3,
+                            findHighlight: findHighlight?.offset(by: TextFindHighlighter.occurrenceCount(
+                                in: presentation.label, highlight: findHighlight
                             ))
-                                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
-                                .multilineTextAlignment(.leading)
-                            if expandable {
-                                Image(systemName: "chevron.right")
-                                    .font(.system(size: 12, weight: .medium))
-                                    .foregroundStyle(JazTheme.ink3)
-                                    .rotationEffect(.degrees(effectiveOpen ? 90 : 0))
-                                    .accessibilityHidden(true)
-                            }
-                            if !dynamicTypeSize.isAccessibilitySize {
-                                metadata
-                            }
-                            Spacer(minLength: 0)
-                        }
-                        if dynamicTypeSize.isAccessibilitySize {
-                            metadata
-                        }
+                        ))
+                        .monospacedDigit()
+                        .fixedSize()
                     }
+                    if active && ToolRendering.isRunningToolStatus(call.status) {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .tint(JazTheme.ink3)
+                            .accessibilityLabel("Running")
+                    }
+                    Spacer(minLength: 0)
                 }
-                .padding(.vertical, 4)
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .frame(maxWidth: .infinity, minHeight: rowHeight, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -265,57 +247,66 @@ private struct ToolCallDetailRow: View {
             .accessibilityIdentifier("tool-call-\(call.id)")
 
             if effectiveOpen {
-                VStack(alignment: .leading, spacing: 4) {
-                    ToolHumanPreview(
-                        call: call,
-                        presentation: presentation,
-                        onOpenWebURL: onOpenWebURL
-                    )
-                    if ToolRendering.hasRawDetails(call) {
-                        ToolRawDetailsView(
-                            input: call.rawInput,
-                            output: presentation.output,
-                            findHighlight: findHighlight?.offset(by: TextFindHighlighter.occurrenceCount(
-                                in: "\(presentation.label) \(presentation.meta)", highlight: findHighlight
-                            ))
-                        )
-                    }
-                }
-                .padding(.leading, showsCategoryIcon ? 27 : 0)
-                .padding(.bottom, 4)
+                ToolCallDetails(
+                    call: call,
+                    findHighlight: findHighlight?.offset(by: TextFindHighlighter.occurrenceCount(
+                        in: "\(presentation.label) \(presentation.meta)", highlight: findHighlight
+                    )),
+                    onOpenWebURL: onOpenWebURL
+                )
+                .padding(.leading, ActivityRowMetrics.detailIndent)
+                .padding(.bottom, 6)
                 .transition(.opacity)
             }
         }
     }
+}
 
-    @ViewBuilder
-    private var metadata: some View {
-        if !presentation.meta.isEmpty {
-            Text(highlightedInlineText(
-                presentation.meta,
-                font: JazFont.ui(metadataSize),
-                color: (call.status ?? "").trimmed.lowercased() == "failed" ? JazTheme.danger : JazTheme.ink3,
-                findHighlight: findHighlight?.offset(by: TextFindHighlighter.occurrenceCount(
-                    in: presentation.label, highlight: findHighlight
-                ))
-            ))
-                .monospacedDigit()
-                .fixedSize()
+/// What opening a call shows: its result preview or diff, then its raw input
+/// and output.
+private struct ToolCallDetails: View {
+    var call: ACPToolCall
+    var findHighlight: TextFindHighlight?
+    var onOpenWebURL: (URL) -> Void
+
+    var body: some View {
+        let presentation = ToolRendering.presentation(for: call)
+        VStack(alignment: .leading, spacing: 4) {
+            ToolHumanPreview(call: call, presentation: presentation, onOpenWebURL: onOpenWebURL)
+            if ToolRendering.hasRawDetails(call) {
+                ToolRawDetailsView(input: call.rawInput, output: presentation.output, findHighlight: findHighlight)
+            }
         }
     }
 }
 
 private extension ToolRendering.Category {
-    var symbolName: String? {
+    /// Desktop's category icons, as SF Symbols.
+    var symbolName: String {
         switch self {
         case .agent: "person.2"
-        case .command: "terminal"
+        case .command: "apple.terminal"
         case .edit: "square.and.pencil"
         case .image: "photo"
         case .read: "doc.text"
         case .search, .webSearch: "magnifyingglass"
-        case .tool: nil
+        case .tool: "ellipsis.circle"
         case .webFetch: "globe"
         }
+    }
+}
+
+private extension ToolRendering {
+    /// The icon desktop puts on a run of calls: the most telling category wins.
+    static func runSymbol(_ calls: [ACPToolCall]) -> String {
+        let categories = Set(calls.map(category(for:)))
+        if categories.contains(.agent) { return Category.agent.symbolName }
+        if categories.contains(.edit) { return Category.edit.symbolName }
+        if categories.contains(.read) { return "folder" }
+        if categories.contains(.command) { return Category.command.symbolName }
+        if categories.contains(.webFetch) || categories.contains(.webSearch) { return Category.webFetch.symbolName }
+        if categories.contains(.search) { return Category.search.symbolName }
+        if categories.contains(.image) { return Category.image.symbolName }
+        return Category.tool.symbolName
     }
 }

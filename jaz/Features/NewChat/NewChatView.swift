@@ -253,7 +253,7 @@ struct NewChatView: View {
                     text: $prompt,
                     axis: .vertical
                 )
-                .font(.jazSystem(18))
+                .font(.jazSystem(16))
                 .foregroundStyle(JazTheme.ink)
                 .accessibilityLabel("Message your assistant")
                 .textInputAutocapitalization(.sentences)
