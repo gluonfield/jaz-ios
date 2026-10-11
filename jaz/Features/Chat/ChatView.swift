@@ -12,6 +12,9 @@ private let initialVisibleItems = 90
 private let visibleItemBatch = 120
 private let initialVisibleSectionsPerTurn = 80
 private let visibleTurnSectionBatch = 120
+/// Threads up to this size build their timeline within a frame, so they open
+/// at once instead of behind "Opening thread" while the background build runs.
+private let immediateTimelineItemLimit = 24
 private let liveUserFindID = "live-turn:user"
 private let liveAssistantFindID = "live-turn:assistant"
 
@@ -84,6 +87,13 @@ struct ChatView: View {
         streams.liveTurn(for: sessionID)
     }
 
+    /// The user turn being sent: streamed from this device, or the first
+    /// message of a thread started from New Chat that the backend has not
+    /// recorded yet.
+    private var sendingTurn: LiveTurn? {
+        liveTurn ?? sessionStore.initialTurn(for: sessionID)
+    }
+
     private var timelineTaskKey: ChatTimelineSignature? {
         timelineRequest(for: detail)?.signature
     }
@@ -91,6 +101,13 @@ struct ChatView: View {
     private var timelineNeedsBlockingPreparation: Bool {
         guard let request = timelineRequest(for: detail) else { return false }
         return timelineEntryToDisplay(for: request) == nil
+    }
+
+    /// Desktop's "Starting <agent>": the backend reports the agent starting and
+    /// it has not produced anything for this turn yet.
+    private var agentStarting: Bool {
+        detail?.acpState == "starting" &&
+            !streams.events(for: sessionID).contains { $0.acp?.id == sessionID }
     }
 
     private var runPolicy: ChatRunPolicy {
@@ -106,18 +123,28 @@ struct ChatView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
+        ThreadScaffold {
             bodyContent
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } dock: {
             composerDock
-                .padding(.bottom, 6)
         }
             .background(JazTheme.bg.ignoresSafeArea())
             // No title at the top of the thread page — keep the nav bar chrome
             // (back button + toolbar actions) but show no title text.
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { threadToolbar }
+            .toolbar {
+                ThreadToolbar(
+                    findOpen: findOpen,
+                    onNewChat: { navigation.showNewChat() },
+                    onFind: toggleFind,
+                    onShowContext: {
+                        contextFileReference = nil
+                        showContext = true
+                    },
+                    onShowTokenUsage: { showTokenUsage = true }
+                )
+            }
             .safeAreaBar(edge: .top, spacing: 0) {
                 if findOpen {
                     findBar
@@ -378,11 +405,7 @@ struct ChatView: View {
     }
 
     private func turnTransition(isOptimistic: Bool) -> AnyTransition {
-        guard isOptimistic else { return .identity }
-        let appearance: AnyTransition = reduceMotion
-            ? .opacity
-            : .opacity.combined(with: .scale(scale: 0.94, anchor: .bottomTrailing))
-        return appearance.animation(.spring(response: 0.32, dampingFraction: 0.86))
+        isOptimistic ? .sentMessage(reduceMotion: reduceMotion) : .identity
     }
 
     private func restoreArchivedThread() {
@@ -427,45 +450,6 @@ struct ChatView: View {
         guard context == queueContext else { return error }
         queueError = error
         return error
-    }
-
-    @ToolbarContentBuilder
-    private var threadToolbar: some ToolbarContent {
-        ToolbarItem(placement: .topBarTrailing) {
-            Button {
-                navigation.showNewChat()
-            } label: {
-                Image(systemName: "plus")
-            }
-            .keyboardShortcut("n", modifiers: .command)
-            .accessibilityLabel("Start new chat")
-        }
-        ToolbarItem(placement: .topBarTrailing) {
-            Menu {
-                Button {
-                    toggleFind()
-                } label: {
-                    Label(findOpen ? "Close find" : "Find", systemImage: "magnifyingglass")
-                }
-                .keyboardShortcut("f", modifiers: .command)
-
-                Button {
-                    contextFileReference = nil
-                    showContext = true
-                } label: {
-                    Label("Thread Context", systemImage: "sidebar.right")
-                }
-
-                Button {
-                    showTokenUsage = true
-                } label: {
-                    Label("Token usage", systemImage: "chart.bar")
-                }
-            } label: {
-                Image(systemName: "ellipsis")
-            }
-            .accessibilityLabel("More thread actions")
-        }
     }
 
     private var findBar: some View {
@@ -810,17 +794,16 @@ struct ChatView: View {
                                 onArtifactPrompt: sendArtifactPrompt
                             )
                         } else if showsLivenessTail, let session {
-                            // Sits with the active turn rather than a full turn gap below it.
                             SessionLivenessTail(
-                                session: session,
+                                agent: session.runtimeRef?.agent ?? session.runtime,
+                                starting: agentStarting,
                                 thinking: timeline.isThinking,
                                 activeOperation: detail.acpActiveOperation,
                                 updatedAtDate: livenessUpdatedAtDate,
                                 lastActivityDate: livenessLastActivityDate
                             )
-                            .padding(.top, displayedTurns.isEmpty ? 0 : TranscriptRhythm.rowToBlockGap - TranscriptRhythm.turnGap)
-                            // Settles in after a sent message lands.
-                            .transition(.opacity.animation(.easeOut(duration: 0.25).delay(reduceMotion ? 0 : 0.15)))
+                            .padding(.top, displayedTurns.isEmpty ? 0 : TranscriptRhythm.statusLineInset)
+                            .transition(.statusLine(reduceMotion: reduceMotion))
                         }
 
                         if !timeline.anchored.isEmpty {
@@ -845,11 +828,7 @@ struct ChatView: View {
                         }
                     }
                     .scrollTargetLayout()
-                    .padding(.horizontal, 16)
-                    .padding(.top, 12)
-                    .padding(.bottom, 8)
-                    .frame(maxWidth: 760, alignment: .leading)
-                    .frame(maxWidth: .infinity)
+                    .transcriptColumn()
                     .environment(\.transcriptSessionID, sessionID)
                 }
 
@@ -938,7 +917,7 @@ struct ChatView: View {
         let liveEvents = includeLiveEvents ? streams.events(for: sessionID) : []
         let liveInput = LiveTurnReconciler.reconcile(
             messages: detail.messages,
-            liveTurn: liveTurn,
+            liveTurn: sendingTurn,
             grouped: groupTurns
         )
         let signature = ChatTimelineSignature(
@@ -958,11 +937,27 @@ struct ChatView: View {
         )
     }
 
+    /// The background-built entry for this thread, or, before the first one is
+    /// ready, the entry of a thread small enough to build within a frame.
     private func timelineEntryToDisplay(for request: ChatTimelineRequest?) -> ChatTimelineEntry? {
-        guard let request,
-              let entry = preparedTimelineEntry,
-              entry.signature.sessionID == request.sessionID
-        else { return nil }
+        guard let request else { return nil }
+        if let entry = preparedEntry(for: request) {
+            return entry
+        }
+        guard request.messages.count + request.detail.events.count + request.liveEvents.count <= immediateTimelineItemLimit else {
+            return nil
+        }
+        return ChatTimelineCache.buildEntry(
+            messages: request.messages,
+            detail: request.detail,
+            liveEvents: request.liveEvents,
+            sessionID: request.sessionID,
+            signature: request.signature
+        )
+    }
+
+    private func preparedEntry(for request: ChatTimelineRequest) -> ChatTimelineEntry? {
+        guard let entry = preparedTimelineEntry, entry.signature.sessionID == request.sessionID else { return nil }
         return entry
     }
 
@@ -972,7 +967,7 @@ struct ChatView: View {
             return
         }
         guard preparedTimelineEntry?.signature != request.signature else { return }
-        let backgroundRefresh = timelineEntryToDisplay(for: request) != nil
+        let backgroundRefresh = preparedEntry(for: request) != nil
         if backgroundRefresh {
             do {
                 try await Task.sleep(for: timelineCache.refreshDelay())

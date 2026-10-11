@@ -30,13 +30,16 @@ struct NewChatSubmission: Equatable {
 @MainActor
 final class NewChatLaunch {
     let submission: NewChatSubmission
+    /// When the message was sent; the thread shows it from this moment.
+    let startedAt: Date
     private let route: NavigationStore.Route?
     private(set) var sessionID: String?
     private var active = true
 
-    init(submission: NewChatSubmission, route: NavigationStore.Route?) {
+    init(submission: NewChatSubmission, route: NavigationStore.Route?, startedAt: Date = .now) {
         self.submission = submission
         self.route = route
+        self.startedAt = startedAt
     }
 
     func owns(route: NavigationStore.Route?) -> Bool {
@@ -62,11 +65,12 @@ final class NewChatLaunch {
                 sessionID = session.id
             }
             guard active, let sessionID, case let .message(message) = submission.intent else { return nil }
-            return await store.queuePrompt(
+            return await store.startThread(
                 sessionID: sessionID,
                 text: message,
                 planRequested: submission.planRequested,
-                attachments: submission.attachments
+                attachments: submission.attachments,
+                at: startedAt
             )
         } catch {
             return error.localizedDescription

@@ -11,6 +11,7 @@ struct NewChatView: View {
     @Environment(SkillCatalogStore.self) private var skillCatalog
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private let initialProjectPath: String?
 
@@ -19,6 +20,8 @@ struct NewChatView: View {
     @State private var planRequested = false
     @State private var sending = false
     @State private var pendingLaunch: NewChatLaunch?
+    @State private var sentMessage: SentFirstMessage?
+    @State private var launches = 0
     @State private var attachments: [AttachmentUpload] = []
     @State private var importingFiles = false
     @State private var pickingPhotos = false
@@ -41,14 +44,16 @@ struct NewChatView: View {
 
     var body: some View {
         @Bindable var configuration = configuration
-        return emptyTranscript
-            .jazScrollEdgeFade(top: 60)
+        return content
             .background(JazTheme.bg.ignoresSafeArea())
-            .navigationTitle("New chat")
+            .navigationTitle(sentMessage == nil ? "New chat" : "")
             .navigationBarTitleDisplayMode(.inline)
-            .safeAreaBar(edge: .bottom, spacing: 0) {
-                composerDock
-        }
+            .toolbar {
+                if sentMessage != nil {
+                    ThreadToolbar(onNewChat: { navigation.showNewChat() })
+                }
+            }
+            .sensoryFeedback(.impact(weight: .light), trigger: launches)
         .sheet(isPresented: $projectBrowserPresented) {
             ProjectBrowserSheet(selectedPath: selectedProjectBinding)
         }
@@ -104,6 +109,19 @@ struct NewChatView: View {
         }
         .task {
             await skillCatalog.load()
+        }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        if let sentMessage {
+            NewChatLaunchView(sent: sentMessage)
+        } else {
+            emptyTranscript
+                .jazScrollEdgeFade(top: 60)
+                .safeAreaBar(edge: .bottom, spacing: 0) {
+                    composerDock
+                }
         }
     }
 
@@ -524,33 +542,77 @@ struct NewChatView: View {
                 sending = false
             }
         }
+        if !submission.voice {
+            showLaunchPreview(for: launch)
+        }
         let failure = await launch.perform(store: sessionStore)
         guard pendingLaunch === launch, launch.owns(route: navigation.route) else { return }
         if let failure {
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
+                sentMessage = nil
+            }
             error = failure
             return
         }
         guard let sessionID = launch.sessionID else { return }
+        if submission.voice {
+            pendingLaunch = nil
+            sending = false
+            // Typing or changing settings during submission starts the next draft.
+            // Keep that draft visible, including any newly attached files.
+            guard captureSubmission(voice: true) == submission else { return }
+            configuration.persistSelection(preferences: preferences)
+            navigation.selectSession(sessionID, voice: true)
+            return
+        }
+        // The thread takes over in place once the sent message has settled.
+        try? await Task.sleep(for: launchSettleDelay(since: launch.startedAt))
+        guard pendingLaunch === launch, launch.owns(route: navigation.route) else { return }
         pendingLaunch = nil
         sending = false
-        // Typing or changing settings during submission starts the next draft.
-        // Keep that draft visible, including any newly attached files.
-        guard captureSubmission(voice: submission.voice) == submission else { return }
         configuration.persistSelection(preferences: preferences)
-        if !submission.voice {
-            prompt = ""
-            attachments = []
-            mentionTokens = [:]
-            clearPromptDraft()
-            planRequested = false
+        prompt = ""
+        attachments = []
+        mentionTokens = [:]
+        clearPromptDraft()
+        planRequested = false
+        // Laid out alike, the thread replaces New Chat without the navigation slide.
+        withTransaction(\.disablesAnimations, true) {
+            navigation.selectSession(sessionID)
         }
-        navigation.selectSession(sessionID, voice: submission.voice)
+    }
+
+    /// The sent message leaves the composer at once, laid out as its thread
+    /// will show it, while the thread is created and the message queued.
+    private func showLaunchPreview(for launch: NewChatLaunch) {
+        guard sentMessage == nil else { return }
+        // Resign before the field leaves the view: removing a focused field
+        // keeps the keyboard up until New Chat goes, then drops it in a frame.
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        launches += 1
+        for attachment in launch.submission.attachments {
+            TranscriptImageStore.shared.seedUpload(
+                attachment,
+                as: attachment.id,
+                sessionID: NewChatLaunchView.placeholderSessionID
+            )
+        }
+        withAnimation(.easeOut(duration: 0.2)) {
+            sentMessage = SentFirstMessage(launch.submission, at: launch.startedAt)
+        }
+    }
+
+    /// Long enough for the message's entrance and the keyboard's exit to finish.
+    private func launchSettleDelay(since start: Date) -> Duration {
+        let remaining = max(0, 0.45 - Date.now.timeIntervalSince(start))
+        return .milliseconds(Int(remaining * 1_000))
     }
 
     private func abandonLaunch() {
         pendingLaunch?.abandon()
         pendingLaunch = nil
         sending = false
+        sentMessage = nil
     }
 
     private func restorePromptDraft() {

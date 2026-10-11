@@ -58,6 +58,9 @@ nonisolated enum TranscriptRhythm {
     static let turnGap: CGFloat = 28
     static let blockGap: CGFloat = 16
     static let rowToBlockGap: CGFloat = 6
+    /// The live status line sits with the active turn, one row gap below it,
+    /// rather than a full turn gap.
+    static let statusLineInset = rowToBlockGap - turnGap
 
     static func isActivityRow(_ section: TurnSection) -> Bool {
         switch section {

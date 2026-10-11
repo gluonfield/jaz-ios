@@ -16,6 +16,7 @@ final class SessionStore {
     private(set) var archivedSessionItems: [SessionListItem] = []
     private(set) var details: [String: ThreadDetail] = [:]
     private(set) var detailRevisions: [String: Int] = [:]
+    private var initialTurns: [String: LiveTurn] = [:]
     private(set) var agentSettings: AgentSettings?
     private(set) var projects: [Project] = []
     private(set) var hasLoadedProjects = false
@@ -66,6 +67,7 @@ final class SessionStore {
         archivedSessionItems = []
         details = [:]
         detailRevisions = [:]
+        initialTurns = [:]
         agentSettings = nil
         projects = []
         hasLoadedProjects = false
@@ -435,26 +437,109 @@ final class SessionStore {
         planRequested: Bool,
         attachments: [AttachmentUpload]
     ) async -> String? {
+        if case let .failed(message) = await appendPrompt(
+            sessionID: sessionID,
+            text: text,
+            planRequested: planRequested,
+            attachments: attachments
+        ) {
+            return message
+        }
+        return nil
+    }
+
+    /// Queues a new thread's first message and keeps showing it as sent. The
+    /// backend claims an idle thread's prompt within the queue request but
+    /// records the message only once the newly started agent accepts it, so
+    /// the thread shows this copy until then. Loading the thread brings the
+    /// claimed state: running, nothing queued, the agent starting.
+    func startThread(
+        sessionID: String,
+        text: String,
+        planRequested: Bool,
+        attachments: [AttachmentUpload],
+        at: Date
+    ) async -> String? {
+        switch await appendPrompt(
+            sessionID: sessionID,
+            text: text,
+            planRequested: planRequested,
+            attachments: attachments
+        ) {
+        case let .failed(message):
+            return message
+        case .skipped:
+            return nil
+        case let .queued(uploaded):
+            initialTurns[sessionID] = LiveTurn(
+                sessionID: sessionID,
+                user: text.trimmed,
+                attachments: uploaded.map {
+                    LiveAttachment(
+                        id: $0.id,
+                        name: $0.name,
+                        uri: $0.uri,
+                        mimeType: $0.mimeType,
+                        size: $0.size,
+                        serverPath: $0.serverPath,
+                        uploading: false
+                    )
+                },
+                at: at
+            )
+            await loadThread(id: sessionID)
+            return nil
+        }
+    }
+
+    /// A new thread's first message until the backend records it. A thread the
+    /// backend reports stopped without it (the prompt restored to its queue)
+    /// shows the backend's state instead.
+    func initialTurn(for sessionID: String) -> LiveTurn? {
+        guard let turn = initialTurns[sessionID] else { return nil }
+        guard let detail = details[sessionID] else { return turn }
+        guard !detail.messages.contains(where: { $0.role == "user" }),
+              detail.session.status.trimmed.lowercased() == "running"
+        else { return nil }
+        return turn
+    }
+
+    private enum PromptAppend {
+        /// Queued, with its attachments as uploaded.
+        case queued([Attachment])
+        /// Nothing to send, or the connection changed while uploading.
+        case skipped
+        case failed(String)
+    }
+
+    private func appendPrompt(
+        sessionID: String,
+        text: String,
+        planRequested: Bool,
+        attachments: [AttachmentUpload]
+    ) async -> PromptAppend {
         guard let repository = connection.repository else {
-            return APIError.missingRepository.localizedDescription
+            return .failed(APIError.missingRepository.localizedDescription)
         }
         let trimmed = text.trimmed
-        guard !trimmed.isEmpty || !attachments.isEmpty else { return nil }
+        guard !trimmed.isEmpty || !attachments.isEmpty else { return .skipped }
 
         let generation = queueGeneration
         do {
             let uploaded = try await repository.uploadAttachments(attachments, sessionID: sessionID)
-            guard queueIsCurrent(generation, repository: repository) else {
-                return nil
+            guard queueIsCurrent(generation, repository: repository),
+                  let prompt = QueuedMessage(
+                      text: trimmed,
+                      attachmentIDs: uploaded.map(\.id),
+                      planRequested: planRequested
+                  ).normalized
+            else { return .skipped }
+            if let error = await mutateQueue(sessionID: sessionID, mutation: .append(prompt)) {
+                return .failed(error)
             }
-            guard let prompt = QueuedMessage(
-                text: trimmed,
-                attachmentIDs: uploaded.map(\.id),
-                planRequested: planRequested
-            ).normalized else { return nil }
-            return await mutateQueue(sessionID: sessionID, mutation: .append(prompt))
+            return .queued(uploaded)
         } catch {
-            return error.localizedDescription
+            return .failed(error.localizedDescription)
         }
     }
 

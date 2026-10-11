@@ -324,6 +324,49 @@ final class NewChatLaunchTests: XCTestCase {
         XCTAssertEqual(navigation.route, .newChat(projectPath: "/requested"))
     }
 
+    func testStartedThreadShowsItsFirstMessageUntilTheBackendRecordsIt() async throws {
+        let launch = NewChatLaunch(submission: messageSubmission(), route: .newChat(projectPath: nil))
+
+        let failure = await launch.perform(store: store)
+
+        XCTAssertNil(failure)
+        let turn = try XCTUnwrap(store.initialTurn(for: "created-1"))
+        XCTAssertEqual(turn.user, "Expanded first message")
+        XCTAssertEqual(turn.at, launch.startedAt)
+        let detail = try XCTUnwrap(store.details["created-1"], "The thread is loaded before it opens")
+        XCTAssertEqual(detail.session.status, "running", "The backend claims an idle thread's prompt within the queue request")
+        XCTAssertEqual(detail.acpState, "starting")
+        XCTAssertTrue(store.queuedMessages(for: "created-1").isEmpty, "The claimed prompt must not show as queued")
+        let shown = try XCTUnwrap(LiveTurnReconciler.reconcile(
+            messages: detail.messages,
+            liveTurn: turn,
+            grouped: true
+        ).optimisticUser)
+
+        // The agent has started and the backend recorded its own copy.
+        server.messagesState = .recorded
+        await store.loadThread(id: "created-1")
+
+        XCTAssertNil(store.initialTurn(for: "created-1"))
+        let recorded = try XCTUnwrap(store.details["created-1"]?.messages.first)
+        XCTAssertEqual(TimelineItem.message(recorded).id, TimelineItem.message(shown).id)
+        XCTAssertEqual(recorded.content, shown.content)
+    }
+
+    func testThreadThatStopsWithoutItsFirstMessageShowsTheBackendQueue() async throws {
+        let launch = NewChatLaunch(submission: messageSubmission(), route: .newChat(projectPath: nil))
+        let failure = await launch.perform(store: store)
+        XCTAssertNil(failure)
+        XCTAssertNotNil(store.initialTurn(for: "created-1"))
+
+        // The agent failed to start and the backend put the prompt back.
+        server.messagesState = .restoredToQueue
+        await store.loadThread(id: "created-1")
+
+        XCTAssertNil(store.initialTurn(for: "created-1"))
+        XCTAssertEqual(store.queuedMessages(for: "created-1").map(\.text), ["Expanded first message"])
+    }
+
     func testVoiceLaunchCreatesConfiguredSessionWithoutQueueingAnEmptyMessage() async {
         var submission = messageSubmission()
         submission.intent = .voice
@@ -381,6 +424,16 @@ private final class NewChatTestServer {
     var uploadBodies: [Data] = []
     var queueTargets: [String] = []
     var queuedMessages: [[String: Any]] = []
+    var messagesState = MessagesState.claimed
+
+    enum MessagesState {
+        /// The agent is starting: running, nothing recorded yet.
+        case claimed
+        /// The agent accepted the prompt and the backend recorded it.
+        case recorded
+        /// The agent failed to start and the prompt went back to the queue.
+        case restoredToQueue
+    }
 
     func respond(to request: URLRequest) async throws -> (Int, Data) {
         let path = request.url!.path
@@ -453,17 +506,49 @@ private final class NewChatTestServer {
                 if queueStatus != 200 {
                     return (queueStatus, Data(#"{"error":"Queue unavailable"}"#.utf8))
                 }
-                return (200, try JSONEncoder().encode(session(id: id)))
+                // The real backend answers with the session as saved before
+                // its synchronous claim: idle, the prompt still queued.
+                return (200, try JSONEncoder().encode(session(id: id, queued: queuedMessages.last)))
             }
             if path.hasSuffix("/messages") {
-                return (200, try JSONEncoder().encode(SessionMessagesPayload(session: session(id: id))))
+                return (200, try messagesPayload(id: id))
             }
             throw URLError(.badURL)
         }
     }
 
-    private func session(id: String) -> JazSession {
-        JazSession(id: id, slug: id, status: "idle", runtime: "acp", createdAt: "2026-09-12T12:00:00Z", updatedAt: "2026-09-12T12:00:00Z", lastAttentionAt: "2026-09-12T12:00:00Z")
+    private func session(id: String, status: String = "idle", queued: [String: Any]? = nil) -> JazSession {
+        var session = JazSession(id: id, slug: id, status: status, runtime: "acp", createdAt: "2026-09-12T12:00:00Z", updatedAt: "2026-09-12T12:00:00Z", lastAttentionAt: "2026-09-12T12:00:00Z")
+        if let queued, let text = queued["text"] as? String {
+            session.queuedMessages = [QueuedMessage(id: "queue-1", text: text)]
+        }
+        return session
+    }
+
+    private func messagesPayload(id: String) throws -> Data {
+        let thread: JazSession
+        var messages: [[String: Any]] = []
+        var state = "starting"
+        switch messagesState {
+        case .claimed:
+            thread = session(id: id, status: "running")
+        case .recorded:
+            thread = session(id: id, status: "running")
+            state = "running"
+            let text = queuedMessages.last?["text"] as? String ?? ""
+            messages = [[
+                "seq": 1, "role": "user", "content": text,
+                "blocks": [["type": "text", "text": text]],
+                "created_at": "2026-09-12T12:00:03Z"
+            ]]
+        case .restoredToQueue:
+            thread = session(id: id, status: "idle", queued: queuedMessages.last)
+            state = "not_running"
+        }
+        let encoded = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(thread)))
+        return try JSONSerialization.data(withJSONObject: [
+            "session": encoded, "messages": messages, "events": [], "acp_state": state
+        ])
     }
 
     private func json(_ value: String) -> (Int, Data) {

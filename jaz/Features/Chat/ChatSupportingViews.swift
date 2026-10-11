@@ -318,8 +318,10 @@ extension LiveTurn {
 }
 
 struct SessionLivenessIndicator: View {
-    var session: JazSession
+    /// The thread's agent, named while it starts or looks stuck.
+    var agent: String?
     var running: Bool
+    var starting = false
     var thinking = false
     var activeOperation: String?
     var updatedAtDate: Date?
@@ -328,7 +330,7 @@ struct SessionLivenessIndicator: View {
     @ScaledMetric(relativeTo: .subheadline) private var labelSize = ActivityRowMetrics.labelSize
 
     private var agentName: String {
-        displayAgentName(session.runtimeRef?.agent ?? session.runtime)
+        displayAgentName(agent)
     }
 
     private func label(stale: Bool) -> String {
@@ -337,6 +339,9 @@ struct SessionLivenessIndicator: View {
         }
         if stale {
             return "\(agentName) is still marked running"
+        }
+        if starting {
+            return "Starting \(agentName)"
         }
         return thinking ? "Thinking" : "Working"
     }
@@ -392,7 +397,8 @@ struct TranscriptStatusLabel: View {
 }
 
 struct SessionLivenessTail: View {
-    var session: JazSession
+    var agent: String?
+    var starting = false
     var thinking = false
     var activeOperation: String?
     var updatedAtDate: Date?
@@ -403,8 +409,9 @@ struct SessionLivenessTail: View {
     var body: some View {
         HStack {
             SessionLivenessIndicator(
-                session: session,
+                agent: agent,
                 running: true,
+                starting: starting,
                 thinking: thinking,
                 activeOperation: activeOperation,
                 updatedAtDate: updatedAtDate,

@@ -83,7 +83,8 @@ enum LiveTurnReconciler {
         }
     }
 
-    private static func syntheticUserMessage(_ liveTurn: LiveTurn, sequence: Int) -> ChatMessage {
+    /// The user message a live turn shows, under the given sequence.
+    static func syntheticUserMessage(_ liveTurn: LiveTurn, sequence: Int) -> ChatMessage {
         let textBlock = MessageBlock(
             type: "text",
             text: liveTurn.user,
