@@ -4,6 +4,7 @@ struct ArchivedThreadsSheet: View {
     @Environment(SessionStore.self) private var sessionStore
     @Environment(NavigationStore.self) private var navigation
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var restoringIDs: Set<String> = []
     @State private var actionError: String?
@@ -70,8 +71,13 @@ struct ArchivedThreadsSheet: View {
                             onOpen: { open(item.session.id) },
                             onRestore: { restore(item.session.id) }
                         )
+                        .transition(.threadRowMembership)
                     }
                 }
+                .animation(
+                    .threadListMembership(reduceMotion: reduceMotion),
+                    value: sessionStore.archivedSessionItems.map(\.id)
+                )
                 .padding(.horizontal, 12)
                 .padding(.vertical, 14)
             }

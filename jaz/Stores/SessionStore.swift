@@ -37,6 +37,9 @@ final class SessionStore {
     private(set) var historyErrors: [String: String] = [:]
     var filesystemDirErrors: [String: String] = [:]
     private var sessionsRefreshInFlight = false
+    /// Threads whose archive request is in flight. They have already left the
+    /// list, so a refresh answered before the archive lands must not restore them.
+    private var archivingSessionIDs: Set<String> = []
     private var queueGeneration = UUID()
     @ObservationIgnored private var metadataLoad: (id: UUID, task: Task<Void, Never>)?
     @ObservationIgnored private var queueMutations: [String: (id: UUID, task: Task<String?, Never>)] = [:]
@@ -79,6 +82,7 @@ final class SessionStore {
         historyErrors = [:]
         filesystemDirErrors = [:]
         sessionsRefreshInFlight = false
+        archivingSessionIDs = []
     }
 
     func refreshSessions() async {
@@ -365,18 +369,26 @@ final class SessionStore {
         }
     }
 
+    /// The thread leaves the list at once and the rows below close the gap; a
+    /// failed request puts it back where it was.
     func archive(sessionID: String) async -> String? {
         guard let repository = connection.repository else {
             return APIError.missingRepository.localizedDescription
         }
+        let previous = sessions
+        archivingSessionIDs.insert(sessionID)
+        removeSession(id: sessionID)
         do {
             let session = try await repository.setSessionArchived(id: sessionID, archived: true)
-            removeSession(id: sessionID)
+            archivingSessionIDs.remove(sessionID)
             updateDetailSession(session)
+            upsertArchivedSession(session)
             await refreshSessionsSilently()
             await loadArchivedSessions()
             return nil
         } catch {
+            archivingSessionIDs.remove(sessionID)
+            restoreSessions(from: previous) { $0.id == sessionID || $0.parentID == sessionID }
             return error.localizedDescription
         }
     }
@@ -397,6 +409,17 @@ final class SessionStore {
             setArchivedSessions(previous)
             return error.localizedDescription
         }
+    }
+
+    /// Puts back the matching sessions of an earlier list at their old
+    /// positions, keeping whatever the list gained since.
+    private func restoreSessions(from previous: [JazSession], where matches: (JazSession) -> Bool) {
+        var next = sessions
+        for (index, session) in previous.enumerated() where matches(session) {
+            guard !next.contains(where: { $0.id == session.id }) else { continue }
+            next.insert(session, at: min(index, next.count))
+        }
+        setSessions(next)
     }
 
     func queuedMessages(for sessionID: String) -> [QueuedMessage] {
@@ -501,6 +524,7 @@ final class SessionStore {
             upsertArchivedSession(session)
             return
         }
+        guard !isBeingArchived(session) else { return }
 
         removeArchivedSession(id: session.id)
         if let index = sessions.firstIndex(where: { $0.id == session.id }) {
@@ -535,9 +559,14 @@ final class SessionStore {
     }
 
     private func setSessions(_ loaded: [JazSession]) {
-        sessions = loaded
-        sessionItems = SessionGrouping.groupForDisplay(loaded)
-        cache.setSessions(loaded)
+        let visible = archivingSessionIDs.isEmpty ? loaded : loaded.filter { !isBeingArchived($0) }
+        sessions = visible
+        sessionItems = SessionGrouping.groupForDisplay(visible)
+        cache.setSessions(visible)
+    }
+
+    private func isBeingArchived(_ session: JazSession) -> Bool {
+        archivingSessionIDs.contains(session.id) || archivingSessionIDs.contains(session.parentID ?? "")
     }
 
     private func upsertProject(_ project: Project) {
