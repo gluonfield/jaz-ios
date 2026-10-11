@@ -975,7 +975,7 @@ struct ChatView: View {
         let backgroundRefresh = timelineEntryToDisplay(for: request) != nil
         if backgroundRefresh {
             do {
-                try await Task.sleep(for: .milliseconds(160))
+                try await Task.sleep(for: timelineCache.refreshDelay())
             } catch {
                 return
             }
@@ -995,11 +995,15 @@ struct ChatView: View {
             )
         }.value
 
-        guard !Task.isCancelled,
-              timelineTaskKey == request.signature
-        else { return }
+        // A rebuild overtaken by newer changes while it ran still shows a later
+        // state than the one on screen; the newer rebuild follows it.
+        let current = !Task.isCancelled && timelineTaskKey == request.signature
+        guard current || preparedTimelineEntry.map({ entry.signature.supersedes($0.signature) }) == true else {
+            return
+        }
 
         preparedTimelineEntry = entry
+        timelineCache.recordRefresh()
         turnSectionLimits = turnSectionLimits.filter { turnID, _ in
             entry.timeline.turns.contains { $0.id == turnID }
         }

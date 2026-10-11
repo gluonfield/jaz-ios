@@ -70,13 +70,31 @@ nonisolated struct ChatTimelineEntry: Sendable {
 }
 
 final class ChatTimelineCache {
+    /// Changes arriving together share one background rebuild, but a rebuild
+    /// follows the previous one within this interval however steadily changes
+    /// keep arriving: the backend streams text every 100 ms, and waiting for a
+    /// quiet moment would hold the transcript until the agent paused.
+    static let refreshInterval: Duration = .milliseconds(160)
+
     private var cachedFindSignature: ChatTimelineSignature?
     private var cachedFindGrouped = false
     private var cachedFindQuery = ""
     private var cachedFindMatches: [FindMatch] = []
+    private var lastRefresh: ContinuousClock.Instant?
 
     func reset() {
         resetFindCache()
+        lastRefresh = nil
+    }
+
+    /// How long a background rebuild waits before starting.
+    func refreshDelay(now: ContinuousClock.Instant = .now) -> Duration {
+        guard let lastRefresh else { return .zero }
+        return max(.zero, Self.refreshInterval - lastRefresh.duration(to: now))
+    }
+
+    func recordRefresh(at instant: ContinuousClock.Instant = .now) {
+        lastRefresh = instant
     }
 
     nonisolated static func buildEntry(
@@ -193,6 +211,14 @@ nonisolated struct ChatTimelineSignature: Equatable, Sendable {
     var detailRevision: Int
     var liveEventRevision: Int
     var syntheticUserSignature: LiveUserSignature?
+
+    /// Whether this describes a later state of the same thread.
+    func supersedes(_ other: ChatTimelineSignature) -> Bool {
+        sessionID == other.sessionID &&
+            detailRevision >= other.detailRevision &&
+            liveEventRevision >= other.liveEventRevision &&
+            self != other
+    }
 }
 
 nonisolated struct ChatTimelineRequest: Sendable {
