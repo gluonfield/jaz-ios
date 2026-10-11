@@ -35,9 +35,14 @@ final class ConnectionStore {
 #endif
         if let saved = settings.storedBaseURL(), !saved.isEmpty {
             baseURL = saved
-            status = .checking
+            let token = settings.token(for: saved)
+            guard !token.isEmpty else { return }
+            // The saved credential opens the app at once; verification runs
+            // beside the first requests instead of in front of them.
+            repository = RemoteSessionRepository(client: APIClient(baseURL: saved, token: token, session: session))
+            status = .connected
             let operation = operationID
-            Task { await verifyStored(target: saved, operation: operation) }
+            Task { await verifyStored(target: saved, token: token, operation: operation) }
         }
     }
 
@@ -152,24 +157,22 @@ final class ConnectionStore {
         }
     }
 
-    private func verifyStored(target: String, operation: UUID) async {
-        guard isCurrent(operation) else { return }
-        let token = settings.token(for: target)
-        guard !token.isEmpty else {
-            status = .unpaired
-            return
-        }
+    /// Only the server rejecting the credential closes the app. While it is
+    /// unreachable the app stays on what it last showed, and its requests
+    /// retry on their own.
+    private func verifyStored(target: String, token: String, operation: UUID) async {
         let outcome = await verify(target: target, token: token)
         guard isCurrent(operation) else { return }
         switch outcome {
         case let .failure(message, invalidToken):
-            if invalidToken {
-                settings.setToken(nil, for: target)
-            }
+            guard invalidToken else { return }
+            settings.setToken(nil, for: target)
             repository = nil
             status = .failed(message)
         case let .success(authKind):
-            await activateVerifiedToken(target: target, token: token, authKind: authKind, operation: operation)
+            if authKind == "root" {
+                await migrateRootKeyToDeviceToken(target: target, rootKey: token, operation: operation)
+            }
         }
     }
 

@@ -24,7 +24,10 @@ final class AppServices {
         let preferences = AppPreferences()
         let deviceIdentity = DeviceIdentity()
         let connection = ConnectionStore(settings: backendSettings, identity: deviceIdentity)
-        let cache = InMemoryThreadCache()
+        let cache = StoredThreadCache(
+            file: URL.cachesDirectory.appending(path: "thread-list.json"),
+            server: { backendSettings.storedBaseURL() }
+        )
         let sessions = SessionStore(connection: connection, cache: cache)
         let feed = FeedStore(connection: connection, sessions: sessions)
         let threadContext = ThreadContextStore(connection: connection)

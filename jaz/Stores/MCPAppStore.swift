@@ -14,6 +14,7 @@ final class MCPAppStore {
     private(set) var icons: [String: UIImage] = [:]
     private(set) var hasLoaded = false
     @ObservationIgnored private var hosts: [String: MCPAppHost] = [:]
+    @ObservationIgnored private var iconDrawing: Task<Void, Never>?
 
     init(connection: ConnectionStore) {
         self.connection = connection
@@ -33,18 +34,37 @@ final class MCPAppStore {
             // Keep the last known apps through a failed refresh.
         }
         hasLoaded = true
-        await drawIcons()
+        drawIcons()
     }
 
     // Menus can't draw an icon as it loads, so each is ready before it shows.
-    private func drawIcons() async {
+    private func drawIcons() {
+        let renderer = MCPAppIconRenderer.shared
         var drawn: [String: UIImage] = [:]
         for entry in sidebarApps {
-            if let icon = entry.icon, let image = await MCPAppIconRenderer.shared.image(for: icon, side: 20) {
+            if let icon = entry.icon, let image = renderer.storedImage(for: icon, side: 20) {
                 drawn[entry.id] = image
             }
         }
         icons = drawn
+        iconDrawing?.cancel()
+        let missing = sidebarApps.filter { $0.icon != nil && drawn[$0.id] == nil }
+        guard !missing.isEmpty else { return }
+        iconDrawing = Task { [drawn] in
+            // Drawing a new icon starts WebKit, whose processes hold the main
+            // thread while they launch. The menu shows initials until the app
+            // has finished opening.
+            try? await Task.sleep(for: .seconds(3))
+            var drawn = drawn
+            for entry in missing {
+                guard !Task.isCancelled else { return }
+                if let icon = entry.icon, let image = await renderer.image(for: icon, side: 20) {
+                    drawn[entry.id] = image
+                }
+            }
+            guard !Task.isCancelled else { return }
+            icons = drawn
+        }
     }
 
     func app(serverID: String, tool: String) -> MCPEntrypoint? {
@@ -61,6 +81,8 @@ final class MCPAppStore {
     }
 
     func reset() {
+        iconDrawing?.cancel()
+        iconDrawing = nil
         for host in hosts.values {
             host.close()
         }

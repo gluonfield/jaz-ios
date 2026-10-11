@@ -226,13 +226,15 @@ final class ConnectionStoreTests: XCTestCase {
         }
     }
 
-    func testOfflineReconnectPreservesCredentialAndRetriesWithoutPairing() async throws {
+    func testSavedCredentialOpensAppAndStaysOpenOffline() async throws {
         let target = freshTarget()
         settings.setToken("saved-device", for: target)
         settings.setBaseURL(target)
         var offline = true
+        var attempts = 0
         var registrations = 0
         ConnectionURLProtocol.handler = { request in
+            attempts += 1
             if request.httpMethod == "POST" {
                 registrations += 1
             }
@@ -244,14 +246,17 @@ final class ConnectionStoreTests: XCTestCase {
         }
         let store = makeStore()
         defer { store.signOut() }
-        try await waitUntil {
-            if case .failed = store.status {
-                    return true
-                }
-            return false
-        }
+        XCTAssertEqual(store.status, .connected)
+        XCTAssertNotNil(store.repository)
+        try await waitUntil { attempts > 0 }
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(store.status, .connected)
+        XCTAssertNotNil(store.repository)
         XCTAssertEqual(settings.token(for: target), "saved-device")
         await store.connect(rawURL: target)
+        guard case .failed = store.status else {
+            return XCTFail("Connecting by hand while offline should fail")
+        }
         XCTAssertEqual(settings.token(for: target), "saved-device")
         XCTAssertEqual(registrations, 0)
         offline = false
@@ -297,26 +302,36 @@ final class ConnectionStoreTests: XCTestCase {
         XCTAssertEqual(registrations, 1)
     }
 
-    func testOnlyAuthRejectionDeletesSavedCredential() async throws {
+    func testOnlyAuthRejectionClosesAppAndDeletesSavedCredential() async throws {
         for status in [401, 403, 500] {
             let target = freshTarget()
             settings.setToken("saved-device", for: target)
             settings.setBaseURL(target)
+            var checked = false
             ConnectionURLProtocol.handler = { request in
                 if request.url!.path == "/v1/auth/check" {
+                    checked = true
                     return (status, #"{"error":"auth check failed"}"#)
                 }
                 return self.verifiedReply(request)
             }
             let store = makeStore()
             defer { store.signOut() }
-            try await waitUntil {
-                if case .failed = store.status {
-                    return true
+            if status == 500 {
+                try await waitUntil { checked }
+                try await Task.sleep(for: .milliseconds(150))
+                XCTAssertEqual(store.status, .connected)
+                XCTAssertEqual(settings.token(for: target), "saved-device")
+            } else {
+                try await waitUntil {
+                    if case .failed = store.status {
+                        return true
+                    }
+                    return false
                 }
-                return false
+                XCTAssertNil(store.repository)
+                XCTAssertEqual(settings.token(for: target), "")
             }
-            XCTAssertEqual(settings.token(for: target), status == 500 ? "saved-device" : "")
             store.signOut()
         }
     }

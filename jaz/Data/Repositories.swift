@@ -439,6 +439,67 @@ final class InMemoryThreadCache: ThreadCache {
     }
 }
 
+/// Keeps the thread list on disk, so the app opens on the list it last showed
+/// while the first refresh is in flight. Thread details stay in memory.
+final class StoredThreadCache: ThreadCache {
+    private struct Snapshot: Codable {
+        var server: String
+        var sessions: [JazSession]
+    }
+
+    private let file: URL
+    private let server: () -> String?
+    private let writes = DispatchQueue(label: "jaz.thread-cache", qos: .utility)
+    private var cachedSessions: [JazSession] = []
+    private var details: [String: ThreadDetail] = [:]
+
+    /// `server` names the backend whose list is current; a list saved for
+    /// another server is never shown.
+    init(file: URL, server: @escaping () -> String?) {
+        self.file = file
+        self.server = server
+        if let data = try? Data(contentsOf: file),
+           let snapshot = try? JSONDecoder().decode(Snapshot.self, from: data),
+           snapshot.server == server() {
+            cachedSessions = snapshot.sessions
+        }
+    }
+
+    func sessions() -> [JazSession] {
+        cachedSessions
+    }
+
+    func setSessions(_ sessions: [JazSession]) {
+        guard sessions != cachedSessions else { return }
+        cachedSessions = sessions
+        guard let server = server(),
+              let data = try? JSONEncoder().encode(Snapshot(server: server, sessions: sessions)) else {
+            return
+        }
+        let file = file
+        writes.async {
+            try? data.write(to: file, options: .atomic)
+        }
+    }
+
+    func detail(for sessionID: String) -> ThreadDetail? {
+        details[sessionID]
+    }
+
+    func setDetail(_ detail: ThreadDetail, for sessionID: String) {
+        details[sessionID] = detail
+    }
+
+    func clear() {
+        cachedSessions = []
+        details = [:]
+        let file = file
+        writes.async {
+            try? FileManager.default.removeItem(at: file)
+        }
+    }
+}
+
 nonisolated struct ThreadDetail: Hashable, Sendable {
     var session: JazSession
     var messages: [ChatMessage]
