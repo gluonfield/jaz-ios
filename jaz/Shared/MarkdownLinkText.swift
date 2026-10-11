@@ -28,6 +28,20 @@ struct MarkdownLinkSegment {
     }
 }
 
+/// The icon before a web link or file reference, drawn alike by the flow
+/// layout and by selectable text. Lengths are fractions of the font size.
+enum LinkIconStyle {
+    /// A symbol glyph's size within the icon's square.
+    static let symbolScale: CGFloat = 0.82
+    /// How far the icon's bottom sits below the text baseline.
+    static let baselineDrop: CGFloat = 0.1
+    /// The gap between the icon and its label.
+    static let spacing: CGFloat = 0.24
+    static let cornerRadius: CGFloat = 2
+    static let borderOpacity: Double = 0.1
+    static let fileOpacity: Double = 0.66
+}
+
 struct MarkdownLinkText: View {
     var text: AttributedString
     var url: URL
@@ -35,19 +49,19 @@ struct MarkdownLinkText: View {
 
     var body: some View {
         Link(destination: url) {
-            HStack(alignment: .firstTextBaseline, spacing: fontSize * 0.24) {
+            HStack(alignment: .firstTextBaseline, spacing: fontSize * LinkIconStyle.spacing) {
                 Group {
                     if FileReferenceParser.reference(from: url) != nil {
                         Image(systemName: "doc.text")
-                            .font(.system(size: fontSize * 0.82))
-                            .foregroundStyle(JazTheme.primary.opacity(0.66))
+                            .font(.system(size: fontSize * LinkIconStyle.symbolScale))
+                            .foregroundStyle(JazTheme.primary.opacity(LinkIconStyle.fileOpacity))
                             .accessibilityHidden(true)
                     } else {
                         FaviconView(url: url, size: fontSize)
                     }
                 }
                 .alignmentGuide(.firstTextBaseline) { dimensions in
-                    dimensions[.bottom] - fontSize * 0.1
+                    dimensions[.bottom] - fontSize * LinkIconStyle.baselineDrop
                 }
                 Text(label)
                     .lineSpacing(4)

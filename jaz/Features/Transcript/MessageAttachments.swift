@@ -66,17 +66,14 @@ struct UserMessageView: View {
                     )
                 }
                 if !text.trimmed.isEmpty {
-                    SelectableText(
-                        text: MentionText.attributed(text, fontSize: 16, findHighlight: findHighlight),
-                        hugsContent: true
-                    )
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .background(
-                        RoundedRectangle(cornerRadius: JazTheme.radiusCard, style: .continuous)
-                            .fill(JazTheme.surface2)
-                    )
-                    .environment(\.messageText, text)
+                    SelectableText(text: MentionText.attributed(text, fontSize: 16, findHighlight: findHighlight))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .background(
+                            RoundedRectangle(cornerRadius: JazTheme.radiusCard, style: .continuous)
+                                .fill(JazTheme.surface2)
+                        )
+                        .environment(\.messageText, text)
                 }
             }
         }

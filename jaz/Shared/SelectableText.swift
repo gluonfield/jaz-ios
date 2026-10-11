@@ -9,20 +9,17 @@ extension EnvironmentValues {
 
 /// Transcript text the reader selects in place, as in Safari or the Claude
 /// and ChatGPT apps: a long press selects a word with handles to extend, and
-/// the edit menu copies, shares or looks it up. Links open through the
-/// transcript's handler, or the surrounding `openURL` action as a SwiftUI
-/// link would; web links and files keep their icon.
+/// the edit menu copies, shares or looks it up. Links go to the surrounding
+/// `openURL` action, as a SwiftUI link's do, and web links and files keep
+/// their icon. It takes the width its lines need.
 struct SelectableText: UIViewRepresentable {
     var text: AttributedString
     var lineSpacing: CGFloat = 4
     var alignment: TextAlignment = .leading
-    /// Takes only the width its lines need, as a message bubble does.
-    var hugsContent = false
-    var openURL: (URL) -> Bool = { _ in false }
 
     @Environment(\.messageText) private var messageText
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.openURL) private var environmentOpenURL
+    @Environment(\.openURL) private var openURL
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
@@ -44,11 +41,7 @@ struct SelectableText: UIViewRepresentable {
 
     func updateUIView(_ view: UITextView, context: Context) {
         let coordinator = context.coordinator
-        coordinator.openURL = { [openURL, environmentOpenURL] url in
-            if !openURL(url) {
-                environmentOpenURL(url)
-            }
-        }
+        coordinator.openURL = openURL
         coordinator.messageText = messageText
         coordinator.render(
             Coordinator.Content(text: text, lineSpacing: lineSpacing, alignment: alignment, colorScheme: colorScheme),
@@ -56,19 +49,18 @@ struct SelectableText: UIViewRepresentable {
         )
     }
 
+    /// Any width between the longest line and the width offered breaks the
+    /// lines in the same places, so the text takes its longest line's width;
+    /// the extra point absorbs rounding between the two measurements.
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
-        let available = proposal.width ?? .greatestFiniteMagnitude
-        guard available > 0 else { return nil }
-        let bounds = CGSize(width: available, height: .greatestFiniteMagnitude)
-        var width = available
-        if hugsContent || !available.isFinite {
-            let used = uiView.attributedText.boundingRect(
-                with: bounds,
-                options: [.usesLineFragmentOrigin, .usesFontLeading],
-                context: nil
-            ).width
-            width = min(available, ceil(used))
-        }
+        let limit = proposal.width ?? .greatestFiniteMagnitude
+        guard limit > 0 else { return nil }
+        let longestLine = uiView.attributedText.boundingRect(
+            with: CGSize(width: limit, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            context: nil
+        ).width
+        let width = min(limit, ceil(longestLine) + 1)
         let height = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
         return CGSize(width: width, height: ceil(height))
     }
@@ -81,7 +73,7 @@ struct SelectableText: UIViewRepresentable {
             var colorScheme: ColorScheme
         }
 
-        var openURL: (URL) -> Void = { _ in }
+        var openURL = OpenURLAction { _ in .systemAction }
         var messageText: String?
         private var content: Content?
         private weak var view: UITextView?
@@ -148,10 +140,10 @@ private final class TranscriptTextView: UITextView {
     }
 }
 
-/// Draws the transcript's styled text for UIKit: the fonts its styles carry,
-/// its colours, and an icon before each web link or file reference.
+/// Draws the transcript's styled text for UIKit: the fonts and colours its
+/// styles carry, and an icon before each web link or file reference.
 enum SelectableTextRendering {
-    /// Marks a link icon and the space after it, which copying leaves out.
+    /// Marks a link icon and the gap after it, which copying leaves out.
     private static let linkIconKey = NSAttributedString.Key("jaz.linkIcon")
 
     static func plainText(_ text: NSAttributedString) -> String {
@@ -169,7 +161,7 @@ enum SelectableTextRendering {
         lineSpacing: CGFloat,
         alignment: TextAlignment,
         traits: UITraitCollection,
-        missingFavicon: (URL) -> Void = { _ in }
+        missingFavicon: (URL) -> Void
     ) -> NSAttributedString {
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = lineSpacing
@@ -179,60 +171,68 @@ enum SelectableTextRendering {
         case .trailing: .right
         }
         let result = NSMutableAttributedString()
-        var previousLink: URL?
-        var previousSourcePosition: AttributedString.MarkdownSourcePosition?
-        for run in text.runs {
-            let font = run.uiKit.font ?? JazFont.uiFont(16)
-            var attributes: [NSAttributedString.Key: Any] = [
-                .font: font,
-                .paragraphStyle: paragraph,
-                .foregroundColor: resolved(run.swiftUI.foregroundColor ?? JazTheme.ink, traits),
-            ]
-            if let background = run.swiftUI.backgroundColor {
-                attributes[.backgroundColor] = resolved(background, traits)
-            }
-            if run.swiftUI.strikethroughStyle != nil {
-                attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
-            }
-            if let link = run.link {
-                attributes[.link] = link
-                let startsLink = link != previousLink || run.markdownSourcePosition != previousSourcePosition
-                if startsLink, MarkdownLinkSegment.isDecorated(link) {
-                    result.append(icon(for: link, font: font, traits: traits, attributes: attributes, missingFavicon: missingFavicon))
+        for segment in MarkdownLinkSegment.parse(text) {
+            for (index, run) in segment.text.runs.enumerated() {
+                let runAttributes = attributes(of: run, paragraph: paragraph, traits: traits)
+                if index == 0, let url = segment.url {
+                    result.append(icon(for: url, attributes: runAttributes, traits: traits, missingFavicon: missingFavicon))
                 }
+                result.append(NSAttributedString(string: String(segment.text[run.range].characters), attributes: runAttributes))
             }
-            previousLink = run.link
-            previousSourcePosition = run.markdownSourcePosition
-            result.append(NSAttributedString(string: String(text[run.range].characters), attributes: attributes))
         }
         return result
     }
 
-    /// The icon desktop and the transcript put before a link: the site's
-    /// favicon, a globe while it loads, or a document for a file.
+    private static func attributes(
+        of run: AttributedString.Runs.Run,
+        paragraph: NSParagraphStyle,
+        traits: UITraitCollection
+    ) -> [NSAttributedString.Key: Any] {
+        var attributes: [NSAttributedString.Key: Any] = [
+            .font: run.uiKit.font ?? JazFont.uiFont(16),
+            .paragraphStyle: paragraph,
+            .foregroundColor: resolved(run.swiftUI.foregroundColor ?? JazTheme.ink, traits),
+        ]
+        if let background = run.swiftUI.backgroundColor {
+            attributes[.backgroundColor] = resolved(background, traits)
+        }
+        if run.swiftUI.strikethroughStyle != nil {
+            attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
+        }
+        if let link = run.link {
+            attributes[.link] = link
+        }
+        return attributes
+    }
+
+    /// The site's favicon, a globe while it loads, or a document for a file,
+    /// followed by the gap before the label.
     private static func icon(
         for url: URL,
-        font: UIFont,
-        traits: UITraitCollection,
         attributes: [NSAttributedString.Key: Any],
+        traits: UITraitCollection,
         missingFavicon: (URL) -> Void
     ) -> NSAttributedString {
+        let font = attributes[.font] as? UIFont ?? JazFont.uiFont(16)
         let size = font.pointSize / JazFont.scale
+        let globe = symbol("globe", size: size, color: resolved(JazTheme.ink3, traits))
         let image: UIImage?
         if FileReferenceParser.reference(from: url) != nil {
-            image = symbol("doc.text", size: size, color: resolved(JazTheme.primary, traits).withAlphaComponent(0.66))
+            let color = resolved(JazTheme.primary, traits).withAlphaComponent(LinkIconStyle.fileOpacity)
+            image = symbol("doc.text", size: size, color: color)
         } else if let favicon = FaviconCache.shared.cachedImage(for: url) {
-            image = favicon.map { chip($0, size: size, traits: traits) }
-                ?? symbol("globe", size: size, color: resolved(JazTheme.ink3, traits))
+            image = favicon.map { chip($0, size: size, traits: traits) } ?? globe
         } else {
             missingFavicon(url)
-            image = symbol("globe", size: size, color: resolved(JazTheme.ink3, traits))
+            image = globe
         }
         guard let image else { return NSAttributedString() }
-        let attachment = NSTextAttachment(image: image)
-        attachment.bounds = CGRect(x: 0, y: -size * 0.1, width: size, height: size)
-        let icon = NSMutableAttributedString(attachment: attachment)
-        icon.append(NSAttributedString(string: "\u{2009}"))
+        let picture = NSTextAttachment(image: image)
+        picture.bounds = CGRect(x: 0, y: -size * LinkIconStyle.baselineDrop, width: size, height: size)
+        let gap = NSTextAttachment()
+        gap.bounds = CGRect(x: 0, y: 0, width: size * LinkIconStyle.spacing, height: 0)
+        let icon = NSMutableAttributedString(attachment: picture)
+        icon.append(NSAttributedString(attachment: gap))
         var iconAttributes = attributes
         iconAttributes[.backgroundColor] = nil
         iconAttributes[linkIconKey] = true
@@ -241,15 +241,16 @@ enum SelectableTextRendering {
     }
 
     private static func symbol(_ name: String, size: CGFloat, color: UIColor) -> UIImage? {
-        UIImage(systemName: name, withConfiguration: UIImage.SymbolConfiguration(pointSize: size * 0.82))?
+        UIImage(systemName: name, withConfiguration: UIImage.SymbolConfiguration(pointSize: size * LinkIconStyle.symbolScale))?
             .withTintColor(color, renderingMode: .alwaysOriginal)
     }
 
     private static func chip(_ favicon: UIImage, size: CGFloat, traits: UITraitCollection) -> UIImage {
-        let border = (traits.userInterfaceStyle == .dark ? UIColor.white : .black).withAlphaComponent(0.1)
+        let border = (traits.userInterfaceStyle == .dark ? UIColor.white : .black)
+            .withAlphaComponent(LinkIconStyle.borderOpacity)
         return UIGraphicsImageRenderer(size: CGSize(width: size, height: size)).image { _ in
             let rect = CGRect(x: 0, y: 0, width: size, height: size)
-            let shape = UIBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), cornerRadius: 2)
+            let shape = UIBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), cornerRadius: LinkIconStyle.cornerRadius)
             shape.addClip()
             favicon.draw(in: rect)
             border.setStroke()

@@ -132,8 +132,11 @@ private struct MarkdownProseText: View {
                 openURL: openURL
             )
         } else {
-            SelectableText(text: attributed, alignment: textAlignment, openURL: openURL)
+            SelectableText(text: attributed, alignment: textAlignment)
                 .frame(maxWidth: .infinity, alignment: frameAlignment)
+                .environment(\.openURL, OpenURLAction { url in
+                    openURL(url) ? .handled : .systemAction
+                })
         }
     }
 

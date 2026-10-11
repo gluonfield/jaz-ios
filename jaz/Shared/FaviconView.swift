@@ -15,14 +15,17 @@ struct FaviconView: View {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFit()
-                    .clipShape(RoundedRectangle(cornerRadius: 2))
+                    .clipShape(RoundedRectangle(cornerRadius: LinkIconStyle.cornerRadius))
                     .overlay {
-                        RoundedRectangle(cornerRadius: 2)
-                            .strokeBorder((colorScheme == .dark ? Color.white : .black).opacity(0.1), lineWidth: 1)
+                        RoundedRectangle(cornerRadius: LinkIconStyle.cornerRadius)
+                            .strokeBorder(
+                                (colorScheme == .dark ? Color.white : .black).opacity(LinkIconStyle.borderOpacity),
+                                lineWidth: 1
+                            )
                     }
             } else {
                 Image(systemName: "globe")
-                    .font(.system(size: size * 0.82))
+                    .font(.system(size: size * LinkIconStyle.symbolScale))
                     .foregroundStyle(JazTheme.ink3)
             }
         }

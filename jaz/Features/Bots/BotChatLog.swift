@@ -290,7 +290,7 @@ private struct BotMessageBubble: View {
     @ViewBuilder
     private var bubble: some View {
         if BotChatBuilder.isInlineMessage(text) {
-            SelectableText(text: MentionText.attributed(text, fontSize: 16), hugsContent: true)
+            SelectableText(text: MentionText.attributed(text, fontSize: 16))
         } else {
             BoundedMarkdownText(text: text, onOpenWebURL: onOpenURL)
         }
