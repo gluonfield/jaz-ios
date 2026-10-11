@@ -188,72 +188,41 @@ struct BotDetailsView: View {
     @ViewBuilder
     private func agentSection(_ bot: Bot) -> some View {
         let agent = bot.agent ?? ""
-        let models = availableModels(agent: agent)
-        let model = effectiveModel(bot, models: models)
-        let efforts = reasoningOptions(agent: agent, model: model, models: models)
+        let settings = sessionStore.agentSettings
+        let models = settings?.models(for: agent) ?? []
+        let chosenModel = bot.model?.trimmed ?? ""
+        let model = chosenModel.isEmpty ? settings?.defaultModel(for: agent) ?? "" : chosenModel
+        let efforts = settings?.reasoningAvailability(for: agent, model: model).options ?? []
+        let effort = bot.reasoningEffort ?? ""
         let locked = bot.isWorking || saving
         Section {
-            Menu {
-                ForEach(enabledAgents, id: \.self) { candidate in
-                    Button {
-                        if candidate != agent {
-                            pendingAgent = candidate
-                        }
-                    } label: {
-                        if candidate == agent {
-                            Label(agentName(candidate), systemImage: "checkmark")
-                        } else {
-                            Text(agentName(candidate))
-                        }
-                    }
+            Picker("Agent", selection: Binding(get: { agent }, set: { if $0 != agent { pendingAgent = $0 } })) {
+                ForEach(Self.choices(enabledAgents, current: agent), id: \.self) { value in
+                    Text(agentName(value)).tag(value)
                 }
-            } label: {
-                settingRow("Agent", value: agent.isEmpty ? "Default" : agentName(agent))
             }
             .disabled(locked || enabledAgents.isEmpty)
 
             if !models.isEmpty {
-                Menu {
-                    ForEach(models) { entry in
-                        Button {
-                            if entry.value != model {
-                                save(BotPatch(model: entry.value))
-                            }
-                        } label: {
-                            if entry.value == model {
-                                Label(entry.label, systemImage: "checkmark")
-                            } else {
-                                Text(entry.label)
-                            }
-                        }
+                Picker("Model", selection: Binding(get: { model }, set: { if $0 != model { save(BotPatch(model: $0)) } })) {
+                    if model.isEmpty {
+                        Text("Default").tag("")
                     }
-                } label: {
-                    settingRow("Model", value: NewChatModelCatalog.model(for: model, models: models)?.label ?? (model.isEmpty ? "Default" : model))
+                    ForEach(Self.choices(models.map(\.value), current: model), id: \.self) { value in
+                        Text(NewChatModelCatalog.model(for: value, models: models)?.label ?? value).tag(value)
+                    }
                 }
                 .disabled(locked)
             }
 
             if !efforts.isEmpty, !model.isEmpty {
-                let effort = bot.reasoningEffort ?? ""
-                Menu {
-                    ForEach(efforts, id: \.value) { option in
-                        Button {
-                            if option.value != effort {
-                                save(BotPatch(model: model, reasoningEffort: option.value))
-                            }
-                        } label: {
-                            if option.value == effort {
-                                Label(option.label, systemImage: "checkmark")
-                            } else {
-                                Text(option.label)
-                            }
-                        }
+                Picker("Reasoning", selection: Binding(get: { effort }, set: { if $0 != effort { save(BotPatch(model: model, reasoningEffort: $0)) } })) {
+                    if effort.isEmpty {
+                        Text("Default").tag("")
                     }
-                } label: {
-                    settingRow(
-                        "Reasoning",
-                        value: efforts.first { $0.value == effort }?.label ?? (effort.isEmpty ? "Default" : NewChatModelCatalog.reasoningLabel(for: effort))
-                    )
+                    ForEach(Self.choices(efforts.map(\.value), current: effort), id: \.self) { value in
+                        Text(efforts.first { $0.value == value }?.label ?? NewChatModelCatalog.reasoningLabel(for: value)).tag(value)
+                    }
                 }
                 .disabled(locked)
             }
@@ -267,20 +236,9 @@ struct BotDetailsView: View {
         .listRowBackground(JazTheme.surface)
     }
 
-    private func settingRow(_ title: String, value: String) -> some View {
-        HStack {
-            Text(title)
-                .foregroundStyle(JazTheme.ink)
-            Spacer()
-            Text(value)
-                .foregroundStyle(JazTheme.ink3)
-                .lineLimit(1)
-            Image(systemName: "chevron.up.chevron.down")
-                .font(.jazSystem(11, weight: .semibold))
-                .foregroundStyle(JazTheme.ink3)
-        }
-        .font(JazFont.ui(16))
-        .contentShape(Rectangle())
+    /// Picker options that always include the current value, so its row shows it.
+    private static func choices(_ values: [String], current: String) -> [String] {
+        current.isEmpty || values.contains(current) ? values : [current] + values
     }
 
     private var enabledAgents: [String] {
@@ -291,43 +249,19 @@ struct BotDetailsView: View {
         AgentCatalog.visual(for: agent).displayName
     }
 
-    private func availableModels(agent: String) -> [ModelCatalogEntry] {
-        guard !agent.isEmpty, let settings = sessionStore.agentSettings else { return [] }
-        return NewChatModelCatalog.models(
-            settings.acpOptions?[agent]?.models ?? [],
-            defaultModel: settings.acp[agent]?.model?.trimmed ?? ""
-        )
-    }
-
-    private func effectiveModel(_ bot: Bot, models: [ModelCatalogEntry]) -> String {
-        let chosen = bot.model?.trimmed ?? ""
-        if !chosen.isEmpty { return chosen }
-        guard let agent = bot.agent else { return "" }
-        return sessionStore.agentSettings?.acp[agent]?.model?.trimmed ?? ""
-    }
-
-    private func reasoningOptions(agent: String, model: String, models: [ModelCatalogEntry]) -> [ReasoningEffortOption] {
-        guard !agent.isEmpty else { return [] }
-        return NewChatModelCatalog.reasoningAvailability(
-            agentOptions: sessionStore.agentSettings?.acpOptions?[agent]?.reasoningEfforts ?? [],
-            model: model,
-            models: models
-        ).options
-    }
-
     // MARK: Routines
 
     private func routinesSection(_ bot: Bot) -> some View {
         Section("Routines") {
-            let routines = bots.routines[bot.id] ?? []
-            if routines.isEmpty {
-                Text(bots.loadedRoutines.contains(bot.id) ? "Ask \(bot.name) to schedule something." : "Loading…")
-                    .font(JazFont.ui(14))
-                    .foregroundStyle(JazTheme.ink3)
-            } else {
+            let routines = bots.routines[bot.id]
+            if let routines, !routines.isEmpty {
                 ForEach(routines) { routine in
                     routineRow(routine, botID: bot.id)
                 }
+            } else {
+                Text(routines == nil ? "Loading…" : "Ask \(bot.name) to schedule something.")
+                    .font(JazFont.ui(14))
+                    .foregroundStyle(JazTheme.ink3)
             }
         }
         .listRowBackground(JazTheme.surface)

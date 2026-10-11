@@ -66,10 +66,10 @@ struct MarkdownInlineContent {
         }
 
         for segment in MentionCodec.decode(source) {
-            if segment.mention != nil {
-                var mention = MentionTextStyle.attributedToken(segment.text, fontSize: fontSize, mention: segment.mention)
-                highlightCursor.apply(to: &mention)
-                append(.text(mention))
+            if let mention = segment.mention {
+                var token = MentionTextStyle.attributedToken(segment.text, mention: mention, fontSize: fontSize)
+                highlightCursor.apply(to: &token)
+                append(.text(token))
                 continue
             }
 

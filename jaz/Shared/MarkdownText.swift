@@ -151,8 +151,8 @@ private struct MarkdownProseText: View {
         var value = AttributedString()
 
         for segment in segments {
-            if segment.mention != nil {
-                value += MentionTextStyle.attributedToken(segment.text, fontSize: fontSize, mention: segment.mention)
+            if let mention = segment.mention {
+                value += MentionTextStyle.attributedToken(segment.text, mention: mention, fontSize: fontSize)
             } else {
                 value += proseAttributedString(segment.text)
             }

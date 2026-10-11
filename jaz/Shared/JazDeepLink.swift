@@ -10,9 +10,8 @@ enum JazDeepLink: Hashable, Sendable {
 
     static func parse(_ url: URL) -> JazDeepLink? {
         // A bot mention in chat links to `bot:<id>`.
-        if url.scheme?.lowercased() == "bot" {
-            let id = url.absoluteString.dropFirst("bot:".count)
-            return id.isEmpty ? nil : .bot(id: String(id))
+        if let id = BotDirectory.botID(fromTarget: url.absoluteString) {
+            return .bot(id: id)
         }
         guard url.scheme?.lowercased() == "jaz",
               let components = URLComponents(url: url, resolvingAgainstBaseURL: false)

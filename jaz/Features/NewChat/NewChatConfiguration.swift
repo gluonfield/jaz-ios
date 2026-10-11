@@ -44,7 +44,7 @@ final class NewChatConfiguration {
 
     var defaultModel: String {
         guard hasAgent else { return "" }
-        return settings?.acp[selectedAgent]?.model?.trimmed ?? ""
+        return settings?.defaultModel(for: selectedAgent) ?? ""
     }
 
     var effectiveModel: String {
@@ -53,8 +53,7 @@ final class NewChatConfiguration {
 
     var availableModels: [ModelCatalogEntry] {
         guard hasAgent else { return [] }
-        let catalog = settings?.acpOptions?[selectedAgent]?.models ?? []
-        return NewChatModelCatalog.models(catalog, defaultModel: defaultModel)
+        return settings?.models(for: selectedAgent) ?? []
     }
 
     var modelLabel: String {
@@ -65,17 +64,12 @@ final class NewChatConfiguration {
 
     var defaultReasoningEffort: String {
         guard hasAgent else { return "" }
-        return settings?.acp[selectedAgent]?.reasoningEffort?.trimmed ?? ""
+        return settings?.defaultReasoningEffort(for: selectedAgent) ?? ""
     }
 
     var reasoningAvailability: NewChatReasoningAvailability {
-        guard hasAgent else { return .ready([], defaultEffort: "") }
-        let agentOptions = settings?.acpOptions?[selectedAgent]?.reasoningEfforts ?? []
-        return NewChatModelCatalog.reasoningAvailability(
-            agentOptions: agentOptions,
-            model: effectiveModel,
-            models: availableModels
-        )
+        guard hasAgent, let settings else { return .ready([], defaultEffort: "") }
+        return settings.reasoningAvailability(for: selectedAgent, model: effectiveModel)
     }
 
     var reasoningEffortOptions: [ReasoningEffortOption] {

@@ -392,6 +392,19 @@ final class RemoteSessionRepository: SessionRepository {
 
 struct EmptyBody: Encodable, Sendable {}
 
+extension SessionRepository {
+    /// Uploads files to a thread in order and seeds images so they show at once.
+    func uploadAttachments(_ attachments: [AttachmentUpload], sessionID: String) async throws -> [Attachment] {
+        var uploaded: [Attachment] = []
+        for attachment in attachments {
+            let result = try await uploadAttachment(sessionID: sessionID, attachment: attachment)
+            TranscriptImageStore.shared.seedUpload(attachment, as: result.id, sessionID: sessionID)
+            uploaded.append(result)
+        }
+        return uploaded
+    }
+}
+
 protocol ThreadCache {
     func sessions() -> [JazSession]
     func setSessions(_ sessions: [JazSession])

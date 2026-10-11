@@ -34,6 +34,8 @@ final class BotChatTests: XCTestCase {
             "A group wears its first two members' faces"
         )
         XCTAssertEqual(BotDirectory.plainPreview(try XCTUnwrap(bots[2].preview)), "Planner: Done, see @Researcher")
+        XCTAssertEqual(BotDirectory.mentionCandidates(for: bots[2], in: bots).map(\.id), ["bot-a", "bot-b"], "A group mentions its members")
+        XCTAssertEqual(BotDirectory.mentionCandidates(for: bots[0], in: bots).map(\.id), ["bot-b"], "A bot mentions the other bots")
     }
 
     func testChatShowsWhatPeopleTypedAndWhatBotsSentButNotTheirWork() throws {
@@ -93,10 +95,28 @@ final class BotChatTests: XCTestCase {
     }
 
     func testBotMessagesWithBlockMarkdownGetTheFullMarkdownRenderer() {
-        XCTAssertTrue(BotDirectory.isInlineMessage("Done, see **this** and [@Researcher](bot:bot-b)"))
-        XCTAssertFalse(BotDirectory.isInlineMessage("Today:\n- Invoice\n- Contract"))
-        XCTAssertFalse(BotDirectory.isInlineMessage("1. Read\n2. Reply"))
-        XCTAssertFalse(BotDirectory.isInlineMessage("```\ncode\n```"))
+        XCTAssertTrue(BotChatBuilder.isInlineMessage("Done, see **this** and [@Researcher](bot:bot-b)"))
+        XCTAssertFalse(BotChatBuilder.isInlineMessage("Today:\n- Invoice\n- Contract"))
+        XCTAssertFalse(BotChatBuilder.isInlineMessage("1. Read\n2. Reply"))
+        XCTAssertFalse(BotChatBuilder.isInlineMessage("```\ncode\n```"))
+    }
+
+    func testGroupMessagesRunBySpeakerAndATimeMarkFollowsAPause() throws {
+        let events = try decodeEvents(#"""
+        [
+         {"seq":1,"session_id":"g","type":"room_message","at":"2026-10-11T09:00:00Z","room_message":{"speaker":"user","name":"You","text":"Plan the launch"}},
+         {"seq":2,"session_id":"g","type":"room_message","at":"2026-10-11T09:01:00Z","room_message":{"speaker":"bot","bot_id":"a","name":"Planner","text":"On it"}},
+         {"seq":3,"session_id":"g","type":"room_message","at":"2026-10-11T09:02:00Z","room_message":{"speaker":"bot","bot_id":"a","name":"Planner","text":"Draft ready"}},
+         {"seq":4,"session_id":"g","type":"room_message","at":"2026-10-11T09:03:00Z","room_message":{"speaker":"bot","bot_id":"b","name":"Research","text":"Numbers attached"}},
+         {"seq":5,"session_id":"g","type":"room_message","at":"2026-10-11T10:00:00Z","room_message":{"speaker":"bot","bot_id":"b","name":"Research","text":"Updated"}}
+        ]
+        """#)
+
+        let entries = BotChatBuilder.build(messages: [], events: events).entries
+
+        XCTAssertEqual(entries.map { $0.time != nil }, [true, false, false, false, true])
+        XCTAssertEqual(entries.map(\.startsRun), [true, true, false, true, true])
+        XCTAssertEqual(entries.map(\.endsRun), [true, false, true, true, true], "A time mark ends a speaker's run")
     }
 
     private func decodeEvents(_ json: String) throws -> [SessionEvent] {

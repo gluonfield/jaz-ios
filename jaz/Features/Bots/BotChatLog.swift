@@ -1,0 +1,386 @@
+import SwiftUI
+
+/// The chat log: entries in time order, then what is on its way and who is
+/// working.
+struct BotChatLogView: View {
+    let bot: Bot
+    var onOpenURL: (URL) -> Void
+    var onOpenRoutines: () -> Void
+    var onStarter: (String) -> Void
+
+    @Environment(BotStore.self) private var bots
+    @Environment(SessionStore.self) private var sessionStore
+    @Environment(StreamCoordinator.self) private var streams
+
+    var body: some View {
+        let detail = sessionStore.details[bot.id]
+        let log = BotChatBuilder.build(
+            messages: detail?.messages ?? [],
+            events: mergedEvents(detail?.events ?? [])
+        )
+        let inFlight = BotChatInFlight(bot: bot, log: log, bots: bots, sessions: sessionStore, streams: streams)
+
+        LazyVStack(alignment: .leading, spacing: 0) {
+            if let detail {
+                if detail.hasEarlier {
+                    earlierButton
+                }
+                if log.entries.isEmpty, inFlight.isEmpty {
+                    if bot.isGroup {
+                        TranscriptStatusLabel(text: "Say something to the group")
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 40)
+                    } else {
+                        BotWelcome(onPick: onStarter)
+                    }
+                }
+            } else if let error = sessionStore.detailErrors[bot.id] {
+                ErrorNotice(message: "Couldn't load this chat", context: error)
+            }
+            ForEach(log.entries) { entry in
+                BotChatEntryView(entry: entry, bot: bot, onOpenURL: onOpenURL, onOpenRoutines: onOpenRoutines)
+                    .id(entry.id)
+            }
+            BotChatInFlightView(inFlight: inFlight)
+        }
+        // Mentions and links in every bubble open here: a bot opens its chat.
+        .environment(\.openURL, OpenURLAction { url in
+            onOpenURL(url)
+            return .handled
+        })
+    }
+
+    private var earlierButton: some View {
+        Button {
+            Task { await sessionStore.loadEarlierMessages(id: bot.id) }
+        } label: {
+            Group {
+                if sessionStore.loadingEarlierMessages.contains(bot.id) {
+                    ProgressView()
+                } else {
+                    Text("Load earlier messages")
+                        .font(JazFont.ui(13, weight: .medium))
+                        .foregroundStyle(JazTheme.ink2)
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: 40)
+        }
+        .buttonStyle(.plain)
+        .padding(.bottom, 8)
+    }
+
+    /// History and live events as one list, without duplicates.
+    private func mergedEvents(_ history: [SessionEvent]) -> [SessionEvent] {
+        var events = history
+        for event in streams.events(for: bot.id) {
+            events = SessionEventLogic.merge(events, with: event)
+        }
+        return events
+    }
+}
+
+/// Messages on their way and who is working, below the log: a bot's own
+/// send is a live turn, a group's posts wait in the store.
+struct BotChatInFlight {
+    struct Outgoing: Identifiable {
+        var id: String
+        var text: String
+        var attachments: [MessageAttachmentItem]
+        /// The thread holding uploaded images; nil while they still upload.
+        var sessionID: String?
+    }
+
+    struct Worker: Identifiable {
+        var id: String
+        var avatar: BotAvatar
+        var text: String
+    }
+
+    var outgoing: [Outgoing] = []
+    var workers: [Worker] = []
+    var error: String?
+
+    var isEmpty: Bool {
+        outgoing.isEmpty && workers.isEmpty && error == nil
+    }
+
+    init(bot: Bot, log: BotChatLog, bots: BotStore, sessions: SessionStore, streams: StreamCoordinator) {
+        if bot.isGroup {
+            outgoing = (bots.pendingPosts[bot.id] ?? []).map { post in
+                Outgoing(
+                    id: post.id.uuidString,
+                    text: post.text,
+                    attachments: post.attachments.map {
+                        MessageAttachmentItem(live: LiveAttachment(id: $0.id, name: $0.name, mimeType: $0.mimeType, size: $0.size, uploading: true))
+                    }
+                )
+            }
+            workers = (bot.working ?? []).map { id in
+                let member = bots.bot(id)
+                return Worker(id: id, avatar: member?.avatar ?? .missing, text: "\(member?.name ?? "A bot") is working…")
+            }
+            return
+        }
+        let detail = sessions.details[bot.id]
+        let live = streams.liveTurn(for: bot.id)
+        if let live, LiveTurnReconciler.matchingUserIndex(in: detail?.messages ?? [], liveTurn: live) == nil {
+            outgoing = [Outgoing(
+                id: "live",
+                text: live.user,
+                attachments: live.attachments.map(MessageAttachmentItem.init(live:)),
+                sessionID: bot.id
+            )]
+        }
+        error = live?.error
+        let policy = ChatRunPolicy.current(sessionID: bot.id, session: detail?.session, detail: detail, streams: streams)
+        // A failed send is not work, and a bot held on a question waits.
+        if error == nil, policy.showsCurrentWork, !log.waiting {
+            workers = [Worker(id: bot.id, avatar: bot.avatar, text: "\(bot.name) is \(log.doing ?? "working")…")]
+        }
+    }
+}
+
+private struct BotChatInFlightView: View {
+    let inFlight: BotChatInFlight
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(inFlight.outgoing) { message in
+                UserMessageView(text: message.text, attachments: message.attachments, sessionID: message.sessionID)
+            }
+            if let error = inFlight.error {
+                ErrorNotice(message: error)
+            }
+            ForEach(inFlight.workers) { worker in
+                HStack(spacing: 8) {
+                    BotFace(avatar: worker.avatar, size: 20, working: true)
+                    Text(worker.text)
+                        .font(JazFont.ui(13))
+                        .foregroundStyle(JazTheme.ink3)
+                        .lineLimit(1)
+                        .liveShimmer()
+                }
+                .accessibilityElement(children: .combine)
+            }
+        }
+        .padding(.top, 10)
+    }
+}
+
+private struct BotChatEntryView: View {
+    let entry: BotChatEntry
+    let bot: Bot
+    var onOpenURL: (URL) -> Void
+    var onOpenRoutines: () -> Void
+
+    @Environment(BotStore.self) private var bots
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if let time = entry.time {
+                Text(BotChatTime.string(time))
+                    .font(JazFont.ui(11, weight: .medium))
+                    .foregroundStyle(JazTheme.ink3)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 14)
+                    .padding(.bottom, 8)
+            }
+            content
+        }
+        .padding(.top, entry.startsRun && entry.time == nil ? 10 : 2)
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        switch entry.content {
+        case let .user(text, attachments):
+            UserMessageView(text: text, attachments: attachments, sessionID: bot.id, onOpenWebURL: onOpenURL)
+        case let .bot(botID, name, text):
+            BotMessageBubble(
+                speaker: botID.flatMap { bots.bot($0) },
+                name: name,
+                text: text,
+                entry: entry,
+                named: bot.isGroup,
+                onOpenURL: onOpenURL
+            )
+        case let .activity(activity):
+            BotActivityRow(activity: activity, onOpenRoutines: onOpenRoutines)
+                .padding(.vertical, 4)
+        case let .question(event, answer):
+            if let permission = event.permission {
+                PermissionCard(event: event, permission: permission, resolution: answer)
+                    .padding(.vertical, 4)
+            }
+        }
+    }
+}
+
+/// A bot's message on the left; in a group its name opens a run and its
+/// face closes it.
+private struct BotMessageBubble: View {
+    var speaker: Bot?
+    var name: String
+    var text: String
+    var entry: BotChatEntry
+    var named: Bool
+    var onOpenURL: (URL) -> Void
+
+    var body: some View {
+        HStack(alignment: .bottom, spacing: 8) {
+            if named {
+                Group {
+                    if entry.endsRun {
+                        BotFace(avatar: speaker?.avatar ?? .missing, size: 28)
+                    } else {
+                        Color.clear
+                    }
+                }
+                .frame(width: 28, height: 28)
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                if named && entry.startsRun {
+                    Text(name)
+                        .font(JazFont.ui(12, weight: .semibold))
+                        .foregroundStyle((speaker?.avatar.color ?? .gray).ink)
+                        .padding(.leading, 4)
+                }
+                bubble
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(
+                        RoundedRectangle(cornerRadius: JazTheme.radiusCard, style: .continuous)
+                            .fill(JazTheme.surface)
+                    )
+                    .messageContextMenu(text: text)
+            }
+            Spacer(minLength: userMessageLeadingGutter)
+        }
+    }
+
+    /// A short message hugs its text; block markdown takes the full renderer.
+    @ViewBuilder
+    private var bubble: some View {
+        if BotChatBuilder.isInlineMessage(text) {
+            MentionText(text: text, fontSize: 16)
+        } else {
+            BoundedMarkdownText(text: text, onOpenWebURL: onOpenURL)
+        }
+    }
+}
+
+private struct BotActivityRow: View {
+    var activity: BotChatActivity
+    var onOpenRoutines: () -> Void
+
+    var body: some View {
+        let line = HStack(spacing: 6) {
+            Image(systemName: symbol)
+                .font(.jazSystem(11, weight: .medium))
+            Text(text)
+                .font(JazFont.ui(12))
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
+        .foregroundStyle(JazTheme.ink3)
+        .padding(.horizontal, 8)
+        .frame(maxWidth: .infinity, minHeight: 24)
+
+        if case .createdRoutine = activity {
+            Button(action: onOpenRoutines) {
+                line
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Opens the bot's routines")
+        } else {
+            line
+        }
+    }
+
+    private var symbol: String {
+        switch activity {
+        case .messaged: "arrow.up.right"
+        case .messageFrom: "arrow.down.left"
+        case .inGroup: "person.2"
+        case .unreachable: "exclamationmark.circle"
+        case .switchedAgent: "arrow.left.arrow.right"
+        case .createdRoutine: "calendar.badge.plus"
+        }
+    }
+
+    private var text: String {
+        switch activity {
+        case let .messaged(label): "Messaged \(label)"
+        case let .messageFrom(label): "Message from \(label)"
+        case let .inGroup(label): "In \(label)"
+        case let .unreachable(label): "Couldn't reach \(label)"
+        case let .switchedAgent(agent): "Switched to \(AgentCatalog.visual(for: agent).displayName)"
+        case let .createdRoutine(name): "Created routine · \(name)"
+        }
+    }
+}
+
+/// Things a new bot can start on, for someone who does not know yet what to
+/// ask. They show only until the user says anything; picking one sends it.
+private struct BotWelcome: View {
+    var onPick: (String) -> Void
+
+    private static let starters = [
+        "Every morning, go through my inbox and tell me what needs me",
+        "Before each meeting, brief me on who I am meeting",
+        "Keep my CRM up to date from my email and chats",
+        "Research a topic for me and send me a summary",
+        "Remind me about follow-ups I owe people",
+    ]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Hi! What should I take care of? Pick one, or tell me in your own words.")
+                .font(JazFont.ui(16))
+                .foregroundStyle(JazTheme.ink)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(
+                    RoundedRectangle(cornerRadius: JazTheme.radiusCard, style: .continuous)
+                        .fill(JazTheme.surface)
+                )
+                .padding(.trailing, userMessageLeadingGutter)
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Self.starters, id: \.self) { starter in
+                    Button {
+                        onPick(starter)
+                    } label: {
+                        Text(starter)
+                            .font(JazFont.ui(15))
+                            .foregroundStyle(JazTheme.ink)
+                            .multilineTextAlignment(.leading)
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            .padding(.horizontal, 12)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(PressableButtonStyle())
+                }
+            }
+            .padding(4)
+            .background(
+                RoundedRectangle(cornerRadius: JazTheme.radiusCard, style: .continuous)
+                    .fill(JazTheme.surface)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: JazTheme.radiusCard, style: .continuous)
+                    .strokeBorder(JazTheme.border, lineWidth: 0.5)
+            )
+        }
+        .padding(.top, 8)
+    }
+}
+
+enum BotChatTime {
+    /// The time today, otherwise the date and time.
+    static func string(_ date: Date, now: Date = .now) -> String {
+        if Calendar.current.isDate(date, inSameDayAs: now) {
+            return date.formatted(date: .omitted, time: .shortened)
+        }
+        return date.formatted(.dateTime.month(.abbreviated).day().hour().minute())
+    }
+}

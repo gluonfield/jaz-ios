@@ -98,14 +98,15 @@ struct ChatComposer: View {
     @ViewBuilder
     private var mentionSuggestions: some View {
         if let trigger = activeMentionTrigger {
+            let panel = mentionPanel(for: trigger)
             MentionSuggestionPanel(
-                title: messaging != nil ? "Bots" : trigger.sigil == "$" ? "Skills" : "Files",
-                systemImage: trigger.sigil == "$" ? "sparkles" : "at",
-                loading: messaging != nil ? false : trigger.sigil == "$" ? skillCatalog.isLoading : fileMentionLoading,
-                error: messaging != nil ? nil : trigger.sigil == "$" ? skillCatalog.error : fileMentionError,
-                truncated: messaging == nil && trigger.sigil == "@" && currentFileIndex?.truncated == true,
-                emptyText: messaging != nil ? "No matching bots" : trigger.sigil == "$" ? "No matching skills" : "No matching files",
-                suggestions: mentionSuggestionItems,
+                title: panel.title,
+                systemImage: panel.systemImage,
+                loading: panel.loading,
+                error: panel.error,
+                truncated: panel.truncated,
+                emptyText: panel.emptyText,
+                suggestions: panel.suggestions,
                 onSelect: insertMention,
                 onDismiss: {
                     dismissedMentionStart = activeMentionTrigger?.startOffset
@@ -145,7 +146,7 @@ struct ChatComposer: View {
                     } label: {
                         Label("Attach image", systemImage: "photo")
                     }
-                    if planAvailable && messaging == nil {
+                    if offersPlan {
                         Toggle(isOn: $planRequested) {
                             Label("Plan mode", systemImage: "list.bullet.clipboard")
                         }
@@ -248,6 +249,11 @@ struct ChatComposer: View {
         running && messaging == nil
     }
 
+    /// Plan mode belongs to agent threads; a bot or group is messaged.
+    private var offersPlan: Bool {
+        planAvailable && messaging == nil
+    }
+
     private var effectiveDraftKey: String {
         draftKey ?? sessionID
     }
@@ -283,19 +289,36 @@ struct ChatComposer: View {
         return workspaceFiles.errors[normalizedFileRoot]
     }
 
-    private var mentionSuggestionItems: [ComposerMentionSuggestion] {
-        guard let trigger = activeMentionTrigger else { return [] }
-        switch trigger.sigil {
-        case "$":
-            return skillSuggestions(for: trigger)
-        case "@":
-            if let messaging {
-                return ComposerMentionSuggester.botSuggestions(bots: messaging.bots, trigger: trigger)
-            }
-            return fileSuggestions(for: trigger)
-        default:
-            return []
+    /// What the active @ or $ suggests: bots in a messaging chat, otherwise
+    /// skills or workspace files.
+    private func mentionPanel(for trigger: ActiveMentionTrigger) -> MentionPanelContent {
+        if let messaging {
+            return MentionPanelContent(
+                title: "Bots",
+                systemImage: "at",
+                emptyText: "No matching bots",
+                suggestions: ComposerMentionSuggester.botSuggestions(bots: messaging.bots, trigger: trigger)
+            )
         }
+        if trigger.sigil == "$" {
+            return MentionPanelContent(
+                title: "Skills",
+                systemImage: "sparkles",
+                emptyText: "No matching skills",
+                suggestions: skillSuggestions(for: trigger),
+                loading: skillCatalog.isLoading,
+                error: skillCatalog.error
+            )
+        }
+        return MentionPanelContent(
+            title: "Files",
+            systemImage: "at",
+            emptyText: "No matching files",
+            suggestions: fileSuggestions(for: trigger),
+            loading: fileMentionLoading,
+            error: fileMentionError,
+            truncated: currentFileIndex?.truncated == true
+        )
     }
 
     private func skillSuggestions(for trigger: ActiveMentionTrigger) -> [ComposerMentionSuggestion] {
@@ -391,7 +414,7 @@ struct ChatComposer: View {
         let outgoingAttachments = attachments
         guard !outgoing.isEmpty || !outgoingAttachments.isEmpty else { return }
         submissions += 1
-        onSend(outgoing, planAvailable && planRequested, outgoingAttachments)
+        onSend(outgoing, offersPlan && planRequested, outgoingAttachments)
         // Sending hands the screen back to the transcript.
         focused = false
         text = ""
@@ -413,6 +436,16 @@ struct ChatComposer: View {
             for: effectiveDraftKey
         )
     }
+}
+
+private struct MentionPanelContent {
+    var title: String
+    var systemImage: String
+    var emptyText: String
+    var suggestions: [ComposerMentionSuggestion]
+    var loading = false
+    var error: String?
+    var truncated = false
 }
 
 enum ComposerMentionKind: Hashable {
@@ -448,7 +481,7 @@ enum ComposerMentionSuggester {
                 match: match,
                 token: InlineMentionToken(
                     display: "@\(label)",
-                    expansion: MentionCodec.encode(sigil: "@", name: label, target: "bot:\(bot.id)")
+                    expansion: MentionCodec.encode(sigil: "@", name: label, target: BotDirectory.target(for: bot.id))
                 ),
                 avatar: bot.avatar
             )
@@ -729,7 +762,7 @@ struct MentionTokenChips: View {
                             .foregroundStyle(JazTheme.primary)
                             .frame(width: 14)
                         Text(token.display)
-                            .font(token.display.first == "@" && !token.expansion.contains("](bot:") ? JazFont.mono(11, weight: .medium) : JazFont.ui(11, weight: .medium))
+                            .font(token.display.first == "@" && !Self.namesBot(token) ? JazFont.mono(11, weight: .medium) : JazFont.ui(11, weight: .medium))
                             .foregroundStyle(JazTheme.ink)
                             .lineLimit(1)
                             .truncationMode(.middle)
@@ -754,6 +787,10 @@ struct MentionTokenChips: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+
+    private static func namesBot(_ token: InlineMentionToken) -> Bool {
+        MentionCodec.decode(token.expansion).first?.mention?.botID != nil
     }
 
     private func systemImage(for token: InlineMentionToken) -> String {

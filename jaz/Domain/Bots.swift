@@ -306,13 +306,22 @@ nonisolated enum BotDirectory {
             .replacingOccurrences(of: "`", with: "")
     }
 
-    /// A message with no block-level markdown fits a bubble sized to its text.
-    static func isInlineMessage(_ text: String) -> Bool {
-        if text.contains("$$") || text.contains("```") { return false }
-        let blockLine = #"^\s*(#{1,6}\s|[-*+]\s|>|\||\d+[.)]\s)"#
-        return !text.split(separator: "\n").contains { line in
-            line.range(of: blockLine, options: .regularExpression) != nil
+    /// A group mentions its members; a bot can mention any other bot.
+    static func mentionCandidates(for bot: Bot, in bots: [Bot]) -> [Bot] {
+        guard bot.isGroup else {
+            return bots.filter { !$0.isGroup && $0.id != bot.id }
         }
+        return (bot.members ?? []).compactMap { id in bots.first { $0.id == id } }
+    }
+
+    /// A mention links to a bot through this target, as on desktop.
+    static func target(for id: String) -> String {
+        "bot:\(id)"
+    }
+
+    static func botID(fromTarget target: String) -> String? {
+        guard target.hasPrefix("bot:"), target.count > 4 else { return nil }
+        return String(target.dropFirst(4))
     }
 
     /// The name as a mention label: brackets would end the markdown link early.
@@ -322,170 +331,5 @@ nonisolated enum BotDirectory {
             .replacingOccurrences(of: "]", with: "")
             .split(whereSeparator: \.isWhitespace)
             .joined(separator: " ")
-    }
-}
-
-// MARK: - A bot's chat
-
-nonisolated enum BotChatActivity: Hashable, Sendable {
-    case messaged(String)
-    case messageFrom(String)
-    case inGroup(String)
-    case unreachable(String)
-    case switchedAgent(String)
-    case createdRoutine(String)
-}
-
-struct BotChatEntry: Identifiable, Hashable, Sendable {
-    enum Content: Hashable, Sendable {
-        case user(text: String, attachments: [MessageAttachmentItem])
-        case bot(botID: String?, name: String, text: String)
-        case activity(BotChatActivity)
-        case question(event: SessionEvent, answer: ACPPermission?)
-    }
-
-    var id: String
-    var date: Date?
-    var content: Content
-}
-
-struct BotChatLog: Hashable, Sendable {
-    var entries: [BotChatEntry] = []
-    /// What the latest turn has the bot doing, when an activity started it.
-    var doing: String?
-    /// A bot held on the user's answer to its question is waiting, not working.
-    var waiting = false
-}
-
-// A bot's chat, read from its thread in one pass, as the desktop `botChat`:
-// what people typed, what bots sent with send_message, questions with their
-// answers, and activity rows. Narration, reasoning and tool calls stay private.
-enum BotChatBuilder {
-    /// A bot's turn opens when the person speaks to it or an activity, such as
-    /// a routine or another bot's message, starts work; messaging another bot
-    /// does not.
-    static func opensTurn(_ event: SessionEvent) -> Bool {
-        if event.roomMessage?.speaker == "user" { return true }
-        if let activity = event.botActivity { return activity.kind != "message_sent" }
-        return false
-    }
-
-    static func build(messages: [ChatMessage], events: [SessionEvent]) -> BotChatLog {
-        enum Item {
-            case message(ChatMessage)
-            case event(SessionEvent)
-        }
-        var items: [(date: Date?, index: Int, item: Item)] = []
-        for message in messages where message.role == "user" {
-            items.append((ISODate.parse(message.createdAt), items.count, .message(message)))
-        }
-        for event in events {
-            items.append((ISODate.parse(event.at), items.count, .event(event)))
-        }
-        items.sort { lhs, rhs in
-            let left = lhs.date ?? .distantPast
-            let right = rhs.date ?? .distantPast
-            if left != right { return left < right }
-            return lhs.index < rhs.index
-        }
-
-        var entries: [BotChatEntry] = []
-        var questionIndexes: [String: Int] = [:]
-        var answers: [String: ACPPermission] = [:]
-        var turnActivity: BotActivityEvent?
-
-        for (date, _, item) in items {
-            switch item {
-            case let .message(message):
-                entries.append(BotChatEntry(
-                    id: "message:\(message.seq)",
-                    date: date,
-                    content: .user(
-                        text: userText(message),
-                        attachments: message.blocks
-                            .filter { $0.type == "attachment" }
-                            .map(MessageAttachmentItem.init(block:))
-                    )
-                ))
-                turnActivity = nil
-            case let .event(event):
-                let key = "\(event.sessionID):\(event.seq.map(String.init) ?? event.at)"
-                if opensTurn(event) {
-                    turnActivity = event.botActivity
-                }
-                if let room = event.roomMessage {
-                    let content: BotChatEntry.Content = room.speaker == "user"
-                        ? .user(text: room.text, attachments: (room.attachments ?? []).map(MessageAttachmentItem.init(attachment:)))
-                        : .bot(botID: room.botID, name: room.name, text: room.text)
-                    entries.append(BotChatEntry(id: key, date: date, content: content))
-                } else if let activity = event.botActivity {
-                    let shown: BotChatActivity? = switch activity.kind {
-                    case "message_sent": .messaged(activity.label)
-                    case "message_received": .messageFrom(activity.label)
-                    case "unreachable": .unreachable(activity.label)
-                    default: nil
-                    }
-                    if let shown {
-                        entries.append(BotChatEntry(id: key, date: date, content: .activity(shown)))
-                    }
-                } else if event.type == "permission_request",
-                          let permission = event.permission,
-                          SessionEventLogic.hasPermissionSurface(permission) {
-                    // A question asked again replaces its card; the latest one is answered.
-                    if let index = questionIndexes[permission.id] {
-                        entries[index].content = .question(event: event, answer: nil)
-                    } else {
-                        questionIndexes[permission.id] = entries.count
-                        entries.append(BotChatEntry(
-                            id: "question:\(permission.id)",
-                            date: date,
-                            content: .question(event: event, answer: nil)
-                        ))
-                    }
-                } else if event.type == "permission_response", let permission = event.permission {
-                    answers[permission.id] = permission
-                } else if let created = event.loopCreated {
-                    entries.append(BotChatEntry(id: key, date: date, content: .activity(.createdRoutine(created.loopName))))
-                } else if event.type == "agent_switch" {
-                    entries.append(BotChatEntry(id: key, date: date, content: .activity(.switchedAgent(event.content ?? ""))))
-                }
-            }
-        }
-
-        var waiting = false
-        for (id, index) in questionIndexes {
-            guard case let .question(event, _) = entries[index].content else { continue }
-            entries[index].content = .question(event: event, answer: answers[id])
-            if !answers.keys.contains(id) {
-                waiting = true
-            }
-        }
-
-        let doing: String? = switch turnActivity?.kind {
-        case "message_received": "working on \(turnActivity?.label ?? "")'s message"
-        case "routine": "running \(turnActivity?.label ?? "")"
-        default: nil
-        }
-        return BotChatLog(entries: entries, doing: doing, waiting: waiting)
-    }
-
-    private static func userText(_ message: ChatMessage) -> String {
-        let blockText = message.blocks
-            .filter { $0.type == "text" }
-            .compactMap { $0.text?.trimmed }
-            .filter { !$0.isEmpty }
-            .joined(separator: "\n\n")
-        return blockText.isEmpty ? message.content : blockText
-    }
-}
-
-extension MessageAttachmentItem {
-    nonisolated init(attachment: Attachment) {
-        id = attachment.id
-        name = attachment.name
-        mimeType = attachment.mimeType
-        size = attachment.size
-        uri = attachment.uri
-        serverPath = attachment.serverPath
     }
 }

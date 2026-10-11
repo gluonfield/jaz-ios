@@ -107,15 +107,7 @@ struct AppShellView: View {
     }
 
     private func syncCompactPath(to route: NavigationStore.Route?) {
-        // A bot's chat sits above the Bots list, so going back returns there.
-        let next: [NavigationStore.Route] = switch route {
-        case let .bot(id):
-            [.bots, .bot(id)]
-        case let route?:
-            [route]
-        case nil:
-            []
-        }
+        let next = route?.stack ?? []
         if compactPath != next {
             compactPath = next
         }

@@ -420,7 +420,7 @@ final class SessionStore {
 
         let generation = queueGeneration
         do {
-            let uploaded = try await uploadAttachments(attachments, sessionID: sessionID, repository: repository)
+            let uploaded = try await repository.uploadAttachments(attachments, sessionID: sessionID)
             guard queueIsCurrent(generation, repository: repository) else {
                 return nil
             }
@@ -580,21 +580,6 @@ final class SessionStore {
         guard var detail = details[session.id] else { return }
         detail.session = session
         setDetail(detail, for: session.id)
-    }
-
-    private func uploadAttachments(
-        _ attachments: [AttachmentUpload],
-        sessionID: String,
-        repository: any SessionRepository
-    ) async throws -> [Attachment] {
-        guard !attachments.isEmpty else { return [] }
-        var uploaded: [Attachment] = []
-        for attachment in attachments {
-            let result = try await repository.uploadAttachment(sessionID: sessionID, attachment: attachment)
-            TranscriptImageStore.shared.seedUpload(attachment, as: result.id, sessionID: sessionID)
-            uploaded.append(result)
-        }
-        return uploaded
     }
 
     private func mutateQueue(sessionID: String, mutation: QueueMutationRequest) async -> String? {

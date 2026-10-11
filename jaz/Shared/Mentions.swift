@@ -4,6 +4,10 @@ struct Mention: Hashable, Sendable {
     var sigil: Character
     var name: String
     var target: String
+
+    var botID: String? {
+        BotDirectory.botID(fromTarget: target)
+    }
 }
 
 struct MentionSegment: Hashable, Sendable {
@@ -332,9 +336,9 @@ private extension String {
 }
 
 enum MentionTextStyle {
-    static func attributedToken(_ text: String, fontSize: CGFloat, mention: Mention? = nil) -> AttributedString {
+    static func attributedToken(_ text: String, mention: Mention, fontSize: CGFloat) -> AttributedString {
         var attributed = AttributedString(text)
-        if let mention, mention.target.hasPrefix("bot:") {
+        if mention.botID != nil {
             // A bot reads as a name and opens its chat.
             attributed.font = JazFont.ui(fontSize, weight: .semibold)
             attributed.link = URL(string: mention.target)
@@ -361,8 +365,8 @@ struct MentionText: View {
     private var rendered: AttributedString {
         var value = AttributedString()
         for segment in MentionCodec.decode(text) {
-            if segment.mention != nil {
-                value += MentionTextStyle.attributedToken(segment.text, fontSize: fontSize, mention: segment.mention)
+            if let mention = segment.mention {
+                value += MentionTextStyle.attributedToken(segment.text, mention: mention, fontSize: fontSize)
             } else {
                 value += MarkdownInlineStyle.attributedString(segment.text, fontSize: fontSize)
             }

@@ -126,3 +126,26 @@ enum NewChatModelCatalog {
         }
     }
 }
+
+extension AgentSettings {
+    func defaultModel(for agent: String) -> String {
+        acp[agent]?.model?.trimmed ?? ""
+    }
+
+    func defaultReasoningEffort(for agent: String) -> String {
+        acp[agent]?.reasoningEffort?.trimmed ?? ""
+    }
+
+    /// The agent's models, with its configured default listed.
+    func models(for agent: String) -> [ModelCatalogEntry] {
+        NewChatModelCatalog.models(acpOptions?[agent]?.models ?? [], defaultModel: defaultModel(for: agent))
+    }
+
+    func reasoningAvailability(for agent: String, model: String) -> NewChatReasoningAvailability {
+        NewChatModelCatalog.reasoningAvailability(
+            agentOptions: acpOptions?[agent]?.reasoningEfforts ?? [],
+            model: model,
+            models: models(for: agent)
+        )
+    }
+}

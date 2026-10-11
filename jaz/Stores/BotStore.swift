@@ -19,11 +19,9 @@ final class BotStore {
     private(set) var hasLoaded = false
     private(set) var isLoading = false
     private(set) var error: String?
+    /// Each bot's routines once loaded; a missing entry is still loading.
     private(set) var routines: [String: [BotRoutine]] = [:]
-    private(set) var loadedRoutines: Set<String> = []
     private(set) var pendingPosts: [String: [PendingGroupPost]] = [:]
-    /// A bot just created here, whose chat opens on its details to name it.
-    private var freshBotID: String?
     private var refreshInFlight = false
 
     init(connection: ConnectionStore, sessions: SessionStore, toasts: ToastStore) {
@@ -75,67 +73,40 @@ final class BotStore {
 
     /// Keeps faces and unread marks current: quickly while a bot works.
     func pollUntilCancelled() async {
-        while !Task.isCancelled {
-            let delay = bots.contains(where: \.isWorking) ? 3.0 : 15.0
-            do {
-                try await Task.sleep(for: .seconds(delay))
-            } catch {
-                return
-            }
-            await refresh()
-        }
+        await poll { self.bots.contains(where: \.isWorking) ? 3 : 15 }
     }
 
     /// An open chat polls every 2s, as the desktop's group chat does, so who
     /// is working stays current.
     func pollOpenChatUntilCancelled() async {
-        while !Task.isCancelled {
-            do {
-                try await Task.sleep(for: .seconds(2))
-            } catch {
-                return
-            }
-            await refresh()
-        }
+        await poll { 2 }
     }
 
     func createBot() async -> Bot? {
-        guard let repository = connection.repository else { return nil }
-        do {
-            let bot = try await repository.createBot(CreateBotRequest(name: "New bot", avatar: .random()))
-            bots.insert(bot, at: 0)
-            freshBotID = bot.id
-            return bot
-        } catch {
-            toasts.show("Couldn't create a bot: \(error.localizedDescription)", style: .danger)
-            return nil
-        }
+        guard let bot = await request("Couldn't create a bot", {
+            try await $0.createBot(CreateBotRequest(name: "New bot", avatar: .random()))
+        }) else { return nil }
+        bots.insert(bot, at: 0)
+        return bot
     }
 
     func createGroup(name: String, members: [String]) async -> Bot? {
-        guard let repository = connection.repository else { return nil }
-        do {
-            let group = try await repository.createBotGroup(CreateBotGroupRequest(name: name, members: members))
-            bots.insert(group, at: 0)
-            return group
-        } catch {
-            toasts.show("Couldn't create the group: \(error.localizedDescription)", style: .danger)
-            return nil
-        }
+        guard let group = await request("Couldn't create the group", {
+            try await $0.createBotGroup(CreateBotGroupRequest(name: name, members: members))
+        }) else { return nil }
+        bots.insert(group, at: 0)
+        return group
     }
 
     @discardableResult
     func update(_ id: String, _ patch: BotPatch) async -> Bool {
-        guard let repository = connection.repository else { return false }
-        do {
-            let updated = try await repository.updateBot(id: id, patch: patch)
-            replace(updated)
-            return true
-        } catch {
-            let name = bot(id)?.name ?? "the bot"
-            toasts.show("Couldn't update \(name): \(error.localizedDescription)", style: .danger)
-            return false
+        guard let updated = await request("Couldn't update \(name(of: id))", {
+            try await $0.updateBot(id: id, patch: patch)
+        }) else { return false }
+        if let index = bots.firstIndex(where: { $0.id == updated.id }) {
+            bots[index] = updated
         }
+        return true
     }
 
     func rename(_ id: String, to name: String) async {
@@ -145,40 +116,25 @@ final class BotStore {
     }
 
     func setPinned(_ id: String, pinned: Bool) async {
-        guard let repository = connection.repository else { return }
         let ids = BotDirectory.pinOrder(bots, setting: id, pinned: pinned)
-        applyPins(ids)
-        do {
-            try await repository.setBotPins(ids: ids)
-        } catch {
-            toasts.show("Couldn't update pins: \(error.localizedDescription)", style: .danger)
+        for index in bots.indices {
+            bots[index].pinned = ids.firstIndex(of: bots[index].id).map { $0 + 1 }
+        }
+        if await request("Couldn't update pins", { try await $0.setBotPins(ids: ids) }) == nil {
             await refresh()
         }
     }
 
     func delete(_ id: String) async -> Bool {
-        guard let repository = connection.repository else { return false }
-        do {
-            try await repository.deleteBot(id: id)
-            bots.removeAll { $0.id == id }
-            // The backend drops a deleted bot from every group it was in.
-            for index in bots.indices where bots[index].members?.contains(id) == true {
-                bots[index].members?.removeAll { $0 == id }
-            }
-            routines[id] = nil
-            loadedRoutines.remove(id)
-            return true
-        } catch {
-            let name = bot(id)?.name ?? "the bot"
-            toasts.show("Couldn't delete \(name): \(error.localizedDescription)", style: .danger)
+        guard await request("Couldn't delete \(name(of: id))", { try await $0.deleteBot(id: id) }) != nil else {
             return false
         }
-    }
-
-    /// Whether the chat opening for this bot should first ask for its name.
-    func takeFresh(_ id: String) -> Bool {
-        guard freshBotID == id else { return false }
-        freshBotID = nil
+        bots.removeAll { $0.id == id }
+        // The backend drops a deleted bot from every group it was in.
+        for index in bots.indices where bots[index].members?.contains(id) == true {
+            bots[index].members?.removeAll { $0 == id }
+        }
+        routines[id] = nil
         return true
     }
 
@@ -193,75 +149,46 @@ final class BotStore {
     /// Posts to a group: uploads the files to the group thread, then hands
     /// the post to the room, which routes it to the members it mentions.
     func postToGroup(_ groupID: String, text: String, attachments: [AttachmentUpload]) async {
-        guard let repository = connection.repository else { return }
         let post = PendingGroupPost(text: text, attachments: attachments)
         pendingPosts[groupID, default: []].append(post)
         defer {
             pendingPosts[groupID]?.removeAll { $0.id == post.id }
         }
-        do {
-            var attachmentIDs: [String] = []
-            for attachment in attachments {
-                let uploaded = try await repository.uploadAttachment(sessionID: groupID, attachment: attachment)
-                TranscriptImageStore.shared.seedUpload(attachment, as: uploaded.id, sessionID: groupID)
-                attachmentIDs.append(uploaded.id)
-            }
+        guard await request("Couldn't send", { repository in
+            let uploaded = try await repository.uploadAttachments(attachments, sessionID: groupID)
             try await repository.postGroupMessage(
                 groupID: groupID,
-                request: GroupMessageRequest(text: text, attachmentIDs: attachmentIDs)
+                request: GroupMessageRequest(text: text, attachmentIDs: uploaded.map(\.id))
             )
-            await sessions.loadThread(id: groupID, force: true)
-        } catch {
-            toasts.show("Couldn't send: \(error.localizedDescription)", style: .danger)
-        }
+        }) != nil else { return }
+        await sessions.loadThread(id: groupID, force: true)
     }
 
     // MARK: Routines
 
     func loadRoutines(botID: String) async {
-        guard let repository = connection.repository else { return }
-        do {
-            routines[botID] = try await repository.botRoutines(botID: botID)
-            loadedRoutines.insert(botID)
-        } catch {
-            toasts.show("Couldn't load routines: \(error.localizedDescription)", style: .danger)
+        if let loaded = await request("Couldn't load routines", { try await $0.botRoutines(botID: botID) }) {
+            routines[botID] = loaded
         }
     }
 
     func toggleRoutine(_ routine: BotRoutine, botID: String) async {
-        guard let repository = connection.repository else { return }
-        do {
-            let updated = try await repository.setRoutineStatus(
-                id: routine.id,
-                status: routine.isPaused ? "active" : "paused"
-            )
-            if let index = routines[botID]?.firstIndex(where: { $0.id == routine.id }) {
-                routines[botID]?[index] = updated
-            }
-        } catch {
-            toasts.show("Couldn't update \(routine.name): \(error.localizedDescription)", style: .danger)
-        }
+        let status = routine.isPaused ? "active" : "paused"
+        guard let updated = await request("Couldn't update \(routine.name)", {
+            try await $0.setRoutineStatus(id: routine.id, status: status)
+        }), let index = routines[botID]?.firstIndex(where: { $0.id == routine.id }) else { return }
+        routines[botID]?[index] = updated
     }
 
     func runRoutine(_ routine: BotRoutine, botID: String) async {
-        guard let repository = connection.repository else { return }
-        do {
-            try await repository.runRoutine(id: routine.id)
-            await loadRoutines(botID: botID)
-            await refresh()
-        } catch {
-            toasts.show("Couldn't run \(routine.name): \(error.localizedDescription)", style: .danger)
-        }
+        guard await request("Couldn't run \(routine.name)", { try await $0.runRoutine(id: routine.id) }) != nil else { return }
+        await loadRoutines(botID: botID)
+        await refresh()
     }
 
     func deleteRoutine(_ routine: BotRoutine, botID: String) async {
-        guard let repository = connection.repository else { return }
-        do {
-            try await repository.deleteRoutine(id: routine.id)
-            routines[botID]?.removeAll { $0.id == routine.id }
-        } catch {
-            toasts.show("Couldn't delete \(routine.name): \(error.localizedDescription)", style: .danger)
-        }
+        guard await request("Couldn't delete \(routine.name)", { try await $0.deleteRoutine(id: routine.id) }) != nil else { return }
+        routines[botID]?.removeAll { $0.id == routine.id }
     }
 
     func reset() {
@@ -270,22 +197,33 @@ final class BotStore {
         isLoading = false
         error = nil
         routines = [:]
-        loadedRoutines = []
         pendingPosts = [:]
-        freshBotID = nil
     }
 
-    private func replace(_ updated: Bot) {
-        if let index = bots.firstIndex(where: { $0.id == updated.id }) {
-            bots[index] = updated
-        } else {
-            bots.insert(updated, at: 0)
+    /// Runs one request against the backend; a failure shows as a toast and
+    /// returns nil.
+    private func request<T>(_ failure: String, _ body: (any SessionRepository) async throws -> T) async -> T? {
+        guard let repository = connection.repository else { return nil }
+        do {
+            return try await body(repository)
+        } catch {
+            toasts.show("\(failure): \(error.localizedDescription)", style: .danger)
+            return nil
         }
     }
 
-    private func applyPins(_ ids: [String]) {
-        for index in bots.indices {
-            bots[index].pinned = ids.firstIndex(of: bots[index].id).map { $0 + 1 }
+    private func poll(every interval: () -> Double) async {
+        while !Task.isCancelled {
+            do {
+                try await Task.sleep(for: .seconds(interval()))
+            } catch {
+                return
+            }
+            await refresh()
         }
+    }
+
+    private func name(of id: String) -> String {
+        bot(id)?.name ?? "the bot"
     }
 }

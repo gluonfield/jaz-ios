@@ -229,7 +229,7 @@ struct BotsView: View {
         creatingBot = true
         Task {
             if let bot = await bots.createBot() {
-                navigation.showBot(bot.id)
+                navigation.showBot(bot.id, naming: true)
             }
             creatingBot = false
         }

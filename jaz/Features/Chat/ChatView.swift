@@ -93,37 +93,8 @@ struct ChatView: View {
         return timelineEntryToDisplay(for: request) == nil
     }
 
-    private var livenessLastActivity: ParsedTimestamp? {
-        var latest = detail?.latestActivity
-        latest = ParsedTimestamp.latest(latest, streams.latestEventActivity(for: sessionID))
-        if let liveTurn {
-            latest = ParsedTimestamp.latest(
-                latest,
-                ParsedTimestamp(raw: ISODate.format(liveTurn.at), date: liveTurn.at)
-            )
-        }
-        return latest
-    }
-
-    private var livenessUpdatedAt: ParsedTimestamp? {
-        detail?.sessionUpdated ?? session.flatMap { ParsedTimestamp(raw: $0.updatedAt) }
-    }
-
-    private var locallyRunning: Bool {
-        streams.isStreaming(sessionID: sessionID) ||
-            streams.isCancelling(sessionID: sessionID) ||
-            liveTurn != nil
-    }
-
     private var runPolicy: ChatRunPolicy {
-        ChatRunPolicy.resolve(
-            locallyActive: locallyRunning,
-            sessionStatus: session?.status,
-            isACP: session?.isACP == true,
-            acpState: detail?.acpState,
-            updatedAt: livenessUpdatedAt?.date,
-            lastActivityAt: livenessLastActivity?.date
-        )
+        ChatRunPolicy.current(sessionID: sessionID, session: session, detail: detail, streams: streams)
     }
 
     private var cancelling: Bool {
@@ -706,7 +677,7 @@ struct ChatView: View {
             showsCurrentWork: runPolicy.showsCurrentWork
         )
         let livenessUpdatedAtDate = detail.sessionUpdated?.date ?? ISODate.parse(detail.session.updatedAt)
-        let livenessLastActivityDate = livenessLastActivity?.date
+        let livenessLastActivityDate = ChatRunPolicy.lastActivity(sessionID: sessionID, detail: detail, streams: streams)?.date
         let showsLivenessTail = grouped && runPolicy.showsCurrentWork && !(liveTurn != nil && renderSeparateLiveTurn) && session != nil
         let sessionError = detail.session.status == "error" ? detail.session.error : nil
         let continueErrorAction = continueFromErrorAction(timeline: timeline)
