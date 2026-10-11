@@ -17,6 +17,7 @@ final class AppServices {
     let navigation: NavigationStore
     let toasts: ToastStore
     let streams: StreamCoordinator
+    let bots: BotStore
 
     init() {
         let backendSettings = BackendSettings()
@@ -33,6 +34,7 @@ final class AppServices {
         let navigation = NavigationStore()
         let toasts = ToastStore()
         let streams = StreamCoordinator(connection: connection, sessionStore: sessions, toastStore: toasts)
+        let bots = BotStore(connection: connection, sessions: sessions, toasts: toasts)
 
         self.backendSettings = backendSettings
         self.preferences = preferences
@@ -47,6 +49,7 @@ final class AppServices {
         self.navigation = navigation
         self.toasts = toasts
         self.streams = streams
+        self.bots = bots
     }
 
     func signOut() {
@@ -58,6 +61,7 @@ final class AppServices {
         workspaceFiles.reset()
         skills.reset()
         apps.reset()
+        bots.reset()
         navigation.clear()
         connection.signOut()
     }

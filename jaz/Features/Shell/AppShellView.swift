@@ -5,6 +5,7 @@ struct AppShellView: View {
     @Environment(SessionStore.self) private var sessionStore
     @Environment(FeedStore.self) private var feedStore
     @Environment(MCPAppStore.self) private var apps
+    @Environment(BotStore.self) private var bots
     @Environment(NavigationStore.self) private var navigation
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
@@ -33,6 +34,10 @@ struct AppShellView: View {
         }
         .task {
             await apps.refresh()
+        }
+        .task {
+            await bots.refresh()
+            await bots.pollUntilCancelled()
         }
         .task {
             await feedStore.refresh()
@@ -92,13 +97,25 @@ struct AppShellView: View {
             ChatView(sessionID: id)
         case let .app(serverID, tool):
             MCPAppView(serverID: serverID, tool: tool)
+        case .bots:
+            BotsView()
+        case let .bot(id):
+            BotChatView(botID: id)
         case nil:
             EmptyThreadSelectionView()
         }
     }
 
     private func syncCompactPath(to route: NavigationStore.Route?) {
-        let next = route.map { [$0] } ?? []
+        // A bot's chat sits above the Bots list, so going back returns there.
+        let next: [NavigationStore.Route] = switch route {
+        case let .bot(id):
+            [.bots, .bot(id)]
+        case let route?:
+            [route]
+        case nil:
+            []
+        }
         if compactPath != next {
             compactPath = next
         }

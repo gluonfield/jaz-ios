@@ -18,6 +18,7 @@ struct jazApp: App {
                 .environment(services.navigation)
                 .environment(services.toasts)
                 .environment(services.streams)
+                .environment(services.bots)
                 .environment(services.preferences)
                 .tint(JazTheme.primary)
                 .font(JazFont.ui(15))

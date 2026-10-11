@@ -1,0 +1,330 @@
+import XCTest
+@testable import jaz
+
+/// The bot list as `GET /v1/bots` sends it: a pinned bot, a working bot whose
+/// face a newer backend drew as an unknown shape, and a group.
+private let botsFixture = #"""
+{"bots":[
+ {"id":"bot-a","kind":"bot","name":"Planner","avatar":{"shape":"blob","color":"teal"},"pinned":1,"unread":true,"status":"idle","preview":"Two emails need you today","updated_at":"2026-10-11T09:30:00Z","agent":"codex","model":"gpt-5","reasoning_effort":"medium"},
+ {"id":"bot-b","kind":"bot","name":"Researcher","avatar":{"shape":"star","color":"purple"},"unread":false,"status":"running","updated_at":"2026-10-11T10:00:00Z","agent":"claude"},
+ {"id":"group-1","kind":"group","name":"Discovery","avatar":{"shape":"hex","color":"purple"},"unread":false,"status":"idle","preview":"Planner: Done, see [@Researcher](bot:bot-b)","updated_at":"2026-10-11T10:05:00Z","members":["bot-a","bot-b"],"working":["bot-b"]}
+]}
+"""#
+
+@MainActor
+final class BotChatTests: XCTestCase {
+    func testBotListDecodesTheServerShapeAndOrdersPinsBeforeActivity() throws {
+        let bots = try XCTUnwrap(JSONDecoder().decode(BotsResponse.self, from: Data(botsFixture.utf8)).bots)
+
+        XCTAssertEqual(bots.map(\.id), ["bot-a", "bot-b", "group-1"])
+        XCTAssertEqual(bots[0].avatar, BotAvatar(shape: .blob, color: .teal))
+        XCTAssertEqual(bots[0].reasoningEffort, "medium")
+        XCTAssertEqual(bots[1].avatar.shape, .circle, "An unknown shape still draws a face")
+        XCTAssertTrue(bots[1].isWorking)
+        XCTAssertTrue(bots[2].isGroup)
+        XCTAssertTrue(bots[2].isWorking, "A group works while any member does")
+
+        XCTAssertEqual(BotDirectory.pinned(bots).map(\.id), ["bot-a"])
+        XCTAssertEqual(BotDirectory.unpinned(bots).map(\.id), ["group-1", "bot-b"])
+        XCTAssertEqual(BotDirectory.pinOrder(bots, setting: "group-1", pinned: true), ["bot-a", "group-1"])
+        XCTAssertEqual(BotDirectory.pinOrder(bots, setting: "bot-a", pinned: false), [])
+        XCTAssertEqual(
+            BotDirectory.avatars(for: bots[2], in: bots),
+            [bots[0].avatar, bots[1].avatar],
+            "A group wears its first two members' faces"
+        )
+        XCTAssertEqual(BotDirectory.plainPreview(try XCTUnwrap(bots[2].preview)), "Planner: Done, see @Researcher")
+    }
+
+    func testChatShowsWhatPeopleTypedAndWhatBotsSentButNotTheirWork() throws {
+        let messages = [
+            ChatMessage(seq: 1, role: "user", content: "", blocks: [
+                MessageBlock(type: "text", text: "Check my inbox"),
+                MessageBlock(type: "attachment", id: "att-1", name: "notes.pdf", mimeType: "application/pdf", size: 12),
+            ], createdAt: "2026-10-11T09:00:00Z"),
+            ChatMessage(seq: 2, role: "assistant", content: "Private scratchpad", blocks: [], createdAt: "2026-10-11T09:00:05Z"),
+        ]
+        let events = try decodeEvents(#"""
+        [
+         {"seq":1,"session_id":"bot-a","type":"acp_message","at":"2026-10-11T09:00:02Z","content":"Looking at Gmail…"},
+         {"seq":2,"session_id":"bot-a","type":"room_message","at":"2026-10-11T09:00:04Z","room_message":{"speaker":"bot","bot_id":"bot-a","name":"Planner","text":"Two emails need you"}},
+         {"seq":3,"session_id":"bot-a","type":"bot_activity","at":"2026-10-11T09:00:06Z","bot_activity":{"kind":"message_sent","label":"Researcher"}},
+         {"seq":4,"session_id":"bot-a","type":"permission_request","at":"2026-10-11T09:00:07Z","permission":{"id":"q1","title":"Which one first?","options":[{"id":"a","name":"Invoice"}]}},
+         {"seq":5,"session_id":"bot-a","type":"permission_response","at":"2026-10-11T09:00:08Z","permission":{"id":"q1","status":"selected","selected_option_id":"a"}},
+         {"seq":6,"session_id":"bot-a","type":"loop_created","at":"2026-10-11T09:00:09Z","loop_created":{"loop_name":"Morning inbox"}},
+         {"seq":7,"session_id":"bot-a","type":"agent_switch","at":"2026-10-11T09:00:10Z","content":"claude"},
+         {"seq":8,"session_id":"bot-a","type":"bot_activity","at":"2026-10-11T09:30:00Z","bot_activity":{"kind":"routine","label":"Morning inbox"}}
+        ]
+        """#)
+
+        let log = BotChatBuilder.build(messages: messages, events: events)
+
+        XCTAssertEqual(log.entries.count, 6)
+        guard case let .user(text, attachments) = log.entries[0].content else {
+            return XCTFail("The person's message comes first")
+        }
+        XCTAssertEqual(text, "Check my inbox")
+        XCTAssertEqual(attachments.map(\.name), ["notes.pdf"])
+        XCTAssertEqual(log.entries[1].content, .bot(botID: "bot-a", name: "Planner", text: "Two emails need you"))
+        XCTAssertEqual(log.entries[2].content, .activity(.messaged("Researcher")))
+        guard case let .question(_, answer) = log.entries[3].content else {
+            return XCTFail("The bot's question shows as a card")
+        }
+        XCTAssertEqual(answer?.selectedOptionID, "a")
+        XCTAssertEqual(log.entries[4].content, .activity(.createdRoutine("Morning inbox")))
+        XCTAssertEqual(log.entries[5].content, .activity(.switchedAgent("claude")))
+        XCTAssertFalse(log.waiting, "An answered question does not hold the bot")
+        XCTAssertEqual(log.doing, "running Morning inbox", "A routine opened the latest turn")
+    }
+
+    func testUnansweredQuestionHoldsTheBotAndAnotherBotsMessageNamesItsWork() throws {
+        let events = try decodeEvents(#"""
+        [
+         {"seq":1,"session_id":"bot-b","type":"bot_activity","at":"2026-10-11T09:00:00Z","bot_activity":{"kind":"message_received","label":"Planner"}},
+         {"seq":2,"session_id":"bot-b","type":"permission_request","at":"2026-10-11T09:00:01Z","permission":{"id":"q2","questions":[{"id":"x","question":"Which market?"}]}}
+        ]
+        """#)
+
+        let log = BotChatBuilder.build(messages: [], events: events)
+
+        XCTAssertEqual(log.entries.first?.content, .activity(.messageFrom("Planner")))
+        XCTAssertTrue(log.waiting)
+        XCTAssertEqual(log.doing, "working on Planner's message")
+    }
+
+    func testBotMessagesWithBlockMarkdownGetTheFullMarkdownRenderer() {
+        XCTAssertTrue(BotDirectory.isInlineMessage("Done, see **this** and [@Researcher](bot:bot-b)"))
+        XCTAssertFalse(BotDirectory.isInlineMessage("Today:\n- Invoice\n- Contract"))
+        XCTAssertFalse(BotDirectory.isInlineMessage("1. Read\n2. Reply"))
+        XCTAssertFalse(BotDirectory.isInlineMessage("```\ncode\n```"))
+    }
+
+    private func decodeEvents(_ json: String) throws -> [SessionEvent] {
+        try JSONDecoder().decode([SessionEvent].self, from: Data(json.utf8))
+    }
+}
+
+@MainActor
+final class BotMentionTests: XCTestCase {
+    func testMentioningABotSendsALinkTheRoomRoutesAndTheAppOpens() throws {
+        let bots = try XCTUnwrap(JSONDecoder().decode(BotsResponse.self, from: Data(botsFixture.utf8)).bots)
+        var renamed = bots[1]
+        renamed.name = "Re[search]  Bot"
+        let trigger = try XCTUnwrap(MentionCodec.activeTrigger(atEndOf: "ask @re", allowedSigils: ["@"]))
+
+        let suggestions = ComposerMentionSuggester.botSuggestions(bots: [bots[0], renamed], trigger: trigger)
+
+        XCTAssertEqual(suggestions.map(\.label), ["Research Bot"])
+        let token = try XCTUnwrap(suggestions.first?.token)
+        let text = MentionCodec.insert(token, into: "ask @re", replacing: trigger)
+        let sent = MentionCodec.expandMentions(in: text, insertedTokens: [token.display: token], fileIndex: nil)
+        XCTAssertEqual(sent.trimmed, "ask [@Research Bot](bot:bot-b)")
+
+        let link = try XCTUnwrap(URL(string: "bot:bot-b"))
+        let navigation = NavigationStore()
+        navigation.open(try XCTUnwrap(JazDeepLink.parse(link)))
+        XCTAssertEqual(navigation.route, .bot("bot-b"))
+        navigation.open(try XCTUnwrap(JazDeepLink.parse(try XCTUnwrap(URL(string: "jaz://bots")))))
+        XCTAssertEqual(navigation.route, .bots)
+    }
+}
+
+@MainActor
+final class BotStoreTests: XCTestCase {
+    private var connection: ConnectionStore!
+    private var sessions: SessionStore!
+    private var toasts: ToastStore!
+    private var store: BotStore!
+    private var transport: URLSession!
+    private var server: BotTestServer!
+
+    override func setUp() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [BotTestURLProtocol.self]
+        transport = URLSession(configuration: configuration)
+        server = BotTestServer()
+        BotTestURLProtocol.handler = { [server] request in
+            try await server!.respond(to: request)
+        }
+        let defaults = UserDefaults(suiteName: "BotStoreTests.\(UUID().uuidString)")!
+        connection = ConnectionStore(
+            settings: BackendSettings(defaults: defaults),
+            identity: DeviceIdentity(),
+            session: transport
+        )
+        let target = "https://\(UUID().uuidString.lowercased()).bots.invalid"
+        let error = await connection.connect(rawURL: target + "/#/connect?key=test-root")
+        XCTAssertNil(error)
+        sessions = SessionStore(connection: connection, cache: InMemoryThreadCache())
+        toasts = ToastStore()
+        store = BotStore(connection: connection, sessions: sessions, toasts: toasts)
+        await store.refresh()
+        XCTAssertEqual(store.bots.count, 3)
+        server.requests = []
+    }
+
+    override func tearDown() async throws {
+        store.reset()
+        sessions.reset()
+        connection.signOut()
+        transport.invalidateAndCancel()
+        BotTestURLProtocol.handler = nil
+    }
+
+    func testPinningSendsTheWholeOrderAndAcceptsNoContent() async throws {
+        await store.setPinned("group-1", pinned: true)
+
+        XCTAssertEqual(server.requests.map(\.line), ["PUT /v1/bots/pins"])
+        XCTAssertEqual(try server.requests[0].json()["ids"] as? [String], ["bot-a", "group-1"])
+        XCTAssertEqual(store.pinned.map(\.id), ["bot-a", "group-1"])
+        XCTAssertEqual(toasts.toasts.map(\.message), [])
+    }
+
+    func testDeletingABotDropsItFromItsGroups() async throws {
+        let deleted = await store.delete("bot-b")
+
+        XCTAssertTrue(deleted)
+        XCTAssertEqual(server.requests.map(\.line), ["DELETE /v1/bots/bot-b"])
+        XCTAssertNil(store.bot("bot-b"))
+        XCTAssertEqual(store.bot("group-1")?.members, ["bot-a"])
+        XCTAssertEqual(toasts.toasts.map(\.message), [])
+    }
+
+    func testRenamingPatchesOnlyTheName() async throws {
+        await store.rename("bot-a", to: "  Inbox Helper ")
+
+        XCTAssertEqual(server.requests.map(\.line), ["PATCH /v1/bots/bot-a"])
+        XCTAssertEqual(try server.requests[0].json() as NSDictionary, ["name": "Inbox Helper"])
+        XCTAssertEqual(store.bot("bot-a")?.name, "Inbox Helper")
+    }
+
+    func testGroupPostUploadsFilesThenPostsToTheRoomAndShowsItsThread() async throws {
+        let image = AttachmentUpload(name: "plan.png", mimeType: "image/png", size: 4, data: Data([1, 2, 3, 4]))
+
+        await store.postToGroup("group-1", text: "[@Planner](bot:bot-a) look", attachments: [image])
+
+        XCTAssertEqual(server.requests.map(\.line), [
+            "POST /v1/sessions/group-1/attachments",
+            "POST /v1/bots/group-1/messages",
+            "GET /v1/sessions/group-1/messages",
+        ])
+        XCTAssertEqual(try server.requests[1].json() as NSDictionary, [
+            "text": "[@Planner](bot:bot-a) look",
+            "attachment_ids": ["att-1"],
+        ])
+        XCTAssertEqual(toasts.toasts.map(\.message), [])
+        XCTAssertEqual(store.pendingPosts["group-1"] ?? [], [])
+        let log = BotChatBuilder.build(messages: [], events: sessions.details["group-1"]?.events ?? [])
+        guard case let .user(text, attachments) = log.entries.first?.content else {
+            return XCTFail("The group shows the post")
+        }
+        XCTAssertEqual(text, "[@Planner](bot:bot-a) look")
+        XCTAssertEqual(attachments.map(\.id), ["att-1"])
+        XCTAssertFalse(sessions.sessions.contains { $0.id == "group-1" }, "A bot's thread stays out of Chats")
+    }
+}
+
+private struct RecordedRequest {
+    var line: String
+    var body: Data
+
+    func json() throws -> [String: Any] {
+        try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+    }
+}
+
+@MainActor
+private final class BotTestServer {
+    var requests: [RecordedRequest] = []
+
+    func respond(to request: URLRequest) async throws -> (Int, Data) {
+        let path = request.url!.path
+        let method = request.httpMethod ?? "GET"
+        let body = try requestData(request)
+        switch path {
+        case "/v1/devices/register":
+            return (200, Data(#"{"device":{"id":"test-device"},"token":"test-token"}"#.utf8))
+        case "/health":
+            return (200, Data(#"{"ok":true,"auth_required":true}"#.utf8))
+        case "/v1/auth/check":
+            return (200, Data(#"{"ok":true,"auth_kind":"device"}"#.utf8))
+        default:
+            break
+        }
+        requests.append(RecordedRequest(line: "\(method) \(path)", body: body))
+        switch (method, path) {
+        case ("GET", "/v1/bots"):
+            return (200, Data(botsFixture.utf8))
+        case ("PUT", "/v1/bots/pins"), ("DELETE", "/v1/bots/bot-b"):
+            return (204, Data())
+        case ("PATCH", "/v1/bots/bot-a"):
+            let name = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])["name"] as? String
+            return (200, Data(#"{"id":"bot-a","kind":"bot","name":"\#(name ?? "")","avatar":{"shape":"blob","color":"teal"},"pinned":1,"unread":false,"status":"idle","updated_at":"2026-10-11T09:31:00Z","agent":"codex"}"#.utf8))
+        case ("POST", "/v1/sessions/group-1/attachments"):
+            XCTAssertTrue(String(decoding: body, as: UTF8.self).contains(#"filename="plan.png""#))
+            return (200, Data(#"{"id":"att-1","name":"plan.png","mime_type":"image/png","size":4}"#.utf8))
+        case ("POST", "/v1/bots/group-1/messages"):
+            return (202, Data())
+        case ("GET", "/v1/sessions/group-1/messages"):
+            return (200, Data(#"""
+            {"session":{"id":"group-1","slug":"discovery","title":"Discovery","status":"idle","runtime":"acp","source_type":"bot","created_at":"2026-10-11T08:00:00Z","updated_at":"2026-10-11T10:06:00Z","last_attention_at":"2026-10-11T10:06:00Z"},
+             "messages":[],
+             "events":[{"seq":7,"session_id":"group-1","type":"room_message","at":"2026-10-11T10:06:00Z","room_message":{"speaker":"user","name":"You","text":"[@Planner](bot:bot-a) look","attachments":[{"id":"att-1","name":"plan.png","mime_type":"image/png","size":4}]}}],
+             "latest_event_seq":7}
+            """#.utf8))
+        default:
+            throw URLError(.badURL)
+        }
+    }
+
+    private func requestData(_ request: URLRequest) throws -> Data {
+        if let data = request.httpBody {
+            return data
+        }
+        guard let stream = request.httpBodyStream else { return Data() }
+        stream.open()
+        defer { stream.close() }
+        var data = Data()
+        var bytes = [UInt8](repeating: 0, count: 4096)
+        while stream.hasBytesAvailable {
+            let count = stream.read(&bytes, maxLength: bytes.count)
+            guard count >= 0 else {
+                throw stream.streamError ?? URLError(.cannotDecodeContentData)
+            }
+            if count == 0 {
+                break
+            }
+            data.append(bytes, count: count)
+        }
+        return data
+    }
+}
+
+private final class BotTestURLProtocol: URLProtocol, @unchecked Sendable {
+    @MainActor static var handler: ((URLRequest) async throws -> (Int, Data))?
+
+    nonisolated override class func canInit(with request: URLRequest) -> Bool {
+        request.url?.host?.hasSuffix(".bots.invalid") == true
+    }
+
+    nonisolated override class func canonicalRequest(for request: URLRequest) -> URLRequest {
+        request
+    }
+
+    nonisolated override func startLoading() {
+        Task { @MainActor in
+            do {
+                let handler = try XCTUnwrap(Self.handler)
+                let (status, data) = try await handler(request)
+                let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: nil)!
+                client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                client?.urlProtocol(self, didLoad: data)
+                client?.urlProtocolDidFinishLoading(self)
+            } catch {
+                client?.urlProtocol(self, didFailWithError: error)
+            }
+        }
+    }
+
+    nonisolated override func stopLoading() {}
+}

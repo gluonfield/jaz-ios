@@ -147,6 +147,9 @@ struct SessionEvent: Codable, Identifiable, Hashable, Sendable {
     var at: String
     var projectionKey: String?
     var projectionOp: String?
+    var roomMessage: RoomMessageEvent?
+    var botActivity: BotActivityEvent?
+    var loopCreated: LoopCreatedEvent?
 
     enum CodingKeys: String, CodingKey {
         case seq
@@ -160,6 +163,9 @@ struct SessionEvent: Codable, Identifiable, Hashable, Sendable {
         case at
         case projectionKey = "projection_key"
         case projectionOp = "projection_op"
+        case roomMessage = "room_message"
+        case botActivity = "bot_activity"
+        case loopCreated = "loop_created"
     }
 
     var id: String {

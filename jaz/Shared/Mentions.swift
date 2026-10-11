@@ -332,9 +332,15 @@ private extension String {
 }
 
 enum MentionTextStyle {
-    static func attributedToken(_ text: String, fontSize: CGFloat) -> AttributedString {
+    static func attributedToken(_ text: String, fontSize: CGFloat, mention: Mention? = nil) -> AttributedString {
         var attributed = AttributedString(text)
-        attributed.font = JazFont.mono(fontSize - 1, weight: .medium)
+        if let mention, mention.target.hasPrefix("bot:") {
+            // A bot reads as a name and opens its chat.
+            attributed.font = JazFont.ui(fontSize, weight: .semibold)
+            attributed.link = URL(string: mention.target)
+        } else {
+            attributed.font = JazFont.mono(fontSize - 1, weight: .medium)
+        }
         attributed.foregroundColor = JazTheme.primaryStrong
         attributed.backgroundColor = JazTheme.primarySoft.opacity(0.82)
         return attributed
@@ -356,7 +362,7 @@ struct MentionText: View {
         var value = AttributedString()
         for segment in MentionCodec.decode(text) {
             if segment.mention != nil {
-                value += MentionTextStyle.attributedToken(segment.text, fontSize: fontSize)
+                value += MentionTextStyle.attributedToken(segment.text, fontSize: fontSize, mention: segment.mention)
             } else {
                 value += MarkdownInlineStyle.attributedString(segment.text, fontSize: fontSize)
             }

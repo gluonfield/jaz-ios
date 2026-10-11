@@ -40,6 +40,7 @@ struct ThreadListView: View {
     @Environment(SessionStore.self) private var sessionStore
     @Environment(FeedStore.self) private var feedStore
     @Environment(MCPAppStore.self) private var apps
+    @Environment(BotStore.self) private var bots
     @Environment(NavigationStore.self) private var navigation
 
     @State private var expandedSections: Set<String> = []
@@ -90,6 +91,17 @@ struct ThreadListView: View {
     private var threadListToolbar: some ToolbarContent {
         ToolbarItem(placement: .topBarLeading) {
             Menu {
+                Button {
+                    navigation.showBots()
+                } label: {
+                    // A menu row's second text is its subtitle.
+                    Text("Bots")
+                    if bots.hasUnread {
+                        Text("Unread replies")
+                    }
+                    Image(uiImage: BotsGlyph.image)
+                }
+
                 Section {
                     ForEach(apps.sidebarApps) { entry in
                         Button {
@@ -119,8 +131,17 @@ struct ThreadListView: View {
                 }
             } label: {
                 Image(systemName: "line.3.horizontal")
+                    .overlay(alignment: .topTrailing) {
+                        if bots.hasUnread {
+                            Circle()
+                                .fill(JazTheme.primary)
+                                .frame(width: 7, height: 7)
+                                .offset(x: 4, y: -3)
+                        }
+                    }
             }
             .accessibilityLabel("Open menu")
+            .accessibilityValue(bots.hasUnread ? "Unread bot replies" : "")
         }
         ToolbarItem(placement: .topBarLeading) {
             Button {

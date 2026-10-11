@@ -494,6 +494,8 @@ final class SessionStore {
     }
 
     func upsertSession(_ session: JazSession) {
+        // A bot's thread loads like any other but stays out of Chats.
+        guard !session.isSourced else { return }
         if session.archived == true {
             removeSession(id: session.id)
             upsertArchivedSession(session)

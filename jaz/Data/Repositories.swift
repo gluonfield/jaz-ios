@@ -43,6 +43,17 @@ protocol SessionRepository {
     func terminalWebSocket(sessionID: String, cols: Int, rows: Int) throws -> URLSessionWebSocketTask
     func streamMessage(sessionID: String, request: SendMessageRequest) -> AsyncThrowingStream<AgentStreamEvent, Error>
     func streamEvents(sessionID: String, afterSeq: Int?) -> AsyncThrowingStream<SessionEvent, Error>
+    func listBots() async throws -> [Bot]
+    func createBot(_ request: CreateBotRequest) async throws -> Bot
+    func createBotGroup(_ request: CreateBotGroupRequest) async throws -> Bot
+    func updateBot(id: String, patch: BotPatch) async throws -> Bot
+    func setBotPins(ids: [String]) async throws
+    func deleteBot(id: String) async throws
+    func postGroupMessage(groupID: String, request: GroupMessageRequest) async throws
+    func botRoutines(botID: String) async throws -> [BotRoutine]
+    func setRoutineStatus(id: String, status: String) async throws -> BotRoutine
+    func runRoutine(id: String) async throws
+    func deleteRoutine(id: String) async throws
 }
 
 final class RemoteSessionRepository: SessionRepository {
@@ -312,6 +323,55 @@ final class RemoteSessionRepository: SessionRepository {
             ? "/v1/sessions/\(sessionID)/events"
             : Self.queryPath("/v1/sessions/\(sessionID)/events", queryItems: queryItems)
         return client.streamGet(path, as: SessionEvent.self)
+    }
+
+    func listBots() async throws -> [Bot] {
+        let response: BotsResponse = try await client.get("/v1/bots")
+        return response.bots ?? []
+    }
+
+    func createBot(_ request: CreateBotRequest) async throws -> Bot {
+        try await client.post("/v1/bots", body: request)
+    }
+
+    func createBotGroup(_ request: CreateBotGroupRequest) async throws -> Bot {
+        try await client.post("/v1/bots/groups", body: request)
+    }
+
+    func updateBot(id: String, patch: BotPatch) async throws -> Bot {
+        try await client.patch(Self.pathComponentPath(["v1", "bots", id]), body: patch)
+    }
+
+    func setBotPins(ids: [String]) async throws {
+        try await client.send("/v1/bots/pins", method: "PUT", body: BotPinsRequest(ids: ids))
+    }
+
+    func deleteBot(id: String) async throws {
+        try await client.send(Self.pathComponentPath(["v1", "bots", id]), method: "DELETE", body: Optional<EmptyBody>.none)
+    }
+
+    func postGroupMessage(groupID: String, request: GroupMessageRequest) async throws {
+        try await client.send(Self.pathComponentPath(["v1", "bots", groupID, "messages"]), method: "POST", body: request)
+    }
+
+    func botRoutines(botID: String) async throws -> [BotRoutine] {
+        let response: BotRoutinesResponse = try await client.get(Self.queryPath(
+            "/v1/loops",
+            queryItems: [URLQueryItem(name: "bot_id", value: botID)]
+        ))
+        return response.loops ?? []
+    }
+
+    func setRoutineStatus(id: String, status: String) async throws -> BotRoutine {
+        try await client.patch(Self.pathComponentPath(["v1", "loops", id]), body: RoutineStatusRequest(status: status))
+    }
+
+    func runRoutine(id: String) async throws {
+        try await client.send(Self.pathComponentPath(["v1", "loops", id, "run"]), method: "POST", body: Optional<EmptyBody>.none)
+    }
+
+    func deleteRoutine(id: String) async throws {
+        try await client.send(Self.pathComponentPath(["v1", "loops", id]), method: "DELETE", body: Optional<EmptyBody>.none)
     }
 
     private static func pathComponentPath(_ components: [String]) -> String {

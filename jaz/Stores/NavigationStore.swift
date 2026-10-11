@@ -15,6 +15,8 @@ final class NavigationStore {
         case newChat(projectPath: String?)
         case session(String)
         case app(serverID: String, tool: String)
+        case bots
+        case bot(String)
     }
 
     var route: Route?
@@ -53,6 +55,14 @@ final class NavigationStore {
 
     func showApp(_ entry: MCPEntrypoint) {
         route = .app(serverID: entry.serverID, tool: entry.tool)
+    }
+
+    func showBots() {
+        route = .bots
+    }
+
+    func showBot(_ id: String) {
+        route = .bot(id)
     }
 
     func takePendingVoice(for sessionID: String) -> Bool {

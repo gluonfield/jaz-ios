@@ -139,6 +139,8 @@ struct JazSession: Codable, Identifiable, Hashable, Sendable {
     var createdAt: String
     var updatedAt: String
     var lastAttentionAt: String
+    /// What created the thread, such as a bot; empty for interactive chat.
+    var sourceType: String?
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -160,6 +162,13 @@ struct JazSession: Codable, Identifiable, Hashable, Sendable {
         case createdAt = "created_at"
         case updatedAt = "updated_at"
         case lastAttentionAt = "last_attention_at"
+        case sourceType = "source_type"
+    }
+
+    /// The thread list omits sourced threads such as bots, as the backend's
+    /// default session listing does.
+    var isSourced: Bool {
+        !(sourceType ?? "").isEmpty
     }
 
     var displayTitle: String {

@@ -6,6 +6,13 @@ import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// A chat with a bot or group, written like a message: the + attaches files,
+/// @ mentions bots, and the field names whom the message goes to.
+struct ComposerMessaging: Equatable {
+    var name: String
+    var bots: [Bot]
+}
+
 /// Key this view by `draftKey ?? sessionID` so transient state belongs to that draft.
 struct ChatComposer: View {
     @Environment(AppPreferences.self) private var preferences
@@ -19,6 +26,7 @@ struct ChatComposer: View {
     var draftKey: String? = nil
     var horizontalPadding: CGFloat = 12
     var topPadding: CGFloat = 4
+    var messaging: ComposerMessaging? = nil
     var onSend: (String, Bool, [AttachmentUpload]) -> Void
     var onVoice: (() -> Void)? = nil
     var onCancel: () -> Void
@@ -91,12 +99,12 @@ struct ChatComposer: View {
     private var mentionSuggestions: some View {
         if let trigger = activeMentionTrigger {
             MentionSuggestionPanel(
-                title: trigger.sigil == "$" ? "Skills" : "Files",
+                title: messaging != nil ? "Bots" : trigger.sigil == "$" ? "Skills" : "Files",
                 systemImage: trigger.sigil == "$" ? "sparkles" : "at",
-                loading: trigger.sigil == "$" ? skillCatalog.isLoading : fileMentionLoading,
-                error: trigger.sigil == "$" ? skillCatalog.error : fileMentionError,
-                truncated: trigger.sigil == "@" && currentFileIndex?.truncated == true,
-                emptyText: trigger.sigil == "$" ? "No matching skills" : "No matching files",
+                loading: messaging != nil ? false : trigger.sigil == "$" ? skillCatalog.isLoading : fileMentionLoading,
+                error: messaging != nil ? nil : trigger.sigil == "$" ? skillCatalog.error : fileMentionError,
+                truncated: messaging == nil && trigger.sigil == "@" && currentFileIndex?.truncated == true,
+                emptyText: messaging != nil ? "No matching bots" : trigger.sigil == "$" ? "No matching skills" : "No matching files",
                 suggestions: mentionSuggestionItems,
                 onSelect: insertMention,
                 onDismiss: {
@@ -137,7 +145,7 @@ struct ChatComposer: View {
                     } label: {
                         Label("Attach image", systemImage: "photo")
                     }
-                    if planAvailable {
+                    if planAvailable && messaging == nil {
                         Toggle(isOn: $planRequested) {
                             Label("Plan mode", systemImage: "list.bullet.clipboard")
                         }
@@ -150,16 +158,16 @@ struct ChatComposer: View {
                         .contentShape(Rectangle())
                 }
                 .menuStyle(.button)
-                .accessibilityLabel("Composer options")
+                .accessibilityLabel(messaging != nil ? "Attach" : "Composer options")
 
                 TextField(
-                    running ? "Queue a message…" : "Reply to jaz",
+                    placeholder,
                     text: $text,
                     axis: .vertical
                 )
                 .font(.jazSystem(18))
                 .foregroundStyle(JazTheme.ink)
-                .accessibilityLabel(running ? "Queue a message" : "Reply to jaz")
+                .accessibilityLabel(placeholder.replacingOccurrences(of: "…", with: ""))
                 // Prose composer: keep native iOS text behaviour (autocorrect,
                 // predictive/inline suggestions, smart punctuation, sentence
                 // capitalisation). Identifier fields like search/URL still opt out.
@@ -205,8 +213,8 @@ struct ChatComposer: View {
                     .accessibilityLabel(stopping ? "Stopping" : "Stop")
                 } else {
                     Button(action: submitComposer) {
-                        Image(systemName: running ? "text.badge.plus" : "arrow.up")
-                            .font(.jazSystem(running ? 17 : 21, weight: .bold))
+                        Image(systemName: queues ? "text.badge.plus" : "arrow.up")
+                            .font(.jazSystem(queues ? 17 : 21, weight: .bold))
                             .foregroundStyle(JazTheme.bg)
                             .frame(width: 36, height: 36)
                             .background(Circle().fill(JazTheme.ink.opacity(sendDisabled ? 0.5 : 1)))
@@ -217,7 +225,7 @@ struct ChatComposer: View {
                     .disabled(sendDisabled)
                     .sensoryFeedback(.impact(weight: .light), trigger: submissions)
                     .keyboardShortcut(.return, modifiers: .command)
-                    .accessibilityLabel(running ? "Queue message" : "Send message")
+                    .accessibilityLabel(queues ? "Queue message" : "Send message")
                 }
             }
             .animation(.easeOut(duration: 0.16), value: planRequested)
@@ -228,6 +236,16 @@ struct ChatComposer: View {
     private var normalizedFileRoot: String? {
         let root = fileRoot?.trimmed ?? ""
         return root.isEmpty ? nil : root
+    }
+
+    private var placeholder: String {
+        if let messaging { return "Message \(messaging.name)" }
+        return running ? "Queue a message…" : "Reply to jaz"
+    }
+
+    /// A message to a running bot steers it, so only a thread's composer queues.
+    private var queues: Bool {
+        running && messaging == nil
     }
 
     private var effectiveDraftKey: String {
@@ -249,7 +267,7 @@ struct ChatComposer: View {
 
     private var activeMentionTrigger: ActiveMentionTrigger? {
         guard focused else { return nil }
-        let allowedSigils: Set<Character> = normalizedFileRoot == nil ? ["$"] : ["@", "$"]
+        let allowedSigils: Set<Character> = messaging != nil ? ["@"] : normalizedFileRoot == nil ? ["$"] : ["@", "$"]
         guard let trigger = MentionCodec.activeTrigger(atEndOf: text, allowedSigils: allowedSigils) else { return nil }
         if trigger.startOffset == dismissedMentionStart { return nil }
         return trigger
@@ -271,6 +289,9 @@ struct ChatComposer: View {
         case "$":
             return skillSuggestions(for: trigger)
         case "@":
+            if let messaging {
+                return ComposerMentionSuggester.botSuggestions(bots: messaging.bots, trigger: trigger)
+            }
             return fileSuggestions(for: trigger)
         default:
             return []
@@ -398,6 +419,7 @@ enum ComposerMentionKind: Hashable {
     case skill
     case file
     case directory
+    case bot
 }
 
 struct ComposerMentionSuggestion: Identifiable, Hashable {
@@ -407,11 +429,33 @@ struct ComposerMentionSuggestion: Identifiable, Hashable {
     var badge: String?
     var match: FuzzyMatch
     var token: InlineMentionToken
+    var avatar: BotAvatar? = nil
 
     var id: String { token.display }
 }
 
 enum ComposerMentionSuggester {
+    /// Bots to mention, best match first; the desktop lists up to six.
+    static func botSuggestions(bots: [Bot], trigger: ActiveMentionTrigger) -> [ComposerMentionSuggestion] {
+        let matches: [ComposerMentionSuggestion] = bots.compactMap { bot in
+            let label = BotDirectory.mentionLabel(bot.name)
+            guard !label.isEmpty, let match = FuzzyMatcher.match(query: trigger.query, candidate: label) else { return nil }
+            return ComposerMentionSuggestion(
+                kind: .bot,
+                label: label,
+                detail: nil,
+                badge: nil,
+                match: match,
+                token: InlineMentionToken(
+                    display: "@\(label)",
+                    expansion: MentionCodec.encode(sigil: "@", name: label, target: "bot:\(bot.id)")
+                ),
+                avatar: bot.avatar
+            )
+        }
+        return Array(matches.sorted(by: skillOrderedBefore).prefix(6))
+    }
+
     static func skillSuggestions(skills: [SkillInfo], trigger: ActiveMentionTrigger) -> [ComposerMentionSuggestion] {
         var top: [ComposerMentionSuggestion] = []
         for skill in skills {
@@ -512,7 +556,7 @@ enum ComposerMentionSuggester {
             return 0
         case .file:
             return 1
-        case .skill:
+        case .skill, .bot:
             return 2
         }
     }
@@ -617,13 +661,17 @@ private struct MentionSuggestionRow: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Image(systemName: icon)
-                .font(.jazSystem(13, weight: .medium))
-                .foregroundStyle(iconColor)
-                .frame(width: 18)
+            if let avatar = suggestion.avatar {
+                BotFace(avatar: avatar, size: 18)
+            } else {
+                Image(systemName: icon)
+                    .font(.jazSystem(13, weight: .medium))
+                    .foregroundStyle(iconColor)
+                    .frame(width: 18)
+            }
             VStack(alignment: .leading, spacing: 1) {
                 Text(suggestion.label)
-                    .font(suggestion.kind == .skill ? JazFont.ui(12, weight: .medium) : JazFont.mono(12))
+                    .font(suggestion.kind == .skill || suggestion.kind == .bot ? JazFont.ui(12, weight: .medium) : JazFont.mono(12))
                     .foregroundStyle(JazTheme.ink)
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -655,13 +703,14 @@ private struct MentionSuggestionRow: View {
         case .skill: "sparkles"
         case .directory: "folder"
         case .file: "doc.text"
+        case .bot: "at"
         }
     }
 
     private var iconColor: Color {
         switch suggestion.kind {
         case .directory: JazTheme.accent
-        case .skill, .file: JazTheme.primary
+        case .skill, .file, .bot: JazTheme.primary
         }
     }
 }
@@ -680,7 +729,7 @@ struct MentionTokenChips: View {
                             .foregroundStyle(JazTheme.primary)
                             .frame(width: 14)
                         Text(token.display)
-                            .font(token.display.first == "@" ? JazFont.mono(11, weight: .medium) : JazFont.ui(11, weight: .medium))
+                            .font(token.display.first == "@" && !token.expansion.contains("](bot:") ? JazFont.mono(11, weight: .medium) : JazFont.ui(11, weight: .medium))
                             .foregroundStyle(JazTheme.ink)
                             .lineLimit(1)
                             .truncationMode(.middle)
