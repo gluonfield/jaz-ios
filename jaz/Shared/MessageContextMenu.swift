@@ -132,17 +132,72 @@ private struct SelectableMessageText: UIViewRepresentable {
         let view = UITextView()
         view.isEditable = false
         view.isSelectable = true
-        view.font = .preferredFont(forTextStyle: .body)
-        view.adjustsFontForContentSizeCategory = true
         view.backgroundColor = .clear
         view.textContainerInset = UIEdgeInsets(top: 16, left: 16, bottom: 24, right: 16)
         view.accessibilityLabel = "Message text"
         return view
     }
 
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    /// Setting the text again clears the reader's selection, so it is set only
+    /// when the message itself changes. The message opens fully selected, its
+    /// handles ready to narrow to the part wanted.
     func updateUIView(_ view: UITextView, context: Context) {
-        if view.text != text {
-            view.text = text
+        guard context.coordinator.text != text else { return }
+        context.coordinator.text = text
+        view.attributedText = MessageSelectionText.attributed(text)
+        DispatchQueue.main.async {
+            guard view.window != nil, view.becomeFirstResponder() else { return }
+            view.selectedRange = NSRange(location: 0, length: view.attributedText.length)
         }
+    }
+
+    final class Coordinator {
+        var text: String?
+    }
+}
+
+/// A message as text to select from: its inline markdown drawn rather than
+/// spelled out, so a selection copies what the reader sees, without the
+/// asterisks, backticks and link syntax.
+enum MessageSelectionText {
+    static func attributed(
+        _ markdown: String,
+        font: UIFont = .preferredFont(forTextStyle: .body),
+        color: UIColor = UIColor(JazTheme.ink)
+    ) -> NSAttributedString {
+        let options = AttributedString.MarkdownParsingOptions(
+            interpretedSyntax: .inlineOnlyPreservingWhitespace,
+            failurePolicy: .returnPartiallyParsedIfPossible
+        )
+        guard let parsed = try? AttributedString(markdown: markdown, options: options) else {
+            return NSAttributedString(string: markdown, attributes: [.font: font, .foregroundColor: color])
+        }
+        let result = NSMutableAttributedString()
+        for run in parsed.runs {
+            let intent = run.inlinePresentationIntent ?? []
+            var runFont = intent.contains(.code)
+                ? UIFont.monospacedSystemFont(ofSize: font.pointSize * 0.92, weight: .regular)
+                : font
+            var traits: UIFontDescriptor.SymbolicTraits = []
+            if intent.contains(.stronglyEmphasized) {
+                traits.insert(.traitBold)
+            }
+            if intent.contains(.emphasized) {
+                traits.insert(.traitItalic)
+            }
+            if !traits.isEmpty, let descriptor = runFont.fontDescriptor.withSymbolicTraits(traits) {
+                runFont = UIFont(descriptor: descriptor, size: runFont.pointSize)
+            }
+            var attributes: [NSAttributedString.Key: Any] = [.font: runFont, .foregroundColor: color]
+            if let link = run.link {
+                attributes[.link] = link
+            }
+            result.append(NSAttributedString(string: String(parsed[run.range].characters), attributes: attributes))
+        }
+        return result
     }
 }
