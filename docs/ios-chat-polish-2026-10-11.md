@@ -58,3 +58,14 @@ The first version worked but copied ChatView's layout into the launch (paddings,
 - Every commit on the branch builds on its own.
 
 Evidence: `../.jaz-attachments/20261011-chat-polish/` (before/after strips and screenshots). Not verified: a physical iPhone, iPad split view, the live backend and light mode (the app kept its own appearance in the simulator).
+
+## Inline text selection
+
+Augustinas could not press and hold to select and copy transcript text, and rejected a Select Text sheet: selection must happen in place, as in the Claude and ChatGPT apps.
+
+- Agent prose and user and bot bubbles render through `SelectableText`, a non-editable, selectable TextKit 2 `UITextView` that sizes to its longest line. A long press selects a word with handles; the edit menu offers Copy, Copy Message (the whole message, from the `messageText` environment value) and Look Up.
+- Styled runs carry both SwiftUI and UIKit fonts from one weight and design decision in `MarkdownInlineStyle` and `MentionTextStyle`; SwiftUI text keeps its native system fonts.
+- Links go to the environment `openURL`. Web links and file references keep their favicon or document icon, segmented by `MarkdownLinkSegment.parse` like the flow layout and drawn with the shared `LinkIconStyle`. Copying drops the icon and its gap. Prose with inline math keeps the flow layout.
+- The second strict review removed the `openURL` and `hugsContent` parameters and the second run-boundary heuristic. It also restored the flow layout's exact icon gap and native SwiftUI fonts, after the suite caught a review step that had switched them to platform fonts.
+
+Verification on 2c2f253: 163 tests, 160 passed, 0 failed, 3 skipped (audio hardware). The `testSelectableLinksAndScrolling` and `testInlineSelection` UI tests pass on the fixture app. Their screenshots are pixel-identical to the reviewed build, and the prose matches the pre-review build apart from the clock. Favicon variants come from Google's icon service and can differ between runs. Not verified on a physical iPhone.
