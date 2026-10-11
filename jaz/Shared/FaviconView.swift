@@ -82,6 +82,16 @@ final class FaviconCache {
         entries.countLimit = 256
     }
 
+    /// The site's favicon if it has been fetched: `nil` while it has not,
+    /// `.some(nil)` when the site has none.
+    func cachedImage(for url: URL) -> UIImage?? {
+        guard let host = FaviconSource.host(for: url),
+              let entry = entries.object(forKey: host as NSString) else {
+            return nil
+        }
+        return .some(entry.image)
+    }
+
     func image(for url: URL) async -> UIImage? {
         guard let host = FaviconSource.host(for: url),
               let imageURL = FaviconSource.imageURL(forHost: host) else {

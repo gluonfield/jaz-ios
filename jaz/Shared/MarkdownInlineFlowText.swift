@@ -3,11 +3,6 @@ import SwiftUI
 struct MarkdownInlineContent {
     var rows: [[MarkdownInlineFlowRun]]
     private(set) var containsMath: Bool
-    private(set) var containsLinks: Bool
-
-    var requiresInlineLayout: Bool {
-        containsMath || containsLinks
-    }
 
     static func parse(
         _ source: String,
@@ -17,7 +12,6 @@ struct MarkdownInlineContent {
         findHighlight: TextFindHighlight?
     ) -> MarkdownInlineContent {
         var containsMath = false
-        var containsLinks = false
         var highlightCursor = MarkdownInlineHighlightCursor(findHighlight: findHighlight)
         var rows: [[MarkdownInlineFlowRun]] = []
         for row in source.components(separatedBy: .newlines) {
@@ -27,11 +21,10 @@ struct MarkdownInlineContent {
                 weight: weight,
                 foreground: foreground,
                 highlightCursor: &highlightCursor,
-                containsMath: &containsMath,
-                containsLinks: &containsLinks
+                containsMath: &containsMath
             ))
         }
-        return MarkdownInlineContent(rows: rows, containsMath: containsMath, containsLinks: containsLinks)
+        return MarkdownInlineContent(rows: rows, containsMath: containsMath)
     }
 
     private static func rowRuns(
@@ -40,8 +33,7 @@ struct MarkdownInlineContent {
         weight: Font.Weight,
         foreground: Color,
         highlightCursor: inout MarkdownInlineHighlightCursor,
-        containsMath: inout Bool,
-        containsLinks: inout Bool
+        containsMath: inout Bool
     ) -> [MarkdownInlineFlowRun] {
         var runs: [MarkdownInlineFlowRun] = []
         var nextID = 0
@@ -55,7 +47,6 @@ struct MarkdownInlineContent {
             guard !attributed.characters.isEmpty else { return }
             for segment in MarkdownLinkSegment.parse(attributed) {
                 if let url = segment.url {
-                    containsLinks = true
                     append(.link(segment.text, url, fontSize))
                 } else {
                     for token in MarkdownInlineStyle.wordWrappedTokens(from: segment.text) {
@@ -205,7 +196,7 @@ struct MarkdownInlineFlowText: View {
                 }
             }
         }
-        .messageTextSelection()
+        .textSelection(.enabled)
         .frame(maxWidth: .infinity, alignment: frameAlignment)
         .environment(\.openURL, OpenURLAction { url in
             if openURL(url) {

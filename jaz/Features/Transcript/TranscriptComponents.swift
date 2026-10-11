@@ -63,7 +63,7 @@ struct MessageBubble: View {
                         onOpenFileReference: onOpenFileReference,
                         onOpenWebURL: onOpenWebURL
                     )
-                    .messageContextMenu(text: text)
+                    .environment(\.messageText, text)
                 }
                 ToolDisplayRows(
                     groups: toolRows,

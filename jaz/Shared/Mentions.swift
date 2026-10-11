@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct Mention: Hashable, Sendable {
     var sigil: Character
@@ -341,9 +342,11 @@ enum MentionTextStyle {
         if mention.botID != nil {
             // A bot reads as a name and opens its chat.
             attributed.font = JazFont.ui(fontSize, weight: .semibold)
+            attributed.uiKit.font = JazFont.uiFont(fontSize, weight: .semibold)
             attributed.link = URL(string: mention.target)
         } else {
             attributed.font = JazFont.mono(fontSize - 1, weight: .medium)
+            attributed.uiKit.font = JazFont.uiMono(fontSize - 1, weight: .medium)
         }
         attributed.foregroundColor = JazTheme.primaryStrong
         attributed.backgroundColor = JazTheme.primarySoft.opacity(0.82)
@@ -357,12 +360,12 @@ struct MentionText: View {
     var findHighlight: TextFindHighlight?
 
     var body: some View {
-        Text(rendered)
+        Text(Self.attributed(text, fontSize: fontSize, findHighlight: findHighlight))
             .lineSpacing(4)
-            .messageTextSelection()
+            .textSelection(.enabled)
     }
 
-    private var rendered: AttributedString {
+    static func attributed(_ text: String, fontSize: CGFloat, findHighlight: TextFindHighlight? = nil) -> AttributedString {
         var value = AttributedString()
         for segment in MentionCodec.decode(text) {
             if let mention = segment.mention {

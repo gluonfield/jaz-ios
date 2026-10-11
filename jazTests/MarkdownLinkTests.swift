@@ -91,7 +91,6 @@ final class MarkdownLinkTests: XCTestCase {
             findHighlight: TextFindHighlight(query: "Jaz docs", active: true)
         )
         XCTAssertTrue(content.containsMath)
-        XCTAssertTrue(content.containsLinks)
         let links = content.rows.flatMap { $0 }.compactMap { run -> AttributedString? in
             if case let .link(text, _, _) = run.kind {
                 return text

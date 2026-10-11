@@ -121,16 +121,19 @@ private struct MarkdownProseText: View {
     var onOpenFileReference: (FileReference) -> Void
     var onOpenWebURL: (URL) -> Void
 
+    /// Prose is selected in place; only inline math needs the flow layout,
+    /// which draws each equation as its own view.
     var body: some View {
-        if let inlineContent, inlineContent.requiresInlineLayout {
+        if let mathContent {
             MarkdownInlineFlowText(
-                content: inlineContent,
+                content: mathContent,
                 frameAlignment: frameAlignment,
                 textAlignment: textAlignment,
                 openURL: openURL
             )
         } else {
-            nativeText
+            SelectableText(text: attributed, alignment: textAlignment, openURL: openURL)
+                .frame(maxWidth: .infinity, alignment: frameAlignment)
         }
     }
 
@@ -161,18 +164,18 @@ private struct MarkdownProseText: View {
         return value
     }
 
-    private var inlineContent: MarkdownInlineContent? {
-        guard (linkedSource.contains("\\(") && linkedSource.contains("\\)")) ||
-                attributed.runs.contains(where: { $0.link.map(MarkdownLinkSegment.isDecorated) == true }) else {
+    private var mathContent: MarkdownInlineContent? {
+        guard linkedSource.contains("\\(") && linkedSource.contains("\\)") else {
             return nil
         }
-        return MarkdownInlineContent.parse(
+        let content = MarkdownInlineContent.parse(
             linkedSource,
             fontSize: fontSize,
             weight: weight,
             foreground: foreground,
             findHighlight: findHighlight
         )
+        return content.containsMath ? content : nil
     }
 
     private var styleSignature: String {
@@ -192,20 +195,6 @@ private struct MarkdownProseText: View {
         FileReferenceParser.markdownLinkifyFileReferences(
             in: linkifyKnownSkills(text, sortedSkills: skillCatalog.markdownLinkSkills)
         )
-    }
-
-    private var nativeText: some View {
-        Text(attributed)
-            .lineSpacing(4)
-            .multilineTextAlignment(textAlignment)
-            .messageTextSelection()
-            .frame(maxWidth: .infinity, alignment: frameAlignment)
-            .environment(\.openURL, OpenURLAction { url in
-                if openURL(url) {
-                    return .handled
-                }
-                return .systemAction
-            })
     }
 
     private func openURL(_ url: URL) -> Bool {
@@ -428,7 +417,7 @@ private struct MarkdownFootnoteList: View {
                         .foregroundStyle(JazTheme.primaryStrong)
                         .frame(width: 34, alignment: .trailing)
                         .padding(.top, 1)
-                        .messageTextSelection()
+                        .textSelection(.enabled)
                     MarkdownProseText(
                         text: definition.text.isEmpty ? definition.label : definition.text,
                         fontSize: max(11, fontSize - 1),
@@ -867,7 +856,7 @@ private struct MarkdownCodeBlock: View {
 
             ScrollView([.horizontal, .vertical]) {
                 Text(renderedCode)
-                    .messageTextSelection()
+                    .textSelection(.enabled)
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .topLeading)
             }

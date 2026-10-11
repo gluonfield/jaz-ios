@@ -63,6 +63,30 @@ enum JazFont {
     static func mono(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
         .system(size: size * scale, weight: weight, design: .monospaced)
     }
+
+    /// The UIKit font `ui(_:weight:)` draws, for text UIKit lays out.
+    static func uiFont(_ size: CGFloat, weight: Font.Weight = .regular) -> UIFont {
+        .systemFont(ofSize: size * scale, weight: uiWeight(weight))
+    }
+
+    /// The UIKit font `mono(_:weight:)` draws.
+    static func uiMono(_ size: CGFloat, weight: Font.Weight = .regular) -> UIFont {
+        .monospacedSystemFont(ofSize: size * scale, weight: uiWeight(weight))
+    }
+
+    private static func uiWeight(_ weight: Font.Weight) -> UIFont.Weight {
+        switch weight {
+        case .ultraLight: .ultraLight
+        case .thin: .thin
+        case .light: .light
+        case .medium: .medium
+        case .semibold: .semibold
+        case .bold: .bold
+        case .heavy: .heavy
+        case .black: .black
+        default: .regular
+        }
+    }
 }
 
 extension Font {

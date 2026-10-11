@@ -280,7 +280,7 @@ private struct BotMessageBubble: View {
                         RoundedRectangle(cornerRadius: JazTheme.radiusCard, style: .continuous)
                             .fill(JazTheme.surface)
                     )
-                    .messageContextMenu(text: text)
+                    .environment(\.messageText, text)
             }
             Spacer(minLength: userMessageLeadingGutter)
         }
@@ -290,7 +290,7 @@ private struct BotMessageBubble: View {
     @ViewBuilder
     private var bubble: some View {
         if BotChatBuilder.isInlineMessage(text) {
-            MentionText(text: text, fontSize: 16)
+            SelectableText(text: MentionText.attributed(text, fontSize: 16), hugsContent: true)
         } else {
             BoundedMarkdownText(text: text, onOpenWebURL: onOpenURL)
         }

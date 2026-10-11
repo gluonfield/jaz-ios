@@ -107,7 +107,7 @@ struct EventRow: View {
                 onOpenFileReference: onOpenFileReference,
                 onOpenWebURL: onOpenWebURL
             )
-            .messageContextMenu(text: content)
+            .environment(\.messageText, content)
         } else if let acp = event.acp,
                   SessionEventLogic.isACPStateRunning(acp.state),
                   acp.id != currentSessionID {
@@ -271,7 +271,7 @@ private struct ChildAgentMessage: View {
                 onOpenFileReference: onOpenFileReference,
                 onOpenWebURL: onOpenWebURL
             )
-            .messageContextMenu(text: content)
+            .environment(\.messageText, content)
         }
     }
 }

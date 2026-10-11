@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 enum MarkdownInlineStyle {
     private static let linkDetector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
@@ -106,14 +107,23 @@ enum MarkdownInlineStyle {
             let isStrong = run.intent?.contains(.stronglyEmphasized) == true
             let isStruck = run.intent?.contains(.strikethrough) == true
 
+            let fontWeight: Font.Weight = isCode ? (isStrong ? .semibold : .medium) : (isStrong ? .semibold : weight)
             var font = isCode
-                ? JazFont.mono(max(10, fontSize - 1), weight: isStrong ? .semibold : .medium)
-                : JazFont.ui(fontSize, weight: isStrong ? .semibold : weight)
+                ? JazFont.mono(max(10, fontSize - 1), weight: fontWeight)
+                : JazFont.ui(fontSize, weight: fontWeight)
+            var uiFont = isCode
+                ? JazFont.uiMono(max(10, fontSize - 1), weight: fontWeight)
+                : JazFont.uiFont(fontSize, weight: fontWeight)
             if isEmphasized {
                 font = font.italic()
+                let traits = uiFont.fontDescriptor.symbolicTraits.union(.traitItalic)
+                if let italic = uiFont.fontDescriptor.withSymbolicTraits(traits) {
+                    uiFont = UIFont(descriptor: italic, size: uiFont.pointSize)
+                }
             }
 
             attributed[run.range].font = font
+            attributed[run.range].uiKit.font = uiFont
             attributed[run.range].foregroundColor = run.link == nil ? foreground : JazTheme.primary
 
             if isCode {

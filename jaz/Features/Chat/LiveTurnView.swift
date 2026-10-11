@@ -61,7 +61,7 @@ struct LiveTurnView: View {
                         onOpenFileReference: onOpenFileReference,
                         onOpenWebURL: onOpenWebURL
                     )
-                    .messageContextMenu(text: live.assistant)
+                    .environment(\.messageText, live.assistant)
                 }
                 ToolDisplayRows(
                     groups: liveToolRows,
