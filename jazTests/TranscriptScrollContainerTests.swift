@@ -131,9 +131,35 @@ final class TranscriptScrollContainerTests: XCTestCase {
         assertWithinScrollBounds(fixture.scrollView)
     }
 
-    private func hostedTranscript() async throws -> TranscriptScrollFixture {
+    func testShortTranscriptStaysStillWhenContentArrivesBelow() async throws {
+        let fixture = try await hostedTranscript(rows: [
+            .init(id: "row-0", text: "Is there a way to show connected sidebar apps on mobile?"),
+            .init(id: "row-1", text: "Working")
+        ])
+        defer { fixture.close() }
+        let laidOut = await eventually(fixture) { fixture.model.frames["row-1"] != nil }
+        XCTAssertTrue(laidOut)
+        let top = try XCTUnwrap(fixture.model.frames["row-0"]).minY
+        fixture.model.topEdges = []
+
+        // Like an activity row arriving under the first message of a new thread.
+        fixture.model.rows.insert(.init(id: "row-2", text: "Ran a command"), at: 1)
+        let settled = await eventually(fixture) { fixture.model.frames["row-2"] != nil }
+        XCTAssertTrue(settled)
+        try await Task.sleep(for: .milliseconds(500))
+
+        let drift = fixture.model.topEdges.map { abs($0 - top) }.max() ?? 0
+        XCTAssertLessThan(drift, 1, "The first message moved \(drift)pt while content arrived below it")
+    }
+
+    private func hostedTranscript(
+        rows: [TranscriptScrollHarnessModel.Row]? = nil
+    ) async throws -> TranscriptScrollFixture {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let model = TranscriptScrollHarnessModel()
+        if let rows {
+            model.rows = rows
+        }
         let host = UIHostingController(rootView: TranscriptScrollHarness(model: model))
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(x: 0, y: 0, width: 390, height: 700)
@@ -200,6 +226,8 @@ private final class TranscriptScrollHarnessModel: ObservableObject {
     @Published var position = ScrollPosition(idType: String.self)
     @Published var viewportHeight: CGFloat = 600
     var frames: [String: CGRect] = [:]
+    /// Every laid-out top edge of the first row, in order.
+    var topEdges: [CGFloat] = []
 
     static func rows(in range: Range<Int>) -> [Row] {
         range.map { index in
@@ -235,6 +263,9 @@ private struct TranscriptScrollHarness: View {
                             proxy.frame(in: .global)
                         } action: { frame in
                             model.frames[row.id] = frame
+                            if row.id == model.rows.first?.id {
+                                model.topEdges.append(frame.minY)
+                            }
                         }
                         .onDisappear {
                             model.frames.removeValue(forKey: row.id)

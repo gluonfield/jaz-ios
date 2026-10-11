@@ -49,12 +49,20 @@ struct TranscriptViewport: Equatable {
     var contentHeight: CGFloat
     /// Current offset in `ScrollPosition.scrollTo(y:)` coordinates.
     var offsetY: CGFloat
+    /// How far the content reaches past the viewport. Only content taller than
+    /// the viewport is pinned to its bottom edge; shorter content sits at the top.
+    var overflow: CGFloat
 
     init(_ geometry: ScrollGeometry) {
         height = geometry.containerSize.height
         visibleBottom = geometry.visibleRect.maxY
         contentHeight = geometry.contentSize.height
         offsetY = geometry.contentOffset.y + geometry.contentInsets.top
+        overflow = max(
+            0,
+            geometry.contentSize.height + geometry.contentInsets.top + geometry.contentInsets.bottom -
+                geometry.containerSize.height
+        )
     }
 
     var isNearBottom: Bool {
@@ -83,14 +91,15 @@ struct TranscriptViewport: Equatable {
     /// How far the native bottom anchor just moved content that grew or
     /// shrank at the bottom edge (a sent message, a new activity row, a
     /// finished turn folding up), when that shift is small enough to show as
-    /// motion rather than a jump.
+    /// motion rather than a jump. Content that fits the viewport stays at the
+    /// top as it grows, so nothing above the change moved.
     func pinnedContentShift(after next: TranscriptViewport) -> CGFloat? {
         guard contentHeight > 0,
               abs(next.height - height) <= 0.5,
               isAtBottom,
               next.isAtBottom
         else { return nil }
-        let shift = next.contentHeight - contentHeight
+        let shift = next.overflow - overflow
         guard abs(shift) > 0.5, abs(shift) <= next.height / 2 else { return nil }
         return shift
     }
