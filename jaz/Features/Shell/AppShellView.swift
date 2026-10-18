@@ -36,9 +36,8 @@ struct AppShellView: View {
         .task {
             await apps.refresh()
         }
-        .task {
-            await bots.refresh()
-            await bots.pollUntilCancelled()
+        .task(id: bots.anyWorking) {
+            await bots.keepCurrent(every: bots.anyWorking ? 3 : 15)
         }
         .task {
             await feedStore.refresh()

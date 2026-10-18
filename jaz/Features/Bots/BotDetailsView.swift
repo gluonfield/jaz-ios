@@ -41,6 +41,10 @@ struct BotDetailsView: View {
         bots.bot(botID)
     }
 
+    private var panel: BotPanel {
+        bots.panel(botID)
+    }
+
     var body: some View {
         NavigationStack(path: $path) {
             Group {
@@ -67,9 +71,9 @@ struct BotDetailsView: View {
                 if let bot {
                     switch destination {
                     case let .routine(id):
-                        BotRoutineDetailView(bot: bot, routineID: id, onOpenThread: openThread)
+                        BotRoutineDetailView(bot: bot, panel: panel, routineID: id, onOpenThread: openThread)
                     case let .file(name):
-                        BotFileEditorView(bot: bot, name: name)
+                        BotFileEditorView(bot: bot, panel: panel, name: name)
                     case let .message(item):
                         BotMessageView(item: item)
                     }
@@ -83,9 +87,14 @@ struct BotDetailsView: View {
                 nameFocused = true
             }
         }
-        .task(id: botID) {
+        // A group's panel lists its members, which the bot list carries.
+        .task(id: panel.isBusy) {
             guard bot?.isGroup == false else { return }
-            await bots.pollPanelUntilCancelled(botID: botID)
+            await panel.keepLoaded(every: panel.isBusy ? 3 : 15)
+        }
+        .task {
+            guard bot?.isGroup == false else { return }
+            await panel.loadFiles()
         }
     }
 
@@ -100,7 +109,7 @@ struct BotDetailsView: View {
             Section {
                 VStack(spacing: 14) {
                     if bot.isGroup {
-                        BotIcon(bot: bot, size: 72, live: true)
+                        BotIcon(bot: bot, size: 72)
                     } else {
                         faceButton(bot)
                     }
@@ -137,11 +146,11 @@ struct BotDetailsView: View {
             } else {
                 switch tab {
                 case .activity:
-                    BotActivitySections(bot: bot, onOpenThread: openThread)
+                    BotActivitySections(bot: bot, panel: panel, onOpenThread: openThread)
                 case .routines:
-                    BotRoutineSections(bot: bot)
+                    BotRoutineSections(bot: bot, panel: panel)
                 case .identity:
-                    BotIdentitySection(bot: bot) { path.append(.file($0)) }
+                    BotIdentitySection(bot: bot, panel: panel) { path.append(.file($0)) }
                 case .agent:
                     agentSection(bot)
                     if !bot.isMain {
@@ -163,7 +172,7 @@ struct BotDetailsView: View {
                 Task {
                     if await bots.delete(bot.id) {
                         dismiss()
-                        navigation.returnHome()
+                        navigation.route = nil
                     }
                 }
             }

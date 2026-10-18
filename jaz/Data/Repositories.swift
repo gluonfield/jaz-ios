@@ -51,7 +51,7 @@ protocol SessionRepository {
     func deleteBot(id: String) async throws
     func postGroupMessage(groupID: String, request: GroupMessageRequest) async throws
     func botRoutines(botID: String) async throws -> [BotRoutine]
-    func setRoutineStatus(id: String, status: String) async throws -> BotRoutine
+    func setRoutineStatus(id: String, status: String) async throws
     func runRoutine(id: String) async throws
     func deleteRoutine(id: String) async throws
     func routineRuns(id: String) async throws -> [RoutineRun]
@@ -367,8 +367,8 @@ final class RemoteSessionRepository: SessionRepository {
         return response.loops ?? []
     }
 
-    func setRoutineStatus(id: String, status: String) async throws -> BotRoutine {
-        try await client.patch(Self.pathComponentPath(["v1", "loops", id]), body: RoutineStatusRequest(status: status))
+    func setRoutineStatus(id: String, status: String) async throws {
+        try await client.send(Self.pathComponentPath(["v1", "loops", id]), method: "PATCH", body: RoutineStatusRequest(status: status))
     }
 
     func runRoutine(id: String) async throws {

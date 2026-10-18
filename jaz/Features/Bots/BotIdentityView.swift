@@ -1,13 +1,11 @@
-import Observation
 import SwiftUI
 
 /// Who a bot is and what it knows: its AGENTS.md and MEMORY.md as two cards
-/// washed in its colour, each opening its editor.
+/// washed in its colour, each opening its editor once the files are loaded.
 struct BotIdentitySection: View {
     let bot: Bot
+    let panel: BotPanel
     var onOpen: (BotFileName) -> Void
-
-    @Environment(BotStore.self) private var bots
 
     var body: some View {
         Section {
@@ -18,13 +16,17 @@ struct BotIdentitySection: View {
                     Button {
                         onOpen(name)
                     } label: {
-                        card(name, file: bots.files[bot.id]?[name])
+                        card(name, file: panel.files?[name])
                     }
                     .buttonStyle(PressableButtonStyle())
+                    .disabled(panel.files == nil)
                 }
             }
             .listRowInsets(EdgeInsets())
             .listRowBackground(Color.clear)
+        }
+        if panel.files == nil {
+            BotPanelLoading(panel: panel)
         }
     }
 
@@ -67,23 +69,30 @@ struct BotIdentitySection: View {
     }
 }
 
-/// A bot's AGENTS.md or MEMORY.md, edited as markdown. Only the person's
-/// edits are saved, each over the version read, so the bot's own writes
-/// meanwhile are never overwritten unseen. Leaving saves; an edit that
-/// cannot be saved waits in the store for the next visit.
+/// A bot's AGENTS.md or MEMORY.md, edited as markdown. Leaving saves; an
+/// edit that cannot be saved waits in the panel for the next visit.
 struct BotFileEditorView: View {
     let bot: Bot
+    let panel: BotPanel
     let name: BotFileName
 
-    @Environment(BotStore.self) private var bots
-
     @State private var draft: BotFileDraft?
+    @State private var openError: String?
     @FocusState private var focused: Bool
 
     var body: some View {
         Group {
             if let draft {
                 editor(draft)
+            } else if let openError {
+                ErrorNotice(
+                    message: "Couldn't open \(name.label): \(openError)",
+                    action: ErrorNoticeAction(label: "Try again", systemImage: "arrow.clockwise") {
+                        Task { await open() }
+                    }
+                )
+                .padding(16)
+                .frame(maxHeight: .infinity, alignment: .top)
             } else {
                 ProgressView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -102,14 +111,23 @@ struct BotFileEditorView: View {
             }
         }
         .task {
-            guard draft == nil else { return }
-            draft = await bots.draft(botID: bot.id, name: name)
-            focused = true
+            await open()
         }
         .onDisappear {
             if let draft {
                 Task { await draft.save() }
             }
+        }
+    }
+
+    private func open() async {
+        guard draft == nil else { return }
+        openError = nil
+        do {
+            draft = try await panel.draft(name)
+            focused = true
+        } catch {
+            openError = error.localizedDescription
         }
     }
 
@@ -174,124 +192,5 @@ private struct BotFileNotice<Actions: View>: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
         .background(JazTheme.surface)
-    }
-}
-
-/// The text being edited and how its saving stands. Saves are chained, so
-/// each goes over the version the one before it wrote.
-@MainActor
-@Observable
-final class BotFileDraft {
-    enum State: Equatable {
-        case saved
-        case saving
-        /// The bot changed the file since it was read.
-        case conflict
-        case failed(String)
-    }
-
-    private(set) var text: String
-    private(set) var state = State.saved
-    /// The file as last read or written, which discarding returns to.
-    private var savedText: String
-    private var version: String
-    private var edited = false
-    private var pending: Task<Void, Never>?
-    private var chain: Task<Void, Never>?
-    private let name: BotFileName
-    private let botID: String
-    private unowned let store: BotStore
-
-    init(file: BotFile, botID: String, store: BotStore) {
-        text = file.content
-        savedText = file.content
-        version = file.version
-        name = file.name
-        self.botID = botID
-        self.store = store
-    }
-
-    /// Whether the draft holds what the file does not yet: an edit unsaved,
-    /// or one being saved.
-    var isPending: Bool {
-        edited || state == .saving
-    }
-
-    var statusLabel: String? {
-        switch state {
-        case .saved: nil
-        case .saving: "Saving…"
-        case .conflict: "Not saved"
-        case .failed: "Couldn't save"
-        }
-    }
-
-    /// Saves 0.8s after the person stops typing.
-    func edit(_ next: String) {
-        guard next != text else { return }
-        text = next
-        edited = true
-        pending?.cancel()
-        pending = Task {
-            try? await Task.sleep(for: .milliseconds(800))
-            guard !Task.isCancelled else { return }
-            await save()
-        }
-    }
-
-    func save() async {
-        pending?.cancel()
-        let previous = chain
-        let next = Task {
-            await previous?.value
-            guard edited, state != .conflict else { return }
-            edited = false
-            state = .saving
-            let content = text
-            switch await store.saveFile(botID: botID, name: name, content: content, version: version) {
-            case let .saved(file):
-                version = file.version
-                savedText = content
-                state = edited ? .saving : .saved
-            case .conflict:
-                edited = true
-                state = .conflict
-            case let .failed(message):
-                edited = true
-                state = .failed(message)
-            }
-        }
-        chain = next
-        await next.value
-    }
-
-    /// Drops the person's edit for the text last read or written.
-    func discard() {
-        pending?.cancel()
-        text = savedText
-        edited = false
-        state = .saved
-    }
-
-    /// Drops the person's edit for the file as the bot left it.
-    func takeTheirs() async {
-        guard let current = await latest() else { return }
-        version = current.version
-        savedText = current.content
-        discard()
-    }
-
-    /// Saves the person's edit over the bot's newer version.
-    func keepMine() async {
-        guard let current = await latest() else { return }
-        version = current.version
-        state = .saved
-        edited = true
-        await save()
-    }
-
-    private func latest() async -> BotFile? {
-        await store.refreshFiles(botID: botID)
-        return store.files[botID]?[name]
     }
 }

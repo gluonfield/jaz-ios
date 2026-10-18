@@ -5,11 +5,10 @@ import UIKit
 /// tab; each opens its details.
 struct BotRoutineSections: View {
     let bot: Bot
-
-    @Environment(BotStore.self) private var bots
+    let panel: BotPanel
 
     var body: some View {
-        if let routines = bots.routines[bot.id] {
+        if let routines = panel.routines {
             if routines.isEmpty {
                 BotPanelNote(text: "Ask \(bot.name) to schedule something.")
             } else {
@@ -27,6 +26,8 @@ struct BotRoutineSections: View {
                     }
                 }
             }
+        } else {
+            BotPanelLoading(panel: panel)
         }
     }
 }
@@ -107,10 +108,10 @@ extension RoutineCadence {
 /// went, and the actions on it.
 struct BotRoutineDetailView: View {
     let bot: Bot
+    let panel: BotPanel
     let routineID: String
     var onOpenThread: (String) -> Void
 
-    @Environment(BotStore.self) private var bots
     @Environment(ConnectionStore.self) private var connection
     @Environment(\.dismiss) private var dismiss
 
@@ -118,7 +119,7 @@ struct BotRoutineDetailView: View {
     @State private var confirmingDelete = false
 
     private var routine: BotRoutine? {
-        bots.routines[bot.id]?.first { $0.id == routineID }
+        panel.routine(routineID)
     }
 
     var body: some View {
@@ -130,8 +131,8 @@ struct BotRoutineDetailView: View {
         .background(JazTheme.bg)
         .navigationTitle(routine?.name ?? "Routine")
         .navigationBarTitleDisplayMode(.inline)
-        .task(id: routineID) {
-            await bots.pollRunsUntilCancelled(routineID: routineID)
+        .task(id: panel.isRunning(routineID)) {
+            await panel.keepRunsLoaded(routineID)
         }
         // A routine deleted here or by its bot closes its page.
         .onChange(of: routine == nil) { _, gone in
@@ -142,7 +143,7 @@ struct BotRoutineDetailView: View {
     }
 
     private func content(_ routine: BotRoutine) -> some View {
-        let runs = bots.runs[routineID] ?? []
+        let runs = panel.runs[routineID] ?? []
         return List {
             if let blocked = routine.blocked {
                 Section {
@@ -188,10 +189,10 @@ struct BotRoutineDetailView: View {
             }
             Section {
                 Button("Run now") {
-                    act { await bots.runRoutine(routine, botID: bot.id) }
+                    act { await panel.run(routine) }
                 }
                 Button(routine.isPaused ? "Resume" : "Pause") {
-                    act { await bots.toggleRoutine(routine, botID: bot.id) }
+                    act { await panel.toggle(routine) }
                 }
                 Button("Delete", role: .destructive) {
                     confirmingDelete = true
@@ -203,7 +204,7 @@ struct BotRoutineDetailView: View {
         .scrollContentBackground(.hidden)
         .confirmationDialog("Delete \(routine.name)?", isPresented: $confirmingDelete, titleVisibility: .visible) {
             Button("Delete", role: .destructive) {
-                act { await bots.deleteRoutine(routine, botID: bot.id) }
+                act { await panel.delete(routine) }
             }
         }
     }
@@ -235,7 +236,7 @@ struct BotRoutineDetailView: View {
             Text(run.status.label)
                 .foregroundStyle(Self.color(run.status))
                 .frame(width: 64, alignment: .leading)
-            Text(run.date.map(BotChatTime.string) ?? "")
+            Text(run.date.map { BotChatTime.string($0) } ?? "")
                 .monospacedDigit()
                 .foregroundStyle(JazTheme.ink3)
             if let error = run.error, !error.isEmpty {

@@ -9,13 +9,13 @@ Requests: bring the desktop's bot changes since 2026-10-11 to iOS, and let peopl
 | Faces with moods: working bobs and glances, waiting leans and looks aside, away sleeps, failure shakes, finishing work cheers; every live face breathes, blinks and looks around, with a soft light | `FaceMotion` ports `faceMotion.ts` pose for pose; reduced motion holds faces still |
 | Dots only for what a face cannot show: a waiting question (accent), failure, unread, work while motion is reduced | `Bot.indicator(faceMoves:)` |
 | Bigger pinned tiles that fill the row | 56 pt faces, 13 pt names, flexible grid |
-| A bot's hello is its first message, dated by its creation; a new bot types it first | `BotChatBuilder.hello`; typing row for 0.9 s on a bot just created |
+| A bot's hello is its first message, dated by its creation; a new bot types it first | `BotChatBuilder.hello`; a new bot's hello is simply there, since the naming sheet covers the chat while the desktop would type it |
 | Lettered starters under the hello until the person speaks | `BotStarters`, A–E |
 | Changes to a bot's files open no turn and stay out of the chat | `file_changed` and `file_edited` are quiet activity kinds |
 | Messages arriving in an open chat rise in | Bot messages arriving after the chat opened fade and rise 8 pt; the person's own messages keep their place |
 | A bot at rest still shows the work of its running side chats | "Planner is working on Inbox sweep…" from the thread's children |
 | Bot panel redesigned around Activity, Routines, Identity and Agent, with the face editor on the avatar | Segmented tabs in the bot sheet; face editor sheet from the avatar |
-| Activity: what runs now, then each day's side chats, routine runs, messages with other bots and file changes | `GET /v1/bots/{id}/activity`, polled with the bot's routines and files every 3 s while anything runs, else 15 s; side chats open their thread, routines their details, files their editor, messages in full |
+| Activity: what runs now, then each day's side chats, routine runs, messages with other bots and file changes | `GET /v1/bots/{id}/activity`, polled with the bot's routines every 3 s while anything runs, else 15 s; side chats open their thread, routines their details, files their editor, messages in full |
 | Routines grouped by cadence, with a detail view: prompt, timing, catch-up, where it works, webhook URL, recent runs, Run now, Pause/Resume, Delete | `BotRoutine` wording ports `schedule.ts`; detail is a pushed page |
 | Identity: Agents and Memory cards in the bot's colour, edited as documents, saved over the version read with Use theirs / Keep mine on a conflict | Markdown text editor with the same save chain and conflict choices; leaving saves, and an edit that cannot be saved stays for the next visit with its error, Retry and Discard |
 | Voice in a bot chat speaks only what the bot sends, never its narration, and shows the bot's face | Voice button in one-to-one bot chats (groups run no turns of their own); voice document's `voiceReplies` and delegation port the desktop's bot rules; the voice screen shows the bot's face, working while connecting or busy |
@@ -54,3 +54,23 @@ An independent strict review of the four commits (keyboard fix, parity and voice
 | Copied duration formatting, voice cover and file lookups | `ElapsedTime`, one `voiceMode` modifier for chats and bot chats, files keyed by name |
 
 Verification: unit suite 177 tests, 174 passed, 0 failed, 3 skipped (real-audio voice tests); voice document 36 bun tests and bundle check. New store tests cover an edit that fails to save surviving the editor's exit and a Discard that drops it; each fails when the store forgets pending drafts or Discard keeps the edit.
+
+## Second strict review
+
+A second independent strict review of the whole range found four should-fix problems and five minor ones; all are fixed except where noted.
+
+| Finding | Fix |
+| --- | --- |
+| After Run now, a routine's page kept its old runs for up to 15 s: a poll could not cut short a sleep already started, actions did not reload runs or activity, and a poll answer sent before an action could overwrite it | Polls run at a fixed pace and the view restarts them when the bot becomes busy or idle (`.task(id:)` with `repeatUntilCancelled`). Run now, Pause/Resume and Delete reload the panel, that routine's runs and the bot list; answers to loads sent before an action are dropped. Files load when the panel opens and after saves, not on every tick |
+| `BotStore` held every bot's panel in per-ID dictionaries behind a key-path helper, and its drafts lived in a view file | `BotPanel`, one per bot, owns activity, routines, runs, files and drafts and their actions; `BotStore` keeps the list and hands out panels (336 → 206 lines). `BotFileDraft` lives beside the panel and talks to the backend itself |
+| A new bot's typing hello played under the naming sheet, behind a flag peeked before it was consumed | The typing hello is gone on iOS, with `isNamingPending`, the log's custom init, the 0.9 s task, the typing row and the starters' delayed arrival |
+| A failed load left the editor spinning and tabs blank; Use theirs could take stale text | Tabs show loading or the error with Try again; the Identity cards wait for the files; the editor shows why it could not open; a failed read during Use theirs or Keep mine keeps the edit and says why |
+| Faces drew at full display rate, built eye paths and a gradient every frame; the group header moved where the desktop's holds still | 30 frames a second, eye strokes and the light built once, a still group header; `FaceMotion.State` is now `Timing` |
+| Load earlier could reveal more than a batch | It shows at most one batch more each time |
+| A test only checked a setter; the save chain's real risk was untested | The setter check is gone; new tests cover typing while a save is under way and Run now reloading runs |
+| Status change decoded a routine nobody used; `timing` re-checked the webhook kind | The status change returns nothing; `timing` uses `isWebhook` |
+| `returnHome()` only cleared the route; finished activity rows sat in a daily timeline | Callers clear the route; only running rows tick |
+
+Kept: `jaz://bots` still makes Bots the saved root, since opening that link chooses Bots.
+
+Verification: unit suite 179 tests, 176 passed, 0 failed, 3 skipped (real-audio voice tests). Both new tests fail under negative controls (Run now without reloading runs; saves without chaining). The simulator tour (headless, local fixture) passed all six scenarios: the Bots list, a new bot's hello and starters, every panel tab, a routine page, the Agents editor with native back, the Agent tab, voice with a bot, a group without voice, and the Chats/Bots switch across a relaunch. One run stalled for 164 s; the simulator log and `pmset` show the Mac went into maintenance sleep for 165 s at that moment, and two reruns took 34 and 36 s.

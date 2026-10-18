@@ -80,7 +80,7 @@ struct BotChatView: View {
         .task(id: bot?.isGroup) {
             // A group runs no turns itself; who is working comes from the list.
             if bot?.isGroup == true {
-                await bots.pollOpenChatUntilCancelled()
+                await bots.keepCurrent(every: 2)
             }
         }
         .onChange(of: bot?.unread) { _, unread in
@@ -103,12 +103,10 @@ struct BotChatView: View {
         ) {
             BotChatLogView(
                 bot: bot,
-                newBot: navigation.isNamingPending(bot.id),
                 onOpenURL: open,
                 onOpenRoutines: { openDetails() },
                 onStarter: { send(bot, text: $0, attachments: []) }
             )
-            .id(bot.id)
             .padding(.horizontal, 14)
             .padding(.top, 12)
             .padding(.bottom, 16)

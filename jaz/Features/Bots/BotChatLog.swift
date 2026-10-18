@@ -16,28 +16,15 @@ struct BotChatLogView: View {
     @Environment(StreamCoordinator.self) private var streams
 
     @State private var shownCount = botChatEntryBatch
-    /// The bot was just created: it types its hello first. Read once, as
-    /// the chat opens; naming the bot does not make it old.
-    @State private var newBot: Bool
-    /// When the bot said hello; nil while a new bot types it.
-    @State private var helloAt: Date?
     /// Entries newer than the open chat arrive; the rest are simply there.
     @State private var openedAt = Date.now
-
-    init(bot: Bot, newBot: Bool = false, onOpenURL: @escaping (URL) -> Void, onOpenRoutines: @escaping () -> Void, onStarter: @escaping (String) -> Void) {
-        self.bot = bot
-        _newBot = State(initialValue: newBot)
-        self.onOpenURL = onOpenURL
-        self.onOpenRoutines = onOpenRoutines
-        self.onStarter = onStarter
-        _helloAt = State(initialValue: newBot ? nil : bot.bornAt ?? .now)
-    }
 
     var body: some View {
         let detail = sessionStore.details[bot.id]
         // A group has no hello; a bot's opens its chat once the oldest page
-        // is loaded.
-        let hello = bot.isGroup || detail?.hasEarlier != false ? nil : helloAt.map { BotChatBuilder.hello(bot: bot, at: $0) }
+        // is loaded. The desktop has a new bot type it first; here the
+        // naming sheet covers the chat by then, so it is simply there.
+        let hello = bot.isGroup || detail?.hasEarlier != false ? nil : BotChatBuilder.hello(bot: bot, at: bot.bornAt ?? openedAt)
         let log = BotChatBuilder.build(
             messages: detail?.messages ?? [],
             events: mergedEvents(detail?.events ?? []),
@@ -56,7 +43,7 @@ struct BotChatLogView: View {
         VStack(alignment: .leading, spacing: 0) {
             if let detail {
                 if hiddenCount > 0 || detail.hasEarlier {
-                    earlierButton(fetches: hiddenCount == 0)
+                    earlierButton(showing: shown.count, fetches: hiddenCount == 0)
                 }
             } else if let error = sessionStore.detailErrors[bot.id] {
                 ErrorNotice(message: "Couldn't load this chat", context: error)
@@ -80,31 +67,24 @@ struct BotChatLogView: View {
             guard let previous, let index = log.entries.lastIndex(where: { $0.id == previous }) else { return }
             shownCount += log.entries.count - 1 - index
         }
-        .task {
-            guard helloAt == nil else { return }
-            try? await Task.sleep(for: .milliseconds(900))
-            helloAt = .now
-        }
     }
 
-    /// How the chat opens, decided in one place: a new bot types its hello,
-    /// starters sit under the hello until the person speaks, and an empty
-    /// group invites a first post.
+    /// How the chat opens, decided in one place: starters sit under the
+    /// hello until the person speaks, and an empty group invites a first
+    /// post.
     private func opening(hasDetail: Bool, hello: BotChatEntry?, log: BotChatLog) -> BotChatOpening {
         if bot.isGroup {
             return hasDetail && log.entries.isEmpty ? .groupInvite : .none
         }
-        if helloAt == nil {
-            return .typing
-        }
         guard hello != nil, !log.entries.contains(where: \.isFromUser) else { return .none }
-        return .starters(arrive: newBot)
+        return .starters
     }
 
-    /// Shows the earlier entries already loaded, then fetches older pages.
-    private func earlierButton(fetches: Bool) -> some View {
+    /// Shows up to a batch more: the earlier entries already loaded, then
+    /// older pages.
+    private func earlierButton(showing: Int, fetches: Bool) -> some View {
         Button {
-            shownCount += botChatEntryBatch
+            shownCount = showing + botChatEntryBatch
             if fetches {
                 Task { await sessionStore.loadEarlierMessages(id: bot.id) }
             }
@@ -159,12 +139,7 @@ struct BotChatInFlight {
         outgoing.isEmpty && workers.isEmpty && error == nil
     }
 
-    init(bot: Bot, doing: String?, waiting: Bool, typing: Bool, bots: BotStore, sessions: SessionStore, streams: StreamCoordinator) {
-        // A bot just created types its hello before anything else.
-        if typing {
-            workers = [Worker(id: bot.id, avatar: bot.avatar, text: "\(bot.name) is typing…")]
-            return
-        }
+    init(bot: Bot, doing: String?, waiting: Bool, bots: BotStore, sessions: SessionStore, streams: StreamCoordinator) {
         if bot.isGroup {
             outgoing = (bots.pendingPosts[bot.id] ?? []).map { post in
                 Outgoing(
@@ -212,12 +187,10 @@ struct BotChatInFlight {
 }
 
 /// How a chat that has not really started yet opens.
-enum BotChatOpening: Equatable {
+enum BotChatOpening {
     case none
-    /// A bot just created types its hello.
-    case typing
     /// The hello is said and the person has not spoken.
-    case starters(arrive: Bool)
+    case starters
     /// A group with nothing in it.
     case groupInvite
 }
@@ -240,7 +213,6 @@ private struct BotChatTail: View {
             bot: bot,
             doing: doing,
             waiting: waiting,
-            typing: opening == .typing,
             bots: bots,
             sessions: sessionStore,
             streams: streams
@@ -254,9 +226,8 @@ private struct BotChatTail: View {
                 TranscriptStatusLabel(text: "Say something to the group")
                     .frame(maxWidth: .infinity)
                     .padding(.top, 40)
-            case let .starters(arrive) where inFlight.outgoing.isEmpty:
+            case .starters where inFlight.outgoing.isEmpty:
                 BotStarters(onPick: onStarter)
-                    .arriving(arrive, delay: 0.15)
             default:
                 EmptyView()
             }
@@ -350,7 +321,6 @@ private struct BotStarters: View {
 /// little and fades in, as on the desktop.
 private struct Arrival: ViewModifier {
     var arrives: Bool
-    var delay: Double
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var settled = false
@@ -361,7 +331,7 @@ private struct Arrival: ViewModifier {
                 .opacity(settled ? 1 : 0)
                 .offset(y: settled ? 0 : 8)
                 .onAppear {
-                    withAnimation(.timingCurve(0.2, 0, 0, 1, duration: 0.35).delay(delay)) {
+                    withAnimation(.timingCurve(0.2, 0, 0, 1, duration: 0.35)) {
                         settled = true
                     }
                 }
@@ -372,8 +342,8 @@ private struct Arrival: ViewModifier {
 }
 
 private extension View {
-    func arriving(_ arrives: Bool, delay: Double = 0) -> some View {
-        modifier(Arrival(arrives: arrives, delay: delay))
+    func arriving(_ arrives: Bool) -> some View {
+        modifier(Arrival(arrives: arrives))
     }
 }
 

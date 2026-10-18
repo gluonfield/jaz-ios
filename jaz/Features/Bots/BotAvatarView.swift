@@ -28,20 +28,22 @@ struct BotFace: View {
     var live = false
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var motion = FaceMotion.State()
+    @State private var timing = FaceMotion.Timing()
 
     var body: some View {
         Group {
             if live && !reduceMotion {
-                TimelineView(.animation) { context in
-                    face(FaceMotion.pose(motion, mood: mood, at: context.date.timeIntervalSinceReferenceDate))
+                // Its slowest moves take seconds and its quickest over half
+                // a second, which 30 frames a second draw smoothly.
+                TimelineView(.animation(minimumInterval: 1.0 / 30)) { context in
+                    face(FaceMotion.pose(timing, mood: mood, at: context.date.timeIntervalSinceReferenceDate))
                 }
             } else {
                 face(.still(FaceMotion.restingEyes(mood)))
             }
         }
         .onChange(of: mood) { previous, next in
-            motion.change(from: previous, to: next, at: Date.now.timeIntervalSinceReferenceDate)
+            timing.change(from: previous, to: next, at: Date.now.timeIntervalSinceReferenceDate)
         }
     }
 
@@ -66,11 +68,7 @@ struct BotFace: View {
                 lit.fill(
                     Path(CGRect(x: 0, y: 0, width: 100, height: 100)),
                     with: .radialGradient(
-                        Gradient(stops: [
-                            .init(color: .white.opacity(0.32), location: 0),
-                            .init(color: .white.opacity(0), location: 0.42),
-                            .init(color: .black.opacity(0.16), location: 1),
-                        ]),
+                        Self.light,
                         center: CGPoint(x: 34, y: 26),
                         startRadius: 0,
                         endRadius: 82
@@ -78,14 +76,13 @@ struct BotFace: View {
                 )
             }
             let eyeLine = Self.eyeLine(for: avatar.shape)
-            for center in FaceMotion.eyeCenters {
+            for (index, center) in FaceMotion.eyeCenters.enumerated() {
                 var eye = context
                 let placement = FaceMotion.eyePlacement(center: center, pose: pose)
                 eye.translateBy(x: center + placement.slide + pose.lookX, y: eyeLine + pose.lookY)
                 eye.scaleBy(x: placement.narrow, y: pose.open)
-                eye.translateBy(x: -center, y: -eyeLine)
                 eye.stroke(
-                    FaceMotion.eyePath(pose.eyes, center: center, line: eyeLine),
+                    FaceMotion.eyePath(pose.eyes, left: index == 0),
                     with: .color(Color(red: 0x1C / 255, green: 0x1C / 255, blue: 0x1F / 255)),
                     style: StrokeStyle(lineWidth: 7, lineCap: .round, lineJoin: .round)
                 )
@@ -95,6 +92,14 @@ struct BotFace: View {
         .shadow(color: .black.opacity(0.35), radius: 0.25)
         .accessibilityHidden(true)
     }
+
+    /// Light from the top left, brightest at the crown and shading the far
+    /// side.
+    private static let light = Gradient(stops: [
+        .init(color: .white.opacity(0.32), location: 0),
+        .init(color: .white.opacity(0), location: 0.42),
+        .init(color: .black.opacity(0.16), location: 1),
+    ])
 
     /// The shape's body; built once per shape, since a live face draws every
     /// frame.

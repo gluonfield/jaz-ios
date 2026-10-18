@@ -47,7 +47,7 @@ enum FaceMotion {
 
     /// One face's own timing: a seed so faces side by side move apart, when
     /// its mood began, and the move a mood change is playing.
-    struct State {
+    struct Timing {
         var seed = Double.random(in: 0..<1)
         var moodSince = Date.now.timeIntervalSinceReferenceDate
         var clip: (clip: Clip, start: Double)?
@@ -79,34 +79,38 @@ enum FaceMotion {
         return nil
     }
 
-    static func pose(_ state: State, mood: BotMood, at time: Double) -> Pose {
-        if let clip = state.clip, time - clip.start < clip.clip.length {
-            return clipPose(state, mood: mood, clip: clip.clip, at: time - clip.start, time: time)
+    static func pose(_ timing: Timing, mood: BotMood, at time: Double) -> Pose {
+        if let clip = timing.clip, time - clip.start < clip.clip.length {
+            return clipPose(timing, mood: mood, clip: clip.clip, at: time - clip.start, time: time)
         }
-        return moodPose(state, mood: mood, time: time)
+        return moodPose(timing, mood: mood, time: time)
     }
 
-    static func eyePath(_ eyes: Eyes, center cx: CGFloat, line cy: CGFloat) -> Path {
-        var path = Path()
+    /// An eye's stroke about its own centre; worried eyes slant apart.
+    static func eyePath(_ eyes: Eyes, left: Bool) -> Path {
         switch eyes {
-        case .happy:
-            path.move(to: CGPoint(x: cx - 6, y: cy + 3))
-            path.addQuadCurve(to: CGPoint(x: cx + 6, y: cy + 3), control: CGPoint(x: cx, y: cy - 7))
-        case .worried:
-            if cx < 57 {
-                path.move(to: CGPoint(x: cx + 4, y: cy - 3))
-                path.addLine(to: CGPoint(x: cx - 4, y: cy + 3))
-            } else {
-                path.move(to: CGPoint(x: cx - 4, y: cy - 3))
-                path.addLine(to: CGPoint(x: cx + 4, y: cy + 3))
-            }
-        case .sleepy:
-            path.move(to: CGPoint(x: cx - 5, y: cy + 3))
-            path.addLine(to: CGPoint(x: cx + 5, y: cy + 3))
-        case .open:
-            path.move(to: CGPoint(x: cx - 2, y: cy - 7))
-            path.addLine(to: CGPoint(x: cx + 2, y: cy + 7))
+        case .open: openEye
+        case .happy: happyEye
+        case .worried: left ? worriedLeftEye : worriedRightEye
+        case .sleepy: sleepyEye
         }
+    }
+
+    private static let openEye = stroke(from: CGPoint(x: -2, y: -7), to: CGPoint(x: 2, y: 7))
+    private static let worriedLeftEye = stroke(from: CGPoint(x: 4, y: -3), to: CGPoint(x: -4, y: 3))
+    private static let worriedRightEye = stroke(from: CGPoint(x: -4, y: -3), to: CGPoint(x: 4, y: 3))
+    private static let sleepyEye = stroke(from: CGPoint(x: -5, y: 3), to: CGPoint(x: 5, y: 3))
+    private static let happyEye: Path = {
+        var path = Path()
+        path.move(to: CGPoint(x: -6, y: 3))
+        path.addQuadCurve(to: CGPoint(x: 6, y: 3), control: CGPoint(x: 0, y: -7))
+        return path
+    }()
+
+    private static func stroke(from start: CGPoint, to end: CGPoint) -> Path {
+        var path = Path()
+        path.move(to: start)
+        path.addLine(to: end)
         return path
     }
 
@@ -129,15 +133,15 @@ enum FaceMotion {
     // holds and comes back; most of the time it faces ahead.
     private static let wander: [(Double, Double)] = [(0, 0), (5, 0), (6.2, 0.5), (8.5, 0.5), (9.7, -0.45), (12, -0.45), (13.2, 0), (16, 0)]
 
-    private static func moodPose(_ state: State, mood: BotMood, time: Double) -> Pose {
-        let local = time - state.moodSince
+    private static func moodPose(_ timing: Timing, mood: BotMood, time: Double) -> Pose {
+        let local = time - timing.moodSince
         var pose = Pose.still(restingEyes(mood))
-        let breath = sin((time + state.seed * 5) * .pi / 2)
+        let breath = sin((time + timing.seed * 5) * .pi / 2)
         pose.sy = 1 + 0.025 * breath
         pose.sx = 1 - 0.015 * breath
-        pose.open = 1 - 0.9 * blink(time, seed: state.seed)
-        pose.yaw = track(wander, time + state.seed * 11)
-        pose.lookY = sin(time * 0.4 + state.seed * 5) * 0.8
+        pose.open = 1 - 0.9 * blink(time, seed: timing.seed)
+        pose.yaw = track(wander, time + timing.seed * 11)
+        pose.lookY = sin(time * 0.4 + timing.seed * 5) * 0.8
         switch mood {
         case .working:
             pose.y = -2.5 * abs(sin(local * .pi / 1.6))
@@ -163,8 +167,8 @@ enum FaceMotion {
         return pose
     }
 
-    private static func clipPose(_ state: State, mood: BotMood, clip: Clip, at: Double, time: Double) -> Pose {
-        var pose = moodPose(state, mood: mood, time: time)
+    private static func clipPose(_ timing: Timing, mood: BotMood, clip: Clip, at: Double, time: Double) -> Pose {
+        var pose = moodPose(timing, mood: mood, time: time)
         switch clip {
         case .nod:
             pose.sy *= 1 - 0.07 * bump(at, 0, 0.14)

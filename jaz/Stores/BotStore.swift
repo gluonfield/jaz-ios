@@ -18,18 +18,10 @@ final class BotStore {
     private(set) var bots: [Bot] = []
     private(set) var hasLoaded = false
     private(set) var error: String?
-    /// Each bot's routines once loaded; a missing entry is still loading.
-    private(set) var routines: [String: [BotRoutine]] = [:]
     private(set) var pendingPosts: [String: [PendingGroupPost]] = [:]
-    /// Each bot's activity, newest first, once loaded.
-    private(set) var activity: [String: [BotActivityItem]] = [:]
-    /// Each routine's recent runs, by routine, once loaded.
-    private(set) var runs: [String: [RoutineRun]] = [:]
-    /// Each bot's identity files once loaded.
-    private(set) var files: [String: [BotFileName: BotFile]] = [:]
-    /// Edits to bots' files not saved yet, by bot and file; they outlast the
-    /// editor, so leaving it loses nothing.
-    private var drafts: [String: BotFileDraft] = [:]
+    /// Each bot's panel, made when first asked for. Views observe a panel
+    /// itself, so making one while drawing changes nothing they read.
+    @ObservationIgnored private var panels: [String: BotPanel] = [:]
     private var refreshInFlight = false
 
     init(connection: ConnectionStore, sessions: SessionStore, toasts: ToastStore) {
@@ -48,6 +40,10 @@ final class BotStore {
 
     var hasUnread: Bool {
         bots.contains(where: \.unread)
+    }
+
+    var anyWorking: Bool {
+        bots.contains(where: \.isWorking)
     }
 
     func bot(_ id: String) -> Bot? {
@@ -88,15 +84,22 @@ final class BotStore {
         }
     }
 
-    /// Keeps faces and unread marks current: quickly while a bot works.
-    func pollUntilCancelled() async {
-        await poll(every: { self.bots.contains(where: \.isWorking) ? 3 : 15 }, refresh)
+    /// Refreshes the list now and then every `seconds`: faces and unread
+    /// marks stay current, quickly while a bot works and every 2s in an open
+    /// group, as on the desktop.
+    func keepCurrent(every seconds: Double) async {
+        await repeatUntilCancelled(every: seconds, refresh)
     }
 
-    /// An open chat polls every 2s, as the desktop's group chat does, so who
-    /// is working stays current.
-    func pollOpenChatUntilCancelled() async {
-        await poll(every: { 2 }, refresh)
+    func panel(_ botID: String) -> BotPanel {
+        if let panel = panels[botID] {
+            return panel
+        }
+        let panel = BotPanel(botID: botID, connection: connection, toasts: toasts) { [weak self] in
+            await self?.refresh()
+        }
+        panels[botID] = panel
+        return panel
     }
 
     func createBot() async -> Bot? {
@@ -147,10 +150,7 @@ final class BotStore {
         for index in bots.indices where bots[index].members?.contains(id) == true {
             bots[index].members?.removeAll { $0 == id }
         }
-        routines[id] = nil
-        activity[id] = nil
-        files[id] = nil
-        drafts = drafts.filter { !$0.key.hasPrefix("\(id)/") }
+        panels[id] = nil
         return true
     }
 
@@ -180,116 +180,12 @@ final class BotStore {
         await sessions.loadThread(id: groupID, force: true)
     }
 
-    // MARK: The bot panel
-
-    /// Keeps a bot's panel current, as the desktop does: its activity,
-    /// routines and files every 3s while anything runs, otherwise every 15s.
-    func pollPanelUntilCancelled(botID: String) async {
-        await loadPanel(botID: botID)
-        await poll(every: { self.panelIsBusy(botID) ? 3 : 15 }) {
-            await self.loadPanel(botID: botID)
-        }
-    }
-
-    /// Keeps a routine's recent runs current: every 2s while one is queued or
-    /// running, as the desktop's routine details.
-    func pollRunsUntilCancelled(routineID: String) async {
-        let load = { await self.refresh(\.runs, key: routineID) { try await $0.routineRuns(id: routineID) } }
-        await load()
-        await poll(every: { self.runs[routineID]?.contains { $0.status.isActive } == true ? 2 : 15 }, load)
-    }
-
-    func refreshFiles(botID: String) async {
-        await refresh(\.files, key: botID) { repository in
-            Dictionary(try await repository.botFiles(botID: botID).map { ($0.name, $0) }, uniquingKeysWith: { _, last in last })
-        }
-    }
-
-    func toggleRoutine(_ routine: BotRoutine, botID: String) async {
-        let status = routine.isPaused ? "active" : "paused"
-        guard await request("Couldn't update \(routine.name)", {
-            try await $0.setRoutineStatus(id: routine.id, status: status)
-        }) != nil else { return }
-        await afterRoutineAction(botID: botID)
-    }
-
-    func runRoutine(_ routine: BotRoutine, botID: String) async {
-        guard await request("Couldn't run \(routine.name)", { try await $0.runRoutine(id: routine.id) }) != nil else { return }
-        await afterRoutineAction(botID: botID)
-    }
-
-    func deleteRoutine(_ routine: BotRoutine, botID: String) async {
-        guard await request("Couldn't delete \(routine.name)", { try await $0.deleteRoutine(id: routine.id) }) != nil else { return }
-        await afterRoutineAction(botID: botID)
-    }
-
-    /// The person's draft of a bot's file: an unsaved edit left earlier, or
-    /// the file as it now is.
-    func draft(botID: String, name: BotFileName) async -> BotFileDraft? {
-        let key = "\(botID)/\(name.rawValue)"
-        if let draft = drafts[key], draft.isPending {
-            return draft
-        }
-        await refreshFiles(botID: botID)
-        guard let file = files[botID]?[name] else { return nil }
-        let draft = BotFileDraft(file: file, botID: botID, store: self)
-        drafts[key] = draft
-        return draft
-    }
-
-    enum FileSave {
-        case saved(BotFile)
-        /// The bot changed the file since it was read.
-        case conflict
-        case failed(String)
-    }
-
-    /// Saves the person's edit over the version they read, so the bot's own
-    /// writes meanwhile are never overwritten unseen.
-    func saveFile(botID: String, name: BotFileName, content: String, version: String) async -> FileSave {
-        guard let repository = connection.repository else {
-            return .failed(APIError.missingRepository.localizedDescription)
-        }
-        do {
-            let saved = try await repository.saveBotFile(botID: botID, name: name, content: content, version: version)
-            files[botID]?[name] = saved
-            return .saved(saved)
-        } catch let APIError.http(status, _) where status == 409 {
-            return .conflict
-        } catch {
-            return .failed(error.localizedDescription)
-        }
-    }
-
-    private func loadPanel(botID: String) async {
-        async let activity: Void = refresh(\.activity, key: botID) { try await $0.botActivity(botID: botID) }
-        async let routines: Void = refresh(\.routines, key: botID) { try await $0.botRoutines(botID: botID) }
-        async let files: Void = refreshFiles(botID: botID)
-        _ = await (activity, routines, files)
-    }
-
-    private func panelIsBusy(_ botID: String) -> Bool {
-        activity[botID]?.contains(where: \.isRunning) == true ||
-            routines[botID]?.contains { $0.lastRunStatus?.isActive == true } == true
-    }
-
-    /// A routine changed: its list and the bots' faces follow.
-    private func afterRoutineAction(botID: String) async {
-        async let routines: Void = refresh(\.routines, key: botID) { try await $0.botRoutines(botID: botID) }
-        async let list: Void = refresh()
-        _ = await (routines, list)
-    }
-
     func reset() {
         bots = []
         hasLoaded = false
         error = nil
-        routines = [:]
         pendingPosts = [:]
-        activity = [:]
-        runs = [:]
-        files = [:]
-        drafts = [:]
+        panels = [:]
     }
 
     /// Runs one request against the backend; a failure shows as a toast and
@@ -301,32 +197,6 @@ final class BotStore {
         } catch {
             toasts.show("\(failure): \(error.localizedDescription)", style: .danger)
             return nil
-        }
-    }
-
-    /// Loads one thing quietly: a failed load keeps what was shown, and an
-    /// unchanged answer is not assigned, so views reading it do not redraw.
-    private func refresh<Value: Equatable>(
-        _ field: ReferenceWritableKeyPath<BotStore, [String: Value]>,
-        key: String,
-        _ load: (any SessionRepository) async throws -> Value
-    ) async {
-        guard let repository = connection.repository,
-              let loaded = try? await load(repository),
-              self[keyPath: field][key] != loaded
-        else { return }
-        self[keyPath: field][key] = loaded
-    }
-
-    /// Waits as long as `interval` says, then works, until cancelled.
-    private func poll(every interval: () -> Double, _ work: () async -> Void) async {
-        while !Task.isCancelled {
-            do {
-                try await Task.sleep(for: .seconds(interval()))
-            } catch {
-                return
-            }
-            await work()
         }
     }
 

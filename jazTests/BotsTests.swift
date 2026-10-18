@@ -225,8 +225,6 @@ final class HomeTests: XCTestCase {
 
         XCTAssertEqual(navigation.home, .bots)
         XCTAssertNil(navigation.route, "Switching closes the thread that was open")
-        navigation.showBot("bot-1")
-        XCTAssertEqual(navigation.route, .bot("bot-1"), "A bot's chat opens above the Bots root")
         XCTAssertEqual(NavigationStore(defaults: defaults).home, .bots, "A relaunch keeps Bots")
 
         navigation.showHome(.chats)

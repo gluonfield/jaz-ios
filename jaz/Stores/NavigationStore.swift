@@ -53,11 +53,6 @@ final class NavigationStore {
         route = nil
     }
 
-    /// Closes what is open above the root.
-    func returnHome() {
-        route = nil
-    }
-
     func selectSession(_ id: String, voice: Bool = false, messageSeq: Int? = nil) {
         if voice {
             pendingVoiceSessions.insert(id)
@@ -98,11 +93,6 @@ final class NavigationStore {
 
     func takePendingNaming(for botID: String) -> Bool {
         pendingNamingBots.remove(botID) != nil
-    }
-
-    /// Whether the bot was just created and still waits to be named.
-    func isNamingPending(_ botID: String) -> Bool {
-        pendingNamingBots.contains(botID)
     }
 
     func takePendingMessageFocus(for sessionID: String) -> PendingMessageFocus? {

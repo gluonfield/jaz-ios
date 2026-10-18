@@ -81,16 +81,17 @@ final class BotActivityTests: XCTestCase {
     }
 }
 
-/// Editing a bot's file through the real store over a stubbed backend that
-/// keeps versions as the server does.
+/// A bot's panel through the real store over a stubbed backend that keeps
+/// file versions and routine runs as the server does.
 @MainActor
-final class BotFileDraftTests: XCTestCase {
+final class BotPanelTests: XCTestCase {
     private var transport: URLSession!
     private var connection: ConnectionStore!
     private var store: BotStore!
     private var file = BotFile(name: .memory, content: "Likes short answers", version: "v1")
     private var saves: [SaveBotFileRequest] = []
     private var savesFail = false
+    private var ran = false
 
     override func setUp() async throws {
         let configuration = URLSessionConfiguration.ephemeral
@@ -99,7 +100,7 @@ final class BotFileDraftTests: XCTestCase {
         StubBackendURLProtocol.handler = { [unowned self] request in
             try self.respond(to: request)
         }
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "BotFileDraftTests.\(UUID().uuidString)"))
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "BotPanelTests.\(UUID().uuidString)"))
         connection = ConnectionStore(settings: BackendSettings(defaults: defaults), identity: DeviceIdentity(), session: transport)
         let error = await connection.connect(rawURL: "https://\(UUID().uuidString.lowercased()).files.invalid/#/connect?key=test-root")
         XCTAssertNil(error)
@@ -111,6 +112,22 @@ final class BotFileDraftTests: XCTestCase {
         connection.signOut()
         transport.invalidateAndCancel()
         StubBackendURLProtocol.handler = nil
+    }
+
+    func testRunNowShowsTheQueuedRunAtOnceAndSpeedsUpPolling() async throws {
+        let panel = store.panel("bot-1")
+        await panel.reload()
+        let routine = try XCTUnwrap(panel.routine("r1"))
+        await panel.keepRunsLoaded("r1")
+        XCTAssertEqual(panel.runs["r1"]?.map(\.status), [.ok])
+        XCTAssertFalse(panel.isBusy)
+
+        await panel.run(routine)
+
+        XCTAssertEqual(panel.runs["r1"]?.map(\.status), [.starting, .ok], "The routine's page shows the queued run without waiting for a poll")
+        XCTAssertEqual(panel.routine("r1")?.lastRunStatus, .starting)
+        XCTAssertTrue(panel.isBusy, "The panel polls every 3s from now on")
+        XCTAssertTrue(panel.isRunning("r1"), "The runs poll every 2s from now on")
     }
 
     func testKeepingMyEditSavesItOverWhatTheBotWroteMeanwhile() async throws {
@@ -130,7 +147,7 @@ final class BotFileDraftTests: XCTestCase {
         XCTAssertFalse(draft.isPending)
         XCTAssertEqual(file.content, "Likes long answers")
         XCTAssertEqual(saves.map(\.version), ["v1", "v2"], "The second save goes over the bot's version")
-        XCTAssertEqual(store.files["bot-1"]?[.memory]?.version, file.version)
+        XCTAssertEqual(store.panel("bot-1").files?[.memory]?.version, file.version, "The panel shows the saved version")
     }
 
     func testUsingTheirsDropsMyEditForTheBotsVersion() async throws {
@@ -146,6 +163,27 @@ final class BotFileDraftTests: XCTestCase {
         XCTAssertEqual(draft.state, .saved)
         XCTAssertFalse(draft.isPending)
         XCTAssertEqual(saves.count, 1, "Taking theirs writes nothing")
+    }
+
+    func testWhatIsTypedWhileASaveIsUnderWaySavesNextOverTheNewVersion() async throws {
+        let draft = try await openMemory()
+        draft.edit("Likes long answers")
+        let first = Task {
+            await draft.save()
+        }
+        while draft.state != .saving {
+            await Task.yield()
+        }
+
+        draft.edit("Likes long answers with examples")
+        await draft.save()
+        await first.value
+
+        XCTAssertEqual(saves.map(\.content), ["Likes long answers", "Likes long answers with examples"])
+        XCTAssertEqual(saves.map(\.version), ["v1", "v2"], "The second save goes over the version the first wrote")
+        XCTAssertEqual(file.content, "Likes long answers with examples")
+        XCTAssertEqual(draft.state, .saved)
+        XCTAssertFalse(draft.isPending)
     }
 
     func testAnEditThatCouldNotSaveIsThereWhenTheEditorOpensAgain() async throws {
@@ -185,8 +223,7 @@ final class BotFileDraftTests: XCTestCase {
     }
 
     private func openMemory() async throws -> BotFileDraft {
-        let draft = await store.draft(botID: "bot-1", name: .memory)
-        return try XCTUnwrap(draft)
+        try await store.panel("bot-1").draft(.memory)
     }
 
     private func botWrites(_ content: String) {
@@ -196,6 +233,19 @@ final class BotFileDraftTests: XCTestCase {
     private func respond(to request: URLRequest) throws -> (Int, Data) {
         let encoder = JSONEncoder()
         switch (request.httpMethod ?? "GET", request.url?.path) {
+        case ("GET", "/v1/bots/bot-1/activity"):
+            return (200, Data(#"{"items":[]}"#.utf8))
+        case ("GET", "/v1/bots"):
+            return (200, Data(#"{"bots":[]}"#.utf8))
+        case ("GET", "/v1/loops"):
+            let status = ran ? "starting" : "ok"
+            return (200, Data(#"{"loops":[{"id":"r1","name":"Inbox sweep","status":"active","schedule":{"expr":"0 9 * * *"},"last_run_status":"\#(status)"}]}"#.utf8))
+        case ("POST", "/v1/loops/r1/run"):
+            ran = true
+            return (200, Data("{}".utf8))
+        case ("GET", "/v1/loops/r1"):
+            let queued = ran ? #"{"id":"run-2","status":"starting"},"# : ""
+            return (200, Data(#"{"runs":[\#(queued){"id":"run-1","status":"ok"}]}"#.utf8))
         case ("GET", "/v1/bots/bot-1/files"):
             return (200, try encoder.encode(["files": [file, BotFile(name: .agents, content: "", version: "")]]))
         case ("PUT", "/v1/bots/bot-1/files/MEMORY.md"):

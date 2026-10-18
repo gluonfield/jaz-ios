@@ -62,7 +62,7 @@ nonisolated struct BotRoutine: Codable, Identifiable, Hashable, Sendable {
         guard let trigger else {
             return RoutineSchedule.compact(schedule?.expr ?? "", paused: isPaused)
         }
-        if trigger.kind == "webhook" {
+        if isWebhook {
             return "Webhook"
         }
         let sources = ["gmail": "Gmail", "whatsapp": "WhatsApp", "telegram": "Telegram", "slack": "Slack"]

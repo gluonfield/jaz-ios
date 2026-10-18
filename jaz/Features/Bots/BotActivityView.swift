@@ -5,12 +5,11 @@ import SwiftUI
 /// changes to its files, newest first.
 struct BotActivitySections: View {
     let bot: Bot
+    let panel: BotPanel
     var onOpenThread: (String) -> Void
 
-    @Environment(BotStore.self) private var bots
-
     var body: some View {
-        if let items = bots.activity[bot.id] {
+        if let items = panel.activity {
             let running = items.filter(\.isRunning)
             let days = Self.days(items.filter { !$0.isRunning })
             if running.isEmpty && days.isEmpty {
@@ -27,6 +26,8 @@ struct BotActivitySections: View {
                     }
                 }
             }
+        } else {
+            BotPanelLoading(panel: panel)
         }
     }
 
@@ -83,8 +84,12 @@ private struct BotActivityRowView: View {
 
     var body: some View {
         // A running item's clock ticks every half minute.
-        TimelineView(.periodic(from: .now, by: item.isRunning ? 30 : 86_400)) { context in
-            content(now: context.date)
+        if item.isRunning {
+            TimelineView(.periodic(from: .now, by: 30)) { context in
+                content(now: context.date)
+            }
+        } else {
+            content(now: .now)
         }
     }
 
@@ -141,6 +146,29 @@ struct BotMessageView: View {
         .background(JazTheme.bg)
         .navigationTitle(BotActivityEntry(item).title)
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// A tab of the bot panel not loaded yet: loading, or why it could not load
+/// and a way to try again.
+struct BotPanelLoading: View {
+    let panel: BotPanel
+
+    var body: some View {
+        Section {
+            if let error = panel.loadError {
+                ErrorNotice(
+                    message: "Couldn't load: \(error)",
+                    action: ErrorNoticeAction(label: "Try again", systemImage: "arrow.clockwise") {
+                        Task { await panel.reload() }
+                    }
+                )
+            } else {
+                ProgressView()
+                    .frame(maxWidth: .infinity)
+            }
+        }
+        .listRowBackground(Color.clear)
     }
 }
 
