@@ -1,6 +1,38 @@
 import SwiftUI
 import UIKit
 
+extension View {
+    /// Voice mode over a chat. Turns go on while the chat is covered, so
+    /// closing it reloads the thread and listens from where it now ends.
+    func voiceMode(isPresented: Binding<Bool>, sessionID: String, bot: Bot? = nil) -> some View {
+        modifier(VoiceModeCover(isPresented: isPresented, sessionID: sessionID, bot: bot))
+    }
+}
+
+private struct VoiceModeCover: ViewModifier {
+    @Binding var isPresented: Bool
+    let sessionID: String
+    let bot: Bot?
+
+    @Environment(SessionStore.self) private var sessionStore
+    @Environment(StreamCoordinator.self) private var streams
+
+    func body(content: Content) -> some View {
+        content.fullScreenCover(isPresented: $isPresented, onDismiss: reload) {
+            VoiceModeView(sessionID: sessionID, bot: bot) {
+                isPresented = false
+            }
+        }
+    }
+
+    private func reload() {
+        Task {
+            await sessionStore.loadThread(id: sessionID)
+            streams.subscribeEvents(for: sessionID, afterSeq: sessionStore.details[sessionID]?.resumeSeq)
+        }
+    }
+}
+
 struct VoiceModeView: View {
     @Environment(ConnectionStore.self) private var connection
     @Environment(\.scenePhase) private var scenePhase

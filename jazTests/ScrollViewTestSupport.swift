@@ -1,4 +1,6 @@
+import SwiftUI
 import UIKit
+@testable import jaz
 
 /// Lays a hosted view out until a condition has held for 100 ms of passes.
 @MainActor
@@ -45,5 +47,38 @@ extension UIScrollView {
 
     var geometryDescription: String {
         "offset=\(contentOffset.y), content=\(contentSize.height), viewport=\(bounds.height), insets=\(adjustedContentInset)"
+    }
+}
+
+/// The scroll state a hosted transcript test drives: whether the transcript
+/// follows, where it scrolls to, and how tall its viewport is (the keyboard
+/// shrinks it).
+@MainActor
+class TranscriptScrollState: ObservableObject {
+    @Published var policy = TranscriptScrollPolicy()
+    @Published var position = ScrollPosition(idType: String.self)
+    @Published var viewportHeight: CGFloat = 600
+}
+
+/// The real transcript scroll container around a test's content, as tall as
+/// the state's viewport.
+struct ScrollHarness<Content: View>: View {
+    @ObservedObject var state: TranscriptScrollState
+    @ViewBuilder var content: Content
+
+    @State private var isNearBottom = true
+
+    var body: some View {
+        TranscriptScrollContainer(
+            position: $state.position,
+            isNearBottom: $isNearBottom,
+            sizeChangeAnchor: state.policy.sizeChangeAnchor,
+            onUserInteraction: { state.policy.stopFollowing() },
+            onTap: {}
+        ) {
+            content
+        }
+        .frame(height: state.viewportHeight, alignment: .top)
+        .frame(maxHeight: .infinity, alignment: .top)
     }
 }

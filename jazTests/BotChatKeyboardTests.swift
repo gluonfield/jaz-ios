@@ -43,8 +43,11 @@ final class BotChatKeyboardTests: XCTestCase {
     func testTheKeyboardAndNewMessagesLeaveTheTextAboveTheComposerInPlaceWhileReading() async throws {
         await sessions.loadThread(id: botChatID)
         let toasts = ToastStore()
-        let model = BotChatHarnessModel()
-        let root = BotChatHarness(model: model)
+        let model = TranscriptScrollState()
+        let root = ScrollHarness(state: model) {
+            BotChatLogView(bot: botChatBot, onOpenURL: { _ in }, onOpenRoutines: {}, onStarter: { _ in })
+                .padding(.horizontal, 14)
+        }
             .environment(connection!)
             .environment(sessions!)
             .environment(BotStore(connection: connection, sessions: sessions, toasts: toasts))
@@ -121,42 +124,15 @@ final class BotChatKeyboardTests: XCTestCase {
     }
 }
 
-@MainActor
-private final class BotChatHarnessModel: ObservableObject {
-    @Published var policy = TranscriptScrollPolicy()
-    @Published var position = ScrollPosition(idType: String.self)
-    @Published var viewportHeight: CGFloat = 600
-}
-
-private struct BotChatHarness: View {
-    @ObservedObject var model: BotChatHarnessModel
-    @State private var isNearBottom = true
-
-    private let bot = Bot(
-        id: botChatID,
-        kind: "bot",
-        name: "Planner",
-        avatar: BotAvatar(shape: .blob, color: .teal),
-        unread: false,
-        status: "idle",
-        updatedAt: "2026-10-18T10:00:00Z"
-    )
-
-    var body: some View {
-        TranscriptScrollContainer(
-            position: $model.position,
-            isNearBottom: $isNearBottom,
-            sizeChangeAnchor: model.policy.sizeChangeAnchor,
-            onUserInteraction: { model.policy.stopFollowing() },
-            onTap: {}
-        ) {
-            BotChatLogView(bot: bot, onOpenURL: { _ in }, onOpenRoutines: {}, onStarter: { _ in })
-                .padding(.horizontal, 14)
-        }
-        .frame(height: model.viewportHeight, alignment: .top)
-        .frame(maxHeight: .infinity, alignment: .top)
-    }
-}
+private let botChatBot = Bot(
+    id: botChatID,
+    kind: "bot",
+    name: "Planner",
+    avatar: BotAvatar(shape: .blob, color: .teal),
+    unread: false,
+    status: "idle",
+    updatedAt: "2026-10-18T10:00:00Z"
+)
 
 private let botChatID = "bot-1"
 

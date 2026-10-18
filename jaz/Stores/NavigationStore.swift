@@ -84,10 +84,6 @@ final class NavigationStore {
         route = .app(serverID: entry.serverID, tool: entry.tool)
     }
 
-    func showBots() {
-        showHome(.bots)
-    }
-
     /// Opens a bot's chat; a bot just created opens on its name first.
     func showBot(_ id: String, naming: Bool = false) {
         if naming {

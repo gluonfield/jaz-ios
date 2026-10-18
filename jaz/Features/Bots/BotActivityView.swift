@@ -18,52 +18,47 @@ struct BotActivitySections: View {
             } else {
                 if !running.isEmpty {
                     Section("Now") {
-                        ForEach(Array(running.enumerated()), id: \.offset) { _, item in
-                            row(item)
-                        }
+                        ForEach(running, content: row)
                     }
                 }
                 ForEach(days, id: \.title) { day in
                     Section(day.title) {
-                        ForEach(Array(day.items.enumerated()), id: \.offset) { _, item in
-                            row(item)
-                        }
+                        ForEach(day.items, content: row)
                     }
                 }
             }
         }
     }
 
-    @ViewBuilder
+    /// A side chat leaves the panel for its thread; a routine, a file or a
+    /// message opens inside it.
     private func row(_ item: BotActivityItem) -> some View {
-        let row = BotActivityEntry(item)
-        let content = BotActivityRowView(item: item, row: row)
-        switch row.target {
-        case let .thread(id):
-            Button {
-                onOpenThread(id)
-            } label: {
+        let entry = BotActivityEntry(item)
+        let content = BotActivityRowView(item: item, row: entry)
+        return Group {
+            if case let .thread(id) = entry.target {
+                Button {
+                    onOpenThread(id)
+                } label: {
+                    content
+                }
+            } else if let destination = entry.target.flatMap({ Self.destination($0, item: item) }) {
+                NavigationLink(value: destination) {
+                    content
+                }
+            } else {
                 content
             }
-            .listRowBackground(JazTheme.surface)
-        case let .routine(id):
-            NavigationLink(value: BotPanelDestination.routine(id)) {
-                content
-            }
-            .listRowBackground(JazTheme.surface)
-        case let .file(name):
-            NavigationLink(value: BotPanelDestination.file(name)) {
-                content
-            }
-            .listRowBackground(JazTheme.surface)
-        case .message:
-            NavigationLink(value: BotPanelDestination.message(item)) {
-                content
-            }
-            .listRowBackground(JazTheme.surface)
-        case nil:
-            content
-                .listRowBackground(JazTheme.surface)
+        }
+        .listRowBackground(JazTheme.surface)
+    }
+
+    private static func destination(_ target: BotActivityEntry.Target, item: BotActivityItem) -> BotPanelDestination? {
+        switch target {
+        case .thread: nil
+        case let .routine(id): .routine(id)
+        case let .file(name): .file(name)
+        case .message: .message(item)
         }
     }
 
@@ -117,18 +112,9 @@ private struct BotActivityRowView: View {
     private func time(now: Date) -> String {
         guard let date = item.date else { return item.isRunning ? "Running" : "" }
         if item.isRunning {
-            return "Running for \(Self.duration(now.timeIntervalSince(date)))"
+            return "Running for \(ElapsedTime.compact(now.timeIntervalSince(date)))"
         }
         return date.formatted(date: .omitted, time: .shortened)
-    }
-
-    /// Seconds, then minutes, then hours, as the desktop's `formatDuration`.
-    private static func duration(_ interval: TimeInterval) -> String {
-        let seconds = max(1, Int(interval))
-        if seconds < 60 { return "\(seconds)s" }
-        let minutes = seconds / 60
-        if minutes < 60 { return "\(minutes)m" }
-        return "\(minutes / 60)h"
     }
 }
 

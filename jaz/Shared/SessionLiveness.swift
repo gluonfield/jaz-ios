@@ -89,7 +89,7 @@ enum SessionLiveness {
     }
 
     static func detailText(for signal: SessionRunSignal) -> String {
-        let age = signal.age.map(formatDuration) ?? ""
+        let age = signal.age.map(ElapsedTime.compact) ?? ""
         switch signal {
         case .idle:
             return ""
@@ -100,13 +100,5 @@ enum SessionLiveness {
         case .stale:
             return age.isEmpty ? "no recent updates" : "no updates for \(age)"
         }
-    }
-
-    private static func formatDuration(_ interval: TimeInterval) -> String {
-        let seconds = max(1, Int(interval))
-        if seconds < 60 { return "\(seconds)s" }
-        let minutes = seconds / 60
-        if minutes < 60 { return "\(minutes)m" }
-        return "\(minutes / 60)h"
     }
 }

@@ -18,7 +18,7 @@ struct BotIdentitySection: View {
                     Button {
                         onOpen(name)
                     } label: {
-                        card(name, file: bots.files[bot.id]?.first { $0.name == name })
+                        card(name, file: bots.files[bot.id]?[name])
                     }
                     .buttonStyle(PressableButtonStyle())
                 }
@@ -69,16 +69,15 @@ struct BotIdentitySection: View {
 
 /// A bot's AGENTS.md or MEMORY.md, edited as markdown. Only the person's
 /// edits are saved, each over the version read, so the bot's own writes
-/// meanwhile are never overwritten unseen.
+/// meanwhile are never overwritten unseen. Leaving saves; an edit that
+/// cannot be saved waits in the store for the next visit.
 struct BotFileEditorView: View {
     let bot: Bot
     let name: BotFileName
 
     @Environment(BotStore.self) private var bots
-    @Environment(\.dismiss) private var dismiss
 
     @State private var draft: BotFileDraft?
-    @State private var confirmingDiscard = false
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -93,18 +92,7 @@ struct BotFileEditorView: View {
         .background(JazTheme.bg)
         .navigationTitle(name.label)
         .navigationBarTitleDisplayMode(.inline)
-        .navigationBarBackButtonHidden(draft != nil)
         .toolbar {
-            if draft != nil {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button {
-                        Task { await leave() }
-                    } label: {
-                        Image(systemName: "chevron.backward")
-                    }
-                    .accessibilityLabel("Back")
-                }
-            }
             ToolbarItem(placement: .topBarTrailing) {
                 if let label = draft?.statusLabel {
                     Text(label)
@@ -113,21 +101,11 @@ struct BotFileEditorView: View {
                 }
             }
         }
-        .confirmationDialog("Discard your edits to \(name.label)?", isPresented: $confirmingDiscard, titleVisibility: .visible) {
-            Button("Discard", role: .destructive) {
-                dismiss()
-            }
-        }
         .task {
-            if bots.files[bot.id] == nil {
-                await bots.loadFiles(botID: bot.id)
-            }
-            if draft == nil, let file = bots.files[bot.id]?.first(where: { $0.name == name }) {
-                draft = BotFileDraft(file: file, botID: bot.id, store: bots)
-                focused = true
-            }
+            guard draft == nil else { return }
+            draft = await bots.draft(botID: bot.id, name: name)
+            focused = true
         }
-        // Any other way out still saves what it can.
         .onDisappear {
             if let draft {
                 Task { await draft.save() }
@@ -144,18 +122,16 @@ struct BotFileEditorView: View {
                 .focused($focused)
                 .padding(.horizontal, 12)
                 .accessibilityLabel(name.label)
-            if draft.state == .conflict {
-                conflict(draft)
-            }
+            notice(draft)
         }
     }
 
-    private func conflict(_ draft: BotFileDraft) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("\(bot.name) changed \(name.label) while you were editing.")
-                .font(JazFont.ui(14))
-                .foregroundStyle(JazTheme.ink2)
-            HStack(spacing: 8) {
+    /// What to do about an edit that did not save.
+    @ViewBuilder
+    private func notice(_ draft: BotFileDraft) -> some View {
+        switch draft.state {
+        case .conflict:
+            BotFileNotice(text: "\(bot.name) changed \(name.label) while you were editing.") {
                 Button("Use theirs") {
                     Task { await draft.takeTheirs() }
                 }
@@ -165,27 +141,39 @@ struct BotFileEditorView: View {
                 }
                 .buttonStyle(.borderedProminent)
             }
+        case let .failed(message):
+            BotFileNotice(text: "Couldn't save: \(message)") {
+                Button("Discard") {
+                    draft.discard()
+                }
+                .buttonStyle(.bordered)
+                Button("Retry") {
+                    Task { await draft.save() }
+                }
+                .buttonStyle(.borderedProminent)
+            }
+        case .saved, .saving:
+            EmptyView()
+        }
+    }
+}
+
+private struct BotFileNotice<Actions: View>: View {
+    var text: String
+    @ViewBuilder var actions: Actions
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(text)
+                .font(JazFont.ui(14))
+                .foregroundStyle(JazTheme.ink2)
+            HStack(spacing: 8) {
+                actions
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
         .background(JazTheme.surface)
-    }
-
-    /// Leaving saves first, and stays on an edit that could not be saved
-    /// unless the person discards it.
-    private func leave() async {
-        guard let draft else {
-            dismiss()
-            return
-        }
-        if draft.state != .conflict {
-            await draft.save()
-        }
-        if draft.hasUnsavedEdit {
-            confirmingDiscard = true
-        } else {
-            dismiss()
-        }
     }
 }
 
@@ -194,33 +182,39 @@ struct BotFileEditorView: View {
 @MainActor
 @Observable
 final class BotFileDraft {
-    enum State {
+    enum State: Equatable {
         case saved
         case saving
+        /// The bot changed the file since it was read.
         case conflict
-        case failed
+        case failed(String)
     }
 
     private(set) var text: String
     private(set) var state = State.saved
+    /// The file as last read or written, which discarding returns to.
+    private var savedText: String
     private var version: String
     private var edited = false
     private var pending: Task<Void, Never>?
     private var chain: Task<Void, Never>?
     private let name: BotFileName
     private let botID: String
-    private let store: BotStore
+    private unowned let store: BotStore
 
     init(file: BotFile, botID: String, store: BotStore) {
         text = file.content
+        savedText = file.content
         version = file.version
         name = file.name
         self.botID = botID
         self.store = store
     }
 
-    var hasUnsavedEdit: Bool {
-        edited
+    /// Whether the draft holds what the file does not yet: an edit unsaved,
+    /// or one being saved.
+    var isPending: Bool {
+        edited || state == .saving
     }
 
     var statusLabel: String? {
@@ -253,29 +247,38 @@ final class BotFileDraft {
             guard edited, state != .conflict else { return }
             edited = false
             state = .saving
-            switch await store.saveFile(botID: botID, name: name, content: text, version: version) {
+            let content = text
+            switch await store.saveFile(botID: botID, name: name, content: content, version: version) {
             case let .saved(file):
                 version = file.version
+                savedText = content
                 state = edited ? .saving : .saved
             case .conflict:
                 edited = true
                 state = .conflict
-            case .failed:
+            case let .failed(message):
                 edited = true
-                state = .failed
+                state = .failed(message)
             }
         }
         chain = next
         await next.value
     }
 
+    /// Drops the person's edit for the text last read or written.
+    func discard() {
+        pending?.cancel()
+        text = savedText
+        edited = false
+        state = .saved
+    }
+
     /// Drops the person's edit for the file as the bot left it.
     func takeTheirs() async {
         guard let current = await latest() else { return }
         version = current.version
-        text = current.content
-        edited = false
-        state = .saved
+        savedText = current.content
+        discard()
     }
 
     /// Saves the person's edit over the bot's newer version.
@@ -288,7 +291,7 @@ final class BotFileDraft {
     }
 
     private func latest() async -> BotFile? {
-        await store.loadFiles(botID: botID)
-        return store.files[botID]?.first { $0.name == name }
+        await store.refreshFiles(botID: botID)
+        return store.files[botID]?[name]
     }
 }

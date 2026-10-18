@@ -69,10 +69,6 @@ struct ChatView: View {
         sessionStore.detailRevisions[sessionID] ?? 0
     }
 
-    private var latestLoadedEventSeq: Int? {
-        detail?.latestEventSeq ?? detail?.events.compactMap(\.seq).max()
-    }
-
     private var session: JazSession? {
         detail?.session ??
             sessionStore.sessions.first { $0.id == sessionID } ??
@@ -186,16 +182,7 @@ struct ChatView: View {
                 .presentationDetents([.medium])
                 .presentationDragIndicator(.visible)
         }
-        .fullScreenCover(isPresented: $voiceMode, onDismiss: {
-            Task {
-                await sessionStore.loadThread(id: sessionID)
-                streams.subscribeEvents(for: sessionID, afterSeq: latestLoadedEventSeq)
-            }
-        }) {
-            VoiceModeView(sessionID: sessionID) {
-                voiceMode = false
-            }
-        }
+        .voiceMode(isPresented: $voiceMode, sessionID: sessionID)
         .task(id: sessionID) {
             TranscriptImageStore.shared.forgetSessionFiles(sessionID: sessionID)
             let loadStart = Date()
@@ -203,7 +190,7 @@ struct ChatView: View {
             loading = true
             await sessionStore.loadThread(id: sessionID)
             guard !Task.isCancelled else { return }
-            streams.subscribeEvents(for: sessionID, afterSeq: latestLoadedEventSeq)
+            streams.subscribeEvents(for: sessionID, afterSeq: detail?.resumeSeq)
             let loadMS = chatElapsedMilliseconds(since: loadStart)
             chatPerformanceLog.info(
                 "thread_open_load session=\(sessionID, privacy: .public) had_detail_before_load=\(hadDetailBeforeLoad, privacy: .public) elapsed_ms=\(loadMS, privacy: .public)"

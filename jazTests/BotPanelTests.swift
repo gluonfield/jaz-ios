@@ -90,6 +90,7 @@ final class BotFileDraftTests: XCTestCase {
     private var store: BotStore!
     private var file = BotFile(name: .memory, content: "Likes short answers", version: "v1")
     private var saves: [SaveBotFileRequest] = []
+    private var savesFail = false
 
     override func setUp() async throws {
         let configuration = URLSessionConfiguration.ephemeral
@@ -104,7 +105,6 @@ final class BotFileDraftTests: XCTestCase {
         XCTAssertNil(error)
         let sessions = SessionStore(connection: connection, cache: InMemoryThreadCache())
         store = BotStore(connection: connection, sessions: sessions, toasts: ToastStore())
-        await store.loadFiles(botID: "bot-1")
     }
 
     override func tearDown() async throws {
@@ -114,7 +114,7 @@ final class BotFileDraftTests: XCTestCase {
     }
 
     func testKeepingMyEditSavesItOverWhatTheBotWroteMeanwhile() async throws {
-        let draft = try BotFileDraft(file: XCTUnwrap(store.files["bot-1"]?.first), botID: "bot-1", store: store)
+        let draft = try await openMemory()
         botWrites("Likes short answers. Works in London.")
 
         draft.edit("Likes long answers")
@@ -122,19 +122,19 @@ final class BotFileDraftTests: XCTestCase {
 
         XCTAssertEqual(draft.state, .conflict, "A save over a stale version is refused, not forced")
         XCTAssertEqual(file.content, "Likes short answers. Works in London.")
-        XCTAssertTrue(draft.hasUnsavedEdit)
+        XCTAssertTrue(draft.isPending)
 
         await draft.keepMine()
 
         XCTAssertEqual(draft.state, .saved)
-        XCTAssertFalse(draft.hasUnsavedEdit)
+        XCTAssertFalse(draft.isPending)
         XCTAssertEqual(file.content, "Likes long answers")
         XCTAssertEqual(saves.map(\.version), ["v1", "v2"], "The second save goes over the bot's version")
-        XCTAssertEqual(store.files["bot-1"]?.first?.version, file.version)
+        XCTAssertEqual(store.files["bot-1"]?[.memory]?.version, file.version)
     }
 
     func testUsingTheirsDropsMyEditForTheBotsVersion() async throws {
-        let draft = try BotFileDraft(file: XCTUnwrap(store.files["bot-1"]?.first), botID: "bot-1", store: store)
+        let draft = try await openMemory()
         botWrites("Works in London.")
         draft.edit("Mine")
         await draft.save()
@@ -144,8 +144,49 @@ final class BotFileDraftTests: XCTestCase {
 
         XCTAssertEqual(draft.text, "Works in London.")
         XCTAssertEqual(draft.state, .saved)
-        XCTAssertFalse(draft.hasUnsavedEdit)
+        XCTAssertFalse(draft.isPending)
         XCTAssertEqual(saves.count, 1, "Taking theirs writes nothing")
+    }
+
+    func testAnEditThatCouldNotSaveIsThereWhenTheEditorOpensAgain() async throws {
+        let draft = try await openMemory()
+        savesFail = true
+        draft.edit("Likes long answers")
+        // Leaving the editor saves.
+        await draft.save()
+        guard case .failed = draft.state else {
+            return XCTFail("A failed save says so, got \(draft.state)")
+        }
+
+        let reopened = try await openMemory()
+
+        XCTAssertTrue(reopened === draft, "Leaving the editor keeps the unsaved edit")
+        XCTAssertEqual(reopened.text, "Likes long answers")
+
+        savesFail = false
+        await reopened.save()
+        XCTAssertEqual(reopened.state, .saved)
+        XCTAssertEqual(file.content, "Likes long answers", "Retrying saves the kept edit")
+    }
+
+    func testDiscardingReturnsToTheFileAndTheNextVisitReadsItAfresh() async throws {
+        let draft = try await openMemory()
+        savesFail = true
+        draft.edit("Likes long answers")
+        await draft.save()
+
+        draft.discard()
+
+        XCTAssertEqual(draft.text, "Likes short answers")
+        XCTAssertFalse(draft.isPending)
+        botWrites("Works in London.")
+        let reopened = try await openMemory()
+        XCTAssertEqual(reopened.text, "Works in London.", "Nothing kept, so the editor reads the file as it is now")
+    }
+
+    private func openMemory() async throws -> BotFileDraft {
+        let draft = await store.draft(botID: "bot-1", name: .memory)
+        return try XCTUnwrap(draft)
     }
 
     private func botWrites(_ content: String) {
@@ -161,6 +202,9 @@ final class BotFileDraftTests: XCTestCase {
             let body = try request.bodyData()
             let save = try JSONDecoder().decode(SaveRequest.self, from: body)
             saves.append(SaveBotFileRequest(content: save.content, version: save.version))
+            if savesFail {
+                return (500, Data(#"{"error":"disk full"}"#.utf8))
+            }
             guard save.version == file.version else {
                 return (409, try encoder.encode(file))
             }

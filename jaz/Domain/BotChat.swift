@@ -22,34 +22,37 @@ struct RoomMessageEvent: Codable, Hashable, Sendable {
     }
 }
 
-struct BotActivityEvent: Codable, Hashable, Sendable {
-    enum Kind: String, Codable, Sendable {
-        case routine
-        case messageSent = "message_sent"
-        case messageReceived = "message_received"
-        case unreachable
-        /// The bot changed its AGENTS.md or MEMORY.md.
-        case fileChanged = "file_changed"
-        /// The person edited one of the bot's files.
-        case fileEdited = "file_edited"
-        /// A kind this app does not show.
-        case other
+/// What a bot did, in the words its chat events and its activity share.
+nonisolated enum BotActivityKind: String, Codable, Sendable {
+    /// A side chat the bot started.
+    case sideChat = "side_chat"
+    case routine
+    case messageSent = "message_sent"
+    case messageReceived = "message_received"
+    case unreachable
+    /// The bot changed its AGENTS.md or MEMORY.md.
+    case fileChanged = "file_changed"
+    /// The person edited one of the bot's files.
+    case fileEdited = "file_edited"
+    /// A kind this app does not show.
+    case other
 
-        /// Messaging another bot or a change to the bot's files starts no work.
-        var opensTurn: Bool {
-            switch self {
-            case .messageSent, .fileChanged, .fileEdited: false
-            default: true
-            }
-        }
-
-        init(from decoder: Decoder) throws {
-            let raw = try decoder.singleValueContainer().decode(String.self)
-            self = Kind(rawValue: raw) ?? .other
+    /// Messaging another bot or a change to the bot's files starts no work.
+    var opensTurn: Bool {
+        switch self {
+        case .messageSent, .fileChanged, .fileEdited: false
+        default: true
         }
     }
 
-    var kind: Kind
+    init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = BotActivityKind(rawValue: raw) ?? .other
+    }
+}
+
+struct BotActivityEvent: Codable, Hashable, Sendable {
+    var kind: BotActivityKind
     var label: String
 }
 
@@ -89,7 +92,9 @@ struct BotChatEntry: Identifiable, Hashable, Sendable {
     var endsRun = true
 
     var isFromUser: Bool {
-        if case .user = content { return true }
+        if case .user = content {
+            return true
+        }
         return false
     }
 }
@@ -137,7 +142,7 @@ enum BotChatBuilder {
             threads[acp.id] = (acp.title ?? acp.slug, acp.state)
         }
         return threads.values
-            .filter { ["", "running", "starting"].contains($0.state.lowercased()) }
+            .filter { SessionEventLogic.isACPStateRunning($0.state) }
             .map(\.title)
             .sorted()
     }
@@ -161,7 +166,7 @@ enum BotChatBuilder {
             return lhs.index < rhs.index
         }
 
-        var entries: [BotChatEntry] = []
+        var entries: [BotChatEntry] = hello.map { [$0] } ?? []
         var questionIndexes: [String: Int] = [:]
         var answers: [String: ACPPermission] = [:]
         var turnActivity: BotActivityEvent?
@@ -195,7 +200,7 @@ enum BotChatBuilder {
                     case .messageSent: .messaged(activity.label)
                     case .messageReceived: .messageFrom(activity.label)
                     case .unreachable: .unreachable(activity.label)
-                    case .routine, .fileChanged, .fileEdited, .other: nil
+                    case .routine, .sideChat, .fileChanged, .fileEdited, .other: nil
                     }
                     if let shown {
                         entries.append(BotChatEntry(id: key, date: date, content: .activity(shown)))
@@ -224,10 +229,6 @@ enum BotChatBuilder {
             }
         }
 
-        if let hello {
-            entries.insert(hello, at: 0)
-            questionIndexes = questionIndexes.mapValues { $0 + 1 }
-        }
         var waiting = false
         for (id, index) in questionIndexes {
             guard case let .question(event, _) = entries[index].content else { continue }

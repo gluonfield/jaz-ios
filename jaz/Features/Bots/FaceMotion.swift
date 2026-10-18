@@ -67,9 +67,15 @@ enum FaceMotion {
 
     /// A failed bot shakes once and then rests; its dot says the rest.
     static func clip(from previous: BotMood, to next: BotMood) -> Clip? {
-        if next == .failed { return .shake }
-        if next == .working && previous != .working { return .nod }
-        if previous == .working && next == .idle { return .cheer }
+        if next == .failed {
+            return .shake
+        }
+        if next == .working && previous != .working {
+            return .nod
+        }
+        if previous == .working && next == .idle {
+            return .cheer
+        }
         return nil
     }
 

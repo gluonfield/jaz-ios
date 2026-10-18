@@ -68,7 +68,7 @@ extension NavigationStore {
         case let .app(serverID, tool):
             route = .app(serverID: serverID, tool: tool)
         case .bots:
-            showBots()
+            showHome(.bots)
         case let .bot(id):
             showBot(id)
         }

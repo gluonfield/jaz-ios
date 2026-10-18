@@ -15,9 +15,9 @@ Requests: bring the desktop's bot changes since 2026-10-11 to iOS, and let peopl
 | Messages arriving in an open chat rise in | Bot messages arriving after the chat opened fade and rise 8 pt; the person's own messages keep their place |
 | A bot at rest still shows the work of its running side chats | "Planner is working on Inbox sweep…" from the thread's children |
 | Bot panel redesigned around Activity, Routines, Identity and Agent, with the face editor on the avatar | Segmented tabs in the bot sheet; face editor sheet from the avatar |
-| Activity: what runs now, then each day's side chats, routine runs, messages with other bots and file changes | `GET /v1/bots/{id}/activity`, polled every 3 s while anything runs, else 15 s; side chats open their thread, routines their details, files their editor, messages in full |
+| Activity: what runs now, then each day's side chats, routine runs, messages with other bots and file changes | `GET /v1/bots/{id}/activity`, polled with the bot's routines and files every 3 s while anything runs, else 15 s; side chats open their thread, routines their details, files their editor, messages in full |
 | Routines grouped by cadence, with a detail view: prompt, timing, catch-up, where it works, webhook URL, recent runs, Run now, Pause/Resume, Delete | `BotRoutine` wording ports `schedule.ts`; detail is a pushed page |
-| Identity: Agents and Memory cards in the bot's colour, edited as documents, saved over the version read with Use theirs / Keep mine on a conflict | Markdown text editor with the same save chain and conflict choices; leaving saves first and asks before discarding an unsaved edit |
+| Identity: Agents and Memory cards in the bot's colour, edited as documents, saved over the version read with Use theirs / Keep mine on a conflict | Markdown text editor with the same save chain and conflict choices; leaving saves, and an edit that cannot be saved stays for the next visit with its error, Retry and Discard |
 | Voice in a bot chat speaks only what the bot sends, never its narration, and shows the bot's face | Voice button in one-to-one bot chats (groups run no turns of their own); voice document's `voiceReplies` and delegation port the desktop's bot rules; the voice screen shows the bot's face, working while connecting or busy |
 
 Not brought over: provider subagents as "Helper" rows in Activity (iOS reads no provider subagent events yet), the desktop's rich-text file editing (iOS edits the markdown itself), and desktop-only chrome (title-bar New chat, composer button layout).
@@ -37,3 +37,20 @@ Request: a button on the right switches the main screen between Chats and Bots; 
 `NavigationStore.home` holds the root and saves it in `UserDefaults` (`homeScreen`). The root screen is the thread list or the Bots list, on iPhone and in the iPad sidebar; a bot's chat opens above whichever root is showing, and `jaz://bots` opens Bots as the root. Both roots share their left side (the menu and the feed) and end their right side with the switch, which carries a dot in Chats while a bot has an unread reply. With Bots as the root on iPad, the empty detail pane asks for a bot and the app no longer opens the first thread for you.
 
 Verification: a unit test relaunches the store on the same defaults and fails when the saved root is ignored; a simulator run switched to Bots, relaunched the app onto Bots, opened a bot and came back to the Bots root, and checked the menu for Bots. Unit suite: 175 tests, 172 passed, 0 failed, 3 skipped.
+
+## Strict review
+
+An independent strict review of the four commits (keyboard fix, parity and voice, the review fixes, the Chats/Bots switch) found eight problems; all are fixed.
+
+| Finding | Fix |
+| --- | --- |
+| Panel data loaded four different ways; after Run now a routine stayed on Queued or Running | One quiet keyed refresh in `BotStore`; the panel polls activity, routines and files together (3 s while anything runs, else 15 s), and a routine's runs poll every 2 s while one is active, as the desktop does |
+| The editor's Discard could still save a failed edit; it opened cached text; the custom back button disabled swipe-back; save errors were dropped | `BotStore` owns drafts per bot and file and always reads the file when no edit waits; native back saves on leaving; a failed save shows its error with Retry and Discard |
+| "Just created" carried over to the next bot in the split view, from two sources | The chat is identified by its bot; the log reads the flag once from `NavigationStore` |
+| Activity kinds and run statuses were strings switched on in many places; side chats had their own running check | `BotActivityKind` and `RunStatus` enums; side chats use `SessionEventLogic.isACPStateRunning` |
+| Activity rows were identified by position in a polled list | Rows keyed by kind, thread or routine, title and time |
+| Every bot face animated every frame | `BotIcon` is still unless asked: the Bots list and the panel header move, the chat title holds still; face bodies are built once per shape |
+| The hello was inserted by shifting indexes | The log starts with the hello |
+| Copied duration formatting, voice cover and file lookups | `ElapsedTime`, one `voiceMode` modifier for chats and bot chats, files keyed by name |
+
+Verification: unit suite 177 tests, 174 passed, 0 failed, 3 skipped (real-audio voice tests); voice document 36 bun tests and bundle check. New store tests cover an edit that fails to save surviving the editor's exit and a Discard that drops it; each fails when the store forgets pending drafts or Discard keeps the edit.

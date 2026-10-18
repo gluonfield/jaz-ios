@@ -65,14 +65,14 @@ private struct BotRoutineRow: View {
         if routine.isPaused {
             line += Self.part("Paused · ", JazTheme.ink3)
         }
-        switch routine.tone {
-        case .queued:
+        switch routine.lastRunStatus {
+        case .starting:
             line += Self.part("Queued · ", JazTheme.running)
         case .running:
             line += Self.part("Running now · ", JazTheme.running)
-        case .failed:
+        case .error:
             line += Self.part("Last run failed · ", JazTheme.danger)
-        case nil:
+        case .ok, .cancelled, .skipped, .other, nil:
             break
         }
         var when = routine.when
@@ -114,7 +114,6 @@ struct BotRoutineDetailView: View {
     @Environment(ConnectionStore.self) private var connection
     @Environment(\.dismiss) private var dismiss
 
-    @State private var runs: [RoutineRun] = []
     @State private var acting = false
     @State private var confirmingDelete = false
 
@@ -131,10 +130,8 @@ struct BotRoutineDetailView: View {
         .background(JazTheme.bg)
         .navigationTitle(routine?.name ?? "Routine")
         .navigationBarTitleDisplayMode(.inline)
-        .task(id: routine?.lastRunStatus) {
-            if let routine, let loaded = await bots.routineRuns(routine) {
-                runs = loaded
-            }
+        .task(id: routineID) {
+            await bots.pollRunsUntilCancelled(routineID: routineID)
         }
         // A routine deleted here or by its bot closes its page.
         .onChange(of: routine == nil) { _, gone in
@@ -145,7 +142,8 @@ struct BotRoutineDetailView: View {
     }
 
     private func content(_ routine: BotRoutine) -> some View {
-        List {
+        let runs = bots.runs[routineID] ?? []
+        return List {
             if let blocked = routine.blocked {
                 Section {
                     Text(blocked)
@@ -234,7 +232,7 @@ struct BotRoutineDetailView: View {
     @ViewBuilder
     private func runRow(_ run: RoutineRun) -> some View {
         let line = HStack(spacing: 10) {
-            Text(run.label)
+            Text(run.status.label)
                 .foregroundStyle(Self.color(run.status))
                 .frame(width: 64, alignment: .leading)
             Text(run.date.map(BotChatTime.string) ?? "")
@@ -259,12 +257,12 @@ struct BotRoutineDetailView: View {
         }
     }
 
-    private static func color(_ status: String) -> Color {
+    private static func color(_ status: RunStatus) -> Color {
         switch status {
-        case "starting", "running": JazTheme.running
-        case "error": JazTheme.danger
-        case "ok": JazTheme.ink2
-        default: JazTheme.ink3
+        case .starting, .running: JazTheme.running
+        case .error: JazTheme.danger
+        case .ok: JazTheme.ink2
+        case .cancelled, .skipped, .other: JazTheme.ink3
         }
     }
 

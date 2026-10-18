@@ -110,7 +110,9 @@ struct AppShellView: View {
         case let .app(serverID, tool):
             MCPAppView(serverID: serverID, tool: tool)
         case let .bot(id):
+            // A chat's state belongs to its bot; another bot gets a fresh one.
             BotChatView(botID: id)
+                .id(id)
         case nil:
             EmptySelectionView(home: navigation.home)
         }

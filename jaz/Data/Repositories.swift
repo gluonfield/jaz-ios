@@ -551,6 +551,12 @@ nonisolated struct ThreadDetail: Hashable, Sendable {
     var latestEventSeq: Int?
     var latestPageEventBoundary: Int
 
+    /// The event a live stream picks up after: the thread's latest, or the
+    /// newest loaded when the server gives none.
+    var resumeSeq: Int? {
+        latestEventSeq ?? events.compactMap(\.seq).max()
+    }
+
     init(payload: SessionMessagesPayload) {
         session = payload.session
         messages = payload.messages ?? []

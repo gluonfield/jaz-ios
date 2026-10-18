@@ -7,8 +7,8 @@ import Foundation
 /// or from another bot, or a change to its AGENTS.md or MEMORY.md. `at` is
 /// when a running item started, or else when it happened or ended; `title`
 /// names the side chat, routine, other bot or file.
-nonisolated struct BotActivityItem: Decodable, Hashable, Sendable {
-    var kind: String
+nonisolated struct BotActivityItem: Decodable, Identifiable, Hashable, Sendable {
+    var kind: BotActivityKind
     var at: String
     var running: Bool?
     var title: String
@@ -26,6 +26,11 @@ nonisolated struct BotActivityItem: Decodable, Hashable, Sendable {
         case status
         case threadID = "thread_id"
         case loopID = "loop_id"
+    }
+
+    /// Stable across polls, so a row keeps its place as new items arrive.
+    var id: String {
+        "\(kind.rawValue):\(threadID ?? loopID ?? title):\(at)"
     }
 
     var isRunning: Bool {
@@ -109,29 +114,29 @@ nonisolated struct BotActivityEntry: Hashable, Sendable {
 
     init(_ item: BotActivityItem) {
         switch item.kind {
-        case "side_chat":
+        case .sideChat:
             failed = item.status == "error"
             title = item.title.isEmpty ? "Side chat" : item.title
             detail = failed ? "Side chat · failed" : "Side chat"
             target = item.threadID.map(Target.thread)
-        case "routine":
-            failed = item.status == "error"
+        case .routine:
+            let run = item.status.flatMap(RunStatus.init(rawValue:))
+            failed = run == .error
             title = item.title
-            detail = switch item.status {
-            case "error": item.text.flatMap { $0.isEmpty ? nil : $0 } ?? "Failed"
-            case "skipped": "Skipped"
-            case "cancelled": "Stopped"
+            detail = switch run {
+            case .error: item.text.flatMap { $0.isEmpty ? nil : $0 } ?? run?.label
+            case .skipped, .cancelled: run?.label
             default: "Routine"
             }
             target = item.loopID.map(Target.routine)
-        case "message_sent", "message_received":
-            title = item.kind == "message_sent" ? "Messaged \(item.title)" : "Message from \(item.title)"
+        case .messageSent, .messageReceived:
+            title = item.kind == .messageSent ? "Messaged \(item.title)" : "Message from \(item.title)"
             detail = item.text
             target = item.text?.isEmpty == false ? .message : nil
-        case "file_changed", "file_edited":
+        case .fileChanged, .fileEdited:
             let file = BotFileName(rawValue: item.title)
             let label = file?.label ?? item.title
-            if item.kind == "file_edited" {
+            if item.kind == .fileEdited {
                 title = "You edited \(label)"
             } else if file == .memory {
                 title = "Learned something new"
@@ -140,7 +145,7 @@ nonisolated struct BotActivityEntry: Hashable, Sendable {
                 title = "Updated \(label)"
             }
             target = file.map(Target.file)
-        default:
+        case .unreachable, .other:
             title = item.title
         }
     }

@@ -96,9 +96,17 @@ struct BotFace: View {
         .accessibilityHidden(true)
     }
 
+    /// The shape's body; built once per shape, since a live face draws every
+    /// frame.
+    static func body(for shape: BotShape) -> Path {
+        bodies[shape] ?? makeBody(for: shape)
+    }
+
+    private static let bodies: [BotShape: Path] = Dictionary(uniqueKeysWithValues: BotShape.allCases.map { ($0, makeBody(for: $0)) })
+
     // Shapes from the desktop `BotAvatar`; relative SVG commands are resolved
     // to absolute points.
-    static func body(for shape: BotShape) -> Path {
+    private static func makeBody(for shape: BotShape) -> Path {
         var path = Path()
         switch shape {
         case .circle:
@@ -144,7 +152,7 @@ struct BotFace: View {
     }
 
     /// The shape as drawn, rounding stroke included; worked out once per
-    /// shape, since a live face draws every frame.
+    /// shape.
     static func outline(for shape: BotShape) -> Path {
         outlines[shape] ?? body(for: shape)
     }
@@ -203,12 +211,15 @@ struct BotSilhouette: View {
     }
 }
 
-/// One face for a bot; a group overlaps its first two members. A dot marks
-/// what the face cannot show (a waiting question, a failure, an unread reply,
-/// or work while motion is reduced), and the main bot wears a star.
+/// One face for a bot; a group overlaps its first two members. A live icon
+/// moves, as the desktop's sidebar and panel faces do; a small one beside a
+/// title holds still. A dot marks what the face cannot show (a waiting
+/// question, a failure, an unread reply, or work the face is not acting
+/// out), and the main bot wears a star.
 struct BotIcon: View {
     let bot: Bot
     var size: CGFloat
+    var live = false
 
     @Environment(BotStore.self) private var bots
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -218,17 +229,17 @@ struct BotIcon: View {
         let mood = bot.mood
         ZStack(alignment: .topLeading) {
             if avatars.count < 2 {
-                BotFace(avatar: avatars.first ?? .missing, size: size, mood: mood, live: true)
+                BotFace(avatar: avatars.first ?? .missing, size: size, mood: mood, live: live)
             } else {
                 let member = (size * 0.72).rounded()
-                BotFace(avatar: avatars[0], size: member, mood: mood, live: true)
-                BotFace(avatar: avatars[1], size: member, mood: mood, live: true)
+                BotFace(avatar: avatars[0], size: member, mood: mood, live: live)
+                BotFace(avatar: avatars[1], size: member, mood: mood, live: live)
                     .offset(x: size - member, y: size - member)
             }
         }
         .frame(width: size, height: size, alignment: .topLeading)
         .overlay(alignment: .topTrailing) {
-            if let indicator = bot.indicator(faceMoves: !reduceMotion) {
+            if let indicator = bot.indicator(faceMoves: live && !reduceMotion) {
                 let side = max(7, (size * 0.24).rounded())
                 Circle()
                     .fill(Self.color(indicator))

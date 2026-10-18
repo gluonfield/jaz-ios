@@ -191,16 +191,13 @@ final class TranscriptScrollContainerTests: XCTestCase {
 }
 
 @MainActor
-private final class TranscriptScrollHarnessModel: ObservableObject {
+private final class TranscriptScrollHarnessModel: TranscriptScrollState {
     struct Row: Identifiable {
         let id: String
         var text: String
     }
 
     @Published var rows = rows(in: 0..<14)
-    @Published var policy = TranscriptScrollPolicy()
-    @Published var position = ScrollPosition(idType: String.self)
-    @Published var viewportHeight: CGFloat = 600
     var frames: [String: CGRect] = [:]
     /// Every laid-out top edge of the first row, in order.
     var topEdges: [CGFloat] = []
@@ -220,16 +217,9 @@ private final class TranscriptScrollHarnessModel: ObservableObject {
 
 private struct TranscriptScrollHarness: View {
     @ObservedObject var model: TranscriptScrollHarnessModel
-    @State private var isNearBottom = true
 
     var body: some View {
-        TranscriptScrollContainer(
-            position: $model.position,
-            isNearBottom: $isNearBottom,
-            sizeChangeAnchor: model.policy.sizeChangeAnchor,
-            onUserInteraction: { model.policy.stopFollowing() },
-            onTap: {}
-        ) {
+        ScrollHarness(state: model) {
             VStack(alignment: .leading, spacing: 18) {
                 ForEach(model.rows) { row in
                     Text(row.text)
@@ -251,8 +241,6 @@ private struct TranscriptScrollHarness: View {
             }
             .scrollTargetLayout()
         }
-        .frame(height: model.viewportHeight, alignment: .top)
-        .frame(maxHeight: .infinity, alignment: .top)
     }
 }
 

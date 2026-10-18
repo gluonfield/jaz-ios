@@ -8,8 +8,6 @@ private let botChatEntryBatch = 30
 /// working.
 struct BotChatLogView: View {
     let bot: Bot
-    /// A bot just created: it types its hello first.
-    var newBot = false
     var onOpenURL: (URL) -> Void
     var onOpenRoutines: () -> Void
     var onStarter: (String) -> Void
@@ -18,6 +16,9 @@ struct BotChatLogView: View {
     @Environment(StreamCoordinator.self) private var streams
 
     @State private var shownCount = botChatEntryBatch
+    /// The bot was just created: it types its hello first. Read once, as
+    /// the chat opens; naming the bot does not make it old.
+    @State private var newBot: Bool
     /// When the bot said hello; nil while a new bot types it.
     @State private var helloAt: Date?
     /// Entries newer than the open chat arrive; the rest are simply there.
@@ -25,7 +26,7 @@ struct BotChatLogView: View {
 
     init(bot: Bot, newBot: Bool = false, onOpenURL: @escaping (URL) -> Void, onOpenRoutines: @escaping () -> Void, onStarter: @escaping (String) -> Void) {
         self.bot = bot
-        self.newBot = newBot
+        _newBot = State(initialValue: newBot)
         self.onOpenURL = onOpenURL
         self.onOpenRoutines = onOpenRoutines
         self.onStarter = onStarter
@@ -45,6 +46,7 @@ struct BotChatLogView: View {
 
         let shown = log.entries.suffix(shownCount)
         let hiddenCount = log.entries.count - shown.count
+        let opening = opening(hasDetail: detail != nil, hello: hello, log: log)
 
         // Measured rather than lazy, as in a thread: keeping the text above
         // the composer in place as the keyboard moves needs the real content
@@ -66,16 +68,7 @@ struct BotChatLogView: View {
             }
             // A turn in progress redraws only the tail: its live state is
             // read there, not in the log.
-            BotChatTail(
-                bot: bot,
-                doing: log.doing,
-                waiting: log.waiting,
-                typing: !bot.isGroup && helloAt == nil,
-                opening: detail != nil && log.entries.isEmpty,
-                offersStarters: hello != nil && !log.entries.contains(where: \.isFromUser),
-                startersArrive: newBot,
-                onStarter: onStarter
-            )
+            BotChatTail(bot: bot, doing: log.doing, waiting: log.waiting, opening: opening, onStarter: onStarter)
         }
         // Mentions and links in every bubble open here: a bot opens its chat.
         .environment(\.openURL, OpenURLAction { url in
@@ -92,6 +85,20 @@ struct BotChatLogView: View {
             try? await Task.sleep(for: .milliseconds(900))
             helloAt = .now
         }
+    }
+
+    /// How the chat opens, decided in one place: a new bot types its hello,
+    /// starters sit under the hello until the person speaks, and an empty
+    /// group invites a first post.
+    private func opening(hasDetail: Bool, hello: BotChatEntry?, log: BotChatLog) -> BotChatOpening {
+        if bot.isGroup {
+            return hasDetail && log.entries.isEmpty ? .groupInvite : .none
+        }
+        if helloAt == nil {
+            return .typing
+        }
+        guard hello != nil, !log.entries.contains(where: \.isFromUser) else { return .none }
+        return .starters(arrive: newBot)
     }
 
     /// Shows the earlier entries already loaded, then fetches older pages.
@@ -204,19 +211,24 @@ struct BotChatInFlight {
     }
 }
 
-/// The end of the chat: what is in flight and who is working, a new bot's
-/// starters under its hello, or an empty group's invitation.
+/// How a chat that has not really started yet opens.
+enum BotChatOpening: Equatable {
+    case none
+    /// A bot just created types its hello.
+    case typing
+    /// The hello is said and the person has not spoken.
+    case starters(arrive: Bool)
+    /// A group with nothing in it.
+    case groupInvite
+}
+
+/// The end of the chat: what is in flight and who is working, then how the
+/// chat opens.
 private struct BotChatTail: View {
     let bot: Bot
     var doing: String?
     var waiting: Bool
-    /// A new bot typing its hello.
-    var typing: Bool
-    /// The chat has nothing in it yet.
-    var opening: Bool
-    /// Starters sit under the hello until the person says anything.
-    var offersStarters: Bool
-    var startersArrive: Bool
+    var opening: BotChatOpening
     var onStarter: (String) -> Void
 
     @Environment(BotStore.self) private var bots
@@ -228,22 +240,25 @@ private struct BotChatTail: View {
             bot: bot,
             doing: doing,
             waiting: waiting,
-            typing: typing,
+            typing: opening == .typing,
             bots: bots,
             sessions: sessionStore,
             streams: streams
         )
         VStack(alignment: .leading, spacing: 0) {
-            if bot.isGroup, opening, inFlight.isEmpty {
+            if !inFlight.isEmpty {
+                inFlightRows(inFlight)
+            }
+            switch opening {
+            case .groupInvite where inFlight.isEmpty:
                 TranscriptStatusLabel(text: "Say something to the group")
                     .frame(maxWidth: .infinity)
                     .padding(.top, 40)
-            } else if !inFlight.isEmpty {
-                inFlightRows(inFlight)
-            }
-            if offersStarters, inFlight.outgoing.isEmpty {
+            case let .starters(arrive) where inFlight.outgoing.isEmpty:
                 BotStarters(onPick: onStarter)
-                    .arriving(startersArrive, delay: 0.15)
+                    .arriving(arrive, delay: 0.15)
+            default:
+                EmptyView()
             }
         }
     }

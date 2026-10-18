@@ -25,7 +25,7 @@ nonisolated struct BotRoutine: Codable, Identifiable, Hashable, Sendable {
     /// "main" runs in the bot's own chat, "child" in a side chat of its own.
     var thread: String?
     var nextRunAt: String?
-    var lastRunStatus: String?
+    var lastRunStatus: RunStatus?
     /// Why scheduled runs wait, as when Jaz could not check the runs it left
     /// open when it last stopped.
     var blocked: String?
@@ -56,29 +56,15 @@ nonisolated struct BotRoutine: Codable, Identifiable, Hashable, Sendable {
         trigger?.kind == "webhook"
     }
 
-    /// How the latest run stands, when that is worth saying.
-    enum Tone {
-        case queued
-        case running
-        case failed
-    }
-
-    var tone: Tone? {
-        switch lastRunStatus {
-        case "starting": .queued
-        case "running": .running
-        case "error": .failed
-        default: nil
-        }
-    }
-
     /// When it runs: on what triggers it, or on its schedule; empty when the
     /// schedule is too irregular to say briefly.
     var timing: String {
         guard let trigger else {
             return RoutineSchedule.compact(schedule?.expr ?? "", paused: isPaused)
         }
-        if trigger.kind == "webhook" { return "Webhook" }
+        if trigger.kind == "webhook" {
+            return "Webhook"
+        }
         let sources = ["gmail": "Gmail", "whatsapp": "WhatsApp", "telegram": "Telegram", "slack": "Slack"]
         let source = sources[trigger.kind] ?? trigger.kind
         let from = trigger.from.map { " from \($0)" } ?? ""
@@ -92,15 +78,57 @@ nonisolated struct BotRoutine: Codable, Identifiable, Hashable, Sendable {
     }
 
     var cadence: RoutineCadence {
-        if trigger != nil { return .onArrival }
+        if trigger != nil {
+            return .onArrival
+        }
         let fields = (schedule?.expr ?? "").split(separator: " ", omittingEmptySubsequences: true).map(String.init)
         guard fields.count == 5, fields[2] == "*", fields[3] == "*" else { return .other }
         let hour = fields[1]
         let dow = fields[4]
-        if hour.range(of: #"^\d+(,\d+)*$"#, options: .regularExpression) == nil { return .throughTheDay }
-        if dow == "*" { return .daily }
-        if dow == "1-5" { return .weekdays }
+        if hour.range(of: #"^\d+(,\d+)*$"#, options: .regularExpression) == nil {
+            return .throughTheDay
+        }
+        if dow == "*" {
+            return .daily
+        }
+        if dow == "1-5" {
+            return .weekdays
+        }
         return dow.range(of: #"^[0-6]$"#, options: .regularExpression) != nil ? .weekly : .other
+    }
+}
+
+/// How a routine run stands, as the loop service says it.
+nonisolated enum RunStatus: String, Codable, Sendable {
+    case starting
+    case running
+    case ok
+    case error
+    case cancelled
+    case skipped
+    /// A status this app does not know.
+    case other
+
+    init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = RunStatus(rawValue: raw) ?? .other
+    }
+
+    var label: String {
+        switch self {
+        case .starting: "Queued"
+        case .running: "Running"
+        case .ok: "Ran"
+        case .error: "Failed"
+        case .cancelled: "Stopped"
+        case .skipped: "Skipped"
+        case .other: ""
+        }
+    }
+
+    /// Queued or running.
+    var isActive: Bool {
+        self == .starting || self == .running
     }
 }
 
@@ -120,7 +148,9 @@ nonisolated enum RoutineSchedule {
     /// A short label for when a cron schedule runs, such as "Every 2 hours" or
     /// "Weekdays · 9:00 AM", or "" when it is too irregular to say briefly.
     static func compact(_ expr: String, paused: Bool) -> String {
-        if paused { return "Manual" }
+        if paused {
+            return "Manual"
+        }
         let fields = expr.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
         guard fields.count == 5, fields[2] == "*", fields[3] == "*" else { return "" }
         let dow = fields[4]
@@ -142,8 +172,12 @@ nonisolated enum RoutineSchedule {
 
     private static func frequency(minute: String, hour: String) -> (text: String, daily: Bool)? {
         if hour == "*" {
-            if minute == "0" { return ("Hourly", false) }
-            if let step = match(#"^\*/(\d+)$"#, minute)?.first { return (every(step, "minute"), false) }
+            if minute == "0" {
+                return ("Hourly", false)
+            }
+            if let step = match(#"^\*/(\d+)$"#, minute)?.first {
+                return (every(step, "minute"), false)
+            }
             return nil
         }
         guard minute.range(of: #"^\d+$"#, options: .regularExpression) != nil else { return nil }
@@ -156,7 +190,9 @@ nonisolated enum RoutineSchedule {
         let to = repeat_[1]
         let step = repeat_[2]
         let text = step.isEmpty ? "Hourly" : every(step, "hour")
-        if from.isEmpty { return (text, false) }
+        if from.isEmpty {
+            return (text, false)
+        }
         return ("\(text), \(hourLabel(from))–\(hourLabel(to))", false)
     }
 
@@ -199,7 +235,7 @@ nonisolated struct RoutineRun: Codable, Identifiable, Hashable, Sendable {
     var scheduledFor: String?
     var startedAt: String?
     var finishedAt: String?
-    var status: String
+    var status: RunStatus
     var error: String?
 
     enum CodingKeys: String, CodingKey {
@@ -215,18 +251,6 @@ nonisolated struct RoutineRun: Codable, Identifiable, Hashable, Sendable {
     /// When it ran: finished, else started, else scheduled.
     var date: Date? {
         [finishedAt, startedAt, scheduledFor].lazy.compactMap(ISODate.time).first
-    }
-
-    var label: String {
-        switch status {
-        case "starting": "Queued"
-        case "running": "Running"
-        case "ok": "Ran"
-        case "error": "Failed"
-        case "cancelled": "Stopped"
-        case "skipped": "Skipped"
-        default: status.capitalized
-        }
     }
 }
 

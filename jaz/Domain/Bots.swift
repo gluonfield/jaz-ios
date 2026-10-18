@@ -66,9 +66,15 @@ nonisolated struct Bot: Codable, Identifiable, Hashable, Sendable {
     /// person wins over working, and a working or failed bot shows that even
     /// while its routines wait for the person to come back.
     var mood: BotMood {
-        if waiting == true { return .waiting }
-        if isWorking { return .working }
-        if status == "error" { return .failed }
+        if waiting == true {
+            return .waiting
+        }
+        if isWorking {
+            return .working
+        }
+        if status == "error" {
+            return .failed
+        }
         return away == true ? .away : .idle
     }
 
@@ -88,7 +94,9 @@ nonisolated struct Bot: Codable, Identifiable, Hashable, Sendable {
         case .working where !faceMoves: return .working
         default: break
         }
-        if status == "error" { return .failed }
+        if status == "error" {
+            return .failed
+        }
         return unread ? .unread : nil
     }
 

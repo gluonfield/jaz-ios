@@ -144,7 +144,7 @@ struct BotsView: View {
             navigation.showBot(bot.id)
         } label: {
             HStack(spacing: 12) {
-                BotIcon(bot: bot, size: 40)
+                BotIcon(bot: bot, size: 40, live: true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(bot.name)
                         .font(JazFont.ui(16, weight: bot.unread ? .semibold : .medium))
@@ -175,7 +175,7 @@ struct BotsView: View {
             navigation.showBot(bot.id)
         } label: {
             VStack(spacing: 6) {
-                BotIcon(bot: bot, size: 56)
+                BotIcon(bot: bot, size: 56, live: true)
                 Text(bot.name)
                     .font(JazFont.ui(13, weight: .medium))
                     .foregroundStyle(JazTheme.ink)

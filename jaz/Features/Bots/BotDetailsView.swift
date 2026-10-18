@@ -85,20 +85,7 @@ struct BotDetailsView: View {
         }
         .task(id: botID) {
             guard bot?.isGroup == false else { return }
-            async let routines: Void = bots.loadRoutines(botID: botID)
-            async let files: Void = bots.loadFiles(botID: botID)
-            async let activity: Void = bots.pollActivityUntilCancelled(botID: botID)
-            _ = await (routines, files, activity)
-        }
-        .onChange(of: tab) { _, tab in
-            switch tab {
-            case .routines:
-                Task { await bots.loadRoutines(botID: botID) }
-            case .identity:
-                Task { await bots.loadFiles(botID: botID) }
-            case .activity, .agent:
-                break
-            }
+            await bots.pollPanelUntilCancelled(botID: botID)
         }
     }
 
@@ -113,7 +100,7 @@ struct BotDetailsView: View {
             Section {
                 VStack(spacing: 14) {
                     if bot.isGroup {
-                        BotIcon(bot: bot, size: 72)
+                        BotIcon(bot: bot, size: 72, live: true)
                     } else {
                         faceButton(bot)
                     }

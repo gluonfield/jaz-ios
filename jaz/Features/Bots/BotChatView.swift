@@ -13,8 +13,6 @@ struct BotChatView: View {
 
     @State private var showingDetails = false
     @State private var detailsFocusesName = false
-    /// The bot was created to open this chat.
-    @State private var newBot = false
     @State private var voiceMode = false
     @State private var scrollPosition = ScrollPosition(idType: String.self)
     @State private var nearBottom = true
@@ -68,24 +66,14 @@ struct BotChatView: View {
         .sheet(isPresented: $showingDetails) {
             BotDetailsView(botID: botID, focusesName: detailsFocusesName)
         }
-        .fullScreenCover(isPresented: $voiceMode, onDismiss: {
-            Task {
-                await sessionStore.loadThread(id: botID)
-                streams.subscribeEvents(for: botID, afterSeq: sessionStore.details[botID]?.latestEventSeq)
-            }
-        }) {
-            VoiceModeView(sessionID: botID, bot: bot) {
-                voiceMode = false
-            }
-        }
+        .voiceMode(isPresented: $voiceMode, sessionID: botID, bot: bot)
         .task(id: botID) {
             scrollPolicy.reset()
             if navigation.takePendingNaming(for: botID) {
-                newBot = true
                 openDetails(focusingName: true)
             }
             await sessionStore.loadThread(id: botID)
-            streams.subscribeEvents(for: botID, afterSeq: sessionStore.details[botID]?.latestEventSeq)
+            streams.subscribeEvents(for: botID, afterSeq: sessionStore.details[botID]?.resumeSeq)
             await bots.markSeen(botID)
             await loadUntilConversation()
         }
@@ -98,9 +86,6 @@ struct BotChatView: View {
         .onChange(of: bot?.unread) { _, unread in
             guard unread == true else { return }
             Task { await bots.markSeen(botID) }
-        }
-        .onChange(of: botID) { previous, _ in
-            streams.disconnectEvents(for: previous)
         }
         .onDisappear {
             streams.disconnectEvents(for: botID)
@@ -118,7 +103,7 @@ struct BotChatView: View {
         ) {
             BotChatLogView(
                 bot: bot,
-                newBot: newBot || navigation.isNamingPending(bot.id),
+                newBot: navigation.isNamingPending(bot.id),
                 onOpenURL: open,
                 onOpenRoutines: { openDetails() },
                 onStarter: { send(bot, text: $0, attachments: []) }
