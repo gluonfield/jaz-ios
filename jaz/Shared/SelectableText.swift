@@ -52,9 +52,15 @@ struct SelectableText: UIViewRepresentable {
     /// Any width between the longest line and the width offered breaks the
     /// lines in the same places, so the text takes its longest line's width;
     /// the extra point absorbs rounding between the two measurements.
+    ///
+    /// Stacks ask the same widths many times per layout pass, so each answer
+    /// is kept until the text changes.
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
         let limit = proposal.width ?? .greatestFiniteMagnitude
         guard limit > 0 else { return nil }
+        if let size = context.coordinator.sizes[limit] {
+            return size
+        }
         let longestLine = uiView.attributedText.boundingRect(
             with: CGSize(width: limit, height: .greatestFiniteMagnitude),
             options: [.usesLineFragmentOrigin, .usesFontLeading],
@@ -62,7 +68,9 @@ struct SelectableText: UIViewRepresentable {
         ).width
         let width = min(limit, ceil(longestLine) + 1)
         let height = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
-        return CGSize(width: width, height: ceil(height))
+        let size = CGSize(width: width, height: ceil(height))
+        context.coordinator.sizes[limit] = size
+        return size
     }
 
     final class Coordinator: NSObject, UITextViewDelegate {
@@ -75,6 +83,8 @@ struct SelectableText: UIViewRepresentable {
 
         var openURL = OpenURLAction { _ in .systemAction }
         var messageText: String?
+        /// Sizes measured for the drawn text, by the width offered.
+        var sizes: [CGFloat: CGSize] = [:]
         private var content: Content?
         private weak var view: UITextView?
 
@@ -90,6 +100,7 @@ struct SelectableText: UIViewRepresentable {
         private func draw() {
             guard let content, let view else { return }
             var pending: [URL] = []
+            sizes = [:]
             view.attributedText = SelectableTextRendering.attributedString(
                 content.text,
                 lineSpacing: content.lineSpacing,

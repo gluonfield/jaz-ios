@@ -10,7 +10,7 @@ final class TranscriptScrollContainerTests: XCTestCase {
         let fixture = try await hostedTranscript()
         defer { fixture.close() }
 
-        let openedAtBottom = await eventually(fixture) {
+        let openedAtBottom = await layoutSettles(fixture.host.view) {
             fixture.scrollView.isAtBottom && fixture.model.frames["row-13"] != nil
         }
 
@@ -26,19 +26,19 @@ final class TranscriptScrollContainerTests: XCTestCase {
     func testFollowingStaysWithinBoundsAfterContentGrowsAndCollapses() async throws {
         let fixture = try await hostedTranscript()
         defer { fixture.close() }
-        let openedAtBottom = await eventually(fixture) { fixture.scrollView.isAtBottom }
+        let openedAtBottom = await layoutSettles(fixture.host.view) { fixture.scrollView.isAtBottom }
         XCTAssertTrue(openedAtBottom)
         let originalHeight = fixture.scrollView.contentSize.height
 
         fixture.model.rows[13].text += String(repeating: "\nTool output with another measured line.", count: 45)
-        let followedGrowth = await eventually(fixture) {
+        let followedGrowth = await layoutSettles(fixture.host.view) {
             fixture.scrollView.contentSize.height > originalHeight + 300 && fixture.scrollView.isAtBottom
         }
         XCTAssertTrue(followedGrowth, fixture.scrollView.geometryDescription)
         assertWithinScrollBounds(fixture.scrollView)
 
         fixture.model.rows[13].text = "Finished."
-        let followedCollapse = await eventually(fixture) {
+        let followedCollapse = await layoutSettles(fixture.host.view) {
             fixture.scrollView.contentSize.height < originalHeight && fixture.scrollView.isAtBottom
         }
         XCTAssertTrue(followedCollapse, fixture.scrollView.geometryDescription)
@@ -50,7 +50,7 @@ final class TranscriptScrollContainerTests: XCTestCase {
         defer { fixture.close() }
         fixture.model.policy.stopFollowing()
         fixture.model.position.scrollTo(id: "row-7", anchor: .top)
-        let reachedReadingPosition = await eventually(fixture) {
+        let reachedReadingPosition = await layoutSettles(fixture.host.view) {
             fixture.model.frames["row-7"].map { abs($0.minY - fixture.visibleTop) < 2 } == true
         }
         XCTAssertTrue(reachedReadingPosition)
@@ -58,7 +58,7 @@ final class TranscriptScrollContainerTests: XCTestCase {
         let originalHeight = fixture.scrollView.contentSize.height
 
         fixture.model.rows += TranscriptScrollHarnessModel.rows(in: 14..<22)
-        let appended = await eventually(fixture) {
+        let appended = await layoutSettles(fixture.host.view) {
             fixture.scrollView.contentSize.height > originalHeight + 100
         }
         XCTAssertTrue(appended)
@@ -67,14 +67,14 @@ final class TranscriptScrollContainerTests: XCTestCase {
 
         let heightBeforeStreaming = fixture.scrollView.contentSize.height
         fixture.model.rows[21].text += String(repeating: "\nAnother tool result arrived.", count: 45)
-        let streamed = await eventually(fixture) {
+        let streamed = await layoutSettles(fixture.host.view) {
             fixture.scrollView.contentSize.height > heightBeforeStreaming + 300
         }
         XCTAssertTrue(streamed)
         XCTAssertEqual(try XCTUnwrap(fixture.model.frames["row-7"]).minY, readingY, accuracy: 2)
 
         fixture.model.rows[21].text = "Finished."
-        let collapsed = await eventually(fixture) {
+        let collapsed = await layoutSettles(fixture.host.view) {
             fixture.scrollView.contentSize.height < heightBeforeStreaming
         }
         XCTAssertTrue(collapsed)
@@ -88,7 +88,7 @@ final class TranscriptScrollContainerTests: XCTestCase {
         defer { fixture.close() }
         fixture.model.policy.stopFollowing()
         fixture.model.position.scrollTo(id: "row-7", anchor: .top)
-        let reachedReadingPosition = await eventually(fixture) {
+        let reachedReadingPosition = await layoutSettles(fixture.host.view) {
             fixture.model.frames["row-7"].map { abs($0.minY - fixture.visibleTop) < 2 } == true
         }
         XCTAssertTrue(reachedReadingPosition)
@@ -103,7 +103,7 @@ final class TranscriptScrollContainerTests: XCTestCase {
 
         // Like the keyboard opening: the text just above the bottom edge stays there.
         fixture.model.viewportHeight = 390
-        let keptBottomEdge = await eventually(fixture) {
+        let keptBottomEdge = await layoutSettles(fixture.host.view) {
             abs((fixture.visibleBottom - fixture.visibleTop) - 390) <= 2 &&
                 fixture.model.frames[edgeRow].map { abs((fixture.visibleBottom - $0.maxY) - edgeGap) < 2 } == true
         }
@@ -112,7 +112,7 @@ final class TranscriptScrollContainerTests: XCTestCase {
 
         // Like the keyboard closing: the reader is back where they were.
         fixture.model.viewportHeight = 600
-        let restoredReading = await eventually(fixture) {
+        let restoredReading = await layoutSettles(fixture.host.view) {
             abs((fixture.visibleBottom - fixture.visibleTop) - 600) <= 2 &&
                 fixture.model.frames["row-7"].map { abs($0.minY - readingY) < 2 } == true
         }
@@ -120,11 +120,11 @@ final class TranscriptScrollContainerTests: XCTestCase {
 
         fixture.model.policy.resumeFollowing()
         fixture.model.position.scrollTo(edge: .bottom)
-        let resumedFollowing = await eventually(fixture) { fixture.scrollView.isAtBottom }
+        let resumedFollowing = await layoutSettles(fixture.host.view) { fixture.scrollView.isAtBottom }
         XCTAssertTrue(resumedFollowing)
 
         fixture.model.viewportHeight = 390
-        let resizedWhileFollowing = await eventually(fixture) {
+        let resizedWhileFollowing = await layoutSettles(fixture.host.view) {
             abs((fixture.visibleBottom - fixture.visibleTop) - 390) <= 2 && fixture.scrollView.isAtBottom
         }
         XCTAssertTrue(resizedWhileFollowing, fixture.scrollView.geometryDescription)
@@ -137,14 +137,14 @@ final class TranscriptScrollContainerTests: XCTestCase {
             .init(id: "row-1", text: "Working")
         ])
         defer { fixture.close() }
-        let laidOut = await eventually(fixture) { fixture.model.frames["row-1"] != nil }
+        let laidOut = await layoutSettles(fixture.host.view) { fixture.model.frames["row-1"] != nil }
         XCTAssertTrue(laidOut)
         let top = try XCTUnwrap(fixture.model.frames["row-0"]).minY
         fixture.model.topEdges = []
 
         // Like an activity row arriving under the first message of a new thread.
         fixture.model.rows.insert(.init(id: "row-2", text: "Ran a command"), at: 1)
-        let settled = await eventually(fixture) { fixture.model.frames["row-2"] != nil }
+        let settled = await layoutSettles(fixture.host.view) { fixture.model.frames["row-2"] != nil }
         XCTAssertTrue(settled)
         try await Task.sleep(for: .milliseconds(500))
 
@@ -169,7 +169,7 @@ final class TranscriptScrollContainerTests: XCTestCase {
         let deadline = ContinuousClock.now.advanced(by: .seconds(3))
         while scrollView == nil && ContinuousClock.now < deadline {
             host.view.layoutIfNeeded()
-            scrollView = window.firstDescendant(of: UIScrollView.self)
+            scrollView = window.descendants(of: UIScrollView.self).first
             try await Task.sleep(for: .milliseconds(10))
         }
         if scrollView == nil {
@@ -182,30 +182,6 @@ final class TranscriptScrollContainerTests: XCTestCase {
             window: window,
             scrollView: try XCTUnwrap(scrollView)
         )
-    }
-
-    private func eventually(
-        _ fixture: TranscriptScrollFixture,
-        condition: @MainActor () -> Bool
-    ) async -> Bool {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
-        var matchedSince: ContinuousClock.Instant?
-        while ContinuousClock.now < deadline {
-            fixture.host.view.setNeedsLayout()
-            fixture.host.view.layoutIfNeeded()
-            if condition() {
-                if let matchedSince, matchedSince.duration(to: .now) >= .milliseconds(100) {
-                    return true
-                }
-                if matchedSince == nil {
-                    matchedSince = .now
-                }
-            } else {
-                matchedSince = nil
-            }
-            try? await Task.sleep(for: .milliseconds(10))
-        }
-        return false
     }
 
     private func assertWithinScrollBounds(_ scrollView: UIScrollView) {
@@ -298,33 +274,5 @@ private struct TranscriptScrollFixture {
     func close() {
         window.isHidden = true
         window.rootViewController = nil
-    }
-}
-
-private extension UIView {
-    func firstDescendant<ViewType: UIView>(of type: ViewType.Type) -> ViewType? {
-        if let match = self as? ViewType {
-            return match
-        }
-        for child in subviews {
-            if let match = child.firstDescendant(of: type) {
-                return match
-            }
-        }
-        return nil
-    }
-}
-
-private extension UIScrollView {
-    var bottomOffset: CGFloat {
-        max(-adjustedContentInset.top, contentSize.height - bounds.height + adjustedContentInset.bottom)
-    }
-
-    var isAtBottom: Bool {
-        abs(contentOffset.y - bottomOffset) <= 2
-    }
-
-    var geometryDescription: String {
-        "offset=\(contentOffset.y), content=\(contentSize.height), viewport=\(bounds.height), insets=\(adjustedContentInset)"
     }
 }

@@ -1,5 +1,9 @@
 import SwiftUI
 
+/// How many of the latest entries a chat opens with, and how many more each
+/// request for earlier messages shows.
+private let botChatEntryBatch = 30
+
 /// The chat log: entries in time order, then what is on its way and who is
 /// working.
 struct BotChatLogView: View {
@@ -11,6 +15,8 @@ struct BotChatLogView: View {
     @Environment(SessionStore.self) private var sessionStore
     @Environment(StreamCoordinator.self) private var streams
 
+    @State private var shownCount = botChatEntryBatch
+
     var body: some View {
         let detail = sessionStore.details[bot.id]
         let log = BotChatBuilder.build(
@@ -18,15 +24,23 @@ struct BotChatLogView: View {
             events: mergedEvents(detail?.events ?? [])
         )
 
-        LazyVStack(alignment: .leading, spacing: 0) {
+        let shown = log.entries.suffix(shownCount)
+        let hiddenCount = log.entries.count - shown.count
+
+        // Measured rather than lazy, as in a thread: keeping the text above
+        // the composer in place as the keyboard moves needs the real content
+        // height. A lazy stack's estimate swings by thousands of points, and
+        // its layout can then spin without settling. Showing the latest
+        // entries keeps the measuring short.
+        VStack(alignment: .leading, spacing: 0) {
             if let detail {
-                if detail.hasEarlier {
-                    earlierButton
+                if hiddenCount > 0 || detail.hasEarlier {
+                    earlierButton(fetches: hiddenCount == 0)
                 }
             } else if let error = sessionStore.detailErrors[bot.id] {
                 ErrorNotice(message: "Couldn't load this chat", context: error)
             }
-            ForEach(log.entries) { entry in
+            ForEach(shown) { entry in
                 BotChatEntryView(entry: entry, bot: bot, onOpenURL: onOpenURL, onOpenRoutines: onOpenRoutines)
                     .id(entry.id)
             }
@@ -45,11 +59,20 @@ struct BotChatLogView: View {
             onOpenURL(url)
             return .handled
         })
+        // New messages extend what is shown, so nothing above the reader moves.
+        .onChange(of: log.entries.last?.id) { previous, _ in
+            guard let previous, let index = log.entries.lastIndex(where: { $0.id == previous }) else { return }
+            shownCount += log.entries.count - 1 - index
+        }
     }
 
-    private var earlierButton: some View {
+    /// Shows the earlier entries already loaded, then fetches older pages.
+    private func earlierButton(fetches: Bool) -> some View {
         Button {
-            Task { await sessionStore.loadEarlierMessages(id: bot.id) }
+            shownCount += botChatEntryBatch
+            if fetches {
+                Task { await sessionStore.loadEarlierMessages(id: bot.id) }
+            }
         } label: {
             Group {
                 if sessionStore.loadingEarlierMessages.contains(bot.id) {

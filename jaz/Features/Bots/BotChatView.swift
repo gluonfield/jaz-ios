@@ -108,6 +108,7 @@ struct BotChatView: View {
                 onOpenRoutines: { openDetails() },
                 onStarter: { send(bot, text: $0, attachments: []) }
             )
+            .id(bot.id)
             .padding(.horizontal, 14)
             .padding(.top, 12)
             .padding(.bottom, 16)
