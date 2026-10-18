@@ -12,12 +12,18 @@ final class BotChatKeyboardTests: XCTestCase {
     private var connection: ConnectionStore!
     private var sessions: SessionStore!
     private var window: UIWindow?
+    /// How many messages the bot's history holds.
+    private var botChatEvents = 0
 
     override func setUp() async throws {
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [BotChatStubProtocol.self]
+        configuration.protocolClasses = [StubBackendURLProtocol.self]
         transport = URLSession(configuration: configuration)
-        BotChatStubProtocol.eventCount = 80
+        botChatEvents = 80
+        StubBackendURLProtocol.handler = { [unowned self] request in
+            guard request.url?.path == "/v1/sessions/\(botChatID)/messages" else { return (200, Data("{}".utf8)) }
+            return (200, Data(botChatHistory(count: botChatEvents).utf8))
+        }
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "BotChatKeyboardTests.\(UUID().uuidString)"))
         connection = ConnectionStore(settings: BackendSettings(defaults: defaults), identity: DeviceIdentity(), session: transport)
         let error = await connection.connect(rawURL: "https://\(UUID().uuidString.lowercased()).botchat.invalid/#/connect?key=test-root")
@@ -31,10 +37,11 @@ final class BotChatKeyboardTests: XCTestCase {
         sessions.reset()
         connection.signOut()
         transport.invalidateAndCancel()
+        StubBackendURLProtocol.handler = nil
     }
 
     func testTheKeyboardAndNewMessagesLeaveTheTextAboveTheComposerInPlaceWhileReading() async throws {
-        await sessions.loadThread(id: BotChatStubProtocol.botID)
+        await sessions.loadThread(id: botChatID)
         let toasts = ToastStore()
         let model = BotChatHarnessModel()
         let root = BotChatHarness(model: model)
@@ -59,8 +66,8 @@ final class BotChatKeyboardTests: XCTestCase {
 
         // A busy bot posts many messages; the chat keeps every one it showed.
         let openedHeight = scrollView.contentSize.height
-        BotChatStubProtocol.eventCount = 130
-        await sessions.loadThread(id: BotChatStubProtocol.botID)
+        botChatEvents = 130
+        await sessions.loadThread(id: botChatID)
         let grew = await layoutSettles(host.view) {
             scrollView.isAtBottom && scrollView.contentSize.height > openedHeight * 2
         }
@@ -91,8 +98,8 @@ final class BotChatKeyboardTests: XCTestCase {
 
         // A bot's new message arrives below; what the reader sees does not move.
         let readingTop = edge.frame(in: window).minY
-        BotChatStubProtocol.eventCount = 131
-        await sessions.loadThread(id: BotChatStubProtocol.botID)
+        botChatEvents = 131
+        await sessions.loadThread(id: botChatID)
         let stayed = await layoutSettles(host.view) {
             edge.window != nil && abs(edge.frame(in: window).minY - readingTop) <= 2
         }
@@ -126,7 +133,7 @@ private struct BotChatHarness: View {
     @State private var isNearBottom = true
 
     private let bot = Bot(
-        id: BotChatStubProtocol.botID,
+        id: botChatID,
         kind: "bot",
         name: "Planner",
         avatar: BotAvatar(shape: .blob, color: .teal),
@@ -151,54 +158,21 @@ private struct BotChatHarness: View {
     }
 }
 
-/// The backend's device and history endpoints for one bot whose messages
-/// range from one line to many paragraphs, as real chats do.
-private final class BotChatStubProtocol: URLProtocol, @unchecked Sendable {
-    static let botID = "bot-1"
-    nonisolated(unsafe) static var eventCount = 80
+private let botChatID = "bot-1"
 
-    nonisolated override class func canInit(with request: URLRequest) -> Bool {
-        request.url?.host?.hasSuffix(".botchat.invalid") == true
+/// One bot's history page, its messages ranging from one line to many
+/// paragraphs, as real chats do.
+private func botChatHistory(count: Int) -> String {
+    let events = (1...count).map { seq in
+        let sentence = "The press line ran its second shift and the scrap rate held steady. "
+        let text = "Update \(seq). " + String(repeating: sentence, count: seq.isMultiple(of: 5) ? 40 : 1 + seq % 2)
+        let at = ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: 1_792_310_400 + Double(seq) * 30))
+        return #"{"seq":\#(seq),"session_id":"\#(botChatID)","type":"room_message","at":"\#(at)","room_message":{"speaker":"bot","bot_id":"\#(botChatID)","name":"Planner","text":"\#(text)"}}"#
     }
-
-    nonisolated override class func canonicalRequest(for request: URLRequest) -> URLRequest {
-        request
-    }
-
-    nonisolated override func startLoading() {
-        let body: String
-        switch request.url?.path {
-        case "/v1/devices/register":
-            body = #"{"device":{"id":"test-device"},"token":"test-token"}"#
-        case "/health":
-            body = #"{"ok":true,"auth_required":true}"#
-        case "/v1/auth/check":
-            body = #"{"ok":true,"auth_kind":"device"}"#
-        case "/v1/sessions/\(Self.botID)/messages":
-            body = Self.history(count: Self.eventCount)
-        default:
-            body = "{}"
-        }
-        let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data(body.utf8))
-        client?.urlProtocolDidFinishLoading(self)
-    }
-
-    nonisolated override func stopLoading() {}
-
-    nonisolated private static func history(count: Int) -> String {
-        let events = (1...count).map { seq in
-            let sentence = "The press line ran its second shift and the scrap rate held steady. "
-            let text = "Update \(seq). " + String(repeating: sentence, count: seq.isMultiple(of: 5) ? 40 : 1 + seq % 2)
-            let at = ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: 1_792_310_400 + Double(seq) * 30))
-            return #"{"seq":\#(seq),"session_id":"\#(botID)","type":"room_message","at":"\#(at)","room_message":{"speaker":"bot","bot_id":"\#(botID)","name":"Planner","text":"\#(text)"}}"#
-        }
-        return """
-        {"session":{"id":"\(botID)","slug":"planner","title":"Planner","status":"idle","runtime":"acp","source_type":"bot","created_at":"2026-10-18T08:00:00Z","updated_at":"2026-10-18T10:00:00Z","last_attention_at":"2026-10-18T10:00:00Z"},
-         "messages":[],"events":[\(events.joined(separator: ","))],"latest_event_seq":\(count)}
-        """
-    }
+    return """
+    {"session":{"id":"\(botChatID)","slug":"planner","title":"Planner","status":"idle","runtime":"acp","source_type":"bot","created_at":"2026-10-18T08:00:00Z","updated_at":"2026-10-18T10:00:00Z","last_attention_at":"2026-10-18T10:00:00Z"},
+     "messages":[],"events":[\(events.joined(separator: ","))],"latest_event_seq":\(count)}
+    """
 }
 
 private extension UIView {

@@ -163,10 +163,10 @@ final class BotStoreTests: XCTestCase {
 
     override func setUp() async throws {
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [BotTestURLProtocol.self]
+        configuration.protocolClasses = [StubBackendURLProtocol.self]
         transport = URLSession(configuration: configuration)
         server = BotTestServer()
-        BotTestURLProtocol.handler = { [server] request in
+        StubBackendURLProtocol.handler = { [server] request in
             try await server!.respond(to: request)
         }
         let defaults = UserDefaults(suiteName: "BotStoreTests.\(UUID().uuidString)")!
@@ -191,7 +191,7 @@ final class BotStoreTests: XCTestCase {
         sessions.reset()
         connection.signOut()
         transport.invalidateAndCancel()
-        BotTestURLProtocol.handler = nil
+        StubBackendURLProtocol.handler = nil
     }
 
     func testPinningSendsTheWholeOrderAndAcceptsNoContent() async throws {
@@ -264,16 +264,6 @@ private final class BotTestServer {
         let path = request.url!.path
         let method = request.httpMethod ?? "GET"
         let body = try requestData(request)
-        switch path {
-        case "/v1/devices/register":
-            return (200, Data(#"{"device":{"id":"test-device"},"token":"test-token"}"#.utf8))
-        case "/health":
-            return (200, Data(#"{"ok":true,"auth_required":true}"#.utf8))
-        case "/v1/auth/check":
-            return (200, Data(#"{"ok":true,"auth_kind":"device"}"#.utf8))
-        default:
-            break
-        }
         requests.append(RecordedRequest(line: "\(method) \(path)", body: body))
         switch (method, path) {
         case ("GET", "/v1/bots"):
@@ -321,33 +311,4 @@ private final class BotTestServer {
         }
         return data
     }
-}
-
-private final class BotTestURLProtocol: URLProtocol, @unchecked Sendable {
-    @MainActor static var handler: ((URLRequest) async throws -> (Int, Data))?
-
-    nonisolated override class func canInit(with request: URLRequest) -> Bool {
-        request.url?.host?.hasSuffix(".bots.invalid") == true
-    }
-
-    nonisolated override class func canonicalRequest(for request: URLRequest) -> URLRequest {
-        request
-    }
-
-    nonisolated override func startLoading() {
-        Task { @MainActor in
-            do {
-                let handler = try XCTUnwrap(Self.handler)
-                let (status, data) = try await handler(request)
-                let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: nil)!
-                client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-                client?.urlProtocol(self, didLoad: data)
-                client?.urlProtocolDidFinishLoading(self)
-            } catch {
-                client?.urlProtocol(self, didFailWithError: error)
-            }
-        }
-    }
-
-    nonisolated override func stopLoading() {}
 }

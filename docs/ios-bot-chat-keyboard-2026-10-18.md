@@ -25,7 +25,12 @@ The transcript keeps the text above the composer in place by scrolling as the vi
 - The keyboard opens and closes with the gap between the last message and the composer constant in every recorded frame: 41–42 pt at the latest message, 13–14 pt while reading history; 5 of 5 history runs, where the old build froze 3 of 3.
 - Group chat: the last message rides up with the composer instead of vanishing (`.jaz-attachments/20261018-bot-keyboard/`).
 - Main-thread work to open a chat (sampled, no test runner attached): long chat 0.38 s (lazy log 0.25 s), group 1.0 s (lazy log 1.25 s). A measured log of every entry took over 3 s, which is why the log shows the latest entries.
+- The log keeps every entry it showed while a chat stays open. Main-thread CPU in the hosted log (debug build) with 30 and 130 entries shown: opening or closing the keyboard 7–18 ms either way; a new message 69–86 ms at 30 entries and 105–118 ms at 130.
 - `BotChatKeyboardTests` draws the real log in the real scroll container from real stores over a stubbed backend: 50 messages arrive, the reader scrolls up, the viewport shrinks and grows like the keyboard, and a new message arrives. It fails with the lazy stack (the reading text jumps by ~59,000 pt) and when new messages do not extend the log (it jumps 117 pt).
 - Unit suite: 165 tests, 162 passed, 0 failed, 3 skipped (real-audio voice tests).
 
 Not verified: a physical iPhone (120 Hz). Revealing earlier messages keeps the scroll offset rather than the message being read, as fetching older pages already did.
+
+## Review
+
+A strict review after the fix kept the production change and found duplicated test plumbing: `BotsTests` and the new test each carried a stubbed backend. Both now use `StubBackendURLProtocol`, which answers the device handshake and hands other requests to the test. A first measurement through XCUITest showed the expanded chat saturating the main thread; the samples were the test runner's accessibility snapshots, so the table above comes from the hosted log instead.
