@@ -9,12 +9,14 @@ struct VoiceModeView: View {
     @State private var closing = false
 
     var sessionID: String
+    /// The bot the conversation is with, when the thread is a bot's.
+    var bot: Bot?
     var onExit: () -> Void
 
     var body: some View {
         Group {
             if let voice {
-                LiveVoiceScreen(voice: voice, onExit: close)
+                LiveVoiceScreen(voice: voice, bot: bot, onExit: close)
             } else {
                 ContentUnavailableView {
                     Label("Voice unavailable", systemImage: "waveform")
@@ -63,6 +65,8 @@ struct VoiceModeView: View {
 
 struct LiveVoiceScreen: View {
     @Bindable var voice: LiveVoiceSession
+    /// A bot speaks with its own face; anything else with Jaz's.
+    var bot: Bot?
     var onExit: () -> Void
 
     @State private var settingsPresented = false
@@ -148,15 +152,31 @@ struct LiveVoiceScreen: View {
         }
     }
 
+    @ViewBuilder
     private func character(size: CGFloat) -> some View {
-        LiveVoiceCharacter(
-            level: voice.level,
-            phase: voice.phase,
-            muted: voice.muted,
-            working: voice.working
-        )
-        .frame(width: size, height: size)
-        .accessibilityLabel("Jaz voice")
+        Group {
+            if let bot {
+                BotFace(
+                    avatar: bot.avatar,
+                    size: size * 0.72,
+                    mood: voice.phase == .connecting || voice.working ? .working : .idle,
+                    live: true
+                )
+                .scaleEffect(1 + 0.08 * min(1, voice.level))
+                .animation(.easeOut(duration: 0.12), value: voice.level)
+                .frame(width: size, height: size)
+            } else {
+                LiveVoiceCharacter(
+                    level: voice.level,
+                    phase: voice.phase,
+                    muted: voice.muted,
+                    working: voice.working
+                )
+                .frame(width: size, height: size)
+            }
+        }
+        .accessibilityElement()
+        .accessibilityLabel(bot.map { "\($0.name) voice" } ?? "Jaz voice")
         .accessibilityValue(status ?? (voice.muted ? "Microphone muted" : voice.working ? "Working" : "Microphone on"))
     }
 
@@ -234,7 +254,7 @@ struct LiveVoiceScreen: View {
                 }
                 .disabled(voice.phase != .listening)
                 .accessibilityLabel("Type a message")
-                TextField("Ask Jaz", text: $draft, axis: .vertical)
+                TextField("Ask \(bot?.name ?? "Jaz")", text: $draft, axis: .vertical)
                     .font(.system(size: 17))
                     .lineLimit(1...4)
                     .focused($textFocused)

@@ -13,6 +13,9 @@ struct BotChatView: View {
 
     @State private var showingDetails = false
     @State private var detailsFocusesName = false
+    /// The bot was created to open this chat.
+    @State private var newBot = false
+    @State private var voiceMode = false
     @State private var scrollPosition = ScrollPosition(idType: String.self)
     @State private var nearBottom = true
     @State private var scrollPolicy = TranscriptScrollPolicy()
@@ -65,9 +68,20 @@ struct BotChatView: View {
         .sheet(isPresented: $showingDetails) {
             BotDetailsView(botID: botID, focusesName: detailsFocusesName)
         }
+        .fullScreenCover(isPresented: $voiceMode, onDismiss: {
+            Task {
+                await sessionStore.loadThread(id: botID)
+                streams.subscribeEvents(for: botID, afterSeq: sessionStore.details[botID]?.latestEventSeq)
+            }
+        }) {
+            VoiceModeView(sessionID: botID, bot: bot) {
+                voiceMode = false
+            }
+        }
         .task(id: botID) {
             scrollPolicy.reset()
             if navigation.takePendingNaming(for: botID) {
+                newBot = true
                 openDetails(focusingName: true)
             }
             await sessionStore.loadThread(id: botID)
@@ -104,6 +118,7 @@ struct BotChatView: View {
         ) {
             BotChatLogView(
                 bot: bot,
+                newBot: newBot || navigation.isNamingPending(bot.id),
                 onOpenURL: open,
                 onOpenRoutines: { openDetails() },
                 onStarter: { send(bot, text: $0, attachments: []) }
@@ -126,6 +141,9 @@ struct BotChatView: View {
             onSend: { text, _, attachments in
                 send(bot, text: text, attachments: attachments)
             },
+            // A bot can be talked to; a group, which runs no turns of its
+            // own, cannot.
+            onVoice: bot.isGroup ? nil : { voiceMode = true },
             onCancel: {
                 Task { await streams.cancel(sessionID: bot.id) }
             }

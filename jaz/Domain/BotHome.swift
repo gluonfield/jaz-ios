@@ -1,0 +1,147 @@
+import Foundation
+
+// What a bot does and is, beside its chat: its activity and its identity
+// files, as the desktop's bot panel reads them.
+
+/// One thing a bot is doing or did: a side chat, a routine run, a message to
+/// or from another bot, or a change to its AGENTS.md or MEMORY.md. `at` is
+/// when a running item started, or else when it happened or ended; `title`
+/// names the side chat, routine, other bot or file.
+nonisolated struct BotActivityItem: Decodable, Hashable, Sendable {
+    var kind: String
+    var at: String
+    var running: Bool?
+    var title: String
+    var text: String?
+    var status: String?
+    var threadID: String?
+    var loopID: String?
+
+    enum CodingKeys: String, CodingKey {
+        case kind
+        case at
+        case running
+        case title
+        case text
+        case status
+        case threadID = "thread_id"
+        case loopID = "loop_id"
+    }
+
+    var isRunning: Bool {
+        running == true
+    }
+
+    var date: Date? {
+        ISODate.time(at)
+    }
+}
+
+nonisolated struct BotActivityResponse: Decodable, Sendable {
+    var items: [BotActivityItem]?
+}
+
+/// A bot's identity files: who it is, and what it knows.
+nonisolated enum BotFileName: String, CaseIterable, Codable, Identifiable, Sendable {
+    case agents = "AGENTS.md"
+    case memory = "MEMORY.md"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .agents: "Agents"
+        case .memory: "Memory"
+        }
+    }
+
+    var about: String {
+        switch self {
+        case .agents: "Who it is"
+        case .memory: "What it knows"
+        }
+    }
+}
+
+/// One identity file; `version` is empty before it is first written.
+nonisolated struct BotFile: Codable, Hashable, Sendable {
+    var name: BotFileName
+    var content: String
+    var version: String
+    var updatedAt: String?
+
+    enum CodingKeys: String, CodingKey {
+        case name
+        case content
+        case version
+        case updatedAt = "updated_at"
+    }
+
+    var updatedDate: Date? {
+        ISODate.time(updatedAt)
+    }
+}
+
+nonisolated struct BotFilesResponse: Decodable, Sendable {
+    var files: [BotFile]?
+}
+
+nonisolated struct SaveBotFileRequest: Encodable, Sendable {
+    var content: String
+    var version: String
+}
+
+/// How an activity item reads as a row and what it opens, as the desktop's
+/// Activity tab: a side chat opens its thread, a routine its details, a file
+/// its editor, and a message between bots shows in full.
+nonisolated struct BotActivityEntry: Hashable, Sendable {
+    enum Target: Hashable, Sendable {
+        case thread(String)
+        case routine(String)
+        case file(BotFileName)
+        case message
+    }
+
+    var title: String
+    var detail: String?
+    var failed = false
+    var target: Target?
+
+    init(_ item: BotActivityItem) {
+        switch item.kind {
+        case "side_chat":
+            failed = item.status == "error"
+            title = item.title.isEmpty ? "Side chat" : item.title
+            detail = failed ? "Side chat · failed" : "Side chat"
+            target = item.threadID.map(Target.thread)
+        case "routine":
+            failed = item.status == "error"
+            title = item.title
+            detail = switch item.status {
+            case "error": item.text.flatMap { $0.isEmpty ? nil : $0 } ?? "Failed"
+            case "skipped": "Skipped"
+            case "cancelled": "Stopped"
+            default: "Routine"
+            }
+            target = item.loopID.map(Target.routine)
+        case "message_sent", "message_received":
+            title = item.kind == "message_sent" ? "Messaged \(item.title)" : "Message from \(item.title)"
+            detail = item.text
+            target = item.text?.isEmpty == false ? .message : nil
+        case "file_changed", "file_edited":
+            let file = BotFileName(rawValue: item.title)
+            let label = file?.label ?? item.title
+            if item.kind == "file_edited" {
+                title = "You edited \(label)"
+            } else if file == .memory {
+                title = "Learned something new"
+                detail = label
+            } else {
+                title = "Updated \(label)"
+            }
+            target = file.map(Target.file)
+        default:
+            title = item.title
+        }
+    }
+}

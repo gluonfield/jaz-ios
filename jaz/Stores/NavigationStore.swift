@@ -87,6 +87,11 @@ final class NavigationStore {
         pendingNamingBots.remove(botID) != nil
     }
 
+    /// Whether the bot was just created and still waits to be named.
+    func isNamingPending(_ botID: String) -> Bool {
+        pendingNamingBots.contains(botID)
+    }
+
     func takePendingMessageFocus(for sessionID: String) -> PendingMessageFocus? {
         messageFocusRequests.removeValue(forKey: sessionID)
     }

@@ -89,7 +89,7 @@ struct BotsView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     let pinned = bots.pinned
                     if !pinned.isEmpty {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 78), spacing: 4)], spacing: 4) {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 76), spacing: 2)], spacing: 2) {
                             ForEach(pinned) { bot in
                                 tile(bot)
                             }
@@ -172,15 +172,16 @@ struct BotsView: View {
             navigation.showBot(bot.id)
         } label: {
             VStack(spacing: 6) {
-                BotIcon(bot: bot, size: 48)
+                BotIcon(bot: bot, size: 56)
                 Text(bot.name)
-                    .font(JazFont.ui(12, weight: .medium))
+                    .font(JazFont.ui(13, weight: .medium))
                     .foregroundStyle(JazTheme.ink)
                     .multilineTextAlignment(.center)
                     .lineLimit(2)
             }
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 8)
+            .padding(.top, 10)
+            .padding(.bottom, 8)
             .contentShape(Rectangle())
         }
         .buttonStyle(PressableButtonStyle())
@@ -203,20 +204,29 @@ struct BotsView: View {
         } label: {
             Label("Rename", systemImage: "pencil")
         }
-        Button(role: .destructive) {
-            deleting = bot
-        } label: {
-            Label("Delete", systemImage: "trash")
+        if !bot.isMain {
+            Button(role: .destructive) {
+                deleting = bot
+            } label: {
+                Label("Delete", systemImage: "trash")
+            }
         }
     }
 
     private func accessibilityLabel(_ bot: Bot) -> String {
         var parts = [bot.name]
-        switch bot.indicator {
+        if bot.isMain {
+            parts.append("main bot")
+        }
+        switch bot.mood {
+        case .waiting: parts.append("waiting for your answer")
         case .working: parts.append("working")
         case .failed: parts.append("failed")
-        case .unread: parts.append("unread reply")
-        case nil: break
+        case .away: parts.append("away")
+        case .idle: break
+        }
+        if bot.unread {
+            parts.append("unread reply")
         }
         if let preview = bot.preview, !preview.isEmpty {
             parts.append(BotDirectory.plainPreview(preview))

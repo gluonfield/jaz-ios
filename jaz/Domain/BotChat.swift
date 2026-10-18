@@ -28,8 +28,20 @@ struct BotActivityEvent: Codable, Hashable, Sendable {
         case messageSent = "message_sent"
         case messageReceived = "message_received"
         case unreachable
+        /// The bot changed its AGENTS.md or MEMORY.md.
+        case fileChanged = "file_changed"
+        /// The person edited one of the bot's files.
+        case fileEdited = "file_edited"
         /// A kind this app does not show.
         case other
+
+        /// Messaging another bot or a change to the bot's files starts no work.
+        var opensTurn: Bool {
+            switch self {
+            case .messageSent, .fileChanged, .fileEdited: false
+            default: true
+            }
+        }
 
         init(from decoder: Decoder) throws {
             let raw = try decoder.singleValueContainer().decode(String.self)
@@ -75,6 +87,11 @@ struct BotChatEntry: Identifiable, Hashable, Sendable {
     /// Consecutive messages from one speaker form a run; a time mark ends it.
     var startsRun = true
     var endsRun = true
+
+    var isFromUser: Bool {
+        if case .user = content { return true }
+        return false
+    }
 }
 
 struct BotChatLog: Hashable, Sendable {
@@ -93,15 +110,39 @@ enum BotChatBuilder {
     static let pause: TimeInterval = 30 * 60
 
     /// A bot's turn opens when the person speaks to it or an activity, such as
-    /// a routine or another bot's message, starts work; messaging another bot
-    /// does not.
+    /// a routine or another bot's message, starts work.
     static func opensTurn(_ event: SessionEvent) -> Bool {
         if event.roomMessage?.isFromUser == true { return true }
-        if let activity = event.botActivity { return activity.kind != .messageSent }
-        return false
+        return event.botActivity?.kind.opensTurn ?? false
     }
 
-    static func build(messages: [ChatMessage], events: [SessionEvent]) -> BotChatLog {
+    /// A bot's hello: the first message in its chat, as old as the bot.
+    static func hello(bot: Bot, at date: Date) -> BotChatEntry {
+        BotChatEntry(
+            id: "hello",
+            date: date,
+            content: .bot(botID: bot.id, name: bot.name, text: "Hi, I'm \(bot.name). Tell me what you need, or pick something to start with.")
+        )
+    }
+
+    /// The titles of a bot's side chats that are still running, from the
+    /// thread's child snapshots and the latest of their events.
+    static func runningSideChats(of botID: String, children: [ACPJobSnapshot], events: [SessionEvent]) -> [String] {
+        var threads: [String: (title: String, state: String)] = [:]
+        for child in children {
+            threads[child.id] = (child.title ?? child.slug, child.state)
+        }
+        for event in events where event.type == "acp" {
+            guard let acp = event.acp, acp.parentID == botID, acp.id != botID else { continue }
+            threads[acp.id] = (acp.title ?? acp.slug, acp.state)
+        }
+        return threads.values
+            .filter { ["", "running", "starting"].contains($0.state.lowercased()) }
+            .map(\.title)
+            .sorted()
+    }
+
+    static func build(messages: [ChatMessage], events: [SessionEvent], hello: BotChatEntry? = nil) -> BotChatLog {
         enum Item {
             case message(ChatMessage)
             case event(SessionEvent)
@@ -154,7 +195,7 @@ enum BotChatBuilder {
                     case .messageSent: .messaged(activity.label)
                     case .messageReceived: .messageFrom(activity.label)
                     case .unreachable: .unreachable(activity.label)
-                    case .routine, .other: nil
+                    case .routine, .fileChanged, .fileEdited, .other: nil
                     }
                     if let shown {
                         entries.append(BotChatEntry(id: key, date: date, content: .activity(shown)))
@@ -183,6 +224,10 @@ enum BotChatBuilder {
             }
         }
 
+        if let hello {
+            entries.insert(hello, at: 0)
+            questionIndexes = questionIndexes.mapValues { $0 + 1 }
+        }
         var waiting = false
         for (id, index) in questionIndexes {
             guard case let .question(event, _) = entries[index].content else { continue }

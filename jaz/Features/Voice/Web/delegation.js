@@ -1,4 +1,4 @@
-import { voiceThreadEvents } from "./transcript.js";
+import { voiceReplies, voiceThreadEvents } from "./transcript.js";
 export function voiceAgentRunning(snapshot) {
   if (snapshot.session.status === "interrupted") {
     return false;
@@ -12,12 +12,13 @@ function voiceTaskWindow(user, snapshot) {
   return { after, nextUser, events };
 }
 export function voiceReplyChunks(task, snapshot, completed) {
-  const replies = task.user ? voiceTaskWindow(task.user, snapshot).events.filter((event) => event.type === "acp_message" && event.content) : [];
+  const replies = task.user ? voiceReplies(snapshot, voiceTaskWindow(task.user, snapshot).events) : [];
+  // A bot's message arrives whole, so it is spoken whole.
+  const whole = snapshot.session.source_type === "bot";
   const output = task.output ??= new Map;
   const chunks = [];
-  for (const [index, reply] of replies.entries()) {
+  for (const [index, { event: reply, text }] of replies.entries()) {
     const key = reply.projection_key || reply.acp?.text_run_id || String(reply.seq);
-    const text = reply.content;
     const sent = output.get(key) ?? "";
     if (!sent && (reply.seq ?? 0) < (task.outputSeq ?? 0)) {
       continue;
@@ -25,7 +26,7 @@ export function voiceReplyChunks(task, snapshot, completed) {
     if (text === sent) {
       continue;
     }
-    const boundary = completed || index < replies.length - 1 ? text.length : [...text.matchAll(/[.!?。！？](?=\s)|\n/g)].at(-1)?.index;
+    const boundary = completed || whole || index < replies.length - 1 ? text.length : [...text.matchAll(/[.!?。！？](?=\s)|\n/g)].at(-1)?.index;
     if (boundary === undefined) {
       continue;
     }
@@ -67,7 +68,10 @@ export function voiceTaskUpdate(task, snapshot) {
     const error = terminal?.error || !nextUser && (snapshot.acp_error || snapshot.session.error);
     if (error || terminal?.state === "failed")
       return { state: "failed", text: error || "The agent task failed." };
-    const answer = events.findLast((event) => event.type === "acp_message")?.content || after.findLast((message) => message.role === "assistant" && (!nextUser || message.seq < nextUser.seq))?.content;
+    // A bot's saved assistant text is its private narration, so only other
+    // agents fall back to it.
+    const written = snapshot.session.source_type === "bot" ? undefined : after.findLast((message) => message.role === "assistant" && (!nextUser || message.seq < nextUser.seq))?.content;
+    const answer = voiceReplies(snapshot, events).at(-1)?.text || written;
     if (answer)
       return { state: "completed", text: answer };
     return { state: "completed", text: "The agent finished without a written answer. Check the chat for its tool results." };

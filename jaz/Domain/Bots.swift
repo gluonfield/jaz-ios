@@ -10,9 +10,13 @@ nonisolated struct Bot: Codable, Identifiable, Hashable, Sendable {
     var avatar: BotAvatar
     /// The bot's place among the pins, from 1; absent when it is not pinned.
     var pinned: Int?
+    /// The person's main bot, which cannot be deleted.
+    var main: Bool?
     var unread: Bool
     var status: String
     var preview: String?
+    /// Absent from servers that predate it.
+    var createdAt: String?
     var updatedAt: String
     var agent: String?
     var model: String?
@@ -20,6 +24,10 @@ nonisolated struct Bot: Codable, Identifiable, Hashable, Sendable {
     var members: [String]?
     /// The members taking a turn in a group.
     var working: [String]?
+    /// The bot's thread holds a question or plan decision for the person.
+    var waiting: Bool?
+    /// The bot's routines wait for the person to come back.
+    var away: Bool?
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -27,34 +35,59 @@ nonisolated struct Bot: Codable, Identifiable, Hashable, Sendable {
         case name
         case avatar
         case pinned
+        case main
         case unread
         case status
         case preview
+        case createdAt = "created_at"
         case updatedAt = "updated_at"
         case agent
         case model
         case reasoningEffort = "reasoning_effort"
         case members
         case working
+        case waiting
+        case away
     }
 
     var isGroup: Bool {
         kind == "group"
     }
 
+    var isMain: Bool {
+        main == true
+    }
+
     var isWorking: Bool {
         isGroup ? !(working ?? []).isEmpty : status == "running"
     }
 
-    /// What a bot's dot says, most pressing first.
+    /// What the bot's face acts out, as the desktop's `botMood`: waiting on the
+    /// person wins over working, and a working or failed bot shows that even
+    /// while its routines wait for the person to come back.
+    var mood: BotMood {
+        if waiting == true { return .waiting }
+        if isWorking { return .working }
+        if status == "error" { return .failed }
+        return away == true ? .away : .idle
+    }
+
+    /// What a dot beside the face says. A question waiting on the person
+    /// always gets one, as do an unread reply and a failure; work gets one only
+    /// when the face holds still and cannot show it.
     enum Indicator {
+        case waiting
         case working
         case failed
         case unread
     }
 
-    var indicator: Indicator? {
-        if isWorking { return .working }
+    func indicator(faceMoves: Bool) -> Indicator? {
+        switch mood {
+        case .waiting: return .waiting
+        case .working where !faceMoves: return .working
+        default: break
+        }
         if status == "error" { return .failed }
         return unread ? .unread : nil
     }
@@ -62,6 +95,20 @@ nonisolated struct Bot: Codable, Identifiable, Hashable, Sendable {
     var updatedDate: Date? {
         ISODate.parse(updatedAt)
     }
+
+    /// When the bot came to be, for its hello; servers without creation times
+    /// give its last update.
+    var bornAt: Date? {
+        createdAt.flatMap(ISODate.parse) ?? updatedDate
+    }
+}
+
+nonisolated enum BotMood: Hashable, Sendable {
+    case idle
+    case working
+    case waiting
+    case failed
+    case away
 }
 
 nonisolated struct BotAvatar: Codable, Hashable, Sendable {
@@ -181,69 +228,6 @@ nonisolated struct GroupMessageRequest: Encodable, Sendable {
         case text
         case attachmentIDs = "attachment_ids"
     }
-}
-
-// MARK: - Routines: loops a bot owns
-
-nonisolated struct BotRoutine: Codable, Identifiable, Hashable, Sendable {
-    struct Trigger: Codable, Hashable, Sendable {
-        var kind: String
-        var from: String?
-        var subject: String?
-    }
-
-    var id: String
-    var name: String
-    var status: String
-    var nextRunAt: String?
-    var lastRunStatus: String?
-    var trigger: Trigger?
-
-    enum CodingKeys: String, CodingKey {
-        case id
-        case name
-        case status
-        case nextRunAt = "next_run_at"
-        case lastRunStatus = "last_run_status"
-        case trigger
-    }
-
-    var isPaused: Bool {
-        status == "paused"
-    }
-
-    /// A last run worth saying: one in progress or one that failed.
-    enum LastRun {
-        case running
-        case failed
-    }
-
-    var lastRun: LastRun? {
-        switch lastRunStatus {
-        case "running": .running
-        case "failed", "error": .failed
-        default: nil
-        }
-    }
-
-    /// What starts the routine when an event does; nil for a schedule.
-    var triggerText: String? {
-        guard let trigger else { return nil }
-        if trigger.kind == "webhook" { return "Webhook" }
-        let sources = ["gmail": "Gmail", "whatsapp": "WhatsApp", "telegram": "Telegram", "slack": "Slack"]
-        let source = sources[trigger.kind] ?? trigger.kind
-        let from = trigger.from.map { " from \($0)" } ?? ""
-        let place = trigger.kind == "slack" ? (trigger.subject.map { " in \($0)" } ?? "") : ""
-        return "New \(source)\(from)\(place)"
-    }
-}
-
-nonisolated struct BotRoutinesResponse: Decodable, Sendable {
-    var loops: [BotRoutine]?
-}
-
-nonisolated struct RoutineStatusRequest: Encodable, Sendable {
-    var status: String
 }
 
 // MARK: - The Bots list

@@ -17,47 +17,79 @@ extension BotColor {
     }
 }
 
-/// A bot's face, drawn on the desktop's 100×100 grid. A working face bobs and
-/// glances around unless motion is reduced.
+/// A bot's face, drawn on the desktop's 100×100 grid, showing its mood. A
+/// live face moves gently (breathes, blinks, now and then looks around, and
+/// acts out its mood) unless motion is reduced; any other face holds still.
+/// Faces large enough to read it carry a soft light from the top left.
 struct BotFace: View {
     var avatar: BotAvatar
     var size: CGFloat
-    var working = false
+    var mood: BotMood = .idle
+    var live = false
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var motion = FaceMotion.State()
 
     var body: some View {
-        if working && !reduceMotion {
-            TimelineView(.animation) { context in
-                let time = context.date.timeIntervalSinceReferenceDate
-                face(eyeShift: Self.glance(at: time))
-                    .offset(y: -size * 0.06 * Self.bob(at: time))
+        Group {
+            if live && !reduceMotion {
+                TimelineView(.animation) { context in
+                    face(FaceMotion.pose(motion, mood: mood, at: context.date.timeIntervalSinceReferenceDate))
+                }
+            } else {
+                face(.still(FaceMotion.restingEyes(mood)))
             }
-        } else {
-            face(eyeShift: 0)
+        }
+        .onChange(of: mood) { previous, next in
+            motion.change(from: previous, to: next, at: Date.now.timeIntervalSinceReferenceDate)
         }
     }
 
-    private func face(eyeShift: CGFloat) -> some View {
+    private func face(_ pose: FaceMotion.Pose) -> some View {
         Canvas { context, canvasSize in
             context.scaleBy(x: canvasSize.width / 100, y: canvasSize.height / 100)
+            let bottom = Self.bottom(for: avatar.shape)
+            context.translateBy(x: pose.x, y: pose.y)
+            context.translateBy(x: 50, y: bottom)
+            context.scaleBy(x: pose.sx, y: pose.sy)
+            context.translateBy(x: -50, y: -bottom)
             let fill = avatar.color.fill
             let body = Self.body(for: avatar.shape)
+            let outline = Self.outline(for: avatar.shape)
             context.fill(body, with: .color(fill))
             if let width = Self.roundingStroke(for: avatar.shape) {
                 context.stroke(body, with: .color(fill), style: StrokeStyle(lineWidth: width, lineJoin: .round))
             }
-            let eyes = Self.eyeCenter(for: avatar.shape)
-            var eyePath = Path()
-            eyePath.move(to: CGPoint(x: 45 + eyeShift, y: eyes - 7))
-            eyePath.addLine(to: CGPoint(x: 49 + eyeShift, y: eyes + 7))
-            eyePath.move(to: CGPoint(x: 65 + eyeShift, y: eyes - 7))
-            eyePath.addLine(to: CGPoint(x: 69 + eyeShift, y: eyes + 7))
-            context.stroke(
-                eyePath,
-                with: .color(Color(red: 0x1C / 255, green: 0x1C / 255, blue: 0x1F / 255)),
-                style: StrokeStyle(lineWidth: 7, lineCap: .round)
-            )
+            if size >= 24 {
+                var lit = context
+                lit.clip(to: outline)
+                lit.fill(
+                    Path(CGRect(x: 0, y: 0, width: 100, height: 100)),
+                    with: .radialGradient(
+                        Gradient(stops: [
+                            .init(color: .white.opacity(0.32), location: 0),
+                            .init(color: .white.opacity(0), location: 0.42),
+                            .init(color: .black.opacity(0.16), location: 1),
+                        ]),
+                        center: CGPoint(x: 34, y: 26),
+                        startRadius: 0,
+                        endRadius: 82
+                    )
+                )
+            }
+            let eyeLine = Self.eyeLine(for: avatar.shape)
+            for center in FaceMotion.eyeCenters {
+                var eye = context
+                let placement = FaceMotion.eyePlacement(center: center, pose: pose)
+                eye.translateBy(x: center + placement.slide + pose.lookX, y: eyeLine + pose.lookY)
+                eye.scaleBy(x: placement.narrow, y: pose.open)
+                eye.translateBy(x: -center, y: -eyeLine)
+                eye.stroke(
+                    FaceMotion.eyePath(pose.eyes, center: center, line: eyeLine),
+                    with: .color(Color(red: 0x1C / 255, green: 0x1C / 255, blue: 0x1F / 255)),
+                    style: StrokeStyle(lineWidth: 7, lineCap: .round, lineJoin: .round)
+                )
+            }
         }
         .frame(width: size, height: size)
         .shadow(color: .black.opacity(0.35), radius: 0.25)
@@ -111,6 +143,18 @@ struct BotFace: View {
         return path
     }
 
+    /// The shape as drawn, rounding stroke included; worked out once per
+    /// shape, since a live face draws every frame.
+    static func outline(for shape: BotShape) -> Path {
+        outlines[shape] ?? body(for: shape)
+    }
+
+    private static let outlines: [BotShape: Path] = Dictionary(uniqueKeysWithValues: BotShape.allCases.map { shape in
+        let body = body(for: shape)
+        guard let width = roundingStroke(for: shape) else { return (shape, body) }
+        return (shape, body.union(body.strokedPath(StrokeStyle(lineWidth: width, lineJoin: .round))))
+    })
+
     /// Triangle and hex round their corners with a same-colour stroke.
     private static func roundingStroke(for shape: BotShape) -> CGFloat? {
         switch shape {
@@ -120,7 +164,8 @@ struct BotFace: View {
         }
     }
 
-    private static func eyeCenter(for shape: BotShape) -> CGFloat {
+    /// The vertical centre of the eye pair.
+    private static func eyeLine(for shape: BotShape) -> CGFloat {
         switch shape {
         case .pill: 42
         case .triangle: 58
@@ -130,66 +175,99 @@ struct BotFace: View {
         }
     }
 
-    /// 0 → 1 → 0 over 1.2s, eased.
-    private static func bob(at time: TimeInterval) -> CGFloat {
-        let phase = time.truncatingRemainder(dividingBy: 1.2) / 1.2
-        return CGFloat((1 - cos(phase * 2 * .pi)) / 2)
-    }
-
-    /// The desktop's glance keyframes: x 0, 5, 5, -5, -5, 0 over 2.8s.
-    private static func glance(at time: TimeInterval) -> CGFloat {
-        let times: [Double] = [0, 0.15, 0.4, 0.55, 0.8, 1]
-        let values: [Double] = [0, 5, 5, -5, -5, 0]
-        let phase = time.truncatingRemainder(dividingBy: 2.8) / 2.8
-        for index in 1..<times.count where phase <= times[index] {
-            let span = times[index] - times[index - 1]
-            let local = span > 0 ? (phase - times[index - 1]) / span : 1
-            let eased = local * local * (3 - 2 * local)
-            return CGFloat(values[index - 1] + (values[index] - values[index - 1]) * eased)
+    /// Where the body meets the ground, which it squashes about.
+    private static func bottom(for shape: BotShape) -> CGFloat {
+        switch shape {
+        case .circle, .pill: 96
+        case .blob, .hex: 95
+        case .squircle: 94
+        case .triangle: 88
+        case .cloud: 82
+        case .drop: 99
         }
-        return 0
     }
 }
 
-/// One face for a bot; a group overlaps its first two members. A working bot
-/// wears a green dot, like someone online; otherwise a failure or an unread
-/// reply marks it.
+/// A bot's shape alone, in its colour, for use as a backdrop.
+struct BotSilhouette: View {
+    var avatar: BotAvatar
+    var size: CGFloat
+
+    var body: some View {
+        BotFace.outline(for: avatar.shape)
+            .fill(avatar.color.fill)
+            .frame(width: 100, height: 100)
+            .scaleEffect(size / 100)
+            .frame(width: size, height: size)
+            .accessibilityHidden(true)
+    }
+}
+
+/// One face for a bot; a group overlaps its first two members. A dot marks
+/// what the face cannot show (a waiting question, a failure, an unread reply,
+/// or work while motion is reduced), and the main bot wears a star.
 struct BotIcon: View {
     let bot: Bot
     var size: CGFloat
 
     @Environment(BotStore.self) private var bots
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let avatars = bots.avatars(for: bot)
+        let mood = bot.mood
         ZStack(alignment: .topLeading) {
             if avatars.count < 2 {
-                BotFace(avatar: avatars.first ?? .missing, size: size, working: bot.indicator == .working)
+                BotFace(avatar: avatars.first ?? .missing, size: size, mood: mood, live: true)
             } else {
                 let member = (size * 0.72).rounded()
-                BotFace(avatar: avatars[0], size: member)
-                BotFace(avatar: avatars[1], size: member)
+                BotFace(avatar: avatars[0], size: member, mood: mood, live: true)
+                BotFace(avatar: avatars[1], size: member, mood: mood, live: true)
                     .offset(x: size - member, y: size - member)
             }
         }
         .frame(width: size, height: size, alignment: .topLeading)
         .overlay(alignment: .topTrailing) {
-            if let indicator = bot.indicator {
+            if let indicator = bot.indicator(faceMoves: !reduceMotion) {
                 let side = max(7, (size * 0.24).rounded())
                 Circle()
                     .fill(Self.color(indicator))
                     .frame(width: side, height: side)
                     .overlay(Circle().stroke(JazTheme.bg, lineWidth: 2))
                     .offset(x: 1, y: -1)
+                    .accessibilityLabel(Self.label(indicator))
+            }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if bot.isMain {
+                let side = (size * 0.32).rounded()
+                Image(systemName: "star.fill")
+                    .font(.system(size: (size * 0.17).rounded(), weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: side, height: side)
+                    .background(Circle().fill(JazTheme.accent))
+                    .overlay(Circle().stroke(JazTheme.bg, lineWidth: 2))
+                    .offset(x: 2, y: 2)
+                    .accessibilityLabel("Main bot")
             }
         }
     }
 
     private static func color(_ indicator: Bot.Indicator) -> Color {
         switch indicator {
+        case .waiting: JazTheme.accent
         case .working: JazTheme.ok
         case .failed: JazTheme.danger
         case .unread: JazTheme.primary
+        }
+    }
+
+    private static func label(_ indicator: Bot.Indicator) -> String {
+        switch indicator {
+        case .waiting: "Waiting for your answer"
+        case .working: "Working"
+        case .failed: "Failed"
+        case .unread: "Unread"
         }
     }
 }

@@ -54,6 +54,11 @@ protocol SessionRepository {
     func setRoutineStatus(id: String, status: String) async throws -> BotRoutine
     func runRoutine(id: String) async throws
     func deleteRoutine(id: String) async throws
+    func routineRuns(id: String) async throws -> [RoutineRun]
+    func botActivity(botID: String) async throws -> [BotActivityItem]
+    func botFiles(botID: String) async throws -> [BotFile]
+    /// Saves over the version read; a file changed since answers 409.
+    func saveBotFile(botID: String, name: BotFileName, content: String, version: String) async throws -> BotFile
 }
 
 final class RemoteSessionRepository: SessionRepository {
@@ -372,6 +377,28 @@ final class RemoteSessionRepository: SessionRepository {
 
     func deleteRoutine(id: String) async throws {
         try await client.send(Self.pathComponentPath(["v1", "loops", id]), method: "DELETE", body: Optional<EmptyBody>.none)
+    }
+
+    func routineRuns(id: String) async throws -> [RoutineRun] {
+        let response: RoutineDetailResponse = try await client.get(Self.pathComponentPath(["v1", "loops", id]))
+        return response.runs ?? []
+    }
+
+    func botActivity(botID: String) async throws -> [BotActivityItem] {
+        let response: BotActivityResponse = try await client.get(Self.pathComponentPath(["v1", "bots", botID, "activity"]))
+        return response.items ?? []
+    }
+
+    func botFiles(botID: String) async throws -> [BotFile] {
+        let response: BotFilesResponse = try await client.get(Self.pathComponentPath(["v1", "bots", botID, "files"]))
+        return response.files ?? []
+    }
+
+    func saveBotFile(botID: String, name: BotFileName, content: String, version: String) async throws -> BotFile {
+        try await client.put(
+            Self.pathComponentPath(["v1", "bots", botID, "files", name.rawValue]),
+            body: SaveBotFileRequest(content: content, version: version)
+        )
     }
 
     private static func pathComponentPath(_ components: [String]) -> String {

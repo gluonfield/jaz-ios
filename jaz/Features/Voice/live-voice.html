@@ -415,12 +415,20 @@
   function voiceThreadEvents(snapshot) {
     return coalesceSessionEvents(snapshot.events.filter((event) => event.session_id === snapshot.session.id && (!event.acp?.id || event.acp.id === snapshot.session.id)));
   }
+  function voiceReplies(snapshot, events) {
+    const bot = snapshot.session.source_type === "bot";
+    return events.flatMap((event) => {
+      const text = bot ? event.room_message?.speaker === "bot" && event.room_message.bot_id === snapshot.session.id ? event.room_message.text : "" : event.type === "acp_message" ? event.content : "";
+      return text ? [{ event, text }] : [];
+    });
+  }
   function voiceChatContext(snapshot, activeCallId) {
     const session = snapshot.session;
     const events = voiceThreadEvents(snapshot);
+    const bot = session.source_type === "bot";
     const entries = [
-      ...snapshot.messages.filter((message) => message.role === "user" || message.role === "assistant").map((message) => ({ role: message.role, text: message.content, at: message.created_at })),
-      ...events.filter((event) => event.type === "acp_message" && event.content).map((event) => ({ role: "assistant", text: event.content, at: event.at })),
+      ...snapshot.messages.filter((message) => message.role === "user" || !bot && message.role === "assistant").map((message) => ({ role: message.role, text: message.content, at: message.created_at })),
+      ...voiceReplies(snapshot, events).map(({ event, text }) => ({ role: "assistant", text, at: event.at })),
       ...events.filter((event) => event.voice && event.voice.call_id !== activeCallId).map((event) => ({ role: event.voice.role, text: event.voice.text, at: event.voice.at }))
     ].sort((a, b) => Date.parse(a.at) - Date.parse(b.at)).slice(-12);
     const recent = [];
@@ -459,12 +467,12 @@
     return { after, nextUser, events };
   }
   function voiceReplyChunks(task, snapshot, completed) {
-    const replies = task.user ? voiceTaskWindow(task.user, snapshot).events.filter((event) => event.type === "acp_message" && event.content) : [];
+    const replies = task.user ? voiceReplies(snapshot, voiceTaskWindow(task.user, snapshot).events) : [];
+    const whole = snapshot.session.source_type === "bot";
     const output = task.output ??= new Map;
     const chunks = [];
-    for (const [index, reply] of replies.entries()) {
+    for (const [index, { event: reply, text }] of replies.entries()) {
       const key = reply.projection_key || reply.acp?.text_run_id || String(reply.seq);
-      const text = reply.content;
       const sent = output.get(key) ?? "";
       if (!sent && (reply.seq ?? 0) < (task.outputSeq ?? 0)) {
         continue;
@@ -472,7 +480,7 @@
       if (text === sent) {
         continue;
       }
-      const boundary = completed || index < replies.length - 1 ? text.length : [...text.matchAll(/[.!?。！？](?=\s)|\n/g)].at(-1)?.index;
+      const boundary = completed || whole || index < replies.length - 1 ? text.length : [...text.matchAll(/[.!?。！？](?=\s)|\n/g)].at(-1)?.index;
       if (boundary === undefined) {
         continue;
       }
@@ -514,7 +522,8 @@
       const error = terminal?.error || !nextUser && (snapshot.acp_error || snapshot.session.error);
       if (error || terminal?.state === "failed")
         return { state: "failed", text: error || "The agent task failed." };
-      const answer = events.findLast((event) => event.type === "acp_message")?.content || after.findLast((message) => message.role === "assistant" && (!nextUser || message.seq < nextUser.seq))?.content;
+      const written = snapshot.session.source_type === "bot" ? undefined : after.findLast((message) => message.role === "assistant" && (!nextUser || message.seq < nextUser.seq))?.content;
+      const answer = voiceReplies(snapshot, events).at(-1)?.text || written;
       if (answer)
         return { state: "completed", text: answer };
       return { state: "completed", text: "The agent finished without a written answer. Check the chat for its tool results." };

@@ -38,7 +38,67 @@ final class BotChatTests: XCTestCase {
         XCTAssertEqual(BotDirectory.mentionCandidates(for: bots[0], in: bots).map(\.id), ["bot-b"], "A bot mentions the other bots")
         XCTAssertEqual(BotDirectory.groupCandidates(bots).map(\.id), ["bot-b", "bot-a"], "A pinned bot can join a group")
         XCTAssertEqual(BotDirectory.groupCandidates(bots, excluding: ["bot-b"]).map(\.id), ["bot-a"])
-        XCTAssertEqual(bots.map(\.indicator), [.unread, .working, .working])
+        XCTAssertEqual(bots.map { $0.indicator(faceMoves: true) }, [.unread, nil, nil], "A moving face shows its own work")
+        XCTAssertEqual(bots.map { $0.indicator(faceMoves: false) }, [.unread, .working, .working], "A still face leaves work to a dot")
+    }
+
+    func testAQuestionWaitingWinsOverWorkAndTheMainBotIsMarked() throws {
+        let json = #"""
+        {"bots":[
+         {"id":"jaz","kind":"bot","name":"Jaz","avatar":{"shape":"squircle","color":"amber"},"main":true,"unread":false,"status":"running","waiting":true,"created_at":"2026-10-18T08:00:00Z","updated_at":"2026-10-18T10:00:00Z"},
+         {"id":"sleeper","kind":"bot","name":"Sleeper","avatar":{"shape":"cloud","color":"blue"},"unread":true,"status":"idle","away":true,"updated_at":"2026-10-18T10:00:00Z"},
+         {"id":"busy","kind":"bot","name":"Busy","avatar":{"shape":"cloud","color":"blue"},"unread":false,"status":"running","away":true,"updated_at":"2026-10-18T10:00:00Z"},
+         {"id":"broken","kind":"bot","name":"Broken","avatar":{"shape":"drop","color":"red"},"unread":false,"status":"error","updated_at":"2026-10-18T10:00:00Z"}
+        ]}
+        """#
+        let bots = try XCTUnwrap(JSONDecoder().decode(BotsResponse.self, from: Data(json.utf8)).bots)
+
+        XCTAssertEqual(bots.map(\.mood), [.waiting, .away, .working, .failed], "A working bot shows its work even while away")
+        XCTAssertEqual(bots.map { $0.indicator(faceMoves: true) }, [.waiting, .unread, nil, .failed])
+        XCTAssertEqual(bots.map(\.isMain), [true, false, false, false])
+        XCTAssertEqual(bots[0].bornAt, ISODate.parse("2026-10-18T08:00:00Z"), "A bot's hello dates from its creation")
+        XCTAssertEqual(bots[1].bornAt, ISODate.parse("2026-10-18T10:00:00Z"), "Older servers date it by its last update")
+    }
+
+    func testTheHelloOpensTheChatAndChangesToTheBotsFilesStartNoWork() throws {
+        let bot = try XCTUnwrap(JSONDecoder().decode(BotsResponse.self, from: Data(botsFixture.utf8)).bots?.first)
+        let events = try decodeEvents(#"""
+        [
+         {"seq":1,"session_id":"bot-a","type":"bot_activity","at":"2026-10-11T09:00:00Z","bot_activity":{"kind":"routine","label":"Morning inbox"}},
+         {"seq":2,"session_id":"bot-a","type":"permission_request","at":"2026-10-11T09:00:01Z","permission":{"id":"q1","title":"Which one first?","options":[{"id":"a","name":"Invoice"}]}},
+         {"seq":3,"session_id":"bot-a","type":"permission_response","at":"2026-10-11T09:00:02Z","permission":{"id":"q1","status":"selected","selected_option_id":"a"}},
+         {"seq":4,"session_id":"bot-a","type":"bot_activity","at":"2026-10-11T09:00:03Z","bot_activity":{"kind":"file_changed","label":"MEMORY.md"}},
+         {"seq":5,"session_id":"bot-a","type":"bot_activity","at":"2026-10-11T09:00:04Z","bot_activity":{"kind":"file_edited","label":"AGENTS.md"}}
+        ]
+        """#)
+        let hello = BotChatBuilder.hello(bot: bot, at: try XCTUnwrap(ISODate.parse("2026-10-11T08:00:00Z")))
+
+        let log = BotChatBuilder.build(messages: [], events: events, hello: hello)
+
+        XCTAssertEqual(log.entries.map(\.id), ["hello", "question:q1"], "The hello comes first and file changes stay out of the chat")
+        XCTAssertEqual(log.entries[0].content, .bot(botID: "bot-a", name: "Planner", text: "Hi, I'm Planner. Tell me what you need, or pick something to start with."))
+        guard case let .question(_, answer) = log.entries[1].content else {
+            return XCTFail("The question keeps its card after the hello")
+        }
+        XCTAssertEqual(answer?.selectedOptionID, "a", "The answer still reaches its question")
+        XCTAssertEqual(log.doing, "running Morning inbox", "A change to the bot's files starts no work")
+    }
+
+    func testRunningSideChatsNameWhatABotAtRestIsWorkingOn() throws {
+        let children = try JSONDecoder().decode([ACPJobSnapshot].self, from: Data(#"""
+        [
+         {"id":"c1","slug":"inbox-sweep","title":"Inbox sweep","parent_id":"bot-a","acp_agent":"codex","acp_session":"s1","state":"running","updated_at":"2026-10-11T09:00:00Z"},
+         {"id":"c2","slug":"market-scan","parent_id":"bot-a","acp_agent":"codex","acp_session":"s2","state":"running","updated_at":"2026-10-11T09:00:00Z"},
+         {"id":"c3","slug":"old","title":"Old work","parent_id":"bot-a","acp_agent":"codex","acp_session":"s3","state":"idle","updated_at":"2026-10-11T08:00:00Z"}
+        ]
+        """#.utf8))
+        let events = try decodeEvents(#"""
+        [
+         {"seq":9,"session_id":"bot-a","type":"acp","at":"2026-10-11T09:05:00Z","acp":{"id":"c1","slug":"inbox-sweep","title":"Inbox sweep","parent_id":"bot-a","agent":"codex","session_id":"s1","state":"idle"}}
+        ]
+        """#)
+
+        XCTAssertEqual(BotChatBuilder.runningSideChats(of: "bot-a", children: children, events: events), ["market-scan"], "A side chat that finished stops counting")
     }
 
     func testChatShowsWhatPeopleTypedAndWhatBotsSentButNotTheirWork() throws {
@@ -263,7 +323,7 @@ private final class BotTestServer {
     func respond(to request: URLRequest) async throws -> (Int, Data) {
         let path = request.url!.path
         let method = request.httpMethod ?? "GET"
-        let body = try requestData(request)
+        let body = try request.bodyData()
         requests.append(RecordedRequest(line: "\(method) \(path)", body: body))
         switch (method, path) {
         case ("GET", "/v1/bots"):
@@ -288,27 +348,5 @@ private final class BotTestServer {
         default:
             throw URLError(.badURL)
         }
-    }
-
-    private func requestData(_ request: URLRequest) throws -> Data {
-        if let data = request.httpBody {
-            return data
-        }
-        guard let stream = request.httpBodyStream else { return Data() }
-        stream.open()
-        defer { stream.close() }
-        var data = Data()
-        var bytes = [UInt8](repeating: 0, count: 4096)
-        while stream.hasBytesAvailable {
-            let count = stream.read(&bytes, maxLength: bytes.count)
-            guard count >= 0 else {
-                throw stream.streamError ?? URLError(.cannotDecodeContentData)
-            }
-            if count == 0 {
-                break
-            }
-            data.append(bytes, count: count)
-        }
-        return data
     }
 }

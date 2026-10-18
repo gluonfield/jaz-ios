@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { voiceChatContext } from '../../jaz/Features/Voice/Web/transcript.js'
-import { taskFinished, voiceTaskUpdate } from '../../jaz/Features/Voice/Web/delegation.js'
+import { taskFinished, voiceReplyChunks, voiceTaskUpdate } from '../../jaz/Features/Voice/Web/delegation.js'
 
 const user = (seq, content, requestId = 'delegation') => ({ seq, role: 'user', content, blocks: [{ type: 'voice_context', id: 'call', request_id: requestId }], created_at: new Date(seq * 1000).toISOString() })
 const answer = (seq, content) => ({ seq, role: 'assistant', content, created_at: new Date(seq * 1000).toISOString() })
@@ -126,4 +126,21 @@ test('identical spoken requests keep separate request identities', () => {
   const typed = { ...second, blocks: [], content: 'Check files' }
   expect(voiceTaskUpdate({ id: 'second', callId: 'call' }, snapshot([first, typed])).state).toBe('running')
   expect(voiceTaskUpdate({ id: 'first', callId: 'different-call' }, snapshot([first])).state).toBe('running')
+})
+
+test('a bot is heard only through the messages it sends, never its narration', () => {
+  const room = (seq, text) => ({
+    seq, session_id: 'thread', type: 'room_message', at: new Date(seq * 1000).toISOString(),
+    room_message: { speaker: 'bot', bot_id: 'thread', name: 'Planner', text },
+  })
+  const bot = { source_type: 'bot', status: 'idle' }
+  const messages = [user(11, 'Plan my week'), answer(14, 'Narration about checking the calendar')]
+  const events = [event(12, 'Let me look at the calendar first.', 'narration'), room(13, 'Your week has three meetings. Tuesday is free.')]
+  const request = task()
+  expect(voiceTaskUpdate(request, snapshot(messages, { events, session: bot }))).toEqual({ state: 'completed', text: 'Your week has three meetings. Tuesday is free.' })
+  expect(voiceReplyChunks(request, snapshot(messages, { events, session: { ...bot, status: 'running' } }), false)).toEqual(['Your week has three meetings. Tuesday is free.'])
+  const context = voiceChatContext(snapshot(messages, { events, session: bot }))
+  expect(context).toContain('assistant: Your week has three meetings.')
+  expect(context).not.toContain('Narration')
+  expect(context).not.toContain('Let me look')
 })

@@ -626,6 +626,11 @@ nonisolated enum ISODate {
         return fractional.date(from: value) ?? plain.date(from: value)
     }
 
+    /// A set time: Go writes an unset time as year 1, which counts as none.
+    static func time(_ value: String?) -> Date? {
+        parse(value).flatMap { $0.timeIntervalSince1970 > 0 ? $0 : nil }
+    }
+
     static func format(_ date: Date) -> String {
         plain.string(from: date)
     }

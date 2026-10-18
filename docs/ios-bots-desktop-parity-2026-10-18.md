@@ -1,0 +1,31 @@
+# iOS bots: desktop parity and voice — 2026-10-18
+
+Requests: bring the desktop's bot changes since 2026-10-11 to iOS, and let people talk to a bot by voice, as the desktop allows in chats and bot chats.
+
+| Desktop change | iOS |
+| --- | --- |
+| Main bot named Jaz, marked with a star, cannot be deleted | Star on its face; no Delete in the long-press menu or panel |
+| `created_at`, `waiting`, `away` on bots | Decoded; moods and the hello read them |
+| Faces with moods: working bobs and glances, waiting leans and looks aside, away sleeps, failure shakes, finishing work cheers; every live face breathes, blinks and looks around, with a soft light | `FaceMotion` ports `faceMotion.ts` pose for pose; reduced motion holds faces still |
+| Dots only for what a face cannot show: a waiting question (accent), failure, unread, work while motion is reduced | `Bot.indicator(faceMoves:)` |
+| Bigger pinned tiles that fill the row | 56 pt faces, 13 pt names, flexible grid |
+| A bot's hello is its first message, dated by its creation; a new bot types it first | `BotChatBuilder.hello`; typing row for 0.9 s on a bot just created |
+| Lettered starters under the hello until the person speaks | `BotStarters`, A–E |
+| Changes to a bot's files open no turn and stay out of the chat | `file_changed` and `file_edited` are quiet activity kinds |
+| Messages arriving in an open chat rise in | Bot messages arriving after the chat opened fade and rise 8 pt; the person's own messages keep their place |
+| A bot at rest still shows the work of its running side chats | "Planner is working on Inbox sweep…" from the thread's children |
+| Bot panel redesigned around Activity, Routines, Identity and Agent, with the face editor on the avatar | Segmented tabs in the bot sheet; face editor sheet from the avatar |
+| Activity: what runs now, then each day's side chats, routine runs, messages with other bots and file changes | `GET /v1/bots/{id}/activity`, polled every 3 s while anything runs, else 15 s; side chats open their thread, routines their details, files their editor, messages in full |
+| Routines grouped by cadence, with a detail view: prompt, timing, catch-up, where it works, webhook URL, recent runs, Run now, Pause/Resume, Delete | `BotRoutine` wording ports `schedule.ts`; detail is a pushed page |
+| Identity: Agents and Memory cards in the bot's colour, edited as documents, saved over the version read with Use theirs / Keep mine on a conflict | Markdown text editor with the same save chain and conflict choices; leaving saves first and asks before discarding an unsaved edit |
+| Voice in a bot chat speaks only what the bot sends, never its narration, and shows the bot's face | Voice button in one-to-one bot chats (groups run no turns of their own); voice document's `voiceReplies` and delegation port the desktop's bot rules; the voice screen shows the bot's face, working while connecting or busy |
+
+Not brought over: provider subagents as "Helper" rows in Activity (iOS reads no provider subagent events yet), the desktop's rich-text file editing (iOS edits the markdown itself), and desktop-only chrome (title-bar New chat, composer button layout).
+
+## Verification
+
+- Unit suite: 174 tests, 171 passed, 0 failed, 3 skipped (real-audio voice tests). New tests cover routine wording with the desktop's own cases, moods and dots, the hello with a question's answer still attached, quiet file activity, running side chats, activity rows, and the file editor's conflict flow through the real store over the stub backend. Negative controls: quiet file kinds, the hello's index shift, side-chat events and conflict handling each fail their test when removed.
+- Voice document: 36 bun tests; the new bot test fails on the previous document.
+- Simulator tour (headless iPhone 17 Pro, local fixture from real bot data: Jaz AGI's routine and runs, its side chats and AGENTS.md) captured the list, a new bot's hello and starters, every panel tab, a routine, the Agents editor, the face editor, the voice screen with a bot's face, and a group without voice. A strict review then moved the typing hello into the in-flight state, cached each shape's outline for live faces, and shared test helpers.
+
+Not verified: a live voice call with a bot (the fixture serves no voice), the typing hello of a bot created on the device, arrival motion from live events, and a physical iPhone.

@@ -8,6 +8,8 @@ private let botChatEntryBatch = 30
 /// working.
 struct BotChatLogView: View {
     let bot: Bot
+    /// A bot just created: it types its hello first.
+    var newBot = false
     var onOpenURL: (URL) -> Void
     var onOpenRoutines: () -> Void
     var onStarter: (String) -> Void
@@ -16,12 +18,29 @@ struct BotChatLogView: View {
     @Environment(StreamCoordinator.self) private var streams
 
     @State private var shownCount = botChatEntryBatch
+    /// When the bot said hello; nil while a new bot types it.
+    @State private var helloAt: Date?
+    /// Entries newer than the open chat arrive; the rest are simply there.
+    @State private var openedAt = Date.now
+
+    init(bot: Bot, newBot: Bool = false, onOpenURL: @escaping (URL) -> Void, onOpenRoutines: @escaping () -> Void, onStarter: @escaping (String) -> Void) {
+        self.bot = bot
+        self.newBot = newBot
+        self.onOpenURL = onOpenURL
+        self.onOpenRoutines = onOpenRoutines
+        self.onStarter = onStarter
+        _helloAt = State(initialValue: newBot ? nil : bot.bornAt ?? .now)
+    }
 
     var body: some View {
         let detail = sessionStore.details[bot.id]
+        // A group has no hello; a bot's opens its chat once the oldest page
+        // is loaded.
+        let hello = bot.isGroup || detail?.hasEarlier != false ? nil : helloAt.map { BotChatBuilder.hello(bot: bot, at: $0) }
         let log = BotChatBuilder.build(
             messages: detail?.messages ?? [],
-            events: mergedEvents(detail?.events ?? [])
+            events: mergedEvents(detail?.events ?? []),
+            hello: hello
         )
 
         let shown = log.entries.suffix(shownCount)
@@ -42,6 +61,7 @@ struct BotChatLogView: View {
             }
             ForEach(shown) { entry in
                 BotChatEntryView(entry: entry, bot: bot, onOpenURL: onOpenURL, onOpenRoutines: onOpenRoutines)
+                    .arriving(!entry.isFromUser && entry.date.map { $0 > openedAt } == true)
                     .id(entry.id)
             }
             // A turn in progress redraws only the tail: its live state is
@@ -50,7 +70,10 @@ struct BotChatLogView: View {
                 bot: bot,
                 doing: log.doing,
                 waiting: log.waiting,
-                startsChat: detail != nil && log.entries.isEmpty,
+                typing: !bot.isGroup && helloAt == nil,
+                opening: detail != nil && log.entries.isEmpty,
+                offersStarters: hello != nil && !log.entries.contains(where: \.isFromUser),
+                startersArrive: newBot,
                 onStarter: onStarter
             )
         }
@@ -63,6 +86,11 @@ struct BotChatLogView: View {
         .onChange(of: log.entries.last?.id) { previous, _ in
             guard let previous, let index = log.entries.lastIndex(where: { $0.id == previous }) else { return }
             shownCount += log.entries.count - 1 - index
+        }
+        .task {
+            guard helloAt == nil else { return }
+            try? await Task.sleep(for: .milliseconds(900))
+            helloAt = .now
         }
     }
 
@@ -124,7 +152,12 @@ struct BotChatInFlight {
         outgoing.isEmpty && workers.isEmpty && error == nil
     }
 
-    init(bot: Bot, doing: String?, waiting: Bool, bots: BotStore, sessions: SessionStore, streams: StreamCoordinator) {
+    init(bot: Bot, doing: String?, waiting: Bool, typing: Bool, bots: BotStore, sessions: SessionStore, streams: StreamCoordinator) {
+        // A bot just created types its hello before anything else.
+        if typing {
+            workers = [Worker(id: bot.id, avatar: bot.avatar, text: "\(bot.name) is typing…")]
+            return
+        }
         if bot.isGroup {
             outgoing = (bots.pendingPosts[bot.id] ?? []).map { post in
                 Outgoing(
@@ -153,19 +186,37 @@ struct BotChatInFlight {
         }
         error = live?.error
         let policy = ChatRunPolicy.current(sessionID: bot.id, session: detail?.session, detail: detail, streams: streams)
-        // A failed send is not work, and a bot held on a question waits.
-        if error == nil, policy.showsCurrentWork, !waiting {
+        // A failed send is not work, and a bot held on a question waits. A
+        // bot at rest may still be working through its side chats.
+        guard error == nil, !waiting else { return }
+        if policy.showsCurrentWork {
             workers = [Worker(id: bot.id, avatar: bot.avatar, text: "\(bot.name) is \(doing ?? "working")…")]
+            return
+        }
+        let sideChats = BotChatBuilder.runningSideChats(
+            of: bot.id,
+            children: detail?.acpChildren ?? [],
+            events: (detail?.events ?? []) + streams.events(for: bot.id)
+        )
+        if !sideChats.isEmpty {
+            workers = [Worker(id: bot.id, avatar: bot.avatar, text: "\(bot.name) is working on \(sideChats.joined(separator: ", "))…")]
         }
     }
 }
 
-/// The end of the chat: a new chat's opening, or what is in flight.
+/// The end of the chat: what is in flight and who is working, a new bot's
+/// starters under its hello, or an empty group's invitation.
 private struct BotChatTail: View {
     let bot: Bot
     var doing: String?
     var waiting: Bool
-    var startsChat: Bool
+    /// A new bot typing its hello.
+    var typing: Bool
+    /// The chat has nothing in it yet.
+    var opening: Bool
+    /// Starters sit under the hello until the person says anything.
+    var offersStarters: Bool
+    var startersArrive: Bool
     var onStarter: (String) -> Void
 
     @Environment(BotStore.self) private var bots
@@ -177,20 +228,23 @@ private struct BotChatTail: View {
             bot: bot,
             doing: doing,
             waiting: waiting,
+            typing: typing,
             bots: bots,
             sessions: sessionStore,
             streams: streams
         )
-        if startsChat, inFlight.isEmpty {
-            if bot.isGroup {
+        VStack(alignment: .leading, spacing: 0) {
+            if bot.isGroup, opening, inFlight.isEmpty {
                 TranscriptStatusLabel(text: "Say something to the group")
                     .frame(maxWidth: .infinity)
                     .padding(.top, 40)
-            } else {
-                BotWelcome(onPick: onStarter)
+            } else if !inFlight.isEmpty {
+                inFlightRows(inFlight)
             }
-        } else {
-            inFlightRows(inFlight)
+            if offersStarters, inFlight.outgoing.isEmpty {
+                BotStarters(onPick: onStarter)
+                    .arriving(startersArrive, delay: 0.15)
+            }
         }
     }
 
@@ -204,7 +258,7 @@ private struct BotChatTail: View {
             }
             ForEach(inFlight.workers) { worker in
                 HStack(spacing: 8) {
-                    BotFace(avatar: worker.avatar, size: 20, working: true)
+                    BotFace(avatar: worker.avatar, size: 20, mood: .working, live: true)
                     Text(worker.text)
                         .font(JazFont.ui(13))
                         .foregroundStyle(JazTheme.ink3)
@@ -215,6 +269,96 @@ private struct BotChatTail: View {
             }
         }
         .padding(.top, 10)
+    }
+}
+
+/// Things a new bot can start on, for someone who does not know yet what to
+/// ask, as the desktop's `BotStarters`. Picking one sends it.
+private struct BotStarters: View {
+    var onPick: (String) -> Void
+
+    private static let starters = [
+        "Every morning, go through my inbox and tell me what needs me",
+        "Before each meeting, brief me on who I am meeting",
+        "Keep my CRM up to date from my email and chats",
+        "Research a topic for me and send me a summary",
+        "Remind me about follow-ups I owe people",
+    ]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("What should I take on first?")
+                .font(JazFont.ui(15, weight: .medium))
+                .foregroundStyle(JazTheme.ink)
+                .padding(.horizontal, 4)
+            VStack(spacing: 0) {
+                ForEach(Array(Self.starters.enumerated()), id: \.offset) { index, starter in
+                    Button {
+                        onPick(starter)
+                    } label: {
+                        HStack(spacing: 12) {
+                            Text(String(UnicodeScalar(UInt8(65 + index))))
+                                .font(JazFont.ui(12, weight: .medium))
+                                .foregroundStyle(JazTheme.ink2)
+                                .frame(width: 28, height: 28)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .strokeBorder(JazTheme.border, lineWidth: 1)
+                                )
+                            Text(starter)
+                                .font(JazFont.ui(15))
+                                .foregroundStyle(JazTheme.ink)
+                                .multilineTextAlignment(.leading)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 6)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(PressableButtonStyle())
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 14)
+        .padding(.bottom, 8)
+        .background(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .fill(JazTheme.surface)
+        )
+        .padding(.trailing, userMessageLeadingGutter)
+        .padding(.top, 8)
+    }
+}
+
+/// How a message that arrives while the chat is open comes in: it rises a
+/// little and fades in, as on the desktop.
+private struct Arrival: ViewModifier {
+    var arrives: Bool
+    var delay: Double
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var settled = false
+
+    func body(content: Content) -> some View {
+        if arrives && !reduceMotion {
+            content
+                .opacity(settled ? 1 : 0)
+                .offset(y: settled ? 0 : 8)
+                .onAppear {
+                    withAnimation(.timingCurve(0.2, 0, 0, 1, duration: 0.35).delay(delay)) {
+                        settled = true
+                    }
+                }
+        } else {
+            content
+        }
+    }
+}
+
+private extension View {
+    func arriving(_ arrives: Bool, delay: Double = 0) -> some View {
+        modifier(Arrival(arrives: arrives, delay: delay))
     }
 }
 
@@ -366,61 +510,6 @@ private struct BotActivityRow: View {
         case let .switchedAgent(agent): "Switched to \(AgentCatalog.visual(for: agent).displayName)"
         case let .createdRoutine(name): "Created routine · \(name)"
         }
-    }
-}
-
-/// Things a new bot can start on, for someone who does not know yet what to
-/// ask. They show only until the user says anything; picking one sends it.
-private struct BotWelcome: View {
-    var onPick: (String) -> Void
-
-    private static let starters = [
-        "Every morning, go through my inbox and tell me what needs me",
-        "Before each meeting, brief me on who I am meeting",
-        "Keep my CRM up to date from my email and chats",
-        "Research a topic for me and send me a summary",
-        "Remind me about follow-ups I owe people",
-    ]
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Hi! What should I take care of? Pick one, or tell me in your own words.")
-                .font(JazFont.ui(16))
-                .foregroundStyle(JazTheme.ink)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .background(
-                    RoundedRectangle(cornerRadius: JazTheme.radiusCard, style: .continuous)
-                        .fill(JazTheme.surface)
-                )
-                .padding(.trailing, userMessageLeadingGutter)
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(Self.starters, id: \.self) { starter in
-                    Button {
-                        onPick(starter)
-                    } label: {
-                        Text(starter)
-                            .font(JazFont.ui(15))
-                            .foregroundStyle(JazTheme.ink)
-                            .multilineTextAlignment(.leading)
-                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                            .padding(.horizontal, 12)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(PressableButtonStyle())
-                }
-            }
-            .padding(4)
-            .background(
-                RoundedRectangle(cornerRadius: JazTheme.radiusCard, style: .continuous)
-                    .fill(JazTheme.surface)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: JazTheme.radiusCard, style: .continuous)
-                    .strokeBorder(JazTheme.border, lineWidth: 0.5)
-            )
-        }
-        .padding(.top, 8)
     }
 }
 

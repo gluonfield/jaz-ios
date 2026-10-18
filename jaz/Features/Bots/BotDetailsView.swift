@@ -1,6 +1,24 @@
 import SwiftUI
 
-/// A bot's face, name, agent and routines; a group's name and members.
+/// Where the bot panel leads: a routine, an identity file, or a message
+/// between bots shown in full.
+enum BotPanelDestination: Hashable {
+    case routine(String)
+    case file(BotFileName)
+    case message(BotActivityItem)
+}
+
+/// What a bot's panel shows, as the desktop's: what it does, its routines,
+/// who it is, and the agent it runs on.
+private enum BotPanelTab: String, CaseIterable {
+    case activity = "Activity"
+    case routines = "Routines"
+    case identity = "Identity"
+    case agent = "Agent"
+}
+
+/// A bot's panel: its face and name over Activity, Routines, Identity and
+/// Agent; a group's name and members.
 struct BotDetailsView: View {
     let botID: String
     var focusesName = false
@@ -11,6 +29,9 @@ struct BotDetailsView: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var name = ""
+    @State private var tab = BotPanelTab.activity
+    @State private var path: [BotPanelDestination] = []
+    @State private var editingFace = false
     @State private var pendingAgent: String?
     @State private var confirmingDelete = false
     @State private var saving = false
@@ -21,7 +42,7 @@ struct BotDetailsView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             Group {
                 if let bot {
                     form(bot)
@@ -42,6 +63,18 @@ struct BotDetailsView: View {
                     .fontWeight(.semibold)
                 }
             }
+            .navigationDestination(for: BotPanelDestination.self) { destination in
+                if let bot {
+                    switch destination {
+                    case let .routine(id):
+                        BotRoutineDetailView(bot: bot, routineID: id, onOpenThread: openThread)
+                    case let .file(name):
+                        BotFileEditorView(bot: bot, name: name)
+                    case let .message(item):
+                        BotMessageView(item: item)
+                    }
+                }
+            }
         }
         .presentationDragIndicator(.visible)
         .onAppear {
@@ -51,17 +84,39 @@ struct BotDetailsView: View {
             }
         }
         .task(id: botID) {
-            if bot?.isGroup == false {
-                await bots.loadRoutines(botID: botID)
+            guard bot?.isGroup == false else { return }
+            async let routines: Void = bots.loadRoutines(botID: botID)
+            async let files: Void = bots.loadFiles(botID: botID)
+            async let activity: Void = bots.pollActivityUntilCancelled(botID: botID)
+            _ = await (routines, files, activity)
+        }
+        .onChange(of: tab) { _, tab in
+            switch tab {
+            case .routines:
+                Task { await bots.loadRoutines(botID: botID) }
+            case .identity:
+                Task { await bots.loadFiles(botID: botID) }
+            case .activity, .agent:
+                break
             }
         }
+    }
+
+    /// A side chat opens as its thread, in place of the bot.
+    private func openThread(_ id: String) {
+        dismiss()
+        navigation.selectSession(id)
     }
 
     private func form(_ bot: Bot) -> some View {
         List {
             Section {
                 VStack(spacing: 14) {
-                    BotIcon(bot: bot, size: 72)
+                    if bot.isGroup {
+                        BotIcon(bot: bot, size: 72)
+                    } else {
+                        faceButton(bot)
+                    }
                     TextField("Name", text: $name)
                         .font(JazFont.ui(20, weight: .semibold))
                         .multilineTextAlignment(.center)
@@ -74,6 +129,15 @@ struct BotDetailsView: View {
                             RoundedRectangle(cornerRadius: JazTheme.radiusControl, style: .continuous)
                                 .fill(JazTheme.surface)
                         )
+                    if !bot.isGroup {
+                        Picker("Section", selection: $tab) {
+                            ForEach(BotPanelTab.allCases, id: \.self) { tab in
+                                Text(tab.rawValue).tag(tab)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .padding(.top, 6)
+                    }
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 8)
@@ -82,23 +146,27 @@ struct BotDetailsView: View {
 
             if bot.isGroup {
                 membersSection(bot)
+                deleteSection(bot)
             } else {
-                faceSection(bot)
-                agentSection(bot)
-                routinesSection(bot)
-            }
-
-            Section {
-                Button(role: .destructive) {
-                    confirmingDelete = true
-                } label: {
-                    Text(bot.isGroup ? "Delete group" : "Delete bot")
-                        .frame(maxWidth: .infinity)
+                switch tab {
+                case .activity:
+                    BotActivitySections(bot: bot, onOpenThread: openThread)
+                case .routines:
+                    BotRoutineSections(bot: bot)
+                case .identity:
+                    BotIdentitySection(bot: bot) { path.append(.file($0)) }
+                case .agent:
+                    agentSection(bot)
+                    if !bot.isMain {
+                        deleteSection(bot)
+                    }
                 }
-                .listRowBackground(JazTheme.surface)
             }
         }
         .scrollContentBackground(.hidden)
+        .sheet(isPresented: $editingFace) {
+            BotFaceEditor(botID: bot.id)
+        }
         .confirmationDialog(
             "Delete \(bot.name)?",
             isPresented: $confirmingDelete,
@@ -135,52 +203,36 @@ struct BotDetailsView: View {
 
     // MARK: Face
 
-    private func faceSection(_ bot: Bot) -> some View {
-        Section("Face") {
-            LazyVGrid(columns: faceColumns, spacing: 4) {
-                ForEach(BotShape.allCases, id: \.self) { shape in
-                    avatarChoice(
-                        BotAvatar(shape: shape, color: bot.avatar.color),
-                        selected: shape == bot.avatar.shape,
-                        label: shape.rawValue
-                    )
-                }
-            }
-            .padding(.vertical, 4)
-            LazyVGrid(columns: faceColumns, spacing: 4) {
-                ForEach(BotColor.allCases, id: \.self) { color in
-                    avatarChoice(
-                        BotAvatar(shape: bot.avatar.shape, color: color),
-                        selected: color == bot.avatar.color,
-                        label: color.rawValue
-                    )
-                }
-            }
-            .padding(.vertical, 4)
-        }
-        .listRowBackground(JazTheme.surface)
-    }
-
-    private var faceColumns: [GridItem] {
-        [GridItem(.adaptive(minimum: 44, maximum: 52), spacing: 4)]
-    }
-
-    private func avatarChoice(_ avatar: BotAvatar, selected: Bool, label: String) -> some View {
+    /// The face, live with the bot's mood; tapping it changes the face.
+    private func faceButton(_ bot: Bot) -> some View {
         Button {
-            guard !selected else { return }
-            save(BotPatch(avatar: avatar))
+            editingFace = true
         } label: {
-            BotFace(avatar: avatar, size: 32)
-                .frame(width: 44, height: 44)
-                .background(
-                    RoundedRectangle(cornerRadius: JazTheme.radiusControl, style: .continuous)
-                        .fill(selected ? JazTheme.surface3 : Color.clear)
-                )
+            BotFace(avatar: bot.avatar, size: 64, mood: bot.mood, live: true)
+                .frame(width: 72, height: 72)
+                .overlay(alignment: .bottomTrailing) {
+                    Image(systemName: "pencil")
+                        .font(.jazSystem(11, weight: .semibold))
+                        .foregroundStyle(JazTheme.ink2)
+                        .frame(width: 24, height: 24)
+                        .background(Circle().fill(JazTheme.surface))
+                        .overlay(Circle().strokeBorder(JazTheme.border, lineWidth: 0.5))
+                }
         }
         .buttonStyle(PressableButtonStyle())
-        .disabled(saving)
-        .accessibilityLabel(label)
-        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityLabel("Change face")
+    }
+
+    private func deleteSection(_ bot: Bot) -> some View {
+        Section {
+            Button(role: .destructive) {
+                confirmingDelete = true
+            } label: {
+                Text(bot.isGroup ? "Delete group" : "Delete bot")
+                    .frame(maxWidth: .infinity)
+            }
+            .listRowBackground(JazTheme.surface)
+        }
     }
 
     // MARK: Agent
@@ -247,90 +299,6 @@ struct BotDetailsView: View {
 
     private func agentName(_ agent: String) -> String {
         AgentCatalog.visual(for: agent).displayName
-    }
-
-    // MARK: Routines
-
-    private func routinesSection(_ bot: Bot) -> some View {
-        Section("Routines") {
-            let routines = bots.routines[bot.id]
-            if let routines, !routines.isEmpty {
-                ForEach(routines) { routine in
-                    routineRow(routine, botID: bot.id)
-                }
-            } else {
-                Text(routines == nil ? "Loading…" : "Ask \(bot.name) to schedule something.")
-                    .font(JazFont.ui(14))
-                    .foregroundStyle(JazTheme.ink3)
-            }
-        }
-        .listRowBackground(JazTheme.surface)
-    }
-
-    private func routineRow(_ routine: BotRoutine, botID: String) -> some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(routine.name)
-                    .font(JazFont.ui(15))
-                    .foregroundStyle(routine.isPaused ? JazTheme.ink3 : JazTheme.ink)
-                    .lineLimit(1)
-                Text(routineDetail(routine))
-                    .font(JazFont.ui(12))
-                    .foregroundStyle(routineTone(routine.lastRun))
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 8)
-            Menu {
-                Button {
-                    Task { await bots.runRoutine(routine, botID: botID) }
-                } label: {
-                    Label("Run now", systemImage: "play")
-                }
-                Button {
-                    Task { await bots.toggleRoutine(routine, botID: botID) }
-                } label: {
-                    Label(routine.isPaused ? "Enable" : "Disable", systemImage: routine.isPaused ? "power" : "poweroff")
-                }
-                Button(role: .destructive) {
-                    Task { await bots.deleteRoutine(routine, botID: botID) }
-                } label: {
-                    Label("Delete", systemImage: "trash")
-                }
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.jazSystem(15, weight: .semibold))
-                    .foregroundStyle(JazTheme.ink2)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .accessibilityLabel("\(routine.name) actions")
-        }
-    }
-
-    private func routineDetail(_ routine: BotRoutine) -> String {
-        var parts: [String] = []
-        switch routine.lastRun {
-        case .running: parts.append("Running now")
-        case .failed: parts.append("Last run failed")
-        case nil: break
-        }
-        if let trigger = routine.triggerText {
-            parts.append(trigger)
-        }
-        if routine.isPaused {
-            parts.append("Disabled")
-        } else if let next = routine.nextRunAt.flatMap(ISODate.parse) {
-            parts.append("next \(BotChatTime.string(next))")
-        }
-        return parts.isEmpty ? "Scheduled" : parts.joined(separator: " · ")
-    }
-
-    private func routineTone(_ lastRun: BotRoutine.LastRun?) -> Color {
-        switch lastRun {
-        case .running: JazTheme.running
-        case .failed: JazTheme.danger
-        case nil: JazTheme.ink3
-        }
     }
 
     // MARK: Members

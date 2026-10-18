@@ -45,3 +45,29 @@ final class StubBackendURLProtocol: URLProtocol, @unchecked Sendable {
         }
     }
 }
+
+extension URLRequest {
+    /// The body a test request carried, whether URLSession kept it as data
+    /// or handed it over as a stream.
+    func bodyData() throws -> Data {
+        if let httpBody {
+            return httpBody
+        }
+        guard let stream = httpBodyStream else { return Data() }
+        stream.open()
+        defer { stream.close() }
+        var data = Data()
+        var bytes = [UInt8](repeating: 0, count: 4096)
+        while stream.hasBytesAvailable {
+            let count = stream.read(&bytes, maxLength: bytes.count)
+            guard count >= 0 else {
+                throw stream.streamError ?? URLError(.cannotDecodeContentData)
+            }
+            if count == 0 {
+                break
+            }
+            data.append(bytes, count: count)
+        }
+        return data
+    }
+}

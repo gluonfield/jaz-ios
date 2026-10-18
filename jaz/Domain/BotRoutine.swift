@@ -1,0 +1,235 @@
+import Foundation
+
+// A bot's routines are the loops it owns. The wording mirrors the desktop's
+// `components/loops/schedule.ts` so both apps describe a routine alike.
+
+nonisolated struct BotRoutine: Codable, Identifiable, Hashable, Sendable {
+    struct Schedule: Codable, Hashable, Sendable {
+        var expr: String
+    }
+
+    struct Trigger: Codable, Hashable, Sendable {
+        var kind: String
+        var from: String?
+        var subject: String?
+    }
+
+    var id: String
+    var name: String
+    var prompt: String?
+    var status: String
+    var schedule: Schedule?
+    var trigger: Trigger?
+    /// "catch_up" makes up for runs missed while Jaz was not running.
+    var whenMissed: String?
+    /// "main" runs in the bot's own chat, "child" in a side chat of its own.
+    var thread: String?
+    var nextRunAt: String?
+    var lastRunStatus: String?
+    /// Why scheduled runs wait, as when Jaz could not check the runs it left
+    /// open when it last stopped.
+    var blocked: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case name
+        case prompt
+        case status
+        case schedule
+        case trigger
+        case whenMissed = "when_missed"
+        case thread
+        case nextRunAt = "next_run_at"
+        case lastRunStatus = "last_run_status"
+        case blocked
+    }
+
+    var isPaused: Bool {
+        status == "paused"
+    }
+
+    var catchesUp: Bool {
+        whenMissed == "catch_up"
+    }
+
+    var isWebhook: Bool {
+        trigger?.kind == "webhook"
+    }
+
+    /// How the latest run stands, when that is worth saying.
+    enum Tone {
+        case queued
+        case running
+        case failed
+    }
+
+    var tone: Tone? {
+        switch lastRunStatus {
+        case "starting": .queued
+        case "running": .running
+        case "error": .failed
+        default: nil
+        }
+    }
+
+    /// When it runs: on what triggers it, or on its schedule; empty when the
+    /// schedule is too irregular to say briefly.
+    var timing: String {
+        guard let trigger else {
+            return RoutineSchedule.compact(schedule?.expr ?? "", paused: isPaused)
+        }
+        if trigger.kind == "webhook" { return "Webhook" }
+        let sources = ["gmail": "Gmail", "whatsapp": "WhatsApp", "telegram": "Telegram", "slack": "Slack"]
+        let source = sources[trigger.kind] ?? trigger.kind
+        let from = trigger.from.map { " from \($0)" } ?? ""
+        let place = trigger.kind == "slack" ? (trigger.subject.map { " in \($0)" } ?? "") : ""
+        return "New \(source)\(from)\(place)"
+    }
+
+    /// When it runs, and whether it makes up for missed runs.
+    var when: String {
+        isWebhook || !catchesUp ? timing : timing + " · catches up if missed"
+    }
+
+    var cadence: RoutineCadence {
+        if trigger != nil { return .onArrival }
+        let fields = (schedule?.expr ?? "").split(separator: " ", omittingEmptySubsequences: true).map(String.init)
+        guard fields.count == 5, fields[2] == "*", fields[3] == "*" else { return .other }
+        let hour = fields[1]
+        let dow = fields[4]
+        if hour.range(of: #"^\d+(,\d+)*$"#, options: .regularExpression) == nil { return .throughTheDay }
+        if dow == "*" { return .daily }
+        if dow == "1-5" { return .weekdays }
+        return dow.range(of: #"^[0-6]$"#, options: .regularExpression) != nil ? .weekly : .other
+    }
+}
+
+/// How often a routine runs, as its list groups it.
+nonisolated enum RoutineCadence: String, CaseIterable, Sendable {
+    case throughTheDay = "Through the day"
+    case daily = "Daily"
+    case weekdays = "Weekdays"
+    case weekly = "Weekly"
+    case onArrival = "When something arrives"
+    case other = "Other"
+}
+
+nonisolated enum RoutineSchedule {
+    private static let weekdays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+
+    /// A short label for when a cron schedule runs, such as "Every 2 hours" or
+    /// "Weekdays · 9:00 AM", or "" when it is too irregular to say briefly.
+    static func compact(_ expr: String, paused: Bool) -> String {
+        if paused { return "Manual" }
+        let fields = expr.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
+        guard fields.count == 5, fields[2] == "*", fields[3] == "*" else { return "" }
+        let dow = fields[4]
+        let days: String?
+        if dow == "*" {
+            days = ""
+        } else if dow == "1-5" {
+            days = "Weekdays"
+        } else if let day = Int(dow), (0...6).contains(day) {
+            days = "\(weekdays[day])s"
+        } else {
+            days = nil
+        }
+        guard let days, let often = frequency(minute: fields[0], hour: fields[1]) else { return "" }
+        return [days.isEmpty ? (often.daily ? "Daily" : "") : days, often.text]
+            .filter { !$0.isEmpty }
+            .joined(separator: " · ")
+    }
+
+    private static func frequency(minute: String, hour: String) -> (text: String, daily: Bool)? {
+        if hour == "*" {
+            if minute == "0" { return ("Hourly", false) }
+            if let step = match(#"^\*/(\d+)$"#, minute)?.first { return (every(step, "minute"), false) }
+            return nil
+        }
+        guard minute.range(of: #"^\d+$"#, options: .regularExpression) != nil else { return nil }
+        if hour.range(of: #"^\d+(,\d+)*$"#, options: .regularExpression) != nil {
+            let times = hour.split(separator: ",").map { clock(hour: Int($0) ?? 0, minute: Int(minute) ?? 0) }
+            return (times.joined(separator: ", "), true)
+        }
+        guard let repeat_ = match(#"^(?:\*|(\d+)-(\d+))(?:/(\d+))?$"#, hour) else { return nil }
+        let from = repeat_[0]
+        let to = repeat_[1]
+        let step = repeat_[2]
+        let text = step.isEmpty ? "Hourly" : every(step, "hour")
+        if from.isEmpty { return (text, false) }
+        return ("\(text), \(hourLabel(from))–\(hourLabel(to))", false)
+    }
+
+    private static func every(_ count: String, _ unit: String) -> String {
+        count == "1" ? "Every \(unit)" : "Every \(count) \(unit)s"
+    }
+
+    private static func hourLabel(_ hour: String) -> String {
+        let value = Int(hour) ?? 0
+        return "\(value % 12 == 0 ? 12 : value % 12) \(value < 12 ? "AM" : "PM")"
+    }
+
+    private static func clock(hour: Int, minute: Int) -> String {
+        "\(hour % 12 == 0 ? 12 : hour % 12):\(String(format: "%02d", minute)) \(hour < 12 ? "AM" : "PM")"
+    }
+
+    /// The capture groups of a whole-string match, absent groups as "".
+    private static func match(_ pattern: String, _ text: String) -> [String]? {
+        guard let regex = try? NSRegularExpression(pattern: pattern),
+              let result = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text))
+        else { return nil }
+        return (1..<result.numberOfRanges).map { index in
+            Range(result.range(at: index), in: text).map { String(text[$0]) } ?? ""
+        }
+    }
+}
+
+nonisolated struct BotRoutinesResponse: Decodable, Sendable {
+    var loops: [BotRoutine]?
+}
+
+nonisolated struct RoutineStatusRequest: Encodable, Sendable {
+    var status: String
+}
+
+/// One run of a routine.
+nonisolated struct RoutineRun: Codable, Identifiable, Hashable, Sendable {
+    var id: String
+    var threadID: String?
+    var scheduledFor: String?
+    var startedAt: String?
+    var finishedAt: String?
+    var status: String
+    var error: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case threadID = "thread_id"
+        case scheduledFor = "scheduled_for"
+        case startedAt = "started_at"
+        case finishedAt = "finished_at"
+        case status
+        case error
+    }
+
+    /// When it ran: finished, else started, else scheduled.
+    var date: Date? {
+        [finishedAt, startedAt, scheduledFor].lazy.compactMap(ISODate.time).first
+    }
+
+    var label: String {
+        switch status {
+        case "starting": "Queued"
+        case "running": "Running"
+        case "ok": "Ran"
+        case "error": "Failed"
+        case "cancelled": "Stopped"
+        case "skipped": "Skipped"
+        default: status.capitalized
+        }
+    }
+}
+
+nonisolated struct RoutineDetailResponse: Decodable, Sendable {
+    var runs: [RoutineRun]?
+}

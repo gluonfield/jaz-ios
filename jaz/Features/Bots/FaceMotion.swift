@@ -1,0 +1,213 @@
+import SwiftUI
+
+/// How a live bot face moves, as the desktop's `faceMotion.ts`: every face
+/// breathes, blinks and now and then turns to look aside; its mood adds a
+/// loop of its own, and a change of mood plays one move first.
+enum FaceMotion {
+    enum Eyes {
+        case open
+        case happy
+        case worried
+        case sleepy
+    }
+
+    /// A pose in face units. `yaw` turns the head (-1 to 1): the eyes slide
+    /// across a sphere and narrow toward its edge while the light stays put,
+    /// which reads as depth.
+    struct Pose {
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var sx: CGFloat = 1
+        var sy: CGFloat = 1
+        var lookX: CGFloat = 0
+        var lookY: CGFloat = 0
+        var open: CGFloat = 1
+        var yaw: CGFloat = 0
+        var eyes: Eyes
+
+        static func still(_ eyes: Eyes) -> Pose {
+            Pose(eyes: eyes)
+        }
+    }
+
+    /// A move a change of mood plays once before the new mood's loop.
+    enum Clip {
+        case nod
+        case cheer
+        case shake
+
+        var length: Double {
+            switch self {
+            case .nod: 0.6
+            case .cheer: 1.4
+            case .shake: 0.7
+            }
+        }
+    }
+
+    /// One face's own timing: a seed so faces side by side move apart, when
+    /// its mood began, and the move a mood change is playing.
+    struct State {
+        var seed = Double.random(in: 0..<1)
+        var moodSince = Date.now.timeIntervalSinceReferenceDate
+        var clip: (clip: Clip, start: Double)?
+
+        mutating func change(from previous: BotMood, to next: BotMood, at time: Double) {
+            clip = FaceMotion.clip(from: previous, to: next).map { ($0, time) }
+            moodSince = time
+        }
+    }
+
+    /// The eyes' centres; drawn right of centre, so the face glances aside.
+    static let eyeCenters: [CGFloat] = [47, 67]
+
+    static func restingEyes(_ mood: BotMood) -> Eyes {
+        mood == .away ? .sleepy : .open
+    }
+
+    /// A failed bot shakes once and then rests; its dot says the rest.
+    static func clip(from previous: BotMood, to next: BotMood) -> Clip? {
+        if next == .failed { return .shake }
+        if next == .working && previous != .working { return .nod }
+        if previous == .working && next == .idle { return .cheer }
+        return nil
+    }
+
+    static func pose(_ state: State, mood: BotMood, at time: Double) -> Pose {
+        if let clip = state.clip, time - clip.start < clip.clip.length {
+            return clipPose(state, mood: mood, clip: clip.clip, at: time - clip.start, time: time)
+        }
+        return moodPose(state, mood: mood, time: time)
+    }
+
+    static func eyePath(_ eyes: Eyes, center cx: CGFloat, line cy: CGFloat) -> Path {
+        var path = Path()
+        switch eyes {
+        case .happy:
+            path.move(to: CGPoint(x: cx - 6, y: cy + 3))
+            path.addQuadCurve(to: CGPoint(x: cx + 6, y: cy + 3), control: CGPoint(x: cx, y: cy - 7))
+        case .worried:
+            if cx < 57 {
+                path.move(to: CGPoint(x: cx + 4, y: cy - 3))
+                path.addLine(to: CGPoint(x: cx - 4, y: cy + 3))
+            } else {
+                path.move(to: CGPoint(x: cx - 4, y: cy - 3))
+                path.addLine(to: CGPoint(x: cx + 4, y: cy + 3))
+            }
+        case .sleepy:
+            path.move(to: CGPoint(x: cx - 5, y: cy + 3))
+            path.addLine(to: CGPoint(x: cx + 5, y: cy + 3))
+        case .open:
+            path.move(to: CGPoint(x: cx - 2, y: cy - 7))
+            path.addLine(to: CGPoint(x: cx + 2, y: cy + 7))
+        }
+        return path
+    }
+
+    /// How far a turned head slides an eye and how much it narrows it.
+    static func eyePlacement(center: CGFloat, pose: Pose) -> (slide: CGFloat, narrow: CGFloat) {
+        let angle = asin((center - 50) / 40)
+        let turned = angle + pose.yaw * 0.6
+        let slide = 40 * (sin(turned) - sin(angle))
+        let narrow = max(0.3, cos(turned) / cos(angle))
+        return (slide, narrow)
+    }
+
+    // MARK: - Poses
+
+    // A working face's eyes move between what it works on: a look one way,
+    // then the other.
+    private static let glance: [(Double, Double)] = [(0, 0), (1.2, 0), (1.4, 3), (2.4, 3), (2.6, -2), (3.4, -2), (3.6, 0), (4.4, 0)]
+
+    // Now and then the face turns a little one way, holds, the other way,
+    // holds and comes back; most of the time it faces ahead.
+    private static let wander: [(Double, Double)] = [(0, 0), (5, 0), (6.2, 0.5), (8.5, 0.5), (9.7, -0.45), (12, -0.45), (13.2, 0), (16, 0)]
+
+    private static func moodPose(_ state: State, mood: BotMood, time: Double) -> Pose {
+        let local = time - state.moodSince
+        var pose = Pose.still(restingEyes(mood))
+        let breath = sin((time + state.seed * 5) * .pi / 2)
+        pose.sy = 1 + 0.025 * breath
+        pose.sx = 1 - 0.015 * breath
+        pose.open = 1 - 0.9 * blink(time, seed: state.seed)
+        pose.yaw = track(wander, time + state.seed * 11)
+        pose.lookY = sin(time * 0.4 + state.seed * 5) * 0.8
+        switch mood {
+        case .working:
+            pose.y = -2.5 * abs(sin(local * .pi / 1.6))
+            pose.lookX = track(glance, local)
+            pose.yaw *= 0.3
+            pose.open *= 0.85
+        case .waiting:
+            let lean = 0.03 * bump(local.truncatingRemainder(dividingBy: 2.4), 0, 0.8)
+            pose.sx = 1 + lean
+            pose.sy = 1 + lean
+            pose.yaw = 0
+            pose.lookX = -7
+            pose.lookY = 0
+            pose.open *= 1.12
+        case .away:
+            pose.y = sin(time * 0.9) * 1.2
+            pose.sy = 1 + 0.015 * sin(time * 0.9)
+            pose.open = 1
+            pose.yaw *= 0.2
+        case .idle, .failed:
+            break
+        }
+        return pose
+    }
+
+    private static func clipPose(_ state: State, mood: BotMood, clip: Clip, at: Double, time: Double) -> Pose {
+        var pose = moodPose(state, mood: mood, time: time)
+        switch clip {
+        case .nod:
+            pose.sy *= 1 - 0.07 * bump(at, 0, 0.14)
+            pose.y += 3 * bump(at, 0.1, 0.45)
+            pose.lookY += 4 * bump(at, 0.1, 0.45)
+            pose.open = 1 + 0.25 * bump(at, 0.35, 0.6)
+        case .cheer:
+            let squash = bump(at, 0, 0.3)
+            pose.eyes = .happy
+            pose.open = 1
+            pose.sy = 1 - 0.05 * squash
+            pose.sx = 1 + 0.035 * squash
+        case .shake:
+            pose.eyes = .worried
+            pose.x = sin(at * 42) * 3.5 * (1 - at / Clip.shake.length)
+        }
+        return pose
+    }
+
+    /// How closed the eyes are: a blink every few seconds, every third a double.
+    private static func blink(_ time: Double, seed: Double) -> Double {
+        let period = 3.4 + seed * 1.6
+        let shifted = time + seed * 7
+        let local = shifted.truncatingRemainder(dividingBy: period)
+        let cycle = Int((shifted / period).rounded(.down))
+        let first = bump(local, 0, 0.18)
+        return cycle % 3 == 2 ? max(first, bump(local, 0.26, 0.44)) : first
+    }
+
+    /// 0 outside [from, to], rising to 1 in its middle.
+    private static func bump(_ value: Double, _ from: Double, _ to: Double) -> Double {
+        guard value >= from, value <= to else { return 0 }
+        return sin(.pi * (value - from) / (to - from))
+    }
+
+    private static func smooth(_ edge0: Double, _ edge1: Double, _ value: Double) -> Double {
+        let k = min(1, max(0, (value - edge0) / (edge1 - edge0)))
+        return k * k * (3 - 2 * k)
+    }
+
+    /// A looping keyframe track of (time, value) pairs, eased between keys.
+    private static func track(_ keys: [(Double, Double)], _ time: Double) -> Double {
+        guard let period = keys.last?.0, period > 0 else { return 0 }
+        let at = time.truncatingRemainder(dividingBy: period)
+        for index in 1..<keys.count where at <= keys[index].0 {
+            let (t0, v0) = keys[index - 1]
+            let (t1, v1) = keys[index]
+            return v0 + (v1 - v0) * smooth(t0, t1, at)
+        }
+        return keys[0].1
+    }
+}

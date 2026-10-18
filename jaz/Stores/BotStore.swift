@@ -21,6 +21,10 @@ final class BotStore {
     /// Each bot's routines once loaded; a missing entry is still loading.
     private(set) var routines: [String: [BotRoutine]] = [:]
     private(set) var pendingPosts: [String: [PendingGroupPost]] = [:]
+    /// Each bot's activity, newest first, once loaded.
+    private(set) var activity: [String: [BotActivityItem]] = [:]
+    /// Each bot's identity files once loaded.
+    private(set) var files: [String: [BotFile]] = [:]
     private var refreshInFlight = false
 
     init(connection: ConnectionStore, sessions: SessionStore, toasts: ToastStore) {
@@ -139,6 +143,8 @@ final class BotStore {
             bots[index].members?.removeAll { $0 == id }
         }
         routines[id] = nil
+        activity[id] = nil
+        files[id] = nil
         return true
     }
 
@@ -182,6 +188,7 @@ final class BotStore {
             try await $0.setRoutineStatus(id: routine.id, status: status)
         }), let index = routines[botID]?.firstIndex(where: { $0.id == routine.id }) else { return }
         routines[botID]?[index] = updated
+        await refresh()
     }
 
     func runRoutine(_ routine: BotRoutine, botID: String) async {
@@ -194,6 +201,66 @@ final class BotStore {
     func deleteRoutine(_ routine: BotRoutine, botID: String) async {
         guard await request("Couldn't delete \(routine.name)", { try await $0.deleteRoutine(id: routine.id) }) != nil else { return }
         routines[botID]?.removeAll { $0.id == routine.id }
+        await refresh()
+    }
+
+    func routineRuns(_ routine: BotRoutine) async -> [RoutineRun]? {
+        await request("Couldn't load \(routine.name)'s runs") { try await $0.routineRuns(id: routine.id) }
+    }
+
+    // MARK: Activity and identity
+
+    /// Polls what the bot is doing and did: closely while anything runs, as
+    /// the desktop does. A failed poll keeps what was shown.
+    func pollActivityUntilCancelled(botID: String) async {
+        while !Task.isCancelled {
+            if let repository = connection.repository,
+               let loaded = try? await repository.botActivity(botID: botID),
+               loaded != activity[botID] {
+                activity[botID] = loaded
+            }
+            let running = activity[botID]?.contains(where: \.isRunning) == true
+            do {
+                try await Task.sleep(for: .seconds(running ? 3 : 15))
+            } catch {
+                return
+            }
+        }
+    }
+
+    func loadFiles(botID: String) async {
+        if let loaded = await request("Couldn't load \(name(of: botID))'s files", { try await $0.botFiles(botID: botID) }) {
+            files[botID] = loaded
+        }
+    }
+
+    enum FileSave {
+        case saved(BotFile)
+        /// The bot changed the file since it was read.
+        case conflict
+        case failed(String)
+    }
+
+    /// Saves the person's edit over the version they read, so the bot's own
+    /// writes meanwhile are never overwritten unseen.
+    func saveFile(botID: String, name: BotFileName, content: String, version: String) async -> FileSave {
+        guard let repository = connection.repository else {
+            return .failed(APIError.missingRepository.localizedDescription)
+        }
+        do {
+            let saved = try await repository.saveBotFile(botID: botID, name: name, content: content, version: version)
+            if let index = files[botID]?.firstIndex(where: { $0.name == saved.name }) {
+                files[botID]?[index] = saved
+            }
+            if let loaded = try? await repository.botActivity(botID: botID) {
+                activity[botID] = loaded
+            }
+            return .saved(saved)
+        } catch let APIError.http(status, _) where status == 409 {
+            return .conflict
+        } catch {
+            return .failed(error.localizedDescription)
+        }
     }
 
     func reset() {
@@ -202,6 +269,8 @@ final class BotStore {
         error = nil
         routines = [:]
         pendingPosts = [:]
+        activity = [:]
+        files = [:]
     }
 
     /// Runs one request against the backend; a failure shows as a toast and
