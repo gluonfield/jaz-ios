@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// Bots and groups: pinned ones as tiles, the rest by latest activity.
+/// Bots and groups, the root in Bots: pinned ones as tiles, the rest by
+/// latest activity.
 struct BotsView: View {
     @Environment(BotStore.self) private var bots
     @Environment(NavigationStore.self) private var navigation
@@ -17,6 +18,7 @@ struct BotsView: View {
             .navigationTitle("Bots")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                HomeLeadingToolbar()
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         Button(action: newBot) {
@@ -34,6 +36,7 @@ struct BotsView: View {
                     .disabled(creatingBot)
                     .accessibilityLabel("New bot or group")
                 }
+                HomeSwitchToolbarItem()
             }
             .task {
                 await bots.refresh()

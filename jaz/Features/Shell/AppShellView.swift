@@ -23,6 +23,7 @@ struct AppShellView: View {
         .task {
             await sessionStore.refreshSessions()
             if horizontalSizeClass != .compact,
+               navigation.home == .chats,
                navigation.route == nil,
                let first = sessionStore.sessionItems.first {
                 navigation.selectSession(first.session.id)
@@ -52,7 +53,7 @@ struct AppShellView: View {
 
     private var splitShell: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
-            ThreadListView()
+            home
                 .navigationSplitViewColumnWidth(min: 280, ideal: 320, max: 380)
                 .background(JazTheme.bg)
         } detail: {
@@ -63,7 +64,7 @@ struct AppShellView: View {
 
     private var compactShell: some View {
         NavigationStack(path: $compactPath) {
-            ThreadListView()
+            home
                 .background(JazTheme.bg)
                 .navigationDestination(for: NavigationStore.Route.self) { route in
                     detail(for: route)
@@ -84,6 +85,17 @@ struct AppShellView: View {
         }
     }
 
+    /// The root: the person's chats or their bots, as they last chose.
+    @ViewBuilder
+    private var home: some View {
+        switch navigation.home {
+        case .chats:
+            ThreadListView()
+        case .bots:
+            BotsView()
+        }
+    }
+
     @ViewBuilder
     private func detail(for route: NavigationStore.Route?) -> some View {
         switch route {
@@ -97,27 +109,44 @@ struct AppShellView: View {
             ChatView(sessionID: id)
         case let .app(serverID, tool):
             MCPAppView(serverID: serverID, tool: tool)
-        case .bots:
-            BotsView()
         case let .bot(id):
             BotChatView(botID: id)
         case nil:
-            EmptyThreadSelectionView()
+            EmptySelectionView(home: navigation.home)
         }
     }
 
     private func syncCompactPath(to route: NavigationStore.Route?) {
-        let next = route?.stack ?? []
+        let next = route.map { [$0] } ?? []
         if compactPath != next {
             compactPath = next
         }
     }
 }
 
-private struct EmptyThreadSelectionView: View {
+/// The detail pane with nothing open: a bot to pick in Bots, a thread to
+/// pick or start in Chats.
+private struct EmptySelectionView: View {
+    var home: NavigationStore.Home
+
     @Environment(NavigationStore.self) private var navigation
 
     var body: some View {
+        if home == .bots {
+            VStack(spacing: 14) {
+                Image(uiImage: BotsGlyph.image)
+                    .foregroundStyle(JazTheme.ink3)
+                Text("Select a bot")
+                    .font(JazFont.ui(16, weight: .semibold))
+                    .foregroundStyle(JazTheme.ink)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            threads
+        }
+    }
+
+    private var threads: some View {
         VStack(spacing: 14) {
             Image(systemName: "bubble.left.and.text.bubble.right")
                 .font(.jazSystem(28, weight: .medium))

@@ -9,25 +9,23 @@ struct PendingMessageFocus: Hashable, Sendable {
 @MainActor
 @Observable
 final class NavigationStore {
+    /// What the app's root shows: the person's chats or their bots.
+    enum Home: String {
+        case chats
+        case bots
+    }
+
     enum Route: Hashable {
         case feed
         case allThreads
         case newChat(projectPath: String?)
         case session(String)
         case app(serverID: String, tool: String)
-        case bots
         case bot(String)
-
-        /// The compact navigation stack showing this route: a bot's chat sits
-        /// above the Bots list, so going back returns there.
-        var stack: [Route] {
-            if case .bot = self {
-                return [.bots, self]
-            }
-            return [self]
-        }
     }
 
+    /// The root the person chose last; it stays across launches.
+    private(set) var home: Home
     var route: Route?
 
     /// The session currently shown in the detail pane, if any. Canonical home
@@ -40,6 +38,25 @@ final class NavigationStore {
     var messageFocusRequests: [String: PendingMessageFocus] = [:]
     private var pendingVoiceSessions: Set<String> = []
     private var pendingNamingBots: Set<String> = []
+    private let defaults: UserDefaults
+    private static let homeKey = "homeScreen"
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        home = defaults.string(forKey: Self.homeKey).flatMap(Home.init) ?? .chats
+    }
+
+    /// Shows a root: whatever was open above the previous one closes.
+    func showHome(_ next: Home) {
+        home = next
+        defaults.set(next.rawValue, forKey: Self.homeKey)
+        route = nil
+    }
+
+    /// Closes what is open above the root.
+    func returnHome() {
+        route = nil
+    }
 
     func selectSession(_ id: String, voice: Bool = false, messageSeq: Int? = nil) {
         if voice {
@@ -68,7 +85,7 @@ final class NavigationStore {
     }
 
     func showBots() {
-        route = .bots
+        showHome(.bots)
     }
 
     /// Opens a bot's chat; a bot just created opens on its name first.

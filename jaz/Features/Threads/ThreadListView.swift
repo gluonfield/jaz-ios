@@ -7,45 +7,14 @@ func threadShortcutMap(for items: [SessionListItem]) -> [String: Int] {
     })
 }
 
-private struct FeedToolbarButton: View {
-    var count: Int
-
-    var body: some View {
-        ZStack(alignment: .topTrailing) {
-            Image(systemName: "bell")
-                .font(.jazSystem(16, weight: .semibold))
-                .foregroundStyle(JazTheme.ink)
-                .frame(width: 44, height: 40)
-
-            if count > 0 {
-                Text(count > 99 ? "99+" : "\(count)")
-                    .font(JazFont.mono(8, weight: .semibold))
-                    .foregroundStyle(JazTheme.onPrimary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                    .padding(.horizontal, 4)
-                    .frame(minWidth: 15, minHeight: 15)
-                    .background(Capsule().fill(JazTheme.primary))
-                    .offset(x: -2, y: 5)
-                    .accessibilityHidden(true)
-            }
-        }
-        .frame(width: 46, height: 40)
-        .contentShape(Rectangle())
-    }
-}
-
 struct ThreadListView: View {
-    @Environment(AppServices.self) private var services
     @Environment(SessionStore.self) private var sessionStore
     @Environment(FeedStore.self) private var feedStore
     @Environment(MCPAppStore.self) private var apps
-    @Environment(BotStore.self) private var bots
     @Environment(NavigationStore.self) private var navigation
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var expandedSections: Set<String> = []
-    @State private var showArchivedThreads = false
     @State private var searchQuery = ""
     @AppStorage("threadsSortByProject") private var sortByProject = true
     @AppStorage("threadsCollapsedProjectPaths") private var collapsedProjectPathsJSON = "[]"
@@ -82,76 +51,12 @@ struct ThreadListView: View {
                 guard !Task.isCancelled else { return }
                 await sessionStore.searchThreads(query: query)
             }
-        .sheet(isPresented: $showArchivedThreads) {
-            ArchivedThreadsSheet()
-        }
     }
 
 
     @ToolbarContentBuilder
     private var threadListToolbar: some ToolbarContent {
-        ToolbarItem(placement: .topBarLeading) {
-            Menu {
-                Button {
-                    navigation.showBots()
-                } label: {
-                    // A menu row's second text is its subtitle.
-                    Text("Bots")
-                    if bots.hasUnread {
-                        Text("Unread replies")
-                    }
-                    Image(uiImage: BotsGlyph.image)
-                }
-
-                Section {
-                    ForEach(apps.sidebarApps) { entry in
-                        Button {
-                            navigation.showApp(entry)
-                        } label: {
-                            Label {
-                                Text(entry.title)
-                            } icon: {
-                                appIcon(entry)
-                            }
-                        }
-                    }
-                }
-
-                Button {
-                    showArchivedThreads = true
-                } label: {
-                    Label("Archived Threads", systemImage: "archivebox")
-                }
-
-                Divider()
-
-                Button(role: .destructive) {
-                    services.signOut()
-                } label: {
-                    Label("Sign out", systemImage: "rectangle.portrait.and.arrow.right")
-                }
-            } label: {
-                Image(systemName: "line.3.horizontal")
-                    .overlay(alignment: .topTrailing) {
-                        if bots.hasUnread {
-                            Circle()
-                                .fill(JazTheme.primary)
-                                .frame(width: 7, height: 7)
-                                .offset(x: 4, y: -3)
-                        }
-                    }
-            }
-            .accessibilityLabel("Open menu")
-            .accessibilityValue(bots.hasUnread ? "Unread bot replies" : "")
-        }
-        ToolbarItem(placement: .topBarLeading) {
-            Button {
-                navigation.showFeed()
-            } label: {
-                FeedToolbarButton(count: feedStore.items.count)
-            }
-            .accessibilityLabel(feedAccessibilityLabel)
-        }
+        HomeLeadingToolbar()
         ToolbarItem(placement: .topBarTrailing) {
             Menu {
                 Picker("Sort threads", selection: $sortByProject) {
@@ -163,23 +68,7 @@ struct ThreadListView: View {
             }
             .accessibilityLabel("Sort threads")
         }
-    }
-
-    /// A connected server's sidebar app icon, or its title's initial until the
-    /// icon is drawn or when the server publishes none.
-    private func appIcon(_ entry: MCPEntrypoint) -> Image {
-        if let icon = apps.icons[entry.id] {
-            return Image(uiImage: icon)
-        }
-        let initial = entry.title.prefix(1).lowercased()
-        let letter = initial.count == 1 && initial >= "a" && initial <= "z"
-        return Image(systemName: letter ? "\(initial).square" : "square.grid.2x2")
-    }
-
-    private var feedAccessibilityLabel: String {
-        let count = feedStore.items.count
-        guard count > 0 else { return "Open feed" }
-        return "Open feed, \(count) unread \(count == 1 ? "thread" : "threads")"
+        HomeSwitchToolbarItem()
     }
 
     @ViewBuilder

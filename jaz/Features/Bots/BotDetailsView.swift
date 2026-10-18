@@ -176,7 +176,7 @@ struct BotDetailsView: View {
                 Task {
                     if await bots.delete(bot.id) {
                         dismiss()
-                        navigation.showBots()
+                        navigation.returnHome()
                     }
                 }
             }

@@ -29,3 +29,11 @@ Not brought over: provider subagents as "Helper" rows in Activity (iOS reads no 
 - Simulator tour (headless iPhone 17 Pro, local fixture from real bot data: Jaz AGI's routine and runs, its side chats and AGENTS.md) captured the list, a new bot's hello and starters, every panel tab, a routine, the Agents editor, the face editor, the voice screen with a bot's face, and a group without voice. A strict review then moved the typing hello into the in-flight state, cached each shape's outline for live faces, and shared test helpers.
 
 Not verified: a live voice call with a bot (the fixture serves no voice), the typing hello of a bot created on the device, arrival motion from live events, and a physical iPhone.
+
+## Chats and Bots as roots
+
+Request: a button on the right switches the main screen between Chats and Bots; the left menu no longer lists Bots; Bots is a root screen; the choice survives restarts.
+
+`NavigationStore.home` holds the root and saves it in `UserDefaults` (`homeScreen`). The root screen is the thread list or the Bots list, on iPhone and in the iPad sidebar; a bot's chat opens above whichever root is showing, and `jaz://bots` opens Bots as the root. Both roots share their left side (the menu and the feed) and end their right side with the switch, which carries a dot in Chats while a bot has an unread reply. With Bots as the root on iPad, the empty detail pane asks for a bot and the app no longer opens the first thread for you.
+
+Verification: a unit test relaunches the store on the same defaults and fails when the saved root is ignored; a simulator run switched to Bots, relaunched the app onto Bots, opened a bot and came back to the Bots root, and checked the menu for Bots. Unit suite: 175 tests, 172 passed, 0 failed, 3 skipped.

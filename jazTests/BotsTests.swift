@@ -204,11 +204,34 @@ final class BotMentionTests: XCTestCase {
         XCTAssertEqual(sent.trimmed, "ask [@Research Bot](bot:bot-b)")
 
         let link = try XCTUnwrap(URL(string: "bot:bot-b"))
-        let navigation = NavigationStore()
+        let navigation = NavigationStore(defaults: try XCTUnwrap(UserDefaults(suiteName: "BotMentionTests.\(UUID().uuidString)")))
         navigation.open(try XCTUnwrap(JazDeepLink.parse(link)))
         XCTAssertEqual(navigation.route, .bot("bot-b"))
         navigation.open(try XCTUnwrap(JazDeepLink.parse(try XCTUnwrap(URL(string: "jaz://bots")))))
-        XCTAssertEqual(navigation.route, .bots)
+        XCTAssertEqual(navigation.home, .bots, "The Bots link opens Bots as the root")
+        XCTAssertNil(navigation.route)
+    }
+}
+
+@MainActor
+final class HomeTests: XCTestCase {
+    func testTheChosenRootStaysAcrossLaunchesAndClosesWhatWasOpen() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "HomeTests.\(UUID().uuidString)"))
+        let navigation = NavigationStore(defaults: defaults)
+        XCTAssertEqual(navigation.home, .chats, "A first launch opens on Chats")
+        navigation.selectSession("thread-1")
+
+        navigation.showHome(.bots)
+
+        XCTAssertEqual(navigation.home, .bots)
+        XCTAssertNil(navigation.route, "Switching closes the thread that was open")
+        navigation.showBot("bot-1")
+        XCTAssertEqual(navigation.route, .bot("bot-1"), "A bot's chat opens above the Bots root")
+        XCTAssertEqual(NavigationStore(defaults: defaults).home, .bots, "A relaunch keeps Bots")
+
+        navigation.showHome(.chats)
+
+        XCTAssertEqual(NavigationStore(defaults: defaults).home, .chats)
     }
 }
 
