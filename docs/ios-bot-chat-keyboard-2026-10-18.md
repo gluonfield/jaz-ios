@@ -26,7 +26,7 @@ The transcript keeps the text above the composer in place by scrolling as the vi
 - Group chat: the last message rides up with the composer instead of vanishing (`.jaz-attachments/20261018-bot-keyboard/`).
 - Main-thread work to open a chat (sampled, no test runner attached): long chat 0.38 s (lazy log 0.25 s), group 1.0 s (lazy log 1.25 s). A measured log of every entry took over 3 s, which is why the log shows the latest entries.
 - The log keeps every entry it showed while a chat stays open. Main-thread CPU in the hosted log (debug build) with 30 and 130 entries shown: opening or closing the keyboard 7–18 ms either way; a new message 69–86 ms at 30 entries and 105–118 ms at 130.
-- `BotChatKeyboardTests` draws the real log in the real scroll container from real stores over a stubbed backend: 50 messages arrive, the reader scrolls up, the viewport shrinks and grows like the keyboard, and a new message arrives. It fails with the lazy stack (the reading text jumps by ~59,000 pt) and when new messages do not extend the log (it jumps 117 pt).
+- `BotChatKeyboardTests` (now `BotChatScrollTests`) draws the real log in the real scroll container from real stores over a stubbed backend: 50 messages arrive, the reader scrolls up, the viewport shrinks and grows like the keyboard, and a new message arrives. It fails with the lazy stack (the reading text jumps by ~59,000 pt) and when new messages do not extend the log (it jumps 117 pt).
 - Unit suite: 165 tests, 162 passed, 0 failed, 3 skipped (real-audio voice tests).
 
 Not verified: a physical iPhone (120 Hz). Revealing earlier messages keeps the scroll offset rather than the message being read, as fetching older pages already did.
@@ -34,3 +34,13 @@ Not verified: a physical iPhone (120 Hz). Revealing earlier messages keeps the s
 ## Review
 
 A strict review after the fix kept the production change and found duplicated test plumbing: `BotsTests` and the new test each carried a stubbed backend. Both now use `StubBackendURLProtocol`, which answers the device handshake and hands other requests to the test. A first measurement through XCUITest showed the expanded chat saturating the main thread; the samples were the test runner's accessibility snapshots, so the table above comes from the hosted log instead.
+
+## Reopening at the end (2026-10-19)
+
+Report: opening a bot chat left it short of the bottom, with a gap to scroll.
+
+A chat opened for the first time was fine; one reopened with its history already loaded sat 150 pt short, its last message under the composer. Logging the scroll geometry showed why: the pushed chat takes its initial offset at the end of an 802 pt first layout, before the navigation bar and home indicator inset it (116 + 34 pt). The bottom size-change anchor moves to the new end, then SwiftUI reports the stale offset again and it stays. The scroll position binding stayed automatic throughout, so it was not the source.
+
+`TranscriptScrollContainer`, shared by thread and bot chats, now brings the end back when it loses an end it held while following, nobody is scrolling, and the offset did not move. The stale report repeats the offset, while a scroll without a finger (VoiceOver bringing an earlier message into view) moves it and stays. A reader returned to following from history is left where it is in a bot chat and glides down in a thread chat, as before. Thread chats share the correction but were not measured separately.
+
+Verification: `BotChatScrollTests.testPushingAChatWithItsHistoryLoadedShowsItsLastMessage` pushes the real bot chat, history loaded, in a `NavigationStack` over real stores and a stubbed backend. It failed before the fix (offset 12288.7 against an end of 12438.7), fails with no correction, and fails with a guard based on SwiftUI's reported old geometry, which already holds the stale offset. A headless simulator walkthrough reopening a real exported bot chat three times now lands at the end each time (before: 150 pt short on every reopen). `TranscriptScrollContainerTests.testAScrollWithoutAFingerMovesAFollowingTranscript` moves a following transcript the way VoiceOver does; it failed with a correction that ignored whether the offset moved.

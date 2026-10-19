@@ -1,6 +1,19 @@
 import SwiftUI
 import UIKit
+import XCTest
 @testable import jaz
+
+/// A view shown in its own window on the test host's scene.
+@MainActor
+func showInWindow<Root: View>(_ root: Root, size: CGSize) throws -> (window: UIWindow, host: UIHostingController<Root>) {
+    let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+    let host = UIHostingController(rootView: root)
+    let window = UIWindow(windowScene: scene)
+    window.frame = CGRect(origin: .zero, size: size)
+    window.rootViewController = host
+    window.isHidden = false
+    return (window, host)
+}
 
 /// Lays a hosted view out until a condition has held for 100 ms of passes.
 @MainActor

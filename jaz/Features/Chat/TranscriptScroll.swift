@@ -107,8 +107,9 @@ struct TranscriptViewport: Equatable {
 
 /// The sole SwiftUI owner of transcript scrolling mechanics. The parent owns
 /// intent (follow latest versus browse history); this view maps that intent to
-/// native initial- and size-change anchors, keeps the bottom edge in place when
-/// the viewport resizes while browsing, and reports user scrolling.
+/// native initial- and size-change anchors, brings back an end the anchor
+/// loses while following, keeps the bottom edge in place when the viewport
+/// resizes while browsing, and reports user scrolling.
 struct TranscriptScrollContainer<Content: View>: View {
     @Binding private var position: ScrollPosition
     @Binding private var isNearBottom: Bool
@@ -166,6 +167,7 @@ struct TranscriptScrollContainer<Content: View>: View {
             TranscriptViewport(geometry)
         } action: { old, new in
             isNearBottom = new.isNearBottom
+            let heldEnd = atBottom
             atBottom = new.isAtBottom
             // A changed first item means the change is at the top (history
             // window), where the anchor already keeps the view still.
@@ -173,6 +175,18 @@ struct TranscriptScrollContainer<Content: View>: View {
             settledLeadingID = leadingContentID
             guard phase == .idle else { return }
             if sizeChangeAnchor != nil {
+                // The native anchor can drop the end it held: a chat pushed
+                // with its history loaded takes its initial offset before the
+                // navigation bar and home indicator inset it, and SwiftUI then
+                // reports that offset again, as `old` as well as `new`, so the
+                // end held is the one this view last saw. A scroll that moved
+                // the offset (VoiceOver's, a keyboard's) is the reader's, and
+                // a reader brought back to following from history is left to
+                // the caller.
+                if heldEnd && !new.isAtBottom && abs(new.offsetY - old.offsetY) < 0.5 {
+                    position.scrollTo(edge: .bottom)
+                    return
+                }
                 if changedAtBottom {
                     settle(old.pinnedContentShift(after: new))
                 }

@@ -4,13 +4,14 @@ import UIKit
 import XCTest
 @testable import jaz
 
-/// A bot chat read through the real stores and drawn by the real log inside
-/// the transcript's scroll container.
+/// Where a bot chat read through the real stores sits in the transcript's
+/// scroll container as it opens, the keyboard moves and messages arrive.
 @MainActor
-final class BotChatKeyboardTests: XCTestCase {
+final class BotChatScrollTests: XCTestCase {
     private var transport: URLSession!
     private var connection: ConnectionStore!
     private var sessions: SessionStore!
+    private var defaults: UserDefaults!
     private var window: UIWindow?
     /// How many messages the bot's history holds.
     private var botChatEvents = 0
@@ -21,10 +22,16 @@ final class BotChatKeyboardTests: XCTestCase {
         transport = URLSession(configuration: configuration)
         botChatEvents = 80
         StubBackendURLProtocol.handler = { [unowned self] request in
-            guard request.url?.path == "/v1/sessions/\(botChatID)/messages" else { return (200, Data("{}".utf8)) }
-            return (200, Data(botChatHistory(count: botChatEvents).utf8))
+            switch request.url?.path {
+            case "/v1/sessions/\(botChatID)/messages":
+                return (200, Data(botChatHistory(count: botChatEvents).utf8))
+            case "/v1/bots":
+                return (200, try JSONEncoder().encode(["bots": [botChatBot]]))
+            default:
+                return (200, Data("{}".utf8))
+            }
         }
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "BotChatKeyboardTests.\(UUID().uuidString)"))
+        defaults = try XCTUnwrap(UserDefaults(suiteName: "BotChatScrollTests.\(UUID().uuidString)"))
         connection = ConnectionStore(settings: BackendSettings(defaults: defaults), identity: DeviceIdentity(), session: transport)
         let error = await connection.connect(rawURL: "https://\(UUID().uuidString.lowercased()).botchat.invalid/#/connect?key=test-root")
         XCTAssertNil(error)
@@ -42,24 +49,11 @@ final class BotChatKeyboardTests: XCTestCase {
 
     func testTheKeyboardAndNewMessagesLeaveTheTextAboveTheComposerInPlaceWhileReading() async throws {
         await sessions.loadThread(id: botChatID)
-        let toasts = ToastStore()
         let model = TranscriptScrollState()
-        let root = ScrollHarness(state: model) {
+        let (window, host) = try await show(ScrollHarness(state: model) {
             BotChatLogView(bot: botChatBot, onOpenURL: { _ in }, onOpenRoutines: {}, onStarter: { _ in })
                 .padding(.horizontal, 14)
-        }
-            .environment(connection!)
-            .environment(sessions!)
-            .environment(BotStore(connection: connection, sessions: sessions, toasts: toasts))
-            .environment(StreamCoordinator(connection: connection, sessionStore: sessions, toastStore: toasts))
-            .environment(SkillCatalogStore(connection: connection))
-        let host = UIHostingController(rootView: root)
-        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        let window = UIWindow(windowScene: scene)
-        self.window = window
-        window.frame = CGRect(x: 0, y: 0, width: 402, height: 874)
-        window.rootViewController = host
-        window.isHidden = false
+        })
 
         let opened = await layoutSettles(host.view) {
             host.view.transcriptScrollView.map { $0.isAtBottom && $0.contentSize.height > 2_000 } == true
@@ -117,6 +111,44 @@ final class BotChatKeyboardTests: XCTestCase {
         XCTAssertTrue(restored, "gap \(edgeGap) became \(gap()); " + scrollView.geometryDescription)
     }
 
+    func testPushingAChatWithItsHistoryLoadedShowsItsLastMessage() async throws {
+        // Opened before: the chat is there before it is pushed.
+        await sessions.loadThread(id: botChatID)
+        let stack = BotChatStack()
+        let (_, host) = try await show(BotChatStackView(stack: stack))
+        // The root is on screen before the chat is pushed over it.
+        _ = await layoutSettles(host.view) { true }
+
+        stack.path = [botChatID]
+
+        let opened = await layoutSettles(host.view) {
+            host.view.transcriptScrollView.map { $0.contentSize.height > 2_000 && $0.isAtBottom } == true
+        }
+        XCTAssertTrue(opened, host.view.transcriptScrollView?.geometryDescription ?? "no transcript")
+    }
+
+    /// Shows a view on an iPhone-sized screen with the stores a bot chat
+    /// reads, the bot list loaded.
+    private func show(_ root: some View) async throws -> (window: UIWindow, host: UIHostingController<some View>) {
+        let toasts = ToastStore()
+        let bots = BotStore(connection: connection, sessions: sessions, toasts: toasts)
+        await bots.refresh()
+        let shown = try showInWindow(
+            root
+                .environment(connection!)
+                .environment(sessions!)
+                .environment(bots)
+                .environment(StreamCoordinator(connection: connection, sessionStore: sessions, toastStore: toasts))
+                .environment(NavigationStore(defaults: defaults))
+                .environment(AppPreferences(defaults: defaults))
+                .environment(WorkspaceFileStore(connection: connection))
+                .environment(SkillCatalogStore(connection: connection)),
+            size: CGSize(width: 402, height: 874)
+        )
+        window = shown.window
+        return shown
+    }
+
     private func lowestTextView(in window: UIWindow, above bottom: CGFloat) -> UITextView? {
         window.descendants(of: UITextView.self)
             .filter { $0.frame(in: window).maxY <= bottom - 4 }
@@ -135,6 +167,25 @@ private let botChatBot = Bot(
 )
 
 private let botChatID = "bot-1"
+
+/// Pushes a bot's chat as the app's navigation does.
+@MainActor
+private final class BotChatStack: ObservableObject {
+    @Published var path: [String] = []
+}
+
+private struct BotChatStackView: View {
+    @ObservedObject var stack: BotChatStack
+
+    var body: some View {
+        NavigationStack(path: $stack.path) {
+            Color.clear
+                .navigationDestination(for: String.self) { id in
+                    BotChatView(botID: id)
+                }
+        }
+    }
+}
 
 /// One bot's history page, its messages ranging from one line to many
 /// paragraphs, as real chats do.

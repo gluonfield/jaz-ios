@@ -45,6 +45,23 @@ final class TranscriptScrollContainerTests: XCTestCase {
         assertWithinScrollBounds(fixture.scrollView)
     }
 
+    func testAScrollWithoutAFingerMovesAFollowingTranscript() async throws {
+        let fixture = try await hostedTranscript()
+        defer { fixture.close() }
+        let openedAtBottom = await layoutSettles(fixture.host.view) { fixture.scrollView.isAtBottom }
+        XCTAssertTrue(openedAtBottom)
+        let target = fixture.scrollView.contentOffset.y - 300
+
+        // Like VoiceOver bringing a focused earlier message into view: no
+        // finger on the screen, so the transcript still follows.
+        fixture.scrollView.setContentOffset(CGPoint(x: 0, y: target), animated: false)
+
+        let stayed = await layoutSettles(fixture.host.view) {
+            abs(fixture.scrollView.contentOffset.y - target) < 1
+        }
+        XCTAssertTrue(stayed, fixture.scrollView.geometryDescription)
+    }
+
     func testReadingPositionSurvivesTailUpdates() async throws {
         let fixture = try await hostedTranscript()
         defer { fixture.close() }
@@ -155,16 +172,11 @@ final class TranscriptScrollContainerTests: XCTestCase {
     private func hostedTranscript(
         rows: [TranscriptScrollHarnessModel.Row]? = nil
     ) async throws -> TranscriptScrollFixture {
-        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let model = TranscriptScrollHarnessModel()
         if let rows {
             model.rows = rows
         }
-        let host = UIHostingController(rootView: TranscriptScrollHarness(model: model))
-        let window = UIWindow(windowScene: scene)
-        window.frame = CGRect(x: 0, y: 0, width: 390, height: 700)
-        window.rootViewController = host
-        window.isHidden = false
+        let (window, host) = try showInWindow(TranscriptScrollHarness(model: model), size: CGSize(width: 390, height: 700))
         var scrollView: UIScrollView?
         let deadline = ContinuousClock.now.advanced(by: .seconds(3))
         while scrollView == nil && ContinuousClock.now < deadline {
