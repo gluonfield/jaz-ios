@@ -17,6 +17,7 @@ struct BotChatView: View {
     @State private var scrollPosition = ScrollPosition(idType: String.self)
     @State private var nearBottom = true
     @State private var scrollPolicy = TranscriptScrollPolicy()
+    @State private var historyWindow = BotChatWindow()
 
     private var bot: Bot? {
         bots.bot(botID)
@@ -93,23 +94,30 @@ struct BotChatView: View {
     }
 
     private func transcript(_ bot: Bot) -> some View {
-        TranscriptScrollContainer(
-            position: $scrollPosition,
-            isNearBottom: $nearBottom,
-            sizeChangeAnchor: scrollPolicy.sizeChangeAnchor,
-            onUserInteraction: { scrollPolicy.stopFollowing() },
-            onUserScrollSettled: { scrollPolicy.userScrollSettled(atBottom: $0) },
-            onTap: dismissKeyboard
-        ) {
-            BotChatLogView(
-                bot: bot,
-                onOpenURL: open,
-                onOpenRoutines: { openDetails() },
-                onStarter: { send(bot, text: $0, attachments: []) }
-            )
-            .padding(.horizontal, 14)
-            .padding(.top, 12)
-            .padding(.bottom, 16)
+        GeometryReader { viewport in
+            TranscriptScrollContainer(
+                position: $scrollPosition,
+                isNearBottom: $nearBottom,
+                sizeChangeAnchor: scrollPolicy.sizeChangeAnchor,
+                leadingContentID: historyWindow.firstID,
+                onUserInteraction: { scrollPolicy.stopFollowing() },
+                onUserScrollSettled: { scrollPolicy.userScrollSettled(atBottom: $0) },
+                onTap: dismissKeyboard
+            ) {
+                BotChatLogView(
+                    bot: bot,
+                    onOpenURL: open,
+                    onOpenRoutines: { openDetails() },
+                    onStarter: { send(bot, text: $0, attachments: []) },
+                    loadsHistoryOnScroll: !scrollPolicy.isFollowing,
+                    onBrowseHistory: { scrollPolicy.stopFollowing() },
+                    onHistoryWindowChange: { historyWindow = $0 }
+                )
+                .padding(.horizontal, 14)
+                .padding(.top, 12)
+                .padding(.bottom, 16)
+                .frame(minHeight: historyWindow.hasEarlier ? viewport.size.height : nil, alignment: .bottom)
+            }
         }
     }
 
@@ -150,13 +158,12 @@ struct BotChatView: View {
         showingDetails = true
     }
 
-    /// The latest page can hold only a bot's private work; read back until
-    /// the chat has something to show, as the desktop does.
+    /// Older backends can return a page of private work. Read back until
+    /// there is a visible chat entry; current backends filter these pages.
     private func loadUntilConversation() async {
         for _ in 0..<6 {
             guard let detail = sessionStore.details[botID], detail.hasEarlier else { return }
-            let hasConversation = detail.messages.contains { $0.role == "user" } ||
-                detail.events.contains(where: BotChatBuilder.opensTurn)
+            let hasConversation = !BotChatBuilder.build(messages: detail.messages, events: detail.events).entries.isEmpty
             if hasConversation { return }
             await sessionStore.loadEarlierMessages(id: botID)
         }

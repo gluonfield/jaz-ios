@@ -214,6 +214,44 @@ final class BackendCompatibilityTests: XCTestCase {
         XCTAssertEqual(current.historyCursor?.beforeEventSeq, 30)
     }
 
+    func testBotEventOnlyRefreshKeepsEarlierPagesAndLatestRecordWins() throws {
+        var payload = try page(sequences: [], before: 60, revision: 7)
+        payload.session.sourceType = "bot"
+        payload.events = [try chatEvent(sequence: 60, text: "sixty"),
+                          try chatEvent(sequence: 61, text: "old")]
+        var previous = ThreadDetail(payload: payload)
+        var earlier = payload
+        earlier.beforeEventSeq = 40
+        earlier.events = [try XCTUnwrap(payload.events?.first)]
+        earlier.events?[0].seq = 40
+        previous.prependHistory(earlier)
+        payload.beforeEventSeq = 61
+        payload.events?.removeFirst()
+        payload.events?[0].roomMessage?.text = "current"
+        var arrived = try XCTUnwrap(payload.events?.first)
+        arrived.seq = 62
+        payload.events?.append(arrived)
+        var refreshed = ThreadDetail(payload: payload)
+
+        refreshed.preserveHistory(from: previous)
+
+        XCTAssertEqual(refreshed.events.compactMap(\.seq), [40, 60, 61, 62])
+        XCTAssertEqual(refreshed.events.first { $0.seq == 61 }?.roomMessage?.text, "current")
+        XCTAssertEqual(refreshed.historyCursor?.beforeEventSeq, 40)
+
+        var gap = payload
+        gap.events = [try chatEvent(sequence: 90, text: "after a gap")]
+        var disconnected = ThreadDetail(payload: gap)
+        disconnected.preserveHistory(from: previous)
+        XCTAssertEqual(disconnected.events.compactMap(\.seq), [90], "A gap needs the fresh cursor, not a silently incomplete merge")
+
+        payload.historyRevision = 8
+        var compacted = ThreadDetail(payload: payload)
+        compacted.preserveHistory(from: previous)
+        XCTAssertEqual(compacted.events.compactMap(\.seq), [61, 62])
+        XCTAssertEqual(compacted.historyCursor?.beforeEventSeq, 61)
+    }
+
     func testUsageKeepsUnknownContextAndDoesNotDoubleCountCache() {
         let usage = Usage(inputTokens: 100, cachedInputTokens: 150, outputTokens: 20)
         let summary = UsageSummary(usage: usage)
@@ -247,6 +285,15 @@ final class BackendCompatibilityTests: XCTestCase {
 
         XCTAssertFalse(policy.showsCurrentWork)
         XCTAssertEqual(policy.messageDisposition, .send)
+    }
+
+    private func chatEvent(sequence: Int, text: String) throws -> SessionEvent {
+        let object: [String: Any] = [
+            "seq": sequence, "session_id": "session", "type": "room_message",
+            "at": "2026-09-12T12:00:00Z",
+            "room_message": ["speaker": "bot", "bot_id": "session", "name": "Planner", "text": text],
+        ]
+        return try JSONDecoder().decode(SessionEvent.self, from: JSONSerialization.data(withJSONObject: object))
     }
 
     private func event(sequence: Int, text: String, operation: String) throws -> SessionEvent {
