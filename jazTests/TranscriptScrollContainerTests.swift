@@ -60,6 +60,23 @@ final class TranscriptScrollContainerTests: XCTestCase {
             abs(fixture.scrollView.contentOffset.y - target) < 1
         }
         XCTAssertTrue(stayed, fixture.scrollView.geometryDescription)
+
+        let cover = UIViewController()
+        cover.modalPresentationStyle = .fullScreen
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            fixture.host.present(cover, animated: false) {
+                continuation.resume()
+            }
+        }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            cover.dismiss(animated: false) {
+                continuation.resume()
+            }
+        }
+        let returned = await layoutSettles(fixture.host.view) {
+            abs(fixture.scrollView.contentOffset.y - target) < 1
+        }
+        XCTAssertTrue(returned, fixture.scrollView.geometryDescription)
     }
 
     func testReadingPositionSurvivesTailUpdates() async throws {
