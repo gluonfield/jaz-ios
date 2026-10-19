@@ -1,24 +1,17 @@
 import SwiftUI
 
-/// Where the bot panel leads: a routine, an identity file, or a message
-/// between bots shown in full.
+/// Where the bot panel leads: all its activity, a routine, an identity file,
+/// or a message between bots shown in full.
 enum BotPanelDestination: Hashable {
+    case activity
     case routine(String)
     case file(BotFileName)
     case message(BotActivityItem)
 }
 
-/// What a bot's panel shows, as the desktop's: what it does, its routines,
-/// who it is, and the agent it runs on.
-private enum BotPanelTab: String, CaseIterable {
-    case activity = "Activity"
-    case routines = "Routines"
-    case identity = "Identity"
-    case agent = "Agent"
-}
-
-/// A bot's panel: its face and name over Activity, Routines, Identity and
-/// Agent; a group's name and members.
+/// A bot's panel, one page as a contact's: its face and name, then what it
+/// runs now, its routines and what it did lately, then who it is and the
+/// agent it runs on. A group's: its face, name and members.
 struct BotDetailsView: View {
     let botID: String
     var focusesName = false
@@ -29,7 +22,8 @@ struct BotDetailsView: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var name = ""
-    @State private var tab = BotPanelTab.activity
+    /// The name last sent, so closing while the field lets go sends it once.
+    @State private var sentName = ""
     @State private var path: [BotPanelDestination] = []
     @State private var editingFace = false
     @State private var pendingAgent: String?
@@ -56,12 +50,10 @@ struct BotDetailsView: View {
                 }
             }
             .background(JazTheme.bg)
-            .navigationTitle(bot?.isGroup == true ? "Group" : "Bot")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Done") {
-                        saveName()
                         dismiss()
                     }
                     .fontWeight(.semibold)
@@ -70,6 +62,8 @@ struct BotDetailsView: View {
             .navigationDestination(for: BotPanelDestination.self) { destination in
                 if let bot {
                     switch destination {
+                    case .activity:
+                        BotActivityPage(panel: panel, onOpenThread: openThread)
                     case let .routine(id):
                         BotRoutineDetailView(bot: bot, panel: panel, routineID: id, onOpenThread: openThread)
                     case let .file(name):
@@ -83,10 +77,13 @@ struct BotDetailsView: View {
         .presentationDragIndicator(.visible)
         .onAppear {
             name = bot?.name ?? ""
+            sentName = name
             if focusesName {
                 nameFocused = true
             }
         }
+        // However the panel closes, a new name is kept.
+        .onDisappear(perform: saveName)
         // A group's panel lists its members, which the bot list carries.
         .task(id: panel.isBusy) {
             guard bot?.isGroup == false else { return }
@@ -106,59 +103,27 @@ struct BotDetailsView: View {
 
     private func form(_ bot: Bot) -> some View {
         List {
-            Section {
-                VStack(spacing: 14) {
-                    if bot.isGroup {
-                        BotIcon(bot: bot, size: 72)
-                    } else {
-                        faceButton(bot)
-                    }
-                    TextField("Name", text: $name)
-                        .font(JazFont.ui(20, weight: .semibold))
-                        .multilineTextAlignment(.center)
-                        .focused($nameFocused)
-                        .submitLabel(.done)
-                        .onSubmit(saveName)
-                        .padding(.horizontal, 12)
-                        .frame(minHeight: 44)
-                        .background(
-                            RoundedRectangle(cornerRadius: JazTheme.radiusControl, style: .continuous)
-                                .fill(JazTheme.surface)
-                        )
-                    if !bot.isGroup {
-                        Picker("Section", selection: $tab) {
-                            ForEach(BotPanelTab.allCases, id: \.self) { tab in
-                                Text(tab.rawValue).tag(tab)
-                            }
-                        }
-                        .pickerStyle(.segmented)
-                        .padding(.top, 6)
-                    }
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 8)
-                .listRowBackground(Color.clear)
-            }
-
+            header(bot)
             if bot.isGroup {
                 membersSection(bot)
                 deleteSection(bot)
             } else {
-                switch tab {
-                case .activity:
-                    BotActivitySections(bot: bot, panel: panel, onOpenThread: openThread)
-                case .routines:
-                    BotRoutineSections(bot: bot, panel: panel)
-                case .identity:
-                    BotIdentitySection(bot: bot, panel: panel) { path.append(.file($0)) }
-                case .agent:
-                    agentSection(bot)
-                    if !bot.isMain {
-                        deleteSection(bot)
-                    }
+                if let activity = panel.activity, let routines = panel.routines {
+                    BotNowSection(items: activity, onOpenThread: openThread)
+                    BotRoutinesSection(bot: bot, routines: routines)
+                    BotRecentActivitySection(items: activity, onOpenThread: openThread)
+                } else {
+                    BotPanelLoading(panel: panel)
+                }
+                BotIdentitySection(panel: panel)
+                agentSection(bot)
+                if !bot.isMain {
+                    deleteSection(bot)
                 }
             }
         }
+        .listSectionSpacing(.compact)
+        .contentMargins(.top, 0, for: .scrollContent)
         .scrollContentBackground(.hidden)
         .sheet(isPresented: $editingFace) {
             BotFaceEditor(botID: bot.id)
@@ -194,6 +159,41 @@ struct BotDetailsView: View {
             if let pendingAgent {
                 Text("\(agentName(pendingAgent)) starts with a fresh memory; the chat and routines stay.")
             }
+        }
+    }
+
+    // MARK: Header
+
+    /// The face over the name, which edits in place.
+    private func header(_ bot: Bot) -> some View {
+        Section {
+            VStack(spacing: 6) {
+                if bot.isGroup {
+                    BotIcon(bot: bot, size: 72)
+                } else {
+                    faceButton(bot)
+                }
+                TextField("Name", text: $name)
+                    .font(JazFont.ui(22, weight: .semibold))
+                    .foregroundStyle(JazTheme.ink)
+                    .multilineTextAlignment(.center)
+                    .focused($nameFocused)
+                    .submitLabel(.done)
+                    .onChange(of: nameFocused) { _, focused in
+                        if !focused {
+                            saveName()
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 44)
+                    .background(
+                        RoundedRectangle(cornerRadius: JazTheme.radiusControl, style: .continuous)
+                            .fill(nameFocused ? JazTheme.surface : .clear)
+                    )
+            }
+            .frame(maxWidth: .infinity)
+            .listRowBackground(Color.clear)
+            .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
         }
     }
 
@@ -274,8 +274,6 @@ struct BotDetailsView: View {
                 }
                 .disabled(locked)
             }
-        } header: {
-            Text("Agent")
         } footer: {
             if bot.isWorking {
                 Text("\(bot.name) is working; settings change once it finishes.")
@@ -351,7 +349,8 @@ struct BotDetailsView: View {
 
     private func saveName() {
         let trimmed = name.trimmed
-        guard let bot, !trimmed.isEmpty, trimmed != bot.name else { return }
+        guard let bot, !trimmed.isEmpty, trimmed != sentName else { return }
+        sentName = trimmed
         Task { await bots.rename(bot.id, to: trimmed) }
     }
 
@@ -360,6 +359,57 @@ struct BotDetailsView: View {
         Task {
             await bots.update(botID, patch)
             saving = false
+        }
+    }
+}
+
+/// Part of the bot panel not loaded yet: loading, or why it could not load
+/// and a way to try again.
+struct BotPanelLoading: View {
+    let panel: BotPanel
+
+    var body: some View {
+        Section {
+            if let error = panel.loadError {
+                ErrorNotice(
+                    message: "Couldn't load: \(error)",
+                    action: ErrorNoticeAction(label: "Try again", systemImage: "arrow.clockwise") {
+                        Task { await panel.reload() }
+                    }
+                )
+            } else {
+                ProgressView()
+                    .frame(maxWidth: .infinity)
+            }
+        }
+        .listRowBackground(Color.clear)
+    }
+}
+
+/// What an empty part of the bot panel says, as its one row.
+struct BotPanelNote: View {
+    var text: String
+
+    var body: some View {
+        Text(text)
+            .font(JazFont.ui(14))
+            .foregroundStyle(JazTheme.ink3)
+            .listRowBackground(JazTheme.surface)
+    }
+}
+
+/// A row that leaves the panel for a thread, with the chevron its links show.
+struct BotPanelOpenLabel<Content: View>: View {
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        HStack(spacing: 8) {
+            content
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.forward")
+                .font(.jazSystem(13, weight: .semibold))
+                .foregroundStyle(.tertiary)
+                .accessibilityHidden(true)
         }
     }
 }

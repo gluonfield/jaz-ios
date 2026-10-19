@@ -132,14 +132,14 @@ nonisolated enum RunStatus: String, Codable, Sendable {
     }
 }
 
-/// How often a routine runs, as its list groups it.
-nonisolated enum RoutineCadence: String, CaseIterable, Sendable {
-    case throughTheDay = "Through the day"
-    case daily = "Daily"
-    case weekdays = "Weekdays"
-    case weekly = "Weekly"
-    case onArrival = "When something arrives"
-    case other = "Other"
+/// How often a routine runs, in the order its list shows them.
+nonisolated enum RoutineCadence: CaseIterable, Sendable {
+    case throughTheDay
+    case daily
+    case weekdays
+    case weekly
+    case onArrival
+    case other
 }
 
 nonisolated enum RoutineSchedule {

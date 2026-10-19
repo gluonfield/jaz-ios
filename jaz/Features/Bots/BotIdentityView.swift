@@ -1,64 +1,38 @@
 import SwiftUI
 
-/// Who a bot is and what it knows: its AGENTS.md and MEMORY.md as two cards
-/// washed in its colour, each opening its editor once the files are loaded.
+/// Who a bot is and what it knows: its AGENTS.md and MEMORY.md, each opening
+/// its editor.
 struct BotIdentitySection: View {
-    let bot: Bot
     let panel: BotPanel
-    var onOpen: (BotFileName) -> Void
 
     var body: some View {
-        Section {
-            // Buttons rather than links: two links in one row would share
-            // the row's tap and show its disclosure arrows.
-            HStack(spacing: 8) {
-                ForEach(BotFileName.allCases) { name in
-                    Button {
-                        onOpen(name)
-                    } label: {
-                        card(name, file: panel.files?[name])
-                    }
-                    .buttonStyle(PressableButtonStyle())
-                    .disabled(panel.files == nil)
+        Section("Identity") {
+            ForEach(BotFileName.allCases) { name in
+                NavigationLink(value: BotPanelDestination.file(name)) {
+                    row(name, file: panel.files?[name])
                 }
+                .listRowBackground(JazTheme.surface)
             }
-            .listRowInsets(EdgeInsets())
-            .listRowBackground(Color.clear)
-        }
-        if panel.files == nil {
-            BotPanelLoading(panel: panel)
         }
     }
 
-    private func card(_ name: BotFileName, file: BotFile?) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(name.label)
-                .font(JazFont.ui(15, weight: .semibold))
-                .foregroundStyle(JazTheme.ink)
-            Text(name.about)
-                .font(JazFont.ui(13))
-                .foregroundStyle(JazTheme.ink3)
+    private func row(_ name: BotFileName, file: BotFile?) -> some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name.label)
+                    .font(JazFont.ui(15, weight: .medium))
+                    .foregroundStyle(JazTheme.ink)
+                Text(name.about)
+                    .font(JazFont.ui(13))
+                    .foregroundStyle(JazTheme.ink3)
+            }
+            Spacer(minLength: 0)
             Text(updated(file))
-                .font(JazFont.ui(12))
+                .font(JazFont.ui(13))
                 .monospacedDigit()
                 .foregroundStyle(JazTheme.ink3)
-                .padding(.top, 4)
         }
-        .frame(maxWidth: .infinity, minHeight: 116, alignment: .topLeading)
-        .padding(12)
-        .background(alignment: .bottomTrailing) {
-            BotSilhouette(avatar: bot.avatar, size: 96)
-                .scaleEffect(x: name == .memory ? -1 : 1)
-                .rotationEffect(.degrees(name == .memory ? 8 : -8))
-                .opacity(0.3)
-                .offset(x: 28, y: 44)
-        }
-        .background(bot.avatar.color.fill.mix(with: JazTheme.bg, by: 0.9))
-        .clipShape(RoundedRectangle(cornerRadius: JazTheme.radiusCard, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: JazTheme.radiusCard, style: .continuous)
-                .strokeBorder(JazTheme.border, lineWidth: 0.5)
-        )
+        .padding(.vertical, 2)
         .accessibilityElement(children: .combine)
     }
 
@@ -78,7 +52,6 @@ struct BotFileEditorView: View {
 
     @State private var draft: BotFileDraft?
     @State private var openError: String?
-    @FocusState private var focused: Bool
 
     var body: some View {
         Group {
@@ -101,6 +74,8 @@ struct BotFileEditorView: View {
         .background(JazTheme.bg)
         .navigationTitle(name.label)
         .navigationBarTitleDisplayMode(.inline)
+        // The text scrolls under the title; the bar keeps the two apart.
+        .toolbarBackgroundVisibility(.visible, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 if let label = draft?.statusLabel {
@@ -125,7 +100,6 @@ struct BotFileEditorView: View {
         openError = nil
         do {
             draft = try await panel.draft(name)
-            focused = true
         } catch {
             openError = error.localizedDescription
         }
@@ -137,7 +111,6 @@ struct BotFileEditorView: View {
                 .font(JazFont.ui(16))
                 .foregroundStyle(JazTheme.ink)
                 .scrollContentBackground(.hidden)
-                .focused($focused)
                 .padding(.horizontal, 12)
                 .accessibilityLabel(name.label)
             notice(draft)

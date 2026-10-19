@@ -1,47 +1,113 @@
 import SwiftUI
 
-/// What a bot is doing and did, as the desktop's Activity tab: what runs now,
-/// then each day's side chats, routine runs, messages with other bots and
-/// changes to its files, newest first.
-struct BotActivitySections: View {
-    let bot: Bot
+/// What a bot runs now: side chats and routine runs under way.
+struct BotNowSection: View {
+    let items: [BotActivityItem]
+    var onOpenThread: (String) -> Void
+
+    var body: some View {
+        let running = items.running
+        if !running.isEmpty {
+            Section("Now") {
+                ForEach(running) { item in
+                    BotActivityLink(item: item, onOpenThread: onOpenThread)
+                }
+            }
+        }
+    }
+}
+
+/// The latest few things a bot did, and the way to all of them.
+struct BotRecentActivitySection: View {
+    let items: [BotActivityItem]
+    var onOpenThread: (String) -> Void
+
+    private static let shownCount = 4
+
+    var body: some View {
+        let finished = items.finished
+        if items.isEmpty {
+            Section("Recent activity") {
+                BotPanelNote(text: "Side chats, routine runs and messages show up here.")
+            }
+        } else if !finished.isEmpty {
+            Section("Recent activity") {
+                ForEach(finished.prefix(Self.shownCount)) { item in
+                    BotActivityLink(item: item, dated: true, onOpenThread: onOpenThread)
+                }
+                if finished.count > Self.shownCount {
+                    NavigationLink(value: BotPanelDestination.activity) {
+                        Text("All activity")
+                            .font(JazFont.ui(15))
+                            .foregroundStyle(JazTheme.ink)
+                    }
+                    .listRowBackground(JazTheme.surface)
+                }
+            }
+        }
+    }
+}
+
+/// Everything a bot did, as the desktop's Activity tab: what runs now, then
+/// each day's side chats, routine runs, messages with other bots and changes
+/// to its files, newest first.
+struct BotActivityPage: View {
     let panel: BotPanel
     var onOpenThread: (String) -> Void
 
     var body: some View {
-        if let items = panel.activity {
-            let running = items.filter(\.isRunning)
-            let days = Self.days(items.filter { !$0.isRunning })
-            if running.isEmpty && days.isEmpty {
-                BotPanelNote(text: "\(bot.name)'s side chats, routine runs and messages show up here.")
-            } else {
-                if !running.isEmpty {
-                    Section("Now") {
-                        ForEach(running, content: row)
-                    }
-                }
-                ForEach(days, id: \.title) { day in
-                    Section(day.title) {
-                        ForEach(day.items, content: row)
+        // The panel links here once the activity has loaded.
+        let items = panel.activity ?? []
+        List {
+            BotNowSection(items: items, onOpenThread: onOpenThread)
+            ForEach(Self.days(items.finished), id: \.title) { day in
+                Section(day.title) {
+                    ForEach(day.items) { item in
+                        BotActivityLink(item: item, onOpenThread: onOpenThread)
                     }
                 }
             }
-        } else {
-            BotPanelLoading(panel: panel)
         }
+        .scrollContentBackground(.hidden)
+        .background(JazTheme.bg)
+        .navigationTitle("Activity")
+        .navigationBarTitleDisplayMode(.inline)
     }
 
-    /// A side chat leaves the panel for its thread; a routine, a file or a
-    /// message opens inside it.
-    private func row(_ item: BotActivityItem) -> some View {
+    /// Finished items by day, newest day first: "Today", then dates.
+    private static func days(_ items: [BotActivityItem]) -> [(title: String, items: [BotActivityItem])] {
+        var days: [(title: String, items: [BotActivityItem])] = []
+        for item in items {
+            let title = item.date.map { Calendar.current.isDateInToday($0) ? "Today" : $0.formatted(.dateTime.month(.abbreviated).day()) } ?? ""
+            if let index = days.firstIndex(where: { $0.title == title }) {
+                days[index].items.append(item)
+            } else {
+                days.append((title, [item]))
+            }
+        }
+        return days
+    }
+}
+
+/// One activity row. A side chat leaves the panel for its thread; a routine,
+/// a file or a message opens inside it.
+private struct BotActivityLink: View {
+    let item: BotActivityItem
+    /// The row says its day as well as its time, outside a day's section.
+    var dated = false
+    var onOpenThread: (String) -> Void
+
+    var body: some View {
         let entry = BotActivityEntry(item)
-        let content = BotActivityRowView(item: item, row: entry)
-        return Group {
+        let content = BotActivityRowView(item: item, row: entry, dated: dated)
+        Group {
             if case let .thread(id) = entry.target {
                 Button {
                     onOpenThread(id)
                 } label: {
-                    content
+                    BotPanelOpenLabel {
+                        content
+                    }
                 }
             } else if let destination = entry.target.flatMap({ Self.destination($0, item: item) }) {
                 NavigationLink(value: destination) {
@@ -62,25 +128,12 @@ struct BotActivitySections: View {
         case .message: .message(item)
         }
     }
-
-    /// Finished items by day, newest day first: "Today", then dates.
-    private static func days(_ items: [BotActivityItem]) -> [(title: String, items: [BotActivityItem])] {
-        var days: [(title: String, items: [BotActivityItem])] = []
-        for item in items {
-            let title = item.date.map { Calendar.current.isDateInToday($0) ? "Today" : $0.formatted(.dateTime.month(.abbreviated).day()) } ?? ""
-            if let index = days.firstIndex(where: { $0.title == title }) {
-                days[index].items.append(item)
-            } else {
-                days.append((title, [item]))
-            }
-        }
-        return days
-    }
 }
 
 private struct BotActivityRowView: View {
     let item: BotActivityItem
     let row: BotActivityEntry
+    var dated: Bool
 
     var body: some View {
         // A running item's clock ticks every half minute.
@@ -99,16 +152,22 @@ private struct BotActivityRowView: View {
                 .font(JazFont.ui(15, weight: .medium))
                 .foregroundStyle(JazTheme.ink)
                 .lineLimit(1)
-            if let detail = row.detail, !detail.isEmpty {
-                Text(detail)
-                    .font(JazFont.ui(13))
-                    .foregroundStyle(row.failed ? JazTheme.danger : JazTheme.ink2)
-                    .lineLimit(2)
+            // A long detail shortens; the time always shows.
+            HStack(spacing: 0) {
+                if let detail = row.detail, !detail.isEmpty {
+                    Text(detail)
+                        .foregroundStyle(row.failed ? JazTheme.danger : JazTheme.ink3)
+                        .lineLimit(1)
+                    Text(" · ")
+                        .foregroundStyle(JazTheme.ink3)
+                        .fixedSize()
+                }
+                Text(time(now: now))
+                    .monospacedDigit()
+                    .foregroundStyle(item.isRunning ? JazTheme.running : JazTheme.ink3)
+                    .fixedSize()
             }
-            Text(time(now: now))
-                .font(JazFont.ui(13))
-                .monospacedDigit()
-                .foregroundStyle(item.isRunning ? JazTheme.running : JazTheme.ink3)
+            .font(JazFont.ui(13))
         }
         .padding(.vertical, 2)
         .accessibilityElement(children: .combine)
@@ -119,7 +178,7 @@ private struct BotActivityRowView: View {
         if item.isRunning {
             return "Running for \(ElapsedTime.compact(now.timeIntervalSince(date)))"
         }
-        return date.formatted(date: .omitted, time: .shortened)
+        return dated ? BotChatTime.string(date) : date.formatted(date: .omitted, time: .shortened)
     }
 }
 
@@ -149,39 +208,12 @@ struct BotMessageView: View {
     }
 }
 
-/// A tab of the bot panel not loaded yet: loading, or why it could not load
-/// and a way to try again.
-struct BotPanelLoading: View {
-    let panel: BotPanel
-
-    var body: some View {
-        Section {
-            if let error = panel.loadError {
-                ErrorNotice(
-                    message: "Couldn't load: \(error)",
-                    action: ErrorNoticeAction(label: "Try again", systemImage: "arrow.clockwise") {
-                        Task { await panel.reload() }
-                    }
-                )
-            } else {
-                ProgressView()
-                    .frame(maxWidth: .infinity)
-            }
-        }
-        .listRowBackground(Color.clear)
+private extension [BotActivityItem] {
+    var running: [BotActivityItem] {
+        filter(\.isRunning)
     }
-}
 
-/// What an empty tab of the bot panel says.
-struct BotPanelNote: View {
-    var text: String
-
-    var body: some View {
-        Section {
-            Text(text)
-                .font(JazFont.ui(14))
-                .foregroundStyle(JazTheme.ink3)
-                .listRowBackground(Color.clear)
-        }
+    var finished: [BotActivityItem] {
+        filter { !$0.isRunning }
     }
 }

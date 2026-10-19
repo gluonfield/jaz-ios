@@ -33,7 +33,7 @@ final class BotRoutineWordingTests: XCTestCase {
         XCTAssertEqual(hook.when, "Webhook")
     }
 
-    func testRoutinesGroupByHowOftenTheyRun() throws {
+    func testRoutinesKnowHowOftenTheyRun() throws {
         let cases: [String: RoutineCadence] = [
             "*/30 * * * *": .throughTheDay,
             "0 9-17 * * 1-5": .throughTheDay,

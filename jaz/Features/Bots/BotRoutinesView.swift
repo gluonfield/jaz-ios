@@ -1,33 +1,28 @@
 import SwiftUI
 import UIKit
 
-/// A bot's routines grouped by how often they run, as the desktop's Routines
-/// tab; each opens its details.
-struct BotRoutineSections: View {
+/// A bot's routines, the most frequent first; each opens its details.
+struct BotRoutinesSection: View {
     let bot: Bot
-    let panel: BotPanel
+    let routines: [BotRoutine]
 
     var body: some View {
-        if let routines = panel.routines {
+        Section("Routines") {
             if routines.isEmpty {
                 BotPanelNote(text: "Ask \(bot.name) to schedule something.")
-            } else {
-                ForEach(RoutineCadence.allCases, id: \.self) { cadence in
-                    let list = routines.filter { $0.cadence == cadence }
-                    if !list.isEmpty {
-                        Section(cadence.rawValue) {
-                            ForEach(list) { routine in
-                                NavigationLink(value: BotPanelDestination.routine(routine.id)) {
-                                    BotRoutineRow(routine: routine)
-                                }
-                                .listRowBackground(JazTheme.surface)
-                            }
-                        }
-                    }
-                }
             }
-        } else {
-            BotPanelLoading(panel: panel)
+            ForEach(Self.ordered(routines)) { routine in
+                NavigationLink(value: BotPanelDestination.routine(routine.id)) {
+                    BotRoutineRow(routine: routine)
+                }
+                .listRowBackground(JazTheme.surface)
+            }
+        }
+    }
+
+    private static func ordered(_ routines: [BotRoutine]) -> [BotRoutine] {
+        RoutineCadence.allCases.flatMap { cadence in
+            routines.filter { $0.cadence == cadence }
         }
     }
 }
@@ -251,7 +246,9 @@ struct BotRoutineDetailView: View {
             Button {
                 onOpenThread(thread)
             } label: {
-                line
+                BotPanelOpenLabel {
+                    line
+                }
             }
         } else {
             line

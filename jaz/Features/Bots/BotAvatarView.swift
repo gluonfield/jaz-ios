@@ -103,7 +103,7 @@ struct BotFace: View {
 
     /// The shape's body; built once per shape, since a live face draws every
     /// frame.
-    static func body(for shape: BotShape) -> Path {
+    private static func body(for shape: BotShape) -> Path {
         bodies[shape] ?? makeBody(for: shape)
     }
 
@@ -158,7 +158,7 @@ struct BotFace: View {
 
     /// The shape as drawn, rounding stroke included; worked out once per
     /// shape.
-    static func outline(for shape: BotShape) -> Path {
+    private static func outline(for shape: BotShape) -> Path {
         outlines[shape] ?? body(for: shape)
     }
 
@@ -198,21 +198,6 @@ struct BotFace: View {
         case .cloud: 82
         case .drop: 99
         }
-    }
-}
-
-/// A bot's shape alone, in its colour, for use as a backdrop.
-struct BotSilhouette: View {
-    var avatar: BotAvatar
-    var size: CGFloat
-
-    var body: some View {
-        BotFace.outline(for: avatar.shape)
-            .fill(avatar.color.fill)
-            .frame(width: 100, height: 100)
-            .scaleEffect(size / 100)
-            .frame(width: size, height: size)
-            .accessibilityHidden(true)
     }
 }
 
