@@ -4,7 +4,7 @@ import Foundation
 // files, as the desktop's bot panel reads them.
 
 /// One thing a bot is doing or did: a side chat, a routine run, a message to
-/// or from another bot, or a change to its AGENTS.md or MEMORY.md. `at` is
+/// or from another bot, or a change to its MEMORY.md. `at` is
 /// when a running item started, or else when it happened or ended; `title`
 /// names the side chat, routine, other bot or file.
 nonisolated struct BotActivityItem: Decodable, Identifiable, Hashable, Sendable {
@@ -133,18 +133,13 @@ nonisolated struct BotActivityEntry: Hashable, Sendable {
             title = item.kind == .messageSent ? "Messaged \(item.title)" : "Message from \(item.title)"
             detail = item.text
             target = item.text?.isEmpty == false ? .message : nil
-        case .fileChanged, .fileEdited:
-            let file = BotFileName(rawValue: item.title)
-            let label = file?.label ?? item.title
-            if item.kind == .fileEdited {
-                title = "You edited \(label)"
-            } else if file == .memory {
-                title = "Learned something new"
-                detail = label
-            } else {
-                title = "Updated \(label)"
-            }
-            target = file.map(Target.file)
+        case .fileChanged:
+            title = "Learned something new"
+            detail = "Memory"
+            target = .file(.memory)
+        case .fileEdited:
+            title = "You edited Memory"
+            target = .file(.memory)
         case .unreachable, .other:
             title = item.title
         }
