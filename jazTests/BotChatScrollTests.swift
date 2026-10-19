@@ -15,16 +15,25 @@ final class BotChatScrollTests: XCTestCase {
     private var window: UIWindow?
     /// How many messages the bot's history holds.
     private var botChatEvents = 0
+    private var paged = false
+    private var historyRequests: [Int] = []
 
     override func setUp() async throws {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [StubBackendURLProtocol.self]
         transport = URLSession(configuration: configuration)
         botChatEvents = 80
+        paged = false
+        historyRequests = []
         StubBackendURLProtocol.handler = { [unowned self] request in
             switch request.url?.path {
             case "/v1/sessions/\(botChatID)/messages":
-                return (200, Data(botChatHistory(count: botChatEvents).utf8))
+                let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems
+                let before = query?.first { $0.name == "before_event_seq" }?.value.flatMap(Int.init)
+                if let before {
+                    historyRequests.append(before)
+                }
+                return (200, Data(botChatHistory(count: botChatEvents, before: before, pageSize: paged ? 14 : nil).utf8))
             case "/v1/bots":
                 return (200, try JSONEncoder().encode(["bots": [botChatBot]]))
             default:
@@ -51,7 +60,7 @@ final class BotChatScrollTests: XCTestCase {
         await sessions.loadThread(id: botChatID)
         let model = TranscriptScrollState()
         let (window, host) = try await show(ScrollHarness(state: model) {
-            BotChatLogView(bot: botChatBot, onOpenURL: { _ in }, onOpenRoutines: {}, onStarter: { _ in })
+            BotChatLogView(bot: botChatBot, onOpenURL: { _ in }, onOpenRoutines: {}, onStarter: { _ in }, onBrowseHistory: { model.policy.stopFollowing() })
                 .padding(.horizontal, 14)
         })
 
@@ -66,7 +75,7 @@ final class BotChatScrollTests: XCTestCase {
         botChatEvents = 130
         await sessions.loadThread(id: botChatID)
         let grew = await layoutSettles(host.view) {
-            scrollView.isAtBottom && scrollView.contentSize.height > openedHeight * 2
+            scrollView.isAtBottom && scrollView.contentSize.height > openedHeight
         }
         XCTAssertTrue(grew, scrollView.geometryDescription)
 
@@ -125,6 +134,124 @@ final class BotChatScrollTests: XCTestCase {
             host.view.transcriptScrollView.map { $0.contentSize.height > 2_000 && $0.isAtBottom } == true
         }
         XCTAssertTrue(opened, host.view.transcriptScrollView?.geometryDescription ?? "no transcript")
+        XCTAssertLessThan(host.view.descendants(of: UITextView.self).count, 25,
+                          "Opening a long history must lay out only the visible messages")
+    }
+
+    func testOpeningAPageOfBotPostsDoesNotFetchOlderPages() async throws {
+        paged = true
+        let (_, host) = try await show(NavigationStack {
+            BotChatView(botID: botChatID)
+        })
+        let opened = await layoutSettles(host.view) {
+            host.view.transcriptScrollView?.isAtBottom == true &&
+                sessions.details[botChatID]?.events.count == 14
+        }
+        XCTAssertTrue(opened)
+        XCTAssertTrue(historyRequests.isEmpty, "A visible bot post is already a conversation")
+    }
+
+    func testShortRecentWindowSitsAboveTheComposerWhenOlderHistoryExists() async throws {
+        paged = true
+        botChatEvents = 79
+        let (window, host) = try await show(NavigationStack {
+            BotChatView(botID: botChatID)
+        })
+        let aligned = await layoutSettles(host.view) {
+            guard let scroll = host.view.transcriptScrollView,
+                  let last = window.descendants(of: UITextView.self).first(where: {
+                      $0.attributedText.string.hasPrefix("Update 79.")
+                  })
+            else { return false }
+            let gap = scroll.visibleBottom(in: window) - last.frame(in: window).maxY
+            return gap >= 0 && gap < 40
+        }
+        XCTAssertTrue(aligned, "The last message must sit above the composer even when the recent window fits")
+    }
+
+    func testPrependingAndRefreshingAnEventOnlyPageKeepsTheReadersMessageInPlace() async throws {
+        paged = true
+        await sessions.loadThread(id: botChatID)
+        XCTAssertEqual(sessions.details[botChatID]?.events.count, 14)
+        let model = TranscriptScrollState()
+        let (window, host) = try await show(ScrollHarness(state: model) {
+            BotChatLogView(bot: botChatBot, onOpenURL: { _ in }, onOpenRoutines: {}, onStarter: { _ in }, onBrowseHistory: { model.policy.stopFollowing() })
+                .padding(.horizontal, 14)
+        })
+        let opened = await layoutSettles(host.view) {
+            host.view.transcriptScrollView?.isAtBottom == true
+        }
+        XCTAssertTrue(opened)
+        let scroll = try XCTUnwrap(host.view.transcriptScrollView)
+        model.policy.stopFollowing()
+        model.position.scrollTo(y: max(0, scroll.contentOffset.y - 700))
+        _ = await layoutSettles(host.view) { !scroll.isAtBottom }
+        let edge = try XCTUnwrap(lowestTextView(in: window, above: scroll.visibleBottom(in: window)))
+        var lastFrame = edge.frame(in: window)
+        _ = await layoutSettles(host.view) {
+            defer { lastFrame = edge.frame(in: window) }
+            return lastFrame == edge.frame(in: window)
+        }
+        let text = edge.attributedText.string
+        let originalY = edge.frame(in: window).minY
+
+        await sessions.loadEarlierMessages(id: botChatID)
+        let kept = await layoutSettles(host.view) {
+            window.descendants(of: UITextView.self).contains {
+                $0.attributedText.string == text && abs($0.frame(in: window).minY - originalY) <= 2
+            }
+        }
+        XCTAssertTrue(kept, "Prepending moved the reading position from \(originalY) to \(edge.frame(in: window).minY); " + scroll.geometryDescription)
+        XCTAssertEqual(historyRequests, [67])
+        XCTAssertEqual(sessions.details[botChatID]?.events.first?.seq, 53)
+
+        botChatEvents = 81
+        await sessions.loadThread(id: botChatID, force: true)
+        XCTAssertEqual(sessions.details[botChatID]?.events.first?.seq, 53)
+        XCTAssertEqual(sessions.details[botChatID]?.events.last?.seq, 81)
+        XCTAssertEqual(sessions.details[botChatID]?.historyCursor?.beforeEventSeq, 53)
+        let stayed = await layoutSettles(host.view) {
+            window.descendants(of: UITextView.self).contains {
+                $0.attributedText.string == text && abs($0.frame(in: window).minY - originalY) <= 2
+            }
+        }
+        XCTAssertTrue(stayed, "Refreshing the latest page moved the reader")
+    }
+
+    func testScrollingUpRevealsThenFetchesHistoryWithoutMovingTheVisibleMessage() async throws {
+        paged = true
+        await sessions.loadThread(id: botChatID)
+        let model = TranscriptScrollState()
+        let (window, host) = try await show(BotHistoryHarness(state: model))
+        _ = await layoutSettles(host.view) {
+            host.view.transcriptScrollView?.isAtBottom == true
+        }
+        let scroll = try XCTUnwrap(host.view.transcriptScrollView)
+        model.position.scrollTo(y: 0)
+        _ = await layoutSettles(host.view) { scroll.contentOffset.y <= 1 }
+        let message = try XCTUnwrap(window.descendants(of: UITextView.self).first {
+            $0.attributedText.string.hasPrefix("Update 78.")
+        })
+        var lastFrame = message.frame(in: window)
+        _ = await layoutSettles(host.view) {
+            defer { lastFrame = message.frame(in: window) }
+            return lastFrame == message.frame(in: window)
+        }
+        let oldY = message.frame(in: window).minY
+        model.policy.stopFollowing()
+        let revealed = await layoutSettles(host.view) {
+            window.descendants(of: UITextView.self).contains { $0.attributedText.string.hasPrefix("Update 70.") } &&
+                abs(message.frame(in: window).minY - oldY) <= 2
+        }
+        XCTAssertTrue(revealed, "Revealing older loaded messages moved Update 78 from \(oldY) to \(message.frame(in: window).minY)")
+        XCTAssertTrue(historyRequests.isEmpty, "Reveal already-loaded messages before fetching")
+
+        for _ in 0..<2 {
+            model.position.scrollTo(y: 0)
+            _ = await layoutSettles(host.view) { scroll.contentOffset.y > 200 }
+        }
+        XCTAssertEqual(historyRequests.first, 67)
+        XCTAssertEqual(sessions.details[botChatID]?.events.first?.seq, 53)
     }
 
     /// Shows a view on an iPhone-sized screen with the stores a bot chat
@@ -151,7 +278,7 @@ final class BotChatScrollTests: XCTestCase {
 
     private func lowestTextView(in window: UIWindow, above bottom: CGFloat) -> UITextView? {
         window.descendants(of: UITextView.self)
-            .filter { $0.frame(in: window).maxY <= bottom - 4 }
+            .filter { $0.frame(in: window).minY < bottom - 4 && $0.frame(in: window).maxY > 100 }
             .max { $0.frame(in: window).maxY < $1.frame(in: window).maxY }
     }
 }
@@ -187,10 +314,30 @@ private struct BotChatStackView: View {
     }
 }
 
+private struct BotHistoryHarness: View {
+    @ObservedObject var state: TranscriptScrollState
+
+    var body: some View {
+        ScrollHarness(state: state) {
+            BotChatLogView(
+                bot: botChatBot,
+                onOpenURL: { _ in },
+                onOpenRoutines: {},
+                onStarter: { _ in },
+                loadsHistoryOnScroll: !state.policy.isFollowing,
+                onBrowseHistory: { state.policy.stopFollowing() }
+            )
+            .padding(.horizontal, 14)
+        }
+    }
+}
+
 /// One bot's history page, its messages ranging from one line to many
 /// paragraphs, as real chats do.
-private func botChatHistory(count: Int) -> String {
-    let events = (1...count).map { seq in
+private func botChatHistory(count: Int, before: Int? = nil, pageSize: Int? = nil) -> String {
+    let end = min(count, (before ?? (count + 1)) - 1)
+    let start = max(1, end - (pageSize ?? count) + 1)
+    let events = (start...end).map { seq in
         let sentence = "The press line ran its second shift and the scrap rate held steady. "
         let text = "Update \(seq). " + String(repeating: sentence, count: seq.isMultiple(of: 5) ? 40 : 1 + seq % 2)
         let at = ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: 1_792_310_400 + Double(seq) * 30))
@@ -198,7 +345,8 @@ private func botChatHistory(count: Int) -> String {
     }
     return """
     {"session":{"id":"\(botChatID)","slug":"planner","title":"Planner","status":"idle","runtime":"acp","source_type":"bot","created_at":"2026-10-18T08:00:00Z","updated_at":"2026-10-18T10:00:00Z","last_attention_at":"2026-10-18T10:00:00Z"},
-     "messages":[],"events":[\(events.joined(separator: ","))],"latest_event_seq":\(count)}
+     "messages":[],"events":[\(events.joined(separator: ","))],"latest_event_seq":\(count),
+     "history_revision":7,"has_earlier":\(start > 1),"before_event_seq":\(start > 1 ? start : 0),"before_message_seq":0}
     """
 }
 

@@ -31,6 +31,13 @@ extension ThreadDetail {
     }
 
     mutating func preserveHistory(from previous: ThreadDetail) {
+        // Bot chat events are individual records, unlike a worker's projected
+        // text runs. Their page boundary moves as new posts arrive and there
+        // may be no user-message rows at all.
+        if session.sourceType == "bot" {
+            preserveChatHistory(from: previous)
+            return
+        }
         guard let revision = historyRevision,
               revision == previous.historyRevision,
               latestPageEventBoundary == previous.latestPageEventBoundary,
@@ -50,6 +57,19 @@ extension ThreadDetail {
             return sequence < latestPageEventBoundary
         }
         events = Self.mergeEventPages(earlierEvents, events)
+        hasEarlier = previous.hasEarlier
+        historyCursor = previous.historyCursor
+    }
+
+    private mutating func preserveChatHistory(from previous: ThreadDetail) {
+        guard let revision = historyRevision, revision == previous.historyRevision else { return }
+        let previousIDs = Set(previous.events.map(\.id))
+        let previousSequences = Set(previous.messages.map(\.seq))
+        let eventsOverlap = events.isEmpty || previous.events.isEmpty || events.contains { previousIDs.contains($0.id) }
+        let messagesOverlap = messages.isEmpty || previous.messages.isEmpty || messages.contains { previousSequences.contains($0.seq) }
+        guard eventsOverlap && messagesOverlap else { return }
+        messages = Self.mergeMessages(previous.messages, messages)
+        events = Self.mergeEventPages(previous.events, events)
         hasEarlier = previous.hasEarlier
         historyCursor = previous.historyCursor
     }
