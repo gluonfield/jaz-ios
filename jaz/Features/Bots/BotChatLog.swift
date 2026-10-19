@@ -1,8 +1,12 @@
 import SwiftUI
 
-/// How many of the latest entries a chat opens with, and how many more each
-/// request for earlier messages shows.
-private let botChatEntryBatch = 30
+private let botChatInitialEntries = 3
+private let botChatEntryBatch = 8
+
+struct BotChatWindow: Equatable {
+    var firstID: String?
+    var hasEarlier = false
+}
 
 /// The chat log: entries in time order, messages on their way among them,
 /// then who is working.
@@ -11,19 +15,20 @@ struct BotChatLogView: View {
     var onOpenURL: (URL) -> Void
     var onOpenRoutines: () -> Void
     var onStarter: (String) -> Void
+    var loadsHistoryOnScroll = false
+    var onBrowseHistory: () -> Void = {}
+    var onHistoryWindowChange: (BotChatWindow) -> Void = { _ in }
 
     @Environment(SessionStore.self) private var sessionStore
     @Environment(StreamCoordinator.self) private var streams
     @Environment(BotStore.self) private var bots
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    @State private var shownCount = botChatEntryBatch
-    /// The latest entry the window has taken in. Entries arriving after it
-    /// show in the update they arrive in, rather than pushing an earlier one
-    /// out first.
-    @State private var newestTakenIn: String?
     /// Entries newer than the open chat arrive; the rest are simply there.
     @State private var openedAt = Date.now
+    @State private var historyAnchor = BotChatHistoryAnchor()
+    @State private var firstShownID: String?
+    @State private var earlierVisible = false
 
     var body: some View {
         let detail = sessionStore.details[bot.id]
@@ -39,20 +44,21 @@ struct BotChatLogView: View {
             hello: hello
         )
 
-        let newEntries = Self.count(after: newestTakenIn, in: log.entries)
-        let shown = log.entries.suffix(shownCount + newEntries)
-        let hiddenCount = log.entries.count - shown.count
         let opening = opening(hasDetail: detail != nil, hello: hello, log: log)
+        let start = firstShownID.flatMap { id in log.entries.firstIndex { $0.id == id } } ?? max(0, log.entries.count - botChatInitialEntries)
+        let shown = log.entries.dropFirst(start)
+        let hiddenCount = start
+        let window = BotChatWindow(firstID: shown.first?.id, hasEarlier: hiddenCount > 0 || detail?.hasEarlier == true)
 
-        // Measured rather than lazy, as in a thread: keeping the text above
-        // the composer in place as the keyboard moves needs the real content
-        // height. A lazy stack's estimate swings by thousands of points, and
-        // its layout can then spin without settling. Showing the latest
-        // entries keeps the measuring short.
+        // Render a small recent window on demand. Measured rows keep keyboard
+        // and prepend anchoring stable; native lazy estimates did not.
         VStack(alignment: .leading, spacing: 0) {
             if let detail {
                 if hiddenCount > 0 || detail.hasEarlier {
-                    earlierButton(showing: shown.count, fetches: hiddenCount == 0)
+                    earlierButton(entries: log.entries, hiddenCount: hiddenCount)
+                }
+                if let error = sessionStore.historyErrors[bot.id] {
+                    ErrorNotice(message: error)
                 }
             } else if let error = sessionStore.detailErrors[bot.id] {
                 ErrorNotice(message: "Couldn't load this chat", context: error)
@@ -62,18 +68,19 @@ struct BotChatLogView: View {
                     .arriving(!entry.isFromUser && entry.date.map { $0 > openedAt } == true)
                     .transition(entry.sending ? .sentMessage(reduceMotion: reduceMotion) : .identity)
                     .id(entry.id)
+                    .background(BotChatHistoryMarker(anchor: historyAnchor))
             }
             BotChatTail(bot: bot, doing: log.doing, waiting: log.waiting, opening: opening, onStarter: onStarter)
+        }
+        .onChange(of: window, initial: true) { _, window in
+            firstShownID = window.firstID
+            onHistoryWindowChange(window)
         }
         // Mentions and links in every bubble open here: a bot opens its chat.
         .environment(\.openURL, OpenURLAction { url in
             onOpenURL(url)
             return .handled
         })
-        .onChange(of: log.entries.last?.id, initial: true) { _, latest in
-            shownCount += newEntries
-            newestTakenIn = latest
-        }
     }
 
     /// How the chat opens, decided in one place: starters sit under the
@@ -87,14 +94,9 @@ struct BotChatLogView: View {
         return .starters
     }
 
-    /// Shows up to a batch more: the earlier entries already loaded, then
-    /// older pages.
-    private func earlierButton(showing: Int, fetches: Bool) -> some View {
+    private func earlierButton(entries: [BotChatEntry], hiddenCount: Int) -> some View {
         Button {
-            shownCount = showing + botChatEntryBatch
-            if fetches {
-                Task { await sessionStore.loadEarlierMessages(id: bot.id) }
-            }
+            Task { await loadEarlier(entries: entries, hiddenCount: hiddenCount) }
         } label: {
             Group {
                 if sessionStore.loadingEarlierMessages.contains(bot.id) {
@@ -108,15 +110,31 @@ struct BotChatLogView: View {
             .frame(maxWidth: .infinity, minHeight: 40)
         }
         .buttonStyle(.plain)
+        .disabled(sessionStore.loadingEarlierMessages.contains(bot.id))
         .padding(.bottom, 8)
+        .onScrollVisibilityChange { earlierVisible = $0 }
+        .onChange(of: earlierVisible && loadsHistoryOnScroll, initial: true) { _, _ in
+            if earlierVisible && loadsHistoryOnScroll && sessionStore.historyErrors[bot.id] == nil {
+                Task { await loadEarlier(entries: entries, hiddenCount: hiddenCount) }
+            }
+        }
     }
 
-    /// How many entries came after the one with this id; none when it is gone.
-    private static func count(after id: String?, in entries: [BotChatEntry]) -> Int {
-        guard let id, let index = entries.lastIndex(where: { $0.id == id }) else {
-            return 0
+    private func loadEarlier(entries: [BotChatEntry], hiddenCount: Int) async {
+        guard !sessionStore.loadingEarlierMessages.contains(bot.id) else { return }
+        onBrowseHistory()
+        var available = entries
+        var before = hiddenCount
+        if hiddenCount == 0 {
+            await sessionStore.loadEarlierMessages(id: bot.id)
+            guard let detail = sessionStore.details[bot.id], sessionStore.historyErrors[bot.id] == nil else { return }
+            available = BotChatBuilder.build(messages: detail.messages, events: mergedEvents(detail.events)).entries
+            before = available.firstIndex { $0.id == entries.first?.id } ?? 0
         }
-        return entries.count - 1 - index
+        guard !available.isEmpty else { return }
+        let restore = historyAnchor.capture()
+        firstShownID = available[max(0, before - botChatEntryBatch)].id
+        DispatchQueue.main.async { restore?() }
     }
 
     /// History and live events as one list, without duplicates.
