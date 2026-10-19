@@ -4,8 +4,8 @@ import SwiftUI
 /// request for earlier messages shows.
 private let botChatEntryBatch = 30
 
-/// The chat log: entries in time order, then what is on its way and who is
-/// working.
+/// The chat log: entries in time order, messages on their way among them,
+/// then who is working.
 struct BotChatLogView: View {
     let bot: Bot
     var onOpenURL: (URL) -> Void
@@ -14,8 +14,14 @@ struct BotChatLogView: View {
 
     @Environment(SessionStore.self) private var sessionStore
     @Environment(StreamCoordinator.self) private var streams
+    @Environment(BotStore.self) private var bots
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var shownCount = botChatEntryBatch
+    /// The latest entry the window has taken in. Entries arriving after it
+    /// show in the update they arrive in, rather than pushing an earlier one
+    /// out first.
+    @State private var newestTakenIn: String?
     /// Entries newer than the open chat arrive; the rest are simply there.
     @State private var openedAt = Date.now
 
@@ -28,10 +34,13 @@ struct BotChatLogView: View {
         let log = BotChatBuilder.build(
             messages: detail?.messages ?? [],
             events: mergedEvents(detail?.events ?? []),
+            live: streams.liveTurn(for: bot.id),
+            pending: bots.pendingPosts[bot.id] ?? [],
             hello: hello
         )
 
-        let shown = log.entries.suffix(shownCount)
+        let newEntries = Self.count(after: newestTakenIn, in: log.entries)
+        let shown = log.entries.suffix(shownCount + newEntries)
         let hiddenCount = log.entries.count - shown.count
         let opening = opening(hasDetail: detail != nil, hello: hello, log: log)
 
@@ -51,10 +60,9 @@ struct BotChatLogView: View {
             ForEach(shown) { entry in
                 BotChatEntryView(entry: entry, bot: bot, onOpenURL: onOpenURL, onOpenRoutines: onOpenRoutines)
                     .arriving(!entry.isFromUser && entry.date.map { $0 > openedAt } == true)
+                    .transition(entry.sending ? .sentMessage(reduceMotion: reduceMotion) : .identity)
                     .id(entry.id)
             }
-            // A turn in progress redraws only the tail: its live state is
-            // read there, not in the log.
             BotChatTail(bot: bot, doing: log.doing, waiting: log.waiting, opening: opening, onStarter: onStarter)
         }
         // Mentions and links in every bubble open here: a bot opens its chat.
@@ -62,10 +70,9 @@ struct BotChatLogView: View {
             onOpenURL(url)
             return .handled
         })
-        // New messages extend what is shown, so nothing above the reader moves.
-        .onChange(of: log.entries.last?.id) { previous, _ in
-            guard let previous, let index = log.entries.lastIndex(where: { $0.id == previous }) else { return }
-            shownCount += log.entries.count - 1 - index
+        .onChange(of: log.entries.last?.id, initial: true) { _, latest in
+            shownCount += newEntries
+            newestTakenIn = latest
         }
     }
 
@@ -104,6 +111,14 @@ struct BotChatLogView: View {
         .padding(.bottom, 8)
     }
 
+    /// How many entries came after the one with this id; none when it is gone.
+    private static func count(after id: String?, in entries: [BotChatEntry]) -> Int {
+        guard let id, let index = entries.lastIndex(where: { $0.id == id }) else {
+            return 0
+        }
+        return entries.count - 1 - index
+    }
+
     /// History and live events as one list, without duplicates.
     private func mergedEvents(_ history: [SessionEvent]) -> [SessionEvent] {
         var events = history
@@ -114,42 +129,20 @@ struct BotChatLogView: View {
     }
 }
 
-/// Messages on their way and who is working, below the log: a bot's own
-/// send is a live turn, a group's posts wait in the store.
-struct BotChatInFlight {
-    struct Outgoing: Identifiable {
-        var id: String
-        var text: String
-        var attachments: [MessageAttachmentItem]
-        /// The thread holding uploaded images; nil while they still upload.
-        var sessionID: String?
-    }
-
+/// Who is working, and a send that failed, below the log. Messages on their
+/// way are entries in the log itself.
+private struct BotChatStatus {
     struct Worker: Identifiable {
         var id: String
         var avatar: BotAvatar
         var text: String
     }
 
-    var outgoing: [Outgoing] = []
     var workers: [Worker] = []
     var error: String?
 
-    var isEmpty: Bool {
-        outgoing.isEmpty && workers.isEmpty && error == nil
-    }
-
     init(bot: Bot, doing: String?, waiting: Bool, bots: BotStore, sessions: SessionStore, streams: StreamCoordinator) {
         if bot.isGroup {
-            outgoing = (bots.pendingPosts[bot.id] ?? []).map { post in
-                Outgoing(
-                    id: post.id.uuidString,
-                    text: post.text,
-                    attachments: post.attachments.map {
-                        MessageAttachmentItem(live: LiveAttachment(id: $0.id, name: $0.name, mimeType: $0.mimeType, size: $0.size, uploading: true))
-                    }
-                )
-            }
             workers = (bot.working ?? []).map { id in
                 let member = bots.bot(id)
                 return Worker(id: id, avatar: member?.avatar ?? .missing, text: "\(member?.name ?? "A bot") is working…")
@@ -157,16 +150,7 @@ struct BotChatInFlight {
             return
         }
         let detail = sessions.details[bot.id]
-        let live = streams.liveTurn(for: bot.id)
-        if let live, LiveTurnReconciler.matchingUserIndex(in: detail?.messages ?? [], liveTurn: live) == nil {
-            outgoing = [Outgoing(
-                id: "live",
-                text: live.user,
-                attachments: live.attachments.map(MessageAttachmentItem.init(live:)),
-                sessionID: bot.id
-            )]
-        }
-        error = live?.error
+        error = streams.liveTurn(for: bot.id)?.error
         let policy = ChatRunPolicy.current(sessionID: bot.id, session: detail?.session, detail: detail, streams: streams)
         // A failed send is not work, and a bot held on a question waits. A
         // bot at rest may still be working through its side chats.
@@ -195,8 +179,8 @@ enum BotChatOpening {
     case groupInvite
 }
 
-/// The end of the chat: what is in flight and who is working, then how the
-/// chat opens.
+/// The end of the chat: who is working and what failed, then how the chat
+/// opens.
 private struct BotChatTail: View {
     let bot: Bot
     var doing: String?
@@ -207,9 +191,10 @@ private struct BotChatTail: View {
     @Environment(BotStore.self) private var bots
     @Environment(SessionStore.self) private var sessionStore
     @Environment(StreamCoordinator.self) private var streams
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let inFlight = BotChatInFlight(
+        let status = BotChatStatus(
             bot: bot,
             doing: doing,
             waiting: waiting,
@@ -217,32 +202,13 @@ private struct BotChatTail: View {
             sessions: sessionStore,
             streams: streams
         )
+        // Each row sits directly in this stack, so each makes its own entrance.
         VStack(alignment: .leading, spacing: 0) {
-            if !inFlight.isEmpty {
-                inFlightRows(inFlight)
-            }
-            switch opening {
-            case .groupInvite where inFlight.isEmpty:
-                TranscriptStatusLabel(text: "Say something to the group")
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, 40)
-            case .starters where inFlight.outgoing.isEmpty:
-                BotStarters(onPick: onStarter)
-            default:
-                EmptyView()
-            }
-        }
-    }
-
-    private func inFlightRows(_ inFlight: BotChatInFlight) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            ForEach(inFlight.outgoing) { message in
-                UserMessageView(text: message.text, attachments: message.attachments, sessionID: message.sessionID)
-            }
-            if let error = inFlight.error {
+            if let error = status.error {
                 ErrorNotice(message: error)
+                    .padding(.top, 10)
             }
-            ForEach(inFlight.workers) { worker in
+            ForEach(status.workers) { worker in
                 HStack(spacing: 8) {
                     BotFace(avatar: worker.avatar, size: 20, mood: .working, live: true)
                     Text(worker.text)
@@ -252,9 +218,20 @@ private struct BotChatTail: View {
                         .liveShimmer()
                 }
                 .accessibilityElement(children: .combine)
+                .padding(.top, 10)
+                .transition(.statusLine(reduceMotion: reduceMotion))
+            }
+            switch opening {
+            case .groupInvite where status.workers.isEmpty:
+                TranscriptStatusLabel(text: "Say something to the group")
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 40)
+            case .starters:
+                BotStarters(onPick: onStarter)
+            default:
+                EmptyView()
             }
         }
-        .padding(.top, 10)
     }
 }
 

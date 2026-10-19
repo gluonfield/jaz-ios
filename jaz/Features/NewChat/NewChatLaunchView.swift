@@ -28,23 +28,31 @@ struct NewChatLaunchView: View {
     var sent: SentFirstMessage
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// The message arrives once this view is in place, so it rises in on its
+    /// own rather than fading in with the whole view.
+    @State private var messageShown = false
 
     var body: some View {
         ThreadScaffold {
             ScrollView {
                 VStack(alignment: .leading, spacing: TranscriptRhythm.turnGap) {
-                    MessageBubble(message: sent.message, sessionID: Self.placeholderSessionID)
-                        .transition(.sentMessage(reduceMotion: reduceMotion))
-                    SessionLivenessTail(
-                        agent: sent.agent,
-                        starting: true,
-                        updatedAtDate: .now,
-                        lastActivityDate: .now
-                    )
-                    .padding(.top, TranscriptRhythm.statusLineInset)
-                    .transition(.statusLine(reduceMotion: reduceMotion))
+                    if messageShown {
+                        MessageBubble(message: sent.message, sessionID: Self.placeholderSessionID)
+                            .transition(.sentMessage(reduceMotion: reduceMotion))
+                        SessionLivenessTail(
+                            agent: sent.agent,
+                            starting: true,
+                            updatedAtDate: .now,
+                            lastActivityDate: .now
+                        )
+                        .padding(.top, TranscriptRhythm.statusLineInset)
+                        .transition(.statusLine(reduceMotion: reduceMotion))
+                    }
                 }
                 .transcriptColumn()
+                .onAppear {
+                    messageShown = true
+                }
             }
             .defaultScrollAnchor(.top, for: .alignment)
             .scrollDisabled(true)

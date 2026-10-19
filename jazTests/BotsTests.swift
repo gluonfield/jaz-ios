@@ -182,6 +182,55 @@ final class BotChatTests: XCTestCase {
         XCTAssertEqual(entries.map(\.endsRun), [true, false, true, true, true], "A time mark ends a speaker's run")
     }
 
+    func testAMessageToABotShowsAsItsThreadWillShowItSoNothingMovesWhenItArrives() throws {
+        let messages = [
+            ChatMessage(seq: 3, role: "user", content: "Morning", blocks: [], createdAt: "2026-10-11T08:00:00Z"),
+        ]
+        let sentAt = try XCTUnwrap(ISODate.parse("2026-10-11T09:00:00Z"))
+        let live = LiveTurn(sessionID: "bot-a", user: "Anything new?", persistedThroughSequence: 3, at: sentAt)
+        let kept = messages + [
+            ChatMessage(seq: 4, role: "user", content: "Anything new?", blocks: [], createdAt: "2026-10-11T09:00:01Z"),
+        ]
+
+        let sending = BotChatBuilder.build(messages: messages, events: [], live: live).entries
+        let takenOver = BotChatBuilder.build(messages: kept, events: [], live: live).entries
+        let stored = BotChatBuilder.build(messages: kept, events: []).entries
+
+        XCTAssertEqual(sending.map(\.sending), [false, true], "The message rises in from the composer")
+        XCTAssertEqual(sending.map { $0.time != nil }, stored.map { $0.time != nil }, "An hour's pause marks the time above both")
+        XCTAssertEqual(sending.map(\.startsRun), stored.map(\.startsRun))
+        XCTAssertEqual(sending.map(\.content), stored.map(\.content))
+        XCTAssertEqual(takenOver.map(\.id), sending.map(\.id), "While it is being sent, the stored copy keeps the message's entry")
+    }
+
+    func testAGroupPostShowsOnceAndItsCopyFromTheRoomTakesItsPlace() throws {
+        let events = try decodeEvents(#"""
+        [
+         {"seq":5,"session_id":"g","type":"room_message","at":"2026-10-11T09:00:00Z","room_message":{"speaker":"user","name":"You","text":"Ship it"}},
+         {"seq":8,"session_id":"g","type":"room_message","at":"2026-10-11T09:05:00Z","room_message":{"speaker":"user","name":"You","text":"Ship it"}},
+         {"seq":9,"session_id":"g","type":"room_message","at":"2026-10-11T09:05:01Z","room_message":{"speaker":"user","name":"You","text":"","attachments":[{"id":"att-1","name":"plan.png"}]}}
+        ]
+        """#)
+        let photo = AttachmentUpload(name: "plan.png", mimeType: "image/png", size: 4, data: Data([1, 2, 3, 4]))
+        let sentAt = try XCTUnwrap(ISODate.parse("2026-10-11T09:04:59Z"))
+        let words = PendingGroupPost(text: "Ship it", attachments: [], sentAt: sentAt, uploaded: [], afterSeq: 6)
+        let firstPhoto = PendingGroupPost(text: "", attachments: [photo], sentAt: sentAt, uploaded: [Attachment(id: "att-1", name: "plan.png")], afterSeq: 6)
+        // Sent before the copies above were dated, while its file uploads.
+        let secondPhoto = PendingGroupPost(text: "", attachments: [photo], sentAt: sentAt, afterSeq: 6)
+
+        let entries = BotChatBuilder.build(messages: [], events: events, pending: [words, firstPhoto, secondPhoto]).entries
+
+        XCTAssertEqual(
+            entries.map(\.id),
+            ["g:5", words.entryID, firstPhoto.entryID, secondPhoto.entryID],
+            "Each copy back from the room takes its own post's entry; a photo still uploading waits as itself"
+        )
+        XCTAssertEqual(entries.map(\.sending), [false, false, false, true], "Only the post still on its way rises in")
+
+        let before = BotChatBuilder.build(messages: [], events: Array(events.prefix(1)), pending: [words]).entries
+        XCTAssertEqual(before.map(\.id), ["g:5", words.entryID], "The same words said before the post are not its copy")
+    }
+
     private func decodeEvents(_ json: String) throws -> [SessionEvent] {
         try JSONDecoder().decode([SessionEvent].self, from: Data(json.utf8))
     }

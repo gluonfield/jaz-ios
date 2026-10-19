@@ -21,6 +21,18 @@ struct LiveTurn: Hashable, Sendable {
     var tools: [LiveTool] = []
     var error: String?
     var at: Date = .now
+    /// The send this turn belongs to.
+    var sendID = UUID()
+
+    /// Where this turn's message is among the thread's stored messages: the
+    /// latest one from the person after the send, with its text.
+    func storedIndex(in messages: [ChatMessage]) -> Int? {
+        messages.lastIndex {
+            $0.seq > persistedThroughSequence
+                && $0.role == "user"
+                && $0.content.trimmed == user.trimmed
+        }
+    }
 
     mutating func appendAssistant(_ delta: String) {
         guard !delta.isEmpty else { return }

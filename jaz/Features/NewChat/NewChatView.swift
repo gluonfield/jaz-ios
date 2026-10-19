@@ -566,7 +566,7 @@ struct NewChatView: View {
             return
         }
         // The thread takes over in place once the sent message has settled.
-        try? await Task.sleep(for: launchSettleDelay(since: launch.startedAt))
+        try? await Task.sleep(for: SentMessageMotion.remaining(since: launch.startedAt))
         guard pendingLaunch === launch, launch.owns(route: navigation.route) else { return }
         pendingLaunch = nil
         sending = false
@@ -600,12 +600,6 @@ struct NewChatView: View {
         withAnimation(.easeOut(duration: 0.2)) {
             sentMessage = SentFirstMessage(launch.submission, at: launch.startedAt)
         }
-    }
-
-    /// Long enough for the message's entrance and the keyboard's exit to finish.
-    private func launchSettleDelay(since start: Date) -> Duration {
-        let remaining = max(0, 0.45 - Date.now.timeIntervalSince(start))
-        return .milliseconds(Int(remaining * 1_000))
     }
 
     private func abandonLaunch() {

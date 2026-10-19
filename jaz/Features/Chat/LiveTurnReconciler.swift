@@ -43,13 +43,13 @@ enum LiveTurnReconciler {
         guard grouped else {
             return LiveTurnTimelineInput(
                 messages: messages,
-                showsSeparateUser: matchingUserIndex(in: messages, liveTurn: liveTurn) == nil,
+                showsSeparateUser: liveTurn.storedIndex(in: messages) == nil,
                 syntheticUserSignature: nil,
                 optimisticUser: nil
             )
         }
 
-        if let index = matchingUserIndex(in: messages, liveTurn: liveTurn) {
+        if let index = liveTurn.storedIndex(in: messages) {
             var reconciled = messages
             let synthetic = syntheticUserMessage(liveTurn, sequence: messages[index].seq)
             reconciled[index] = synthetic
@@ -73,14 +73,6 @@ enum LiveTurnReconciler {
             syntheticUserSignature: signature(for: liveTurn, sequence: synthetic.seq),
             optimisticUser: synthetic
         )
-    }
-
-    static func matchingUserIndex(in messages: [ChatMessage], liveTurn: LiveTurn) -> Int? {
-        messages.lastIndex {
-            $0.seq > liveTurn.persistedThroughSequence
-                && $0.role == "user"
-                && $0.content.trimmed == liveTurn.user.trimmed
-        }
     }
 
     /// The user message a live turn shows, under the given sequence.

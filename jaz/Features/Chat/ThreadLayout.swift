@@ -28,21 +28,6 @@ extension View {
     }
 }
 
-extension AnyTransition {
-    /// A sent message rising out of the composer.
-    static func sentMessage(reduceMotion: Bool) -> AnyTransition {
-        let appearance: AnyTransition = reduceMotion
-            ? .opacity
-            : .opacity.combined(with: .scale(scale: 0.94, anchor: .bottomTrailing))
-        return appearance.animation(.spring(response: 0.32, dampingFraction: 0.86))
-    }
-
-    /// The live status line settling in just after a sent message lands.
-    static func statusLine(reduceMotion: Bool) -> AnyTransition {
-        .opacity.animation(.easeOut(duration: 0.25).delay(reduceMotion ? 0 : 0.15))
-    }
-}
-
 /// A thread's toolbar: start a new chat, and the thread's actions.
 struct ThreadToolbar: ToolbarContent {
     var findOpen = false

@@ -1,13 +1,6 @@
 import Foundation
 import Observation
 
-/// A group post on its way, shown in the chat until the group thread has it.
-struct PendingGroupPost: Identifiable, Hashable {
-    var id = UUID()
-    var text: String
-    var attachments: [AttachmentUpload]
-}
-
 @MainActor
 @Observable
 final class BotStore {
@@ -165,18 +158,35 @@ final class BotStore {
     /// Posts to a group: uploads the files to the group thread, then hands
     /// the post to the room, which routes it to the members it mentions.
     func postToGroup(_ groupID: String, text: String, attachments: [AttachmentUpload]) async {
-        let post = PendingGroupPost(text: text, attachments: attachments)
+        let post = PendingGroupPost(
+            text: text,
+            attachments: attachments,
+            sentAt: .now,
+            afterSeq: sessions.details[groupID]?.resumeSeq ?? 0
+        )
+        // Photos show from the phone while they upload.
+        for attachment in attachments {
+            TranscriptImageStore.shared.seedUpload(attachment, as: attachment.id, sessionID: groupID)
+        }
         pendingPosts[groupID, default: []].append(post)
         defer {
             pendingPosts[groupID]?.removeAll { $0.id == post.id }
         }
-        guard await request("Couldn't send", { repository in
-            let uploaded = try await repository.uploadAttachments(attachments, sessionID: groupID)
-            try await repository.postGroupMessage(
-                groupID: groupID,
-                request: GroupMessageRequest(text: text, attachmentIDs: uploaded.map(\.id))
-            )
-        }) != nil else { return }
+        guard let uploaded = await request("Couldn't send", { try await $0.uploadAttachments(attachments, sessionID: groupID) }) else {
+            return
+        }
+        if let index = pendingPosts[groupID]?.firstIndex(where: { $0.id == post.id }) {
+            pendingPosts[groupID]?[index].uploaded = uploaded
+        }
+        guard await request("Couldn't send", {
+            try await $0.postGroupMessage(groupID: groupID, request: GroupMessageRequest(text: text, attachmentIDs: uploaded.map(\.id)))
+        }) != nil else {
+            return
+        }
+        // The post goes once its rise from the composer is over, so its entry
+        // keeps one identity all the way in; meanwhile its copy, from the
+        // event stream or the reload, takes the entry over.
+        try? await Task.sleep(for: SentMessageMotion.remaining(since: post.sentAt))
         await sessions.loadThread(id: groupID, force: true)
     }
 
