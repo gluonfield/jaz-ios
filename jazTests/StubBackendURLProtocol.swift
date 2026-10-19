@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import XCTest
 
 /// A backend on any `*.invalid` host for tests that drive the real stores:
@@ -6,6 +7,7 @@ import XCTest
 /// other request to `handler`.
 final class StubBackendURLProtocol: URLProtocol, @unchecked Sendable {
     @MainActor static var handler: ((URLRequest) async throws -> (Int, Data))?
+    private let loading = Mutex<Task<Void, Never>?>(nil)
 
     nonisolated override class func canInit(with request: URLRequest) -> Bool {
         request.url?.host?.hasSuffix(".invalid") == true
@@ -16,20 +18,32 @@ final class StubBackendURLProtocol: URLProtocol, @unchecked Sendable {
     }
 
     nonisolated override func startLoading() {
-        Task { @MainActor in
-            do {
-                let (status, data) = try await Self.response(to: request)
-                let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: nil)!
-                client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-                client?.urlProtocol(self, didLoad: data)
-                client?.urlProtocolDidFinishLoading(self)
-            } catch {
-                client?.urlProtocol(self, didFailWithError: error)
+        loading.withLock { task in
+            task = Task { @MainActor in
+                do {
+                    try Task.checkCancellation()
+                    let (status, data) = try await Self.response(to: request)
+                    try Task.checkCancellation()
+                    let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: nil)!
+                    client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                    client?.urlProtocol(self, didLoad: data)
+                    client?.urlProtocolDidFinishLoading(self)
+                } catch {
+                    guard !Task.isCancelled else {
+                        return
+                    }
+                    client?.urlProtocol(self, didFailWithError: error)
+                }
             }
         }
     }
 
-    nonisolated override func stopLoading() {}
+    nonisolated override func stopLoading() {
+        loading.withLock { task in
+            task?.cancel()
+            task = nil
+        }
+    }
 
     @MainActor
     private static func response(to request: URLRequest) async throws -> (Int, Data) {

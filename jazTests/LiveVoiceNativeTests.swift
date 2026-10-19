@@ -1,4 +1,5 @@
 import AVFoundation
+import Observation
 import UIKit
 import WebKit
 import XCTest
@@ -380,22 +381,29 @@ final class LiveVoiceNativeTests: XCTestCase {
             saved.fulfill()
             return (204, Data())
         }
+        let failed = expectation(description: "transcript failure reaches the session")
+        withObservationTracking {
+            _ = fixture.session.error
+        } onChange: {
+            failed.fulfill()
+        }
         try await emitVoiceEvent(fixture.webView, event: [
             "type": "turn.done", "turn": ["role": "user", "transcript": "Preserve this on dismissal"],
         ])
-        for _ in 0..<50 where !fixture.session.error.contains("Offline") {
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        await fulfillment(of: [failed], timeout: 3)
         XCTAssertEqual(writes, 1)
         XCTAssertTrue(fixture.session.error.contains("Offline"))
+        let recovered = expectation(description: "transcript recovery reaches the session")
+        withObservationTracking {
+            _ = fixture.session.error
+        } onChange: {
+            recovered.fulfill()
+        }
         fixture.session.dispose()
         fixture.webView.removeFromSuperview()
         fixture.window.isHidden = true
-        await fulfillment(of: [saved], timeout: 3)
+        await fulfillment(of: [saved, recovered], timeout: 3)
         XCTAssertEqual(writes, 2)
-        for _ in 0..<20 where !fixture.session.error.isEmpty {
-            try await Task.sleep(for: .milliseconds(10))
-        }
         XCTAssertTrue(fixture.session.error.isEmpty)
     }
 

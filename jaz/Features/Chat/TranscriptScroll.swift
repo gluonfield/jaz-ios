@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 private let transcriptNearBottomThreshold: CGFloat = 80
 private let transcriptBottomEdgeTolerance: CGFloat = 2
@@ -107,8 +108,8 @@ struct TranscriptViewport: Equatable {
 
 /// The sole SwiftUI owner of transcript scrolling mechanics. The parent owns
 /// intent (follow latest versus browse history); this view maps that intent to
-/// native initial- and size-change anchors, brings back an end the anchor
-/// loses while following, keeps the bottom edge in place when the viewport
+/// native anchors, finishes initial positioning after presentation,
+/// keeps the bottom edge in place when the viewport
 /// resizes while browsing, and reports user scrolling.
 struct TranscriptScrollContainer<Content: View>: View {
     @Binding private var position: ScrollPosition
@@ -156,6 +157,11 @@ struct TranscriptScrollContainer<Content: View>: View {
         .defaultScrollAnchor(.bottom, for: .initialOffset)
         .defaultScrollAnchor(sizeChangeAnchor, for: .sizeChanges)
         .defaultScrollAnchor(.top, for: .alignment)
+        .background(TranscriptAppearance {
+            if sizeChangeAnchor != nil {
+                position.scrollTo(edge: .bottom)
+            }
+        })
         .scrollDismissesKeyboard(.interactively)
         .contentShape(Rectangle())
         .simultaneousGesture(
@@ -167,7 +173,6 @@ struct TranscriptScrollContainer<Content: View>: View {
             TranscriptViewport(geometry)
         } action: { old, new in
             isNearBottom = new.isNearBottom
-            let heldEnd = atBottom
             atBottom = new.isAtBottom
             // A changed first item means the change is at the top (history
             // window), where the anchor already keeps the view still.
@@ -175,18 +180,6 @@ struct TranscriptScrollContainer<Content: View>: View {
             settledLeadingID = leadingContentID
             guard phase == .idle else { return }
             if sizeChangeAnchor != nil {
-                // The native anchor can drop the end it held: a chat pushed
-                // with its history loaded takes its initial offset before the
-                // navigation bar and home indicator inset it, and SwiftUI then
-                // reports that offset again, as `old` as well as `new`, so the
-                // end held is the one this view last saw. A scroll that moved
-                // the offset (VoiceOver's, a keyboard's) is the reader's, and
-                // a reader brought back to following from history is left to
-                // the caller.
-                if heldEnd && !new.isAtBottom && abs(new.offsetY - old.offsetY) < 0.5 {
-                    position.scrollTo(edge: .bottom)
-                    return
-                }
                 if changedAtBottom {
                     settle(old.pinnedContentShift(after: new))
                 }
@@ -234,6 +227,35 @@ struct TranscriptScrollContainer<Content: View>: View {
             withAnimation(settleMotion) {
                 settleOffset = 0
             }
+        }
+    }
+}
+
+private struct TranscriptAppearance: UIViewControllerRepresentable {
+    var appeared: () -> Void
+
+    func makeUIViewController(context: Context) -> Controller {
+        let controller = Controller()
+        controller.view.isUserInteractionEnabled = false
+        controller.appeared = appeared
+        return controller
+    }
+
+    func updateUIViewController(_ controller: Controller, context: Context) {
+        controller.appeared = appeared
+    }
+
+    final class Controller: UIViewController {
+        var appeared: () -> Void = {}
+        private var hasAppeared = false
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            guard !hasAppeared else {
+                return
+            }
+            hasAppeared = true
+            appeared()
         }
     }
 }

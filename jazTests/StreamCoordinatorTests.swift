@@ -47,6 +47,21 @@ final class StreamCoordinatorTests: XCTestCase {
         StubBackendURLProtocol.handler = nil
     }
 
+    func testACancelledChatLoadCannotStartAnEventSubscription() async throws {
+        holdsReloads = true
+        let load = Task {
+            await sessions.loadThread(id: "thread-1")
+            streams.subscribeEvents(for: "thread-1", afterSeq: nil)
+        }
+        try await waitUntil { self.heldReloads.count == 1 }
+        load.cancel()
+        await load.value
+
+        streams.disconnectEvents(for: "thread-1")
+        XCTAssertEqual(streams.liveEventRevision(for: "thread-1"), 0,
+                       "A cancelled chat load must leave no subscription to disconnect")
+    }
+
     func testAMessageSentWhileTheLastIsStillSendingKeepsItsTurn() async throws {
         let first = streams.sendMessage(sessionID: "thread-1", text: "Check the press line", planRequested: false)
         try await waitUntil { self.openStreams.count == 1 }

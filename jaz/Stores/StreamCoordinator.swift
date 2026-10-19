@@ -73,7 +73,8 @@ final class StreamCoordinator {
     }
 
     func subscribeEvents(for sessionID: String, afterSeq: Int?) {
-        guard eventSubscriptions[sessionID] == nil,
+        guard !Task.isCancelled,
+              eventSubscriptions[sessionID] == nil,
               let repository = connection.repository
         else { return }
         let token = UUID()
