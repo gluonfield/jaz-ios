@@ -45,7 +45,7 @@ final class BotChatTests: XCTestCase {
     func testAQuestionWaitingWinsOverWorkAndTheMainBotIsMarked() throws {
         let json = #"""
         {"bots":[
-         {"id":"jaz","kind":"bot","name":"Jaz","avatar":{"shape":"squircle","color":"amber"},"main":true,"unread":false,"status":"running","waiting":true,"created_at":"2026-10-18T08:00:00Z","updated_at":"2026-10-18T10:00:00Z"},
+         {"id":"prime","kind":"bot","name":"Prime","avatar":{"shape":"squircle","color":"amber"},"main":true,"unread":false,"status":"running","waiting":true,"created_at":"2026-10-18T08:00:00Z","updated_at":"2026-10-18T10:00:00Z"},
          {"id":"sleeper","kind":"bot","name":"Sleeper","avatar":{"shape":"cloud","color":"blue"},"unread":true,"status":"idle","away":true,"updated_at":"2026-10-18T10:00:00Z"},
          {"id":"busy","kind":"bot","name":"Busy","avatar":{"shape":"cloud","color":"blue"},"unread":false,"status":"running","away":true,"updated_at":"2026-10-18T10:00:00Z"},
          {"id":"broken","kind":"bot","name":"Broken","avatar":{"shape":"drop","color":"red"},"unread":false,"status":"error","updated_at":"2026-10-18T10:00:00Z"}

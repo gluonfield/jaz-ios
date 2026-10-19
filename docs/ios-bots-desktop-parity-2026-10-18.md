@@ -4,7 +4,7 @@ Requests: bring the desktop's bot changes since 2026-10-11 to iOS, and let peopl
 
 | Desktop change | iOS |
 | --- | --- |
-| Main bot named Jaz, marked with a star, cannot be deleted | Star on its face; no Delete in the long-press menu or panel |
+| Main bot defaults to Prime, marked with a star, cannot be deleted; existing names are preserved | Star on its face; no Delete in the long-press menu or panel |
 | `created_at`, `waiting`, `away` on bots | Decoded; moods and the hello read them |
 | Faces with moods: working bobs and glances, waiting leans and looks aside, away sleeps, failure shakes, finishing work cheers; every live face breathes, blinks and looks around, with a soft light | `FaceMotion` ports `faceMotion.ts` pose for pose; reduced motion holds faces still |
 | Dots only for what a face cannot show: a waiting question (accent), failure, unread, work while motion is reduced | `Bot.indicator(faceMoves:)` |
