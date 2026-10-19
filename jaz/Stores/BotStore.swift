@@ -12,6 +12,10 @@ final class BotStore {
     private(set) var hasLoaded = false
     private(set) var error: String?
     private(set) var pendingPosts: [String: [PendingGroupPost]] = [:]
+    /// The threads each bot started, as last loaded. A chat's events say
+    /// when a thread starts or stops, but its page of them can be too short
+    /// to reach back to a thread that has run a long while.
+    private(set) var sideChats: [String: [JazSession]] = [:]
     /// Each bot's panel, made when first asked for. Views observe a panel
     /// itself, so making one while drawing changes nothing they read.
     @ObservationIgnored private var panels: [String: BotPanel] = [:]
@@ -41,6 +45,15 @@ final class BotStore {
 
     func bot(_ id: String) -> Bot? {
         bots.first { $0.id == id }
+    }
+
+    /// Quiet on failure: the chat's own events still say what they can.
+    func loadSideChats(of botID: String) async {
+        guard let threads = try? await connection.repository?.botSideChats(botID: botID),
+              sideChats[botID] != threads else {
+            return
+        }
+        sideChats[botID] = threads
     }
 
     func avatars(for bot: Bot) -> [BotAvatar] {
@@ -144,6 +157,7 @@ final class BotStore {
             bots[index].members?.removeAll { $0 == id }
         }
         panels[id] = nil
+        sideChats[id] = nil
         return true
     }
 
@@ -195,6 +209,7 @@ final class BotStore {
         hasLoaded = false
         error = nil
         pendingPosts = [:]
+        sideChats = [:]
         panels = [:]
     }
 

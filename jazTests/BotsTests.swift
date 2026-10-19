@@ -98,7 +98,48 @@ final class BotChatTests: XCTestCase {
         ]
         """#)
 
-        XCTAssertEqual(BotChatBuilder.runningSideChats(of: "bot-a", children: children, events: events), ["market-scan"], "A side chat that finished stops counting")
+        XCTAssertEqual(BotChatBuilder.runningSideChats(of: "bot-a", sideChats: [], children: children, events: events), ["market-scan"], "A side chat that finished stops counting")
+    }
+
+    func testABotIsWorkingOnAThreadThatStartedBeforeItsChatPage() throws {
+        // The thread list knows the thread runs; the chat's page reaches back
+        // only to an earlier stop of the same thread, and the server leaves a
+        // bot's own threads out of its child snapshots.
+        let threads = try JSONDecoder().decode([JazSession].self, from: Data(#"""
+        [
+         {"id":"w1","slug":"background-wakes","title":"Background follow-up","parent_id":"bot-a","status":"running","runtime":"acp","created_at":"2026-10-11T08:00:00Z","updated_at":"2026-10-11T15:08:00Z","last_attention_at":"2026-10-11T15:08:00Z","source_type":"bot_worker"},
+         {"id":"w2","slug":"restart-fix","title":"Restart fix","parent_id":"bot-a","status":"running","runtime":"acp","created_at":"2026-10-11T08:00:00Z","updated_at":"2026-10-11T15:00:00Z","last_attention_at":"2026-10-11T15:00:00Z","source_type":"bot_worker"}
+        ]
+        """#.utf8))
+        let children = try JSONDecoder().decode([ACPJobSnapshot].self, from: Data(#"""
+        [
+         {"id":"w3","slug":"memory-search","title":"Memory search","parent_id":"bot-a","acp_agent":"claude","acp_session":"s3","state":"running","updated_at":"2026-10-11T15:10:00Z"}
+        ]
+        """#.utf8))
+        let events = try decodeEvents(#"""
+        [
+         {"seq":7,"session_id":"bot-a","type":"acp","at":"2026-10-11T13:10:00Z","acp":{"id":"w1","slug":"background-wakes","parent_id":"bot-a","agent":"claude","session_id":"s1","state":"idle"}},
+         {"seq":8,"session_id":"bot-a","type":"acp","at":"2026-10-11T14:00:00Z","acp":{"id":"w3","slug":"memory-search","parent_id":"bot-a","agent":"claude","session_id":"s3","state":"idle"}},
+         {"seq":9,"session_id":"bot-a","type":"acp","at":"2026-10-11T15:20:00Z","acp":{"id":"w2","slug":"restart-fix","parent_id":"bot-a","agent":"claude","session_id":"s2","state":"idle"}}
+        ]
+        """#)
+
+        XCTAssertEqual(
+            BotChatBuilder.runningSideChats(of: "bot-a", sideChats: threads, children: children, events: events),
+            ["Background follow-up", "Memory search"],
+            "The newest report on each thread counts: the list or a snapshot over an older stop, a newer stop over the list"
+        )
+
+        let titled = try decodeEvents(#"""
+        [
+         {"seq":10,"session_id":"bot-a","type":"acp","at":"2026-10-11T15:30:00Z","acp":{"id":"w1","slug":"background-wakes","parent_id":"bot-a","agent":"claude","session_id":"s1","state":"running"}}
+        ]
+        """#)
+        XCTAssertEqual(
+            BotChatBuilder.runningSideChats(of: "bot-a", sideChats: Array(threads.prefix(1)), children: [], events: titled),
+            ["Background follow-up"],
+            "A newer report without a title keeps the thread's title"
+        )
     }
 
     func testChatShowsWhatPeopleTypedAndWhatBotsSentButNotTheirWork() throws {

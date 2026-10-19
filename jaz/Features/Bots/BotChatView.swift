@@ -10,6 +10,7 @@ struct BotChatView: View {
     @Environment(StreamCoordinator.self) private var streams
     @Environment(NavigationStore.self) private var navigation
     @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var showingDetails = false
     @State private var detailsFocusesName = false
@@ -77,6 +78,12 @@ struct BotChatView: View {
             streams.subscribeEvents(for: botID, afterSeq: sessionStore.details[botID]?.resumeSeq)
             await bots.markSeen(botID)
             await loadUntilConversation()
+        }
+        // Live events keep the bot's threads current while the chat is open;
+        // after time away its page may hold none of them, so they load again.
+        .task(id: scenePhase == .active ? botID : nil) {
+            guard scenePhase == .active, bot?.isGroup != true else { return }
+            await bots.loadSideChats(of: botID)
         }
         .task(id: bot?.isGroup) {
             // A group runs no turns itself; who is working comes from the list.

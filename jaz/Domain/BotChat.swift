@@ -165,18 +165,31 @@ enum BotChatBuilder {
         )
     }
 
-    /// The titles of a bot's side chats that are still running, from the
-    /// thread's child snapshots and the latest of their events.
-    static func runningSideChats(of botID: String, children: [ACPJobSnapshot], events: [SessionEvent]) -> [String] {
-        var threads: [String: (title: String, state: String)] = [:]
+    /// The titles of a bot's side chats that are still running. Each thread
+    /// counts as its newest report says, from the bot's list of its threads,
+    /// the child snapshots or the chat's events; ties go to the later source.
+    /// A report without a title keeps the one an earlier report gave.
+    static func runningSideChats(of botID: String, sideChats: [JazSession], children: [ACPJobSnapshot], events: [SessionEvent]) -> [String] {
+        var latest: [String: (title: String, state: String, at: Date)] = [:]
+        func see(_ id: String, title: String?, slug: String, state: String, at: String) {
+            let at = ISODate.parse(at) ?? .distantPast
+            let seen = latest[id]
+            if let seen, seen.at > at {
+                return
+            }
+            latest[id] = (title ?? seen?.title ?? slug, state, at)
+        }
+        for thread in sideChats {
+            see(thread.id, title: thread.title, slug: thread.slug, state: thread.status, at: thread.updatedAt)
+        }
         for child in children {
-            threads[child.id] = (child.title ?? child.slug, child.state)
+            see(child.id, title: child.title, slug: child.slug, state: child.state, at: child.updatedAt)
         }
         for event in events where event.type == "acp" {
             guard let acp = event.acp, acp.parentID == botID, acp.id != botID else { continue }
-            threads[acp.id] = (acp.title ?? acp.slug, acp.state)
+            see(acp.id, title: acp.title, slug: acp.slug, state: acp.state, at: event.at)
         }
-        return threads.values
+        return latest.values
             .filter { SessionEventLogic.isACPStateRunning($0.state) }
             .map(\.title)
             .sorted()

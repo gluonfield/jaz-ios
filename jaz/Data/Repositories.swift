@@ -56,6 +56,7 @@ protocol SessionRepository {
     func deleteRoutine(id: String) async throws
     func routineRuns(id: String) async throws -> [RoutineRun]
     func botActivity(botID: String) async throws -> [BotActivityItem]
+    func botSideChats(botID: String) async throws -> [JazSession]
     func botFiles(botID: String) async throws -> [BotFile]
     /// Saves over the version read; a file changed since answers 409.
     func saveBotFile(botID: String, name: BotFileName, content: String, version: String) async throws -> BotFile
@@ -387,6 +388,18 @@ final class RemoteSessionRepository: SessionRepository {
     func botActivity(botID: String) async throws -> [BotActivityItem] {
         let response: BotActivityResponse = try await client.get(Self.pathComponentPath(["v1", "bots", botID, "activity"]))
         return response.items ?? []
+    }
+
+    /// The threads a bot started itself, each with its current status.
+    func botSideChats(botID: String) async throws -> [JazSession] {
+        let response: SessionsResponse = try await client.get(Self.queryPath(
+            "/v1/sessions",
+            queryItems: [
+                URLQueryItem(name: "parent_id", value: botID),
+                URLQueryItem(name: "source_type", value: "bot_worker"),
+            ]
+        ))
+        return response.sessions ?? []
     }
 
     func botFiles(botID: String) async throws -> [BotFile] {

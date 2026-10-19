@@ -179,6 +179,7 @@ private struct BotChatStatus {
         }
         let sideChats = BotChatBuilder.runningSideChats(
             of: bot.id,
+            sideChats: bots.sideChats[bot.id] ?? [],
             children: detail?.acpChildren ?? [],
             events: (detail?.events ?? []) + streams.events(for: bot.id)
         )
