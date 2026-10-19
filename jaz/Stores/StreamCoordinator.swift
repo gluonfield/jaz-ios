@@ -466,8 +466,10 @@ final class StreamCoordinator {
             return
         }
         await reconcileSession(sessionID)
-        // The sent message keeps its place until its rise from the composer
-        // is over; its stored copy has taken over its entry meanwhile.
+        // A bot chat shows the sent message under the live turn's id, and its
+        // stored copy keeps that id only while the turn is here: bot pages
+        // carry the person's messages alone, so no stored id can be foreseen.
+        // The turn stays until the message's rise from the composer is over.
         try? await Task.sleep(for: SentMessageMotion.remaining(since: turn.at))
         guard liveTurns[sessionID]?.sendID == turn.sendID else {
             return

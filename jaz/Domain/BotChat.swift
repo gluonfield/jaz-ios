@@ -128,6 +128,12 @@ struct PendingGroupPost: Hashable {
     }
 }
 
+private extension LiveTurn {
+    var entryID: String {
+        "live:\(sendID.uuidString)"
+    }
+}
+
 struct BotChatLog: Hashable, Sendable {
     var entries: [BotChatEntry] = []
     /// What the latest turn has the bot doing, when an activity started it.
@@ -177,9 +183,9 @@ enum BotChatBuilder {
     }
 
     /// `live` is a message being sent to the bot and `pending` are posts on
-    /// their way to a group. Each is an entry like any other, and the copy
-    /// its thread keeps takes over that entry, so it neither moves nor shows
-    /// twice.
+    /// their way to a group. Each is an entry like any other until its copy
+    /// reaches the thread, and the copy then takes over that entry, so the
+    /// message neither moves nor shows twice.
     static func build(
         messages: [ChatMessage],
         events: [SessionEvent],
@@ -192,9 +198,7 @@ enum BotChatBuilder {
             case event(SessionEvent)
             case sent(BotChatEntry)
         }
-        let copies = roomCopies(of: pending, in: events)
-        let liveID = live.map { "live:\($0.at.timeIntervalSinceReferenceDate)" }
-        let liveCopy = live.flatMap { $0.storedIndex(in: messages) }.map { messages[$0].seq }
+        let takenOver = copies(of: live, pending: pending, messages: messages, events: events)
         var items: [(date: Date?, index: Int, item: Item)] = []
         for message in messages where message.role == "user" {
             items.append((ISODate.parse(message.createdAt), items.count, .message(message)))
@@ -202,25 +206,9 @@ enum BotChatBuilder {
         for event in events {
             items.append((ISODate.parse(event.at), items.count, .event(event)))
         }
-        if let live, let liveID, liveCopy == nil {
-            let entry = BotChatEntry.sent(
-                id: liveID,
-                at: live.at,
-                text: live.user,
-                attachments: live.attachments.map(MessageAttachmentItem.init(live:))
-            )
-            items.append((live.at, items.count, .sent(entry)))
-        }
-        // A post sorts after all the chat has until its copy comes: the room
-        // dates the copy when the post arrives there, after its files.
         let latest = items.compactMap(\.date).max()
-        for post in pending where !copies.values.contains(post.entryID) {
-            let attachments = post.uploaded?.map(MessageAttachmentItem.init(attachment:)) ?? post.attachments.map { upload in
-                MessageAttachmentItem(live: LiveAttachment(id: upload.id, name: upload.name, mimeType: upload.mimeType, size: upload.size, uploading: true))
-            }
-            let date = max(post.sentAt, latest ?? post.sentAt)
-            let entry = BotChatEntry.sent(id: post.entryID, at: date, text: post.text, attachments: attachments)
-            items.append((date, items.count, .sent(entry)))
+        for entry in sentEntries(live: live, pending: pending, after: latest) where !takenOver.values.contains(entry.id) {
+            items.append((entry.date, items.count, .sent(entry)))
         }
         items.sort { lhs, rhs in
             let left = lhs.date ?? .distantPast
@@ -237,9 +225,9 @@ enum BotChatBuilder {
         for (date, _, item) in items {
             switch item {
             case let .message(message):
-                let sentID = message.seq == liveCopy ? liveID : nil
+                let id = entryID(message)
                 entries.append(BotChatEntry(
-                    id: sentID ?? "message:\(message.seq)",
+                    id: takenOver[id] ?? id,
                     date: date,
                     content: .user(
                         text: userText(message),
@@ -250,7 +238,7 @@ enum BotChatBuilder {
                 ))
                 turnActivity = nil
             case let .event(event):
-                let key = "\(event.sessionID):\(event.seq.map(String.init) ?? event.at)"
+                let key = entryID(event)
                 if opensTurn(event) {
                     turnActivity = event.botActivity
                 }
@@ -258,7 +246,7 @@ enum BotChatBuilder {
                     let content: BotChatEntry.Content = room.isFromUser
                         ? .user(text: room.text, attachments: (room.attachments ?? []).map(MessageAttachmentItem.init(attachment:)))
                         : .bot(botID: room.botID, name: room.name, text: room.text)
-                    entries.append(BotChatEntry(id: event.seq.flatMap { copies[$0] } ?? key, date: date, content: content))
+                    entries.append(BotChatEntry(id: takenOver[key] ?? key, date: date, content: content))
                 } else if let activity = event.botActivity {
                     let shown: BotChatActivity? = switch activity.kind {
                     case .messageSent: .messaged(activity.label)
@@ -313,27 +301,57 @@ enum BotChatBuilder {
         return BotChatLog(entries: entries, doing: doing, waiting: waiting)
     }
 
-    /// Which room message is each pending post's copy, by its seq: the
-    /// person's latest one after the post with its text and uploaded files,
-    /// newest post first. The post's entry id goes to its copy.
-    private static func roomCopies(of posts: [PendingGroupPost], in events: [SessionEvent]) -> [Int: String] {
-        var copies: [Int: String] = [:]
-        for post in posts.reversed() {
+    /// The messages on their way, as entries. A send is dated when it was
+    /// sent; a post sorts after all the chat has (`latest`), as the room dates
+    /// its copy when the post arrives there, after its files.
+    private static func sentEntries(live: LiveTurn?, pending: [PendingGroupPost], after latest: Date?) -> [BotChatEntry] {
+        var entries: [BotChatEntry] = []
+        if let live {
+            let attachments = live.attachments.map(MessageAttachmentItem.init(live:))
+            entries.append(.sent(id: live.entryID, at: live.at, text: live.user, attachments: attachments))
+        }
+        for post in pending {
+            let attachments = post.uploaded?.map(MessageAttachmentItem.init(attachment:)) ?? post.attachments.map { upload in
+                MessageAttachmentItem(live: LiveAttachment(id: upload.id, name: upload.name, mimeType: upload.mimeType, size: upload.size, uploading: true))
+            }
+            entries.append(.sent(id: post.entryID, at: max(post.sentAt, latest ?? post.sentAt), text: post.text, attachments: attachments))
+        }
+        return entries
+    }
+
+    /// Which entry each message on its way hands to its copy, keyed by the
+    /// copy's own entry id: the send's stored message, and for each post the
+    /// person's latest room message after it with its text and uploaded
+    /// files, newest post first.
+    private static func copies(of live: LiveTurn?, pending: [PendingGroupPost], messages: [ChatMessage], events: [SessionEvent]) -> [String: String] {
+        var copies: [String: String] = [:]
+        if let live, let index = live.storedIndex(in: messages) {
+            copies[entryID(messages[index])] = live.entryID
+        }
+        for post in pending.reversed() {
             let copy = events.last { event in
                 guard let seq = event.seq, let room = event.roomMessage, room.isFromUser else {
                     return false
                 }
                 let files = (room.attachments ?? []).map(\.id)
                 return seq > post.afterSeq &&
-                    copies[seq] == nil &&
+                    copies[entryID(event)] == nil &&
                     room.text.trimmed == post.text.trimmed &&
                     files == post.uploaded?.map(\.id)
             }
-            if let seq = copy?.seq {
-                copies[seq] = post.entryID
+            if let copy {
+                copies[entryID(copy)] = post.entryID
             }
         }
         return copies
+    }
+
+    private static func entryID(_ message: ChatMessage) -> String {
+        "message:\(message.seq)"
+    }
+
+    private static func entryID(_ event: SessionEvent) -> String {
+        "\(event.sessionID):\(event.seq.map(String.init) ?? event.at)"
     }
 
     /// A message with no block-level markdown fits a bubble sized to its text.
