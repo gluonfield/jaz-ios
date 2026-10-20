@@ -36,6 +36,7 @@ final class LiveVoiceSession {
     @ObservationIgnored private var disposed = false
     @ObservationIgnored private var wantsStart = false
     @ObservationIgnored private var transportStarted = false
+    @ObservationIgnored let activity = VoiceActivityController()
 
     init(client: APIClient, sessionID: String) {
         self.client = client
@@ -47,6 +48,7 @@ final class LiveVoiceSession {
         guard !disposed, phase != .connecting, phase != .listening else { return }
         connectionError = ""
         phase = .connecting
+        updateActivity()
         muted = false
         speakerMuted = false
         wantsStart = false
@@ -74,6 +76,7 @@ final class LiveVoiceSession {
         wantsStart = false
         startTask?.cancel()
         phase = .ending
+        activity.end()
         outbox.flushPending()
         muted = true
         if transportStarted {
@@ -86,6 +89,7 @@ final class LiveVoiceSession {
     func dispose() {
         guard !disposed else { return }
         disposed = true
+        activity.end()
         wantsStart = false
         startTask?.cancel()
         bridge?.command("dispose")
@@ -196,6 +200,7 @@ final class LiveVoiceSession {
                 transportStarted = false
                 level = 0
             }
+            updateActivity()
         case "level":
             guard !disposed, let value = message["value"] as? Double else { return }
             level = value
@@ -240,6 +245,7 @@ final class LiveVoiceSession {
         cancelSubscriptions()
         transportStarted = false
         phase = .error
+        activity.end()
         outbox.flushPending()
         connectionError = message
         working = false
@@ -257,6 +263,10 @@ final class LiveVoiceSession {
         wantsStart = false
         transportStarted = true
         bridge?.command("start", value: sessionID)
+    }
+
+    private func updateActivity() {
+        activity.update(sessionID: sessionID, phase: phase, muted: muted, working: working)
     }
 
     private func handleRequest(_ message: [String: Any]) {

@@ -1,5 +1,12 @@
 # Continuous voice
 
+The app declares the audio background mode and keeps the mounted WebKit transport
+alive when the scene backgrounds or the phone locks. A Live Activity identifies
+the bot or chat and whether voice is connecting, listening, working or muted.
+Closing voice, signing out or a transport failure ends that activity and capture.
+Background microphone support follows WebKit's UIBackgroundModes handling:
+https://bugs.webkit.org/show_bug.cgi?id=233419.
+
 `LiveVoiceSession` exposes native observable state. `LiveVoiceTransportView` mounts
 the bundled WebRTC document; keep it in the view hierarchy at 1 × 1 points.
 Native URLSession owns authentication, signaling, task requests, settings and SSE.

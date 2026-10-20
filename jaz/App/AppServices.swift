@@ -18,6 +18,7 @@ final class AppServices {
     let toasts: ToastStore
     let streams: StreamCoordinator
     let bots: BotStore
+    let system: SystemIntegrationStore
 
     init() {
         let backendSettings = BackendSettings()
@@ -38,6 +39,10 @@ final class AppServices {
         let toasts = ToastStore()
         let streams = StreamCoordinator(connection: connection, sessionStore: sessions, toastStore: toasts)
         let bots = BotStore(connection: connection, sessions: sessions, toasts: toasts)
+        let system = SystemIntegrationStore(
+            connection: connection, navigation: navigation, sessions: sessions,
+            bots: bots, preferences: preferences
+        )
 
         self.backendSettings = backendSettings
         self.preferences = preferences
@@ -53,9 +58,11 @@ final class AppServices {
         self.toasts = toasts
         self.streams = streams
         self.bots = bots
+        self.system = system
     }
 
     func signOut() {
+        system.reset()
         streams.clear()
         toasts.clear()
         feed.reset()

@@ -1,0 +1,206 @@
+import AppIntents
+import SwiftUI
+import XCTest
+@testable import jaz
+
+@MainActor
+final class SystemIntegrationTests: XCTestCase {
+    private var connection: ConnectionStore!
+    private var navigation: NavigationStore!
+    private var preferences: AppPreferences!
+    private var system: SystemIntegrationStore!
+    private var transport: URLSession!
+    private var requests: [URLRequest] = []
+    private var voiceAvailable = true
+    private var rejectReplies = false
+
+    override func setUp() async throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "SystemIntegrationTests.\(UUID().uuidString)"))
+        let settings = BackendSettings(defaults: defaults)
+        let url = "https://\(UUID().uuidString.lowercased()).systems.invalid"
+        settings.setBaseURL(url)
+        settings.setToken("fixture", for: url)
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [StubBackendURLProtocol.self]
+        transport = URLSession(configuration: configuration)
+        StubBackendURLProtocol.handler = { [unowned self] request in
+            requests.append(request)
+            switch request.url?.path {
+            case "/health":
+                return (200, Data(#"{"ok":true,"auth_required":false}"#.utf8))
+            case "/v1/bots":
+                return (200, Data(#"""
+                {"bots":[{"id":"primary","name":"Prime","kind":"bot","main":true,"avatar":{"shape":"circle","color":"white"},"unread":false,"status":"idle","updated_at":"2026-10-20T10:00:00Z"}]}
+                """#.utf8))
+            case "/v1/settings/voice":
+                let json = """
+                {"agent":"openai","provider":"fixture","voice":"one","voices":["one"],"providers":[{"id":"fixture","label":"Fixture","available":\(voiceAvailable)}]}
+                """
+                return (200, Data(json.utf8))
+            case "/v1/mobile/push":
+                return (200, Data(#"{"configured":true}"#.utf8))
+            default:
+                return (rejectReplies ? 503 : 204, Data())
+            }
+        }
+        connection = ConnectionStore(settings: settings, identity: DeviceIdentity(), session: transport)
+        navigation = NavigationStore(defaults: defaults)
+        preferences = AppPreferences(defaults: defaults)
+        let sessions = SessionStore(connection: connection, cache: InMemoryThreadCache())
+        let bots = BotStore(connection: connection, sessions: sessions, toasts: ToastStore())
+        system = SystemIntegrationStore(
+            connection: connection, navigation: navigation, sessions: sessions,
+            bots: bots, preferences: preferences, defaults: defaults
+        )
+    }
+
+    override func tearDown() async throws {
+        connection.signOut()
+        transport.invalidateAndCancel()
+        StubBackendURLProtocol.handler = nil
+        SystemAppDelegate.receiveToken = nil
+        SystemAppDelegate.receiveNotification = nil
+        _ = SystemActionStore.takeRequest()
+    }
+
+    func testActionButtonOpensPrimaryBotAndFallsBackWhenVoiceIsUnavailable() async throws {
+        _ = try await TalkToJazIntent().perform()
+        await system.openPendingAction()
+        XCTAssertEqual(navigation.route, .bot("primary"))
+        XCTAssertTrue(navigation.takePendingVoice(for: "primary"))
+
+        voiceAvailable = false
+        _ = try await TalkToJazIntent().perform()
+        await system.openPendingAction()
+        XCTAssertEqual(navigation.route, .bot("primary"))
+        XCTAssertFalse(navigation.takePendingVoice(for: "primary"))
+    }
+
+    func testConversationShortcutAndLiveActivityOpenBotsAndChatsInVoice() async throws {
+        for kind in ["bot", "chat"] {
+            var intent = TalkToConversationIntent()
+            intent.target = ConversationEntity(id: "selected", title: "Selected", kind: kind)
+            _ = try await intent.perform()
+            await system.openPendingAction()
+            XCTAssertEqual(navigation.route, kind == "bot" ? .bot("selected") : .session("selected"))
+            XCTAssertTrue(navigation.takePendingVoice(for: "selected"))
+
+            let activity = ConversationActivity(
+                conversationID: "selected", title: "Selected", kind: kind,
+                mode: "voice", installationID: system.currentInstallationID
+            )
+            let url = try XCTUnwrap(activity.url)
+            await system.open(url)
+            XCTAssertEqual(navigation.route, kind == "bot" ? .bot("selected") : .session("selected"))
+            XCTAssertTrue(navigation.takePendingVoice(for: "selected"))
+        }
+        let stale = ConversationActivity(
+            conversationID: "wrong", title: "Old server", kind: "chat",
+            mode: "voice", installationID: "another-installation"
+        )
+        await system.open(try XCTUnwrap(stale.url))
+        XCTAssertNotEqual(navigation.route, .session("wrong"))
+        XCTAssertTrue(system.error.contains("different server"))
+    }
+
+    func testNotificationsOpenTheCorrectConversationAndRepliesUseTheRealAPI() async throws {
+        for kind in ["bot", "chat"] {
+            let notification = try makeNotification(kind: kind)
+            await system.receive(notification)
+            XCTAssertEqual(navigation.route, kind == "bot" ? .bot("conversation") : .session("conversation"))
+        }
+        await system.receive(try makeNotification(reply: "Go ahead"))
+        let message = try XCTUnwrap(requests.last(where: { $0.url?.path == "/v1/sessions/conversation/agent/input" }))
+        XCTAssertEqual(message.httpMethod, "POST")
+        let messageJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: message.bodyData()) as? [String: String])
+        XCTAssertEqual(messageJSON["message"], "Go ahead")
+
+        await system.receive(try makeNotification(requestID: "question-1", reply: "Use the second supplier"))
+        let answer = try XCTUnwrap(requests.last(where: { $0.url?.path == "/v1/sessions/conversation/interactive-response" }))
+        let answerJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: answer.bodyData()) as? [String: String])
+        XCTAssertEqual(answerJSON["request_id"], "question-1")
+        XCTAssertEqual(answerJSON["text"], "Use the second supplier")
+        await system.receive(try makeNotification(kind: "group", reply: "Ask the team"))
+        let group = try XCTUnwrap(requests.last(where: { $0.url?.path == "/v1/bots/conversation/messages" }))
+        let groupJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: group.bodyData()) as? [String: Any])
+        XCTAssertEqual(groupJSON["text"] as? String, "Ask the team")
+    }
+
+    func testFailedReplyIsSavedAndAnotherServersNotificationCannotSend() async throws {
+        preferences.setDraft("Existing draft", for: "conversation")
+        rejectReplies = true
+        await system.receive(try makeNotification(reply: "Keep my reply"))
+        XCTAssertEqual(preferences.draft(for: "conversation"), "Existing draft\n\nKeep my reply")
+        XCTAssertTrue(system.error.contains("saved"))
+
+        requests = []
+        let stale = try XCTUnwrap(ConversationNotification(userInfo: [
+            "session_id": "conversation", "kind": "chat", "installation_id": "different"
+        ], reply: "Never send this"))
+        await system.receive(stale)
+        XCTAssertFalse(requests.contains { $0.httpMethod == "POST" })
+    }
+
+    func testReplyRecoveryKeepsTheOriginalServerAndPreservesDrafts() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "NotificationReplyOutboxTests.\(UUID().uuidString)"))
+        let preferences = AppPreferences(defaults: defaults)
+        preferences.setDraft("Original draft", for: "conversation")
+        let outbox = NotificationReplyOutbox(defaults: defaults)
+        _ = outbox.begin(server: "https://first.invalid", sessionID: "conversation", text: "Unsent reply")
+        outbox.recover(server: "https://first.invalid", preferences: preferences)
+        XCTAssertEqual(preferences.draft(for: "conversation"), "Original draft", "A reply still being sent must not reappear as a draft")
+        let restarted = NotificationReplyOutbox(defaults: defaults)
+        restarted.recover(server: "https://other.invalid", preferences: preferences)
+        XCTAssertEqual(preferences.draft(for: "conversation"), "Original draft")
+        restarted.recover(server: "https://first.invalid", preferences: preferences)
+        XCTAssertEqual(preferences.draft(for: "conversation"), "Original draft\n\nUnsent reply")
+        restarted.recover(server: "https://first.invalid", preferences: preferences)
+        XCTAssertEqual(preferences.draft(for: "conversation"), "Original draft\n\nUnsent reply")
+    }
+
+    func testNativeLiveActivitySwitchUpdatesTheSavedPreference() async throws {
+        system.notificationsEnabled = false
+        let controller = UIHostingController(rootView: SystemSettingsView().environment(system).preferredColorScheme(.dark))
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 402, height: 874)
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        var switches: [UISwitch] = []
+        for _ in 0..<40 where switches.count < 2 {
+            try await Task.sleep(for: .milliseconds(50))
+            switches = descendants(controller.view).compactMap { $0 as? UISwitch }
+        }
+        XCTAssertEqual(switches.count, 2)
+        let enabledSwitches = switches.filter(\.isOn)
+        XCTAssertEqual(enabledSwitches.count, 1, "Notifications are off and Live Activities are on in this fixture")
+        let progressSwitch = try XCTUnwrap(enabledSwitches.first)
+        XCTAssertTrue(progressSwitch.isOn)
+        progressSwitch.setOn(false, animated: false)
+        progressSwitch.sendActions(for: .valueChanged)
+        for _ in 0..<20 where system.progressEnabled {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertFalse(system.progressEnabled)
+        if let output = ProcessInfo.processInfo.environment["JAZ_SYSTEM_SCREENSHOT"] {
+            let renderer = UIGraphicsImageRenderer(bounds: window.bounds)
+            let snapshot = renderer.image { _ in
+                window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+            }
+            try XCTUnwrap(snapshot.pngData()).write(to: URL(fileURLWithPath: output))
+        }
+    }
+
+    private func descendants(_ root: UIView) -> [UIView] {
+        [root] + root.subviews.flatMap(descendants)
+    }
+
+    private func makeNotification(kind: String = "chat", requestID: String? = nil, reply: String? = nil) throws -> ConversationNotification {
+        var payload: [String: Any] = [
+            "session_id": "conversation", "kind": kind, "installation_id": system.currentInstallationID
+        ]
+        payload["request_id"] = requestID
+        return try XCTUnwrap(ConversationNotification(userInfo: payload, reply: reply))
+    }
+}

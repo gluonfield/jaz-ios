@@ -207,6 +207,11 @@ struct ChatView: View {
         .onChange(of: navigation.messageFocusRequests[sessionID]?.token) { _, _ in
             consumePendingMessageFocus()
         }
+        .onChange(of: navigation.voiceRequestVersion) { _, _ in
+            if navigation.takePendingVoice(for: sessionID), voiceAvailable {
+                voiceMode = true
+            }
+        }
         .onDisappear {
             streams.disconnectEvents(for: sessionID)
         }

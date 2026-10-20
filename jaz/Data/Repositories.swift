@@ -63,7 +63,7 @@ protocol SessionRepository {
 }
 
 final class RemoteSessionRepository: SessionRepository {
-    private let client: APIClient
+    let client: APIClient
 
     var baseURL: String { client.baseURL }
 

@@ -37,6 +37,7 @@ final class NavigationStore {
 
     var messageFocusRequests: [String: PendingMessageFocus] = [:]
     private var pendingVoiceSessions: Set<String> = []
+    private(set) var voiceRequestVersion = 0
     private var pendingNamingBots: Set<String> = []
     private let defaults: UserDefaults
     private static let homeKey = "homeScreen"
@@ -56,6 +57,7 @@ final class NavigationStore {
     func selectSession(_ id: String, voice: Bool = false, messageSeq: Int? = nil) {
         if voice {
             pendingVoiceSessions.insert(id)
+            voiceRequestVersion += 1
         }
         if let messageSeq {
             messageFocusRequests[id] = PendingMessageFocus(seq: messageSeq)
@@ -80,7 +82,11 @@ final class NavigationStore {
     }
 
     /// Opens a bot's chat; a bot just created opens on its name first.
-    func showBot(_ id: String, naming: Bool = false) {
+    func showBot(_ id: String, naming: Bool = false, voice: Bool = false) {
+        if voice {
+            pendingVoiceSessions.insert(id)
+            voiceRequestVersion += 1
+        }
         if naming {
             pendingNamingBots.insert(id)
         }

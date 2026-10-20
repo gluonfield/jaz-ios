@@ -35,7 +35,8 @@ private struct VoiceModeCover: ViewModifier {
 
 struct VoiceModeView: View {
     @Environment(ConnectionStore.self) private var connection
-    @Environment(\.scenePhase) private var scenePhase
+    @Environment(SessionStore.self) private var sessions
+    @Environment(SystemIntegrationStore.self) private var system
     @State private var voice: LiveVoiceSession?
     @State private var setupError = ""
     @State private var closing = false
@@ -67,17 +68,16 @@ struct VoiceModeView: View {
                 return
             }
             let session = repository.makeLiveVoiceSession(sessionID: sessionID)
+            let conversation = sessions.details[sessionID]?.session
+            session.activity.title = bot?.name ?? conversation?.title ?? conversation?.slug ?? "Jaz"
+            session.activity.kind = bot == nil ? "chat" : "bot"
+            session.activity.installationID = system.currentInstallationID
             voice = session
             session.start()
         }
         .onChange(of: voice?.phase) { _, phase in
             if closing && (phase == .off || phase == .error) {
                 onExit()
-            }
-        }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .background {
-                close()
             }
         }
         .onDisappear {

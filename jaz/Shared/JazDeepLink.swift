@@ -2,11 +2,11 @@ import Foundation
 
 enum JazDeepLink: Hashable, Sendable {
     case newChat(projectPath: String?)
-    case session(id: String, messageSeq: Int?)
+    case session(id: String, messageSeq: Int?, voice: Bool = false)
     case allThreads
     case app(serverID: String, tool: String)
     case bots
-    case bot(id: String)
+    case bot(id: String, voice: Bool = false)
 
     static func parse(_ url: URL) -> JazDeepLink? {
         // A bot mention in chat links to `bot:<id>`.
@@ -38,7 +38,8 @@ enum JazDeepLink: Hashable, Sendable {
                 .first { $0.name == "message" || $0.name == "messageSeq" }?
                 .value
                 .flatMap(Int.init)
-            return .session(id: sessionID, messageSeq: messageSeq)
+            let voice = components.queryItems?.contains { $0.name == "voice" && $0.value == "1" } == true
+            return .session(id: sessionID, messageSeq: messageSeq, voice: voice)
         }
 
         // jaz://apps/{serverID}/{tool}, the desktop's /apps/$serverId/$tool route.
@@ -49,7 +50,8 @@ enum JazDeepLink: Hashable, Sendable {
         // jaz://bots and jaz://bots/{id}, the desktop's /bots/$botId route.
         if host == "bots" {
             guard let id = pathParts.first, !id.isEmpty else { return .bots }
-            return .bot(id: id)
+            let voice = components.queryItems?.contains { $0.name == "voice" && $0.value == "1" } == true
+            return .bot(id: id, voice: voice)
         }
 
         return nil
@@ -61,16 +63,16 @@ extension NavigationStore {
         switch deepLink {
         case let .newChat(projectPath):
             showNewChat(projectPath: projectPath)
-        case let .session(id, messageSeq):
-            selectSession(id, messageSeq: messageSeq)
+        case let .session(id, messageSeq, voice):
+            selectSession(id, voice: voice, messageSeq: messageSeq)
         case .allThreads:
             showAllThreads()
         case let .app(serverID, tool):
             route = .app(serverID: serverID, tool: tool)
         case .bots:
             showHome(.bots)
-        case let .bot(id):
-            showBot(id)
+        case let .bot(id, voice):
+            showBot(id, voice: voice)
         }
     }
 }

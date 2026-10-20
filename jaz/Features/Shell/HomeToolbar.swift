@@ -60,6 +60,7 @@ private struct HomeMenu: View {
     @Environment(NavigationStore.self) private var navigation
 
     @State private var showArchivedThreads = false
+    @State private var showSystemSettings = false
 
     var body: some View {
         Menu {
@@ -85,6 +86,12 @@ private struct HomeMenu: View {
 
             Divider()
 
+            Button {
+                showSystemSettings = true
+            } label: {
+                Label("Notifications & Controls", systemImage: "bell")
+            }
+
             Button(role: .destructive) {
                 services.signOut()
             } label: {
@@ -96,6 +103,9 @@ private struct HomeMenu: View {
         .accessibilityLabel("Open menu")
         .sheet(isPresented: $showArchivedThreads) {
             ArchivedThreadsSheet()
+        }
+        .sheet(isPresented: $showSystemSettings) {
+            SystemSettingsView()
         }
     }
 

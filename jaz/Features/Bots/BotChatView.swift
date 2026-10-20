@@ -78,6 +78,7 @@ struct BotChatView: View {
             streams.subscribeEvents(for: botID, afterSeq: sessionStore.details[botID]?.resumeSeq)
             await bots.markSeen(botID)
             await loadUntilConversation()
+            consumePendingVoice()
         }
         // Live events keep the bot's threads current while the chat is open;
         // after time away its page may hold none of them, so they load again.
@@ -95,8 +96,17 @@ struct BotChatView: View {
             guard unread == true else { return }
             Task { await bots.markSeen(botID) }
         }
+        .onChange(of: navigation.voiceRequestVersion) { _, _ in
+            consumePendingVoice()
+        }
         .onDisappear {
             streams.disconnectEvents(for: botID)
+        }
+    }
+
+    private func consumePendingVoice() {
+        if navigation.takePendingVoice(for: botID), bot?.isGroup != true {
+            voiceMode = true
         }
     }
 

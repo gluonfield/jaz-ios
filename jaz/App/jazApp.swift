@@ -2,7 +2,9 @@ import SwiftUI
 
 @main
 struct jazApp: App {
+    @UIApplicationDelegateAdaptor(SystemAppDelegate.self) private var appDelegate
     @State private var services = AppServices()
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
@@ -20,17 +22,47 @@ struct jazApp: App {
                 .environment(services.streams)
                 .environment(services.bots)
                 .environment(services.preferences)
+                .environment(services.system)
                 .tint(JazTheme.primary)
                 .font(JazFont.ui(15))
                 .preferredColorScheme(.dark)
                 .onOpenURL { url in
-                    handleOpenURL(url)
+                    Task { await services.system.open(url) }
+                }
+                .task(id: services.connection.status == .connected) {
+                    guard services.connection.status == .connected else { return }
+                    await services.system.activate()
+                }
+                .task(id: services.system.progress) {
+                    await services.system.syncProgress()
+                }
+                .onChange(of: scenePhase) { _, phase in
+                    SystemVisibility.conversationID = phase == .active ? visibleConversationID : nil
+                    if phase == .active {
+                        Task {
+                            await services.system.activate()
+                            await services.system.syncProgress()
+                        }
+                    }
+                }
+                .onChange(of: services.navigation.route) { _, _ in
+                    SystemVisibility.conversationID = scenePhase == .active ? visibleConversationID : nil
+                }
+                .onReceive(NotificationCenter.default.publisher(for: SystemActionStore.requested)) { _ in
+                    Task { await services.system.openPendingAction() }
+                }
+                .onReceive(NotificationCenter.default.publisher(for: .jazPushRegistrationFailed)) { notification in
+                    if let message = notification.object as? String {
+                        services.system.registrationFailed(message)
+                    }
                 }
         }
     }
 
-    private func handleOpenURL(_ url: URL) {
-        guard let deepLink = JazDeepLink.parse(url) else { return }
-        services.navigation.open(deepLink)
+    private var visibleConversationID: String? {
+        switch services.navigation.route {
+        case let .session(id), let .bot(id): id
+        default: nil
+        }
     }
 }
