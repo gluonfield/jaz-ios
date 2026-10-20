@@ -30,9 +30,7 @@ struct SystemSettingsView: View {
                     Toggle("Live Activities", isOn: $system.progressEnabled)
                         .accessibilityIdentifier("system-live-activities")
                         .onChange(of: system.progressEnabled) { _, _ in
-                            Task {
-                                await system.syncProgress()
-                            }
+                            system.syncProgress()
                         }
                 } footer: {
                     Text("Follow work in bots and chats on the Lock Screen and Dynamic Island.")

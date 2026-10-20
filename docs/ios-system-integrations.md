@@ -7,6 +7,7 @@
 - [x] Implement Dynamic Island and Lock Screen progress for bots and chats, with server push updates.
 - [x] Implement background voice for bots and chats using WebKit's audio background mode.
 - [x] Build, run the full verification suites and complete the thermo-nuclear self-review.
+- [x] Complete the explicitly requested follow-up thermo-nuclear review and verify its fixes.
 - [ ] Configure the operator's APNs signing key and exercise live Apple delivery.
 - [ ] Complete physical iPhone Action Button, locked-screen microphone and AirPods acceptance.
 
@@ -27,7 +28,7 @@ Use Notifications & Controls in the home menu. Assign Talk to Jaz in iPhone Sett
 
 ## Verification
 
-The full signed simulator suite passes: 201 tests, zero failures and zero skips, including real microphone capture and a local WebRTC peer. Simulator monitoring recorded no visible Simulator windows or focus takeover. The native settings switches were exercised and the rendered screen inspected. App Intents metadata is exported for the app and extension. A separate unsigned iPhone build passes compilation; this establishes compilation only.
+The full signed simulator suite passes: 204 tests, zero failures and zero skips, including real microphone capture, a local WebRTC peer and actual ActivityKit stale-state reuse and cleanup. Simulator monitoring recorded no visible Simulator windows or focus takeover. The native settings switches were exercised and the rendered screen inspected. App Intents metadata is exported for the app and extension. A separate unsigned iPhone build passes compilation; this establishes compilation only.
 
 The server's full backend suite, vet and 339 frontend tests pass. See its push-delivery document for backend verification and local transport controls.
 
@@ -36,3 +37,14 @@ The thermo-nuclear self-review kept WebKit as the audio owner, used Apple's Open
 Live APNs credentials and physical-device acceptance remain open. Simulator media tests establish connected media and lifecycle cleanup; they do not establish locked physical-iPhone capture, AirPods routing or a physical Action Button press. No release or shared backend restart is included.
 
 Local verification artifacts are ignored under runs/system-integrations/.
+
+## Follow-Up Review
+
+Augustinas explicitly requested the thermo-nuclear review on 2026-10-20. Fixed findings:
+
+- Serialise notification activation and sign-out cleanup so a late request cannot undo a newer setting or registration. Repeated callbacks for an unchanged Apple token do not enqueue another activation.
+- Include installation identity in saved Shortcut entity IDs and links. Resolving the same conversation ID from another server is refused.
+- Reconcile Live Activities synchronously, keep each registration's client and observer together, reuse stale activities, and retain pending close tasks until cleanup finishes. Cancel token observers independently of ActivityKit ending; cleanup must not join a token stream that can remain pending.
+- Set an initial stale date so missing server updates become visible, and allow a failed initial token registration to retry on the next reconciliation.
+
+The native regression fixture completes its real connection handshake before testing and drains system cleanup before invalidating its transport. Final evidence is native-full-thermo.xcresult; 126 screen samples recorded zero Simulator windows or focus takeover. APNs signing and physical-phone acceptance retain their open status above.

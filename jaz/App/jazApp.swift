@@ -34,14 +34,14 @@ struct jazApp: App {
                     await services.system.activate()
                 }
                 .task(id: services.system.progress) {
-                    await services.system.syncProgress()
+                    services.system.syncProgress()
                 }
                 .onChange(of: scenePhase) { _, phase in
                     SystemVisibility.conversationID = phase == .active ? visibleConversationID : nil
                     if phase == .active {
                         Task {
                             await services.system.activate()
-                            await services.system.syncProgress()
+                            services.system.syncProgress()
                         }
                     }
                 }

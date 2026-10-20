@@ -5,9 +5,14 @@ nonisolated struct ConversationEntity: AppEntity, Codable {
     static let typeDisplayRepresentation = TypeDisplayRepresentation(name: "Conversation")
     static let defaultQuery = ConversationQuery()
 
-    var id: String
+    var conversationID: String
     var title: String
     var kind: String
+    var installationID: String
+
+    var id: String {
+        "\(installationID):\(conversationID)"
+    }
 
     var displayRepresentation: DisplayRepresentation {
         DisplayRepresentation(title: "\(title)", subtitle: kind == "bot" ? "Bot" : "Chat")
@@ -48,8 +53,11 @@ nonisolated enum SystemActionStore {
         var components = URLComponents()
         components.scheme = "jaz"
         components.host = conversation.map { $0.kind == "bot" ? "bots" : "sessions" } ?? "assistant"
-        components.path = conversation.map { "/\($0.id)" } ?? ""
+        components.path = conversation.map { "/\($0.conversationID)" } ?? ""
         components.queryItems = [URLQueryItem(name: "voice", value: voice ? "1" : "0")]
+        if let conversation {
+            components.queryItems?.append(URLQueryItem(name: "installation", value: conversation.installationID))
+        }
         defaults.set(components.string, forKey: "pendingAction")
         NotificationCenter.default.post(name: requested, object: nil)
     }

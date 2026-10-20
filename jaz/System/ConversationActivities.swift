@@ -7,50 +7,51 @@ nonisolated struct ConversationProgress: Equatable {
     var kind: String
     var status: String
     var detail: String
+
+    var isOngoing: Bool {
+        status == "working" || status == "waiting"
+    }
 }
 
 @MainActor
 final class ConversationActivities {
-    private var tokenTasks: [String: Task<Void, Never>] = [:]
-    private var registeredClients: [String: APIClient] = [:]
-    private var scope: String?
+    private struct Registration {
+        var activity: Activity<ConversationActivity>
+        var client: APIClient
+        var task: Task<Void, Never>?
+    }
 
-    func reconcile(_ conversations: [ConversationProgress], client: APIClient, installationID: String, environment: String, enabled: Bool) async {
-        if let scope, scope != client.baseURL {
-            await reset().value
-        }
-        guard !Task.isCancelled else {
-            return
-        }
-        scope = client.baseURL
+    private var registrations: [String: Registration] = [:]
+    private var endings: [String: Task<Void, Never>] = [:]
+
+    func reconcile(_ conversations: [ConversationProgress], client: APIClient, installationID: String, environment: String, enabled: Bool) {
         guard enabled, ActivityAuthorizationInfo().areActivitiesEnabled else {
-            await reset().value
+            _ = reset()
             return
+        }
+        for registration in Array(registrations.values) where registration.activity.activityState == .ended || registration.activity.activityState == .dismissed {
+            end(registration.activity)
         }
         for activity in Activity<ConversationActivity>.activities where activity.attributes.mode == "work" && activity.attributes.installationID != installationID {
-            await activity.end(nil, dismissalPolicy: .immediate)
+            end(activity)
         }
         let existing = Activity<ConversationActivity>.activities.filter {
-            $0.attributes.mode == "work" && $0.attributes.installationID == installationID && $0.activityState == .active
+            $0.attributes.mode == "work" && $0.attributes.installationID == installationID && endings[$0.id] == nil && ($0.activityState == .active || $0.activityState == .stale)
         }
         let byID = Dictionary(conversations.map { ($0.id, $0) }, uniquingKeysWith: { _, next in next })
-        for activity in existing {
-            guard !Task.isCancelled, scope == client.baseURL else {
-                return
+        for conversation in byID.values {
+            let matches = existing.filter { $0.attributes.conversationID == conversation.id }
+            for duplicate in matches.dropFirst() {
+                end(duplicate)
             }
-            guard let conversation = byID[activity.attributes.conversationID] else {
+            guard conversation.isOngoing else {
+                if let activity = matches.first {
+                    end(activity, content: ActivityContent(state: state(conversation), staleDate: nil), dismissalPolicy: .after(Date().addingTimeInterval(60)))
+                }
                 continue
             }
-            await update(activity, conversation: conversation)
-            if conversation.status == "working" || conversation.status == "waiting" {
+            if let activity = matches.first {
                 watch(activity, client: client, environment: environment)
-            }
-        }
-        for conversation in conversations where conversation.status == "working" || conversation.status == "waiting" {
-            guard !Task.isCancelled, scope == client.baseURL else {
-                return
-            }
-            guard !existing.contains(where: { $0.attributes.conversationID == conversation.id }) else {
                 continue
             }
             do {
@@ -63,7 +64,7 @@ final class ConversationActivities {
                 )
                 let activity = try Activity.request(
                     attributes: attributes,
-                    content: ActivityContent(state: state(conversation), staleDate: nil),
+                    content: ActivityContent(state: state(conversation), staleDate: Date().addingTimeInterval(180)),
                     pushType: .token
                 )
                 watch(activity, client: client, environment: environment)
@@ -75,18 +76,17 @@ final class ConversationActivities {
     }
 
     func reset() -> Task<Void, Never> {
-        for task in tokenTasks.values {
-            task.cancel()
+        let tracked = registrations.values.map(\.activity)
+        let untracked = Activity<ConversationActivity>.activities.filter {
+            $0.attributes.mode == "work" && registrations[$0.id] == nil
         }
-        tokenTasks.removeAll()
-        let ending = Activity<ConversationActivity>.activities.filter { $0.attributes.mode == "work" }
-        let clients = registeredClients
-        registeredClients = [:]
-        scope = nil
+        for activity in tracked + untracked {
+            end(activity)
+        }
+        let pending = Array(endings.values)
         return Task {
-            for activity in ending {
-                await activity.end(nil, dismissalPolicy: .immediate)
-                try? await clients[activity.id]?.send("/v1/mobile/activities/\(activity.id)", method: "DELETE", body: Optional<String>.none)
+            for task in pending {
+                await task.value
             }
         }
     }
@@ -95,31 +95,36 @@ final class ConversationActivities {
         .init(status: conversation.status, detail: conversation.detail)
     }
 
-    private func update(_ activity: Activity<ConversationActivity>, conversation: ConversationProgress) async {
-        let content = ActivityContent(state: state(conversation), staleDate: nil)
-        if conversation.status == "working" || conversation.status == "waiting" {
+    private func end(_ activity: Activity<ConversationActivity>, content: ActivityContent<ConversationActivity.ContentState>? = nil, dismissalPolicy: ActivityUIDismissalPolicy = .immediate) {
+        guard endings[activity.id] == nil else {
             return
-        } else {
-            tokenTasks.removeValue(forKey: activity.id)?.cancel()
-            await activity.end(content, dismissalPolicy: .after(Date().addingTimeInterval(60)))
-            let client = registeredClients.removeValue(forKey: activity.id)
-            try? await client?.send("/v1/mobile/activities/\(activity.id)", method: "DELETE", body: Optional<String>.none)
+        }
+        let registration = registrations.removeValue(forKey: activity.id)
+        registration?.task?.cancel()
+        endings[activity.id] = Task {
+            defer { endings[activity.id] = nil }
+            await activity.end(content, dismissalPolicy: dismissalPolicy)
+            try? await registration?.client.send("/v1/mobile/activities/\(activity.id)", method: "DELETE", body: Optional<String>.none)
         }
     }
 
     private func watch(_ activity: Activity<ConversationActivity>, client: APIClient, environment: String) {
-        guard tokenTasks[activity.id] == nil else {
+        guard registrations[activity.id]?.task == nil else {
             return
         }
-        registeredClients[activity.id] = client
-        tokenTasks[activity.id] = Task {
+        let task = Task { [weak self] in
+            defer {
+                if !Task.isCancelled {
+                    self?.registrations[activity.id]?.task = nil
+                }
+            }
             struct Registration: Encodable {
                 var token: String
                 var environment: String
                 var session_id: String
             }
             @MainActor func register(_ token: Data) async -> Bool {
-                guard !Task.isCancelled, scope == client.baseURL else {
+                guard !Task.isCancelled else {
                     return false
                 }
                 let registration = Registration(
@@ -144,15 +149,15 @@ final class ConversationActivities {
                 }
                 return false
             }
-            if let token = activity.pushToken {
-                _ = await register(token)
+            if let token = activity.pushToken, !(await register(token)) {
+                return
             }
             for await token in activity.pushTokenUpdates {
                 if !(await register(token)) {
                     break
                 }
             }
-            tokenTasks[activity.id] = nil
         }
+        registrations[activity.id] = Registration(activity: activity, client: client, task: task)
     }
 }

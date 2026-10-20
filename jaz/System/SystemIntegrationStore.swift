@@ -15,7 +15,7 @@ final class SystemIntegrationStore {
     private let replyOutbox: NotificationReplyOutbox
     private let activities = ConversationActivities()
     private var generation = UUID()
-    private var activationID: UUID?
+    private var activationTask: Task<Void, Never>?
     private var actionID = UUID()
 
     private(set) var notificationStatus: UNAuthorizationStatus = .notDetermined
@@ -43,9 +43,9 @@ final class SystemIntegrationStore {
         replyOutbox = NotificationReplyOutbox(defaults: defaults)
         notificationsEnabled = defaults.object(forKey: "jaz.notificationsEnabled") as? Bool ?? true
         progressEnabled = defaults.object(forKey: "jaz.progressEnabled") as? Bool ?? true
-        SystemAppDelegate.receiveToken = { [weak self] token in
+        SystemAppDelegate.receiveToken = { [weak self] _ in
             Task {
-                await self?.register(token: token)
+                await self?.activate()
             }
         }
         SystemAppDelegate.receiveNotification = { [weak self] notification in
@@ -58,17 +58,23 @@ final class SystemIntegrationStore {
     }
 
     func activate() async {
-        guard activationID == nil, let client else {
+        guard let client else {
             return
         }
-        let activation = UUID()
-        activationID = activation
         let operation = generation
-        defer {
-            if activationID == activation {
-                activationID = nil
+        let previous = activationTask
+        let task = Task {
+            await previous?.value
+            guard operation == generation, self.client?.baseURL == client.baseURL else {
+                return
             }
+            await activate(client: client, operation: operation)
         }
+        activationTask = task
+        await task.value
+    }
+
+    private func activate(client: APIClient, operation: UUID) async {
         error = ""
         let center = UNUserNotificationCenter.current()
         notificationStatus = await center.notificationSettings().authorizationStatus
@@ -87,10 +93,13 @@ final class SystemIntegrationStore {
         if notificationsEnabled && (notificationStatus == .authorized || notificationStatus == .provisional) {
             UIApplication.shared.registerForRemoteNotifications()
             if let token = SystemAppDelegate.token {
-                await register(token: token)
+                await register(token: token, client: client, operation: operation)
             }
-        } else if !notificationsEnabled {
+        } else {
             try? await client.send("/v1/mobile/push", method: "DELETE", body: Optional<String>.none)
+        }
+        guard operation == generation, self.client?.baseURL == client.baseURL else {
+            return
         }
         do {
             struct Status: Decodable {
@@ -116,18 +125,19 @@ final class SystemIntegrationStore {
         await openPendingAction()
     }
 
-    func syncProgress() async {
+    func syncProgress() {
         guard let client else {
             return
         }
+        let installation = installationID(for: client)
         let catalog = bots.bots.filter { !$0.isGroup }.map {
-            ConversationEntity(id: $0.id, title: $0.name, kind: "bot")
+            ConversationEntity(conversationID: $0.id, title: $0.name, kind: "bot", installationID: installation)
         } + chatSessions.filter { $0.archived != true }.map {
-            ConversationEntity(id: $0.id, title: $0.title ?? $0.slug, kind: "chat")
+            ConversationEntity(conversationID: $0.id, title: $0.title ?? $0.slug, kind: "chat", installationID: installation)
         }
         SystemActionStore.conversations = catalog
         JazShortcuts.updateAppShortcutParameters()
-        await activities.reconcile(progress, client: client, installationID: installationID(for: client), environment: Self.environment, enabled: progressEnabled)
+        activities.reconcile(progress, client: client, installationID: installation, environment: Self.environment, enabled: progressEnabled)
     }
 
     var progress: [ConversationProgress] {
@@ -172,10 +182,10 @@ final class SystemIntegrationStore {
         actionID = operation
         if let installation = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "installation" })?.value,
            installation != installationID(for: client) {
-            error = "This activity belongs to a different server."
+            error = "This conversation belongs to a different server."
             return
         }
-        if url.host?.lowercased() == "assistant" {
+        if url.scheme?.lowercased() == "jaz", url.host?.lowercased() == "assistant" {
             let response: BotsResponse? = try? await client.get("/v1/bots")
             guard actionID == operation, self.client?.baseURL == client.baseURL else {
                 return
@@ -217,10 +227,11 @@ final class SystemIntegrationStore {
     func reset() {
         generation = UUID()
         actionID = UUID()
-        activationID = nil
         let previousClient = client
+        let previous = activationTask
         let ending = activities.reset()
-        Task {
+        activationTask = Task {
+            await previous?.value
             try? await previousClient?.send("/v1/mobile/push", method: "DELETE", body: Optional<String>.none)
             await ending.value
         }
@@ -250,10 +261,7 @@ final class SystemIntegrationStore {
         client.map { installationID(for: $0) } ?? ""
     }
 
-    private func register(token: String) async {
-        guard notificationsEnabled, let client else {
-            return
-        }
+    private func register(token: String, client: APIClient, operation: UUID) async {
         struct Registration: Encodable {
             var token: String
             var environment: String
@@ -264,7 +272,9 @@ final class SystemIntegrationStore {
                 token: token, environment: Self.environment, installation_id: installationID(for: client)
             ))
         } catch {
-            self.error = error.localizedDescription
+            if operation == generation, self.client?.baseURL == client.baseURL {
+                self.error = error.localizedDescription
+            }
         }
     }
 

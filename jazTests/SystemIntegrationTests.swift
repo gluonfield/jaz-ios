@@ -1,4 +1,5 @@
 import AppIntents
+import ActivityKit
 import SwiftUI
 import XCTest
 @testable import jaz
@@ -18,7 +19,6 @@ final class SystemIntegrationTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "SystemIntegrationTests.\(UUID().uuidString)"))
         let settings = BackendSettings(defaults: defaults)
         let url = "https://\(UUID().uuidString.lowercased()).systems.invalid"
-        settings.setBaseURL(url)
         settings.setToken("fixture", for: url)
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [StubBackendURLProtocol.self]
@@ -44,6 +44,8 @@ final class SystemIntegrationTests: XCTestCase {
             }
         }
         connection = ConnectionStore(settings: settings, identity: DeviceIdentity(), session: transport)
+        let connectionError = await connection.connect(rawURL: url)
+        XCTAssertNil(connectionError)
         navigation = NavigationStore(defaults: defaults)
         preferences = AppPreferences(defaults: defaults)
         let sessions = SessionStore(connection: connection, cache: InMemoryThreadCache())
@@ -55,6 +57,9 @@ final class SystemIntegrationTests: XCTestCase {
     }
 
     override func tearDown() async throws {
+        system.notificationsEnabled = false
+        system.reset()
+        await system.activate()
         connection.signOut()
         transport.invalidateAndCancel()
         StubBackendURLProtocol.handler = nil
@@ -79,7 +84,7 @@ final class SystemIntegrationTests: XCTestCase {
     func testConversationShortcutAndLiveActivityOpenBotsAndChatsInVoice() async throws {
         for kind in ["bot", "chat"] {
             var intent = TalkToConversationIntent()
-            intent.target = ConversationEntity(id: "selected", title: "Selected", kind: kind)
+            intent.target = ConversationEntity(conversationID: "selected", title: "Selected", kind: kind, installationID: system.currentInstallationID)
             _ = try await intent.perform()
             await system.openPendingAction()
             XCTAssertEqual(navigation.route, kind == "bot" ? .bot("selected") : .session("selected"))
@@ -101,6 +106,77 @@ final class SystemIntegrationTests: XCTestCase {
         await system.open(try XCTUnwrap(stale.url))
         XCTAssertNotEqual(navigation.route, .session("wrong"))
         XCTAssertTrue(system.error.contains("different server"))
+    }
+
+    func testSavedConversationShortcutsCannotOpenOnAnotherServer() async throws {
+        let original = ConversationEntity(conversationID: "same-id", title: "Original", kind: "bot", installationID: "old-server")
+        SystemActionStore.conversations = [ConversationEntity(conversationID: "same-id", title: "Another server", kind: "bot", installationID: system.currentInstallationID)]
+        let resolved = try await ConversationQuery().entities(for: [original.id])
+        XCTAssertTrue(resolved.isEmpty, "A saved Shortcut must not resolve the same conversation ID from another server")
+        var intent = TalkToConversationIntent()
+        intent.target = original
+        _ = try await intent.perform()
+        await system.openPendingAction()
+        XCTAssertNil(navigation.route)
+        XCTAssertTrue(system.error.contains("different server"))
+    }
+
+    func testConcurrentActivationAndSignOutCleanupAreOrdered() async throws {
+        system.notificationsEnabled = false
+        let previous = try XCTUnwrap(StubBackendURLProtocol.handler)
+        let entered = expectation(description: "First push request is in flight")
+        var release: CheckedContinuation<Void, Never>?
+        var pushRequests: [String] = []
+        StubBackendURLProtocol.handler = { request in
+            if request.url?.path == "/v1/mobile/push" {
+                pushRequests.append(request.httpMethod ?? "")
+                if pushRequests.count == 1 {
+                    await withCheckedContinuation { continuation in
+                        release = continuation
+                        entered.fulfill()
+                    }
+                }
+            }
+            return try await previous(request)
+        }
+        let first = Task {
+            await system.activate()
+        }
+        await fulfillment(of: [entered], timeout: 5)
+        system.reset()
+        let next = Task {
+            await system.activate()
+        }
+        release?.resume()
+        await first.value
+        await next.value
+        XCTAssertEqual(pushRequests, ["DELETE", "DELETE", "DELETE", "GET"], "Sign-out must follow the old request and precede activation on the new connection")
+    }
+
+    func testStaleActivityIsReusedAndCanBeEnded() async throws {
+        let installation = system.currentInstallationID
+        let sessionID = UUID().uuidString
+        let attributes = ConversationActivity(conversationID: sessionID, title: "Research", kind: "chat", mode: "work", installationID: installation)
+        let content = ActivityContent(state: ConversationActivity.ContentState(status: "working", detail: "Working"), staleDate: Date().addingTimeInterval(-60))
+        let activity = try Activity.request(attributes: attributes, content: content, pushType: .token)
+        let activities = ConversationActivities()
+        defer { _ = activities.reset() }
+        for _ in 0..<100 where activity.activityState != .stale {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(activity.activityState, .stale)
+        let client = APIClient(baseURL: connection.baseURL, token: "fixture", session: transport)
+        var progress = ConversationProgress(id: sessionID, title: "Research", kind: "chat", status: "working", detail: "Working")
+        activities.reconcile([progress, progress], client: client, installationID: installation, environment: "development", enabled: true)
+        XCTAssertEqual(Activity<ConversationActivity>.activities.filter { $0.attributes.conversationID == sessionID }.map(\.id), [activity.id])
+        progress.status = "finished"
+        progress.detail = "Finished"
+        activities.reconcile([progress], client: client, installationID: installation, environment: "development", enabled: true)
+        for _ in 0..<100 where activity.activityState != .ended {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(activity.activityState, .ended)
+        await activities.reset().value
     }
 
     func testNotificationsOpenTheCorrectConversationAndRepliesUseTheRealAPI() async throws {

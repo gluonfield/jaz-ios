@@ -49,8 +49,11 @@ final class SystemAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificati
 
     func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
         let token = deviceToken.map { String(format: "%02x", $0) }.joined()
+        let changed = Self.token != token
         Self.token = token
-        Self.receiveToken?(token)
+        if changed {
+            Self.receiveToken?(token)
+        }
     }
 
     func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
