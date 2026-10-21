@@ -137,6 +137,7 @@ struct JazSession: Codable, Identifiable, Hashable, Sendable {
     var usage: Usage?
     var queuedMessages: [QueuedMessage]?
     var createdAt: String
+    var completedAt: String?
     var updatedAt: String
     var lastAttentionAt: String
     /// What created the thread, such as a bot; empty for interactive chat.
@@ -160,6 +161,7 @@ struct JazSession: Codable, Identifiable, Hashable, Sendable {
         case usage
         case queuedMessages = "queued_messages"
         case createdAt = "created_at"
+        case completedAt = "completed_at"
         case updatedAt = "updated_at"
         case lastAttentionAt = "last_attention_at"
         case sourceType = "source_type"

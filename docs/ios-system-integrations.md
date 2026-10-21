@@ -4,7 +4,7 @@
 
 - [x] Implement notifications for bot messages, chat replies and questions, including inline replies and opening the correct conversation.
 - [x] Implement the Action Button: primary bot voice when configured, otherwise its chat; selectable bot/chat voice in Shortcuts.
-- [x] Implement Dynamic Island and Lock Screen progress for bots and chats, with server push updates.
+- [x] Implement Live Activities for bots and chats; apply the 2026-10-21 correction below to limit their visibility.
 - [x] Implement background voice for bots and chats using WebKit's audio background mode.
 - [x] Build, run the full verification suites and complete the thermo-nuclear self-review.
 - [x] Complete the explicitly requested follow-up thermo-nuclear review and verify its fixes.
@@ -21,16 +21,16 @@ Approved by Augustinas on 2026-10-20. The iOS client and paired Jaz server parti
 | --- | --- |
 | Open a chat to read or respond | Native notifications open the right bot/chat, support inline replies and retain unsent replies for their original server |
 | Open Jaz and select voice | Talk to Jaz is an Action Button/Control Center/Lock Screen control; Talk to Conversation selects a bot or chat in Shortcuts |
-| Open Jaz to follow work | Live Activities show working, waiting, completion, errors and stale updates; tapping returns to the conversation |
+| Persistent work indicators occupy Dynamic Island | Active voice stays visible; newly completed bot/chat work briefly appears while Jaz is open |
 | Voice ends on app background | The existing WebKit connection stays mounted with background audio and a voice Live Activity |
 
 Use Notifications & Controls in the home menu. Assign Talk to Jaz in iPhone Settings. Apple push configuration is documented in the paired server's docs/ios-push-delivery.md.
 
 ## Verification
 
-The full signed simulator suite passes: 204 tests, zero failures and zero skips, including real microphone capture, a local WebRTC peer and actual ActivityKit stale-state reuse and cleanup. Simulator monitoring recorded no visible Simulator windows or focus takeover. The native settings switches were exercised and the rendered screen inspected. App Intents metadata is exported for the app and extension. A separate unsigned iPhone build passes compilation; this establishes compilation only.
+The current full signed simulator suite passes: 206 tests, zero failures and zero skips, including real microphone capture, a local WebRTC peer, API/store completion delivery and native ActivityKit expiry/legacy cleanup. Simulator monitoring recorded no visible Simulator windows or focus takeover. The native settings switches were exercised and the rendered screen inspected. App Intents metadata is exported for the app and extension. A separate unsigned iPhone build passes compilation; this establishes compilation only.
 
-The server's full backend suite, vet and 339 frontend tests pass. See its push-delivery document for backend verification and local transport controls.
+The 2026-10-20 server verification passed the full backend suite, vet and 339 frontend tests; this correction changes only the iOS client. See its push-delivery document for backend verification and local transport controls.
 
 The thermo-nuclear self-review kept WebKit as the audio owner, used Apple's OpenIntent/foreground contract for the control, separated activity, notification, intent and reply-journal responsibilities, and protected late replies and activity links against server switching. It removed an unused background capability and duplicate notification policy checks.
 
@@ -38,7 +38,7 @@ Live APNs credentials and physical-device acceptance remain open. Simulator medi
 
 Local verification artifacts are ignored under runs/system-integrations/.
 
-## Follow-Up Review
+## Follow-Up Review — 2026-10-20
 
 Augustinas explicitly requested the thermo-nuclear review on 2026-10-20. Fixed findings:
 
@@ -48,3 +48,19 @@ Augustinas explicitly requested the thermo-nuclear review on 2026-10-20. Fixed f
 - Set an initial stale date so missing server updates become visible, and allow a failed initial token registration to retry on the next reconciliation.
 
 The native regression fixture completes its real connection handshake before testing and drains system cleanup before invalidating its transport. Final evidence is native-full-thermo.xcresult; 126 screen samples recorded zero Simulator windows or focus takeover. APNs signing and physical-phone acceptance retain their open status above.
+
+## Quiet Dynamic Island — 2026-10-21
+
+- [x] Remove persistent work, waiting and stale-network indicators.
+- [x] Preserve active voice activities and their conversation links.
+- [x] Show a fresh bot/chat completion for at most ten seconds, with immediate dismissal on app exit, locking or user dismissal through ActivityKit's transient style.
+- [x] End legacy work activities on startup, including while disconnected.
+- [x] Run the full native suite and review the final change.
+
+Completion uses the server's saved `completed_at` value. Opening Jaz, unchanged idle state and repeated refreshes do not announce old completions. When several conversations finish together, the latest completion takes the island; active voice has priority. This client no longer registers activity push tokens or runs background work progress. Normal background notifications retain the existing APNs setup requirement; completion islands are foreground notices. Push-to-start completion islands are outside this change.
+
+Thermo-nuclear review: remove the token-observer/retry/ongoing-progress layer entirely, retain one ten-second completion timer, and use native transient dismissal so suspension cannot leave a completion pinned. Voice remains with its existing owner. No backend change or additional dependency is needed.
+
+Final correction verification: `native-full-final.xcresult` passes all 206 tests with zero failures/skips. Native completion expiry passes for bots and chats, old/stale work is removed, active voice survives cleanup, and saved API timestamps reach ActivityKit through the production stores. An isolated compiler-overlay control extending the completion timer to sixty seconds fails the automatic-dismissal assertions for both conversation kinds. The production source was never mutated by the control and the final build uses normal compiler flags. The full-run screen monitor recorded 214 samples with no Simulator windows or focus takeover. The updated monochrome settings screen was rendered and inspected. Evidence is ignored under `runs/activity-visibility/`.
+
+Review findings resolved: remove unused progress detail state with the ongoing-token layer; clear legacy work before connecting; send legacy deregistration only through its matching installation; preserve voice ownership and wait for native ended/dismissed state in lifecycle tests. Final review found no remaining structural blockers.

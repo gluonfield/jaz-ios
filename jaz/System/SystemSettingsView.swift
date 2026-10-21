@@ -33,7 +33,7 @@ struct SystemSettingsView: View {
                             system.syncProgress()
                         }
                 } footer: {
-                    Text("Follow work in bots and chats on the Lock Screen and Dynamic Island.")
+                    Text("Briefly show completed work in bots and chats.")
                 }
                 Section("Action Button") {
                     Text("In iPhone Settings, assign Talk to Jaz to the Action Button. It starts voice with your primary bot, or opens its chat when voice is unavailable.")

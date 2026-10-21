@@ -33,13 +33,13 @@ struct JazConversationActivity: Widget {
                     Text(context.attributes.title)
                         .font(.headline)
                         .lineLimit(1)
-                    Text(context.isStale ? "Updates paused" : context.state.detail)
+                    Text(context.state.detail)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
                 }
                 Spacer(minLength: 0)
-                if context.state.status == "working" && !context.isStale {
+                if context.state.status == "working" {
                     ProgressView()
                         .tint(.primary)
                 }
@@ -61,7 +61,7 @@ struct JazConversationActivity: Widget {
                         .lineLimit(1)
                 }
                 DynamicIslandExpandedRegion(.bottom) {
-                    Text(context.isStale ? "Updates paused" : context.state.detail)
+                    Text(context.state.detail)
                         .font(.subheadline)
                         .lineLimit(2)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -69,7 +69,7 @@ struct JazConversationActivity: Widget {
             } compactLeading: {
                 Image(systemName: symbol(context))
             } compactTrailing: {
-                if context.state.status == "working" && !context.isStale {
+                if context.state.status == "working" {
                     ProgressView()
                         .tint(.white)
                 } else {
@@ -84,9 +84,6 @@ struct JazConversationActivity: Widget {
     }
 
     private func symbol(_ context: ActivityViewContext<ConversationActivity>) -> String {
-        if context.isStale {
-            return "wifi.slash"
-        }
         return switch context.state.status {
         case "listening": "waveform"
         case "muted": "mic.slash"

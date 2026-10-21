@@ -137,7 +137,7 @@ final class SystemIntegrationStore {
         }
         SystemActionStore.conversations = catalog
         JazShortcuts.updateAppShortcutParameters()
-        activities.reconcile(progress, client: client, installationID: installation, environment: Self.environment, enabled: progressEnabled)
+        activities.reconcile(progress, client: client, installationID: installation, enabled: progressEnabled)
     }
 
     var progress: [ConversationProgress] {
@@ -145,13 +145,13 @@ final class SystemIntegrationStore {
             ConversationProgress(
                 id: $0.id, title: $0.name, kind: "bot",
                 status: $0.waiting == true ? "waiting" : $0.isWorking ? "working" : $0.status == "error" ? "error" : "finished",
-                detail: $0.waiting == true ? "Needs your answer" : $0.isWorking ? "Working" : $0.status == "error" ? "Work stopped" : "Finished"
+                completedAt: $0.completedAt
             )
         } + chatSessions.map {
             ConversationProgress(
                 id: $0.id, title: $0.title ?? $0.slug, kind: "chat",
                 status: $0.status == "running" ? "working" : $0.status == "interrupted" ? "waiting" : $0.status == "error" ? "error" : "finished",
-                detail: $0.status == "running" ? "Working" : $0.status == "interrupted" ? "Work paused" : $0.status == "error" ? "Work stopped" : "Finished"
+                completedAt: $0.completedAt
             )
         }
     }

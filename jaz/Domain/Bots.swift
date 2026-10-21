@@ -17,6 +17,7 @@ nonisolated struct Bot: Codable, Identifiable, Hashable, Sendable {
     var preview: String?
     /// Absent from servers that predate it.
     var createdAt: String?
+    var completedAt: String?
     var updatedAt: String
     var agent: String?
     var model: String?
@@ -40,6 +41,7 @@ nonisolated struct Bot: Codable, Identifiable, Hashable, Sendable {
         case status
         case preview
         case createdAt = "created_at"
+        case completedAt = "completed_at"
         case updatedAt = "updated_at"
         case agent
         case model
