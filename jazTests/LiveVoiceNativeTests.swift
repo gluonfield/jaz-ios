@@ -7,6 +7,40 @@ import XCTest
 
 @MainActor
 final class LiveVoiceNativeTests: XCTestCase {
+    func testConnectUsesTheNativeSessionIdentity() async throws {
+        for sessionID in ["prime-thread", "other-bot-thread"] {
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.protocolClasses = [VoiceURLProtocol.self]
+            let transport = URLSession(configuration: configuration)
+            let client = APIClient(baseURL: "https://voice.invalid", token: "fixture", session: transport)
+            let session = LiveVoiceSession(client: client, sessionID: sessionID)
+            defer {
+                session.dispose()
+                transport.invalidateAndCancel()
+            }
+            let connected = expectation(description: "Connect reached the backend for \(sessionID)")
+            VoiceURLProtocol.handler = { request in
+                XCTAssertEqual(request.url?.path, "/v1/voice/connect")
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer fixture")
+                let body = try JSONSerialization.jsonObject(with: VoiceURLProtocol.body(request)) as? [String: Any]
+                XCTAssertEqual(body?["session_id"] as? String, sessionID)
+                XCTAssertEqual(body?["sdp"] as? String, "v=0\r\noffer")
+                XCTAssertEqual(body?["context"] as? String, "Thread: Prime")
+                connected.fulfill()
+                return (201, Data("{}".utf8))
+            }
+            var payload = ["sdp": "v=0\r\noffer", "context": "Thread: Prime"]
+            if sessionID == "other-bot-thread" {
+                payload["session_id"] = "other-thread"
+            }
+            session.receive([
+                "type": "request", "id": UUID().uuidString, "operation": "connect",
+                "body": payload,
+            ])
+            await fulfillment(of: [connected], timeout: 3)
+        }
+    }
+
     func testEndingBeforeTransportStartsCompletesImmediately() {
         let session = LiveVoiceSession(client: APIClient(baseURL: "https://voice.invalid", token: ""), sessionID: UUID().uuidString)
         session.receive(["type": "state", "value": ["phase": "connecting"]])

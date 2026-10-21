@@ -283,7 +283,11 @@ final class LiveVoiceSession {
                 let result: LiveVoiceJSON
                 switch operation {
                 case "connect":
-                    result = try await client.post("/v1/voice/connect", body: LiveVoiceJSON.decode(body))
+                    guard var payload = body as? [String: Any] else {
+                        throw APIError.invalidResponse
+                    }
+                    payload["session_id"] = sessionID
+                    result = try await client.post("/v1/voice/connect", body: LiveVoiceJSON.decode(payload))
                 case "snapshot":
                     result = try await client.get("/v1/sessions/\(sessionID)/messages?turns=32")
                 case "input":
