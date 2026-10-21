@@ -75,9 +75,6 @@
   function sendVoiceTask(_sessionID, message, contexts, signal) {
     return request("input", { message, contexts }, signal);
   }
-  function answerVoiceQuestion(body) {
-    return request("answer", body);
-  }
   function saveVoiceDiagnostics(records) {
     return request("diagnostics", records);
   }
@@ -92,16 +89,6 @@
   }
 
   // jaz/Features/Voice/Web/protocol.js
-  function voiceQuestionAnswer(text) {
-    try {
-      const value = JSON.parse(text ?? "");
-      if (value?.type === "answer_question" && typeof value.request_id === "string" && typeof value.question_id === "string" && typeof value.answer === "string" && value.request_id && value.question_id && value.answer.trim()) {
-        return { request_id: value.request_id, question_id: value.question_id, answer: value.answer.trim() };
-      }
-    } catch {
-      return;
-    }
-  }
   function decodeVoiceEvent(data) {
     const event = JSON.parse(data);
     switch (event.type) {
@@ -111,10 +98,14 @@
         return { type: "closed" };
       case "input_transcript.added":
       case "output_transcript.added":
-        return { type: "transcript", role: event.type === "input_transcript.added" ? "user" : "assistant", text: event.item?.text ?? "", turnBased: true };
+        return { type: "transcript", role: event.type === "input_transcript.added" ? "user" : "assistant", text: event.item?.text ?? "", turnBased: true, ...event.item?.user_bidi_turn_id ? { userTurnId: event.item.user_bidi_turn_id } : {} };
+      case "turn.created":
+        if (event.turn?.id && (event.turn.role === "user" || event.turn.role === "assistant"))
+          return { type: "turn_started", role: event.turn.role, userTurnId: event.turn.id };
+        return;
       case "turn.done":
         if (event.turn?.role === "user" || event.turn?.role === "assistant")
-          return { type: "transcript_done", role: event.turn.role, text: event.turn.transcript ?? "" };
+          return { type: "transcript_done", role: event.turn.role, text: event.turn.transcript ?? "", ...event.turn.id ? { userTurnId: event.turn.id } : {} };
         return;
       case "session.input_transcript.delta":
       case "session.output_transcript.delta":
@@ -125,6 +116,7 @@
         return {
           type: "delegation",
           id: event.item.id,
+          turnBased: true,
           ...event.item.user_bidi_turn_id ? { userTurnId: event.item.user_bidi_turn_id } : {},
           text: event.item.content?.filter((part) => part.type === "input_text").map((part) => part.text ?? "").join(`
 `)
@@ -628,6 +620,36 @@ Pending question: ${JSON.stringify({ request_id: permission.id, questions: permi
     return ["completed", "failed", "cancelled", "superseded"].includes(update.state);
   }
 
+  // jaz/Features/Voice/Web/question.js
+  function voiceQuestion(snapshot) {
+    const events = voiceThreadEvents(snapshot);
+    const asked = events.findLast((event) => event.type === "permission_request" && event.permission?.questions?.length);
+    if (!asked?.permission) {
+      return;
+    }
+    const question = asked.permission;
+    const later = events.filter((event) => (event.seq ?? 0) > (asked.seq ?? 0));
+    const response = later.findLast((event) => event.type === "permission_response" && event.permission?.id === question.id);
+    if (response?.permission?.status === "selected" || response?.permission?.origin === "user_input") {
+      return;
+    }
+    if (later.some((event) => event.acp?.origin === "user_stop")) {
+      return;
+    }
+    if (snapshot.messages.some((message) => message.role === "user" && (question.after_message_seq === undefined ? Date.parse(message.created_at) > Date.parse(asked.at) : message.seq > question.after_message_seq))) {
+      return;
+    }
+    return {
+      id: question.id,
+      text: [
+        "Unanswered conversational question (reference only). Interpret the raw user message in context; this is no approval or instruction to resume work.",
+        JSON.stringify({ request_id: question.id, session_id: question.session_id ?? snapshot.session.id, turn_started_at: question.turn_started_at, questions: question.questions, status: response?.permission?.status ?? question.status, cancellation_origin: response ? response.permission?.origin ?? "unknown" : undefined }),
+        voiceChatContext(snapshot)
+      ].join(`
+`)
+    };
+  }
+
   // jaz/Features/Voice/Web/taskStream.js
   class VoiceTaskStream {
     source;
@@ -665,11 +687,11 @@ Pending question: ${JSON.stringify({ request_id: permission.id, questions: permi
         if (this.stopped || !this.snapshot || event.session_id !== this.snapshot.session.id || event.acp?.id && event.acp.id !== event.session_id) {
           return;
         }
-        if (event.type === "session" || event.type === "assistant" || event.permission) {
+        if (event.type === "session" || event.type === "assistant") {
           this.refresh();
           return;
         }
-        if (!event.type.startsWith("acp") && !event.room_message) {
+        if (!event.type.startsWith("acp") && !event.room_message && !event.permission) {
           return;
         }
         this.apply(this.snapshot, event);
@@ -687,8 +709,8 @@ Pending question: ${JSON.stringify({ request_id: permission.id, questions: permi
       this.tasks.push(task);
       this.refresh();
     }
-    hasQuestion(requestId, questionId) {
-      return this.snapshot?.acp_permissions?.some((permission) => permission.id === requestId && permission.status === "pending" && permission.questions?.some((question) => question.id === questionId)) ?? false;
+    question() {
+      return this.snapshot && voiceQuestion(this.snapshot);
     }
     refresh() {
       this.dirty = true;
@@ -738,7 +760,13 @@ Pending question: ${JSON.stringify({ request_id: permission.id, questions: permi
       snapshot.latest_event_seq = Math.max(snapshot.latest_event_seq, event.seq ?? 0);
       snapshot.acp_state = event.acp?.state ?? snapshot.acp_state;
       snapshot.acp_permissions = event.acp?.permissions ?? snapshot.acp_permissions;
-      snapshot.acp_tool_calls = event.acp?.tool_calls ?? snapshot.acp_tool_calls;
+      const permission = event.permission;
+      if (permission) {
+        snapshot.acp_permissions = (snapshot.acp_permissions ?? []).filter((existing) => existing.id !== permission.id);
+        if (permission.status === "pending") {
+          snapshot.acp_permissions.push(permission);
+        }
+      }
     }
     deliver(tasks) {
       const snapshot = this.snapshot;
@@ -752,7 +780,7 @@ Pending question: ${JSON.stringify({ request_id: permission.id, questions: permi
         const finished = taskFinished(update);
         const chunks = update.state === "failed" || update.state === "cancelled" ? [] : voiceReplyChunks(task, snapshot, update.state === "completed");
         for (const chunk of chunks) {
-          this.append(chunk.text, true, task.id, chunk.seq);
+          this.append(chunk.text, true, task.delegationId, chunk.seq);
         }
         const progress = `${update.state}:${update.text}`;
         if (progress !== task.progress) {
@@ -760,7 +788,7 @@ Pending question: ${JSON.stringify({ request_id: permission.id, questions: permi
           const hasOutput = Boolean(task.output?.size);
           const speak = update.state === "approval" || update.state === "failed" || update.state === "cancelled" || update.state === "waiting" && !hasOutput || update.state === "completed" && !hasOutput;
           const text = update.state === "completed" && hasOutput ? "Agent work completed." : `Agent task ${update.state}: ${update.text.slice(0, 12000)}`;
-          this.append(text, speak, task.id);
+          this.append(text, speak, task.delegationId);
         }
         if (finished) {
           if (update.state === "completed") {
@@ -772,7 +800,7 @@ Pending question: ${JSON.stringify({ request_id: permission.id, questions: permi
       }
       if (!this.tasks.length && snapshot.session.source_type === "bot" && this.completedTask) {
         for (const chunk of voiceReplyChunks(this.completedTask, snapshot)) {
-          this.append(chunk.text, true, this.completedTask.id, chunk.seq);
+          this.append(chunk.text, true, this.completedTask.delegationId, chunk.seq);
         }
       }
       if (!this.tasks.length && !voiceAgentRunning(snapshot)) {
@@ -860,6 +888,71 @@ Pending question: ${JSON.stringify({ request_id: permission.id, questions: permi
         text: delegation.text || lines.findLast((turn) => turn.role === "user")?.text.trim() || "Please handle the latest spoken request.",
         context: history
       };
+    }
+  }
+
+  // jaz/Features/Voice/Web/admission.js
+  class VoiceAdmission {
+    recorder;
+    question;
+    submit;
+    turns = new Map;
+    consumed = new Set;
+    activeId;
+    constructor(recorder, question, submit) {
+      this.recorder = recorder;
+      this.question = question;
+      this.submit = submit;
+    }
+    begin(id) {
+      this.activeId = id;
+      return this.capture(id);
+    }
+    capture(id) {
+      let turn = this.turns.get(id);
+      if (!turn) {
+        const question = this.question();
+        turn = { task: { id, callId: this.recorder.callId }, question: question && !this.consumed.has(question.id) ? question : undefined };
+        this.turns.set(id, turn);
+      }
+      return turn;
+    }
+    transcript(event, messageId) {
+      if (event.role !== "user") {
+        return;
+      }
+      const id = event.userTurnId ?? this.activeId ?? messageId;
+      const turn = this.capture(id);
+      if (event.type === "transcript_done") {
+        turn.final = event.text;
+        this.admit(turn);
+        if (this.activeId === id) {
+          this.activeId = undefined;
+        }
+      }
+    }
+    delegate(event, providerDelegation = true) {
+      const turn = this.capture(event.userTurnId ?? event.id);
+      if (providerDelegation) {
+        turn.task.delegationId ??= event.id;
+      }
+      turn.delegation = event;
+      this.admit(turn);
+    }
+    admit(turn) {
+      if (turn.submitted || !turn.question && !turn.delegation || turn.question && turn.final === undefined && (!turn.delegation || turn.delegation.turnBased)) {
+        return;
+      }
+      const request2 = this.recorder.request({ ...turn.delegation, type: "delegation", id: turn.task.id, ...turn.question && turn.final !== undefined ? { text: turn.final } : {} });
+      if (!request2) {
+        return;
+      }
+      turn.submitted = true;
+      if (turn.question) {
+        this.consumed.add(turn.question.id);
+      }
+      this.submit(turn.task, request2.text, [turn.question?.text, request2.context || `User: ${request2.text}`].filter(Boolean).join(`
+`));
     }
   }
 
@@ -961,15 +1054,9 @@ Pending question: ${JSON.stringify({ request_id: permission.id, questions: permi
       const started = performance.now();
       const trace = (stage, detail) => this.diagnostics.append({ id: crypto.randomUUID(), call_id: recorder.callId, stage, at: new Date().toISOString(), elapsed_ms: performance.now() - started, ...detail });
       const transcripts = new Set;
-      const seen = new Set;
-      const pending = new Map;
-      const clientRequests = new Set;
-      const append = (text, speak, id, sourceSeq) => connection.append(text, speak, clientRequests.has(id) ? undefined : id, sourceSeq);
+      const append = (text, speak, id, sourceSeq) => connection.append(text, speak, id, sourceSeq);
       let submit = Promise.resolve();
-      let undeliveredContext = "";
       let followError = "";
-      let latestUser;
-      const answered = new Set;
       const stream = new VoiceTaskStream({
         read: () => getSessionMessagesPage(this.sessionId, { turns: 32 }, abort.signal),
         subscribe: (after, onEvent, onConnection) => openSessionEvents(this.sessionId, after, onEvent, onConnection)
@@ -983,85 +1070,50 @@ Pending question: ${JSON.stringify({ request_id: permission.id, questions: permi
         stream.stop();
       };
       this.update({ ...initialVoiceState, phase: "connecting" });
-      const delegate = (event) => {
-        const turnId = event.userTurnId ?? event.id;
-        if (seen.has(turnId)) {
-          return;
-        }
-        const user = latestUser;
-        const answer = voiceQuestionAnswer(event.text);
-        const answerKey = answer && user && `${answer.request_id}:${answer.question_id}:${user.id}`;
-        if (answerKey && answered.has(answerKey)) {
-          seen.add(turnId);
-          return;
-        }
-        const request2 = recorder.request(answer ? { ...event, text: answer.answer } : event);
-        if (!request2) {
-          pending.set(turnId, event);
-          return;
-        }
-        pending.delete(turnId);
-        seen.add(turnId);
-        if (answerKey) {
-          answered.add(answerKey);
-        }
+      const admission = new VoiceAdmission(recorder, () => stream.question(), (task, text, context) => {
         submit = submit.then(async () => {
           if (abort.signal.aborted) {
             return;
           }
-          undeliveredContext = [undeliveredContext, request2.context || `User: ${request2.text}`].filter(Boolean).join(`
-`);
-          trace("admission_start", { request_id: event.id, user_turn_id: event.userTurnId, detail: answer ? "question answer" : "agent input" });
-          if (answer && stream.hasQuestion(answer.request_id, answer.question_id)) {
+          trace("admission_start", { request_id: task.id, user_turn_id: task.id, detail: "agent input" });
+          const contexts = [{ type: "voice", id: task.callId, request_id: task.id, text: context }];
+          for (let attempt = 0;; attempt++) {
             try {
-              await answerVoiceQuestion({ request_id: answer.request_id, answers: { [answer.question_id]: { answers: [answer.answer] } } });
-              undeliveredContext = "";
-              trace("question_answered", { request_id: event.id, detail: answer.request_id });
-              append(`User answered the agent's question: ${JSON.stringify(answer.answer)}. The agent can now continue.`, false);
-              await stream.refresh();
-              return;
+              await sendVoiceTask(this.sessionId, text, contexts, abort.signal);
+              break;
             } catch (error) {
-              if (error.status !== 400) {
+              if (attempt || abort.signal.aborted || error instanceof Error && "status" in error && Number(error.status) < 500) {
                 throw error;
               }
-              await stream.refresh();
-              if (stream.hasQuestion(answer.request_id, answer.question_id)) {
-                throw error;
-              }
-              trace("question_stale", { request_id: event.id, detail: answer.request_id });
             }
           }
-          const contexts = [{ type: "voice", id: recorder.callId, request_id: event.id, text: undeliveredContext }];
-          const task = { id: event.id, callId: recorder.callId };
-          await sendVoiceTask(this.sessionId, request2.text, contexts, abort.signal);
-          trace("admitted", { request_id: event.id, user_turn_id: event.userTurnId });
-          undeliveredContext = "";
+          trace("admitted", { request_id: task.id, user_turn_id: task.id });
           if (abort.signal.aborted) {
             return;
           }
           this.update({ error: "", working: true });
-          append(`Agent request accepted: ${JSON.stringify({ request: request2.text, status: "running" })}`, false, event.id);
+          append(`Agent request accepted: ${JSON.stringify({ request: text, status: "admitted" })}`, false, task.delegationId);
           stream.follow(task);
         }).catch((error) => {
           if (abort.signal.aborted) {
             return;
           }
-          append(`The agent request failed: ${error.message}`, true, event.id);
+          append(`Could not confirm agent input: ${error.message}`, true, task.delegationId);
           this.update({ error: error.message });
         });
-      };
+      });
       this.sendText = (text) => {
         if (abort.signal.aborted || this.state.phase !== "listening" || !text.trim()) {
           return false;
         }
         const message = recorder.acceptText(text.trim());
-        latestUser = message;
         if (message) {
           post({ type: "transcript", value: message, final: true });
         }
         const id = crypto.randomUUID();
-        clientRequests.add(id);
-        delegate({ type: "delegation", id, text: text.trim() });
+        admission.begin(id);
+        admission.transcript({ type: "transcript_done", role: "user", text: text.trim(), userTurnId: id }, message.id);
+        admission.delegate({ type: "delegation", id, userTurnId: id, text: text.trim() }, false);
         return true;
       };
       let connection;
@@ -1088,10 +1140,8 @@ Pending question: ${JSON.stringify({ request_id: permission.id, questions: permi
               if (event.type === "transcript_done") {
                 trace("transcript_final", { event_id: message.id, detail: message.role });
               }
+              admission.transcript(event, message.id);
               post({ type: "transcript", value: message, final: event.type === "transcript_done" });
-              if (message.role === "user") {
-                latestUser = message;
-              }
             }
           }
           if (abort.signal.aborted) {
@@ -1103,14 +1153,12 @@ Pending question: ${JSON.stringify({ request_id: permission.id, questions: permi
               stream.start();
               break;
             }
-            case "transcript":
-            case "transcript_done":
-              for (const delegation of pending.values()) {
-                delegate(delegation);
-              }
+            case "turn_started":
+              if (event.role === "user")
+                admission.begin(event.userTurnId);
               break;
             case "delegation":
-              delegate(event);
+              admission.delegate(event);
               break;
           }
         }, trace);

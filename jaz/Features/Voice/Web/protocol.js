@@ -1,13 +1,3 @@
-export function voiceQuestionAnswer(text) {
-  try {
-    const value = JSON.parse(text ?? "");
-    if (value?.type === "answer_question" && typeof value.request_id === "string" && typeof value.question_id === "string" && typeof value.answer === "string" && value.request_id && value.question_id && value.answer.trim()) {
-      return { request_id: value.request_id, question_id: value.question_id, answer: value.answer.trim() };
-    }
-  } catch {
-    return;
-  }
-}
 export function decodeVoiceEvent(data) {
   const event = JSON.parse(data);
   switch (event.type) {
@@ -17,10 +7,14 @@ export function decodeVoiceEvent(data) {
       return { type: "closed" };
     case "input_transcript.added":
     case "output_transcript.added":
-      return { type: "transcript", role: event.type === "input_transcript.added" ? "user" : "assistant", text: event.item?.text ?? "", turnBased: true };
+      return { type: "transcript", role: event.type === "input_transcript.added" ? "user" : "assistant", text: event.item?.text ?? "", turnBased: true, ...event.item?.user_bidi_turn_id ? { userTurnId: event.item.user_bidi_turn_id } : {} };
+    case "turn.created":
+      if (event.turn?.id && (event.turn.role === "user" || event.turn.role === "assistant"))
+        return { type: "turn_started", role: event.turn.role, userTurnId: event.turn.id };
+      return;
     case "turn.done":
       if (event.turn?.role === "user" || event.turn?.role === "assistant")
-        return { type: "transcript_done", role: event.turn.role, text: event.turn.transcript ?? "" };
+        return { type: "transcript_done", role: event.turn.role, text: event.turn.transcript ?? "", ...event.turn.id ? { userTurnId: event.turn.id } : {} };
       return;
     case "session.input_transcript.delta":
     case "session.output_transcript.delta":
@@ -31,6 +25,7 @@ export function decodeVoiceEvent(data) {
       return {
         type: "delegation",
         id: event.item.id,
+        turnBased: true,
         ...event.item.user_bidi_turn_id ? { userTurnId: event.item.user_bidi_turn_id } : {},
         text: event.item.content?.filter((part) => part.type === "input_text").map((part) => part.text ?? "").join(`
 `)

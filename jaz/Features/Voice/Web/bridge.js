@@ -72,10 +72,6 @@ export function sendVoiceTask(_sessionID, message, contexts, signal) {
   return request('input', { message, contexts }, signal)
 }
 
-export function answerVoiceQuestion(body) {
-  return request('answer', body)
-}
-
 export function saveVoiceDiagnostics(records) {
   return request('diagnostics', records)
 }
