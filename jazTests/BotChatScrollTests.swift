@@ -47,6 +47,7 @@ final class BotChatScrollTests: XCTestCase {
                     var events = json["events"] as? [[String: Any]] ?? []
                     events.append(["seq": botChatEvents + 1, "session_id": botChatID, "type": "room_message", "at": Date().ISO8601Format(), "room_message": ["speaker": "user", "name": "You", "text": savedUser]])
                     json["events"] = events
+                    json["latest_event_seq"] = botChatEvents + 1
                 } else {
                     json["messages"] = [["seq": 1, "role": "user", "content": savedUser, "created_at": Date().ISO8601Format(), "blocks": []]]
                 }

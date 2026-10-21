@@ -64,10 +64,7 @@ struct BotChatLogView: View {
             }
             ForEach(shown) { entry in
                 BotChatEntryView(entry: entry, bot: bot, onOpenURL: onOpenURL, onOpenRoutines: onOpenRoutines)
-                    .arriving(
-                        entry.sending ? .sent : .received,
-                        when: entry.date.map { $0 > openedAt } == true && (entry.sending || !entry.isFromUser)
-                    )
+                    .arriving(entry, after: openedAt)
                     .id(entry.id)
                     .background(BotChatHistoryMarker(anchor: historyAnchor))
             }
@@ -348,8 +345,16 @@ private struct Arrival: ViewModifier {
 }
 
 private extension View {
-    func arriving(_ entrance: Arrival.Kind, when arrives: Bool) -> some View {
-        modifier(Arrival(arrives ? entrance : .none))
+    func arriving(_ entry: BotChatEntry, after openedAt: Date) -> some View {
+        let entrance: Arrival.Kind
+        if let sentAt = entry.localSentAt {
+            entrance = sentAt > openedAt ? .sent : .none
+        } else if !entry.isFromUser, let date = entry.date, date > openedAt {
+            entrance = .received
+        } else {
+            entrance = .none
+        }
+        return modifier(Arrival(entrance))
     }
 }
 

@@ -90,14 +90,14 @@ struct BotChatEntry: Identifiable, Hashable, Sendable {
     /// Consecutive messages from one speaker form a run; a time mark ends it.
     var startsRun = true
     var endsRun = true
-    /// A message the person just sent, which rises in from the composer;
-    /// the copy its thread keeps takes over the entry.
-    var sending = false
+    /// The local send time drives the entrance, independently of the saved
+    /// message's date and the position of a post whose files still upload.
+    var localSentAt: Date?
 
     /// A message the person sent, shown as the chat will show it once its
     /// thread has it.
     static func sent(id: String, at date: Date, text: String, attachments: [MessageAttachmentItem]) -> BotChatEntry {
-        BotChatEntry(id: id, date: date, content: .user(text: text, attachments: attachments), sending: true)
+        BotChatEntry(id: id, date: date, content: .user(text: text, attachments: attachments), localSentAt: date)
     }
 
     var isFromUser: Bool {
@@ -244,14 +244,14 @@ enum BotChatBuilder {
                 let sent = takenOver[id].flatMap { sentByID[$0] }
                 entries.append(BotChatEntry(
                     id: sent?.id ?? id,
-                    date: sent?.date ?? date,
+                    date: date,
                     content: .user(
                         text: userText(message),
                         attachments: message.blocks
                             .filter { $0.type == "attachment" }
                             .map(MessageAttachmentItem.init(block:))
                     ),
-                    sending: sent != nil
+                    localSentAt: sent?.localSentAt
                 ))
                 turnActivity = nil
             case let .event(event):
@@ -264,7 +264,7 @@ enum BotChatBuilder {
                         ? .user(text: room.text, attachments: (room.attachments ?? []).map(MessageAttachmentItem.init(attachment:)))
                         : .bot(botID: room.botID, name: room.name, text: room.text)
                     let sent = takenOver[key].flatMap { sentByID[$0] }
-                    entries.append(BotChatEntry(id: sent?.id ?? key, date: sent?.date ?? date, content: content, sending: sent != nil))
+                    entries.append(BotChatEntry(id: sent?.id ?? key, date: date, content: content, localSentAt: sent?.localSentAt))
                 } else if let activity = event.botActivity {
                     let shown: BotChatActivity? = switch activity.kind {
                     case .messageSent: .messaged(activity.label)
@@ -332,7 +332,9 @@ enum BotChatBuilder {
             let attachments = post.uploaded?.map(MessageAttachmentItem.init(attachment:)) ?? post.attachments.map { upload in
                 MessageAttachmentItem(live: LiveAttachment(id: upload.id, name: upload.name, mimeType: upload.mimeType, size: upload.size, uploading: true))
             }
-            entries.append(.sent(id: post.entryID, at: max(post.sentAt, latest ?? post.sentAt), text: post.text, attachments: attachments))
+            var entry = BotChatEntry.sent(id: post.entryID, at: post.sentAt, text: post.text, attachments: attachments)
+            entry.date = max(post.sentAt, latest ?? post.sentAt)
+            entries.append(entry)
         }
         return entries
     }
