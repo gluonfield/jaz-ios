@@ -1,3 +1,13 @@
+export function voiceQuestionAnswer(text) {
+  try {
+    const value = JSON.parse(text ?? "");
+    if (value?.type === "answer_question" && typeof value.request_id === "string" && typeof value.question_id === "string" && typeof value.answer === "string" && value.request_id && value.question_id && value.answer.trim()) {
+      return { request_id: value.request_id, question_id: value.question_id, answer: value.answer.trim() };
+    }
+  } catch {
+    return;
+  }
+}
 export function decodeVoiceEvent(data) {
   const event = JSON.parse(data);
   switch (event.type) {
@@ -21,6 +31,7 @@ export function decodeVoiceEvent(data) {
       return {
         type: "delegation",
         id: event.item.id,
+        ...event.item.user_bidi_turn_id ? { userTurnId: event.item.user_bidi_turn_id } : {},
         text: event.item.content?.filter((part) => part.type === "input_text").map((part) => part.text ?? "").join(`
 `)
       };
@@ -37,7 +48,8 @@ export function voiceContextEvents(provider, text, speak, delegationId) {
   return utf8Chunks(text, 480).map((chunk) => provider === "openai" ? {
     type: delegationId ? "delegation.context.append" : "session.context.append",
     ...delegationId ? { delegation_item_id: delegationId } : {},
-    ...speak ? { channel: "speakable" } : {},
+    event_id: crypto.randomUUID(),
+    channel: speak ? "speakable" : "commentary",
     content: [{ type: "input_text", text: chunk }]
   } : {
     type: speak ? "session.commentary.append" : "session.thinking.append",

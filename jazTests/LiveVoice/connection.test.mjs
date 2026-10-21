@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from 'bun:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { VoiceSession } from '../../jaz/Features/Voice/Web/session.js'
+import duplicateTurns from './duplicate-turn.json'
 import { receive } from '../../jaz/Features/Voice/Web/bridge.js'
 
 const originals = new Map()
@@ -23,7 +24,7 @@ afterEach(() => {
   originals.clear()
 })
 
-function fixture(provider = 'openai') {
+function fixture(provider = 'openai', staleAnswer = false) {
   const native = []
   const wire = []
   const states = []
@@ -41,6 +42,9 @@ function fixture(provider = 'openai') {
     send(data) {
       const event = JSON.parse(data)
       wire.push(event)
+      if (event.type.endsWith('context.append')) {
+        queueMicrotask(() => this.onmessage({ data: JSON.stringify({ type: event.type + 'ed', delegation_item_id: event.delegation_item_id }) }))
+      }
       if (event.type === 'session.close') {
         queueMicrotask(() => this.onmessage({ data: JSON.stringify({ type: 'session.closed' }) }))
       }
@@ -63,15 +67,26 @@ function fixture(provider = 'openai') {
     } else if (message.operation === 'input') {
       const context = message.body.contexts[0]
       snapshot.messages.push({
-        id: 'user', seq: 1, role: 'user', content: message.body.message, created_at: new Date().toISOString(),
+        id: 'user', seq: snapshot.messages.length + 1, role: 'user', content: message.body.message, created_at: new Date().toISOString(),
         blocks: [{ type: 'voice_context', id: context.id, request_id: context.request_id }],
       })
+    } else if (message.operation === 'answer') {
+      const permission = snapshot.acp_permissions.find((permission) => permission.id === message.body.request_id)
+      if (staleAnswer) {
+        permission.status = 'cancelled'
+        snapshot.acp_state = 'idle'
+        snapshot.session.status = 'idle'
+        queueMicrotask(() => receive({ type: 'response', id: message.id, error: 'pending permission request not found', status: 400 }))
+        return
+      }
+      permission.status = 'selected'
     }
     queueMicrotask(() => receive({ type: 'response', id: message.id, value }))
   } } } } })
   replace('navigator', { mediaDevices: { getUserMedia: async () => media } })
-  replace('Audio', class {
+  replace('Audio', class extends EventTarget {
     constructor() {
+      super()
       audio = this
     }
     play() {
@@ -114,8 +129,43 @@ function fixture(provider = 'openai') {
   })
   currentSession = new VoiceSession('thread', (state) => states.push(state))
   const emit = (event) => channel.onmessage({ data: JSON.stringify(event) })
-  return { session: currentSession, native, wire, states, track, audio: () => audio, emit }
+  return { session: currentSession, native, wire, states, track, snapshot, audio: () => audio, emit }
 }
+
+test('a spoken clarification answers once and a bot reply reaches voice before idle', async () => {
+  const f = fixture()
+  f.snapshot.session.source_type = 'bot'
+  f.session.start()
+  await delay(5)
+  f.emit({ type: 'input_transcript.added', item: { text: 'Who manufactures like Adrian?' } })
+  f.emit({ type: 'turn.done', turn: { role: 'user', transcript: 'Who manufactures like Adrian?' } })
+  f.emit({ type: 'delegation.created', item: { id: 'research', target: 'client', content: [{ type: 'input_text', text: 'Who manufactures like Adrian?' }] } })
+  await delay(5)
+  const permission = { id: 'question', status: 'pending', questions: [{ id: 'manufacturer', question: 'Do you mean Hadrian?' }] }
+  f.snapshot.acp_permissions = [permission]
+  const subscription = f.native.find((event) => event.type === 'subscribe')
+  receive({ type: 'event', id: subscription.id, value: { type: 'permission_request', session_id: 'thread', permission } })
+  await delay(5)
+  f.emit({ type: 'input_transcript.added', item: { text: 'Yeah' } })
+  f.emit({ type: 'turn.done', turn: { role: 'user', transcript: 'Yeah' } })
+  const choice = JSON.stringify({ type: 'answer_question', request_id: 'question', question_id: 'manufacturer', answer: 'Yeah' })
+  f.emit({ type: 'delegation.created', item: { id: 'answer', target: 'client', content: [{ type: 'input_text', text: choice }] } })
+  await delay(5)
+  const answers = f.native.filter((event) => event.operation === 'answer')
+  expect(answers).toHaveLength(1)
+  expect(answers[0].body).toEqual({ request_id: 'question', answers: { manufacturer: { answers: ['Yeah'] } } })
+  expect(permission.status).toBe('selected')
+  f.emit({ type: 'delegation.created', item: { id: 'duplicate', target: 'client', content: [{ type: 'input_text', text: choice }] } })
+  await delay(5)
+  expect(f.native.filter((event) => event.operation === 'input')).toHaveLength(1)
+  receive({ type: 'event', id: subscription.id, value: {
+    type: 'room_message', session_id: 'thread', seq: 10, at: new Date().toISOString(),
+    room_message: { speaker: 'bot', bot_id: 'thread', text: 'I only searched memory and asked a clarification.' },
+  } })
+  const spoken = f.wire.filter((event) => event.channel === 'speakable').map((event) => event.content[0].text).join('')
+  expect(spoken).toContain('I only searched memory')
+  expect(f.snapshot.acp_state).toBe('running')
+})
 
 test('continuous call signals natively, deduplicates delegation, journals final speech and closes media', async () => {
   const f = fixture()
@@ -204,4 +254,71 @@ test('typing during a spoken turn preserves both transcript identities and the f
   f.emit({ type: 'turn.done', turn: { role: 'user', transcript: 'Check the repository carefully.' } })
   const final = f.native.filter((event) => event.type === 'transcript').at(-1).value
   expect(final).toEqual({ ...spoken, text: 'Check the repository carefully.' })
+})
+
+const answerChoice = JSON.stringify({ type: 'answer_question', request_id: 'question', question_id: 'manufacturer', answer: 'Yeah' })
+
+test.each(['Before that, did you spawn an agent?', 'Stop working on this'])('pending clarification keeps ordinary routing for %s', async (text) => {
+  const f = fixture()
+  f.snapshot.acp_permissions = [{ id: 'question', status: 'pending', questions: [{ id: 'manufacturer', question: 'Do you mean Hadrian?' }] }]
+  f.session.start()
+  await delay(5)
+  f.emit({ type: 'input_transcript.added', item: { text } })
+  f.emit({ type: 'turn.done', turn: { role: 'user', transcript: text } })
+  f.emit({ type: 'delegation.created', item: { id: 'ordinary', target: 'client', content: [{ type: 'input_text', text }] } })
+  await delay(5)
+  expect(f.native.filter((event) => event.operation === 'answer')).toHaveLength(0)
+  expect(f.native.filter((event) => event.operation === 'input').map((event) => event.body.message)).toEqual([text])
+})
+
+test('cancelled clarification falls back once through native admission with its original context', async () => {
+  const f = fixture('openai', true)
+  f.snapshot.acp_permissions = [{ id: 'question', status: 'pending', questions: [{ id: 'manufacturer', question: 'Do you mean Hadrian?' }] }]
+  f.session.start()
+  await delay(5)
+  f.emit({ type: 'input_transcript.added', item: { text: 'Yeah' } })
+  f.emit({ type: 'turn.done', turn: { role: 'user', transcript: 'Yeah' } })
+  const event = { type: 'delegation.created', item: { id: 'answer', target: 'client', content: [{ type: 'input_text', text: answerChoice }] } }
+  f.emit(event)
+  f.emit(event)
+  await delay(10)
+  const inputs = f.native.filter((event) => event.operation === 'input')
+  expect(f.native.filter((event) => event.operation === 'answer')).toHaveLength(1)
+  expect(inputs).toHaveLength(1)
+  expect(inputs[0].body.message).toBe('Yeah')
+  expect(inputs[0].body.contexts[0].text).toBe('User: Yeah')
+})
+
+
+test('captured same-turn retry after idle is admitted once and a late bot reply is forwarded', async () => {
+  const f = fixture()
+  f.snapshot.session.source_type = 'bot'
+  f.session.start()
+  await delay(5)
+  const text = duplicateTurns[0].item.content[0].text
+  f.emit({ type: 'input_transcript.added', item: { text } })
+  f.emit({ type: 'turn.done', turn: { role: 'user', transcript: text } })
+  f.emit(duplicateTurns[0])
+  await delay(5)
+  const subscription = f.native.find((event) => event.type === 'subscribe')
+  const agent = (value) => {
+    f.snapshot.events.push(value)
+    f.snapshot.latest_event_seq = value.seq
+    receive({ type: 'event', id: subscription.id, value })
+  }
+  const answer = 'I only searched memory and asked a clarification. I had not started a research thread.'
+  agent({ type: 'room_message', session_id: 'thread', seq: 1, at: new Date().toISOString(), room_message: { speaker: 'bot', bot_id: 'thread', text: answer } })
+  await delay(5)
+  f.snapshot.session.status = 'idle'
+  f.snapshot.acp_state = 'idle'
+  agent({ type: 'acp', session_id: 'thread', seq: 2, at: new Date().toISOString(), acp: { id: 'thread', state: 'idle' } })
+  await delay(5)
+  f.emit(duplicateTurns[1])
+  await delay(5)
+  expect(f.native.filter((event) => event.operation === 'input')).toHaveLength(1)
+  expect(f.wire.map((event) => event.content?.[0]?.text ?? '').join('')).not.toContain('finished without a written answer')
+  agent({ type: 'room_message', session_id: 'thread', seq: 7, at: new Date().toISOString(), room_message: { speaker: 'bot', bot_id: 'thread', text: answer } })
+  await delay(5)
+  const replies = f.wire.filter((event) => event.channel === 'speakable').map((event) => event.content[0].text)
+  expect(replies.filter((text) => text === answer)).toHaveLength(2)
 })

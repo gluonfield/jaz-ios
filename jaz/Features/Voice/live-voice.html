@@ -42,7 +42,9 @@
       requests.delete(message.id);
       pending.cleanup();
       if (message.error) {
-        pending.reject(new Error(message.error));
+        const error = new Error(message.error);
+        error.status = message.status;
+        pending.reject(error);
       } else {
         pending.resolve(message.value);
       }
@@ -73,6 +75,12 @@
   function sendVoiceTask(_sessionID, message, contexts, signal) {
     return request("input", { message, contexts }, signal);
   }
+  function answerVoiceQuestion(body) {
+    return request("answer", body);
+  }
+  function saveVoiceDiagnostics(records) {
+    return request("diagnostics", records);
+  }
   function openSessionEvents(_sessionID, after, onEvent, onConnection) {
     const id = crypto.randomUUID();
     subscriptions.set(id, { onEvent, onConnection });
@@ -84,6 +92,16 @@
   }
 
   // jaz/Features/Voice/Web/protocol.js
+  function voiceQuestionAnswer(text) {
+    try {
+      const value = JSON.parse(text ?? "");
+      if (value?.type === "answer_question" && typeof value.request_id === "string" && typeof value.question_id === "string" && typeof value.answer === "string" && value.request_id && value.question_id && value.answer.trim()) {
+        return { request_id: value.request_id, question_id: value.question_id, answer: value.answer.trim() };
+      }
+    } catch {
+      return;
+    }
+  }
   function decodeVoiceEvent(data) {
     const event = JSON.parse(data);
     switch (event.type) {
@@ -107,6 +125,7 @@
         return {
           type: "delegation",
           id: event.item.id,
+          ...event.item.user_bidi_turn_id ? { userTurnId: event.item.user_bidi_turn_id } : {},
           text: event.item.content?.filter((part) => part.type === "input_text").map((part) => part.text ?? "").join(`
 `)
         };
@@ -123,7 +142,8 @@
     return utf8Chunks(text, 480).map((chunk) => provider === "openai" ? {
       type: delegationId ? "delegation.context.append" : "session.context.append",
       ...delegationId ? { delegation_item_id: delegationId } : {},
-      ...speak ? { channel: "speakable" } : {},
+      event_id: crypto.randomUUID(),
+      channel: speak ? "speakable" : "commentary",
       content: [{ type: "input_text", text: chunk }]
     } : {
       type: speak ? "session.commentary.append" : "session.thinking.append",
@@ -172,6 +192,7 @@
   // jaz/Features/Voice/Web/connection.js
   class VoiceConnection {
     onEvent;
+    trace;
     peer = new RTCPeerConnection;
     channel = this.peer.createDataChannel("oai-events");
     abort = new AbortController;
@@ -179,20 +200,46 @@
     audio = new Audio;
     context = new AudioContext;
     provider;
+    appends = new Map;
     ready = false;
     ending = false;
     closed = false;
     timer;
     analyser = this.context.createAnalyser();
-    constructor(onEvent) {
+    constructor(onEvent, trace) {
       this.onEvent = onEvent;
+      this.trace = trace;
       this.audio.autoplay = true;
+      for (const type of ["playing", "waiting", "pause", "ended"]) {
+        this.audio.addEventListener(type, () => this.trace(`playback_${type}`, { detail: this.audio.muted ? "muted media element" : "media element" }));
+      }
       this.analyser.fftSize = 256;
       this.channel.onmessage = ({ data }) => {
+        if (this.closed)
+          return;
         try {
+          const raw = JSON.parse(data);
+          if (["delegation.context.appended", "session.context.appended", "session.thinking.appended", "session.commentary.appended"].includes(raw.type)) {
+            const key = this.provider === "openai" ? raw.delegation_item_id ?? "" : raw.client_event_id;
+            const queue = this.appends.get(key);
+            const sent = queue?.shift();
+            clearTimeout(sent?.timer);
+            this.trace("append_ack", { event_id: sent?.event.event_id, source_seq: sent?.sourceSeq, request_id: raw.delegation_item_id ?? raw.delegation_id, provider_start_ms: raw.start_ms, provider_end_ms: raw.end_ms, detail: sent ? raw.type : `Unmatched ${raw.type}` });
+            if (queue?.length) {
+              this.sendContext(key);
+            } else {
+              this.appends.delete(key);
+            }
+          }
+          if (raw.type === "turn.created" || raw.type === "turn.done") {
+            this.trace(raw.type, { user_turn_id: raw.turn?.id, provider_start_ms: raw.turn?.start_ms, provider_end_ms: raw.turn?.end_ms, detail: raw.turn?.role });
+          }
           const event = decodeVoiceEvent(data);
           if (!event || this.closed)
             return;
+          if (event.type === "error") {
+            this.trace("provider_error", { detail: event.message.slice(0, 512) });
+          }
           if (event.type === "ready") {
             this.ready = true;
             clearTimeout(this.timer);
@@ -260,11 +307,40 @@
       if (this.closed || this.ending)
         return;
     }
-    append(text, speak = false, delegationId) {
-      if (!this.ready || this.ending || this.closed || !this.provider)
+    append(text, speak = false, delegationId, sourceSeq) {
+      if (this.ending || this.closed)
         return;
+      if (!this.ready || !this.provider || this.channel.readyState !== "open") {
+        this.trace("context_failed", { request_id: delegationId, source_seq: sourceSeq });
+        this.fail("Voice could not receive the agent result. It remains available in the chat.");
+        return;
+      }
+      if (sourceSeq !== undefined) {
+        this.trace("result_available", { request_id: delegationId, source_seq: sourceSeq });
+      }
       for (const event of voiceContextEvents(this.provider, text, speak, delegationId)) {
+        if (this.closed)
+          return;
+        const key = this.provider === "openai" ? delegationId ?? "" : event.event_id;
+        const queue = this.appends.get(key) ?? [];
+        queue.push({ event, sourceSeq });
+        this.appends.set(key, queue);
+        if (queue.length === 1) {
+          this.sendContext(key);
+        }
+      }
+    }
+    sendContext(key) {
+      const next = this.appends.get(key)?.[0];
+      if (!next)
+        return;
+      const { event, sourceSeq } = next;
+      try {
         this.channel.send(JSON.stringify(event));
+        this.trace("context_sent", { event_id: event.event_id, request_id: "delegation_item_id" in event ? event.delegation_item_id : event.delegation_id ?? undefined, source_seq: sourceSeq, detail: event.type });
+        next.timer = setTimeout(() => this.fail("Voice did not acknowledge the agent update. It remains available in the chat."), 15000);
+      } catch {
+        this.fail("Voice could not receive the agent result. It remains available in the chat.");
       }
     }
     mute(muted) {
@@ -298,6 +374,10 @@
         return;
       this.closed = true;
       clearTimeout(this.timer);
+      for (const queue of this.appends.values()) {
+        clearTimeout(queue[0]?.timer);
+      }
+      this.appends.clear();
       this.abort.abort();
       this.microphone?.getTracks().forEach((track) => track.stop());
       this.audio.pause();
@@ -309,6 +389,7 @@
     fail(message) {
       if (this.closed)
         return;
+      this.trace("connection_failed", { detail: message });
       this.dispose();
       this.onEvent({ type: "error", message });
     }
@@ -422,6 +503,12 @@
       return text ? [{ event, text }] : [];
     });
   }
+  function voiceToolContext(snapshot) {
+    const tools = new Map([...snapshot.acp_tool_calls ?? [], ...voiceThreadEvents(snapshot).flatMap((event) => event.acp?.tool_calls ?? [])].map((tool) => [tool.id, tool]));
+    return `Recorded agent tool calls:
+${[...tools.values()].slice(-8).map((tool) => `${(tool.title || tool.kind || "tool").slice(0, 300)}: ${tool.status}`).join(`
+`) || "No tool calls recorded in the supplied history."}`;
+  }
   function voiceChatContext(snapshot, activeCallId) {
     const session = snapshot.session;
     const events = voiceThreadEvents(snapshot);
@@ -447,6 +534,7 @@
       `Selected agent model: ${session.model || "unknown"}`,
       `Workspace: ${session.runtime_ref?.cwd || "unknown"}`,
       `Agent status: ${session.status}`,
+      voiceToolContext(snapshot),
       "Recent conversation:",
       ...recent
     ].join(`
@@ -490,7 +578,7 @@
       }
       const delta = available.startsWith(sent) ? available.slice(sent.length) : `Updated agent reply: ${available}`;
       if (delta.trim()) {
-        chunks.push(delta);
+        chunks.push({ text: delta, seq: reply.seq });
         output.set(key, available);
         task.outputSeq = Math.max(task.outputSeq ?? 0, reply.seq ?? 0);
       }
@@ -514,6 +602,11 @@
     if (nextUser && !terminal)
       return { state: "superseded", text: "The agent is handling a newer instruction in the thread." };
     const permission = snapshot.acp_permissions?.find((permission2) => permission2.status === "pending");
+    if (permission?.questions?.length && !nextUser) {
+      return { state: "waiting", text: `Waiting for the user's answer: ${permission.questions.map((question) => question.question).join(`
+`)}
+Pending question: ${JSON.stringify({ request_id: permission.id, questions: permission.questions })}` };
+    }
     if (permission && !nextUser)
       return { state: "approval", text: `The agent needs your approval in the chat: ${permission.title || "review the pending request"}.` };
     if (!voiceAgentRunning(snapshot) || terminal) {
@@ -543,11 +636,13 @@
     onState;
     snapshot;
     tasks = [];
+    completedTask;
     stopEvents = () => {};
     reading;
     dirty = false;
     stopped = false;
     lastContext = "";
+    lastTools = "";
     retry;
     constructor(source, callId, append, onState) {
       this.source = source;
@@ -559,6 +654,7 @@
       this.snapshot = await this.source.read();
       this.snapshot.events = coalesceSessionEvents(this.snapshot.events);
       this.lastContext = voiceChatContext(this.snapshot);
+      this.lastTools = voiceToolContext(this.snapshot);
       return this.lastContext;
     }
     start() {
@@ -573,7 +669,7 @@
           this.refresh();
           return;
         }
-        if (!event.type.startsWith("acp")) {
+        if (!event.type.startsWith("acp") && !event.room_message) {
           return;
         }
         this.apply(this.snapshot, event);
@@ -587,8 +683,12 @@
       });
     }
     follow(task) {
+      this.completedTask = undefined;
       this.tasks.push(task);
       this.refresh();
+    }
+    hasQuestion(requestId, questionId) {
+      return this.snapshot?.acp_permissions?.some((permission) => permission.id === requestId && permission.status === "pending" && permission.questions?.some((question) => question.id === questionId)) ?? false;
     }
     refresh() {
       this.dirty = true;
@@ -642,24 +742,37 @@
     }
     deliver(tasks) {
       const snapshot = this.snapshot;
+      const tools = voiceToolContext(snapshot);
+      if (tools !== this.lastTools) {
+        this.append(tools, false);
+        this.lastTools = tools;
+      }
       for (const task of [...tasks]) {
         const update = voiceTaskUpdate(task, snapshot);
         const finished = taskFinished(update);
         const chunks = update.state === "failed" || update.state === "cancelled" ? [] : voiceReplyChunks(task, snapshot, update.state === "completed");
         for (const chunk of chunks) {
-          this.append(chunk, true, task.id);
+          this.append(chunk.text, true, task.id, chunk.seq);
         }
         const progress = `${update.state}:${update.text}`;
         if (progress !== task.progress) {
           task.progress = progress;
           const hasOutput = Boolean(task.output?.size);
-          const speak = update.state === "approval" || update.state === "failed" || update.state === "cancelled" || update.state === "completed" && !hasOutput;
+          const speak = update.state === "approval" || update.state === "failed" || update.state === "cancelled" || update.state === "waiting" && !hasOutput || update.state === "completed" && !hasOutput;
           const text = update.state === "completed" && hasOutput ? "Agent work completed." : `Agent task ${update.state}: ${update.text.slice(0, 12000)}`;
           this.append(text, speak, task.id);
         }
         if (finished) {
+          if (update.state === "completed") {
+            this.completedTask = task;
+          }
           this.tasks.splice(this.tasks.indexOf(task), 1);
           this.onState(this.tasks.length > 0, "");
+        }
+      }
+      if (!this.tasks.length && snapshot.session.source_type === "bot" && this.completedTask) {
+        for (const chunk of voiceReplyChunks(this.completedTask, snapshot)) {
+          this.append(chunk.text, true, this.completedTask.id, chunk.seq);
         }
       }
       if (!this.tasks.length && !voiceAgentRunning(snapshot)) {
@@ -750,6 +863,73 @@
     }
   }
 
+  // jaz/Features/Voice/Web/writer.js
+  class VoiceTranscriptWriter {
+    save;
+    changed;
+    pending = new Map;
+    saving;
+    timer;
+    retryDelay = 1000;
+    error = "";
+    constructor(save, changed) {
+      this.save = save;
+      this.changed = changed;
+    }
+    append(message, final = false) {
+      this.pending.set(`${message.call_id}:${message.id}`, message);
+      clearTimeout(this.timer);
+      if (final) {
+        this.flush();
+      } else {
+        this.timer = setTimeout(() => void this.flush(), 250);
+      }
+    }
+    flush() {
+      clearTimeout(this.timer);
+      if (!this.pending.size) {
+        return this.saving ?? Promise.resolve();
+      }
+      this.saving ??= this.drain().finally(() => {
+        this.saving = undefined;
+        if (this.pending.size && !this.error) {
+          this.flush();
+        }
+      });
+      return this.saving;
+    }
+    async drain() {
+      try {
+        while (this.pending.size) {
+          const batch = [];
+          let bytes = 2;
+          for (const entry of this.pending.entries()) {
+            const size = new TextEncoder().encode(JSON.stringify(entry[1])).length + 1;
+            if (batch.length && (batch.length === 32 || bytes + size > 256 * 1024)) {
+              break;
+            }
+            batch.push(entry);
+            bytes += size;
+          }
+          await this.save(batch.map(([, message]) => message));
+          for (const [key, message] of batch) {
+            if (this.pending.get(key) === message) {
+              this.pending.delete(key);
+            }
+          }
+          this.retryDelay = 1000;
+          this.error = "";
+          this.changed();
+        }
+      } catch (error) {
+        this.error = `Couldn't save voice conversation: ${error.message}. Retrying…`;
+        this.timer = setTimeout(() => void this.flush(), this.retryDelay);
+        this.retryDelay = Math.min(this.retryDelay * 2, 30000);
+        this.changed();
+      }
+    }
+  }
+
   // jaz/Features/Voice/Web/session.js
   var initialVoiceState = { phase: "off", muted: false, speakerMuted: false, working: false, error: "", analyser: null };
 
@@ -758,6 +938,7 @@
     onState;
     state = initialVoiceState;
     connection;
+    diagnostics = new VoiceTranscriptWriter(saveVoiceDiagnostics, () => {});
     stop = () => {};
     sendText = () => false;
     get phase() {
@@ -777,13 +958,18 @@
       this.connection = undefined;
       const abort = new AbortController;
       const recorder = new VoiceRecorder;
+      const started = performance.now();
+      const trace = (stage, detail) => this.diagnostics.append({ id: crypto.randomUUID(), call_id: recorder.callId, stage, at: new Date().toISOString(), elapsed_ms: performance.now() - started, ...detail });
+      const transcripts = new Set;
       const seen = new Set;
       const pending = new Map;
       const clientRequests = new Set;
-      const append = (text, speak, id) => connection.append(text, speak, clientRequests.has(id) ? undefined : id);
+      const append = (text, speak, id, sourceSeq) => connection.append(text, speak, clientRequests.has(id) ? undefined : id, sourceSeq);
       let submit = Promise.resolve();
       let undeliveredContext = "";
       let followError = "";
+      let latestUser;
+      const answered = new Set;
       const stream = new VoiceTaskStream({
         read: () => getSessionMessagesPage(this.sessionId, { turns: 32 }, abort.signal),
         subscribe: (after, onEvent, onConnection) => openSessionEvents(this.sessionId, after, onEvent, onConnection)
@@ -792,30 +978,63 @@
         followError = error;
       });
       this.stop = () => {
+        this.diagnostics.flush();
         abort.abort();
         stream.stop();
       };
       this.update({ ...initialVoiceState, phase: "connecting" });
       const delegate = (event) => {
-        if (seen.has(event.id)) {
+        const turnId = event.userTurnId ?? event.id;
+        if (seen.has(turnId)) {
           return;
         }
-        const request2 = recorder.request(event);
+        const user = latestUser;
+        const answer = voiceQuestionAnswer(event.text);
+        const answerKey = answer && user && `${answer.request_id}:${answer.question_id}:${user.id}`;
+        if (answerKey && answered.has(answerKey)) {
+          seen.add(turnId);
+          return;
+        }
+        const request2 = recorder.request(answer ? { ...event, text: answer.answer } : event);
         if (!request2) {
-          pending.set(event.id, event);
+          pending.set(turnId, event);
           return;
         }
-        pending.delete(event.id);
-        seen.add(event.id);
+        pending.delete(turnId);
+        seen.add(turnId);
+        if (answerKey) {
+          answered.add(answerKey);
+        }
         submit = submit.then(async () => {
           if (abort.signal.aborted) {
             return;
           }
           undeliveredContext = [undeliveredContext, request2.context || `User: ${request2.text}`].filter(Boolean).join(`
 `);
+          trace("admission_start", { request_id: event.id, user_turn_id: event.userTurnId, detail: answer ? "question answer" : "agent input" });
+          if (answer && stream.hasQuestion(answer.request_id, answer.question_id)) {
+            try {
+              await answerVoiceQuestion({ request_id: answer.request_id, answers: { [answer.question_id]: { answers: [answer.answer] } } });
+              undeliveredContext = "";
+              trace("question_answered", { request_id: event.id, detail: answer.request_id });
+              append(`User answered the agent's question: ${JSON.stringify(answer.answer)}. The agent can now continue.`, false);
+              await stream.refresh();
+              return;
+            } catch (error) {
+              if (error.status !== 400) {
+                throw error;
+              }
+              await stream.refresh();
+              if (stream.hasQuestion(answer.request_id, answer.question_id)) {
+                throw error;
+              }
+              trace("question_stale", { request_id: event.id, detail: answer.request_id });
+            }
+          }
           const contexts = [{ type: "voice", id: recorder.callId, request_id: event.id, text: undeliveredContext }];
           const task = { id: event.id, callId: recorder.callId };
           await sendVoiceTask(this.sessionId, request2.text, contexts, abort.signal);
+          trace("admitted", { request_id: event.id, user_turn_id: event.userTurnId });
           undeliveredContext = "";
           if (abort.signal.aborted) {
             return;
@@ -836,6 +1055,7 @@
           return false;
         }
         const message = recorder.acceptText(text.trim());
+        latestUser = message;
         if (message) {
           post({ type: "transcript", value: message, final: true });
         }
@@ -861,7 +1081,17 @@
           if (event.type === "transcript" || event.type === "transcript_done") {
             const message = recorder.accept(event);
             if (message) {
+              if (!transcripts.has(message.id)) {
+                trace("transcript_started", { event_id: message.id, detail: message.role });
+                transcripts.add(message.id);
+              }
+              if (event.type === "transcript_done") {
+                trace("transcript_final", { event_id: message.id, detail: message.role });
+              }
               post({ type: "transcript", value: message, final: event.type === "transcript_done" });
+              if (message.role === "user") {
+                latestUser = message;
+              }
             }
           }
           if (abort.signal.aborted) {
@@ -883,7 +1113,7 @@
               delegate(event);
               break;
           }
-        });
+        }, trace);
         this.connection = connection;
         connection.start(() => stream.context()).catch((error) => {
           if (abort.signal.aborted) {

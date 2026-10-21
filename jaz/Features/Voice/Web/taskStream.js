@@ -1,6 +1,6 @@
 import { coalesceSessionEvents, mergeSessionEvent } from "./sessionEvents.js";
 import { taskFinished, voiceAgentRunning, voiceReplyChunks, voiceTaskUpdate } from "./delegation.js";
-import { voiceChatContext } from "./transcript.js";
+import { voiceChatContext, voiceToolContext } from "./transcript.js";
 
 export class VoiceTaskStream {
   source;
@@ -9,11 +9,13 @@ export class VoiceTaskStream {
   onState;
   snapshot;
   tasks = [];
+  completedTask;
   stopEvents = () => {};
   reading;
   dirty = false;
   stopped = false;
   lastContext = "";
+  lastTools = "";
   retry;
   constructor(source, callId, append, onState) {
     this.source = source;
@@ -25,6 +27,7 @@ export class VoiceTaskStream {
     this.snapshot = await this.source.read();
     this.snapshot.events = coalesceSessionEvents(this.snapshot.events);
     this.lastContext = voiceChatContext(this.snapshot);
+    this.lastTools = voiceToolContext(this.snapshot);
     return this.lastContext;
   }
   start() {
@@ -39,7 +42,7 @@ export class VoiceTaskStream {
         this.refresh();
         return;
       }
-      if (!event.type.startsWith("acp")) {
+      if (!event.type.startsWith("acp") && !event.room_message) {
         return;
       }
       this.apply(this.snapshot, event);
@@ -53,8 +56,12 @@ export class VoiceTaskStream {
     });
   }
   follow(task) {
+    this.completedTask = undefined;
     this.tasks.push(task);
     this.refresh();
+  }
+  hasQuestion(requestId, questionId) {
+    return this.snapshot?.acp_permissions?.some((permission) => permission.id === requestId && permission.status === "pending" && permission.questions?.some((question) => question.id === questionId)) ?? false;
   }
   refresh() {
     this.dirty = true;
@@ -108,24 +115,37 @@ export class VoiceTaskStream {
   }
   deliver(tasks) {
     const snapshot = this.snapshot;
+    const tools = voiceToolContext(snapshot);
+    if (tools !== this.lastTools) {
+      this.append(tools, false);
+      this.lastTools = tools;
+    }
     for (const task of [...tasks]) {
       const update = voiceTaskUpdate(task, snapshot);
       const finished = taskFinished(update);
       const chunks = update.state === "failed" || update.state === "cancelled" ? [] : voiceReplyChunks(task, snapshot, update.state === "completed");
       for (const chunk of chunks) {
-        this.append(chunk, true, task.id);
+        this.append(chunk.text, true, task.id, chunk.seq);
       }
       const progress = `${update.state}:${update.text}`;
       if (progress !== task.progress) {
         task.progress = progress;
         const hasOutput = Boolean(task.output?.size);
-        const speak = update.state === "approval" || update.state === "failed" || update.state === "cancelled" || update.state === "completed" && !hasOutput;
+        const speak = update.state === "approval" || update.state === "failed" || update.state === "cancelled" || update.state === "waiting" && !hasOutput || update.state === "completed" && !hasOutput;
         const text = update.state === "completed" && hasOutput ? "Agent work completed." : `Agent task ${update.state}: ${update.text.slice(0, 12000)}`;
         this.append(text, speak, task.id);
       }
       if (finished) {
+        if (update.state === "completed") {
+          this.completedTask = task;
+        }
         this.tasks.splice(this.tasks.indexOf(task), 1);
         this.onState(this.tasks.length > 0, "");
+      }
+    }
+    if (!this.tasks.length && snapshot.session.source_type === "bot" && this.completedTask) {
+      for (const chunk of voiceReplyChunks(this.completedTask, snapshot)) {
+        this.append(chunk.text, true, this.completedTask.id, chunk.seq);
       }
     }
     if (!this.tasks.length && !voiceAgentRunning(snapshot)) {
