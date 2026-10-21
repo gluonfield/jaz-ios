@@ -22,7 +22,6 @@ struct BotChatLogView: View {
     @Environment(SessionStore.self) private var sessionStore
     @Environment(StreamCoordinator.self) private var streams
     @Environment(BotStore.self) private var bots
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// Entries newer than the open chat arrive; the rest are simply there.
     @State private var openedAt = Date.now
@@ -65,8 +64,7 @@ struct BotChatLogView: View {
             }
             ForEach(shown) { entry in
                 BotChatEntryView(entry: entry, bot: bot, onOpenURL: onOpenURL, onOpenRoutines: onOpenRoutines)
-                    .arriving(!entry.isFromUser && entry.date.map { $0 > openedAt } == true)
-                    .transition(entry.sending ? .sentMessage(reduceMotion: reduceMotion) : .identity)
+                    .arriving(entry, after: openedAt)
                     .id(entry.id)
                     .background(BotChatHistoryMarker(anchor: historyAnchor))
             }
@@ -313,33 +311,50 @@ private struct BotStarters: View {
     }
 }
 
-/// How a message that arrives while the chat is open comes in: it rises a
-/// little and fades in, as on the desktop.
+/// A row owns its entrance until it lands, including when its saved copy
+/// takes over. Loaded history starts in place.
 private struct Arrival: ViewModifier {
-    var arrives: Bool
+    enum Kind {
+        case none, sent, received
+    }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var settled = false
+    @State private var entrance: Kind
+
+    init(_ entrance: Kind) {
+        _entrance = State(initialValue: entrance)
+    }
 
     func body(content: Content) -> some View {
-        if arrives && !reduceMotion {
-            content
-                .opacity(settled ? 1 : 0)
-                .offset(y: settled ? 0 : 8)
-                .onAppear {
-                    withAnimation(.timingCurve(0.2, 0, 0, 1, duration: 0.35)) {
-                        settled = true
-                    }
+        content
+            .opacity(entrance == .none ? 1 : 0)
+            .offset(y: reduceMotion || entrance == .none ? 0 : entrance == .sent ? SentMessageMotion.rise : 8)
+            .scaleEffect(!reduceMotion && entrance == .sent ? SentMessageMotion.initialScale : 1, anchor: .bottomTrailing)
+            .onAppear {
+                guard entrance != .none else {
+                    return
                 }
-        } else {
-            content
-        }
+                let animation = reduceMotion ? Animation.easeOut(duration: 0.2)
+                    : entrance == .sent ? SentMessageMotion.animation
+                    : .timingCurve(0.2, 0, 0, 1, duration: 0.35)
+                withAnimation(animation) {
+                    entrance = .none
+                }
+            }
     }
 }
 
 private extension View {
-    func arriving(_ arrives: Bool) -> some View {
-        modifier(Arrival(arrives: arrives))
+    func arriving(_ entry: BotChatEntry, after openedAt: Date) -> some View {
+        let entrance: Arrival.Kind
+        if let sentAt = entry.localSentAt {
+            entrance = sentAt > openedAt ? .sent : .none
+        } else if !entry.isFromUser, let date = entry.date, date > openedAt {
+            entrance = .received
+        } else {
+            entrance = .none
+        }
+        return modifier(Arrival(entrance))
     }
 }
 

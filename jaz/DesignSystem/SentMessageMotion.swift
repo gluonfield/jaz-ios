@@ -3,6 +3,9 @@ import SwiftUI
 /// A sent message's entrance, with the keyboard's exit that comes with it.
 /// Whatever replaces the sent message waits for both to finish.
 enum SentMessageMotion {
+    static let rise: CGFloat = 56
+    static let initialScale: CGFloat = 0.86
+    static let animation = Animation.spring(response: 0.32, dampingFraction: 0.86)
     private static let settle: TimeInterval = 0.45
 
     /// What is left of the entrance of a message sent at `start`; never more
@@ -21,10 +24,10 @@ extension AnyTransition {
         let arrival: AnyTransition = reduceMotion
             ? .opacity
             : .opacity
-                .combined(with: .offset(y: 56))
-                .combined(with: .scale(scale: 0.86, anchor: .bottomTrailing))
+                .combined(with: .offset(y: SentMessageMotion.rise))
+                .combined(with: .scale(scale: SentMessageMotion.initialScale, anchor: .bottomTrailing))
         return .asymmetric(
-            insertion: arrival.animation(.spring(response: 0.32, dampingFraction: 0.86)),
+            insertion: arrival.animation(SentMessageMotion.animation),
             removal: .identity
         )
     }
