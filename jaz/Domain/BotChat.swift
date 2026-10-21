@@ -220,7 +220,9 @@ enum BotChatBuilder {
             items.append((ISODate.parse(event.at), items.count, .event(event)))
         }
         let latest = items.compactMap(\.date).max()
-        for entry in sentEntries(live: live, pending: pending, after: latest) where !takenOver.values.contains(entry.id) {
+        let sent = sentEntries(live: live, pending: pending, after: latest)
+        let sentByID = Dictionary(uniqueKeysWithValues: sent.map { ($0.id, $0) })
+        for entry in sent where !takenOver.values.contains(entry.id) {
             items.append((entry.date, items.count, .sent(entry)))
         }
         items.sort { lhs, rhs in
@@ -239,15 +241,17 @@ enum BotChatBuilder {
             switch item {
             case let .message(message):
                 let id = entryID(message)
+                let sent = takenOver[id].flatMap { sentByID[$0] }
                 entries.append(BotChatEntry(
-                    id: takenOver[id] ?? id,
-                    date: date,
+                    id: sent?.id ?? id,
+                    date: sent?.date ?? date,
                     content: .user(
                         text: userText(message),
                         attachments: message.blocks
                             .filter { $0.type == "attachment" }
                             .map(MessageAttachmentItem.init(block:))
-                    )
+                    ),
+                    sending: sent != nil
                 ))
                 turnActivity = nil
             case let .event(event):
@@ -259,7 +263,8 @@ enum BotChatBuilder {
                     let content: BotChatEntry.Content = room.isFromUser
                         ? .user(text: room.text, attachments: (room.attachments ?? []).map(MessageAttachmentItem.init(attachment:)))
                         : .bot(botID: room.botID, name: room.name, text: room.text)
-                    entries.append(BotChatEntry(id: takenOver[key] ?? key, date: date, content: content))
+                    let sent = takenOver[key].flatMap { sentByID[$0] }
+                    entries.append(BotChatEntry(id: sent?.id ?? key, date: sent?.date ?? date, content: content, sending: sent != nil))
                 } else if let activity = event.botActivity {
                     let shown: BotChatActivity? = switch activity.kind {
                     case .messageSent: .messaged(activity.label)

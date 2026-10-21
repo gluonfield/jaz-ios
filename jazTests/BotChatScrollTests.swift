@@ -11,6 +11,11 @@ final class BotChatScrollTests: XCTestCase {
     private var transport: URLSession!
     private var connection: ConnectionStore!
     private var sessions: SessionStore!
+    private var streams: StreamCoordinator!
+    private var bots: BotStore!
+    private var isGroup = false
+    private var heldSends: [CheckedContinuation<Void, Never>] = []
+    private var savedUser: String?
     private var defaults: UserDefaults!
     private var window: UIWindow?
     /// How many messages the bot's history holds.
@@ -33,9 +38,26 @@ final class BotChatScrollTests: XCTestCase {
                 if let before {
                     historyRequests.append(before)
                 }
-                return (200, Data(botChatHistory(count: botChatEvents, before: before, pageSize: paged ? 14 : nil).utf8))
+                let data = Data(botChatHistory(count: botChatEvents, before: before, pageSize: paged ? 14 : nil).utf8)
+                guard let savedUser else {
+                    return (200, data)
+                }
+                var json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+                if isGroup {
+                    var events = json["events"] as? [[String: Any]] ?? []
+                    events.append(["seq": botChatEvents + 1, "session_id": botChatID, "type": "room_message", "at": Date().ISO8601Format(), "room_message": ["speaker": "user", "name": "You", "text": savedUser]])
+                    json["events"] = events
+                } else {
+                    json["messages"] = [["seq": 1, "role": "user", "content": savedUser, "created_at": Date().ISO8601Format(), "blocks": []]]
+                }
+                return (200, try JSONSerialization.data(withJSONObject: json))
+            case "/v1/sessions/\(botChatID)/messages:stream", "/v1/bots/\(botChatID)/messages":
+                await withCheckedContinuation { heldSends.append($0) }
+                return (200, Data())
             case "/v1/bots":
-                return (200, try JSONEncoder().encode(["bots": [botChatBot]]))
+                var bot = botChatBot
+                bot.kind = isGroup ? "group" : "bot"
+                return (200, try JSONEncoder().encode(["bots": [bot]]))
             default:
                 return (200, Data("{}".utf8))
             }
@@ -48,12 +70,99 @@ final class BotChatScrollTests: XCTestCase {
     }
 
     override func tearDown() async throws {
+        for held in heldSends {
+            held.resume()
+        }
+        heldSends = []
+        streams?.clear()
         window?.isHidden = true
         window?.rootViewController = nil
         sessions.reset()
         connection.signOut()
         transport.invalidateAndCancel()
         StubBackendURLProtocol.handler = nil
+    }
+
+    func testSentBubbleAnimatesThroughFastPersistence() async throws {
+        try await verifySendEntrance()
+    }
+
+    func testGroupBubbleAnimatesThroughFastPersistence() async throws {
+        isGroup = true
+        try await verifySendEntrance()
+    }
+
+    func testSentBubbleRisesWhileTheKeyboardCloses() async throws {
+        try await verifySendEntrance(withKeyboard: true)
+    }
+
+    private func verifySendEntrance(withKeyboard: Bool = false) async throws {
+        let frames = try await recordSend(withKeyboard: withKeyboard)
+        let heights = frames.samples.map(\.height)
+        let positions = frames.samples.map(\.y)
+        if UIAccessibility.isReduceMotionEnabled {
+            XCTAssertLessThan(try XCTUnwrap(heights.max()) - XCTUnwrap(heights.min()), 0.5, "Reduce Motion must not scale the bubble")
+            if !withKeyboard {
+                XCTAssertLessThan(try XCTUnwrap(positions.max()) - XCTUnwrap(positions.min()), 1, "Reduce Motion must not translate the bubble")
+            }
+        } else {
+            let finalHeight = try XCTUnwrap(heights.last)
+            XCTAssertLessThan(try XCTUnwrap(heights.min()), finalHeight - 1, "The sent bubble must grow into place, rather than appear at its final size")
+            XCTAssertGreaterThan(heights.filter { $0 < finalHeight - 0.2 && $0 > finalHeight * 0.87 }.count, 2, "The entrance needs visible intermediate frames, including while the server copy takes over")
+            let finalY = try XCTUnwrap(positions.last)
+            XCTAssertGreaterThan((positions.max() ?? finalY) - finalY, 20, "The bubble must visibly rise into the conversation, including through a fast server acknowledgement")
+        }
+    }
+
+    private func recordSend(withKeyboard: Bool) async throws -> SentBubbleFrames {
+        botChatEvents = 2
+        let (window, host) = try await show(NavigationStack {
+            BotChatView(botID: botChatID)
+        })
+        let ready = await layoutSettles(host.view) {
+            self.sessions.details[botChatID] != nil && host.view.transcriptScrollView != nil
+        }
+        XCTAssertTrue(ready)
+        if withKeyboard {
+            window.makeKeyAndVisible()
+            let editor: UIView? = window.descendants(of: UITextField.self).first
+                ?? window.descendants(of: UITextView.self).first(where: \.isEditable)
+            let input = try XCTUnwrap(editor, "Use the real bot composer input")
+            XCTAssertTrue(input.becomeFirstResponder())
+            let raised = await layoutSettles(host.view) {
+                input.convert(input.bounds, to: window).maxY < window.bounds.maxY - 150
+            }
+            XCTAssertTrue(raised, "The real keyboard must open before measuring send")
+        }
+        let text = "Check the press schedule"
+        let frames = SentBubbleFrames(window: window, text: text)
+        frames.start()
+        defer { frames.stop() }
+        let send: Task<Void, Never>?
+        if isGroup {
+            send = Task { await bots.postToGroup(botChatID, text: text, attachments: []) }
+        } else {
+            send = streams.sendMessage(sessionID: botChatID, text: text, planRequested: false)
+        }
+        if withKeyboard {
+            window.endEditing(true)
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        savedUser = text
+        await sessions.loadThread(id: botChatID, force: true)
+        try await Task.sleep(for: .milliseconds(500))
+        frames.stop()
+        XCTAssertGreaterThan(frames.samples.count, 10, "Measure display frames throughout the entrance")
+        XCTAssertEqual(window.descendants(of: UITextView.self).filter { $0.attributedText.string == text }.count, 1)
+        for held in heldSends {
+            held.resume()
+        }
+        heldSends = []
+        await send?.value
+        if let output = ProcessInfo.processInfo.environment["JAZ_SEND_MOTION_OUTPUT"] {
+            try frames.save(to: URL(fileURLWithPath: output).appending(path: withKeyboard ? "keyboard" : isGroup ? "group" : UIAccessibility.isReduceMotionEnabled ? "reduced-motion" : "standard"))
+        }
+        return frames
     }
 
     func testTheKeyboardAndNewMessagesLeaveTheTextAboveTheComposerInPlaceWhileReading() async throws {
@@ -258,14 +367,15 @@ final class BotChatScrollTests: XCTestCase {
     /// reads, the bot list loaded.
     private func show(_ root: some View) async throws -> (window: UIWindow, host: UIHostingController<some View>) {
         let toasts = ToastStore()
-        let bots = BotStore(connection: connection, sessions: sessions, toasts: toasts)
+        bots = BotStore(connection: connection, sessions: sessions, toasts: toasts)
         await bots.refresh()
+        streams = StreamCoordinator(connection: connection, sessionStore: sessions, toastStore: toasts)
         let shown = try showInWindow(
             root
                 .environment(connection!)
                 .environment(sessions!)
                 .environment(bots)
-                .environment(StreamCoordinator(connection: connection, sessionStore: sessions, toastStore: toasts))
+                .environment(streams!)
                 .environment(NavigationStore(defaults: defaults))
                 .environment(AppPreferences(defaults: defaults))
                 .environment(WorkspaceFileStore(connection: connection))
@@ -369,5 +479,63 @@ private extension UIScrollView {
 
     func visibleBottom(in window: UIWindow) -> CGFloat {
         convert(bounds, to: window).maxY - adjustedContentInset.bottom
+    }
+}
+
+/// Samples native presentation geometry rather than only the final SwiftUI state.
+@MainActor
+private final class SentBubbleFrames: NSObject {
+    struct Sample: Codable {
+        var time: TimeInterval
+        var y: CGFloat
+        var height: CGFloat
+        var reduceMotion: Bool
+    }
+
+    private let window: UIWindow
+    private let text: String
+    private var link: CADisplayLink?
+    private var startTime: TimeInterval = 0
+    private var images: [UIImage] = []
+    private(set) var samples: [Sample] = []
+
+    init(window: UIWindow, text: String) {
+        self.window = window
+        self.text = text
+    }
+
+    func start() {
+        startTime = CACurrentMediaTime()
+        link = CADisplayLink(target: self, selector: #selector(sample))
+        link?.add(to: .main, forMode: .common)
+    }
+
+    func stop() {
+        link?.invalidate()
+        link = nil
+    }
+
+    @objc private func sample() {
+        guard let view = window.descendants(of: UITextView.self).first(where: { $0.attributedText.string == text }) else {
+            return
+        }
+        let layer = view.layer.presentation() ?? view.layer
+        let frame = layer.convert(layer.bounds, to: window.layer.presentation() ?? window.layer)
+        samples.append(Sample(time: CACurrentMediaTime() - startTime, y: frame.minY, height: frame.height, reduceMotion: UIAccessibility.isReduceMotionEnabled))
+        if ProcessInfo.processInfo.environment["JAZ_SEND_MOTION_OUTPUT"] != nil {
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            images.append(UIGraphicsImageRenderer(bounds: window.bounds, format: format).image { _ in
+                window.drawHierarchy(in: window.bounds, afterScreenUpdates: false)
+            })
+        }
+    }
+
+    func save(to directory: URL) throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try JSONEncoder().encode(samples).write(to: directory.appending(path: "frames.json"))
+        for (index, image) in images.enumerated() {
+            try image.pngData()?.write(to: directory.appending(path: "frame-\(index).png"))
+        }
     }
 }

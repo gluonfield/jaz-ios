@@ -242,6 +242,8 @@ final class BotChatTests: XCTestCase {
         XCTAssertEqual(sending.map(\.startsRun), stored.map(\.startsRun))
         XCTAssertEqual(sending.map(\.content), stored.map(\.content))
         XCTAssertEqual(takenOver.map(\.id), sending.map(\.id), "While it is being sent, the stored copy keeps the message's entry")
+        XCTAssertEqual(takenOver.map(\.sending), sending.map(\.sending), "A copy saved before first paint must keep the send entrance")
+        XCTAssertEqual(takenOver.last?.date, sentAt, "Acknowledgement keeps the local send time, including below server timestamp precision")
     }
 
     func testAGroupPostShowsOnceAndItsCopyFromTheRoomTakesItsPlace() throws {
@@ -266,7 +268,7 @@ final class BotChatTests: XCTestCase {
             ["g:5", words.entryID, firstPhoto.entryID, secondPhoto.entryID],
             "Each copy back from the room takes its own post's entry; a photo still uploading waits as itself"
         )
-        XCTAssertEqual(entries.map(\.sending), [false, false, false, true], "Only the post still on its way rises in")
+        XCTAssertEqual(entries.map(\.sending), [false, true, true, true], "A saved copy keeps its local post entrance until the post hands it over")
 
         let before = BotChatBuilder.build(messages: [], events: Array(events.prefix(1)), pending: [words]).entries
         XCTAssertEqual(before.map(\.id), ["g:5", words.entryID], "The same words said before the post are not its copy")
