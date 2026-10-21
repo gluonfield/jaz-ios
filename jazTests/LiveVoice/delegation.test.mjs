@@ -138,7 +138,7 @@ test('a bot is heard only through the messages it sends, never its narration', (
   const events = [event(12, 'Let me look at the calendar first.', 'narration'), room(13, 'Your week has three meetings. Tuesday is free.')]
   const request = task()
   expect(voiceTaskUpdate(request, snapshot(messages, { events, session: bot }))).toEqual({ state: 'completed', text: 'Your week has three meetings. Tuesday is free.' })
-  expect(voiceReplyChunks(request, snapshot(messages, { events, session: { ...bot, status: 'running' } }), false)).toEqual(['Your week has three meetings. Tuesday is free.'])
+  expect(voiceReplyChunks(request, snapshot(messages, { events, session: { ...bot, status: 'running' } }), false).map((chunk) => chunk.text)).toEqual(['Your week has three meetings. Tuesday is free.'])
   const context = voiceChatContext(snapshot(messages, { events, session: bot }))
   expect(context).toContain('assistant: Your week has three meetings.')
   expect(context).not.toContain('Narration')

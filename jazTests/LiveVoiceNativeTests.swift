@@ -7,6 +7,34 @@ import XCTest
 
 @MainActor
 final class LiveVoiceNativeTests: XCTestCase {
+    func testSpokenQuestionAnswerUsesTheOwningSession() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [VoiceURLProtocol.self]
+        let transport = URLSession(configuration: configuration)
+        let client = APIClient(baseURL: "https://voice.invalid", token: "fixture", session: transport)
+        let session = LiveVoiceSession(client: client, sessionID: "voice-thread")
+        defer {
+            session.dispose()
+            transport.invalidateAndCancel()
+        }
+        let answered = expectation(description: "Spoken answer reached the question endpoint")
+        VoiceURLProtocol.handler = { request in
+            XCTAssertEqual(request.url?.path, "/v1/sessions/voice-thread/interactive-response")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer fixture")
+            let body = try JSONSerialization.jsonObject(with: VoiceURLProtocol.body(request)) as? [String: Any]
+            XCTAssertEqual(body?["request_id"] as? String, "question")
+            let answers = body?["answers"] as? [String: [String: [String]]]
+            XCTAssertEqual(answers?["manufacturer"]?["answers"], ["Yeah"])
+            answered.fulfill()
+            return (200, Data("{}".utf8))
+        }
+        session.receive([
+            "type": "request", "id": "answer", "operation": "answer",
+            "body": ["request_id": "question", "answers": ["manufacturer": ["answers": ["Yeah"]]]],
+        ])
+        await fulfillment(of: [answered], timeout: 3)
+    }
+
     func testConnectUsesTheNativeSessionIdentity() async throws {
         for sessionID in ["prime-thread", "other-bot-thread"] {
             let configuration = URLSessionConfiguration.ephemeral
@@ -527,7 +555,7 @@ final class LiveVoiceNativeTests: XCTestCase {
                 getTracks: () => [track],
                 getAudioTracks: () => [track]
             })
-            window.Audio = class {
+            window.Audio = class extends EventTarget {
                 play() {
                     return Promise.resolve()
                 }

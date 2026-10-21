@@ -36,7 +36,7 @@ export function voiceReplyChunks(task, snapshot, completed) {
     }
     const delta = available.startsWith(sent) ? available.slice(sent.length) : `Updated agent reply: ${available}`;
     if (delta.trim()) {
-      chunks.push(delta);
+      chunks.push({ text: delta, seq: reply.seq });
       output.set(key, available);
       task.outputSeq = Math.max(task.outputSeq ?? 0, reply.seq ?? 0);
     }
@@ -60,6 +60,9 @@ export function voiceTaskUpdate(task, snapshot) {
   if (nextUser && !terminal)
     return { state: "superseded", text: "The agent is handling a newer instruction in the thread." };
   const permission = snapshot.acp_permissions?.find((permission) => permission.status === "pending");
+  if (permission?.questions?.length && !nextUser) {
+    return { state: "waiting", text: `Waiting for the user's answer: ${permission.questions.map((question) => question.question).join('\n')}\nPending question: ${JSON.stringify({ request_id: permission.id, questions: permission.questions })}` };
+  }
   if (permission && !nextUser)
     return { state: "approval", text: `The agent needs your approval in the chat: ${permission.title || "review the pending request"}.` };
   if (!voiceAgentRunning(snapshot) || terminal) {

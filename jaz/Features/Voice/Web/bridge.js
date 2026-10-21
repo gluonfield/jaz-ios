@@ -35,7 +35,9 @@ export function receive(message) {
     requests.delete(message.id)
     pending.cleanup()
     if (message.error) {
-      pending.reject(new Error(message.error))
+      const error = new Error(message.error)
+      error.status = message.status
+      pending.reject(error)
     } else {
       pending.resolve(message.value)
     }
@@ -68,6 +70,14 @@ export async function getSessionMessagesPage(_sessionID, _options, signal) {
 
 export function sendVoiceTask(_sessionID, message, contexts, signal) {
   return request('input', { message, contexts }, signal)
+}
+
+export function answerVoiceQuestion(body) {
+  return request('answer', body)
+}
+
+export function saveVoiceDiagnostics(records) {
+  return request('diagnostics', records)
 }
 
 export function openSessionEvents(_sessionID, after, onEvent, onConnection) {
