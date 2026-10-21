@@ -939,6 +939,12 @@ Pending question: ${JSON.stringify({ request_id: permission.id, questions: permi
       turn.delegation = event;
       this.admit(turn);
     }
+    accepted(id) {
+      const question = this.turns.get(id)?.question;
+      if (question) {
+        this.consumed.add(question.id);
+      }
+    }
     admit(turn) {
       if (turn.submitted || !turn.question && !turn.delegation || turn.question && turn.final === undefined && (!turn.delegation || turn.delegation.turnBased)) {
         return;
@@ -948,9 +954,6 @@ Pending question: ${JSON.stringify({ request_id: permission.id, questions: permi
         return;
       }
       turn.submitted = true;
-      if (turn.question) {
-        this.consumed.add(turn.question.id);
-      }
       this.submit(turn.task, request2.text, [turn.question?.text, request2.context || `User: ${request2.text}`].filter(Boolean).join(`
 `));
     }
@@ -1087,6 +1090,7 @@ Pending question: ${JSON.stringify({ request_id: permission.id, questions: permi
               }
             }
           }
+          admission.accepted(task.id);
           trace("admitted", { request_id: task.id, user_turn_id: task.id });
           if (abort.signal.aborted) {
             return;
