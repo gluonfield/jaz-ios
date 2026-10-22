@@ -7,7 +7,7 @@ import XCTest
 
 @MainActor
 final class LiveVoiceNativeTests: XCTestCase {
-    func testSpokenQuestionAnswerUsesTheOwningSession() async throws {
+    func testOrdinaryInputCarriesCallAndNativeTurnIdentity() async throws {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [VoiceURLProtocol.self]
         let transport = URLSession(configuration: configuration)
@@ -17,22 +17,26 @@ final class LiveVoiceNativeTests: XCTestCase {
             session.dispose()
             transport.invalidateAndCancel()
         }
-        let answered = expectation(description: "Spoken answer reached the question endpoint")
+        let admitted = expectation(description: "Raw reply reached ordinary input")
         VoiceURLProtocol.handler = { request in
-            XCTAssertEqual(request.url?.path, "/v1/sessions/voice-thread/interactive-response")
+            XCTAssertEqual(request.url?.path, "/v1/sessions/voice-thread/agent/input")
             XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer fixture")
             let body = try JSONSerialization.jsonObject(with: VoiceURLProtocol.body(request)) as? [String: Any]
-            XCTAssertEqual(body?["request_id"] as? String, "question")
-            let answers = body?["answers"] as? [String: [String: [String]]]
-            XCTAssertEqual(answers?["manufacturer"]?["answers"], ["Yeah"])
-            answered.fulfill()
+            XCTAssertEqual(body?["message"] as? String, "Yeah")
+            let context = (body?["contexts"] as? [[String: Any]])?.first
+            XCTAssertEqual(context?["type"] as? String, "voice")
+            XCTAssertEqual(context?["id"] as? String, "call-identity")
+            XCTAssertEqual(context?["request_id"] as? String, "native-user-turn")
+            XCTAssertEqual(context?["text"] as? String, "Question: Do you mean Hadrian?\nCancellation origin: turn_cleanup\nUser: Yeah")
+            XCTAssertNil(body?["answers"])
+            admitted.fulfill()
             return (200, Data("{}".utf8))
         }
         session.receive([
-            "type": "request", "id": "answer", "operation": "answer",
-            "body": ["request_id": "question", "answers": ["manufacturer": ["answers": ["Yeah"]]]],
+            "type": "request", "id": "bridge-request", "operation": "input",
+            "body": ["message": "Yeah", "contexts": [["type": "voice", "id": "call-identity", "request_id": "native-user-turn", "text": "Question: Do you mean Hadrian?\nCancellation origin: turn_cleanup\nUser: Yeah"]]],
         ])
-        await fulfillment(of: [answered], timeout: 3)
+        await fulfillment(of: [admitted], timeout: 3)
     }
 
     func testConnectUsesTheNativeSessionIdentity() async throws {

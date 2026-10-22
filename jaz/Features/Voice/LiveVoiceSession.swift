@@ -293,9 +293,6 @@ final class LiveVoiceSession {
                 case "input":
                     _ = try await client.postData("/v1/sessions/\(sessionID)/agent/input", body: LiveVoiceJSON.decode(body))
                     result = .null
-                case "answer":
-                    _ = try await client.postData("/v1/sessions/\(sessionID)/interactive-response", body: LiveVoiceJSON.decode(body))
-                    result = .null
                 case "diagnostics":
                     _ = try await client.postData("/v1/sessions/\(sessionID)/voice/diagnostics", body: LiveVoiceJSON.decode(body))
                     result = .null

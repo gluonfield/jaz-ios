@@ -1,11 +1,11 @@
 import { post } from './bridge.js'
 import { getSessionMessagesPage } from "./bridge.js";
-import { answerVoiceQuestion, saveVoiceDiagnostics, sendVoiceTask } from "./bridge.js";
+import { saveVoiceDiagnostics, sendVoiceTask } from "./bridge.js";
 import { VoiceConnection } from "./connection.js";
 import { openSessionEvents } from "./bridge.js";
 import { VoiceTaskStream } from "./taskStream.js";
 import { VoiceRecorder } from "./recorder.js";
-import { voiceQuestionAnswer } from "./protocol.js";
+import { VoiceAdmission } from "./admission.js";
 import { VoiceTranscriptWriter } from "./writer.js";
 export const initialVoiceState = { phase: "off", muted: false, speakerMuted: false, working: false, error: "", analyser: null };
 
@@ -37,15 +37,9 @@ export class VoiceSession {
     const started = performance.now();
     const trace = (stage, detail) => this.diagnostics.append({ id: crypto.randomUUID(), call_id: recorder.callId, stage, at: new Date().toISOString(), elapsed_ms: performance.now() - started, ...detail });
     const transcripts = new Set;
-    const seen = new Set;
-    const pending = new Map;
-    const clientRequests = new Set;
-    const append = (text, speak, id, sourceSeq) => connection.append(text, speak, clientRequests.has(id) ? undefined : id, sourceSeq);
+    const append = (text, speak, id, sourceSeq) => connection.append(text, speak, id, sourceSeq);
     let submit = Promise.resolve();
-    let undeliveredContext = "";
     let followError = "";
-    let latestUser;
-    const answered = new Set;
     const stream = new VoiceTaskStream({
       read: () => getSessionMessagesPage(this.sessionId, { turns: 32 }, abort.signal),
       subscribe: (after, onEvent, onConnection) => openSessionEvents(this.sessionId, after, onEvent, onConnection)
@@ -59,85 +53,52 @@ export class VoiceSession {
       stream.stop();
     };
     this.update({ ...initialVoiceState, phase: "connecting" });
-    const delegate = (event) => {
-      const turnId = event.userTurnId ?? event.id;
-      if (seen.has(turnId)) {
-        return;
-      }
-      const user = latestUser;
-      const answer = voiceQuestionAnswer(event.text);
-      const answerKey = answer && user && `${answer.request_id}:${answer.question_id}:${user.id}`;
-      if (answerKey && answered.has(answerKey)) {
-        seen.add(turnId);
-        return;
-      }
-      const request = recorder.request(answer ? { ...event, text: answer.answer } : event);
-      if (!request) {
-        pending.set(turnId, event);
-        return;
-      }
-      pending.delete(turnId);
-      seen.add(turnId);
-      if (answerKey) {
-        answered.add(answerKey);
-      }
+    const admission = new VoiceAdmission(recorder, () => stream.question(), (task, text, context) => {
       submit = submit.then(async () => {
         if (abort.signal.aborted) {
-          return;
+          return
         }
-        undeliveredContext = [undeliveredContext, request.context || `User: ${request.text}`].filter(Boolean).join(`
-`);
-        trace('admission_start', { request_id: event.id, user_turn_id: event.userTurnId, detail: answer ? 'question answer' : 'agent input' });
-        if (answer && stream.hasQuestion(answer.request_id, answer.question_id)) {
+        trace('admission_start', { request_id: task.id, user_turn_id: task.id, detail: 'agent input' })
+        const contexts = [{ type: 'voice', id: task.callId, request_id: task.id, text: context }]
+        for (let attempt = 0; ; attempt++) {
           try {
-            await answerVoiceQuestion({ request_id: answer.request_id, answers: { [answer.question_id]: { answers: [answer.answer] } } });
-            undeliveredContext = "";
-            trace('question_answered', { request_id: event.id, detail: answer.request_id });
-            append(`User answered the agent's question: ${JSON.stringify(answer.answer)}. The agent can now continue.`, false);
-            await stream.refresh();
-            return;
+            await sendVoiceTask(this.sessionId, text, contexts, abort.signal)
+            break
           } catch (error) {
-            if (error.status !== 400) {
-              throw error;
+            if (attempt || abort.signal.aborted || (error instanceof Error && 'status' in error && Number(error.status) < 500)) {
+              throw error
             }
-            await stream.refresh();
-            if (stream.hasQuestion(answer.request_id, answer.question_id)) {
-              throw error;
-            }
-            trace('question_stale', { request_id: event.id, detail: answer.request_id });
           }
         }
-        const contexts = [{ type: "voice", id: recorder.callId, request_id: event.id, text: undeliveredContext }];
-        const task = { id: event.id, callId: recorder.callId };
-        await sendVoiceTask(this.sessionId, request.text, contexts, abort.signal);
-        trace('admitted', { request_id: event.id, user_turn_id: event.userTurnId });
-        undeliveredContext = "";
+        admission.accepted(task.id)
+        trace('admitted', { request_id: task.id, user_turn_id: task.id })
         if (abort.signal.aborted) {
-          return;
+          return
         }
-        this.update({ error: "", working: true });
-        append(`Agent request accepted: ${JSON.stringify({ request: request.text, status: "running" })}`, false, event.id);
-        stream.follow(task);
+        this.update({ error: '', working: true })
+        append(`Agent request accepted: ${JSON.stringify({ request: text, status: 'admitted' })}`, false, task.delegationId)
+        stream.follow(task)
       }).catch((error) => {
         if (abort.signal.aborted) {
-          return;
+          return
         }
-        append(`The agent request failed: ${error.message}`, true, event.id);
-        this.update({ error: error.message });
-      });
-    };
+        append(`Could not confirm agent input: ${error.message}`, true, task.delegationId)
+        this.update({ error: error.message })
+      })
+    })
+
     this.sendText = (text) => {
       if (abort.signal.aborted || this.state.phase !== 'listening' || !text.trim()) {
         return false;
       }
       const message = recorder.acceptText(text.trim());
-      latestUser = message;
       if (message) {
         post({ type: 'transcript', value: message, final: true });
       }
       const id = crypto.randomUUID();
-      clientRequests.add(id);
-      delegate({ type: 'delegation', id, text: text.trim() });
+      admission.begin(id);
+      admission.transcript({ type: 'transcript_done', role: 'user', text: text.trim(), userTurnId: id }, message.id);
+      admission.delegate({ type: 'delegation', id, userTurnId: id, text: text.trim() }, false);
       return true;
     };
     let connection;
@@ -164,10 +125,8 @@ export class VoiceSession {
             if (event.type === "transcript_done") {
               trace('transcript_final', { event_id: message.id, detail: message.role });
             }
+            admission.transcript(event, message.id);
             post({ type: "transcript", value: message, final: event.type === "transcript_done" });
-            if (message.role === "user") {
-              latestUser = message;
-            }
           }
         }
         if (abort.signal.aborted) {
@@ -179,14 +138,11 @@ export class VoiceSession {
             stream.start();
             break;
           }
-          case "transcript":
-          case "transcript_done":
-            for (const delegation of pending.values()) {
-              delegate(delegation);
-            }
+          case 'turn_started':
+            if (event.role === 'user') admission.begin(event.userTurnId);
             break;
-          case "delegation":
-            delegate(event);
+          case 'delegation':
+            admission.delegate(event);
             break;
         }
       }, trace);
