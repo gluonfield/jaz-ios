@@ -7,13 +7,20 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		A10000000000000000000001 /* jaz/System/ConversationActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000011 /* jaz/System/ConversationActivity.swift */; };
+		A10000000000000000000002 /* jaz/System/ConversationIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000012 /* jaz/System/ConversationIntents.swift */; };
+		A10000000000000000000003 /* JazWidgets.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = A10000000000000000000013 /* JazWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		D8A000000000000000000003 /* iosMath in Frameworks */ = {isa = PBXBuildFile; productRef = D8A000000000000000000002 /* iosMath */; };
-		A10000000000000000000001 /* ConversationActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000011; };
-		A10000000000000000000002 /* ConversationIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000012; };
-		A10000000000000000000003 /* JazWidgets.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = A10000000000000000000013; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
+		A10000000000000000000021 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 2AF5015C2FDEB9A100617E8A /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A10000000000000000000030;
+			remoteInfo = JazWidgets;
+		};
 		D9B000000000000000000004 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = 2AF5015C2FDEB9A100617E8A /* Project object */;
@@ -21,21 +28,28 @@
 			remoteGlobalIDString = 2AF501632FDEB9A100617E8A;
 			remoteInfo = jaz;
 		};
-		A10000000000000000000021 = {
-			isa = PBXContainerItemProxy;
-			containerPortal = 2AF5015C2FDEB9A100617E8A;
-			proxyType = 1;
-			remoteGlobalIDString = A10000000000000000000030;
-			remoteInfo = JazWidgets;
-		};
 /* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		A10000000000000000000023 /* Embed App Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				A10000000000000000000003 /* JazWidgets.appex in Embed App Extensions */,
+			);
+			name = "Embed App Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		2AF501642FDEB9A100617E8A /* jaz.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = jaz.app; sourceTree = BUILT_PRODUCTS_DIR; };
-		D9B000000000000000000001 /* jazTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = jazTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
-		A10000000000000000000011 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = jaz/System/ConversationActivity.swift; sourceTree = SOURCE_ROOT; };
-		A10000000000000000000012 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = jaz/System/ConversationIntents.swift; sourceTree = SOURCE_ROOT; };
+		A10000000000000000000011 /* jaz/System/ConversationActivity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = jaz/System/ConversationActivity.swift; sourceTree = SOURCE_ROOT; };
+		A10000000000000000000012 /* jaz/System/ConversationIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = jaz/System/ConversationIntents.swift; sourceTree = SOURCE_ROOT; };
 		A10000000000000000000013 /* JazWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = JazWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		D9B000000000000000000001 /* jazTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = jazTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -48,10 +62,12 @@
 			);
 			target = 2AF501632FDEB9A100617E8A /* jaz */;
 		};
-		A10000000000000000000024 = {
+		A10000000000000000000024 /* Exceptions for "JazWidgets" folder in "JazWidgets" target */ = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
-			membershipExceptions = (Info.plist, );
-			target = A10000000000000000000030;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = A10000000000000000000030 /* JazWidgets */;
 		};
 /* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
@@ -64,15 +80,17 @@
 			path = jaz;
 			sourceTree = "<group>";
 		};
+		A10000000000000000000025 /* JazWidgets */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				A10000000000000000000024 /* Exceptions for "JazWidgets" folder in "JazWidgets" target */,
+			);
+			path = JazWidgets;
+			sourceTree = "<group>";
+		};
 		D9B000000000000000000002 /* jazTests */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = jazTests;
-			sourceTree = "<group>";
-		};
-		A10000000000000000000025 /* JazWidgets */ = {
-			isa = PBXFileSystemSynchronizedRootGroup;
-			exceptions = (A10000000000000000000024, );
-			path = JazWidgets;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -86,6 +104,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A10000000000000000000027 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		D9B000000000000000000003 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
@@ -93,20 +118,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
-		A10000000000000000000027 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXFrameworksBuildPhase section */
-
-/* Begin PBXCopyFilesBuildPhase section */
-		A10000000000000000000023 /* Embed App Extensions */ = {
-			isa = PBXCopyFilesBuildPhase;
-			buildActionMask = 2147483647;
-			dstPath = "";
-			dstSubfolderSpec = 13;
-			files = (A10000000000000000000003, );
-			name = "Embed App Extensions";
-			runOnlyForDeploymentPostprocessing = 0;
-		};
-/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXGroup section */
 		2AF5015B2FDEB9A100617E8A = {
@@ -115,8 +127,8 @@
 				2AF501662FDEB9A100617E8A /* jaz */,
 				D9B000000000000000000002 /* jazTests */,
 				A10000000000000000000025 /* JazWidgets */,
-				A10000000000000000000011,
-				A10000000000000000000012,
+				A10000000000000000000011 /* jaz/System/ConversationActivity.swift */,
+				A10000000000000000000012 /* jaz/System/ConversationIntents.swift */,
 				2AF501652FDEB9A100617E8A /* Products */,
 			);
 			sourceTree = "<group>";
@@ -146,7 +158,7 @@
 			buildRules = (
 			);
 			dependencies = (
-				A10000000000000000000022,
+				A10000000000000000000022 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				2AF501662FDEB9A100617E8A /* jaz */,
@@ -158,6 +170,26 @@
 			productName = jaz;
 			productReference = 2AF501642FDEB9A100617E8A /* jaz.app */;
 			productType = "com.apple.product-type.application";
+		};
+		A10000000000000000000030 /* JazWidgets */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A10000000000000000000031 /* Build configuration list for PBXNativeTarget "JazWidgets" */;
+			buildPhases = (
+				A10000000000000000000026 /* Sources */,
+				A10000000000000000000027 /* Frameworks */,
+				A10000000000000000000028 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				A10000000000000000000025 /* JazWidgets */,
+			);
+			name = JazWidgets;
+			productName = JazWidgets;
+			productReference = A10000000000000000000013 /* JazWidgets.appex */;
+			productType = "com.apple.product-type.app-extension";
 		};
 		D9B000000000000000000005 /* jazTests */ = {
 			isa = PBXNativeTarget;
@@ -181,18 +213,6 @@
 			productName = jazTests;
 			productReference = D9B000000000000000000001 /* jazTests.xctest */;
 			productType = "com.apple.product-type.bundle.unit-test";
-		};
-		A10000000000000000000030 /* JazWidgets */ = {
-			isa = PBXNativeTarget;
-			buildConfigurationList = A10000000000000000000031;
-			buildPhases = (A10000000000000000000026, A10000000000000000000027, A10000000000000000000028, );
-			buildRules = ();
-			dependencies = ();
-			fileSystemSynchronizedGroups = (A10000000000000000000025, );
-			name = JazWidgets;
-			productName = JazWidgets;
-			productReference = A10000000000000000000013;
-			productType = "com.apple.product-type.app-extension";
 		};
 /* End PBXNativeTarget section */
 
@@ -245,6 +265,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A10000000000000000000028 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		D9B000000000000000000007 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -252,7 +279,6 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
-		A10000000000000000000028 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
@@ -263,6 +289,15 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A10000000000000000000026 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A10000000000000000000001 /* jaz/System/ConversationActivity.swift in Sources */,
+				A10000000000000000000002 /* jaz/System/ConversationIntents.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		D9B000000000000000000006 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -270,16 +305,19 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
-		A10000000000000000000026 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000001, A10000000000000000000002,); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
+		A10000000000000000000022 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = A10000000000000000000030 /* JazWidgets */;
+			targetProxy = A10000000000000000000021 /* PBXContainerItemProxy */;
+		};
 		D9B000000000000000000008 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			target = 2AF501632FDEB9A100617E8A /* jaz */;
 			targetProxy = D9B000000000000000000004 /* PBXContainerItemProxy */;
 		};
-		A10000000000000000000022 = {isa = PBXTargetDependency; target = A10000000000000000000030; targetProxy = A10000000000000000000021; };
 /* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
@@ -404,8 +442,8 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
-				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = jaz/Simulator.entitlements;
 				CODE_SIGN_ENTITLEMENTS = jaz/System.entitlements;
+				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = jaz/Simulator.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = JDDZ55DT74;
@@ -415,8 +453,8 @@
 				ENABLE_USER_SELECTED_FILES = readonly;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = jaz/Info.plist;
-				JAZ_APNS_ENVIRONMENT = development;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.5;
+				JAZ_APNS_ENVIRONMENT = development;
 				LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks";
 				MARKETING_VERSION = 0.0.3;
 				PRODUCT_BUNDLE_IDENTIFIER = jazresearch.jaz;
@@ -449,8 +487,8 @@
 				ENABLE_USER_SELECTED_FILES = readonly;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = jaz/Info.plist;
-				JAZ_APNS_ENVIRONMENT = production;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.5;
+				JAZ_APNS_ENVIRONMENT = production;
 				LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks";
 				MARKETING_VERSION = 0.0.3;
 				PRODUCT_BUNDLE_IDENTIFIER = jazresearch.jaz;
@@ -463,6 +501,68 @@
 				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		A10000000000000000000032 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = JazWidgets/JazWidgets.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = JDDZ55DT74;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = JazWidgets/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Jaz;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.5;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 0.0.3;
+				PRODUCT_BUNDLE_IDENTIFIER = jazresearch.jaz.widgets;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				REGISTER_APP_GROUPS = YES;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		A10000000000000000000033 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = JazWidgets/JazWidgets.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = JDDZ55DT74;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = JazWidgets/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Jaz;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.5;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 0.0.3;
+				PRODUCT_BUNDLE_IDENTIFIER = jazresearch.jaz.widgets;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				REGISTER_APP_GROUPS = YES;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
@@ -520,60 +620,6 @@
 			};
 			name = Release;
 		};
-		A10000000000000000000032 /* Debug */ = {
-			isa = XCBuildConfiguration;
-			buildSettings = {
-				APPLICATION_EXTENSION_API_ONLY = YES;
-				CODE_SIGN_ENTITLEMENTS = JazWidgets/JazWidgets.entitlements;
-				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = JDDZ55DT74;
-				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_FILE = JazWidgets/Info.plist;
-				INFOPLIST_KEY_CFBundleDisplayName = Jaz;
-				IPHONEOS_DEPLOYMENT_TARGET = 26.5;
-				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
-				MARKETING_VERSION = 0.0.3;
-				PRODUCT_BUNDLE_IDENTIFIER = jazresearch.jaz.widgets;
-				PRODUCT_NAME = "$(TARGET_NAME)";
-				REGISTER_APP_GROUPS = YES;
-				SDKROOT = iphoneos;
-				SKIP_INSTALL = YES;
-				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
-				SWIFT_APPROACHABLE_CONCURRENCY = YES;
-				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
-				SWIFT_VERSION = 5.0;
-				TARGETED_DEVICE_FAMILY = "1,2";
-			};
-			name = Debug;
-		};
-		A10000000000000000000033 /* Release */ = {
-			isa = XCBuildConfiguration;
-			buildSettings = {
-				APPLICATION_EXTENSION_API_ONLY = YES;
-				CODE_SIGN_ENTITLEMENTS = JazWidgets/JazWidgets.entitlements;
-				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = JDDZ55DT74;
-				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_FILE = JazWidgets/Info.plist;
-				INFOPLIST_KEY_CFBundleDisplayName = Jaz;
-				IPHONEOS_DEPLOYMENT_TARGET = 26.5;
-				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
-				MARKETING_VERSION = 0.0.3;
-				PRODUCT_BUNDLE_IDENTIFIER = jazresearch.jaz.widgets;
-				PRODUCT_NAME = "$(TARGET_NAME)";
-				REGISTER_APP_GROUPS = YES;
-				SDKROOT = iphoneos;
-				SKIP_INSTALL = YES;
-				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
-				SWIFT_APPROACHABLE_CONCURRENCY = YES;
-				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
-				SWIFT_VERSION = 5.0;
-				TARGETED_DEVICE_FAMILY = "1,2";
-			};
-			name = Release;
-		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -595,18 +641,21 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
+		A10000000000000000000031 /* Build configuration list for PBXNativeTarget "JazWidgets" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A10000000000000000000032 /* Debug */,
+				A10000000000000000000033 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 		D9B00000000000000000000B /* Build configuration list for PBXNativeTarget "jazTests" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				D9B000000000000000000009 /* Debug */,
 				D9B00000000000000000000A /* Release */,
 			);
-			defaultConfigurationIsVisible = 0;
-			defaultConfigurationName = Release;
-		};
-		A10000000000000000000031 = {
-			isa = XCConfigurationList;
-			buildConfigurations = (A10000000000000000000032, A10000000000000000000033, );
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};

@@ -7,6 +7,8 @@ This is the iOS client for jaz (sibling backend + Electron frontend live at `../
 - **Commit incrementally as you go.** After each focused change set (one feature, one
   fix, one refactor step) that builds green, make a commit. Don't accumulate days of
   uncommitted work. Small commits are easier to revert and review.
+- **Push completed work.** Commit and push completed, verified changes to
+  `origin/main`; local commits alone do not reach Xcode Cloud or TestFlight.
 - **Build before committing.** Use the `BuildProject` MCP tool from `xcode-tools`.
   If the project doesn't build, do not commit.
 - **Don't commit Xcode user data.** `.gitignore` excludes `xcuserdata/` and
