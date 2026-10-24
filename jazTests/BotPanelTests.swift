@@ -212,9 +212,14 @@ final class BotPanelTests: XCTestCase {
             capture(window, name: "Compact Tasks \(index) — Phone")
             XCTAssertTrue(rendered.contains("Compare supplier"), rendered)
             XCTAssertFalse(rendered.contains(request), "The full request stays in the task details")
-            XCTAssertFalse(rendered.contains("Check the report"), "Task rows show a title and status")
-            XCTAssertTrue(rendered.contains("Working"))
+            XCTAssertFalse(rendered.contains("Check the report"), "The task body stays out of the list")
+            XCTAssertFalse(rendered.contains("Working"), "Status stays in accessibility and task details, not a subtitle")
             XCTAssertTrue(rendered.localizedCaseInsensitiveContains("Tasks"))
+            let list = try XCTUnwrap(window.descendants(of: UICollectionView.self).first)
+            let section = index == 0 ? 1 : 0
+            XCTAssertEqual(list.numberOfItems(inSection: section), 3)
+            let row = try XCTUnwrap(list.cellForItem(at: IndexPath(item: 0, section: section)))
+            XCTAssertLessThanOrEqual(row.bounds.height, 52, "Tasks remain single-line native rows")
         }
     }
 

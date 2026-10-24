@@ -10,17 +10,18 @@ struct BotTasksSection: View {
             }
             ForEach(tasks) { task in
                 NavigationLink(value: BotPanelDestination.task(task.id)) {
-                    VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 8) {
+                        Circle()
+                            .fill(JazTheme.ink3)
+                            .frame(width: 6, height: 6)
+                            .accessibilityHidden(true)
                         Text(task.request)
                             .font(JazFont.ui(15, weight: .medium))
                             .foregroundStyle(JazTheme.ink)
                             .lineLimit(1)
-                        Text(task.standing)
-                            .font(JazFont.ui(13))
-                            .foregroundStyle(JazTheme.ink2)
                     }
-                    .padding(.vertical, 4)
                 }
+                .accessibilityValue(task.standing)
                 .listRowBackground(JazTheme.surface)
             }
         } header: {
