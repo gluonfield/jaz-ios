@@ -16,7 +16,6 @@ nonisolated struct BotActivityItem: Decodable, Identifiable, Hashable, Sendable 
     var status: String?
     var threadID: String?
     var loopID: String?
-    var recipient: String?
 
     enum CodingKeys: String, CodingKey {
         case kind
@@ -27,7 +26,6 @@ nonisolated struct BotActivityItem: Decodable, Identifiable, Hashable, Sendable 
         case status
         case threadID = "thread_id"
         case loopID = "loop_id"
-        case recipient = "for"
     }
 
     /// Stable across polls, so a row keeps its place as new items arrive.
@@ -133,10 +131,6 @@ nonisolated struct BotActivityEntry: Hashable, Sendable {
             default: "Routine"
             }
             target = item.loopID.map(Target.routine)
-        case .commitment:
-            title = item.title
-            detail = item.status == "completed" ? "Delivered to \(item.recipient ?? "you")" : "Cancelled · \(item.text ?? "")"
-            target = item.threadID.map(Target.thread)
         case .messageSent, .messageReceived:
             title = item.kind == .messageSent ? "Messaged \(item.title)" : "Message from \(item.title)"
             detail = item.text
@@ -148,7 +142,7 @@ nonisolated struct BotActivityEntry: Hashable, Sendable {
         case .fileEdited:
             title = "You edited Memory"
             target = .file(.memory)
-        case .unreachable, .other:
+        case .commitment, .unreachable, .other:
             title = item.title
         }
     }

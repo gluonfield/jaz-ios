@@ -126,7 +126,7 @@ final class BotPanelTests: XCTestCase {
         let panel = store.panel("bot-1")
         await panel.reload()
         let tasks = try XCTUnwrap(panel.activity?.owed)
-        XCTAssertEqual(tasks.map(\.standing), ["Working", "Waiting on prerequisites", "Waiting on you"])
+        XCTAssertEqual(tasks.map(\.standing), ["Active", "Active", "Blocked by Human"])
         XCTAssertEqual(tasks[1].dependsOn, [41])
         XCTAssertEqual(panel.activity?.started?["worker"]?.first?.threadID, "child")
         XCTAssertTrue(panel.isBusy, "Owned worker motion speeds up polling even when no activity item or routine is running")
@@ -144,9 +144,7 @@ final class BotPanelTests: XCTestCase {
         XCTAssertEqual(panel.activity?.owed, [])
         XCTAssertFalse(panel.isBusy)
         XCTAssertNil(panel.loadError)
-        let delivered = BotActivityEntry(try XCTUnwrap(panel.activity?.items?.first))
-        XCTAssertEqual(delivered.detail, "Delivered to Planning Bot")
-        XCTAssertEqual(delivered.target, .thread("worker"))
+        XCTAssertEqual(panel.activity?.items, [], "Closed tasks from older servers stay out of Activity")
     }
 
     func testPanelShowsEachResponseBeforeTheOtherFinishes() async throws {
@@ -213,7 +211,8 @@ final class BotPanelTests: XCTestCase {
             XCTAssertTrue(rendered.contains("Compare supplier"), rendered)
             XCTAssertFalse(rendered.contains(request), "The full request stays in the task details")
             XCTAssertFalse(rendered.contains("Check the report"), "The task body stays out of the list")
-            XCTAssertFalse(rendered.contains("Working"), "Status stays in accessibility and task details, not a subtitle")
+            XCTAssertTrue(rendered.contains("Active"), rendered)
+            XCTAssertTrue(rendered.contains("Blocked by Human"), rendered)
             XCTAssertTrue(rendered.localizedCaseInsensitiveContains("Tasks"))
             let list = try XCTUnwrap(window.descendants(of: UICollectionView.self).first)
             let section = index == 0 ? 1 : 0

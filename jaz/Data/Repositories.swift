@@ -386,7 +386,9 @@ final class RemoteSessionRepository: SessionRepository {
     }
 
     func botActivity(botID: String) async throws -> BotActivityResponse {
-        try await client.get(Self.pathComponentPath(["v1", "bots", botID, "activity"]))
+        var activity: BotActivityResponse = try await client.get(Self.pathComponentPath(["v1", "bots", botID, "activity"]))
+        activity.items = activity.items?.filter { $0.kind != .commitment }
+        return activity
     }
 
     /// The threads a bot started itself, each with its current status.

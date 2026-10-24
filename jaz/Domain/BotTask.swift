@@ -10,6 +10,7 @@ nonisolated struct BotTask: Decodable, Identifiable, Hashable, Sendable {
     var blocked: Bool?
     var moving: Bool?
     var stalled: Bool?
+    var checkAt: String?
     var openedAt: String
     var threads: [BotTaskThread]?
 
@@ -17,6 +18,7 @@ nonisolated struct BotTask: Decodable, Identifiable, Hashable, Sendable {
         case id, request, next, status, blocked, moving, stalled, threads
         case recipient = "for"
         case dependsOn = "depends_on"
+        case checkAt = "check_at"
         case openedAt = "opened_at"
     }
 
@@ -25,26 +27,7 @@ nonisolated struct BotTask: Decodable, Identifiable, Hashable, Sendable {
     }
 
     var standing: String {
-        let latest = threads?.last { $0.state != "gone" && $0.state != "idle" }
-        if stalled == true {
-            return "Stalled"
-        }
-        if status == "waiting_for_user" {
-            return "Waiting on you"
-        }
-        if blocked == true {
-            return "Waiting on prerequisites"
-        }
-        if status == "pending" {
-            return "Not started"
-        }
-        if latest?.state == "failed" {
-            return "A thread failed"
-        }
-        if isRunning {
-            return "Working"
-        }
-        return latest?.state == "finished" ? "Result in" : "In progress"
+        status == "waiting_for_user" ? "Blocked by Human" : "Active"
     }
 }
 

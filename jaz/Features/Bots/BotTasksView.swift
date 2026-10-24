@@ -11,14 +11,15 @@ struct BotTasksSection: View {
             ForEach(tasks) { task in
                 NavigationLink(value: BotPanelDestination.task(task.id)) {
                     HStack(spacing: 8) {
-                        Circle()
-                            .fill(JazTheme.ink3)
-                            .frame(width: 6, height: 6)
-                            .accessibilityHidden(true)
                         Text(task.request)
                             .font(JazFont.ui(15, weight: .medium))
                             .foregroundStyle(JazTheme.ink)
                             .lineLimit(1)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Text(task.standing)
+                            .font(JazFont.ui(11))
+                            .foregroundStyle(JazTheme.ink3)
+                            .fixedSize()
                     }
                 }
                 .accessibilityValue(task.standing)
@@ -48,6 +49,9 @@ struct BotTaskPage: View {
                         .font(JazFont.ui(16, weight: .medium))
                         .fixedSize(horizontal: false, vertical: true)
                     LabeledContent("Status", value: task.standing)
+                    if let checkAt = task.checkAt, let date = ISODate.time(checkAt) {
+                        LabeledContent("Check", value: date.formatted(.dateTime.month(.abbreviated).day().hour().minute()))
+                    }
                     LabeledContent("For", value: task.recipient ?? "you")
                     if let date = ISODate.time(task.openedAt) {
                         LabeledContent("Opened", value: date.formatted(.dateTime.month(.abbreviated).day().hour().minute()))
