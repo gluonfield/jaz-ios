@@ -87,16 +87,20 @@ final class BotPanel {
 
     private func load() async {
         let started = generation
-        async let activity = attempt { try await $0.botActivity(botID: self.botID) }
-        async let routines = attempt { try await $0.botRoutines(botID: self.botID) }
+        async let activity = attempt {
+            let loaded = try await $0.botActivity(botID: self.botID)
+            if !Task.isCancelled, started == self.generation, self.activity != loaded {
+                self.activity = loaded
+            }
+        }
+        async let routines = attempt {
+            let loaded = try await $0.botRoutines(botID: self.botID)
+            if !Task.isCancelled, started == self.generation, self.routines != loaded {
+                self.routines = loaded
+            }
+        }
         let (loadedActivity, loadedRoutines) = await (activity, routines)
-        guard started == generation else { return }
-        if case let .success(activity) = loadedActivity, self.activity != activity {
-            self.activity = activity
-        }
-        if case let .success(routines) = loadedRoutines, self.routines != routines {
-            self.routines = routines
-        }
+        guard !Task.isCancelled, started == generation else { return }
         do {
             _ = try loadedActivity.get()
             _ = try loadedRoutines.get()
@@ -154,7 +158,7 @@ final class BotPanel {
     /// Acts on a routine, then reloads all it can change, as the desktop
     /// does whether the action worked or not: the panel, the routine's runs
     /// and the bot list.
-    private func act(on routine: BotRoutine, failure: String, _ request: (any SessionRepository) async throws -> Void) async {
+    private func act(on routine: BotRoutine, failure: String, _ request: @MainActor (any SessionRepository) async throws -> Void) async {
         if case let .failure(error) = await attempt(request) {
             toasts.show("\(failure): \(error.localizedDescription)", style: .danger)
         }
@@ -182,7 +186,7 @@ final class BotPanel {
         return draft
     }
 
-    private func attempt<Value>(_ request: (any SessionRepository) async throws -> Value) async -> Result<Value, any Error> {
+    private func attempt<Value>(_ request: @MainActor (any SessionRepository) async throws -> Value) async -> Result<Value, any Error> {
         guard let repository = connection.repository else {
             return .failure(APIError.missingRepository)
         }

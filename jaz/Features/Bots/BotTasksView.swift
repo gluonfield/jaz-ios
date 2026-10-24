@@ -81,22 +81,20 @@ struct BotTaskPage: View {
                 if let threads = task.threads, !threads.isEmpty {
                     Section("Workers") {
                         ForEach(threads) { thread in
-                            VStack(alignment: .leading, spacing: 6) {
-                                Button {
-                                    onOpenThread(thread.id)
-                                } label: {
-                                    BotPanelOpenLabel {
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text(thread.title)
-                                                .foregroundStyle(JazTheme.ink)
-                                            Text(thread.label)
-                                                .font(JazFont.ui(13))
-                                                .foregroundStyle(JazTheme.ink3)
-                                        }
+                            Button {
+                                onOpenThread(thread.id)
+                            } label: {
+                                BotPanelOpenLabel {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(thread.title)
+                                            .foregroundStyle(JazTheme.ink)
+                                        Text(thread.label)
+                                            .font(JazFont.ui(13))
+                                            .foregroundStyle(JazTheme.ink3)
                                     }
                                 }
-                                BotTaskStartedThreads(panel: panel, parentID: thread.id, onOpenThread: onOpenThread)
                             }
+                            BotTaskStartedThreads(panel: panel, parentID: thread.id, onOpenThread: onOpenThread)
                         }
                     }
                     .listRowBackground(JazTheme.surface)
@@ -117,17 +115,16 @@ struct BotTaskPage: View {
 private struct BotTaskStartedThreads: View {
     let panel: BotPanel
     let parentID: String
+    var indent: CGFloat = 12
     var onOpenThread: (String) -> Void
 
     var body: some View {
         ForEach(panel.activity?.started?[parentID] ?? []) { item in
-            VStack(alignment: .leading, spacing: 6) {
-                BotActivityLink(item: item, onOpenThread: onOpenThread)
-                if let id = item.threadID {
-                    BotTaskStartedThreads(panel: panel, parentID: id, onOpenThread: onOpenThread)
-                }
+            BotActivityLink(item: item, onOpenThread: onOpenThread)
+                .padding(.leading, indent)
+            if let id = item.threadID {
+                BotTaskStartedThreads(panel: panel, parentID: id, indent: indent + 12, onOpenThread: onOpenThread)
             }
-            .padding(.leading, 12)
         }
     }
 }

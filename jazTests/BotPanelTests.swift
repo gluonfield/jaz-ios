@@ -149,6 +149,47 @@ final class BotPanelTests: XCTestCase {
         XCTAssertEqual(delivered.target, .thread("worker"))
     }
 
+    func testPanelShowsEachResponseBeforeTheOtherFinishes() async throws {
+        activityJSON = taskActivity
+        for path in ["/v1/loops", "/v1/bots/bot-1/activity"] {
+            let panel = BotPanel(botID: "bot-1", connection: connection, toasts: ToastStore(), routineChanged: {})
+            let started = expectation(description: "Held \(path)")
+            var release: CheckedContinuation<Void, Never>?
+            StubBackendURLProtocol.handler = { [unowned self] request in
+                if request.url?.path == path {
+                    await withCheckedContinuation { continuation in
+                        release = continuation
+                        started.fulfill()
+                    }
+                }
+                return try self.respond(to: request)
+            }
+            let loading = Task { await panel.reload() }
+            await fulfillment(of: [started], timeout: 3)
+            let deadline = ContinuousClock.now.advanced(by: .seconds(1))
+            while panel.activity == nil && panel.routines == nil && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            if path == "/v1/loops" {
+                XCTAssertEqual(panel.activity?.owed?.count, 3, "Ready tasks must appear while routines are still loading")
+                XCTAssertNil(panel.routines)
+            } else {
+                XCTAssertNotNil(panel.routine("r1"), "Ready routines must appear while activity is still loading")
+                XCTAssertNil(panel.activity)
+            }
+            if path == "/v1/loops" {
+                loading.cancel()
+            }
+            release?.resume()
+            await loading.value
+            XCTAssertEqual(panel.activity?.owed?.count, 3)
+            XCTAssertNil(panel.loadError, "Stopping a refresh must preserve successful data without publishing a cancellation error")
+            if path != "/v1/loops" {
+                XCTAssertNotNil(panel.routine("r1"))
+            }
+        }
+    }
+
     func testBotPanelLeadsWithTasksEvenWhenRoutinesCannotLoad() async throws {
         activityJSON = taskActivity
         routinesFail = true
@@ -176,9 +217,10 @@ final class BotPanelTests: XCTestCase {
         activityJSON = taskActivity
         let panel = store.panel("bot-1")
         await panel.reload()
+        var opened: [String] = []
         let (window, _) = try showInWindow(
             NavigationStack {
-                BotTaskPage(panel: panel, taskID: 41, onOpenThread: { _ in })
+                BotTaskPage(panel: panel, taskID: 41, onOpenThread: { opened.append($0) })
             },
             size: CGSize(width: 390, height: 844)
         )
@@ -191,6 +233,16 @@ final class BotPanelTests: XCTestCase {
         XCTAssertTrue(rendered.contains("Check the report"), rendered)
         XCTAssertTrue(rendered.contains("Quote comparison"))
         XCTAssertTrue(rendered.contains("Review supplier terms"))
+        let list = try XCTUnwrap(window.descendants(of: UICollectionView.self).first)
+        list.delegate?.collectionView?(list, performPrimaryActionForItemAt: IndexPath(item: 0, section: 2))
+        XCTAssertEqual(opened, ["worker"], "Opening a parent must not activate its descendants")
+        XCTAssertEqual(list.numberOfItems(inSection: 2), 3, "Every worker needs its own native list action")
+        if list.numberOfItems(inSection: 2) == 3 {
+            list.delegate?.collectionView?(list, performPrimaryActionForItemAt: IndexPath(item: 1, section: 2))
+            XCTAssertEqual(opened, ["worker", "child"], "Opening a descendant must open only its thread")
+            list.delegate?.collectionView?(list, performPrimaryActionForItemAt: IndexPath(item: 2, section: 2))
+            XCTAssertEqual(opened, ["worker", "child", "grandchild"])
+        }
         activityJSON = activityJSON.replacingOccurrences(of: "Check the report", with: "Deliver the verified result")
         await panel.reload()
         rendered = try await renderedText(window, containing: "Deliver the verified result")
@@ -209,7 +261,7 @@ final class BotPanelTests: XCTestCase {
           {"id":41,"request":"Compare supplier quotations and explain the material, tooling and delivery differences before the next customer discussion","next":"Check the report","status":"in_progress","moving":true,"opened_at":"2026-10-24T10:00:00Z","threads":[{"id":"worker","title":"Quote comparison","state":"finished"}]},
           {"id":42,"request":"Prepare the purchasing plan","status":"pending","blocked":true,"depends_on":[41],"opened_at":"2026-10-24T10:01:00Z"},
           {"id":43,"request":"Confirm the delivery destination","status":"waiting_for_user","opened_at":"2026-10-24T10:02:00Z"}
-        ],"started":{"worker":[{"kind":"side_chat","at":"2026-10-24T10:03:00Z","title":"Review supplier terms","running":true,"status":"running","thread_id":"child"}]}}
+        ],"started":{"worker":[{"kind":"side_chat","at":"2026-10-24T10:03:00Z","title":"Review supplier terms","running":true,"status":"running","thread_id":"child"}],"child":[{"kind":"side_chat","at":"2026-10-24T10:04:00Z","title":"Verify freight","thread_id":"grandchild"}]}}
         """#
     }
 
