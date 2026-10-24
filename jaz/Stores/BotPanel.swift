@@ -9,7 +9,7 @@ import Observation
 final class BotPanel {
     let botID: String
     /// Newest first; nil until loaded.
-    private(set) var activity: [BotActivityItem]?
+    private(set) var activity: BotActivityResponse?
     private(set) var routines: [BotRoutine]?
     private(set) var files: [BotFileName: BotFile]?
     /// Each routine's recent runs, once its page has loaded them.
@@ -35,7 +35,8 @@ final class BotPanel {
 
     /// Something runs now: a side chat, or a routine queued or running.
     var isBusy: Bool {
-        activity?.contains(where: \.isRunning) == true ||
+        activity?.items?.contains(where: \.isRunning) == true ||
+            activity?.owed?.contains(where: \.isRunning) == true ||
             routines?.contains { $0.lastRunStatus?.isActive == true } == true
     }
 
@@ -90,15 +91,15 @@ final class BotPanel {
         async let routines = attempt { try await $0.botRoutines(botID: self.botID) }
         let (loadedActivity, loadedRoutines) = await (activity, routines)
         guard started == generation else { return }
+        if case let .success(activity) = loadedActivity, self.activity != activity {
+            self.activity = activity
+        }
+        if case let .success(routines) = loadedRoutines, self.routines != routines {
+            self.routines = routines
+        }
         do {
-            let activity = try loadedActivity.get()
-            let routines = try loadedRoutines.get()
-            if self.activity != activity {
-                self.activity = activity
-            }
-            if self.routines != routines {
-                self.routines = routines
-            }
+            _ = try loadedActivity.get()
+            _ = try loadedRoutines.get()
             if loadError != nil {
                 loadError = nil
             }

@@ -57,7 +57,7 @@ struct BotActivityPage: View {
 
     var body: some View {
         // The panel links here once the activity has loaded.
-        let items = panel.activity ?? []
+        let items = panel.activity?.items ?? []
         List {
             BotNowSection(items: items, onOpenThread: onOpenThread)
             ForEach(Self.days(items.finished), id: \.title) { day in
@@ -91,7 +91,7 @@ struct BotActivityPage: View {
 
 /// One activity row. A side chat leaves the panel for its thread; a routine,
 /// a file or a message opens inside it.
-private struct BotActivityLink: View {
+struct BotActivityLink: View {
     let item: BotActivityItem
     /// The row says its day as well as its time, outside a day's section.
     var dated = false

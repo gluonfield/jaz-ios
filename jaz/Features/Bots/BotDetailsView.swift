@@ -3,6 +3,7 @@ import SwiftUI
 /// Where the bot panel leads: all its activity, a routine, an identity file,
 /// or a message between bots shown in full.
 enum BotPanelDestination: Hashable {
+    case task(Int)
     case activity
     case routine(String)
     case file(BotFileName)
@@ -62,6 +63,8 @@ struct BotDetailsView: View {
             .navigationDestination(for: BotPanelDestination.self) { destination in
                 if let bot {
                     switch destination {
+                    case let .task(id):
+                        BotTaskPage(panel: panel, taskID: id, onOpenThread: openThread)
                     case .activity:
                         BotActivityPage(panel: panel, onOpenThread: openThread)
                     case let .routine(id):
@@ -108,12 +111,19 @@ struct BotDetailsView: View {
                 membersSection(bot)
                 deleteSection(bot)
             } else {
-                if let activity = panel.activity, let routines = panel.routines {
-                    BotNowSection(items: activity, onOpenThread: openThread)
-                    BotRoutinesSection(bot: bot, routines: routines)
-                    BotRecentActivitySection(items: activity, onOpenThread: openThread)
+                if let activity = panel.activity {
+                    BotTasksSection(tasks: activity.owed ?? [])
+                    BotNowSection(items: activity.items ?? [], onOpenThread: openThread)
                 } else {
                     BotPanelLoading(panel: panel)
+                }
+                if let routines = panel.routines {
+                    BotRoutinesSection(bot: bot, routines: routines)
+                } else if panel.activity != nil {
+                    BotPanelLoading(panel: panel)
+                }
+                if let activity = panel.activity {
+                    BotRecentActivitySection(items: activity.items ?? [], onOpenThread: openThread)
                 }
                 BotIdentitySection(panel: panel)
                 agentSection(bot)
