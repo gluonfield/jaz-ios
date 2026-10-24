@@ -22,7 +22,6 @@ struct BotTasksSection: View {
                             .fixedSize()
                     }
                 }
-                .accessibilityValue(task.standing)
                 .listRowBackground(JazTheme.surface)
             }
         } header: {
