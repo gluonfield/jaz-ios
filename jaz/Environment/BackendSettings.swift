@@ -43,47 +43,40 @@ final class BackendSettings {
     }
 
     static func isSecureConnection(_ raw: String) -> Bool {
-        guard let endpoint = URL(string: raw) else { return false }
-        return endpoint.scheme == "https" || (endpoint.scheme == "http" &&
-            ["localhost", "127.0.0.1", "::1"].contains(endpoint.host ?? ""))
+        guard let endpoint = URL(string: raw), endpoint.host != nil else { return false }
+        return endpoint.scheme == "https" || (endpoint.scheme == "http" && isLoopback(endpoint.host))
     }
 
     static func normalizeBaseURL(_ raw: String) -> String {
-        var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        while trimmed.hasSuffix("/") { trimmed.removeLast() }
-        guard !trimmed.isEmpty else { return "" }
-        if !trimmed.lowercased().hasPrefix("http://") &&
-            !trimmed.lowercased().hasPrefix("https://") {
-            let local = trimmed.hasPrefix("localhost") || trimmed.hasPrefix("127.0.0.1") || trimmed.hasPrefix("[::1]")
-            trimmed = (local ? "http://" : "https://") + trimmed
-        }
-        guard let components = URLComponents(string: trimmed),
+        guard let components = connectionComponents(raw),
               let scheme = components.scheme,
               let host = components.host
-        else { return trimmed }
-        var origin = "\(scheme)://\(host)"
-        if let port = components.port {
-            origin += ":\(port)"
-        }
-        return origin
+        else { return raw.trimmingCharacters(in: .whitespacesAndNewlines) }
+        var origin = URLComponents()
+        origin.scheme = scheme
+        origin.host = host
+        origin.port = components.port
+        return origin.string ?? raw.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     static func parseConnectURL(_ raw: String) -> BackendConnection {
-        var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return BackendConnection(url: "", key: "") }
-        if !trimmed.lowercased().hasPrefix("http://") &&
-            !trimmed.lowercased().hasPrefix("https://") {
-            let local = trimmed.hasPrefix("localhost") || trimmed.hasPrefix("127.0.0.1") || trimmed.hasPrefix("[::1]")
-            trimmed = (local ? "http://" : "https://") + trimmed
+        let key = connectionComponents(raw).map(extractKey) ?? ""
+        return BackendConnection(url: normalizeBaseURL(raw), key: key)
+    }
+
+    private static func connectionComponents(_ raw: String) -> URLComponents? {
+        var value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty else { return nil }
+        if !value.lowercased().hasPrefix("http://") && !value.lowercased().hasPrefix("https://") {
+            let host = URL(string: "https://" + value)?.host
+            value = (isLoopback(host) ? "http://" : "https://") + value
         }
-        guard var components = URLComponents(string: trimmed) else {
-            return BackendConnection(url: normalizeBaseURL(raw), key: "")
-        }
-        let key = extractKey(from: components)
-        components.queryItems = nil
-        components.fragment = nil
-        components.path = ""
-        return BackendConnection(url: normalizeBaseURL(components.string ?? raw), key: key)
+        return URLComponents(string: value)
+    }
+
+    private static func isLoopback(_ host: String?) -> Bool {
+        guard let host else { return false }
+        return ["localhost", "127.0.0.1", "::1"].contains(host.lowercased())
     }
 
     private static func extractKey(from components: URLComponents) -> String {

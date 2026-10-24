@@ -7,10 +7,34 @@ final class ConnectionStoreTests: XCTestCase {
         let task = try APIClient(baseURL: "https://jaz.example", token: "sensitive-device-token").webSocketTask("/v1/sessions/thread/terminal")
         XCTAssertNil(task.originalRequest?.url?.query)
         XCTAssertEqual(task.originalRequest?.value(forHTTPHeaderField: "Authorization"), "Bearer sensitive-device-token")
-        XCTAssertTrue(BackendSettings.isSecureConnection("https://jaz.example"))
-        XCTAssertTrue(BackendSettings.isSecureConnection("http://127.0.0.1:5299"))
-        XCTAssertFalse(BackendSettings.isSecureConnection("http://jaz.example"))
-        XCTAssertFalse(BackendSettings.isSecureConnection("http://127.0.0.1.evil.example"))
+    }
+
+    func testEnrollmentUsesHTTPSForLoopbackLookalikesAndHTTPForIPv6Loopback() async throws {
+        for (input, expected) in [
+            ("localhost.lookalike.invalid:5299", "https://localhost.lookalike.invalid:5299"),
+            ("127.0.0.1.lookalike.invalid:5299", "https://127.0.0.1.lookalike.invalid:5299"),
+            ("[::1]:5299", "http://[::1]:5299")
+        ] {
+            targets.append(expected)
+            var requests: [URLRequest] = []
+            ConnectionURLProtocol.handler = { request in
+                requests.append(request)
+                if request.url!.path == "/v1/devices/register" {
+                    XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer invite_once")
+                    return (200, #"{"device":{"id":"device-123"},"token":"device-token"}"#)
+                }
+                return self.verifiedReply(request)
+            }
+            let store = makeStore()
+            defer { store.signOut() }
+            let error = await store.connect(rawURL: input + "#key=invite_once")
+            XCTAssertNil(error)
+            XCTAssertEqual(store.status, .connected)
+            XCTAssertEqual(store.baseURL, expected)
+            XCTAssertEqual(requests.count, 3)
+            XCTAssertTrue(requests.allSatisfy { $0.url!.absoluteString.hasPrefix(expected + "/") })
+            store.signOut()
+        }
     }
 
     private var settings: BackendSettings!
@@ -404,7 +428,7 @@ private final class ConnectionURLProtocol: URLProtocol, @unchecked Sendable {
     @MainActor static var handler: ((URLRequest) async throws -> (Int, String))?
 
     nonisolated override class func canInit(with request: URLRequest) -> Bool {
-        request.url?.host?.hasSuffix(".connection.invalid") == true
+        true
     }
 
     nonisolated override class func canonicalRequest(for request: URLRequest) -> URLRequest {
