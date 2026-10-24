@@ -59,6 +59,7 @@ struct BotActivityPage: View {
         // The panel links here once the activity has loaded.
         let items = panel.activity?.items ?? []
         List {
+            BotTasksSection(tasks: panel.activity?.owed ?? [])
             BotNowSection(items: items, onOpenThread: onOpenThread)
             ForEach(Self.days(items.finished), id: \.title) { day in
                 Section(day.title) {

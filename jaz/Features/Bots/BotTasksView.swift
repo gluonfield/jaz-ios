@@ -14,16 +14,10 @@ struct BotTasksSection: View {
                         Text(task.request)
                             .font(JazFont.ui(15, weight: .medium))
                             .foregroundStyle(JazTheme.ink)
-                            .fixedSize(horizontal: false, vertical: true)
+                            .lineLimit(1)
                         Text(task.standing)
                             .font(JazFont.ui(13))
                             .foregroundStyle(JazTheme.ink2)
-                        if let next = task.next, !next.isEmpty {
-                            Text(next)
-                                .font(JazFont.ui(13))
-                                .foregroundStyle(JazTheme.ink3)
-                                .lineLimit(2)
-                        }
                     }
                     .padding(.vertical, 4)
                 }

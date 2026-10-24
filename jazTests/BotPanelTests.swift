@@ -190,27 +190,32 @@ final class BotPanelTests: XCTestCase {
         }
     }
 
-    func testBotPanelLeadsWithTasksEvenWhenRoutinesCannotLoad() async throws {
+    func testTasksStayCompactInTheBotPanelAndActivityWhenRoutinesCannotLoad() async throws {
         activityJSON = taskActivity
         routinesFail = true
         await store.refresh()
         let panel = store.panel("bot-1")
         await panel.reload()
         let navigation = NavigationStore(defaults: try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString)))
-        let (window, _) = try showInWindow(
-            BotDetailsView(botID: "bot-1").environment(store).environment(sessions).environment(navigation),
-            size: CGSize(width: 390, height: 844)
-        )
-        defer {
-            window.isHidden = true
-            window.rootViewController = nil
-        }
         let request = try XCTUnwrap(panel.activity?.owed?.first?.request)
-        let rendered = try await renderedText(window, containing: request)
-        capture(window, name: "Bot Tasks — Phone")
-        XCTAssertTrue(rendered.contains(request), "The actual bot panel must show its full task request independently of routines: \(rendered)")
-        XCTAssertTrue(rendered.contains("Working"))
-        XCTAssertTrue(rendered.localizedCaseInsensitiveContains("Tasks"))
+        let surfaces = [
+            AnyView(BotDetailsView(botID: "bot-1").environment(store).environment(sessions).environment(navigation)),
+            AnyView(NavigationStack { BotActivityPage(panel: panel, onOpenThread: { _ in }) }),
+        ]
+        for (index, surface) in surfaces.enumerated() {
+            let (window, _) = try showInWindow(surface, size: CGSize(width: 390, height: 844))
+            defer {
+                window.isHidden = true
+                window.rootViewController = nil
+            }
+            let rendered = try await renderedText(window, containing: "Compare supplier")
+            capture(window, name: "Compact Tasks \(index) — Phone")
+            XCTAssertTrue(rendered.contains("Compare supplier"), rendered)
+            XCTAssertFalse(rendered.contains(request), "The full request stays in the task details")
+            XCTAssertFalse(rendered.contains("Check the report"), "Task rows show a title and status")
+            XCTAssertTrue(rendered.contains("Working"))
+            XCTAssertTrue(rendered.localizedCaseInsensitiveContains("Tasks"))
+        }
     }
 
     func testOpenTaskDetailsRefreshAndCloseWithTheTask() async throws {
