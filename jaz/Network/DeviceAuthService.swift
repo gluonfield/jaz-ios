@@ -77,14 +77,14 @@ final class DeviceAuthService {
 
     func pollPairing(baseURL: String, pairingID: String, secret: String) async throws -> DevicePairingPollOutcome {
         let normalized = BackendSettings.normalizeBaseURL(baseURL)
-        guard var components = URLComponents(string: normalized + "/v1/devices/pairing-requests/\(pairingID)") else {
+        guard let components = URLComponents(string: normalized + "/v1/devices/pairing-requests/\(pairingID)") else {
             throw DeviceAuthError.invalidResponse
         }
-        components.queryItems = [URLQueryItem(name: "secret", value: secret)]
         guard let url = components.url else { throw DeviceAuthError.invalidResponse }
 
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
+        request.setValue(secret, forHTTPHeaderField: "X-Jaz-Pairing-Secret")
         request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue(ClientPlatformHeader.mobile, forHTTPHeaderField: ClientPlatformHeader.name)

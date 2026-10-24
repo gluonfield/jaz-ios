@@ -3,6 +3,16 @@ import XCTest
 
 @MainActor
 final class ConnectionStoreTests: XCTestCase {
+    func testWebSocketCredentialsUseHeaderAndSecureURLs() throws {
+        let task = try APIClient(baseURL: "https://jaz.example", token: "sensitive-device-token").webSocketTask("/v1/sessions/thread/terminal")
+        XCTAssertNil(task.originalRequest?.url?.query)
+        XCTAssertEqual(task.originalRequest?.value(forHTTPHeaderField: "Authorization"), "Bearer sensitive-device-token")
+        XCTAssertTrue(BackendSettings.isSecureConnection("https://jaz.example"))
+        XCTAssertTrue(BackendSettings.isSecureConnection("http://127.0.0.1:5299"))
+        XCTAssertFalse(BackendSettings.isSecureConnection("http://jaz.example"))
+        XCTAssertFalse(BackendSettings.isSecureConnection("http://127.0.0.1.evil.example"))
+    }
+
     private var settings: BackendSettings!
     private var session: URLSession!
     private var targets: [String] = []
@@ -42,12 +52,13 @@ final class ConnectionStoreTests: XCTestCase {
                 XCTAssertFalse(request.value(forHTTPHeaderField: "X-Jaz-Device-Public-Key")!.isEmpty)
                 return (202, self.pending)
             case "/v1/devices/pairing-requests/pair-123":
-                XCTAssertEqual(URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.first?.value, "pair-secret")
-                return (200, #"{"pairing":{"id":"pair-123","status":"approved"},"token":"pair-secret"}"#)
+                XCTAssertNil(request.url?.query)
+                XCTAssertEqual(request.value(forHTTPHeaderField: "X-Jaz-Pairing-Secret"), "pair-secret")
+                return (200, #"{"pairing":{"id":"pair-123","status":"approved"},"token":"device-token"}"#)
             case "/health":
                 return (200, #"{"ok":true,"auth_required":true}"#)
             case "/v1/auth/check":
-                XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer pair-secret")
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer device-token")
                 return (200, #"{"ok":true,"auth_kind":"device"}"#)
             default:
                 throw URLError(.badURL)
@@ -60,7 +71,7 @@ final class ConnectionStoreTests: XCTestCase {
         XCTAssertEqual(store.status, .pairingPending(pairingID: "pair-123", deviceID: "device-123"))
         XCTAssertTrue(settings.token(for: target).isEmpty, "Pending pairing secrets stay in memory")
         try await waitUntil { store.status == .connected }
-        XCTAssertEqual(settings.token(for: target), "pair-secret")
+        XCTAssertEqual(settings.token(for: target), "device-token")
         XCTAssertEqual(settings.storedBaseURL(), target)
         XCTAssertNotNil(store.repository)
         XCTAssertEqual(requests.count, 4)

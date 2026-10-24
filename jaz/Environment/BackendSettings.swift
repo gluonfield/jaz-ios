@@ -42,13 +42,20 @@ final class BackendSettings {
         }
     }
 
+    static func isSecureConnection(_ raw: String) -> Bool {
+        guard let endpoint = URL(string: raw) else { return false }
+        return endpoint.scheme == "https" || (endpoint.scheme == "http" &&
+            ["localhost", "127.0.0.1", "::1"].contains(endpoint.host ?? ""))
+    }
+
     static func normalizeBaseURL(_ raw: String) -> String {
         var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         while trimmed.hasSuffix("/") { trimmed.removeLast() }
         guard !trimmed.isEmpty else { return "" }
         if !trimmed.lowercased().hasPrefix("http://") &&
             !trimmed.lowercased().hasPrefix("https://") {
-            trimmed = "http://" + trimmed
+            let local = trimmed.hasPrefix("localhost") || trimmed.hasPrefix("127.0.0.1") || trimmed.hasPrefix("[::1]")
+            trimmed = (local ? "http://" : "https://") + trimmed
         }
         guard let components = URLComponents(string: trimmed),
               let scheme = components.scheme,
@@ -66,7 +73,8 @@ final class BackendSettings {
         guard !trimmed.isEmpty else { return BackendConnection(url: "", key: "") }
         if !trimmed.lowercased().hasPrefix("http://") &&
             !trimmed.lowercased().hasPrefix("https://") {
-            trimmed = "http://" + trimmed
+            let local = trimmed.hasPrefix("localhost") || trimmed.hasPrefix("127.0.0.1") || trimmed.hasPrefix("[::1]")
+            trimmed = (local ? "http://" : "https://") + trimmed
         }
         guard var components = URLComponents(string: trimmed) else {
             return BackendConnection(url: normalizeBaseURL(raw), key: "")

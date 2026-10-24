@@ -231,13 +231,6 @@ final class APIClient {
             throw APIError.invalidURL(baseURL + path)
         }
         components.scheme = components.scheme == "https" ? "wss" : "ws"
-        if !token.isEmpty {
-            var queryItems = components.queryItems ?? []
-            if !queryItems.contains(where: { $0.name == "key" }) {
-                queryItems.append(URLQueryItem(name: "key", value: token))
-                components.queryItems = queryItems
-            }
-        }
         guard let url = components.url else { throw APIError.invalidURL(baseURL + path) }
         var request = URLRequest(url: url)
         request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData

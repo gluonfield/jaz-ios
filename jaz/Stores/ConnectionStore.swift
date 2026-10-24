@@ -34,6 +34,10 @@ final class ConnectionStore {
         }
 #endif
         if let saved = settings.storedBaseURL(), !saved.isEmpty {
+            guard BackendSettings.isSecureConnection(saved) else {
+                status = .failed("Remote connections require HTTPS")
+                return
+            }
             baseURL = saved
             let token = settings.token(for: saved)
             guard !token.isEmpty else { return }
@@ -52,6 +56,7 @@ final class ConnectionStore {
         let parsed = BackendSettings.parseConnectURL(rawURL)
         let target = BackendSettings.normalizeBaseURL(parsed.url)
         guard !target.isEmpty else { return "Enter a server URL" }
+        guard BackendSettings.isSecureConnection(target) else { return "Remote connections require HTTPS" }
 
         invalidateOperation()
         let operation = operationID
