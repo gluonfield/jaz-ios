@@ -120,9 +120,14 @@ private struct MessageAttachmentsView: View {
                 }
                 .fullScreenCover(item: $viewerSelection) { selection in
                     TranscriptImageViewer(
-                        sessionID: sessionID,
-                        images: images.map(\.item),
-                        selection: selection.id
+                        images: images.map {
+                            TranscriptViewerImage(
+                                source: .attachment(sessionID: sessionID, attachmentID: $0.item.id),
+                                name: $0.item.name,
+                                size: $0.item.size
+                            )
+                        },
+                        selection: TranscriptImageSource.attachment(sessionID: sessionID, attachmentID: selection.id).key
                     )
                 }
             }
@@ -170,9 +175,8 @@ private struct ImageViewerSelection: Identifiable {
 }
 
 /// Full-screen, zoomable pager over one message's images.
-private struct TranscriptImageViewer: View {
-    var sessionID: String
-    var images: [MessageAttachmentItem]
+struct TranscriptImageViewer: View {
+    var images: [TranscriptViewerImage]
     @State var selection: String
 
     @Environment(\.dismiss) private var dismiss
@@ -190,7 +194,7 @@ private struct TranscriptImageViewer: View {
             TabView(selection: $selection) {
                 ForEach(images) { item in
                     ZoomableTranscriptImage(
-                        source: .attachment(sessionID: sessionID, attachmentID: item.id),
+                        source: item.source,
                         selected: item.id == selection,
                         onLoad: { loaded[item.id] = $0 },
                         onZoomChange: { isZoomed in

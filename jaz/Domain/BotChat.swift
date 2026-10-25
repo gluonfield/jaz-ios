@@ -375,15 +375,6 @@ enum BotChatBuilder {
         "\(event.sessionID):\(event.seq.map(String.init) ?? event.at)"
     }
 
-    /// A message with no block-level markdown fits a bubble sized to its text.
-    static func isInlineMessage(_ text: String) -> Bool {
-        if text.contains("$$") || text.contains("```") { return false }
-        let blockLine = #"^\s*(#{1,6}\s|[-*+]\s|>|\||\d+[.)]\s)"#
-        return !text.split(separator: "\n").contains { line in
-            line.range(of: blockLine, options: .regularExpression) != nil
-        }
-    }
-
     private static func markRuns(_ entries: inout [BotChatEntry]) {
         var lastDate: Date?
         for index in entries.indices {
