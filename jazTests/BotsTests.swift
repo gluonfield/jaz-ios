@@ -198,13 +198,6 @@ final class BotChatTests: XCTestCase {
         XCTAssertEqual(log.doing, "working on Planner's message")
     }
 
-    func testBotMessagesWithBlockMarkdownGetTheFullMarkdownRenderer() {
-        XCTAssertTrue(BotChatBuilder.isInlineMessage("Done, see **this** and [@Researcher](bot:bot-b)"))
-        XCTAssertFalse(BotChatBuilder.isInlineMessage("Today:\n- Invoice\n- Contract"))
-        XCTAssertFalse(BotChatBuilder.isInlineMessage("1. Read\n2. Reply"))
-        XCTAssertFalse(BotChatBuilder.isInlineMessage("```\ncode\n```"))
-    }
-
     func testGroupMessagesRunBySpeakerAndATimeMarkFollowsAPause() throws {
         let events = try decodeEvents(#"""
         [

@@ -75,6 +75,7 @@ struct BotChatLogView: View {
             onHistoryWindowChange(window)
         }
         // Mentions and links in every bubble open here: a bot opens its chat.
+        .environment(\.transcriptSessionID, bot.id)
         .environment(\.openURL, OpenURLAction { url in
             onOpenURL(url)
             return .handled
@@ -452,7 +453,12 @@ private struct BotMessageBubble: View {
     /// A short message hugs its text; block markdown takes the full renderer.
     @ViewBuilder
     private var bubble: some View {
-        if BotChatBuilder.isInlineMessage(text) {
+        if MarkdownBlockParser.cachedParse(text).allSatisfy({ block in
+            if case .prose = block.kind {
+                return true
+            }
+            return false
+        }) {
             SelectableText(text: MentionText.attributed(text, fontSize: 16))
         } else {
             BoundedMarkdownText(text: text, onOpenWebURL: onOpenURL)

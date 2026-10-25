@@ -22,6 +22,14 @@ nonisolated enum TranscriptImageSource: Hashable, Sendable {
     }
 }
 
+struct TranscriptViewerImage: Identifiable {
+    var source: TranscriptImageSource
+    var name: String
+    var size: Int?
+
+    var id: String { source.key }
+}
+
 /// Decoded sizes a transcript image is kept at: thumbnails for attachment
 /// tiles, inline images across the transcript column, and the full-screen viewer.
 nonisolated enum TranscriptImageTier: Int, Sendable {

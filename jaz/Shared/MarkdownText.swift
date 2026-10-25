@@ -448,6 +448,7 @@ private struct MarkdownFootnoteList: View {
 }
 
 private struct MarkdownImageBlock: View {
+    @State private var showingImage = false
     @Environment(\.transcriptSessionID) private var sessionID
 
     var alt: String
@@ -517,7 +518,7 @@ private struct MarkdownImageBlock: View {
                     switch phase {
                     case let .loaded(image):
                         Button {
-                            onOpenFileReference(fileReference)
+                            showingImage = true
                         } label: {
                             Image(uiImage: image)
                                 .resizable()
@@ -533,6 +534,13 @@ private struct MarkdownImageBlock: View {
                     case .failed:
                         fallbackRow
                     }
+                }
+                .fullScreenCover(isPresented: $showingImage) {
+                    let image = TranscriptViewerImage(
+                        source: .sessionFile(sessionID: sessionID, path: fileReference.path),
+                        name: caption ?? (fileReference.path as NSString).lastPathComponent
+                    )
+                    TranscriptImageViewer(images: [image], selection: image.id)
                 }
             } else {
                 fallbackRow
