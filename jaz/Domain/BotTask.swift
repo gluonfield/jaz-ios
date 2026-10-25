@@ -27,7 +27,7 @@ nonisolated struct BotTask: Decodable, Identifiable, Hashable, Sendable {
     }
 
     var standing: String? {
-        status == "waiting_for_user" ? "Blocked by Human" : nil
+        status == "stopped" ? "Stopped" : status == "waiting_for_user" ? "Blocked by Human" : nil
     }
 }
 
