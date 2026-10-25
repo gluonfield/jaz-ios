@@ -4,32 +4,33 @@ struct BotTasksSection: View {
     let tasks: [BotTask]
 
     var body: some View {
-        Section {
-            if tasks.isEmpty {
-                BotPanelNote(text: "No open tasks")
-            }
-            ForEach(tasks) { task in
-                NavigationLink(value: BotPanelDestination.task(task.id)) {
-                    HStack(spacing: 8) {
-                        Text(task.request)
-                            .font(JazFont.ui(15, weight: .medium))
-                            .foregroundStyle(JazTheme.ink)
-                            .lineLimit(1)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        Text(task.standing)
-                            .font(JazFont.ui(11))
-                            .foregroundStyle(JazTheme.ink3)
-                            .fixedSize()
+        if !tasks.isEmpty {
+            Section {
+                ForEach(tasks) { task in
+                    NavigationLink(value: BotPanelDestination.task(task.id)) {
+                        HStack(spacing: 8) {
+                            Text(task.request)
+                                .font(JazFont.ui(15, weight: .medium))
+                                .foregroundStyle(JazTheme.ink)
+                                .lineLimit(1)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            if let standing = task.standing {
+                                Text(standing)
+                                    .font(JazFont.ui(11))
+                                    .foregroundStyle(JazTheme.ink3)
+                                    .fixedSize()
+                            }
+                        }
                     }
+                    .listRowBackground(JazTheme.surface)
                 }
-                .listRowBackground(JazTheme.surface)
-            }
-        } header: {
-            HStack {
-                Text("Tasks")
-                Spacer()
-                Text(tasks.count, format: .number)
-                    .monospacedDigit()
+            } header: {
+                HStack {
+                    Text("Tasks")
+                    Spacer()
+                    Text(tasks.count, format: .number)
+                        .monospacedDigit()
+                }
             }
         }
     }
@@ -47,7 +48,9 @@ struct BotTaskPage: View {
                     Text(task.request)
                         .font(JazFont.ui(16, weight: .medium))
                         .fixedSize(horizontal: false, vertical: true)
-                    LabeledContent("Status", value: task.standing)
+                    if let standing = task.standing {
+                        LabeledContent("Status", value: standing)
+                    }
                     if let checkAt = task.checkAt, let date = ISODate.time(checkAt) {
                         LabeledContent("Check", value: date.formatted(.dateTime.month(.abbreviated).day().hour().minute()))
                     }
