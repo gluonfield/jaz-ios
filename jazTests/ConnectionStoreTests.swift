@@ -120,6 +120,99 @@ final class ConnectionStoreTests: XCTestCase {
         store.signOut()
     }
 
+    func testInvitationFragmentRegistersAndActivatesOnlyTheDeviceToken() async throws {
+        let target = freshTarget()
+        var paths: [String] = []
+        ConnectionURLProtocol.handler = { request in
+            let path = try XCTUnwrap(request.url?.path)
+            paths.append(path)
+            XCTAssertNil(request.url?.fragment)
+            XCTAssertNil(request.url?.query)
+            XCTAssertEqual(request.value(forHTTPHeaderField: "X-Jaz-Client-Platform"), "mobile")
+            if path == "/v1/devices/register" {
+                XCTAssertEqual(request.httpMethod, "POST")
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer invite_jaz_synthetic-only")
+                XCTAssertEqual(request.value(forHTTPHeaderField: "X-Jaz-Device-ID")?.count, 64)
+                XCTAssertFalse(try XCTUnwrap(request.value(forHTTPHeaderField: "X-Jaz-Device-Public-Key")).isEmpty)
+                return (200, #"{"device":{"id":"device-123"},"token":"synthetic-device-token"}"#)
+            }
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer synthetic-device-token")
+            XCTAssertNil(request.value(forHTTPHeaderField: "X-Jaz-Device-Public-Key"))
+            return self.verifiedReply(request)
+        }
+        let store = makeStore()
+        defer { store.signOut() }
+        let error = await store.connect(rawURL: target + "#key=invite_jaz_synthetic%2Donly")
+        XCTAssertNil(error)
+        XCTAssertEqual(paths, ["/v1/devices/register", "/health", "/v1/auth/check"])
+        XCTAssertEqual(store.status, .connected)
+        XCTAssertNotNil(store.repository)
+        XCTAssertEqual(settings.storedBaseURL(), target)
+        XCTAssertEqual(settings.token(for: target), "synthetic-device-token")
+    }
+
+    func testRejectedInvitationShowsTheServerErrorWithoutCreatingAPairingRequest() async throws {
+        let target = freshTarget()
+        var paths: [String] = []
+        ConnectionURLProtocol.handler = { request in
+            paths.append(try XCTUnwrap(request.url?.path))
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer invite_jaz_synthetic-expired")
+            return (401, #"{"error":"unauthorized"}"#)
+        }
+        let store = makeStore()
+        defer { store.signOut() }
+        let error = await store.connect(rawURL: target + "#key=invite_jaz_synthetic-expired")
+        XCTAssertEqual(error, "unauthorized")
+        XCTAssertEqual(store.status, .failed("unauthorized"))
+        XCTAssertEqual(paths, ["/v1/devices/register"])
+        XCTAssertNil(store.repository)
+        XCTAssertNil(settings.storedBaseURL())
+        XCTAssertEqual(settings.token(for: target), "")
+    }
+
+    func testEscapeAndNewServerIgnoreDelayedInvitationRegistration() async throws {
+        for connectNewServer in [false, true] {
+            let oldTarget = freshTarget()
+            let newTarget = freshTarget()
+            let gate = ResponseGate()
+            var oldPaths: [String] = []
+            ConnectionURLProtocol.handler = { request in
+                if request.url?.host == URL(string: oldTarget)?.host {
+                    oldPaths.append(try XCTUnwrap(request.url?.path))
+                    XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer invite_jaz_synthetic-old")
+                    await gate.wait()
+                    return (200, #"{"device":{"id":"old-device"},"token":"old-device-token"}"#)
+                }
+                if request.url?.path == "/v1/devices/register" {
+                    return (200, #"{"device":{"id":"new-device"},"token":"new-device-token"}"#)
+                }
+                return self.verifiedReply(request)
+            }
+            let store = makeStore()
+            defer { store.signOut() }
+            let task = Task { await store.connect(rawURL: oldTarget + "#key=invite_jaz_synthetic-old") }
+            try await waitUntil { gate.started }
+            XCTAssertEqual(store.status, .checking)
+            store.signOut()
+            if connectNewServer {
+                await store.connect(rawURL: newTarget + "#key=invite_jaz_synthetic-new")
+            }
+            gate.release()
+            await task.value
+            XCTAssertEqual(oldPaths, ["/v1/devices/register"])
+            XCTAssertEqual(settings.token(for: oldTarget), "")
+            if connectNewServer {
+                XCTAssertEqual(store.status, .connected)
+                XCTAssertEqual(store.baseURL, newTarget)
+                XCTAssertEqual(settings.storedBaseURL(), newTarget)
+                XCTAssertEqual(settings.token(for: newTarget), "new-device-token")
+            } else {
+                assertSignedOut(store, target: oldTarget)
+            }
+            store.signOut()
+        }
+    }
+
     func testRejectedPollUsesTerminalStatusFrom200Response() async throws {
         let target = freshTarget()
         ConnectionURLProtocol.handler = { _ in
