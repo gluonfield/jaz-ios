@@ -126,7 +126,7 @@ final class BotPanelTests: XCTestCase {
         let panel = store.panel("bot-1")
         await panel.reload()
         let tasks = try XCTUnwrap(panel.activity?.owed)
-        XCTAssertEqual(tasks.map(\.standing), ["Active", "Active", "Blocked by Human"])
+        XCTAssertEqual(tasks.map(\.status), ["in_progress", "pending", "waiting_for_user"])
         XCTAssertEqual(tasks[1].dependsOn, [41])
         XCTAssertEqual(panel.activity?.started?["worker"]?.first?.threadID, "child")
         XCTAssertTrue(panel.isBusy, "Owned worker motion speeds up polling even when no activity item or routine is running")
@@ -211,7 +211,7 @@ final class BotPanelTests: XCTestCase {
             XCTAssertTrue(rendered.contains("Compare supplier"), rendered)
             XCTAssertFalse(rendered.contains(request), "The full request stays in the task details")
             XCTAssertFalse(rendered.contains("Check the report"), "The task body stays out of the list")
-            XCTAssertTrue(rendered.contains("Active"), rendered)
+            XCTAssertFalse(rendered.contains("Active"), rendered)
             XCTAssertTrue(rendered.contains("Blocked by Human"), rendered)
             XCTAssertTrue(rendered.localizedCaseInsensitiveContains("Tasks"))
             let list = try XCTUnwrap(window.descendants(of: UICollectionView.self).first)
@@ -219,6 +219,19 @@ final class BotPanelTests: XCTestCase {
             XCTAssertEqual(list.numberOfItems(inSection: section), 3)
             let row = try XCTUnwrap(list.cellForItem(at: IndexPath(item: 0, section: section)))
             XCTAssertLessThanOrEqual(row.bounds.height, 52, "Tasks remain single-line native rows")
+            let sections = list.numberOfSections
+            activityJSON = #"{"items":[],"owed":[],"started":{}}"#
+            await panel.reload()
+            let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+            while list.numberOfSections != sections - 1 && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            let empty = try await renderedText(window, containing: "Activity")
+            XCTAssertFalse(empty.localizedCaseInsensitiveContains("Tasks"), empty)
+            XCTAssertFalse(empty.contains("No open tasks"), empty)
+            XCTAssertEqual(list.numberOfSections, sections - 1)
+            activityJSON = taskActivity
+            await panel.reload()
         }
     }
 
@@ -240,6 +253,8 @@ final class BotPanelTests: XCTestCase {
         var rendered = try await renderedText(window, containing: "Check the report")
         capture(window, name: "Task Details — Phone")
         XCTAssertTrue(rendered.contains("Check the report"), rendered)
+        XCTAssertFalse(rendered.contains("Active"), rendered)
+        XCTAssertFalse(rendered.contains("Status"), rendered)
         XCTAssertTrue(rendered.contains("Quote comparison"))
         XCTAssertTrue(rendered.contains("Review supplier terms"))
         let list = try XCTUnwrap(window.descendants(of: UICollectionView.self).first)
@@ -257,6 +272,11 @@ final class BotPanelTests: XCTestCase {
         rendered = try await renderedText(window, containing: "Deliver the verified result")
         XCTAssertTrue(rendered.contains("Deliver the verified result"), "The open details follow the current task record: \(rendered)")
         XCTAssertFalse(rendered.contains("Check the report"))
+        activityJSON = activityJSON.replacingOccurrences(of: "in_progress", with: "waiting_for_user")
+        await panel.reload()
+        rendered = try await renderedText(window, containing: "Blocked by Human")
+        XCTAssertTrue(rendered.contains("Blocked by Human"), rendered)
+        XCTAssertTrue(rendered.contains("Deliver the verified result"), rendered)
         activityJSON = #"{"items":[],"owed":[],"started":{}}"#
         await panel.reload()
         rendered = try await renderedText(window, containing: "This task is closed")
