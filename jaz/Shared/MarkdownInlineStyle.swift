@@ -8,20 +8,28 @@ enum MarkdownInlineStyle {
         _ source: String,
         fontSize: CGFloat,
         weight: Font.Weight = .regular,
-        foreground: Color = JazTheme.ink
+        foreground: Color = JazTheme.ink,
+        baseURL: URL? = nil
     ) -> AttributedString {
-        var attributed = parse(source)
+        var attributed = parse(source, baseURL: baseURL)
         linkifyWebURLs(in: &attributed)
         apply(to: &attributed, fontSize: fontSize, weight: weight, foreground: foreground)
+        if baseURL != nil {
+            let links = attributed.runs.compactMap { run in run.link.map { (run.range, $0) } }
+            for (range, url) in links where url.relativeString.hasPrefix("#") {
+                attributed[range].link = URL(string: url.relativeString)
+                attributed[range].underlineStyle = .single
+            }
+        }
         return attributed
     }
 
-    private static func parse(_ source: String) -> AttributedString {
+    private static func parse(_ source: String, baseURL: URL?) -> AttributedString {
         let options = AttributedString.MarkdownParsingOptions(
             interpretedSyntax: .inlineOnlyPreservingWhitespace,
             appliesSourcePositionAttributes: true
         )
-        guard let parsed = try? AttributedString(markdown: source, options: options) else {
+        guard let parsed = try? AttributedString(markdown: source, options: options, baseURL: baseURL) else {
             return AttributedString(source)
         }
         var result = AttributedString()

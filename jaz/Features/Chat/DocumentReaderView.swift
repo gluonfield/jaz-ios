@@ -1,0 +1,116 @@
+import SwiftUI
+import UIKit
+
+struct DocumentReaderView: View {
+    @Environment(ThreadContextStore.self) private var files
+    @ScaledMetric(relativeTo: .body) private var fontSize: CGFloat = 17
+
+    var sessionID: String
+    var reference: FileReference
+    var onOpenFile: (FileReference) -> Void
+    var onOpenWebURL: (URL) -> Void
+
+    @State private var showsSource = false
+
+    private var key: String {
+        files.fileKey(sessionID: sessionID, path: reference.path)
+    }
+
+    private var file: SessionFileRead? { files.sessionFiles[key] }
+
+    private var isMarkdown: Bool {
+        DocumentFileResolver.isMarkdown(file?.path ?? reference.path)
+    }
+
+    var body: some View {
+        Group {
+            if let file {
+                if isMarkdown, !showsSource, file.binary != true {
+                    ScrollViewReader { proxy in
+                        ScrollView {
+                            MarkdownText(
+                                text: file.content ?? "",
+                                fontSize: fontSize,
+                                onOpenFileReference: openLinkedFile,
+                                onOpenWebURL: openDocumentURL
+                            )
+                            .environment(\.markdownFilePath, file.path)
+                            .environment(\.markdownOpenAnchor, { proxy.scrollTo($0, anchor: .top) })
+                            .padding(.horizontal, 22)
+                            .padding(.vertical, 24)
+                            .frame(maxWidth: 760, alignment: .leading)
+                            .frame(maxWidth: .infinity)
+
+                            if file.truncated == true {
+                                Label("This document is too large to load in full.", systemImage: "exclamationmark.circle")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                                    .padding()
+                            }
+                        }
+                    }
+                    .accessibilityIdentifier("document-reader")
+                } else {
+                    SourceFileView(file: file, highlightLine: reference.line)
+                        .accessibilityIdentifier("document-source")
+                }
+            } else if let error = files.fileErrors[key] {
+                ContentUnavailableView {
+                    Label("Couldn’t open file", systemImage: "exclamationmark.triangle")
+                } description: {
+                    Text(error)
+                } actions: {
+                    Button("Try again", action: reload)
+                }
+            } else {
+                ScrollView {
+                    SkeletonRows(count: 8)
+                        .padding(22)
+                }
+                .accessibilityLabel("Loading document")
+            }
+        }
+        .background(JazTheme.bg)
+        .navigationTitle((reference.path as NSString).lastPathComponent)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    if isMarkdown {
+                        Button {
+                            showsSource.toggle()
+                        } label: {
+                            Label(showsSource ? "Read document" : "View source", systemImage: showsSource ? "doc.richtext" : "chevron.left.forwardslash.chevron.right")
+                        }
+                    }
+                    Button("Reload", systemImage: "arrow.clockwise", action: reload)
+                    Button("Copy path", systemImage: "doc.on.doc") {
+                        UIPasteboard.general.string = file?.path ?? reference.path
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                }
+                .accessibilityLabel("Document actions")
+            }
+        }
+        .task(id: reference) {
+            showsSource = reference.line != nil
+            await files.loadFile(sessionID: sessionID, path: reference.path, force: true)
+        }
+    }
+
+    private func reload() {
+        Task { await files.loadFile(sessionID: sessionID, path: reference.path, force: true) }
+    }
+
+    private func openLinkedFile(_ linked: FileReference) {
+        onOpenFile(DocumentFileResolver.resolve(linked, relativeTo: file?.path ?? reference.path))
+    }
+
+    private func openDocumentURL(_ url: URL) {
+        if let linked = DocumentFileResolver.reference(from: url, relativeTo: file?.path ?? reference.path) {
+            onOpenFile(linked)
+        } else {
+            onOpenWebURL(url)
+        }
+    }
+}

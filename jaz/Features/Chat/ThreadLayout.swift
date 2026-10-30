@@ -33,7 +33,9 @@ struct ThreadToolbar: ToolbarContent {
     var findOpen = false
     var onNewChat: () -> Void
     var onFind: () -> Void = {}
-    var onShowContext: () -> Void = {}
+    var onShowOverview: () -> Void = {}
+    var onShowFiles: () -> Void = {}
+    var onShowPreview: () -> Void = {}
     var onShowTokenUsage: () -> Void = {}
 
     var body: some ToolbarContent {
@@ -51,8 +53,16 @@ struct ThreadToolbar: ToolbarContent {
                 }
                 .keyboardShortcut("f", modifiers: .command)
 
-                Button(action: onShowContext) {
-                    Label("Thread Context", systemImage: "sidebar.right")
+                Button(action: onShowFiles) {
+                    Label("Files", systemImage: "folder")
+                }
+
+                Button(action: onShowPreview) {
+                    Label("Web preview", systemImage: "globe")
+                }
+
+                Button(action: onShowOverview) {
+                    Label("Overview", systemImage: "info.circle")
                 }
 
                 Button(action: onShowTokenUsage) {
