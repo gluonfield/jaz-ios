@@ -101,6 +101,21 @@ final class DocumentReaderTests: XCTestCase {
         capture("Missing file")
     }
 
+    func testFailedReloadKeepsDocumentAndShowsError() async throws {
+        let path = "/workspace/docs/notes.md"
+        try show(reference: FileReference(path: path, line: nil))
+        let ready = await settle { self.visibleText.contains("Field notes") }
+        XCTAssertTrue(ready)
+        status = 404
+        await files.loadFile(sessionID: "reader", path: path, force: true)
+        try? await Task.sleep(for: .milliseconds(150))
+        XCTAssertTrue(visibleText.contains("Field notes"))
+        let screen = try screenText()
+        XCTAssertTrue(screen.contains("reload this file"), screen)
+        XCTAssertTrue(screen.contains("File not found"), screen)
+        XCTAssertEqual(requests.count, 2)
+    }
+
     func testDocumentReaderAdaptsToDarkModeLargeTextAndTabletWidth() async throws {
         try show(reference: FileReference(path: "/workspace/notes.md", line: nil), size: CGSize(width: 820, height: 1080), largeText: true)
         window?.overrideUserInterfaceStyle = .dark

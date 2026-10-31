@@ -9,4 +9,3 @@ func formatTokens(_ value: Int) -> String {
 private func trimZero(_ value: String) -> String {
     value.hasSuffix(".0") ? String(value.dropLast(2)) : value
 }
-

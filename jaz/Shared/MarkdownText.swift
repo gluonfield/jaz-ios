@@ -40,7 +40,6 @@ struct MarkdownText: View {
                         onOpenFileReference: onOpenFileReference,
                         onOpenWebURL: onOpenWebURL
                     )
-                    .id(DocumentFileResolver.anchor(for: value))
                 case let .list(block):
                     MarkdownList(
                         items: block.items,
@@ -283,6 +282,8 @@ private struct MarkdownProseText: View {
 }
 
 private struct MarkdownHeading: View {
+    @Environment(\.markdownFilePath) private var documentPath
+
     var level: Int
     var text: String
     var baseFontSize: CGFloat
@@ -291,6 +292,14 @@ private struct MarkdownHeading: View {
     var onOpenWebURL: (URL) -> Void
 
     var body: some View {
+        if documentPath != nil {
+            heading.id(DocumentFileResolver.anchor(for: text))
+        } else {
+            heading
+        }
+    }
+
+    private var heading: some View {
         MarkdownProseText(
             text: text,
             fontSize: size,

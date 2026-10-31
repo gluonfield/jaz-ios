@@ -847,4 +847,3 @@ private func repoStatus(_ repo: RepoInfo) -> String {
     if repo.needsPush == true { return "Unpushed commits" }
     return "Working tree clean"
 }
-

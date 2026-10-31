@@ -71,6 +71,13 @@ struct DocumentReaderView: View {
             }
         }
         .background(JazTheme.bg)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if file != nil, let error = files.fileErrors[key] {
+                ErrorNotice(message: "Couldn’t reload this file. \(error)")
+                    .padding(16)
+                    .background(JazTheme.surface)
+            }
+        }
         .navigationTitle((reference.path as NSString).lastPathComponent)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
