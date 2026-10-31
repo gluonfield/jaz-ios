@@ -4,6 +4,7 @@ import UIKit
 private let markdownCodeBlockMaxHeight: CGFloat = 360
 
 struct MarkdownText: View {
+    @Environment(\.markdownFilePath) private var documentPath
     var text: String
     var fontSize: CGFloat = 16
     var findHighlight: TextFindHighlight?
@@ -23,7 +24,11 @@ struct MarkdownText: View {
                         onOpenWebURL: onOpenWebURL
                     )
                 case let .code(language, value):
-                    MarkdownCodeBlock(language: language, code: value, findHighlight: findHighlight)
+                    if documentPath != nil, let artifact = DocumentFileResolver.artifact(language: language, code: value) {
+                        ArtifactCard(artifact: artifact, onOpenURL: onOpenWebURL)
+                    } else {
+                        MarkdownCodeBlock(language: language, code: value, findHighlight: findHighlight)
+                    }
                 case let .math(value):
                     MarkdownMathBlock(expression: value, findHighlight: findHighlight)
                 case let .heading(level, value):
@@ -110,6 +115,8 @@ struct BoundedMarkdownText: View {
 
 private struct MarkdownProseText: View {
     @Environment(SkillCatalogStore.self) private var skillCatalog
+    @Environment(\.markdownFilePath) private var documentPath
+    @Environment(\.markdownOpenAnchor) private var openAnchor
 
     var text: String
     var fontSize: CGFloat
@@ -176,13 +183,14 @@ private struct MarkdownProseText: View {
             fontSize: fontSize,
             weight: weight,
             foreground: foreground,
-            findHighlight: findHighlight
+            findHighlight: findHighlight,
+            baseURL: documentPath.map { URL(fileURLWithPath: $0) }
         )
         return content.containsMath ? content : nil
     }
 
     private var styleSignature: String {
-        "\(fontSize)|\(String(describing: weight))|\(String(describing: foreground))"
+        "\(fontSize)|\(String(describing: weight))|\(String(describing: foreground))|\(documentPath ?? "")"
     }
 
     private var skillSignature: String {
@@ -191,7 +199,7 @@ private struct MarkdownProseText: View {
     }
 
     private func proseAttributedString(_ source: String) -> AttributedString {
-        MarkdownInlineStyle.attributedString(source, fontSize: fontSize, weight: weight, foreground: foreground)
+        MarkdownInlineStyle.attributedString(source, fontSize: fontSize, weight: weight, foreground: foreground, baseURL: documentPath.map { URL(fileURLWithPath: $0) })
     }
 
     private var linkedSource: String {
@@ -201,7 +209,11 @@ private struct MarkdownProseText: View {
     }
 
     private func openURL(_ url: URL) -> Bool {
-        if let reference = FileReferenceParser.reference(from: url) {
+        if url.scheme == nil, url.path.isEmpty, let fragment = url.fragment, let openAnchor {
+            openAnchor(fragment.removingPercentEncoding ?? fragment)
+            return true
+        }
+        if let reference = DocumentFileResolver.reference(from: url, relativeTo: documentPath) {
             onOpenFileReference(reference)
             return true
         }
@@ -270,6 +282,8 @@ private struct MarkdownProseText: View {
 }
 
 private struct MarkdownHeading: View {
+    @Environment(\.markdownFilePath) private var documentPath
+
     var level: Int
     var text: String
     var baseFontSize: CGFloat
@@ -278,6 +292,14 @@ private struct MarkdownHeading: View {
     var onOpenWebURL: (URL) -> Void
 
     var body: some View {
+        if documentPath != nil {
+            heading.id(DocumentFileResolver.anchor(for: text))
+        } else {
+            heading
+        }
+    }
+
+    private var heading: some View {
         MarkdownProseText(
             text: text,
             fontSize: size,
@@ -450,6 +472,7 @@ private struct MarkdownFootnoteList: View {
 private struct MarkdownImageBlock: View {
     @State private var showingImage = false
     @Environment(\.transcriptSessionID) private var sessionID
+    @Environment(\.markdownFilePath) private var documentPath
 
     var alt: String
     var source: String
@@ -485,6 +508,9 @@ private struct MarkdownImageBlock: View {
         // `file://` URLs were already decoded by the parser.
         if !trimmed.lowercased().hasPrefix("file://") {
             reference.path = reference.path.removingPercentEncoding ?? reference.path
+        }
+        if let documentPath {
+            return DocumentFileResolver.resolve(reference, relativeTo: documentPath)
         }
         return reference
     }

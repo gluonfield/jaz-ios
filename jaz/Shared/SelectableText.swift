@@ -210,6 +210,9 @@ enum SelectableTextRendering {
         if run.swiftUI.strikethroughStyle != nil {
             attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
         }
+        if run.swiftUI.underlineStyle != nil {
+            attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue
+        }
         if let link = run.link {
             attributes[.link] = link
         }
