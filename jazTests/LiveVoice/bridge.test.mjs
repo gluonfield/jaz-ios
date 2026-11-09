@@ -47,3 +47,12 @@ test('Claude forwards raw setup context and keeps event subscriptions disposable
   receive({ type: 'claude_event', id: 'call', data: '{"type":"jaz_disconnected"}' })
   expect(events).toEqual([{ id: 'call', data: '{"type":"transcript_interim"}' }])
 })
+
+test('empty backend history satisfies the shared engine snapshot contract', async () => {
+  const { host, messages } = native()
+  const read = host.readSession('thread', new AbortController().signal)
+  receive({ type: 'response', id: messages.at(-1).id, value: {
+    session: { id: 'thread' }, messages: null, events: null, latest_event_seq: 0,
+  } })
+  expect(await read).toEqual({ session: { id: 'thread' }, messages: [], events: [], latest_event_seq: 0 })
+})

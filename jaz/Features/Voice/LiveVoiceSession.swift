@@ -32,6 +32,7 @@ final class LiveVoiceSession {
     @ObservationIgnored private let outbox: LiveVoiceTranscriptOutbox
     @ObservationIgnored private var bridge: LiveVoiceWebBridge?
     @ObservationIgnored private var claudeRelay: LiveVoiceClaudeRelay?
+    @ObservationIgnored private var claudeStartRequestID: String?
     @ObservationIgnored private var startTask: Task<Void, Never>?
     @ObservationIgnored private var requests: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var subscriptions: [String: Task<Void, Never>] = [:]
@@ -315,6 +316,7 @@ final class LiveVoiceSession {
     }
 
     private func closeClaudeRelay() {
+        claudeStartRequestID = nil
         claudeRelay?.close()
         claudeRelay = nil
     }
@@ -351,7 +353,14 @@ final class LiveVoiceSession {
                     else { throw APIError.invalidResponse }
                     if type == "start" {
                         closeClaudeRelay()
-                        claudeRelay = try await LiveVoiceClaudeRelay(client: client, sessionID: sessionID, id: callID) { [weak self] data in
+                        claudeStartRequestID = id
+                        let socket = try await client.webSocketTask("/v1/sessions/\(sessionID)/voice/claude")
+                        guard !Task.isCancelled, !disposed, claudeStartRequestID == id else {
+                            socket.cancel(with: .normalClosure, reason: nil)
+                            throw CancellationError()
+                        }
+                        claudeStartRequestID = nil
+                        claudeRelay = LiveVoiceClaudeRelay(socket: socket, id: callID) { [weak self] data in
                             self?.bridge?.deliver(["type": "claude_event", "id": callID, "data": data])
                         }
                     }

@@ -58,7 +58,10 @@ export function nativeVoiceHost() {
   return {
     getSettings: (signal) => request('settings', null, signal),
     connect: (_sessionID, sdp, context, signal) => request('connect', { sdp, context }, signal),
-    readSession: (_sessionID, signal) => request('snapshot', null, signal),
+    async readSession(_sessionID, signal) {
+      const snapshot = await request('snapshot', null, signal)
+      return { ...snapshot, messages: snapshot.messages ?? [], events: snapshot.events ?? [], latest_event_seq: snapshot.latest_event_seq ?? 0 }
+    },
     sendTask: (_sessionID, message, contexts, signal) => request('input', { message, contexts }, signal),
     saveDiagnostics: (_sessionID, records) => request('diagnostics', records),
     transcript: (message, final) => post({ type: 'transcript', value: message, final }),

@@ -1,4 +1,5 @@
 import Network
+import Synchronization
 import XCTest
 @testable import jaz
 
@@ -14,7 +15,7 @@ final class LiveVoiceRelayTransportTests: XCTestCase {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [VoiceHealthURLProtocol.self]
         let client = APIClient(baseURL: "http://127.0.0.1:\(port)", token: "fixture-device-token", session: URLSession(configuration: configuration))
-        let relay = try await LiveVoiceClaudeRelay(client: client, sessionID: "native-relay", id: "local-call") { data in
+        let relay = LiveVoiceClaudeRelay(socket: try await client.webSocketTask("/v1/sessions/native-relay/voice/claude"), id: "local-call") { data in
             XCTAssertEqual(data, "{\"type\":\"transcript_interim\",\"text\":\"Hello\"}")
             event.fulfill()
         }
@@ -48,7 +49,7 @@ final class LiveVoiceRelayTransportTests: XCTestCase {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [VoiceHealthURLProtocol.self]
         let client = APIClient(baseURL: "http://127.0.0.1:\(port)", token: "fixture-device-token", session: URLSession(configuration: configuration))
-        let relay = try await LiveVoiceClaudeRelay(client: client, sessionID: "native-relay", id: "bad-reply") { data in
+        let relay = LiveVoiceClaudeRelay(socket: try await client.webSocketTask("/v1/sessions/native-relay/voice/claude"), id: "bad-reply") { data in
             XCTAssertEqual(data, "{\"type\":\"jaz_disconnected\"}")
             disconnected.fulfill()
         }
@@ -72,7 +73,7 @@ final class LiveVoiceRelayTransportTests: XCTestCase {
         let client = APIClient(baseURL: "http://127.0.0.1:\(port)", token: "fixture-device-token", session: URLSession(configuration: configuration))
         weak var released: LiveVoiceClaudeRelay?
         do {
-            let relay = try await LiveVoiceClaudeRelay(client: client, sessionID: "native-relay", id: "released-call") { _ in }
+            let relay = LiveVoiceClaudeRelay(socket: try await client.webSocketTask("/v1/sessions/native-relay/voice/claude"), id: "released-call") { _ in }
             released = relay
             _ = try await relay.request(["type": "send", "data": "observation"])
         }
@@ -83,7 +84,86 @@ final class LiveVoiceRelayTransportTests: XCTestCase {
         await fulfillment(of: [closed], timeout: 3)
     }
 
-    private func makeListener(pending: XCTestExpectation? = nil, closed: XCTestExpectation) async throws -> NWListener {
+    func testEndingDuringPreflightCannotOpenALateRelay() async throws {
+        let entered = expectation(description: "Health preflight is suspended")
+        let connected = expectation(description: "Disposed call must never open a socket")
+        connected.isInverted = true
+        let closed = expectation(description: "No connection to close")
+        closed.isInverted = true
+        let listener = try await makeListener(onConnect: { connected.fulfill() }, closed: closed)
+        defer { listener.cancel() }
+        var resume: CheckedContinuation<Void, Never>?
+        VoiceHealthURLProtocol.beforeHealth = {
+            entered.fulfill()
+            await withCheckedContinuation { resume = $0 }
+        }
+        defer {
+            VoiceHealthURLProtocol.beforeHealth = nil
+            resume?.resume()
+        }
+        let session = makeSession(port: try XCTUnwrap(listener.port).rawValue)
+        session.receive(startRequest(id: "ending"))
+        await fulfillment(of: [entered], timeout: 3)
+        session.dispose()
+        resume?.resume()
+        resume = nil
+        await fulfillment(of: [connected, closed], timeout: 0.25)
+    }
+
+    func testReplacementDuringPreflightKeepsOnlyTheCurrentRelay() async throws {
+        let entered = expectation(description: "First health preflight is suspended")
+        let connected = expectation(description: "Only the replacement opens a socket")
+        let closed = expectation(description: "Current relay closes on disposal")
+        closed.assertForOverFulfill = false
+        let connections = Mutex(0)
+        let listener = try await makeListener(onConnect: {
+            let count = connections.withLock { value in
+                value += 1
+                return value
+            }
+            if count == 1 {
+                connected.fulfill()
+            }
+        }, closed: closed)
+        defer { listener.cancel() }
+        var resume: CheckedContinuation<Void, Never>?
+        VoiceHealthURLProtocol.beforeHealth = {
+            VoiceHealthURLProtocol.beforeHealth = nil
+            entered.fulfill()
+            await withCheckedContinuation { resume = $0 }
+        }
+        defer {
+            VoiceHealthURLProtocol.beforeHealth = nil
+            resume?.resume()
+        }
+        let session = makeSession(port: try XCTUnwrap(listener.port).rawValue)
+        defer { session.dispose() }
+        session.receive(startRequest(id: "superseded"))
+        await fulfillment(of: [entered], timeout: 3)
+        session.receive(startRequest(id: "current"))
+        await fulfillment(of: [connected], timeout: 3)
+        resume?.resume()
+        resume = nil
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(connections.withLock { $0 }, 1, "An older preflight result must not start or replace a socket")
+        session.dispose()
+        await fulfillment(of: [closed], timeout: 3)
+    }
+
+    private func makeSession(port: UInt16) -> LiveVoiceSession {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [VoiceHealthURLProtocol.self]
+        let client = APIClient(baseURL: "http://127.0.0.1:\(port)", token: "fixture-device-token", session: URLSession(configuration: configuration))
+        return LiveVoiceSession(client: client, sessionID: "native-relay")
+    }
+
+    private func startRequest(id: String) -> [String: Any] {
+        ["type": "request", "id": id, "operation": "claude", "body": [
+            "id": id, "type": "start", "options": ["sdp": "v=0\r\noffer", "context": "Thread: Native"],
+        ]]
+    }
+
+    private func makeListener(pending: XCTestExpectation? = nil, onConnect: (@Sendable () -> Void)? = nil, closed: XCTestExpectation) async throws -> NWListener {
         let ready = expectation(description: "Loopback voice relay ready")
         let queue = DispatchQueue(label: "voice-relay-fixture")
         let webSocket = NWProtocolWebSocket.Options()
@@ -103,6 +183,7 @@ final class LiveVoiceRelayTransportTests: XCTestCase {
             }
         }
         listener.newConnectionHandler = { connection in
+            onConnect?()
             connection.start(queue: queue)
             Self.receive(connection, pending: pending, closed: closed)
         }
@@ -156,6 +237,13 @@ final class LiveVoiceRelayTransportTests: XCTestCase {
 
 /// Only the HTTP health preflight is stubbed; WebSocket traffic uses the real loopback listener.
 private final class VoiceHealthURLProtocol: StubBackendURLProtocol, @unchecked Sendable {
+    @MainActor static var beforeHealth: (() async -> Void)?
+
+    @MainActor override class func response(to request: URLRequest) async throws -> (Int, Data) {
+        await beforeHealth?()
+        return try await super.response(to: request)
+    }
+
     nonisolated override class func canInit(with request: URLRequest) -> Bool {
         request.url?.scheme == "http" && request.url?.host == "127.0.0.1" && request.url?.path == "/health"
     }

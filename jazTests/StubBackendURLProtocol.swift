@@ -46,7 +46,7 @@ class StubBackendURLProtocol: URLProtocol, @unchecked Sendable {
     }
 
     @MainActor
-    private static func response(to request: URLRequest) async throws -> (Int, Data) {
+    class func response(to request: URLRequest) async throws -> (Int, Data) {
         switch request.url?.path {
         case "/v1/devices/register":
             return (200, Data(#"{"device":{"id":"test-device"},"token":"test-token"}"#.utf8))

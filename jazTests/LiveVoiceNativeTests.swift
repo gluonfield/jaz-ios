@@ -664,7 +664,7 @@ final class LiveVoiceNativeTests: XCTestCase {
             if request.url?.path.hasSuffix("/messages") == true {
                 let snapshot: [String: Any] = [
                     "session": ["id": sessionID, "title": "Transcript", "status": "idle"],
-                    "messages": [], "events": [], "latest_event_seq": 0,
+                    "messages": NSNull(), "events": [], "latest_event_seq": 0,
                 ]
                 return (200, try JSONSerialization.data(withJSONObject: snapshot))
             }

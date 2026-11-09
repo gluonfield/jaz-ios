@@ -17,13 +17,11 @@ final class LiveVoiceClaudeRelay {
     private var pending: [String: AsyncThrowingStream<LiveVoiceJSON, Error>.Continuation] = [:]
     private var closed = false
 
-    init(client: APIClient, sessionID: String, id: String, event: @escaping (String) -> Void) async throws {
+    init(socket: URLSessionWebSocketTask, id: String, event: @escaping (String) -> Void) {
         self.id = id
         self.event = event
-        socket = try await client.webSocketTask("/v1/sessions/\(sessionID)/voice/claude")
-        try Task.checkCancellation()
+        self.socket = socket
         socket.resume()
-        let socket = self.socket
         reader = Task { @MainActor [weak self] in
             do {
                 while !Task.isCancelled {
