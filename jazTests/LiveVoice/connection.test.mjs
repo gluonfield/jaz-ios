@@ -24,10 +24,11 @@ afterEach(() => {
   originals.clear()
 })
 
-function fixture(provider = 'openai') {
+function fixture(provider = 'openai', connection = { provider, model: 'provider-owned', sdp: 'v=0\r\nanswer' }) {
   const native = []
   const wire = []
   const states = []
+  const remoteDescriptions = []
   const track = { enabled: true, stopped: false, stop() { this.stopped = true } }
   const media = { getTracks: () => [track], getAudioTracks: () => [track] }
   const snapshot = {
@@ -63,7 +64,7 @@ function fixture(provider = 'openai') {
     if (message.operation === 'snapshot') {
       value = structuredClone(snapshot)
     } else if (message.operation === 'connect') {
-      value = { provider, model: 'provider-owned', sdp: 'answer' }
+      value = connection
     } else if (message.operation === 'input') {
       const context = message.body.contexts[0]
       snapshot.messages.push({
@@ -112,15 +113,44 @@ function fixture(provider = 'openai') {
       this.localDescription = offer
     }
     async setRemoteDescription(answer) {
-      expect(answer).toEqual({ type: 'answer', sdp: 'answer' })
+      remoteDescriptions.push(answer)
+      expect(answer).toEqual({ type: 'answer', sdp: 'v=0\r\nanswer' })
       queueMicrotask(() => channel.onmessage({ data: JSON.stringify({ type: 'session.started' }) }))
     }
     close() {}
   })
   currentSession = new VoiceSession('thread', (state) => states.push(state))
   const emit = (event) => channel.onmessage({ data: JSON.stringify(event) })
-  return { session: currentSession, native, wire, states, track, snapshot, audio: () => audio, emit }
+  return { session: currentSession, native, wire, states, track, snapshot, remoteDescriptions, audio: () => audio, emit }
 }
+
+test('desktop-only Claude response fails before SDP parsing and releases capture', async () => {
+  const f = fixture('claude', { provider: 'claude', instructions: 'You are Jaz.' })
+  f.session.start()
+  await delay(5)
+  expect(f.states.at(-1)).toMatchObject({
+    phase: 'error',
+    error: 'Claude voice requires Jaz Desktop. Choose an OpenAI connection in Voice settings.',
+  })
+  expect(f.remoteDescriptions).toEqual([])
+  expect(f.track.stopped).toBe(true)
+})
+
+test.each([
+  { provider: 'openai' },
+  { provider: 'openai', sdp: '' },
+  { provider: 'openai-api-key', sdp: '{"error":"not an SDP answer"}' },
+])('invalid connection answer %j never reaches WebRTC', async (connection) => {
+  const f = fixture(connection.provider, connection)
+  f.session.start()
+  await delay(5)
+  expect(f.states.at(-1)).toMatchObject({
+    phase: 'error',
+    error: 'The voice provider returned an invalid connection answer. Please try again.',
+  })
+  expect(f.remoteDescriptions).toEqual([])
+  expect(f.track.stopped).toBe(true)
+})
 
 test('continuous call signals natively, deduplicates delegation, journals final speech and closes media', async () => {
   const f = fixture()

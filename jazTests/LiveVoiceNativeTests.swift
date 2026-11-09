@@ -81,6 +81,45 @@ final class LiveVoiceNativeTests: XCTestCase {
         session.dispose()
     }
 
+    func testDesktopOnlyVoiceOffersSupportedSettingsRecoveryBeforeCapture() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [VoiceURLProtocol.self]
+        let transport = URLSession(configuration: configuration)
+        let client = APIClient(baseURL: "https://voice.invalid", token: "fixture", session: transport)
+        let session = LiveVoiceSession(client: client, sessionID: "unsupported-voice")
+        defer {
+            session.dispose()
+            transport.invalidateAndCancel()
+        }
+        var paths: [String] = []
+        VoiceURLProtocol.handler = { request in
+            paths.append(request.url?.path ?? "")
+            XCTAssertEqual(request.url?.path, "/v1/settings/voice")
+            if request.httpMethod == "PUT" {
+                let body = try JSONSerialization.jsonObject(with: VoiceURLProtocol.body(request)) as? [String: String]
+                XCTAssertEqual(body, ["agent": "openai", "provider": "openai", "voice": ""])
+                return (200, self.supportedVoiceSettings)
+            }
+            return (200, Data("""
+            {"agent":"claude","provider":"claude","voice":"buttery","voices":["buttery"],"providers":[{"id":"claude","label":"Claude Account","available":true},{"id":"openai","label":"OpenAI Account","available":true}]}
+            """.utf8))
+        }
+        session.start()
+        for _ in 0..<100 where session.phase == .connecting {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(session.phase, .error)
+        XCTAssertEqual(session.error, "Claude voice requires Jaz Desktop. Choose an OpenAI connection in Voice settings.")
+        XCTAssertEqual(paths, ["/v1/settings/voice"], "Unsupported voice must stop before microphone capture or signaling")
+        XCTAssertEqual(session.settings?.providers.first?.availableOnIOS, false, "Desktop availability cannot enable Claude on iOS")
+        XCTAssertEqual(session.settings?.providers.last?.availableOnIOS, true)
+
+        await session.updateSettings(provider: "openai", voice: "")
+        XCTAssertEqual(session.settings?.provider, "openai")
+        XCTAssertNil(session.settings?.unavailableOnIOSReason, "Choosing a supported connection must restore Reconnect")
+        XCTAssertTrue(session.settingsError.isEmpty)
+    }
+
     func testBundledWebViewIsSecureAndCanCreateAnActualWebRTCOffer() async throws {
         let session = LiveVoiceSession(client: APIClient(baseURL: "https://voice.invalid", token: ""), sessionID: UUID().uuidString)
         let webView = session.makeWebView()
@@ -174,6 +213,9 @@ final class LiveVoiceNativeTests: XCTestCase {
         """)
         var signaled = false
         VoiceURLProtocol.handler = { request in
+            if request.url?.path == "/v1/settings/voice" {
+                return (200, self.supportedVoiceSettings)
+            }
             if request.url?.path == "/v1/voice/connect" {
                 signaled = true
                 XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer fixture")
@@ -527,6 +569,9 @@ final class LiveVoiceNativeTests: XCTestCase {
         let client = APIClient(baseURL: "https://voice.invalid", token: "fixture", session: URLSession(configuration: configuration))
         let sessionID = UUID().uuidString
         VoiceURLProtocol.handler = { request in
+            if request.url?.path == "/v1/settings/voice" {
+                return (200, self.supportedVoiceSettings)
+            }
             if request.url?.path.hasSuffix("/voice/transcript") == true {
                 XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer fixture")
                 return try await transcriptResponse(request)
@@ -539,7 +584,7 @@ final class LiveVoiceNativeTests: XCTestCase {
                 return (200, try JSONSerialization.data(withJSONObject: snapshot))
             }
             if request.url?.path == "/v1/voice/connect" {
-                return (201, Data("{\"provider\":\"openai\",\"sdp\":\"answer\"}".utf8))
+                return (201, Data("{\"provider\":\"openai\",\"sdp\":\"v=0\\r\\nanswer\"}".utf8))
             }
             return (200, Data())
         }
@@ -716,6 +761,9 @@ final class LiveVoiceNativeTests: XCTestCase {
         null
         """)
         VoiceURLProtocol.handler = { request in
+            if request.url?.path == "/v1/settings/voice" {
+                return (200, self.supportedVoiceSettings)
+            }
             if request.url?.path == "/v1/voice/connect" {
                 XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer fixture")
                 let body = try JSONSerialization.jsonObject(with: VoiceURLProtocol.body(request)) as? [String: Any]
@@ -817,6 +865,12 @@ final class LiveVoiceNativeTests: XCTestCase {
         }
         XCTFail("Bundled voice JavaScript did not load")
         throw URLError(.timedOut)
+    }
+
+    private var supportedVoiceSettings: Data {
+        Data("""
+        {"agent":"openai","provider":"openai","voice":"cove","voices":["cove"],"providers":[{"id":"openai","label":"OpenAI Account","available":true}]}
+        """.utf8)
     }
 }
 

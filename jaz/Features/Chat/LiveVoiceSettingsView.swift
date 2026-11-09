@@ -31,14 +31,13 @@ struct LiveVoiceSettingsView: View {
                             ForEach(settings.providers) { provider in
                                 Text(provider.label)
                                     .tag(provider.id)
-                                    .disabled(!provider.available)
+                                    .disabled(!provider.availableOnIOS)
                             }
                         }
                         .disabled(voice.settingsBusy)
 
-                        if let selected = settings.providers.first(where: { $0.id == settings.provider }),
-                           !selected.available,
-                           let reason = selected.reason {
+                        if let reason = settings.unavailableOnIOSReason
+                            ?? settings.providers.first(where: { $0.id == settings.provider && !$0.available })?.reason {
                             Text(reason)
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
@@ -46,33 +45,35 @@ struct LiveVoiceSettingsView: View {
                     } header: {
                         Text("Voice connection")
                     } footer: {
-                        Text("Uses the sign-in or API connection configured on your Jaz backend.")
+                        Text("Shared by all apps on this backend. Set up OpenAI Account in backend Settings → Agents → Codex, or OpenAI API in Settings → Model Providers.")
                     }
 
-                    Section {
-                        ForEach(settings.voices, id: \.self) { name in
-                            Button {
-                                save(provider: settings.provider, voiceName: name)
-                            } label: {
-                                HStack {
-                                    Text(name.capitalized)
-                                        .foregroundStyle(.primary)
-                                    Spacer()
-                                    if settings.voice == name {
-                                        Image(systemName: "checkmark")
-                                            .font(.system(size: 14, weight: .semibold))
+                    if settings.unavailableOnIOSReason == nil {
+                        Section {
+                            ForEach(settings.voices, id: \.self) { name in
+                                Button {
+                                    save(provider: settings.provider, voiceName: name)
+                                } label: {
+                                    HStack {
+                                        Text(name.capitalized)
+                                            .foregroundStyle(.primary)
+                                        Spacer()
+                                        if settings.voice == name {
+                                            Image(systemName: "checkmark")
+                                                .font(.system(size: 14, weight: .semibold))
+                                        }
                                     }
+                                    .frame(minHeight: 32)
+                                    .contentShape(Rectangle())
                                 }
-                                .frame(minHeight: 32)
-                                .contentShape(Rectangle())
+                                .disabled(voice.settingsBusy)
+                                .accessibilityValue(settings.voice == name ? "Selected" : "")
                             }
-                            .disabled(voice.settingsBusy)
-                            .accessibilityValue(settings.voice == name ? "Selected" : "")
+                        } header: {
+                            Text("Speaking voice")
+                        } footer: {
+                            Text("Changes apply to your next voice conversation.")
                         }
-                    } header: {
-                        Text("Speaking voice")
-                    } footer: {
-                        Text("Changes apply to your next voice conversation.")
                     }
                 } else {
                     Section {

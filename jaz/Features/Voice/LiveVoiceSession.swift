@@ -55,6 +55,19 @@ final class LiveVoiceSession {
         startTask?.cancel()
         startTask = Task { @MainActor [weak self] in
             guard let self else { return }
+            do {
+                let currentSettings: LiveVoiceSettings = try await client.get("/v1/settings/voice")
+                guard !Task.isCancelled, !disposed else { return }
+                settings = currentSettings
+                if let reason = currentSettings.unavailableOnIOSReason {
+                    fail(reason)
+                    return
+                }
+            } catch {
+                guard !Task.isCancelled, !disposed else { return }
+                fail(error.localizedDescription)
+                return
+            }
             let permitted = await AVAudioApplication.requestRecordPermission()
             guard !Task.isCancelled, !disposed else { return }
             guard permitted else {

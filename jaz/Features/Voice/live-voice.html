@@ -276,6 +276,12 @@
       const result = await connectVoice(sdp, chatContext, this.abort.signal);
       if (this.closed || this.ending)
         return;
+      if (result?.provider === "claude")
+        throw new Error("Claude voice requires Jaz Desktop. Choose an OpenAI connection in Voice settings.");
+      if (result?.provider !== "openai" && result?.provider !== "openai-api-key")
+        throw new Error("This voice connection is unavailable on iPhone. Choose an OpenAI connection in Voice settings.");
+      if (typeof result.sdp !== "string" || !/^v=0\r?\n/.test(result.sdp))
+        throw new Error("The voice provider returned an invalid connection answer. Please try again.");
       this.provider = result.provider;
       await this.peer.setRemoteDescription({ type: "answer", sdp: result.sdp });
     }
