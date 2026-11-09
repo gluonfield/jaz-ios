@@ -18,6 +18,7 @@ struct ChatComposer: View {
     @Environment(AppPreferences.self) private var preferences
     @Environment(WorkspaceFileStore.self) private var workspaceFiles
     @Environment(SkillCatalogStore.self) private var skillCatalog
+    @Environment(\.scenePhase) private var scenePhase
     var sessionID: String
     var fileRoot: String?
     var running: Bool
@@ -42,6 +43,7 @@ struct ChatComposer: View {
     @State private var mentionTokens: [String: InlineMentionToken] = [:]
     @State private var dismissedMentionStart: Int?
     @State private var submissions = 0
+    @State private var dictation = ComposerDictation()
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -77,6 +79,22 @@ struct ChatComposer: View {
             Button("OK", role: .cancel) { importError = nil }
         } message: {
             Text(importError ?? "")
+        }
+        .alert("Could not dictate", isPresented: Binding(
+            get: { dictation.error != nil },
+            set: { if !$0 { dictation.error = nil } }
+        )) {
+            Button("OK", role: .cancel) { dictation.error = nil }
+        } message: {
+            Text(dictation.error ?? "")
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background {
+                dictation.finish()
+            }
+        }
+        .onDisappear {
+            dictation.cancel()
         }
         .onAppear {
             restoreDraft()
@@ -186,20 +204,18 @@ struct ChatComposer: View {
                     persistDraft()
                 }
 
-                if let onVoice {
-                    Button(action: onVoice) {
-                        Image(systemName: "waveform")
-                            .font(.jazSystem(21, weight: .medium))
-                            .foregroundStyle(JazTheme.ink)
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(PressableButtonStyle())
-                    .disabled(stopping)
-                    .accessibilityLabel("Voice mode")
+                Button(action: startDictation) {
+                    Image(systemName: "mic")
+                        .font(.jazSystem(21, weight: .medium))
+                        .foregroundStyle(JazTheme.ink)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(PressableButtonStyle())
+                .accessibilityLabel("Dictate")
 
-                if showStopButton {
+                switch primaryAction {
+                case .stop:
                     Button(action: onCancel) {
                         Image(systemName: stopping ? "ellipsis" : "square.fill")
                             .font(.jazSystem(12, weight: .bold))
@@ -212,7 +228,21 @@ struct ChatComposer: View {
                     .buttonStyle(PressableButtonStyle())
                     .disabled(stopping)
                     .accessibilityLabel(stopping ? "Stopping" : "Stop")
-                } else {
+                case .voice:
+                    Button {
+                        onVoice?()
+                    } label: {
+                        Image(systemName: "waveform")
+                            .font(.jazSystem(18, weight: .bold))
+                            .foregroundStyle(JazTheme.bg)
+                            .frame(width: 36, height: 36)
+                            .background(Circle().fill(JazTheme.ink))
+                            .frame(width: 44, height: 44)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(PressableButtonStyle())
+                    .accessibilityLabel("Voice mode")
+                case .send:
                     Button(action: submitComposer) {
                         Image(systemName: queues ? "text.badge.plus" : "arrow.up")
                             .font(.jazSystem(queues ? 17 : 21, weight: .bold))
@@ -230,6 +260,13 @@ struct ChatComposer: View {
                 }
             }
             .animation(.easeOut(duration: 0.16), value: planRequested)
+            .accessibilityHidden(dictation.phase != nil)
+            .overlay {
+                if dictation.phase != nil {
+                    ComposerDictationControls(dictation: dictation)
+                        .background(JazTheme.surface)
+                }
+            }
         }
         .jazInputSurface()
     }
@@ -265,8 +302,14 @@ struct ChatComposer: View {
         draftKey ?? sessionID
     }
 
-    private var showStopButton: Bool {
-        running && text.trimmed.isEmpty && attachments.isEmpty
+    private var primaryAction: ComposerPrimaryAction {
+        .resolve(running: running, hasContent: !sendDisabled, voiceAvailable: onVoice != nil)
+    }
+
+    private func startDictation() {
+        dictation.start { transcript in
+            text = ComposerDictation.inserting(transcript, into: text)
+        }
     }
 
     private var sendDisabled: Bool {
