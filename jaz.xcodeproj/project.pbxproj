@@ -150,6 +150,7 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = 2AF5016F2FDEB9A200617E8A /* Build configuration list for PBXNativeTarget "jaz" */;
 			buildPhases = (
+				E70900000000000000000001 /* Verify voice bundle */,
 				2AF501602FDEB9A100617E8A /* Sources */,
 				2AF501612FDEB9A100617E8A /* Frameworks */,
 				2AF501622FDEB9A100617E8A /* Resources */,
@@ -195,6 +196,7 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = D9B00000000000000000000B /* Build configuration list for PBXNativeTarget "jazTests" */;
 			buildPhases = (
+				E70900000000000000000002 /* Verify pinned voice source */,
 				D9B000000000000000000006 /* Sources */,
 				D9B000000000000000000003 /* Frameworks */,
 				D9B000000000000000000007 /* Resources */,
@@ -280,6 +282,42 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		E70900000000000000000001 /* Verify voice bundle */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = ();
+			inputPaths = (
+				"$(SRCROOT)/scripts/check-live-voice.py",
+				"$(SRCROOT)/jaz/Features/Voice/Web/source.lock.json",
+				"$(SRCROOT)/jaz/Features/Voice/Web/main.js",
+				"$(SRCROOT)/jaz/Features/Voice/Web/bridge.js",
+				"$(SRCROOT)/jaz/Features/Voice/Web/build.mjs",
+				"$(SRCROOT)/jaz/Features/Voice/live-voice.html",
+			);
+			name = "Verify voice bundle";
+			outputPaths = ();
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "/usr/bin/python3 \"$SRCROOT/scripts/check-live-voice.py\"\n";
+			showEnvVarsInLog = 0;
+		};
+		E70900000000000000000002 /* Verify pinned voice source */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = ();
+			inputPaths = ();
+			name = "Verify pinned voice source";
+			outputPaths = ();
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "/bin/sh \"$SRCROOT/scripts/check-live-voice-source.sh\"\n";
+			showEnvVarsInLog = 0;
+		};
+/* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		2AF501602FDEB9A100617E8A /* Sources */ = {
@@ -571,6 +609,7 @@
 		D9B000000000000000000009 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CODE_SIGN_STYLE = Automatic;
 				DEVELOPMENT_TEAM = JDDZ55DT74;
@@ -597,6 +636,7 @@
 		D9B00000000000000000000A /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CODE_SIGN_STYLE = Automatic;
 				DEVELOPMENT_TEAM = JDDZ55DT74;

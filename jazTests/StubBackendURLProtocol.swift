@@ -5,7 +5,7 @@ import XCTest
 /// A backend on any `*.invalid` host for tests that drive the real stores:
 /// it completes the device handshake every connection makes and passes every
 /// other request to `handler`.
-final class StubBackendURLProtocol: URLProtocol, @unchecked Sendable {
+class StubBackendURLProtocol: URLProtocol, @unchecked Sendable {
     @MainActor static var handler: ((URLRequest) async throws -> (Int, Data))?
     private let loading = Mutex<Task<Void, Never>?>(nil)
 

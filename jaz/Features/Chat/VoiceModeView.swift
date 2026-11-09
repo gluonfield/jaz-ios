@@ -350,8 +350,12 @@ struct LiveVoiceScreen: View {
                 .frame(maxHeight: 78)
             }
             if voice.phase == .error || voice.phase == .off {
-                Button("Reconnect") {
-                    voice.start()
+                Button(voice.settings?.unavailableReason == nil ? "Reconnect" : "Voice settings") {
+                    if voice.settings?.unavailableReason != nil {
+                        settingsPresented = true
+                    } else {
+                        voice.start()
+                    }
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.white)

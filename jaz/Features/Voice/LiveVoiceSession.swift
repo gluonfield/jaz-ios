@@ -31,6 +31,7 @@ final class LiveVoiceSession {
     @ObservationIgnored private let sessionID: String
     @ObservationIgnored private let outbox: LiveVoiceTranscriptOutbox
     @ObservationIgnored private var bridge: LiveVoiceWebBridge?
+    @ObservationIgnored private var claudeRelay: LiveVoiceClaudeRelay?
     @ObservationIgnored private var startTask: Task<Void, Never>?
     @ObservationIgnored private var requests: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var subscriptions: [String: Task<Void, Never>] = [:]
@@ -57,6 +58,19 @@ final class LiveVoiceSession {
         startTask?.cancel()
         startTask = Task { @MainActor [weak self] in
             guard let self else { return }
+            do {
+                let currentSettings = try await fetchSettings()
+                guard !Task.isCancelled, !disposed else { return }
+                settings = currentSettings
+                if let reason = currentSettings.unavailableReason {
+                    fail(reason)
+                    return
+                }
+            } catch {
+                guard !Task.isCancelled, !disposed else { return }
+                fail(error.localizedDescription)
+                return
+            }
             let permitted = await AVAudioApplication.requestRecordPermission()
             guard !Task.isCancelled, !disposed else { return }
             guard permitted else {
@@ -95,6 +109,7 @@ final class LiveVoiceSession {
         wantsStart = false
         startTask?.cancel()
         bridge?.command("dispose")
+        closeClaudeRelay()
         cancelRequests()
         cancelSubscriptions()
         phase = .off
@@ -141,7 +156,7 @@ final class LiveVoiceSession {
         settingsError = ""
         defer { settingsBusy = false }
         do {
-            settings = try await client.get("/v1/settings/voice")
+            settings = try await fetchSettings()
         } catch {
             settingsError = error.localizedDescription
         }
@@ -149,7 +164,7 @@ final class LiveVoiceSession {
 
     func updateSettings(provider: String, voice: String) async {
         struct Update: Encodable {
-            let agent = "openai"
+            var agent: String
             var provider: String
             var voice: String
         }
@@ -158,7 +173,8 @@ final class LiveVoiceSession {
         settingsError = ""
         defer { settingsBusy = false }
         do {
-            settings = try await client.put("/v1/settings/voice", body: Update(provider: provider, voice: voice))
+            let value: LiveVoiceSettings = try await client.put("/v1/settings/voice", body: Update(agent: provider == "claude" ? "claude" : "openai", provider: provider, voice: voice))
+            settings = await resolveAvailability(value)
         } catch {
             settingsError = error.localizedDescription
         }
@@ -198,6 +214,7 @@ final class LiveVoiceSession {
                 outbox.flushPending()
             }
             if phase == .off || phase == .error {
+                closeClaudeRelay()
                 wantsStart = false
                 transportStarted = false
                 clearLevels()
@@ -247,6 +264,7 @@ final class LiveVoiceSession {
         wantsStart = false
         startTask?.cancel()
         bridge?.command("dispose")
+        closeClaudeRelay()
         cancelRequests()
         cancelSubscriptions()
         transportStarted = false
@@ -276,6 +294,31 @@ final class LiveVoiceSession {
         bridge?.command("start", value: sessionID)
     }
 
+    private func fetchSettings() async throws -> LiveVoiceSettings {
+        let value: LiveVoiceSettings = try await client.get("/v1/settings/voice")
+        return await resolveAvailability(value)
+    }
+
+    private func resolveAvailability(_ settings: LiveVoiceSettings) async -> LiveVoiceSettings {
+        var value = settings
+        if value.provider == "claude", let index = value.providers.firstIndex(where: { $0.id == "claude" }) {
+            do {
+                let status: LiveVoiceRelayStatus = try await client.get("/v1/voice/claude/status")
+                value.providers[index].available = status.available
+                value.providers[index].reason = status.reason
+            } catch {
+                value.providers[index].available = false
+                value.providers[index].reason = error.localizedDescription
+            }
+        }
+        return value
+    }
+
+    private func closeClaudeRelay() {
+        claudeRelay?.close()
+        claudeRelay = nil
+    }
+
     private func updateActivity() {
         activity.update(sessionID: sessionID, phase: phase, muted: muted, working: working)
     }
@@ -293,6 +336,30 @@ final class LiveVoiceSession {
             do {
                 let result: LiveVoiceJSON
                 switch operation {
+                case "settings":
+                    let current: LiveVoiceSettings
+                    if let settings {
+                        current = settings
+                    } else {
+                        current = try await fetchSettings()
+                    }
+                    result = try JSONDecoder().decode(LiveVoiceJSON.self, from: JSONEncoder().encode(current))
+                case "claude":
+                    guard var command = body as? [String: Any],
+                          let callID = command.removeValue(forKey: "id") as? String,
+                          let type = command["type"] as? String
+                    else { throw APIError.invalidResponse }
+                    if type == "start" {
+                        closeClaudeRelay()
+                        claudeRelay = try await LiveVoiceClaudeRelay(client: client, sessionID: sessionID, id: callID) { [weak self] data in
+                            self?.bridge?.deliver(["type": "claude_event", "id": callID, "data": data])
+                        }
+                    }
+                    guard let relay = claudeRelay, relay.id == callID else { throw APIError.invalidResponse }
+                    result = try await relay.request(command)
+                    if type == "close", claudeRelay === relay {
+                        closeClaudeRelay()
+                    }
                 case "connect":
                     guard var payload = body as? [String: Any] else {
                         throw APIError.invalidResponse

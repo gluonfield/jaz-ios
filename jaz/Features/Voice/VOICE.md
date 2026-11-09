@@ -17,12 +17,23 @@ translate its interruption notifications into a voice hang-up. WebKit already
 [manages its own audio session](https://github.com/WebKit/WebKit/blob/main/Source/WebCore/platform/audio/ios/AudioSessionIOS.mm),
 including a different capture category on physical devices and simulators.
 
-The Web sources mirror desktop voice at backend commit
-`228175589160317a769c87504a25a64b097d5df3` (12 September 2026): connection,
-provider protocols, transcript assembly, ordered delegation and task-following.
-iOS additions are the native bridge, audio permission handling, typed input,
-observable transcript/level updates and a protected native transcript outbox.
-The backend chooses the provider, model and voice; iOS sends SDP and chat context.
+Desktop and iOS consume the same TypeScript engine: WebRTC, provider protocols,
+transcript assembly, typed input, admission and task-following. `Web/main.js` and
+`Web/bridge.js` supply iOS I/O, level/state updates and the native transcript sink.
+The backend chooses provider, model, voice and instructions; platform hosts own
+credentials and transport. iOS does not keep a separate engine implementation.
+
+Claude signaling uses the connected Jaz desktop app's existing Claude sign-in.
+Native authenticated requests check `/v1/voice/claude/status` and open
+`/v1/sessions/{session}/voice/claude`; the backend forwards only that call's
+commands and events through the desktop voice host. iOS owns microphone capture,
+WebRTC audio and playback. Desktop cookies stay on desktop, and closing or
+disconnecting a mobile call releases only its own desktop signaling session.
+The backend, desktop app and iOS app must include this relay support.
+The first approved desktop to connect retains relay ownership until disconnect;
+additional desktops receive a policy rejection and cannot take over active calls.
+Shared source and local transport tests do not establish live cross-device
+Claude media acceptance.
 
 The document emits each transcript update once, with a `final` flag. The native
 outbox owns the protected journal, 250 ms delta debounce, immediate final/close
@@ -30,15 +41,30 @@ flush, HTTP batch limits and retry. A permanent HTTP rejection
 retains the journal and waits for explicit voice reconnection; transport state
 cannot erase persistence or voice-settings failures.
 
-Rebuild the checked-in document after editing Web sources:
+`Web/source.lock.json` pins the canonical Git commit, Bun version, shell hash and
+generated document hash. The builder extracts that exact commit from a Jaz Git
+repository into temporary project-local scratch; checkout HEAD and dirty files
+are never build inputs. Imports resolve only inside that archive.
+
+Set `JAZ_VOICE_SOURCE` to a local Jaz repository containing the pinned commit.
+Rebuild after editing the shell, or explicitly adopt a reviewed canonical commit:
 
 ```sh
 bun jaz/Features/Voice/Web/build.mjs
 bun jaz/Features/Voice/Web/build.mjs --check
-bun test jazTests/LiveVoice
+bun jaz/Features/Voice/Web/build.mjs --pin <full-canonical-commit>
 ```
 
-Run `LiveVoiceNativeTests` on an iOS simulator. Its microphone test requires an
+Every app build checks pin metadata, the shell hash and the document hash without
+needing the other checkout. The `jazTests` build phase additionally runs the full
+source rebuild check and bridge/drift tests. Test builds require the pinned Bun
+version on PATH or `JAZ_BUN` set to its executable; `test-without-building` reuses
+that verified build. No separate iOS CI service is required for this enforcement.
+
+Run `LiveVoiceNativeTests` and `LiveVoiceRelayTransportTests` on an iOS simulator.
+The relay test uses a loopback WebSocket peer to check native authentication,
+commands, events, cancellation and close without microphone or provider access.
+The microphone test requires an
 explicit simulator permission grant to `jazresearch.jaz`; it exercises the actual
 bundled document, microphone, authenticated signaling and failure cleanup.
 Simulator tests cover secure file origin, real audio/data SDP, lifecycle, 204

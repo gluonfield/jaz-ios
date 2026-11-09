@@ -7,12 +7,22 @@ nonisolated struct LiveVoiceSettings: Codable, Sendable {
     var voices: [String]
     var providers: [Provider]
 
+    var unavailableReason: String? {
+        let selected = providers.first { $0.id == provider }
+        return selected?.available == true ? nil : selected?.reason ?? "This voice connection is unavailable. Check Voice settings."
+    }
+
     struct Provider: Codable, Identifiable, Sendable {
         var id: String
         var label: String
         var available: Bool
         var reason: String?
     }
+}
+
+nonisolated struct LiveVoiceRelayStatus: Decodable, Sendable {
+    var available: Bool
+    var reason: String?
 }
 
 nonisolated struct LiveVoiceMessage: Codable, Identifiable, Equatable, Sendable {

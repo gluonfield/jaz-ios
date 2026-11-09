@@ -7,9 +7,14 @@ import XCTest
 
 @MainActor
 final class LiveVoiceNativeTests: XCTestCase {
+    override func tearDown() async throws {
+        StubBackendURLProtocol.handler = nil
+        try await super.tearDown()
+    }
+
     func testOrdinaryInputCarriesCallAndNativeTurnIdentity() async throws {
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [VoiceURLProtocol.self]
+        configuration.protocolClasses = [StubBackendURLProtocol.self]
         let transport = URLSession(configuration: configuration)
         let client = APIClient(baseURL: "https://voice.invalid", token: "fixture", session: transport)
         let session = LiveVoiceSession(client: client, sessionID: "voice-thread")
@@ -18,10 +23,10 @@ final class LiveVoiceNativeTests: XCTestCase {
             transport.invalidateAndCancel()
         }
         let admitted = expectation(description: "Raw reply reached ordinary input")
-        VoiceURLProtocol.handler = { request in
+        StubBackendURLProtocol.handler = { request in
             XCTAssertEqual(request.url?.path, "/v1/sessions/voice-thread/agent/input")
             XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer fixture")
-            let body = try JSONSerialization.jsonObject(with: VoiceURLProtocol.body(request)) as? [String: Any]
+            let body = try JSONSerialization.jsonObject(with: request.bodyData()) as? [String: Any]
             XCTAssertEqual(body?["message"] as? String, "Yeah")
             let context = (body?["contexts"] as? [[String: Any]])?.first
             XCTAssertEqual(context?["type"] as? String, "voice")
@@ -42,7 +47,7 @@ final class LiveVoiceNativeTests: XCTestCase {
     func testConnectUsesTheNativeSessionIdentity() async throws {
         for sessionID in ["prime-thread", "other-bot-thread"] {
             let configuration = URLSessionConfiguration.ephemeral
-            configuration.protocolClasses = [VoiceURLProtocol.self]
+            configuration.protocolClasses = [StubBackendURLProtocol.self]
             let transport = URLSession(configuration: configuration)
             let client = APIClient(baseURL: "https://voice.invalid", token: "fixture", session: transport)
             let session = LiveVoiceSession(client: client, sessionID: sessionID)
@@ -51,10 +56,10 @@ final class LiveVoiceNativeTests: XCTestCase {
                 transport.invalidateAndCancel()
             }
             let connected = expectation(description: "Connect reached the backend for \(sessionID)")
-            VoiceURLProtocol.handler = { request in
+            StubBackendURLProtocol.handler = { request in
                 XCTAssertEqual(request.url?.path, "/v1/voice/connect")
                 XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer fixture")
-                let body = try JSONSerialization.jsonObject(with: VoiceURLProtocol.body(request)) as? [String: Any]
+                let body = try JSONSerialization.jsonObject(with: request.bodyData()) as? [String: Any]
                 XCTAssertEqual(body?["session_id"] as? String, sessionID)
                 XCTAssertEqual(body?["sdp"] as? String, "v=0\r\noffer")
                 XCTAssertEqual(body?["context"] as? String, "Thread: Prime")
@@ -89,6 +94,64 @@ final class LiveVoiceNativeTests: XCTestCase {
         session.end()
         XCTAssertEqual(session.phase, .off)
         session.dispose()
+    }
+
+    func testDesktopRelayAvailabilityAndProviderSettingsRecoveryBeforeCapture() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [StubBackendURLProtocol.self]
+        let transport = URLSession(configuration: configuration)
+        let client = APIClient(baseURL: "https://voice.invalid", token: "fixture", session: transport)
+        let session = LiveVoiceSession(client: client, sessionID: "unsupported-voice")
+        defer {
+            session.dispose()
+            transport.invalidateAndCancel()
+        }
+        var paths: [String] = []
+        var selectedProvider = "claude"
+        var desktopAvailable = false
+        var rejectAdditionalReads = false
+        StubBackendURLProtocol.handler = { request in
+            paths.append(request.url?.path ?? "")
+            if request.url?.path == "/v1/voice/claude/status" {
+                return (200, try JSONSerialization.data(withJSONObject: ["available": desktopAvailable, "reason": "Connect your Jaz desktop app to use Claude voice."]))
+            }
+            XCTAssertEqual(request.url?.path, "/v1/settings/voice")
+            if request.httpMethod == "GET", rejectAdditionalReads {
+                return (503, Data("{\"error\":\"A follow-up read is unavailable\"}".utf8))
+            }
+            if request.httpMethod == "PUT" {
+                let body = try JSONSerialization.jsonObject(with: request.bodyData()) as? [String: String]
+                selectedProvider = try XCTUnwrap(body?["provider"])
+                XCTAssertEqual(body?["agent"], selectedProvider == "claude" ? "claude" : "openai")
+            }
+            if selectedProvider == "openai" {
+                return (200, self.supportedVoiceSettings)
+            }
+            return (200, Data("""
+            {"agent":"claude","provider":"claude","voice":"buttery","voices":["buttery"],"providers":[{"id":"claude","label":"Claude Account","available":true},{"id":"openai","label":"OpenAI Account","available":true}]}
+            """.utf8))
+        }
+        session.start()
+        for _ in 0..<100 where session.phase == .connecting {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(session.phase, .error)
+        XCTAssertEqual(session.error, "Connect your Jaz desktop app to use Claude voice.")
+        XCTAssertEqual(paths, ["/v1/settings/voice", "/v1/voice/claude/status"], "An unavailable relay must stop before microphone capture or signaling")
+        XCTAssertEqual(session.settings?.providers.first?.available, false)
+        XCTAssertEqual(session.settings?.providers.last?.available, true)
+
+        rejectAdditionalReads = true
+        await session.updateSettings(provider: "openai", voice: "")
+        XCTAssertEqual(session.settings?.provider, "openai")
+        XCTAssertNil(session.settings?.unavailableReason, "Choosing a supported connection must restore Reconnect")
+        XCTAssertTrue(session.settingsError.isEmpty)
+        desktopAvailable = true
+        await session.updateSettings(provider: "claude", voice: "")
+        XCTAssertEqual(session.settings?.agent, "claude")
+        XCTAssertEqual(session.settings?.provider, "claude")
+        XCTAssertEqual(session.settings?.providers.first?.available, true)
+        XCTAssertNil(session.settings?.unavailableReason, "The connected desktop relay must enable Claude on iOS")
     }
 
     func testBundledWebViewIsSecureAndCanCreateAnActualWebRTCOffer() async throws {
@@ -156,7 +219,7 @@ final class LiveVoiceNativeTests: XCTestCase {
             throw XCTSkip("Grant simulator microphone access to jazresearch.jaz to run the capture probe.")
         }
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [VoiceURLProtocol.self]
+        configuration.protocolClasses = [StubBackendURLProtocol.self]
         let client = APIClient(baseURL: "https://voice.invalid", token: "fixture", session: URLSession(configuration: configuration))
         let session = LiveVoiceSession(client: client, sessionID: "capture-probe")
         let webView = session.makeWebView()
@@ -183,11 +246,14 @@ final class LiveVoiceNativeTests: XCTestCase {
         null
         """)
         var signaled = false
-        VoiceURLProtocol.handler = { request in
+        StubBackendURLProtocol.handler = { request in
+            if request.url?.path == "/v1/settings/voice" {
+                return (200, self.supportedVoiceSettings)
+            }
             if request.url?.path == "/v1/voice/connect" {
                 signaled = true
                 XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer fixture")
-                let body = try JSONSerialization.jsonObject(with: VoiceURLProtocol.body(request)) as? [String: Any]
+                let body = try JSONSerialization.jsonObject(with: request.bodyData()) as? [String: Any]
                 XCTAssertNil(body?["model"], "The backend owns the provider model")
                 let offer = try XCTUnwrap(body?["sdp"] as? String)
                 XCTAssertTrue(offer.contains("m=audio"))
@@ -229,13 +295,13 @@ final class LiveVoiceNativeTests: XCTestCase {
 
     func testTransportTerminationStopsNativeEventReconnects() async throws {
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [VoiceURLProtocol.self]
+        configuration.protocolClasses = [StubBackendURLProtocol.self]
         let client = APIClient(baseURL: "https://voice.invalid", token: "fixture", session: URLSession(configuration: configuration))
         let session = LiveVoiceSession(client: client, sessionID: UUID().uuidString)
         defer { session.dispose() }
         let subscribed = expectation(description: "Native event subscription opened")
         var reads = 0
-        VoiceURLProtocol.handler = { request in
+        StubBackendURLProtocol.handler = { request in
             XCTAssertTrue(request.url?.path.hasSuffix("/events") == true)
             reads += 1
             if reads == 1 {
@@ -255,15 +321,15 @@ final class LiveVoiceNativeTests: XCTestCase {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [VoiceURLProtocol.self]
+        configuration.protocolClasses = [StubBackendURLProtocol.self]
         let client = APIClient(baseURL: "https://voice.invalid", token: "fixture", session: URLSession(configuration: configuration))
         let outbox = LiveVoiceTranscriptOutbox(client: client, sessionID: "thread", directory: directory)
         let firstStarted = expectation(description: "first transcript reached server")
         var writes: [[LiveVoiceMessage]] = []
-        VoiceURLProtocol.handler = { request in
+        StubBackendURLProtocol.handler = { request in
             XCTAssertEqual(request.url?.path, "/v1/sessions/thread/voice/transcript")
             XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer fixture")
-            writes.append(try JSONDecoder().decode([LiveVoiceMessage].self, from: VoiceURLProtocol.body(request)))
+            writes.append(try JSONDecoder().decode([LiveVoiceMessage].self, from: request.bodyData()))
             if writes.count == 1 {
                 firstStarted.fulfill()
                 try await Task.sleep(for: .milliseconds(100))
@@ -286,11 +352,11 @@ final class LiveVoiceNativeTests: XCTestCase {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [VoiceURLProtocol.self]
+        configuration.protocolClasses = [StubBackendURLProtocol.self]
         let client = APIClient(baseURL: "https://voice.invalid", token: "fixture", session: URLSession(configuration: configuration))
         let message = LiveVoiceMessage(id: "turn", callID: "call", role: "assistant", text: "Saved after reconnect", at: "2026-09-12T14:00:00Z")
         var writes = 0
-        VoiceURLProtocol.handler = { _ in
+        StubBackendURLProtocol.handler = { _ in
             writes += 1
             return (401, Data("{\"error\":\"Pairing expired\"}".utf8))
         }
@@ -305,8 +371,8 @@ final class LiveVoiceNativeTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(1200))
         XCTAssertEqual(writes, 1)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path).count, 1)
-        VoiceURLProtocol.handler = { request in
-            XCTAssertEqual(try JSONDecoder().decode([LiveVoiceMessage].self, from: VoiceURLProtocol.body(request)), [message])
+        StubBackendURLProtocol.handler = { request in
+            XCTAssertEqual(try JSONDecoder().decode([LiveVoiceMessage].self, from: request.bodyData()), [message])
             return (204, Data())
         }
         let restored = LiveVoiceTranscriptOutbox(client: client, sessionID: "retry", directory: directory)
@@ -316,14 +382,14 @@ final class LiveVoiceNativeTests: XCTestCase {
 
     func testSharedOutboxUsesRefreshedDeviceCredentials() async throws {
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [VoiceURLProtocol.self]
+        configuration.protocolClasses = [StubBackendURLProtocol.self]
         let network = URLSession(configuration: configuration)
         let sessionID = UUID().uuidString
         let old = APIClient(baseURL: "https://voice.invalid", token: "old-device", session: network)
         let replacement = APIClient(baseURL: "https://voice.invalid", token: "new-device", session: network)
         let outbox = LiveVoiceTranscriptOutbox.shared(client: old, sessionID: sessionID)
         var credentials: [String] = []
-        VoiceURLProtocol.handler = { request in
+        StubBackendURLProtocol.handler = { request in
             let credential = request.value(forHTTPHeaderField: "Authorization") ?? ""
             credentials.append(credential)
             return credential == "Bearer new-device" ? (204, Data()) : (401, Data())
@@ -374,11 +440,11 @@ final class LiveVoiceNativeTests: XCTestCase {
 
     func testSettingsFailureSurvivesOrdinaryTransportState() async throws {
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [VoiceURLProtocol.self]
+        configuration.protocolClasses = [StubBackendURLProtocol.self]
         let client = APIClient(baseURL: "https://voice.invalid", token: "fixture", session: URLSession(configuration: configuration))
         let session = LiveVoiceSession(client: client, sessionID: UUID().uuidString)
         defer { session.dispose() }
-        VoiceURLProtocol.handler = { _ in
+        StubBackendURLProtocol.handler = { _ in
             (503, Data("{\"error\":\"Voices unavailable\"}".utf8))
         }
         await session.loadSettings()
@@ -388,7 +454,7 @@ final class LiveVoiceNativeTests: XCTestCase {
         XCTAssertTrue(session.error.isEmpty)
         XCTAssertNil(session.settings)
         session.receive(["type": "state", "value": ["phase": "listening", "error": "Agent updates disconnected"]])
-        VoiceURLProtocol.handler = { _ in
+        StubBackendURLProtocol.handler = { _ in
             (200, Data("{\"agent\":\"openai\",\"provider\":\"openai\",\"voice\":\"cedar\",\"voices\":[\"cedar\"],\"providers\":[]}".utf8))
         }
         await session.loadSettings()
@@ -406,7 +472,7 @@ final class LiveVoiceNativeTests: XCTestCase {
         let closeSaved = expectation(description: "last partial saved on close")
         let expected = [partialSaved, finalSaved, closeSaved]
         let fixture = try await scriptedVoice { request in
-            writes.append(try JSONDecoder().decode([LiveVoiceMessage].self, from: VoiceURLProtocol.body(request)))
+            writes.append(try JSONDecoder().decode([LiveVoiceMessage].self, from: request.bodyData()))
             if writes.count <= expected.count {
                 expected[writes.count - 1].fulfill()
             }
@@ -444,6 +510,53 @@ final class LiveVoiceNativeTests: XCTestCase {
         await fulfillment(of: [closeSaved], timeout: 0.2)
         XCTAssertEqual(writes.last?.first?.text, "One last partial")
         XCTAssertEqual(writes.count, 3)
+    }
+
+    func testSharedBundleCaptureWaveIgnoresAgentPlayback() async throws {
+        let fixture = try await scriptedVoice { _ in (204, Data()) }
+        defer {
+            fixture.session.dispose()
+            fixture.webView.removeFromSuperview()
+            fixture.window.isHidden = true
+        }
+        _ = try await fixture.webView.evaluateJavaScript("window.scriptedPeer.ontrack({ track: { kind: 'audio' } })")
+        try await Task.sleep(for: .milliseconds(180))
+        XCTAssertGreaterThan(fixture.session.level, 0)
+        XCTAssertEqual(fixture.session.microphoneLevel, 0)
+        _ = try await fixture.webView.evaluateJavaScript("window.scriptedMicrophone.loudness = 0.1")
+        try await Task.sleep(for: .milliseconds(180))
+        XCTAssertGreaterThan(fixture.session.microphoneLevel, 0)
+        XCTAssertLessThan(fixture.session.microphoneLevel, fixture.session.level)
+    }
+
+    func testSharedBundleTypedInputUsesNativeTranscriptOutboxAndAgentInput() async throws {
+        let saved = expectation(description: "Typed transcript persisted by native outbox")
+        let admitted = expectation(description: "Typed text reached agent input")
+        var message: LiveVoiceMessage?
+        var context: [String: Any]?
+        let fixture = try await scriptedVoice(inputResponse: { request in
+            let body = try JSONSerialization.jsonObject(with: request.bodyData()) as? [String: Any]
+            XCTAssertEqual(body?["message"] as? String, "Include these typed words.")
+            context = (body?["contexts"] as? [[String: Any]])?.first
+            admitted.fulfill()
+            return (200, Data())
+        }) { request in
+            message = try JSONDecoder().decode([LiveVoiceMessage].self, from: request.bodyData()).first
+            saved.fulfill()
+            return (204, Data())
+        }
+        defer {
+            fixture.session.dispose()
+            fixture.webView.removeFromSuperview()
+            fixture.window.isHidden = true
+        }
+        let accepted = await fixture.session.sendText("  Include these typed words.  ")
+        XCTAssertTrue(accepted)
+        await fulfillment(of: [saved, admitted], timeout: 3)
+        XCTAssertEqual(message?.text, "Include these typed words.")
+        XCTAssertEqual(context?["type"] as? String, "voice")
+        XCTAssertEqual(context?["id"] as? String, message?.callID)
+        XCTAssertEqual(fixture.session.messages.last?.id, message?.id)
     }
 
     func testNativeTranscriptRetryContinuesAfterScreenDisposal() async throws {
@@ -487,12 +600,12 @@ final class LiveVoiceNativeTests: XCTestCase {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [VoiceURLProtocol.self]
+        configuration.protocolClasses = [StubBackendURLProtocol.self]
         let client = APIClient(baseURL: "https://voice.invalid", token: "fixture", session: URLSession(configuration: configuration))
         let outbox = LiveVoiceTranscriptOutbox(client: client, sessionID: "limits", directory: directory)
         var writes: [[LiveVoiceMessage]] = []
-        VoiceURLProtocol.handler = { request in
-            let data = try VoiceURLProtocol.body(request)
+        StubBackendURLProtocol.handler = { request in
+            let data = try request.bodyData()
             XCTAssertLessThanOrEqual(data.count, 256 * 1024)
             let batch = try JSONDecoder().decode([LiveVoiceMessage].self, from: data)
             XCTAssertLessThanOrEqual(batch.count, 32)
@@ -530,16 +643,23 @@ final class LiveVoiceNativeTests: XCTestCase {
 
     private func scriptedVoice(
         startNatively: Bool = false,
+        inputResponse: ((URLRequest) async throws -> (Int, Data))? = nil,
         transcriptResponse: @escaping (URLRequest) async throws -> (Int, Data)
     ) async throws -> (session: LiveVoiceSession, webView: WKWebView, window: UIWindow) {
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [VoiceURLProtocol.self]
+        configuration.protocolClasses = [StubBackendURLProtocol.self]
         let client = APIClient(baseURL: "https://voice.invalid", token: "fixture", session: URLSession(configuration: configuration))
         let sessionID = UUID().uuidString
-        VoiceURLProtocol.handler = { request in
+        StubBackendURLProtocol.handler = { request in
+            if request.url?.path == "/v1/settings/voice" {
+                return (200, self.supportedVoiceSettings)
+            }
             if request.url?.path.hasSuffix("/voice/transcript") == true {
                 XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer fixture")
                 return try await transcriptResponse(request)
+            }
+            if request.url?.path.hasSuffix("/agent/input") == true, let inputResponse {
+                return try await inputResponse(request)
             }
             if request.url?.path.hasSuffix("/messages") == true {
                 let snapshot: [String: Any] = [
@@ -549,7 +669,7 @@ final class LiveVoiceNativeTests: XCTestCase {
                 return (200, try JSONSerialization.data(withJSONObject: snapshot))
             }
             if request.url?.path == "/v1/voice/connect" {
-                return (201, Data("{\"provider\":\"openai\",\"sdp\":\"answer\"}".utf8))
+                return (201, Data("{\"provider\":\"openai\",\"sdp\":\"v=0\\r\\nanswer\"}".utf8))
             }
             return (200, Data())
         }
@@ -565,10 +685,15 @@ final class LiveVoiceNativeTests: XCTestCase {
         _ = try await webView.callAsyncJavaScript(
             """
             const track = { enabled: true, stop() {} }
-            navigator.mediaDevices.getUserMedia = async () => ({
+            window.scriptedMicrophone = {
+                loudness: 0,
                 getTracks: () => [track],
                 getAudioTracks: () => [track]
-            })
+            }
+            navigator.mediaDevices.getUserMedia = async () => window.scriptedMicrophone
+            window.MediaStream = class {
+                loudness = 0.2
+            }
             window.Audio = class extends EventTarget {
                 play() {
                     return Promise.resolve()
@@ -578,13 +703,15 @@ final class LiveVoiceNativeTests: XCTestCase {
             window.AudioContext = class {
                 createAnalyser() {
                     return {
+                        sources: [],
                         getByteTimeDomainData(array) {
-                            array.fill(128)
+                            const loudness = this.sources.reduce((sum, stream) => sum + stream.loudness, 0)
+                            array.fill(128 + Math.round(loudness * 127))
                         }
                     }
                 }
-                createMediaStreamSource() {
-                    return { connect() {} }
+                createMediaStreamSource(stream) {
+                    return { connect: (analyser) => analyser.sources.push(stream) }
                 }
                 resume() {
                     return Promise.resolve()
@@ -606,6 +733,9 @@ final class LiveVoiceNativeTests: XCTestCase {
             }
             window.RTCPeerConnection = class {
                 iceGatheringState = 'complete'
+                constructor() {
+                    window.scriptedPeer = this
+                }
                 createDataChannel() {
                     return window.scriptedChannel
                 }
@@ -622,7 +752,7 @@ final class LiveVoiceNativeTests: XCTestCase {
                 close() {}
             }
             if (!startNatively) {
-                window.jazVoice.command('start', sessionID)
+                window.jazVoice.command('start', sessionID, { provider: 'openai' })
             }
             return null
             """,
@@ -687,7 +817,7 @@ final class LiveVoiceNativeTests: XCTestCase {
             throw XCTSkip("Grant microphone access to run the connected-media probe.")
         }
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [VoiceURLProtocol.self]
+        configuration.protocolClasses = [StubBackendURLProtocol.self]
         let client = APIClient(baseURL: "https://voice.invalid", token: "fixture", session: URLSession(configuration: configuration))
         let session = LiveVoiceSession(client: client, sessionID: "connected-media")
         let webView = session.makeWebView()
@@ -725,10 +855,13 @@ final class LiveVoiceNativeTests: XCTestCase {
         }
         null
         """)
-        VoiceURLProtocol.handler = { request in
+        StubBackendURLProtocol.handler = { request in
+            if request.url?.path == "/v1/settings/voice" {
+                return (200, self.supportedVoiceSettings)
+            }
             if request.url?.path == "/v1/voice/connect" {
                 XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer fixture")
-                let body = try JSONSerialization.jsonObject(with: VoiceURLProtocol.body(request)) as? [String: Any]
+                let body = try JSONSerialization.jsonObject(with: request.bodyData()) as? [String: Any]
                 let offer = try XCTUnwrap(body?["sdp"] as? String)
                 var fixtureRequest = URLRequest(url: peerURL)
                 fixtureRequest.httpMethod = "POST"
@@ -828,57 +961,10 @@ final class LiveVoiceNativeTests: XCTestCase {
         XCTFail("Bundled voice JavaScript did not load")
         throw URLError(.timedOut)
     }
-}
 
-private final class VoiceURLProtocol: URLProtocol, @unchecked Sendable {
-    @MainActor static var handler: ((URLRequest) async throws -> (Int, Data))?
-
-    nonisolated override class func canInit(with request: URLRequest) -> Bool {
-        request.url?.host == "voice.invalid"
-    }
-
-    nonisolated override class func canonicalRequest(for request: URLRequest) -> URLRequest {
-        request
-    }
-
-    nonisolated override func startLoading() {
-        Task { @MainActor in
-            do {
-                guard let handler = Self.handler, let url = request.url else {
-                    throw URLError(.badURL)
-                }
-                let (status, data) = try await handler(request)
-                let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: nil)!
-                client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-                client?.urlProtocol(self, didLoad: data)
-                client?.urlProtocolDidFinishLoading(self)
-            } catch {
-                client?.urlProtocol(self, didFailWithError: error)
-            }
-        }
-    }
-
-    nonisolated override func stopLoading() {}
-
-    @MainActor static func body(_ request: URLRequest) throws -> Data {
-        if let body = request.httpBody {
-            return body
-        }
-        guard let stream = request.httpBodyStream else { return Data() }
-        stream.open()
-        defer { stream.close() }
-        var data = Data()
-        var buffer = [UInt8](repeating: 0, count: 4096)
-        while stream.hasBytesAvailable {
-            let count = stream.read(&buffer, maxLength: buffer.count)
-            if count < 0 {
-                throw stream.streamError ?? URLError(.cannotDecodeRawData)
-            }
-            if count == 0 {
-                break
-            }
-            data.append(buffer, count: count)
-        }
-        return data
+    private var supportedVoiceSettings: Data {
+        Data("""
+        {"agent":"openai","provider":"openai","voice":"cove","voices":["cove"],"providers":[{"id":"openai","label":"OpenAI Account","available":true}]}
+        """.utf8)
     }
 }
