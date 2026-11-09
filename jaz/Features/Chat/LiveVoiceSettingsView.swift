@@ -28,7 +28,7 @@ struct LiveVoiceSettingsView: View {
                                 save(provider: provider, voiceName: "")
                             }
                         )) {
-                            ForEach(settings.providers) { provider in
+                            ForEach(settings.providers.filter { $0.availableOnIOS || $0.id == settings.provider }) { provider in
                                 Text(provider.label)
                                     .tag(provider.id)
                                     .disabled(!provider.availableOnIOS)
