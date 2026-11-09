@@ -109,6 +109,8 @@ struct LiveVoiceScreen: View {
 
     @State private var chatShown = false
     @State private var faceDrag: DragGesture.Value?
+    // DragGesture.Value.time is not on the Date.now clock.
+    @State private var faceMovedAt = Date.distantPast
     @GestureState private var faceHeld = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var settingsPresented = false
@@ -216,21 +218,27 @@ struct LiveVoiceScreen: View {
             .updating($faceHeld) { _, held, _ in
                 held = true
             }
-            .onChanged { faceDrag = $0 }
+            .onChanged {
+                faceDrag = $0
+                faceMovedAt = .now
+            }
     }
 
     /// Lifting the finger and a system cancellation both end the hold. Choosing
     /// the end and clearing the drag together keeps the face from doubling back.
     private func settleFace(_ stage: LiveVoiceStage) {
-        guard let faceDrag else { return }
-        let toChat = stage.settlesInChat(chatShown: chatShown, predictedDrag: faceDrag.predictedEndTranslation.height)
-        let velocity = stage.settleVelocity(
-            from: stage.progress(chatShown: chatShown, drag: faceDrag.translation.height),
-            toChat: toChat,
-            fingerVelocity: faceDrag.velocity.height
+        guard let faceDrag else {
+            return
+        }
+        let release = stage.release(
+            chatShown: chatShown,
+            drag: faceDrag.translation.height,
+            predictedDrag: faceDrag.predictedEndTranslation.height,
+            fingerVelocity: faceDrag.velocity.height,
+            stillFor: Date.now.timeIntervalSince(faceMovedAt)
         )
-        withAnimation(settleAnimation(velocity: velocity)) {
-            chatShown = toChat
+        withAnimation(settleAnimation(velocity: release.velocity)) {
+            chatShown = release.toChat
             self.faceDrag = nil
         }
     }

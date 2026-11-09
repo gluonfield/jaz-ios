@@ -12,6 +12,7 @@ struct LiveVoiceStage {
     private static let panelSpacing: CGFloat = 24
     private static let panelMaxWidth: CGFloat = 360
     private static let maxSettleVelocity = 8.0
+    private static let stillAfter: TimeInterval = 0.15
 
     let voiceFaceSize: CGFloat
     /// The live text beside or below the face on the full voice screen.
@@ -76,15 +77,22 @@ struct LiveVoiceStage {
         max(0, (progress * 3 - 1) / 2)
     }
 
-    /// The end the face was thrown towards, so a flick or a reversal decides.
-    func settlesInChat(chatShown: Bool, predictedDrag: CGFloat) -> Bool {
-        progress(chatShown: chatShown, drag: predictedDrag) > 0.5
-    }
-
-    /// The finger's speed as the share of the remaining distance per second.
-    func settleVelocity(from progress: CGFloat, toChat: Bool, fingerVelocity: CGFloat) -> Double {
-        let remaining = (toChat ? 1 : 0) - progress
-        guard remaining != 0 else { return 0 }
-        return min(Self.maxSettleVelocity, max(0, Double(fingerVelocity / travel / remaining)))
+    /// Where a released face goes, and the spring's starting speed as a share of
+    /// the remaining distance per second. A moving finger throws the face; one
+    /// that has stopped leaves it to the nearer end.
+    func release(
+        chatShown: Bool,
+        drag: CGFloat,
+        predictedDrag: CGFloat,
+        fingerVelocity: CGFloat,
+        stillFor: TimeInterval
+    ) -> (toChat: Bool, velocity: Double) {
+        let moving = stillFor < Self.stillAfter
+        let toChat = progress(chatShown: chatShown, drag: moving ? predictedDrag : drag) > 0.5
+        let remaining = (toChat ? 1 : 0) - progress(chatShown: chatShown, drag: drag)
+        guard moving, remaining != 0 else {
+            return (toChat, 0)
+        }
+        return (toChat, min(Self.maxSettleVelocity, max(0, Double(fingerVelocity / travel / remaining))))
     }
 }

@@ -6,7 +6,6 @@ final class LiveVoiceStageTests: XCTestCase {
 
     func testFaceFollowsTheFingerPointForPointAndStopsAtEachEnd() {
         let rest = phone.faceCenter(at: 0)
-        let travel = phone.faceCenter(at: 1).y - rest.y
         for drag in stride(from: CGFloat(0), through: travel, by: 37) {
             let moved = phone.faceCenter(at: phone.progress(chatShown: false, drag: drag))
             XCTAssertEqual(moved.y - rest.y, drag, accuracy: 0.001)
@@ -32,20 +31,33 @@ final class LiveVoiceStageTests: XCTestCase {
         XCTAssertEqual(phone.chatOpacity(at: 1), 1)
     }
 
-    func testReleaseGoesWhereTheDragWasThrown() {
-        let travel = phone.faceCenter(at: 1).y - phone.faceCenter(at: 0).y
-        XCTAssertFalse(phone.settlesInChat(chatShown: false, predictedDrag: travel * 0.4))
-        XCTAssertTrue(phone.settlesInChat(chatShown: false, predictedDrag: travel * 0.6))
-        XCTAssertTrue(phone.settlesInChat(chatShown: true, predictedDrag: -travel * 0.4))
-        XCTAssertFalse(phone.settlesInChat(chatShown: true, predictedDrag: -travel * 0.6))
+    private var travel: CGFloat {
+        phone.faceCenter(at: 1).y - phone.faceCenter(at: 0).y
+    }
+
+    private func release(chatShown: Bool = false, drag: CGFloat = 0, predicted: CGFloat, velocity: CGFloat = 0, stillFor: TimeInterval = 0) -> (toChat: Bool, velocity: Double) {
+        phone.release(chatShown: chatShown, drag: drag, predictedDrag: predicted, fingerVelocity: velocity, stillFor: stillFor)
+    }
+
+    func testAMovingFingerThrowsTheFaceToThePredictedEnd() {
+        XCTAssertFalse(release(predicted: travel * 0.4).toChat)
+        XCTAssertTrue(release(predicted: travel * 0.6).toChat)
+        XCTAssertTrue(release(chatShown: true, predicted: -travel * 0.4).toChat)
+        XCTAssertFalse(release(chatShown: true, predicted: -travel * 0.6).toChat)
+    }
+
+    func testAFingerThatStoppedLeavesTheFaceToTheNearerEnd() {
+        let stopped = release(drag: travel * 0.41, predicted: travel * 0.9, velocity: travel * 2, stillFor: 0.25)
+        XCTAssertFalse(stopped.toChat)
+        XCTAssertEqual(stopped.velocity, 0)
+        XCTAssertTrue(release(drag: travel * 0.6, predicted: travel * 0.6, stillFor: 0.25).toChat)
     }
 
     func testSettlingCarriesTheFingerSpeedAndNeverPullsBackwards() {
-        let travel = phone.faceCenter(at: 1).y - phone.faceCenter(at: 0).y
-        XCTAssertEqual(phone.settleVelocity(from: 0.5, toChat: true, fingerVelocity: travel), 2, accuracy: 0.001)
-        XCTAssertEqual(phone.settleVelocity(from: 0.5, toChat: false, fingerVelocity: -travel), 2, accuracy: 0.001)
-        XCTAssertEqual(phone.settleVelocity(from: 0.5, toChat: true, fingerVelocity: -travel), 0)
-        XCTAssertEqual(phone.settleVelocity(from: 1, toChat: true, fingerVelocity: travel), 0)
+        XCTAssertEqual(release(drag: travel * 0.5, predicted: travel, velocity: travel).velocity, 2, accuracy: 0.001)
+        XCTAssertEqual(release(chatShown: true, drag: -travel * 0.5, predicted: -travel, velocity: -travel).velocity, 2, accuracy: 0.001)
+        XCTAssertEqual(release(drag: travel * 0.5, predicted: travel, velocity: -travel).velocity, 0)
+        XCTAssertEqual(release(chatShown: true, drag: 0, predicted: travel, velocity: travel).velocity, 0)
     }
 
     func testFaceAndLiveTextStayInsideEveryLayout() {
