@@ -73,6 +73,16 @@ final class LiveVoiceNativeTests: XCTestCase {
         }
     }
 
+    func testMicrophoneLevelIsSeparateFromPlaybackAndClearsWhenTheCallFails() {
+        let session = LiveVoiceSession(client: APIClient(baseURL: "https://voice.invalid", token: ""), sessionID: UUID().uuidString)
+        session.receive(["type": "level", "value": 0.8, "microphone": 0.2])
+        XCTAssertEqual(session.level, 0.8)
+        XCTAssertEqual(session.microphoneLevel, 0.2)
+        session.fail("Voice disconnected.")
+        XCTAssertEqual(session.microphoneLevel, 0)
+        session.dispose()
+    }
+
     func testEndingBeforeTransportStartsCompletesImmediately() {
         let session = LiveVoiceSession(client: APIClient(baseURL: "https://voice.invalid", token: ""), sessionID: UUID().uuidString)
         session.receive(["type": "state", "value": ["phase": "connecting"]])

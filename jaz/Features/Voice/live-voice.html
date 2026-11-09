@@ -198,6 +198,7 @@
     closed = false;
     timer;
     analyser = this.context.createAnalyser();
+    microphoneAnalyser = this.context.createAnalyser();
     constructor(onEvent, trace) {
       this.onEvent = onEvent;
       this.trace = trace;
@@ -206,6 +207,7 @@
         this.audio.addEventListener(type, () => this.trace(`playback_${type}`, { detail: this.audio.muted ? "muted media element" : "media element" }));
       }
       this.analyser.fftSize = 256;
+      this.microphoneAnalyser.fftSize = 256;
       this.channel.onmessage = ({ data }) => {
         if (this.closed)
           return;
@@ -293,7 +295,9 @@
         this.peer.addTrack(track, microphone);
         track.onended = () => this.fail("Microphone disconnected. Start voice again to reconnect.");
       }
-      this.context.createMediaStreamSource(microphone).connect(this.analyser);
+      const source = this.context.createMediaStreamSource(microphone);
+      source.connect(this.analyser);
+      source.connect(this.microphoneAnalyser);
       await this.peer.setLocalDescription(await this.peer.createOffer());
       await this.gatherICE();
       if (this.closed || this.ending)
@@ -593,7 +597,7 @@ ${[...tools.values()].slice(-8).map((tool) => `${(tool.title || tool.kind || "to
     const terminal = events.findLast((event) => event.acp && ["idle", "failed", "cancelled"].includes(event.acp.state ?? ""))?.acp;
     if (nextUser && !terminal)
       return { state: "superseded", text: "The agent is handling a newer instruction in the thread." };
-    const permission = snapshot.acp_permissions?.find((permission2) => permission2.status === "pending");
+    const permission = snapshot.acp_permissions?.find((permission) => permission.status === "pending");
     if (permission?.questions?.length && !nextUser) {
       return { state: "waiting", text: `Waiting for the user's answer: ${permission.questions.map((question) => question.question).join(`
 `)}
@@ -949,12 +953,12 @@ Pending question: ${JSON.stringify({ request_id: permission.id, questions: permi
       if (turn.submitted || !turn.question && !turn.delegation || turn.question && turn.final === undefined && (!turn.delegation || turn.delegation.turnBased)) {
         return;
       }
-      const request2 = this.recorder.request({ ...turn.delegation, type: "delegation", id: turn.task.id, ...turn.question && turn.final !== undefined ? { text: turn.final } : {} });
-      if (!request2) {
+      const request = this.recorder.request({ ...turn.delegation, type: "delegation", id: turn.task.id, ...turn.question && turn.final !== undefined ? { text: turn.final } : {} });
+      if (!request) {
         return;
       }
       turn.submitted = true;
-      this.submit(turn.task, request2.text, [turn.question?.text, request2.context || `User: ${request2.text}`].filter(Boolean).join(`
+      this.submit(turn.task, request.text, [turn.question?.text, request.context || `User: ${request.text}`].filter(Boolean).join(`
 `));
     }
   }
@@ -1027,7 +1031,7 @@ Pending question: ${JSON.stringify({ request_id: permission.id, questions: permi
   }
 
   // jaz/Features/Voice/Web/session.js
-  var initialVoiceState = { phase: "off", muted: false, speakerMuted: false, working: false, error: "", analyser: null };
+  var initialVoiceState = { phase: "off", muted: false, speakerMuted: false, working: false, error: "", analyser: null, microphoneAnalyser: null };
 
   class VoiceSession {
     sessionId;
@@ -1153,7 +1157,7 @@ Pending question: ${JSON.stringify({ request_id: permission.id, questions: permi
           }
           switch (event.type) {
             case "ready": {
-              this.update({ phase: "listening", analyser: connection.analyser });
+              this.update({ phase: "listening", analyser: connection.analyser, microphoneAnalyser: connection.microphoneAnalyser });
               stream.start();
               break;
             }
@@ -1174,7 +1178,7 @@ Pending question: ${JSON.stringify({ request_id: permission.id, questions: permi
           connection.dispose();
           this.connection = undefined;
           this.stop();
-          this.update({ phase: "error", analyser: null, error: error.message });
+          this.update({ phase: "error", analyser: null, microphoneAnalyser: null, error: error.message });
         });
       } catch (error) {
         this.stop();
@@ -1217,21 +1221,22 @@ Pending question: ${JSON.stringify({ request_id: permission.id, questions: permi
   // jaz/Features/Voice/Web/main.js
   var session;
   var meter;
-  var analyser;
   var levels = new Uint8Array(256);
+  function levelOf(analyser) {
+    analyser.getByteTimeDomainData(levels);
+    let sum = 0;
+    for (const sample of levels) {
+      sum += ((sample - 128) / 128) ** 2;
+    }
+    return Math.min(1, Math.sqrt(sum / levels.length) * 5);
+  }
   function update(state) {
-    analyser = state.analyser;
-    const { analyser: _analyser, ...status } = state;
+    const { analyser, microphoneAnalyser, ...status } = state;
     post({ type: "state", value: status });
     clearInterval(meter);
     if (analyser) {
       meter = setInterval(() => {
-        analyser.getByteTimeDomainData(levels);
-        let sum = 0;
-        for (const sample of levels) {
-          sum += ((sample - 128) / 128) ** 2;
-        }
-        post({ type: "level", value: Math.min(1, Math.sqrt(sum / levels.length) * 5) });
+        post({ type: "level", value: levelOf(analyser), microphone: levelOf(microphoneAnalyser) });
       }, 60);
     }
   }

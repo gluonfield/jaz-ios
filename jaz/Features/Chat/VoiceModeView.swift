@@ -168,11 +168,16 @@ struct LiveVoiceScreen: View {
             .toolbarBackground(.hidden, for: .navigationBar)
             .navigationTitle("")
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                controls
-                    .padding(.horizontal, 20)
-                    .padding(.top, 12)
-                    .padding(.bottom, 12)
-                    .background(.black)
+                VStack(spacing: 10) {
+                    LiveVoiceCaptureWave(voice: voice)
+                        .frame(maxWidth: 240)
+                        .frame(height: 30)
+                    controls
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 12)
+                .padding(.bottom, 12)
+                .background(.black)
             }
             .sheet(isPresented: $settingsPresented) {
                 LiveVoiceSettingsView(voice: voice)

@@ -29,7 +29,7 @@ function fixture(provider = 'openai') {
   const wire = []
   const states = []
   const track = { enabled: true, stopped: false, stop() { this.stopped = true } }
-  const media = { getTracks: () => [track], getAudioTracks: () => [track] }
+  const media = { loudness: 0, getTracks: () => [track], getAudioTracks: () => [track] }
   const snapshot = {
     session: { id: 'thread', title: 'Voice', status: 'running', runtime_ref: { agent: 'codex', cwd: '/work' } },
     messages: [],
@@ -86,10 +86,17 @@ function fixture(provider = 'openai') {
   })
   replace('AudioContext', class {
     createAnalyser() {
-      return {}
+      const sources = []
+      return {
+        sources,
+        getByteTimeDomainData(samples) {
+          const loudness = sources.reduce((sum, stream) => sum + stream.loudness, 0)
+          samples.fill(128 + Math.round(loudness * 127))
+        },
+      }
     }
-    createMediaStreamSource() {
-      return { connect() {} }
+    createMediaStreamSource(stream) {
+      return { connect: (analyser) => analyser.sources.push(stream) }
     }
     resume() {
       return Promise.resolve()
@@ -98,8 +105,12 @@ function fixture(provider = 'openai') {
       return Promise.resolve()
     }
   })
+  let peer
   replace('RTCPeerConnection', class {
     iceGatheringState = 'complete'
+    constructor() {
+      peer = this
+    }
     createDataChannel(name) {
       expect(name).toBe('oai-events')
       return channel
@@ -119,8 +130,30 @@ function fixture(provider = 'openai') {
   })
   currentSession = new VoiceSession('thread', (state) => states.push(state))
   const emit = (event) => channel.onmessage({ data: JSON.stringify(event) })
-  return { session: currentSession, native, wire, states, track, snapshot, audio: () => audio, emit }
+  return { session: currentSession, native, wire, states, track, media, snapshot, audio: () => audio, peer: () => peer, emit }
 }
+
+test('the capture level follows the microphone and ignores agent playback', async () => {
+  const f = fixture()
+  window.addEventListener = () => {}
+  replace('isSecureContext', true)
+  replace('MediaStream', class {
+    loudness = 0.2
+  })
+  await import('../../jaz/Features/Voice/Web/main.js')
+  const levels = () => f.native.filter((event) => event.type === 'level')
+  window.jazVoice.command('start', 'thread')
+  await delay(5)
+  f.peer().ontrack({ track: { kind: 'audio' } })
+  await delay(130)
+  expect(levels().at(-1).value).toBeGreaterThan(0)
+  expect(levels().at(-1).microphone).toBe(0)
+  f.media.loudness = 0.1
+  await delay(130)
+  expect(levels().at(-1).microphone).toBeGreaterThan(0)
+  expect(levels().at(-1).microphone).toBeLessThan(levels().at(-1).value)
+  window.jazVoice.command('dispose')
+})
 
 test('continuous call signals natively, deduplicates delegation, journals final speech and closes media', async () => {
   const f = fixture()

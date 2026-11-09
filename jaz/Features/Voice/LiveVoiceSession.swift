@@ -16,6 +16,8 @@ final class LiveVoiceSession {
     private(set) var working = false
     private var connectionError = ""
     private(set) var level: Double = 0
+    /// `level` also carries the agent's playback; this is the user's voice alone.
+    private(set) var microphoneLevel: Double = 0
     private(set) var messages: [LiveVoiceMessage] = []
     private(set) var settings: LiveVoiceSettings?
     private(set) var settingsError = ""
@@ -97,6 +99,7 @@ final class LiveVoiceSession {
         cancelSubscriptions()
         phase = .off
         level = 0
+        microphoneLevel = 0
         working = false
         // Accepted transcripts remain owned by the outbox after this screen closes.
         outbox.flushPending()
@@ -199,11 +202,13 @@ final class LiveVoiceSession {
                 wantsStart = false
                 transportStarted = false
                 level = 0
+                microphoneLevel = 0
             }
             updateActivity()
         case "level":
             guard !disposed, let value = message["value"] as? Double else { return }
             level = value
+            microphoneLevel = message["microphone"] as? Double ?? 0
         case "transcript":
             guard let value = message["value"],
                   let data = try? JSONSerialization.data(withJSONObject: value),
@@ -250,6 +255,7 @@ final class LiveVoiceSession {
         connectionError = message
         working = false
         level = 0
+        microphoneLevel = 0
     }
 
     func transportTerminated() {

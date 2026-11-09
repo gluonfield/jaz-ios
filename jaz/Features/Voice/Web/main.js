@@ -3,22 +3,24 @@ import { post, receive } from './bridge.js'
 
 let session
 let meter
-let analyser
 const levels = new Uint8Array(256)
 
+function levelOf(analyser) {
+  analyser.getByteTimeDomainData(levels)
+  let sum = 0
+  for (const sample of levels) {
+    sum += ((sample - 128) / 128) ** 2
+  }
+  return Math.min(1, Math.sqrt(sum / levels.length) * 5)
+}
+
 function update(state) {
-  analyser = state.analyser
-  const { analyser: _analyser, ...status } = state
+  const { analyser, microphoneAnalyser, ...status } = state
   post({ type: 'state', value: status })
   clearInterval(meter)
   if (analyser) {
     meter = setInterval(() => {
-      analyser.getByteTimeDomainData(levels)
-      let sum = 0
-      for (const sample of levels) {
-        sum += ((sample - 128) / 128) ** 2
-      }
-      post({ type: 'level', value: Math.min(1, Math.sqrt(sum / levels.length) * 5) })
+      post({ type: 'level', value: levelOf(analyser), microphone: levelOf(microphoneAnalyser) })
     }, 60)
   }
 }
