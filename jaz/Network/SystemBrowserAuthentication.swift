@@ -17,12 +17,12 @@ final class SystemBrowserAuthentication: NSObject, ASWebAuthenticationPresentati
                     Task { @MainActor in
                         if let error { self.finish(.failure(error)) }
                         else if let url { self.finish(.success(url)) }
-                        else { self.finish(.failure(TeleportHandoff.Failure.invalidCallback)) }
+                        else { self.finish(.failure(TeleportDirectLogin.Failure.invalidResponse)) }
                     }
                 }
                 session.presentationContextProvider = self
                 self.session = session
-                if !session.start() { finish(.failure(TeleportHandoff.Failure.cannotStart)) }
+                if !session.start() { finish(.failure(TeleportDirectLogin.Failure.cannotStart)) }
             }
         } onCancel: {
             Task { @MainActor in
