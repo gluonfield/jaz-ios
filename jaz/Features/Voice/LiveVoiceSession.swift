@@ -98,8 +98,7 @@ final class LiveVoiceSession {
         cancelRequests()
         cancelSubscriptions()
         phase = .off
-        level = 0
-        microphoneLevel = 0
+        clearLevels()
         working = false
         // Accepted transcripts remain owned by the outbox after this screen closes.
         outbox.flushPending()
@@ -201,14 +200,16 @@ final class LiveVoiceSession {
             if phase == .off || phase == .error {
                 wantsStart = false
                 transportStarted = false
-                level = 0
-                microphoneLevel = 0
+                clearLevels()
             }
             updateActivity()
         case "level":
-            guard !disposed, let value = message["value"] as? Double else { return }
+            guard !disposed,
+                  let value = message["value"] as? Double,
+                  let microphone = message["microphone"] as? Double
+            else { return }
             level = value
-            microphoneLevel = message["microphone"] as? Double ?? 0
+            microphoneLevel = microphone
         case "transcript":
             guard let value = message["value"],
                   let data = try? JSONSerialization.data(withJSONObject: value),
@@ -254,6 +255,10 @@ final class LiveVoiceSession {
         outbox.flushPending()
         connectionError = message
         working = false
+        clearLevels()
+    }
+
+    private func clearLevels() {
         level = 0
         microphoneLevel = 0
     }

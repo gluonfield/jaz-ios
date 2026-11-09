@@ -15,12 +15,12 @@ function levelOf(analyser) {
 }
 
 function update(state) {
-  const { analyser, microphoneAnalyser, ...status } = state
+  const { analysers, ...status } = state
   post({ type: 'state', value: status })
   clearInterval(meter)
-  if (analyser) {
+  if (analysers) {
     meter = setInterval(() => {
-      post({ type: 'level', value: levelOf(analyser), microphone: levelOf(microphoneAnalyser) })
+      post({ type: 'level', value: levelOf(analysers.mixed), microphone: levelOf(analysers.microphone) })
     }, 60)
   }
 }

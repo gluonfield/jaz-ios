@@ -17,8 +17,7 @@ export class VoiceConnection {
   ending = false;
   closed = false;
   timer;
-  analyser = this.context.createAnalyser();
-  microphoneAnalyser = this.context.createAnalyser();
+  analysers = { mixed: this.context.createAnalyser(), microphone: this.context.createAnalyser() };
   constructor(onEvent, trace) {
     this.onEvent = onEvent;
     this.trace = trace;
@@ -26,8 +25,8 @@ export class VoiceConnection {
     for (const type of ["playing", "waiting", "pause", "ended"]) {
       this.audio.addEventListener(type, () => this.trace(`playback_${type}`, { detail: this.audio.muted ? "muted media element" : "media element" }));
     }
-    this.analyser.fftSize = 256;
-    this.microphoneAnalyser.fftSize = 256;
+    this.analysers.mixed.fftSize = 256;
+    this.analysers.microphone.fftSize = 256;
     this.channel.onmessage = ({ data }) => {
       if (this.closed)
         return;
@@ -83,7 +82,7 @@ export class VoiceConnection {
         return;
       const stream = new MediaStream([track]);
       this.audio.srcObject = stream;
-      this.context.createMediaStreamSource(stream).connect(this.analyser);
+      this.context.createMediaStreamSource(stream).connect(this.analysers.mixed);
       this.audio.play().catch(() => this.fail("Audio playback was blocked. Start voice again to allow playback."));
     };
   }
@@ -116,8 +115,8 @@ export class VoiceConnection {
       track.onended = () => this.fail("Microphone disconnected. Start voice again to reconnect.");
     }
     const source = this.context.createMediaStreamSource(microphone);
-    source.connect(this.analyser);
-    source.connect(this.microphoneAnalyser);
+    source.connect(this.analysers.mixed);
+    source.connect(this.analysers.microphone);
     await this.peer.setLocalDescription(await this.peer.createOffer());
     await this.gatherICE();
     if (this.closed || this.ending)

@@ -169,7 +169,7 @@ struct LiveVoiceScreen: View {
             .navigationTitle("")
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 VStack(spacing: 10) {
-                    LiveVoiceCaptureWave(voice: voice)
+                    LiveVoiceCaptureWave(level: voice.microphoneLevel, phase: voice.phase, muted: voice.muted)
                         .frame(maxWidth: 240)
                         .frame(height: 30)
                     controls
