@@ -46,7 +46,10 @@ bun jaz/Features/Voice/Web/build.mjs --check
 bun test ./jazTests/LiveVoice
 ```
 
-Run `LiveVoiceNativeTests` on an iOS simulator. Its microphone test requires an
+Run `LiveVoiceNativeTests` and `LiveVoiceRelayTransportTests` on an iOS simulator.
+The relay test uses a loopback WebSocket peer to check native authentication,
+commands, events, cancellation and close without microphone or provider access.
+The microphone test requires an
 explicit simulator permission grant to `jazresearch.jaz`; it exercises the actual
 bundled document, microphone, authenticated signaling and failure cleanup.
 Simulator tests cover secure file origin, real audio/data SDP, lifecycle, 204
