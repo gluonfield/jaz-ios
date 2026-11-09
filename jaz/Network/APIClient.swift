@@ -83,7 +83,7 @@ final class APIClient {
             // (e.g. a long thread) on a slow link.
             configuration.timeoutIntervalForResource = timeoutSeconds * 2
             configuration.waitsForConnectivity = false
-            self.session = URLSession(configuration: configuration)
+            self.session = URLSession(configuration: configuration, delegate: BackendRedirectDelegate.shared, delegateQueue: nil)
 
             // Streaming endpoints (SSE event/agent streams and websockets) are
             // long-lived and own their reconnect/backoff loops, so they get a
@@ -92,7 +92,7 @@ final class APIClient {
             let streamingConfiguration = URLSessionConfiguration.default
             streamingConfiguration.timeoutIntervalForRequest = timeoutSeconds
             streamingConfiguration.waitsForConnectivity = false
-            self.streamingSession = URLSession(configuration: streamingConfiguration)
+            self.streamingSession = URLSession(configuration: streamingConfiguration, delegate: BackendRedirectDelegate.shared, delegateQueue: nil)
         }
         decoder = JSONDecoder()
         encoder = JSONEncoder()
@@ -115,7 +115,7 @@ final class APIClient {
         let data = try encoder.encode(body)
         var request = try makeRequest(path: path, method: "POST", body: data, accept: accept)
         request.setValue(accept, forHTTPHeaderField: "Accept")
-        let (responseData, response) = try await session.data(for: request)
+        let (responseData, response) = try await session.backendData(for: request)
         guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
         guard (200..<300).contains(http.statusCode) else {
             throw APIError.http(status: http.statusCode, message: errorMessage(from: responseData, response: http))
@@ -127,7 +127,7 @@ final class APIClient {
     /// payloads the client relays without decoding.
     func postJSON(_ path: String, json: Data) async throws -> Data {
         let request = try makeRequest(path: path, method: "POST", body: json)
-        let (responseData, response) = try await session.data(for: request)
+        let (responseData, response) = try await session.backendData(for: request)
         guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
         guard (200..<300).contains(http.statusCode) else {
             throw APIError.http(status: http.statusCode, message: errorMessage(from: responseData, response: http))
@@ -137,7 +137,7 @@ final class APIClient {
 
     func getData(_ path: String, accept: String = "*/*") async throws -> Data {
         let request = try makeRequest(path: path, method: "GET", body: nil, accept: accept)
-        let (responseData, response) = try await session.data(for: request)
+        let (responseData, response) = try await session.backendData(for: request)
         guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
         guard (200..<300).contains(http.statusCode) else {
             throw APIError.http(status: http.statusCode, message: errorMessage(from: responseData, response: http))
@@ -159,7 +159,7 @@ final class APIClient {
     func send<Body: Encodable>(_ path: String, method: String, body: Body?) async throws {
         let data = try body.map { try encoder.encode($0) }
         let request = try makeRequest(path: path, method: method, body: data)
-        let (responseData, response) = try await session.data(for: request)
+        let (responseData, response) = try await session.backendData(for: request)
         guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
         guard (200..<300).contains(http.statusCode) else {
             throw APIError.http(status: http.statusCode, message: errorMessage(from: responseData, response: http))
@@ -190,7 +190,7 @@ final class APIClient {
             mimeType: mimeType,
             data: data
         )
-        let (responseData, response) = try await session.upload(for: request, from: body)
+        let (responseData, response) = try await session.backendUpload(for: request, from: body)
         guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
         guard (200..<300).contains(http.statusCode) else {
             throw APIError.http(status: http.statusCode, message: errorMessage(from: responseData, response: http))
@@ -221,7 +221,7 @@ final class APIClient {
         return url
     }
 
-    func webSocketTask(_ path: String) throws -> URLSessionWebSocketTask {
+    func webSocketTask(_ path: String) async throws -> URLSessionWebSocketTask {
         guard !path.lowercased().hasPrefix("ws://"),
               !path.lowercased().hasPrefix("wss://"),
               !path.lowercased().hasPrefix("http://"),
@@ -238,6 +238,7 @@ final class APIClient {
         if !token.isEmpty {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
+        _ = try await getData("/health", accept: "application/json")
         return streamingSession.webSocketTask(with: request)
     }
 
@@ -245,7 +246,7 @@ final class APIClient {
         var request = try makeRequest(path: path, method: method, body: body)
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         let networkStart = Date()
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await session.backendData(for: request)
         let networkMS = apiElapsedMilliseconds(since: networkStart)
         guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
         guard (200..<300).contains(http.statusCode) else {
@@ -279,7 +280,7 @@ final class APIClient {
             let task = Task.detached(priority: .userInitiated) {
                 let decoder = JSONDecoder()
                 do {
-                    let (bytes, response) = try await session.bytes(for: request)
+                    let (bytes, response) = try await session.backendBytes(for: request)
                     guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
                     guard (200..<300).contains(http.statusCode) else {
                         var detail = "\(http.statusCode) \(HTTPURLResponse.localizedString(forStatusCode: http.statusCode))"

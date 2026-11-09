@@ -3,8 +3,17 @@ import XCTest
 
 @MainActor
 final class ConnectionStoreTests: XCTestCase {
-    func testWebSocketCredentialsUseHeaderAndSecureURLs() throws {
-        let task = try APIClient(baseURL: "https://jaz.example", token: "sensitive-device-token").webSocketTask("/v1/sessions/thread/terminal")
+    func testWebSocketCredentialsUseHeaderAndSecureURLs() async throws {
+        var checkedAccess = false
+        ConnectionURLProtocol.handler = { request in
+            XCTAssertEqual(request.url?.path, "/health")
+            checkedAccess = true
+            return self.verifiedReply(request)
+        }
+        let task = try await APIClient(baseURL: freshTarget(), token: "sensitive-device-token", session: session)
+            .webSocketTask("/v1/sessions/thread/terminal")
+        XCTAssertTrue(checkedAccess)
+        XCTAssertEqual(task.originalRequest?.url?.scheme, "wss")
         XCTAssertNil(task.originalRequest?.url?.query)
         XCTAssertEqual(task.originalRequest?.value(forHTTPHeaderField: "Authorization"), "Bearer sensitive-device-token")
     }
