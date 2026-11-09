@@ -57,7 +57,7 @@ final class DeviceAuthService {
             configuration.timeoutIntervalForRequest = 30
             configuration.timeoutIntervalForResource = 60
             configuration.waitsForConnectivity = true
-            self.session = URLSession(configuration: configuration)
+            self.session = URLSession(configuration: configuration, delegate: BackendRedirectDelegate.shared, delegateQueue: nil)
         }
     }
 
@@ -89,7 +89,7 @@ final class DeviceAuthService {
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue(ClientPlatformHeader.mobile, forHTTPHeaderField: ClientPlatformHeader.name)
 
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await session.backendData(for: request)
         guard let http = response as? HTTPURLResponse else { throw DeviceAuthError.invalidResponse }
 
         switch http.statusCode {
@@ -145,7 +145,7 @@ final class DeviceAuthService {
     }
 
     private func performRegistration(request: URLRequest) async throws -> DeviceRegistrationOutcome {
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await session.backendData(for: request)
         guard let http = response as? HTTPURLResponse else { throw DeviceAuthError.invalidResponse }
         guard http.statusCode == 200 || http.statusCode == 202 else {
             throw DeviceAuthError.http(status: http.statusCode, message: errorMessage(from: data, response: http))

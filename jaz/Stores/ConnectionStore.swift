@@ -59,6 +59,7 @@ final class ConnectionStore {
         guard BackendSettings.isSecureConnection(target) else { return "Remote connections require HTTPS" }
 
         invalidateOperation()
+        TeleportAuthentication.shared.allowLogin(for: target)
         let operation = operationID
         status = .checking
         baseURL = target
@@ -107,6 +108,7 @@ final class ConnectionStore {
 
     func signOut() {
         invalidateOperation()
+        TeleportAuthentication.shared.clear(for: baseURL)
         if !baseURL.isEmpty {
             settings.setToken(nil, for: baseURL)
         }
@@ -269,6 +271,7 @@ final class ConnectionStore {
     }
 
     private func invalidateOperation() {
+        TeleportAuthentication.shared.cancel(for: baseURL)
         operationID = UUID()
         pollTask?.cancel()
         pollTask = nil

@@ -298,16 +298,20 @@ private struct LiveTerminalConsole: View {
             error = APIError.missingRepository.localizedDescription
             return
         }
-        do {
-            let terminal = try repository.terminalWebSocket(sessionID: sessionID, cols: 96, rows: 28)
-            socket = terminal
-            status = .connecting
-            error = nil
-            terminal.resume()
-            receive(from: terminal)
-        } catch {
-            status = .error
-            self.error = error.localizedDescription
+        status = .connecting
+        error = nil
+        receiver = Task {
+            do {
+                let terminal = try await repository.terminalWebSocket(sessionID: sessionID, cols: 96, rows: 28)
+                guard !Task.isCancelled else { return }
+                socket = terminal
+                terminal.resume()
+                receive(from: terminal)
+            } catch {
+                guard !Task.isCancelled else { return }
+                status = .error
+                self.error = error.localizedDescription
+            }
         }
     }
 
