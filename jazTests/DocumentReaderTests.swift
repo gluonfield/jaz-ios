@@ -204,6 +204,78 @@ final class DocumentReaderTests: XCTestCase {
         XCTAssertEqual(links.last?.relativeString, "#results")
     }
 
+    func testAgentReportLinkShowsDocumentCardFromRelativePath() async throws {
+        try showMessage("[Example project report](reports/project-report-example.md)") { _ in }
+        let previewed = await settle { self.visibleText.contains("Field notes") }
+        XCTAssertTrue(previewed)
+        let query = URLComponents(url: try XCTUnwrap(requests.first?.url), resolvingAgainstBaseURL: false)?.queryItems
+        XCTAssertEqual(query?.first { $0.name == "path" }?.value, "reports/project-report-example.md")
+        XCTAssertFalse(visibleText.contains("Example project report"))
+        capture("Document card · iPhone")
+    }
+
+    func testMarkdownOutsideMessagesKeepsReportLinksAsText() async throws {
+        let view = BoundedMarkdownText(text: "[Example project report](reports/project-report-example.md)")
+            .environment(\.transcriptSessionID, "reader")
+            .environment(files)
+            .environment(SkillCatalogStore(connection: connection))
+        window = try showInWindow(view, size: CGSize(width: 393, height: 852)).window
+        let rendered = await settle { self.visibleText.contains("Example project report") }
+        XCTAssertTrue(rendered)
+        XCTAssertTrue(requests.isEmpty)
+    }
+
+    func testRelativeLinkInsideChatSentenceOpensFileWithoutDocumentContext() async throws {
+        var opened: [FileReference] = []
+        try showMessage("Read [the report](reports/weekly%20update.md) first.") { opened.append($0) }
+        let rendered = await settle { self.visibleText.contains("the report") }
+        XCTAssertTrue(rendered)
+        XCTAssertTrue(requests.isEmpty)
+        try activateLink { $0.path.hasSuffix("weekly update.md") }
+        XCTAssertEqual(opened, [FileReference(path: "reports/weekly update.md", line: nil)])
+    }
+
+    func testDocumentCardsFollowTheParagraphRule() throws {
+        for (prose, path, label) in [
+            ("[Example](reports/example.md)", "reports/example.md", "Example"),
+            ("[Report](</workspace/My report.md>)", "/workspace/My report.md", "Report"),
+            ("/workspace/report.md", "/workspace/report.md", ""),
+            ("docs/report.markdown", "docs/report.markdown", ""),
+            ("file:///workspace/report.md", "/workspace/report.md", ""),
+        ] {
+            let link = try XCTUnwrap(DocumentFileResolver.documentLink(in: prose), prose)
+            XCTAssertEqual(link.reference.path, path)
+            XCTAssertEqual(link.label, label)
+        }
+        for prose in [
+            "See notes.md",
+            "Read [the report](report.md) first.",
+            "[Report](https://example.com/report.md)",
+            "[@Weekly report](report.md)",
+            "[$writer](skills/writer.md)",
+            "[Code](report.swift)",
+            "[Line](/workspace/report.md:12)",
+            "**notes.md**",
+            "`notes.md`",
+            "[One](a.md)\n[Two](b.md)",
+        ] {
+            XCTAssertNil(DocumentFileResolver.documentLink(in: prose), prose)
+        }
+        XCTAssertEqual(DocumentFileResolver.reference(from: try XCTUnwrap(URL(string: "reports/a.md")), relativeTo: nil)?.path, "reports/a.md")
+        XCTAssertNil(DocumentFileResolver.reference(from: try XCTUnwrap(URL(string: "20261109T180806-d0a0d0a4")), relativeTo: nil))
+        XCTAssertEqual(DocumentFileResolver.documentPreview("Intro\n```jaz-artifact Chart\n<svg/>\n```"), "Intro\n")
+    }
+
+    private func showMessage(_ text: String, opened: @escaping (FileReference) -> Void) throws {
+        let view = BoundedMarkdownText(text: text, documentCards: true, onOpenFileReference: opened)
+            .environment(\.transcriptSessionID, "reader")
+            .environment(files)
+            .environment(SkillCatalogStore(connection: connection))
+        let result = try showInWindow(view, size: CGSize(width: 393, height: 852))
+        window = result.window
+        window?.overrideUserInterfaceStyle = .light
+    }
+
     private func show(reference: FileReference, size: CGSize = CGSize(width: 393, height: 852), largeText: Bool = false) throws {
         let view = ThreadContentSheet(sessionID: "reader", destination: .file(reference))
             .environment(files)

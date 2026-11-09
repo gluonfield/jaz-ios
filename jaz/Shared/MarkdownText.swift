@@ -5,9 +5,11 @@ private let markdownCodeBlockMaxHeight: CGFloat = 360
 
 struct MarkdownText: View {
     @Environment(\.markdownFilePath) private var documentPath
+    @Environment(\.transcriptSessionID) private var sessionID
     var text: String
     var fontSize: CGFloat = 16
     var findHighlight: TextFindHighlight?
+    var documentCards = false
     var onOpenFileReference: (FileReference) -> Void = { _ in }
     var onOpenWebURL: (URL) -> Void = { _ in }
 
@@ -16,13 +18,17 @@ struct MarkdownText: View {
             ForEach(MarkdownBlockParser.cachedParse(text)) { block in
                 switch block.kind {
                 case let .prose(value):
-                    MarkdownProseText(
-                        text: value,
-                        fontSize: fontSize,
-                        findHighlight: findHighlight,
-                        onOpenFileReference: onOpenFileReference,
-                        onOpenWebURL: onOpenWebURL
-                    )
+                    if documentCards, let sessionID, let link = DocumentFileResolver.documentLink(in: value) {
+                        MarkdownDocumentCard(sessionID: sessionID, link: link, onOpen: onOpenFileReference)
+                    } else {
+                        MarkdownProseText(
+                            text: value,
+                            fontSize: fontSize,
+                            findHighlight: findHighlight,
+                            onOpenFileReference: onOpenFileReference,
+                            onOpenWebURL: onOpenWebURL
+                        )
+                    }
                 case let .code(language, value):
                     if documentPath != nil, let artifact = DocumentFileResolver.artifact(language: language, code: value) {
                         ArtifactCard(artifact: artifact, onOpenURL: onOpenWebURL)
@@ -98,6 +104,7 @@ struct BoundedMarkdownText: View {
     var text: String
     var fontSize: CGFloat = 16
     var findHighlight: TextFindHighlight?
+    var documentCards = false
     var onOpenFileReference: (FileReference) -> Void = { _ in }
     var onOpenWebURL: (URL) -> Void = { _ in }
 
@@ -106,6 +113,7 @@ struct BoundedMarkdownText: View {
             text: text,
             fontSize: fontSize,
             findHighlight: findHighlight,
+            documentCards: documentCards,
             onOpenFileReference: onOpenFileReference,
             onOpenWebURL: onOpenWebURL
         )

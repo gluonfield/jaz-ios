@@ -6,6 +6,7 @@ struct StreamingMarkdownText: View {
     var tail: String
     var fontSize: CGFloat = 16
     var findHighlight: TextFindHighlight?
+    var documentCards = false
     var onOpenFileReference: (FileReference) -> Void = { _ in }
     var onOpenWebURL: (URL) -> Void = { _ in }
 
@@ -16,6 +17,7 @@ struct StreamingMarkdownText: View {
                     text: segment.text,
                     fontSize: fontSize,
                     findHighlight: segment.findHighlight,
+                    documentCards: documentCards,
                     onOpenFileReference: onOpenFileReference,
                     onOpenWebURL: onOpenWebURL
                 )

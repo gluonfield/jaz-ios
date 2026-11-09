@@ -58,6 +58,7 @@ struct LiveTurnView: View {
                         chunks: live.assistantMarkdownChunks,
                         tail: live.assistantMarkdownTail,
                         findHighlight: liveAssistantFindHighlight,
+                        documentCards: true,
                         onOpenFileReference: onOpenFileReference,
                         onOpenWebURL: onOpenWebURL
                     )

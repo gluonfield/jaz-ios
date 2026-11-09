@@ -60,6 +60,7 @@ struct MessageBubble: View {
                     BoundedMarkdownText(
                         text: text,
                         findHighlight: bodyFindHighlight,
+                        documentCards: true,
                         onOpenFileReference: onOpenFileReference,
                         onOpenWebURL: onOpenWebURL
                     )

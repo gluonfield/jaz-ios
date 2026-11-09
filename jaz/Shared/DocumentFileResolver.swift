@@ -5,6 +5,11 @@ extension EnvironmentValues {
     @Entry var markdownOpenAnchor: ((String) -> Void)?
 }
 
+struct MarkdownDocumentLink {
+    var reference: FileReference
+    var label: String
+}
+
 enum DocumentFileResolver {
     static func anchor(for heading: String) -> String {
         let plain = (try? AttributedString(markdown: heading)).map { String($0.characters) } ?? heading
@@ -35,10 +40,47 @@ enum DocumentFileResolver {
         if let reference = FileReferenceParser.reference(from: url) {
             return reference
         }
-        guard let document, url.scheme == nil, url.host == nil,
+        guard url.scheme == nil, url.host == nil,
               !url.path.isEmpty,
               let reference = FileReferenceParser.parseLoose(url.path)
         else { return nil }
-        return resolve(reference, relativeTo: document)
+        if let document {
+            return resolve(reference, relativeTo: document)
+        }
+        return (reference.path as NSString).pathExtension.isEmpty ? nil : reference
+    }
+
+    /// A paragraph holding only a link or path to a Markdown file becomes a document card.
+    static func documentLink(in prose: String) -> MarkdownDocumentLink? {
+        // Runs for every paragraph on every render, so reject before parsing.
+        guard isMarkdown(prose.trimmingCharacters(in: CharacterSet(charactersIn: ")>"))),
+              !prose.contains(where: \.isNewline)
+        else { return nil }
+        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        guard let parsed = try? AttributedString(markdown: prose, options: options),
+              let first = parsed.runs.first,
+              parsed.runs.allSatisfy({ $0.link == first.link })
+        else { return nil }
+        let text = String(parsed.characters)
+        let isLink = first.link != nil
+        guard isLink ? !text.hasPrefix("@") && !text.hasPrefix("$") : parsed.runs.count == 1 && first.inlinePresentationIntent == nil,
+              let url = first.link ?? URL(string: text),
+              let reference = reference(from: url, relativeTo: nil),
+              reference.line == nil,
+              isMarkdown(reference.path)
+        else { return nil }
+        let isSentence = !FileReferenceParser.isAbsoluteFilePath(reference.path)
+            && reference.path.split(separator: "/").first?.contains(where: \.isWhitespace) == true
+        if !isLink && isSentence {
+            return nil
+        }
+        return MarkdownDocumentLink(reference: reference, label: isLink ? text : "")
+    }
+
+    /// Embedded artifacts stay in the reader; a transcript preview must not start web views.
+    static func documentPreview(_ content: String) -> String {
+        let preview = content.prefix(3000)
+        guard let artifact = preview.range(of: "```jaz-artifact") else { return String(preview) }
+        return String(preview[..<artifact.lowerBound])
     }
 }
