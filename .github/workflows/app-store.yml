@@ -1,0 +1,54 @@
+name: App Store submission
+
+on:
+  check_run:
+    types: [completed]
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  workflow_dispatch:
+    inputs:
+      submit:
+        description: Submit for review (otherwise read-only)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-store-submission
+  cancel-in-progress: false
+
+jobs:
+  submit:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && !inputs.submit) ||
+      (vars.APP_STORE_SUBMISSION_ENABLED == 'true' &&
+      (github.event_name != 'check_run' ||
+      (github.event.check_run.app.slug == 'xcode-cloud' &&
+      github.event.check_run.name == 'jaz | Default | Archive - iOS' &&
+      github.event.check_run.conclusion == 'success')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate release automation
+        run: python3 -B -m unittest discover -s scripts/tests -v
+      - name: Check or submit the newest eligible archive
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+          APP_STORE_SUBMISSION_ENABLED: ${{ vars.APP_STORE_SUBMISSION_ENABLED }}
+          APP_STORE_MIN_BUILD_NUMBER: ${{ vars.APP_STORE_MIN_BUILD_NUMBER }}
+          SUBMIT: ${{ github.event_name != 'workflow_dispatch' || inputs.submit }}
+        run: |
+          if [ "$SUBMIT" = "true" ]; then
+            python3 -B scripts/app_store.py --submit
+          else
+            python3 -B scripts/app_store.py
+          fi
