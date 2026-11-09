@@ -1,0 +1,19 @@
+name: Teleport handoff
+on:
+  pull_request:
+    paths: ['tools/teleport-handoff/**', '.github/workflows/teleport-handoff.yml']
+  push:
+    paths: ['tools/teleport-handoff/**', '.github/workflows/teleport-handoff.yml']
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: tools/teleport-handoff/go.mod
+          cache: false
+      - run: go test -race ./...
+        working-directory: tools/teleport-handoff

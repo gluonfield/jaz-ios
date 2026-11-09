@@ -44,7 +44,7 @@ final class TeleportTransportTests: XCTestCase {
         for _ in 0..<100 where authentication.challenge == nil { await Task.yield() }
         let challenge = try XCTUnwrap(authentication.challenge)
         let cookie = try appCookie(for: origin)
-        guard authentication.complete(challenge.id, browserCookies: [cookie]) else {
+        guard authentication.complete(challenge.id, appCookies: [cookie]) else {
             return XCTFail("Application cookie was rejected")
         }
         try await first.value
@@ -75,7 +75,7 @@ final class TeleportTransportTests: XCTestCase {
             try await request.value
             XCTFail("Cancelled login succeeded")
         } catch { XCTAssertEqual((error as? URLError)?.code, .userCancelledAuthentication) }
-        XCTAssertFalse(authentication.complete(challenge.id, browserCookies: [try appCookie(for: origin)]))
+        XCTAssertFalse(authentication.complete(challenge.id, appCookies: [try appCookie(for: origin)]))
         do {
             try await authentication.authenticate(origin: origin, revision: 0)
             XCTFail("Cancelled login reopened")
@@ -115,7 +115,7 @@ final class TeleportTransportTests: XCTestCase {
         for _ in 0..<200 where authentication.challenge == nil { await Task.yield() }
         let challenge = try XCTUnwrap(authentication.challenge)
         XCTAssertEqual(sent.count, 1)
-        guard authentication.complete(challenge.id, browserCookies: [try appCookie(for: origin)]) else {
+        guard authentication.complete(challenge.id, appCookies: [try appCookie(for: origin)]) else {
             return XCTFail("Application cookie was rejected")
         }
         _ = try await operation.value
@@ -150,7 +150,7 @@ final class TeleportTransportTests: XCTestCase {
         defer { login.cancel() }
         for _ in 0..<100 where authentication.challenge == nil { await Task.yield() }
         let challenge = try XCTUnwrap(authentication.challenge)
-        guard authentication.complete(challenge.id, browserCookies: [try appCookie(for: origin)]) else {
+        guard authentication.complete(challenge.id, appCookies: [try appCookie(for: origin)]) else {
             return XCTFail("Application cookie was rejected")
         }
         try await login.value

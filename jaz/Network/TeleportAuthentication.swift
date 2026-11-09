@@ -1,6 +1,5 @@
 import Foundation
 import Observation
-import WebKit
 
 @MainActor
 @Observable
@@ -15,14 +14,12 @@ final class TeleportAuthentication {
     private(set) var challenge: Challenge?
     private var waiters: [UUID: CheckedContinuation<Void, Error>] = [:]
     private var revisions: [String: Int] = [:]
-    private var clearing: Task<Void, Never>?
     private var cancelledOrigins: Set<String> = []
     private let cookies = HTTPCookieStorage.shared
     private let keychainService = "jaz.teleportSession"
     private var restoredOrigins: Set<String> = []
 
     func prepare(for url: URL) async -> Int {
-        await clearing?.value
         restore(for: url)
         return revisions[BackendSettings.normalizeBaseURL(url.absoluteString), default: 0]
     }
@@ -64,9 +61,9 @@ final class TeleportAuthentication {
         }
     }
 
-    func complete(_ id: UUID, browserCookies: [HTTPCookie]) -> Bool {
+    func complete(_ id: UUID, appCookies: [HTTPCookie]) -> Bool {
         guard let challenge, challenge.id == id else { return false }
-        let scoped = browserCookies.filter { Self.isAppCookie($0, for: challenge.origin) }
+        let scoped = appCookies.filter { Self.isAppCookie($0, for: challenge.origin) }
         guard scoped.contains(where: { $0.name == "__Host-grv_app_session" && !$0.value.isEmpty }) else { return false }
         for cookie in scoped { cookies.setCookie(cookie) }
         let values = Dictionary(uniqueKeysWithValues: scoped.map { ($0.name, $0.value) })
@@ -95,14 +92,6 @@ final class TeleportAuthentication {
         guard let url = URL(string: origin) else { return }
         for cookie in cookies.cookies(for: url) ?? [] where Self.isAppCookie(cookie, for: url) {
             cookies.deleteCookie(cookie)
-        }
-        let previous = clearing
-        clearing = Task {
-            await previous?.value
-            let store = WKWebsiteDataStore.default().httpCookieStore
-            for cookie in await store.allCookies() where Self.isAppCookie(cookie, for: url) {
-                await store.deleteCookie(cookie)
-            }
         }
     }
 
