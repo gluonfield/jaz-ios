@@ -138,7 +138,7 @@ async function fixture({ autoAck = true, history, lostResponse = false, rejected
     }
     return Response.json(value)
   })
-  session = new VoiceSession('thread', (state) => states.push(state), () => {})
+  session = new VoiceSession('thread', (state) => states.push(state), { provider: 'openai' })
   session.start()
   await delay(10)
   expect(states.at(-1).phase).toBe('listening')

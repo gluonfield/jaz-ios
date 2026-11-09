@@ -28,10 +28,10 @@ struct LiveVoiceSettingsView: View {
                                 save(provider: provider, voiceName: "")
                             }
                         )) {
-                            ForEach(settings.providers.filter { $0.availableOnIOS || $0.id == settings.provider }) { provider in
+                            ForEach(settings.providers.filter { $0.availableOnIOS || $0.id == "claude" || $0.id == settings.provider }) { provider in
                                 Text(provider.label)
                                     .tag(provider.id)
-                                    .disabled(!provider.availableOnIOS)
+                                    .disabled(!provider.availableOnIOS && provider.id != "claude")
                             }
                         }
                         .disabled(voice.settingsBusy)
@@ -45,7 +45,7 @@ struct LiveVoiceSettingsView: View {
                     } header: {
                         Text("Voice connection")
                     } footer: {
-                        Text("Shared by all apps on this backend. Set up OpenAI Account in backend Settings → Agents → Codex, or OpenAI API in Settings → Model Providers.")
+                        Text("Shared by all apps on this backend. Claude uses the sign-in on your connected Jaz desktop app. Configure OpenAI Account in backend Settings → Agents → Codex, or OpenAI API in Settings → Model Providers.")
                     }
 
                     if settings.unavailableOnIOSReason == nil {

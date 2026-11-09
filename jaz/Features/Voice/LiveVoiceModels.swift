@@ -8,15 +8,15 @@ nonisolated struct LiveVoiceSettings: Codable, Sendable {
     var providers: [Provider]
 
     var unavailableOnIOSReason: String? {
-        guard !Self.supportsIOS(provider) else { return nil }
-        if provider == "claude" {
-            return "Claude voice requires Jaz Desktop. Choose an OpenAI connection in Voice settings."
+        if !Self.supportsIOS(provider) {
+            return "This voice connection is unavailable in the iOS app. Choose another connection in Voice settings."
         }
-        return "This voice connection is unavailable on iPhone. Choose an OpenAI connection in Voice settings."
+        let selected = providers.first { $0.id == provider }
+        return selected?.available == true ? nil : selected?.reason ?? "This voice connection is unavailable. Check Voice settings."
     }
 
     static func supportsIOS(_ provider: String) -> Bool {
-        provider == "openai" || provider == "openai-api-key"
+        provider == "openai" || provider == "openai-api-key" || provider == "claude"
     }
 
     struct Provider: Codable, Identifiable, Sendable {
@@ -29,6 +29,11 @@ nonisolated struct LiveVoiceSettings: Codable, Sendable {
             available && LiveVoiceSettings.supportsIOS(id)
         }
     }
+}
+
+nonisolated struct LiveVoiceRelayStatus: Decodable, Sendable {
+    var available: Bool
+    var reason: String?
 }
 
 nonisolated struct LiveVoiceMessage: Codable, Identifiable, Equatable, Sendable {

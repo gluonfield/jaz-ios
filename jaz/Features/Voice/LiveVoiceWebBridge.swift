@@ -32,12 +32,12 @@ final class LiveVoiceWebBridge: NSObject, WKScriptMessageHandler, WKNavigationDe
         webView.loadFileURL(url, allowingReadAccessTo: url)
     }
 
-    func command(_ name: String, value: String = "") {
+    func command(_ name: String, value: String = "", settings: LiveVoiceSettings? = nil) {
         // Return a serializable result: iOS 26.5's Swift WebKit bridge can throw
         // InvalidTransition when a command evaluates to JavaScript undefined.
         webView.callAsyncJavaScript(
-            "window.jazVoice?.command(command, value)\nreturn null",
-            arguments: ["command": name, "value": value],
+            "window.jazVoice?.command(command, value, settings)\nreturn null",
+            arguments: ["command": name, "value": value, "settings": settings.map { ["provider": $0.provider] } ?? [:]],
             in: nil,
             in: .page
         ) { [weak self] result in

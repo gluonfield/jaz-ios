@@ -81,7 +81,7 @@ final class LiveVoiceNativeTests: XCTestCase {
         session.dispose()
     }
 
-    func testDesktopOnlyVoiceOffersSupportedSettingsRecoveryBeforeCapture() async throws {
+    func testDesktopRelayAvailabilityAndProviderSettingsRecoveryBeforeCapture() async throws {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [VoiceURLProtocol.self]
         let transport = URLSession(configuration: configuration)
@@ -92,12 +92,20 @@ final class LiveVoiceNativeTests: XCTestCase {
             transport.invalidateAndCancel()
         }
         var paths: [String] = []
+        var selectedProvider = "claude"
+        var desktopAvailable = false
         VoiceURLProtocol.handler = { request in
             paths.append(request.url?.path ?? "")
+            if request.url?.path == "/v1/voice/claude/status" {
+                return (200, try JSONSerialization.data(withJSONObject: ["available": desktopAvailable, "reason": "Connect your Jaz desktop app to use Claude voice."]))
+            }
             XCTAssertEqual(request.url?.path, "/v1/settings/voice")
             if request.httpMethod == "PUT" {
                 let body = try JSONSerialization.jsonObject(with: VoiceURLProtocol.body(request)) as? [String: String]
-                XCTAssertEqual(body, ["agent": "openai", "provider": "openai", "voice": ""])
+                selectedProvider = try XCTUnwrap(body?["provider"])
+                XCTAssertEqual(body?["agent"], selectedProvider == "claude" ? "claude" : "openai")
+            }
+            if selectedProvider == "openai" {
                 return (200, self.supportedVoiceSettings)
             }
             return (200, Data("""
@@ -109,15 +117,21 @@ final class LiveVoiceNativeTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(20))
         }
         XCTAssertEqual(session.phase, .error)
-        XCTAssertEqual(session.error, "Claude voice requires Jaz Desktop. Choose an OpenAI connection in Voice settings.")
-        XCTAssertEqual(paths, ["/v1/settings/voice"], "Unsupported voice must stop before microphone capture or signaling")
-        XCTAssertEqual(session.settings?.providers.first?.availableOnIOS, false, "Desktop availability cannot enable Claude on iOS")
+        XCTAssertEqual(session.error, "Connect your Jaz desktop app to use Claude voice.")
+        XCTAssertEqual(paths, ["/v1/settings/voice", "/v1/voice/claude/status"], "An unavailable relay must stop before microphone capture or signaling")
+        XCTAssertEqual(session.settings?.providers.first?.availableOnIOS, false)
         XCTAssertEqual(session.settings?.providers.last?.availableOnIOS, true)
 
         await session.updateSettings(provider: "openai", voice: "")
         XCTAssertEqual(session.settings?.provider, "openai")
         XCTAssertNil(session.settings?.unavailableOnIOSReason, "Choosing a supported connection must restore Reconnect")
         XCTAssertTrue(session.settingsError.isEmpty)
+        desktopAvailable = true
+        await session.updateSettings(provider: "claude", voice: "")
+        XCTAssertEqual(session.settings?.agent, "claude")
+        XCTAssertEqual(session.settings?.provider, "claude")
+        XCTAssertEqual(session.settings?.providers.first?.availableOnIOS, true)
+        XCTAssertNil(session.settings?.unavailableOnIOSReason, "The connected desktop relay must enable Claude on iOS")
     }
 
     func testBundledWebViewIsSecureAndCanCreateAnActualWebRTCOffer() async throws {
@@ -657,7 +671,7 @@ final class LiveVoiceNativeTests: XCTestCase {
                 close() {}
             }
             if (!startNatively) {
-                window.jazVoice.command('start', sessionID)
+                window.jazVoice.command('start', sessionID, { provider: 'openai' })
             }
             return null
             """,

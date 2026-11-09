@@ -20,9 +20,10 @@ export class VoiceSession {
   get phase() {
     return this.state.phase;
   }
-  constructor(sessionId, onState) {
+  constructor(sessionId, onState, settings) {
     this.sessionId = sessionId;
     this.onState = onState;
+    this.settings = settings;
   }
   update(change) {
     this.state = { ...this.state, ...change };
@@ -145,7 +146,7 @@ export class VoiceSession {
             admission.delegate(event);
             break;
         }
-      }, trace);
+      }, trace, this.settings);
       this.connection = connection;
       connection.start(() => stream.context()).catch((error) => {
         if (abort.signal.aborted) {

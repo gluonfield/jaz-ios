@@ -25,10 +25,10 @@ function update(state) {
 
 window.jazVoice = {
   receive,
-  command(command, value) {
+  command(command, value, settings) {
     if (command === 'start') {
       session?.dispose()
-      session = new VoiceSession(value, update)
+      session = new VoiceSession(value, update, settings)
       session.start()
     } else if (command === 'end') {
       session?.end()

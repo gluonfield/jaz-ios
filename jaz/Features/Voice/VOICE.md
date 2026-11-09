@@ -24,6 +24,14 @@ iOS additions are the native bridge, audio permission handling, typed input,
 observable transcript/level updates and a protected native transcript outbox.
 The backend chooses the provider, model and voice; iOS sends SDP and chat context.
 
+Claude signaling uses the connected Jaz desktop app's existing Claude sign-in.
+Native authenticated requests check `/v1/voice/claude/status` and open
+`/v1/sessions/{session}/voice/claude`; the backend forwards only that call's
+commands and events through the desktop voice host. iOS owns microphone capture,
+WebRTC audio and playback. Desktop cookies stay on desktop, and closing or
+disconnecting a mobile call releases only its own desktop signaling session.
+The backend, desktop app and iOS app must include this relay support.
+
 The document emits each transcript update once, with a `final` flag. The native
 outbox owns the protected journal, 250 ms delta debounce, immediate final/close
 flush, HTTP batch limits and retry. A permanent HTTP rejection
@@ -35,7 +43,7 @@ Rebuild the checked-in document after editing Web sources:
 ```sh
 bun jaz/Features/Voice/Web/build.mjs
 bun jaz/Features/Voice/Web/build.mjs --check
-bun test jazTests/LiveVoice
+bun test ./jazTests/LiveVoice
 ```
 
 Run `LiveVoiceNativeTests` on an iOS simulator. Its microphone test requires an

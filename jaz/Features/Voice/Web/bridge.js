@@ -1,5 +1,6 @@
 const requests = new Map()
 const subscriptions = new Map()
+const claudeEvents = new Set()
 
 export function post(message) {
   window.webkit.messageHandlers.liveVoice.postMessage(message)
@@ -27,6 +28,12 @@ function request(operation, body, signal) {
 }
 
 export function receive(message) {
+  if (message.type === 'claude_event') {
+    for (const listener of claudeEvents) {
+      listener(message.id, message.data)
+    }
+    return
+  }
   if (message.type === 'response') {
     const pending = requests.get(message.id)
     if (!pending) {
@@ -56,6 +63,19 @@ export function receive(message) {
 
 export function connectVoice(sdp, context, signal) {
   return request('connect', { sdp, context }, signal)
+}
+
+export function claudeVoiceAPI() {
+  return {
+    start: (id, options, signal) => request('claude', { type: 'start', id, options }, signal),
+    send: (id, data) => request('claude', { type: 'send', id, data }),
+    result: (id, toolUseId, text, isError) => request('claude', { type: 'result', id, toolUseId, text, isError }),
+    close: (id) => request('claude', { type: 'close', id }),
+    onEvent(listener) {
+      claudeEvents.add(listener)
+      return () => claudeEvents.delete(listener)
+    },
+  }
 }
 
 export async function getSessionMessagesPage(_sessionID, _options, signal) {
