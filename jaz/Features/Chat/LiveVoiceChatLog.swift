@@ -13,6 +13,11 @@ struct LiveVoiceChatLine: Identifiable, Equatable {
         }
     }
 
+    /// The chat so far, with every turn of the call in its normal place.
+    static func conversation(history: [LiveVoiceChatLine], messages: [LiveVoiceMessage]) -> [LiveVoiceChatLine] {
+        history + messages.map { LiveVoiceChatLine(id: $0.id, isUser: $0.role == "user", text: $0.text) }
+    }
+
     /// A bot's thread shows only what people typed and what the bot sent.
     static func botHistory(messages: [ChatMessage], events: [SessionEvent]) -> [LiveVoiceChatLine] {
         BotChatBuilder.build(messages: messages, events: events).entries.compactMap { entry in
@@ -37,15 +42,10 @@ struct LiveVoiceChatLog: View {
             LazyVStack(alignment: .leading, spacing: 14) {
                 ForEach(lines) { line in
                     if line.isUser {
-                        Text(line.text)
-                            .textSelection(.enabled)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 10)
-                            .background(Color(white: 0.13), in: RoundedRectangle(cornerRadius: JazTheme.radiusCard, style: .continuous))
-                            .padding(.leading, userMessageLeadingGutter)
-                            .frame(maxWidth: .infinity, alignment: .trailing)
+                        UserMessageView(text: line.text, attachments: [])
                     } else {
                         BoundedMarkdownText(text: line.text)
+                            .environment(\.messageText, line.text)
                     }
                 }
             }

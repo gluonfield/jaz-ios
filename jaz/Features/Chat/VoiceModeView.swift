@@ -108,8 +108,8 @@ struct LiveVoiceScreen: View {
     var onExit: () -> Void
 
     @State private var chatShown = false
-    @State private var avatarPull: CGFloat = 0
-    @Namespace private var avatarSpace
+    @State private var faceDrag: DragGesture.Value?
+    @GestureState private var faceHeld = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var settingsPresented = false
     @State private var draft = ""
@@ -120,39 +120,7 @@ struct LiveVoiceScreen: View {
     var body: some View {
         NavigationStack {
             GeometryReader { geometry in
-                ZStack {
-                    Color.black.ignoresSafeArea()
-                    LiveVoiceTransportView(session: voice)
-                        .frame(width: 1, height: 1)
-                        .opacity(0.01)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-
-                    if chatShown {
-                        chatLayout
-                    } else if geometry.size.height < 360 {
-                        HStack(spacing: 24) {
-                            if geometry.size.height > 160 {
-                                pullableCharacter(size: min(geometry.size.height * 0.7, 180) * 0.8)
-                            }
-                            statusPanel
-                                .frame(maxWidth: 360)
-                        }
-                        .padding(.horizontal, 24)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    } else {
-                        VStack(spacing: 24) {
-                            Spacer(minLength: 8)
-                            pullableCharacter(size: min(geometry.size.width * 0.56, 320) * 0.8)
-                            statusPanel
-                                .frame(maxWidth: 360)
-                                .frame(maxHeight: min(geometry.size.height * 0.32, 200))
-                                .padding(.horizontal, 28)
-                            Spacer(minLength: 8)
-                        }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    }
-                }
+                stageContent(LiveVoiceStage(bounds: geometry.size))
             }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -169,6 +137,9 @@ struct LiveVoiceScreen: View {
             .navigationTitle("")
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 VStack(spacing: 10) {
+                    if chatShown {
+                        statusContent
+                    }
                     LiveVoiceCaptureWave(level: voice.microphoneLevel, phase: voice.phase, muted: voice.muted)
                         .frame(maxWidth: 240)
                         .frame(height: 30)
@@ -186,23 +157,28 @@ struct LiveVoiceScreen: View {
         .tint(.white)
     }
 
-    /// The chat above, the live text between it and the composer.
-    private var chatLayout: some View {
-        VStack(spacing: 0) {
-            LiveVoiceChatLog(lines: chatLines)
-            pullableCharacter(size: 44)
+    /// The chat stays mounted beneath one face, so a drag only ever moves things.
+    private func stageContent(_ stage: LiveVoiceStage) -> some View {
+        let progress = stage.progress(chatShown: chatShown, drag: faceDrag?.translation.height ?? 0)
+        return ZStack {
+            Color.black.ignoresSafeArea()
+            LiveVoiceTransportView(session: voice)
+                .frame(width: 1, height: 1)
+                .opacity(0.01)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            LiveVoiceChatLog(lines: LiveVoiceChatLine.conversation(history: history, messages: voice.messages))
+                .padding(.bottom, LiveVoiceStage.chatBandHeight)
+                .opacity(stage.chatOpacity(at: progress))
+                .allowsHitTesting(chatShown)
+                .accessibilityHidden(!chatShown)
             statusPanel
-                .frame(maxHeight: 96)
-                .padding(.horizontal, 20)
-        }
-        .transition(.opacity)
-    }
-
-    /// The response being spoken stays in the live text until the next one.
-    private var chatLines: [LiveVoiceChatLine] {
-        let spoken = captionedResponse?.id
-        return history + voice.messages.filter { $0.id != spoken }.map {
-            LiveVoiceChatLine(id: $0.id, isUser: $0.role == "user", text: $0.text)
+                .frame(width: stage.panel.width, height: stage.panel.height)
+                .position(x: stage.panel.midX, y: stage.panel.midY)
+                .opacity(stage.liveTextOpacity(at: progress))
+                .allowsHitTesting(!chatShown)
+                .accessibilityHidden(chatShown)
+            face(stage, progress: progress)
         }
     }
 
@@ -214,41 +190,58 @@ struct LiveVoiceScreen: View {
         return response
     }
 
-    private func pullableCharacter(size: CGFloat) -> some View {
-        character(size: size)
-            .matchedGeometryEffect(id: "avatar", in: avatarSpace)
-            .offset(y: avatarPull)
-            .padding(.horizontal, 40)
-            .padding(.vertical, 16)
+    private func face(_ stage: LiveVoiceStage, progress: CGFloat) -> some View {
+        let size = stage.faceSize(at: progress)
+        let center = stage.faceCenter(at: progress)
+        return character(size: stage.voiceFaceSize)
+            .scaleEffect(size / stage.voiceFaceSize)
+            .frame(
+                width: size + 2 * LiveVoiceStage.faceInset.width,
+                height: size + 2 * LiveVoiceStage.faceInset.height
+            )
             .contentShape(Rectangle())
-            .gesture(avatarDrag)
-            .accessibilityAction(named: chatShown ? "Hide chat" : "Show chat", toggleChat)
-    }
-
-    private var avatarDrag: some Gesture {
-        DragGesture(minimumDistance: 8)
-            .onChanged { value in
-                let distance = value.translation.height
-                avatarPull = (chatShown ? min(0, distance) : max(0, distance)) * 0.7
-            }
-            .onEnded { value in
-                let distance = value.translation.height
-                let toggles = chatShown ? distance < -40 : distance > 40
-                withAnimation(chatAnimation) {
-                    avatarPull = 0
-                    if toggles {
-                        chatShown.toggle()
-                    }
+            .gesture(dragFace)
+            .onChange(of: faceHeld) { _, held in
+                if !held {
+                    settleFace(stage)
                 }
             }
+            .accessibilityAction(named: chatShown ? "Hide chat" : "Show chat", toggleChat)
+            .position(center)
     }
 
-    private var chatAnimation: Animation? {
-        reduceMotion ? nil : .smooth(duration: 0.32)
+    /// Measured on screen because the face itself moves under the finger.
+    private var dragFace: some Gesture {
+        DragGesture(minimumDistance: 0, coordinateSpace: .global)
+            .updating($faceHeld) { _, held, _ in
+                held = true
+            }
+            .onChanged { faceDrag = $0 }
+    }
+
+    /// Lifting the finger and a system cancellation both end the hold. Choosing
+    /// the end and clearing the drag together keeps the face from doubling back.
+    private func settleFace(_ stage: LiveVoiceStage) {
+        guard let faceDrag else { return }
+        let toChat = stage.settlesInChat(chatShown: chatShown, predictedDrag: faceDrag.predictedEndTranslation.height)
+        let velocity = stage.settleVelocity(
+            from: stage.progress(chatShown: chatShown, drag: faceDrag.translation.height),
+            toChat: toChat,
+            fingerVelocity: faceDrag.velocity.height
+        )
+        withAnimation(settleAnimation(velocity: velocity)) {
+            chatShown = toChat
+            self.faceDrag = nil
+        }
+    }
+
+    /// Under Reduce Motion the face goes straight to its resting place.
+    private func settleAnimation(velocity: Double = 0) -> Animation? {
+        reduceMotion ? nil : .interpolatingSpring(duration: 0.34, bounce: 0, initialVelocity: velocity)
     }
 
     private func toggleChat() {
-        withAnimation(chatAnimation) {
+        withAnimation(settleAnimation()) {
             chatShown.toggle()
         }
     }
@@ -298,8 +291,20 @@ struct LiveVoiceScreen: View {
 
     private var statusPanel: some View {
         ScrollView {
-            statusView
-                .padding(.vertical, 12)
+            VStack(spacing: 12) {
+                if let response = captionedResponse {
+                    Text(response.text)
+                        .font(.system(size: responseTextSize))
+                        .foregroundStyle(.white.opacity(0.9))
+                        .multilineTextAlignment(.center)
+                        .textSelection(.enabled)
+                        .accessibilityIdentifier("voice-response-caption")
+                        .accessibilityAddTraits(.updatesFrequently)
+                }
+                statusContent
+            }
+            .frame(maxWidth: .infinity, minHeight: 40)
+            .padding(.vertical, 12)
         }
         .defaultScrollAnchor(.bottom)
         .defaultScrollAnchor(.top, for: .alignment)
@@ -307,59 +312,50 @@ struct LiveVoiceScreen: View {
         .accessibilityIdentifier("voice-response-scroll")
     }
 
-    private var statusView: some View {
-        VStack(spacing: 12) {
-            if let status {
-                Text(status)
-                    .font(.system(size: 14))
-                    .foregroundStyle(.white.opacity(0.5))
-                    .liveShimmer(
-                        active: voice.phase == .connecting || voice.phase == .ending,
-                        color: .white.opacity(0.5)
-                    )
-                    .contentTransition(.opacity)
-                    .accessibilityAddTraits(.updatesFrequently)
-            } else if let response = captionedResponse {
-                Text(response.text)
-                    .font(.system(size: responseTextSize))
-                    .foregroundStyle(.white.opacity(0.9))
+    @ViewBuilder
+    private var statusContent: some View {
+        if let status {
+            Text(status)
+                .font(.system(size: 14))
+                .foregroundStyle(.white.opacity(0.5))
+                .liveShimmer(
+                    active: voice.phase == .connecting || voice.phase == .ending,
+                    color: .white.opacity(0.5)
+                )
+                .contentTransition(.opacity)
+                .accessibilityAddTraits(.updatesFrequently)
+        }
+        if !voice.error.isEmpty {
+            ScrollView {
+                Text(voice.error)
+                    .font(.system(size: 13))
+                    .foregroundStyle(.white.opacity(0.85))
                     .multilineTextAlignment(.center)
                     .textSelection(.enabled)
-                    .accessibilityIdentifier("voice-response-caption")
-                    .accessibilityAddTraits(.updatesFrequently)
+                    .frame(maxWidth: .infinity)
             }
-            if !voice.error.isEmpty {
-                ScrollView {
-                    Text(voice.error)
-                        .font(.system(size: 13))
-                        .foregroundStyle(.white.opacity(0.85))
-                        .multilineTextAlignment(.center)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity)
-                }
-                .frame(maxHeight: 78)
-            }
-            if voice.phase == .error || voice.phase == .off {
-                Button(voice.settings?.unavailableReason == nil ? "Reconnect" : "Voice settings") {
-                    if voice.settings?.unavailableReason != nil {
-                        settingsPresented = true
-                    } else {
-                        voice.start()
-                    }
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(.white)
-                .foregroundStyle(.black)
-            }
-            if voice.error.localizedCaseInsensitiveContains("microphone") {
-                Button("Open microphone settings") {
-                    guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
-                    UIApplication.shared.open(url)
-                }
-                .font(.system(size: 13))
-            }
+            .frame(maxHeight: 78)
+            .fixedSize(horizontal: false, vertical: true)
         }
-        .frame(maxWidth: .infinity, minHeight: 40)
+        if voice.phase == .error || voice.phase == .off {
+            Button(voice.settings?.unavailableReason == nil ? "Reconnect" : "Voice settings") {
+                if voice.settings?.unavailableReason != nil {
+                    settingsPresented = true
+                } else {
+                    voice.start()
+                }
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.white)
+            .foregroundStyle(.black)
+        }
+        if voice.error.localizedCaseInsensitiveContains("microphone") {
+            Button("Open microphone settings") {
+                guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+                UIApplication.shared.open(url)
+            }
+            .font(.system(size: 13))
+        }
     }
 
     private var controls: some View {
