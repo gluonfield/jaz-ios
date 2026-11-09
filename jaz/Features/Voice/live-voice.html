@@ -3,111 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="jaz-voice-source" content="2d29f620367156d64da851155a403ba6273d4fa5">
+<meta name="jaz-voice-bun" content="1.2.21">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; media-src blob:; connect-src 'none'">
 <title>Jaz live voice transport</title>
 </head>
 <body><script>(() => {
-  // jaz/Features/Voice/Web/bridge.js
-  var requests = new Map;
-  var subscriptions = new Map;
-  var claudeEvents = new Set;
-  function post(message) {
-    window.webkit.messageHandlers.liveVoice.postMessage(message);
-  }
-  function request(operation, body, signal) {
-    if (signal?.aborted) {
-      return Promise.reject(new DOMException("Voice ended", "AbortError"));
-    }
-    const id = crypto.randomUUID();
-    return new Promise((resolve, reject) => {
-      const abort = () => {
-        requests.delete(id);
-        post({ type: "cancel", id });
-        reject(new DOMException("Voice ended", "AbortError"));
-      };
-      requests.set(id, {
-        resolve,
-        reject,
-        cleanup: () => signal?.removeEventListener("abort", abort)
-      });
-      signal?.addEventListener("abort", abort, { once: true });
-      post({ type: "request", id, operation, body });
-    });
-  }
-  function receive(message) {
-    if (message.type === "claude_event") {
-      for (const listener of claudeEvents) {
-        listener(message.id, message.data);
-      }
-      return;
-    }
-    if (message.type === "response") {
-      const pending = requests.get(message.id);
-      if (!pending) {
-        return;
-      }
-      requests.delete(message.id);
-      pending.cleanup();
-      if (message.error) {
-        const error = new Error(message.error);
-        error.status = message.status;
-        pending.reject(error);
-      } else {
-        pending.resolve(message.value);
-      }
-      return;
-    }
-    const subscription = subscriptions.get(message.id);
-    if (!subscription) {
-      return;
-    }
-    if (message.type === "event") {
-      subscription.onEvent(message.value);
-    } else if (message.type === "connection") {
-      subscription.onConnection(message.connected);
-    }
-  }
-  function connectVoice(sdp, context, signal) {
-    return request("connect", { sdp, context }, signal);
-  }
-  function claudeVoiceAPI() {
-    return {
-      start: (id, options, signal) => request("claude", { type: "start", id, options }, signal),
-      send: (id, data) => request("claude", { type: "send", id, data }),
-      result: (id, toolUseId, text, isError) => request("claude", { type: "result", id, toolUseId, text, isError }),
-      close: (id) => request("claude", { type: "close", id }),
-      onEvent(listener) {
-        claudeEvents.add(listener);
-        return () => claudeEvents.delete(listener);
-      }
-    };
-  }
-  async function getSessionMessagesPage(_sessionID, _options, signal) {
-    const snapshot = await request("snapshot", null, signal);
-    return {
-      ...snapshot,
-      messages: snapshot.messages ?? [],
-      events: snapshot.events ?? [],
-      latest_event_seq: snapshot.latest_event_seq ?? 0
-    };
-  }
-  function sendVoiceTask(_sessionID, message, contexts, signal) {
-    return request("input", { message, contexts }, signal);
-  }
-  function saveVoiceDiagnostics(records) {
-    return request("diagnostics", records);
-  }
-  function openSessionEvents(_sessionID, after, onEvent, onConnection) {
-    const id = crypto.randomUUID();
-    subscriptions.set(id, { onEvent, onConnection });
-    post({ type: "subscribe", id, after });
-    return () => {
-      subscriptions.delete(id);
-      post({ type: "unsubscribe", id });
-    };
-  }
-
-  // jaz/Features/Voice/Web/protocol.js
+  // canonical:frontend/src/renderer/src/lib/voice/protocol.ts
   function decodeVoiceEvent(data) {
     const event = JSON.parse(data);
     switch (event.type) {
@@ -183,11 +85,20 @@
     return chunks;
   }
 
-  // jaz/Features/Voice/Web/openaiSignaling.js
+  // canonical:frontend/src/renderer/src/lib/voice/signaling.ts
+  function voiceAnswerSDP(value) {
+    if (typeof value !== "string" || !/^v=0\r?\n/.test(value)) {
+      throw new Error("The voice provider returned an invalid connection answer. Please try again.");
+    }
+    return value;
+  }
+
+  // canonical:frontend/src/renderer/src/lib/voice/openaiSignaling.ts
   class OpenAIVoiceSignaling {
     peer;
     onEvent;
     trace;
+    host;
     channel;
     abort = new AbortController;
     provider;
@@ -196,10 +107,11 @@
     ending = false;
     closed = false;
     timer;
-    constructor(peer, onEvent, trace) {
+    constructor(peer, onEvent, trace, host) {
       this.peer = peer;
       this.onEvent = onEvent;
       this.trace = trace;
+      this.host = host;
       this.channel = peer.createDataChannel("oai-events");
       this.channel.onmessage = ({ data }) => {
         if (this.closed)
@@ -248,17 +160,14 @@
           this.fail("Voice disconnected. Start voice again to reconnect.");
       };
     }
-    async start(sdp, context) {
-      const result = await connectVoice(sdp, context, this.abort.signal);
-      if (result?.provider === "claude") {
+    async start(sessionId, sdp, context) {
+      const result = await this.host.connect(sessionId, sdp, context, this.abort.signal);
+      if (result.provider !== "openai" && result.provider !== "openai-api-key") {
         throw new Error("Voice provider changed. Start voice again.");
-      }
-      if (result?.provider !== "openai" && result?.provider !== "openai-api-key" || typeof result.sdp !== "string" || !/^v=0\r?\n/.test(result.sdp)) {
-        throw new Error("The voice provider returned an invalid connection answer. Please try again.");
       }
       this.provider = result.provider;
       if (!this.closed) {
-        await this.peer.setRemoteDescription({ type: "answer", sdp: result.sdp });
+        await this.peer.setRemoteDescription({ type: "answer", sdp: voiceAnswerSDP(result.sdp) });
       }
     }
     append(text, speak = false, delegationId, sourceSeq) {
@@ -336,11 +245,13 @@
     }
   }
 
-  // jaz/Features/Voice/Web/claudeSignaling.js
+  // canonical:frontend/src/renderer/src/lib/voice/claudeSignaling.ts
   class ClaudeVoiceSignaling {
     peer;
     onEvent;
     trace;
+    voice;
+    host;
     id = crypto.randomUUID();
     api;
     abort = new AbortController;
@@ -351,11 +262,16 @@
     tool;
     tools = new Map;
     updates = Promise.resolve();
-    constructor(peer, onEvent, trace) {
+    constructor(peer, onEvent, trace, voice, host) {
       this.peer = peer;
       this.onEvent = onEvent;
       this.trace = trace;
-      const api = claudeVoiceAPI();
+      this.voice = voice;
+      this.host = host;
+      const api = host.claude;
+      if (!api) {
+        throw new Error("Claude voice is unavailable on this device.");
+      }
       this.api = api;
       this.unsubscribe = api.onEvent((id, data) => {
         if (id !== this.id || this.closed) {
@@ -368,15 +284,19 @@
         }
       });
     }
-    async start(sdp, context) {
-      const answer = await this.api.start(this.id, { sdp, context }, this.abort.signal);
+    async start(sessionId, sdp, context) {
+      const result = await this.host.connect(sessionId, sdp, context, this.abort.signal);
       if (this.closed) {
         return;
       }
-      if (typeof answer !== "string" || !/^v=0\r?\n/.test(answer)) {
-        throw new Error("The voice provider returned an invalid connection answer. Please try again.");
+      if (result.provider !== "claude" || typeof result.instructions !== "string" || !result.instructions) {
+        throw new Error("Voice provider changed. Start voice again.");
       }
-      await this.peer.setRemoteDescription({ type: "answer", sdp: answer });
+      const answer = await this.api.start(this.id, { sdp, voice: this.voice, context: result.instructions }, { sessionId, context, signal: this.abort.signal });
+      if (this.closed) {
+        return;
+      }
+      await this.peer.setRemoteDescription({ type: "answer", sdp: voiceAnswerSDP(answer) });
       this.onEvent({ type: "ready" });
     }
     receive(event) {
@@ -489,28 +409,11 @@
     }
   }
 
-  // jaz/Features/Voice/Web/microphone.js
-  async function requestMicrophone() {
-    if (!navigator.mediaDevices?.getUserMedia) {
-      throw new Error("Live microphone capture is unavailable on this device.");
-    }
-    try {
-      return await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
-      });
-    } catch (error) {
-      if (error.name === "NotAllowedError") {
-        throw new Error("Allow Jaz to use the microphone in iPhone Settings, then try again.");
-      }
-      throw error;
-    }
-  }
-
-  // jaz/Features/Voice/Web/connection.js
+  // canonical:frontend/src/renderer/src/lib/voice/connection.ts
   class VoiceConnection {
     onEvent;
     trace;
-    settings;
+    host;
     peer = new RTCPeerConnection;
     signaling;
     abort = new AbortController;
@@ -521,15 +424,17 @@
     closed = false;
     timer;
     analyser = this.context.createAnalyser();
-    constructor(onEvent, trace, settings) {
+    outputAnalyser = this.context.createAnalyser();
+    constructor(onEvent, trace, host) {
       this.onEvent = onEvent;
       this.trace = trace;
-      this.settings = settings;
+      this.host = host;
       this.audio.autoplay = true;
       for (const type of ["playing", "waiting", "pause", "ended"]) {
         this.audio.addEventListener(type, () => this.trace(`playback_${type}`, { detail: this.audio.muted ? "muted media element" : "media element" }));
       }
       this.analyser.fftSize = 256;
+      this.outputAnalyser.fftSize = 256;
       this.peer.onconnectionstatechange = () => {
         if (this.peer.connectionState === "failed")
           this.fail("Voice disconnected. Start voice again to reconnect.");
@@ -539,16 +444,21 @@
           return;
         const stream = new MediaStream([track]);
         this.audio.srcObject = stream;
-        this.context.createMediaStreamSource(stream).connect(this.analyser);
+        this.context.createMediaStreamSource(stream).connect(this.outputAnalyser);
         this.audio.play().catch(() => this.fail("Audio playback was blocked. Start voice again to allow playback."));
       };
     }
-    async start(loadContext) {
+    async start(sessionId, loadContext) {
       this.timer = setTimeout(() => this.fail("Connecting voice timed out. Please try again."), 45000);
-      const [chatContext] = await Promise.all([loadContext(), this.prepareMicrophone()]);
-      const settings = this.settings;
+      const [settings, chatContext] = await Promise.all([this.host.getSettings(this.abort.signal), loadContext(), this.prepareMicrophone()]);
       if (this.closed || this.ending) {
         return;
+      }
+      if (settings.provider === "claude") {
+        const provider = settings.providers.find((provider2) => provider2.id === "claude");
+        if (!provider?.available) {
+          throw new Error(provider?.reason ?? "Sign in to Claude in the Jaz side browser.");
+        }
       }
       const event = (event2) => {
         if (this.closed) {
@@ -562,7 +472,7 @@
         }
         this.onEvent(event2);
       };
-      this.signaling = settings.provider === "claude" ? new ClaudeVoiceSignaling(this.peer, event, this.trace) : new OpenAIVoiceSignaling(this.peer, event, this.trace);
+      this.signaling = settings.provider === "claude" ? new ClaudeVoiceSignaling(this.peer, event, this.trace, settings.voice, this.host) : new OpenAIVoiceSignaling(this.peer, event, this.trace, this.host);
       if (this.closed || this.ending) {
         return;
       }
@@ -575,13 +485,13 @@
       if (!sdp) {
         throw new Error("Could not prepare the microphone connection.");
       }
-      await this.signaling.start(sdp, chatContext);
+      await this.signaling.start(sessionId, sdp, chatContext);
     }
     async prepareMicrophone() {
       await this.context.resume();
       if (this.closed || this.ending)
         return;
-      const microphone = await requestMicrophone();
+      const microphone = await this.host.requestMicrophone();
       if (this.closed || this.ending) {
         microphone.getTracks().forEach((track) => track.stop());
         return;
@@ -670,7 +580,79 @@
     }
   }
 
-  // jaz/Features/Voice/Web/sessionEvents.js
+  // canonical:frontend/src/renderer/src/lib/voice/admission.ts
+  class VoiceAdmission {
+    recorder;
+    question;
+    submit;
+    turns = new Map;
+    consumed = new Set;
+    activeId;
+    constructor(recorder, question, submit) {
+      this.recorder = recorder;
+      this.question = question;
+      this.submit = submit;
+    }
+    begin(id) {
+      this.activeId = id;
+      return this.capture(id);
+    }
+    capture(id) {
+      let turn = this.turns.get(id);
+      if (!turn) {
+        const question = this.question();
+        turn = { task: { id, callId: this.recorder.callId }, question: question && !this.consumed.has(question.id) ? question : undefined };
+        this.turns.set(id, turn);
+      }
+      return turn;
+    }
+    transcript(event, messageId) {
+      if (event.role !== "user") {
+        return;
+      }
+      const id = event.userTurnId ?? this.activeId ?? messageId;
+      const turn = this.capture(id);
+      if (event.type === "transcript_done") {
+        turn.final = event.text;
+        this.admit(turn);
+        if (this.activeId === id) {
+          this.activeId = undefined;
+        }
+      }
+    }
+    delegate(event, providerDelegation = true) {
+      const turn = this.capture(event.userTurnId ?? event.id);
+      if (providerDelegation) {
+        turn.task.delegationId ??= event.id;
+      }
+      turn.delegation = event;
+      this.admit(turn);
+    }
+    accepted(id) {
+      const question = this.turns.get(id)?.question;
+      if (question) {
+        this.consumed.add(question.id);
+      }
+    }
+    admit(turn) {
+      if (turn.submitted || !turn.question && !turn.delegation || turn.question && turn.final === undefined && (!turn.delegation || turn.delegation.turnBased)) {
+        return;
+      }
+      const request = this.recorder.request({ ...turn.delegation, type: "delegation", id: turn.task.id, ...turn.question && turn.final !== undefined ? { text: turn.final } : {} });
+      if (!request) {
+        return;
+      }
+      turn.submitted = true;
+      this.submit(turn.task, request.text, [turn.question?.text, request.context || `User: ${request.text}`].filter(Boolean).join(`
+`));
+    }
+  }
+
+  // canonical:frontend/src/renderer/src/lib/taskSurface.ts
+  var activeStatuses = new Set(["in_progress", "in-progress", "running"]);
+  var completedStatuses = new Set(["completed", "complete"]);
+
+  // canonical:frontend/src/renderer/src/lib/sessionEvents.ts
   function sessionEventCoalesceKey(event) {
     return event.projection_key ?? "";
   }
@@ -737,7 +719,7 @@
     return (Number.isNaN(timeA) ? 0 : timeA) - (Number.isNaN(timeB) ? 0 : timeB) || seqA - seqB;
   }
 
-  // jaz/Features/Voice/Web/transcript.js
+  // canonical:frontend/src/renderer/src/lib/voice/transcript.ts
   function voiceThreadEvents(snapshot) {
     return coalesceSessionEvents(snapshot.events.filter((event) => event.session_id === snapshot.session.id && (!event.acp?.id || event.acp.id === snapshot.session.id)));
   }
@@ -757,9 +739,8 @@ ${[...tools.values()].slice(-8).map((tool) => `${(tool.title || tool.kind || "to
   function voiceChatContext(snapshot, activeCallId) {
     const session = snapshot.session;
     const events = voiceThreadEvents(snapshot);
-    const bot = session.source_type === "bot";
     const entries = [
-      ...snapshot.messages.filter((message) => message.role === "user" || !bot && message.role === "assistant").map((message) => ({ role: message.role, text: message.content, at: message.created_at })),
+      ...snapshot.messages.filter((message) => message.role === "user" || message.role === "assistant").map((message) => ({ role: message.role, text: message.content, at: message.created_at })),
       ...voiceReplies(snapshot, events).map(({ event, text }) => ({ role: "assistant", text, at: event.at })),
       ...events.filter((event) => event.voice && event.voice.call_id !== activeCallId).map((event) => ({ role: event.voice.role, text: event.voice.text, at: event.voice.at }))
     ].sort((a, b) => Date.parse(a.at) - Date.parse(b.at)).slice(-12);
@@ -786,11 +767,8 @@ ${[...tools.values()].slice(-8).map((tool) => `${(tool.title || tool.kind || "to
 `).slice(0, 16000);
   }
 
-  // jaz/Features/Voice/Web/delegation.js
+  // canonical:frontend/src/renderer/src/lib/voice/delegation.ts
   function voiceAgentRunning(snapshot) {
-    if (snapshot.session.status === "interrupted") {
-      return false;
-    }
     return snapshot.session.status === "running" || ["running", "starting"].includes(snapshot.acp_state ?? "");
   }
   function voiceTaskWindow(user, snapshot) {
@@ -799,12 +777,15 @@ ${[...tools.values()].slice(-8).map((tool) => `${(tool.title || tool.kind || "to
     const events = voiceThreadEvents(snapshot).filter((event) => Date.parse(event.at) >= Date.parse(user.created_at) && (!nextUser || Date.parse(event.at) < Date.parse(nextUser.created_at)));
     return { after, nextUser, events };
   }
-  function voiceReplyChunks(task, snapshot, completed) {
+  function voiceTaskActivity(task, snapshot) {
+    const latest = task.user && voiceTaskWindow(task.user, snapshot).events.findLast((event) => ["acp_thought", "acp_message", "acp_tool"].includes(event.type));
+    return latest?.type === "acp_thought" ? "thinking" : "working";
+  }
+  function voiceReplyChunks(task, snapshot) {
     const replies = task.user ? voiceReplies(snapshot, voiceTaskWindow(task.user, snapshot).events) : [];
-    const whole = snapshot.session.source_type === "bot";
     const output = task.output ??= new Map;
     const chunks = [];
-    for (const [index, { event: reply, text }] of replies.entries()) {
+    for (const { event: reply, text } of replies) {
       const key = reply.projection_key || reply.acp?.text_run_id || String(reply.seq);
       const sent = output.get(key) ?? "";
       if (!sent && (reply.seq ?? 0) < (task.outputSeq ?? 0)) {
@@ -813,18 +794,10 @@ ${[...tools.values()].slice(-8).map((tool) => `${(tool.title || tool.kind || "to
       if (text === sent) {
         continue;
       }
-      const boundary = completed || whole || index < replies.length - 1 ? text.length : [...text.matchAll(/[.!?。！？](?=\s)|\n/g)].at(-1)?.index;
-      if (boundary === undefined) {
-        continue;
-      }
-      const available = text.slice(0, boundary === text.length ? boundary : boundary + 1);
-      if (available.length <= sent.length && text.startsWith(sent)) {
-        continue;
-      }
-      const delta = available.startsWith(sent) ? available.slice(sent.length) : `Updated agent reply: ${available}`;
+      const delta = text.startsWith(sent) ? text.slice(sent.length) : `Updated agent reply: ${text}`;
       if (delta.trim()) {
         chunks.push({ text: delta, seq: reply.seq });
-        output.set(key, available);
+        output.set(key, text);
         task.outputSeq = Math.max(task.outputSeq ?? 0, reply.seq ?? 0);
       }
     }
@@ -847,11 +820,10 @@ ${[...tools.values()].slice(-8).map((tool) => `${(tool.title || tool.kind || "to
     if (nextUser && !terminal)
       return { state: "superseded", text: "The agent is handling a newer instruction in the thread." };
     const permission = snapshot.acp_permissions?.find((permission2) => permission2.status === "pending");
-    if (permission?.questions?.length && !nextUser) {
+    if (permission?.questions?.length && !nextUser)
       return { state: "waiting", text: `Waiting for the user's answer: ${permission.questions.map((question) => question.question).join(`
 `)}
 Pending question: ${JSON.stringify({ request_id: permission.id, questions: permission.questions })}` };
-    }
     if (permission && !nextUser)
       return { state: "approval", text: `The agent needs your approval in the chat: ${permission.title || "review the pending request"}.` };
     if (!voiceAgentRunning(snapshot) || terminal) {
@@ -866,14 +838,13 @@ Pending question: ${JSON.stringify({ request_id: permission.id, questions: permi
         return { state: "completed", text: answer };
       return { state: "completed", text: "The agent finished without a written answer. Check the chat for its tool results." };
     }
-    const lastTool = snapshot.acp_tool_calls?.at(-1);
-    return { state: "running", text: lastTool?.title ? `The agent is working: ${lastTool.title}` : "The agent is working on the request." };
+    return { state: "running", text: "The agent is working on the request." };
   }
   function taskFinished(update) {
     return ["completed", "failed", "cancelled", "superseded"].includes(update.state);
   }
 
-  // jaz/Features/Voice/Web/question.js
+  // canonical:frontend/src/renderer/src/lib/voice/question.ts
   function voiceQuestion(snapshot) {
     const events = voiceThreadEvents(snapshot);
     const asked = events.findLast((event) => event.type === "permission_request" && event.permission?.questions?.length);
@@ -903,7 +874,7 @@ Pending question: ${JSON.stringify({ request_id: permission.id, questions: permi
     };
   }
 
-  // jaz/Features/Voice/Web/taskStream.js
+  // canonical:frontend/src/renderer/src/lib/voice/taskStream.ts
   class VoiceTaskStream {
     source;
     callId;
@@ -918,7 +889,9 @@ Pending question: ${JSON.stringify({ request_id: permission.id, questions: permi
     stopped = false;
     lastContext = "";
     lastTools = "";
+    status;
     retry;
+    outputTimer;
     constructor(source, callId, append, onState) {
       this.source = source;
       this.callId = callId;
@@ -948,18 +921,27 @@ Pending question: ${JSON.stringify({ request_id: permission.id, questions: permi
           return;
         }
         this.apply(this.snapshot, event);
-        this.deliver(this.tasks.filter((task) => task.user));
+        if (event.type === "acp_message") {
+          this.publish();
+          this.outputTimer ??= setTimeout(() => {
+            this.outputTimer = undefined;
+            this.deliver(this.tasks.filter((task) => task.user));
+          }, 200);
+        } else {
+          this.deliver(this.tasks.filter((task) => task.user));
+        }
       }, (connected) => {
         if (connected) {
           this.refresh();
         } else if (!this.stopped) {
-          this.onState(this.tasks.length > 0, "Reconnecting to agent updates…");
+          this.publish("Reconnecting to agent updates…");
         }
       });
     }
     follow(task) {
       this.completedTask = undefined;
       this.tasks.push(task);
+      this.publish();
       this.refresh();
     }
     question() {
@@ -996,10 +978,9 @@ Pending question: ${JSON.stringify({ request_id: permission.id, questions: permi
           }
           this.snapshot = snapshot;
           this.deliver(following.filter((task) => this.tasks.includes(task)));
-          this.onState(this.tasks.length > 0, "");
         } catch (error) {
           if (!this.stopped) {
-            this.onState(this.tasks.length > 0, `Couldn't follow agent work: ${error.message}`);
+            this.publish(`Couldn't follow agent work: ${error.message}`);
             this.retry = setTimeout(() => void this.refresh(), 1000);
           }
         }
@@ -1031,7 +1012,7 @@ Pending question: ${JSON.stringify({ request_id: permission.id, questions: permi
       for (const task of [...tasks]) {
         const update = voiceTaskUpdate(task, snapshot);
         const finished = taskFinished(update);
-        const chunks = update.state === "failed" || update.state === "cancelled" ? [] : voiceReplyChunks(task, snapshot, update.state === "completed");
+        const chunks = !finished || update.state === "completed" ? voiceReplyChunks(task, snapshot) : [];
         for (const chunk of chunks) {
           this.append(chunk.text, true, task.delegationId, chunk.seq);
         }
@@ -1048,7 +1029,6 @@ Pending question: ${JSON.stringify({ request_id: permission.id, questions: permi
             this.completedTask = task;
           }
           this.tasks.splice(this.tasks.indexOf(task), 1);
-          this.onState(this.tasks.length > 0, "");
         }
       }
       if (!this.tasks.length && snapshot.session.source_type === "bot" && this.completedTask) {
@@ -1056,6 +1036,7 @@ Pending question: ${JSON.stringify({ request_id: permission.id, questions: permi
           this.append(chunk.text, true, this.completedTask.delegationId, chunk.seq);
         }
       }
+      this.publish();
       if (!this.tasks.length && !voiceAgentRunning(snapshot)) {
         const context = voiceChatContext(snapshot, this.callId);
         if (context !== this.lastContext) {
@@ -1064,29 +1045,34 @@ Pending question: ${JSON.stringify({ request_id: permission.id, questions: permi
         }
       }
     }
+    publish(error = "") {
+      const task = this.tasks.at(-1);
+      const activity = task ? voiceTaskActivity(task, this.snapshot) : null;
+      if (activity !== this.status?.activity || error !== this.status?.error) {
+        this.status = { activity, error };
+        this.onState(activity, error);
+      }
+    }
     stop() {
       this.stopped = true;
       this.stopEvents();
       clearTimeout(this.retry);
+      clearTimeout(this.outputTimer);
     }
   }
 
-  // jaz/Features/Voice/Web/recorder.js
+  // canonical:frontend/src/renderer/src/lib/voice/recorder.ts
   class VoiceRecorder {
     callId = crypto.randomUUID();
+    lines = [];
     active = new Map;
     lastRole = "";
     pending = [];
     delivered = new Set;
     acceptText(text) {
-      const message = {
-        id: crypto.randomUUID(),
-        call_id: this.callId,
-        role: "user",
-        text,
-        at: new Date().toISOString()
-      };
+      const message = { id: crypto.randomUUID(), call_id: this.callId, role: "user", text, at: new Date().toISOString() };
       this.pending.push({ id: message.id, role: message.role, text });
+      this.lines = [...this.lines, message].slice(-20);
       return message;
     }
     accept(event) {
@@ -1104,11 +1090,11 @@ Pending question: ${JSON.stringify({ request_id: permission.id, questions: permi
       };
       if (event.type === "transcript_done") {
         this.active.delete(event.role);
-        const index = this.pending.findIndex((turn) => turn.id === message.id);
+        const index2 = this.pending.findIndex((turn) => turn.id === message.id);
         if (!this.delivered.has(message.id)) {
           const final = { id: message.id, role: message.role, text: message.text };
           this.pending = this.pending.filter((turn) => turn.id !== message.id);
-          this.pending.splice(index < 0 ? this.pending.length : index, 0, final);
+          this.pending.splice(index2 < 0 ? this.pending.length : index2, 0, final);
         }
         this.delivered.delete(message.id);
       } else {
@@ -1118,7 +1104,12 @@ Pending question: ${JSON.stringify({ request_id: permission.id, questions: permi
         }
         this.pending.push({ id: message.id, role: event.role, text: event.text, at: event.at });
       }
-      return message.text.trim() ? message : undefined;
+      if (!message.text.trim()) {
+        return;
+      }
+      const index = this.lines.findIndex((line) => line.id === message.id);
+      this.lines = index < 0 ? [...this.lines, message].slice(-20) : this.lines.with(index, message);
+      return message;
     }
     request(delegation) {
       const included = this.pending.filter((turn) => delegation.at === undefined || turn.at === undefined || turn.at <= delegation.at);
@@ -1147,75 +1138,7 @@ Pending question: ${JSON.stringify({ request_id: permission.id, questions: permi
     }
   }
 
-  // jaz/Features/Voice/Web/admission.js
-  class VoiceAdmission {
-    recorder;
-    question;
-    submit;
-    turns = new Map;
-    consumed = new Set;
-    activeId;
-    constructor(recorder, question, submit) {
-      this.recorder = recorder;
-      this.question = question;
-      this.submit = submit;
-    }
-    begin(id) {
-      this.activeId = id;
-      return this.capture(id);
-    }
-    capture(id) {
-      let turn = this.turns.get(id);
-      if (!turn) {
-        const question = this.question();
-        turn = { task: { id, callId: this.recorder.callId }, question: question && !this.consumed.has(question.id) ? question : undefined };
-        this.turns.set(id, turn);
-      }
-      return turn;
-    }
-    transcript(event, messageId) {
-      if (event.role !== "user") {
-        return;
-      }
-      const id = event.userTurnId ?? this.activeId ?? messageId;
-      const turn = this.capture(id);
-      if (event.type === "transcript_done") {
-        turn.final = event.text;
-        this.admit(turn);
-        if (this.activeId === id) {
-          this.activeId = undefined;
-        }
-      }
-    }
-    delegate(event, providerDelegation = true) {
-      const turn = this.capture(event.userTurnId ?? event.id);
-      if (providerDelegation) {
-        turn.task.delegationId ??= event.id;
-      }
-      turn.delegation = event;
-      this.admit(turn);
-    }
-    accepted(id) {
-      const question = this.turns.get(id)?.question;
-      if (question) {
-        this.consumed.add(question.id);
-      }
-    }
-    admit(turn) {
-      if (turn.submitted || !turn.question && !turn.delegation || turn.question && turn.final === undefined && (!turn.delegation || turn.delegation.turnBased)) {
-        return;
-      }
-      const request2 = this.recorder.request({ ...turn.delegation, type: "delegation", id: turn.task.id, ...turn.question && turn.final !== undefined ? { text: turn.final } : {} });
-      if (!request2) {
-        return;
-      }
-      turn.submitted = true;
-      this.submit(turn.task, request2.text, [turn.question?.text, request2.context || `User: ${request2.text}`].filter(Boolean).join(`
-`));
-    }
-  }
-
-  // jaz/Features/Voice/Web/writer.js
+  // canonical:frontend/src/renderer/src/lib/voice/writer.ts
   class VoiceTranscriptWriter {
     save;
     changed;
@@ -1282,28 +1205,40 @@ Pending question: ${JSON.stringify({ request_id: permission.id, questions: permi
     }
   }
 
-  // jaz/Features/Voice/Web/session.js
-  var initialVoiceState = { phase: "off", muted: false, speakerMuted: false, working: false, error: "", analyser: null };
+  // canonical:frontend/src/renderer/src/lib/voice/session.ts
+  var initialVoiceState = { phase: "off", muted: false, speakerMuted: false, activity: null, error: "", transcript: [], analyser: null, outputAnalyser: null };
 
   class VoiceSession {
     sessionId;
     onState;
+    refresh;
+    host;
     state = initialVoiceState;
     connection;
-    diagnostics = new VoiceTranscriptWriter(saveVoiceDiagnostics, () => {});
     stop = () => {};
+    writer;
+    diagnostics;
     sendText = () => false;
     get phase() {
       return this.state.phase;
     }
-    constructor(sessionId, onState, settings) {
+    constructor(sessionId, onState, refresh, host) {
       this.sessionId = sessionId;
       this.onState = onState;
-      this.settings = settings;
+      this.refresh = refresh;
+      this.host = host;
+      this.diagnostics = new VoiceTranscriptWriter((records) => host.saveDiagnostics(sessionId, records), () => {});
+      if (!host.transcript) {
+        const save = host.saveTranscript;
+        this.writer = new VoiceTranscriptWriter((messages) => save(sessionId, messages), () => {
+          this.update({});
+          this.refresh();
+        });
+      }
     }
     update(change) {
       this.state = { ...this.state, ...change };
-      this.onState(this.state);
+      this.onState({ ...this.state, error: [this.state.error, this.writer?.error].filter(Boolean).join(" ") });
     }
     start = () => {
       this.stop();
@@ -1314,17 +1249,17 @@ Pending question: ${JSON.stringify({ request_id: permission.id, questions: permi
       const started = performance.now();
       const trace = (stage, detail) => this.diagnostics.append({ id: crypto.randomUUID(), call_id: recorder.callId, stage, at: new Date().toISOString(), elapsed_ms: performance.now() - started, ...detail });
       const transcripts = new Set;
-      const append = (text, speak, id, sourceSeq) => connection.append(text, speak, id, sourceSeq);
       let submit = Promise.resolve();
       let followError = "";
       const stream = new VoiceTaskStream({
-        read: () => getSessionMessagesPage(this.sessionId, { turns: 32 }, abort.signal),
-        subscribe: (after, onEvent, onConnection) => openSessionEvents(this.sessionId, after, onEvent, onConnection)
-      }, recorder.callId, append, (working, error) => {
-        this.update({ working, ...error || this.state.error === followError ? { error } : {} });
+        read: () => this.host.readSession(this.sessionId, abort.signal),
+        subscribe: (after, onEvent, onConnection) => this.host.subscribeSession(this.sessionId, after, onEvent, onConnection)
+      }, recorder.callId, (text, speak, id, sourceSeq) => connection.append(text, speak, id, sourceSeq), (activity, error) => {
+        this.update({ activity, ...error || this.state.error === followError ? { error } : {} });
         followError = error;
       });
       this.stop = () => {
+        this.writer?.flush();
         this.diagnostics.flush();
         abort.abort();
         stream.stop();
@@ -1339,7 +1274,7 @@ Pending question: ${JSON.stringify({ request_id: permission.id, questions: permi
           const contexts = [{ type: "voice", id: task.callId, request_id: task.id, text: context }];
           for (let attempt = 0;; attempt++) {
             try {
-              await sendVoiceTask(this.sessionId, text, contexts, abort.signal);
+              await this.host.sendTask(this.sessionId, text, contexts, abort.signal);
               break;
             } catch (error) {
               if (attempt || abort.signal.aborted || error instanceof Error && "status" in error && Number(error.status) < 500) {
@@ -1352,14 +1287,15 @@ Pending question: ${JSON.stringify({ request_id: permission.id, questions: permi
           if (abort.signal.aborted) {
             return;
           }
-          this.update({ error: "", working: true });
-          append(`Agent request accepted: ${JSON.stringify({ request: text, status: "admitted" })}`, false, task.delegationId);
+          this.update({ error: "" });
+          connection.append(`Agent request accepted: ${JSON.stringify({ request: text, status: "admitted" })}`, false, task.delegationId);
           stream.follow(task);
+          this.refresh();
         }).catch((error) => {
           if (abort.signal.aborted) {
             return;
           }
-          append(`Could not confirm agent input: ${error.message}`, true, task.delegationId);
+          connection.append(`Could not confirm agent input: ${error.message}`, true, task.delegationId);
           this.update({ error: error.message });
         });
       });
@@ -1368,13 +1304,13 @@ Pending question: ${JSON.stringify({ request_id: permission.id, questions: permi
           return false;
         }
         const message = recorder.acceptText(text.trim());
-        if (message) {
-          post({ type: "transcript", value: message, final: true });
-        }
+        this.host.transcript?.(message, true);
+        this.writer?.append(message, true);
+        this.update({ transcript: recorder.lines });
         const id = crypto.randomUUID();
         admission.begin(id);
-        admission.transcript({ type: "transcript_done", role: "user", text: text.trim(), userTurnId: id }, message.id);
-        admission.delegate({ type: "delegation", id, userTurnId: id, text: text.trim() }, false);
+        admission.transcript({ type: "transcript_done", role: "user", text: message.text, userTurnId: id }, message.id);
+        admission.delegate({ type: "delegation", id, userTurnId: id, text: message.text }, false);
         return true;
       };
       let connection;
@@ -1402,7 +1338,9 @@ Pending question: ${JSON.stringify({ request_id: permission.id, questions: permi
                 trace("transcript_final", { event_id: message.id, detail: message.role });
               }
               admission.transcript(event, message.id);
-              post({ type: "transcript", value: message, final: event.type === "transcript_done" });
+              this.host.transcript?.(message, event.type === "transcript_done");
+              this.writer?.append(message, event.type === "transcript_done");
+              this.update({ transcript: recorder.lines });
             }
           }
           if (abort.signal.aborted) {
@@ -1410,28 +1348,29 @@ Pending question: ${JSON.stringify({ request_id: permission.id, questions: permi
           }
           switch (event.type) {
             case "ready": {
-              this.update({ phase: "listening", analyser: connection.analyser });
+              this.update({ phase: "listening", analyser: connection.analyser, outputAnalyser: connection.outputAnalyser });
               stream.start();
               break;
             }
             case "turn_started":
-              if (event.role === "user")
+              if (event.role === "user") {
                 admission.begin(event.userTurnId);
+              }
               break;
             case "delegation":
               admission.delegate(event);
               break;
           }
-        }, trace, this.settings);
+        }, trace, this.host);
         this.connection = connection;
-        connection.start(() => stream.context()).catch((error) => {
+        connection.start(this.sessionId, () => stream.context()).catch((error) => {
           if (abort.signal.aborted) {
             return;
           }
           connection.dispose();
           this.connection = undefined;
           this.stop();
-          this.update({ phase: "error", analyser: null, error: error.message });
+          this.update({ ...initialVoiceState, phase: "error", error: error.message });
         });
       } catch (error) {
         this.stop();
@@ -1471,33 +1410,130 @@ Pending question: ${JSON.stringify({ request_id: permission.id, questions: permi
     }
   }
 
+  // jaz/Features/Voice/Web/bridge.js
+  var requests = new Map;
+  var subscriptions = new Map;
+  var claudeEvents = new Set;
+  function post(message) {
+    window.webkit.messageHandlers.liveVoice.postMessage(message);
+  }
+  function request(operation, body, signal) {
+    if (signal?.aborted) {
+      return Promise.reject(new DOMException("Voice ended", "AbortError"));
+    }
+    const id = crypto.randomUUID();
+    return new Promise((resolve, reject) => {
+      const abort = () => {
+        requests.delete(id);
+        post({ type: "cancel", id });
+        reject(new DOMException("Voice ended", "AbortError"));
+      };
+      requests.set(id, { resolve, reject, cleanup: () => signal?.removeEventListener("abort", abort) });
+      signal?.addEventListener("abort", abort, { once: true });
+      post({ type: "request", id, operation, body });
+    });
+  }
+  function receive(message) {
+    if (message.type === "claude_event") {
+      for (const listener of claudeEvents) {
+        listener(message.id, message.data);
+      }
+      return;
+    }
+    if (message.type === "response") {
+      const pending = requests.get(message.id);
+      if (!pending) {
+        return;
+      }
+      requests.delete(message.id);
+      pending.cleanup();
+      if (message.error) {
+        const error = new Error(message.error);
+        error.status = message.status;
+        pending.reject(error);
+      } else {
+        pending.resolve(message.value);
+      }
+      return;
+    }
+    const subscription = subscriptions.get(message.id);
+    if (message.type === "event") {
+      subscription?.onEvent(message.value);
+    } else if (message.type === "connection") {
+      subscription?.onConnection(message.connected);
+    }
+  }
+  function nativeVoiceHost() {
+    return {
+      getSettings: (signal) => request("settings", null, signal),
+      connect: (_sessionID, sdp, context, signal) => request("connect", { sdp, context }, signal),
+      readSession: (_sessionID, signal) => request("snapshot", null, signal),
+      sendTask: (_sessionID, message, contexts, signal) => request("input", { message, contexts }, signal),
+      saveDiagnostics: (_sessionID, records) => request("diagnostics", records),
+      transcript: (message, final) => post({ type: "transcript", value: message, final }),
+      subscribeSession(_sessionID, after, onEvent, onConnection) {
+        const id = crypto.randomUUID();
+        subscriptions.set(id, { onEvent, onConnection });
+        post({ type: "subscribe", id, after });
+        return () => {
+          subscriptions.delete(id);
+          post({ type: "unsubscribe", id });
+        };
+      },
+      async requestMicrophone() {
+        try {
+          return await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+        } catch (error) {
+          if (error.name === "NotAllowedError") {
+            throw new Error("Allow Jaz to use the microphone in iPhone Settings, then try again.");
+          }
+          throw error;
+        }
+      },
+      claude: {
+        start: (id, options, setup) => request("claude", { type: "start", id, options: { sdp: options.sdp, context: setup.context } }, setup.signal),
+        send: (id, data) => request("claude", { type: "send", id, data }),
+        result: (id, toolUseId, text, isError) => request("claude", { type: "result", id, toolUseId, text, isError }),
+        close: (id) => request("claude", { type: "close", id }),
+        onEvent(listener) {
+          claudeEvents.add(listener);
+          return () => claudeEvents.delete(listener);
+        }
+      }
+    };
+  }
+
   // jaz/Features/Voice/Web/main.js
   var session;
   var meter;
-  var analyser;
+  var analysers = [];
   var levels = new Uint8Array(256);
   function update(state) {
-    analyser = state.analyser;
-    const { analyser: _analyser, ...status } = state;
-    post({ type: "state", value: status });
+    const { analyser, outputAnalyser, transcript: _transcript, ...status } = state;
+    analysers = [analyser, outputAnalyser].filter(Boolean);
+    post({ type: "state", value: { ...status, working: state.activity !== null } });
     clearInterval(meter);
-    if (analyser) {
+    if (analysers.length) {
       meter = setInterval(() => {
-        analyser.getByteTimeDomainData(levels);
-        let sum = 0;
-        for (const sample of levels) {
-          sum += ((sample - 128) / 128) ** 2;
+        let level = 0;
+        for (const analyser2 of analysers) {
+          analyser2.getByteTimeDomainData(levels);
+          let sum = 0;
+          for (const sample of levels) {
+            sum += ((sample - 128) / 128) ** 2;
+          }
+          level = Math.max(level, Math.sqrt(sum / levels.length) * 5);
         }
-        post({ type: "level", value: Math.min(1, Math.sqrt(sum / levels.length) * 5) });
+        post({ type: "level", value: Math.min(1, level) });
       }, 60);
     }
   }
   window.jazVoice = {
     receive,
-    command(command, value, settings) {
+    command(command, value) {
       if (command === "start") {
         session?.dispose();
-        session = new VoiceSession(value, update, settings);
+        session = new VoiceSession(value, update, () => {}, nativeVoiceHost());
         session.start();
       } else if (command === "end") {
         session?.end();

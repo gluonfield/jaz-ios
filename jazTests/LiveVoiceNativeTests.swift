@@ -492,6 +492,36 @@ final class LiveVoiceNativeTests: XCTestCase {
         XCTAssertEqual(writes.count, 3)
     }
 
+    func testSharedBundleTypedInputUsesNativeTranscriptOutboxAndAgentInput() async throws {
+        let saved = expectation(description: "Typed transcript persisted by native outbox")
+        let admitted = expectation(description: "Typed text reached agent input")
+        var message: LiveVoiceMessage?
+        var context: [String: Any]?
+        let fixture = try await scriptedVoice(inputResponse: { request in
+            let body = try JSONSerialization.jsonObject(with: VoiceURLProtocol.body(request)) as? [String: Any]
+            XCTAssertEqual(body?["message"] as? String, "Include these typed words.")
+            context = (body?["contexts"] as? [[String: Any]])?.first
+            admitted.fulfill()
+            return (200, Data())
+        }) { request in
+            message = try JSONDecoder().decode([LiveVoiceMessage].self, from: VoiceURLProtocol.body(request)).first
+            saved.fulfill()
+            return (204, Data())
+        }
+        defer {
+            fixture.session.dispose()
+            fixture.webView.removeFromSuperview()
+            fixture.window.isHidden = true
+        }
+        let accepted = await fixture.session.sendText("  Include these typed words.  ")
+        XCTAssertTrue(accepted)
+        await fulfillment(of: [saved, admitted], timeout: 3)
+        XCTAssertEqual(message?.text, "Include these typed words.")
+        XCTAssertEqual(context?["type"] as? String, "voice")
+        XCTAssertEqual(context?["id"] as? String, message?.callID)
+        XCTAssertEqual(fixture.session.messages.last?.id, message?.id)
+    }
+
     func testNativeTranscriptRetryContinuesAfterScreenDisposal() async throws {
         var writes = 0
         let saved = expectation(description: "transcript recovered after dismissal")
@@ -576,6 +606,7 @@ final class LiveVoiceNativeTests: XCTestCase {
 
     private func scriptedVoice(
         startNatively: Bool = false,
+        inputResponse: ((URLRequest) async throws -> (Int, Data))? = nil,
         transcriptResponse: @escaping (URLRequest) async throws -> (Int, Data)
     ) async throws -> (session: LiveVoiceSession, webView: WKWebView, window: UIWindow) {
         let configuration = URLSessionConfiguration.ephemeral
@@ -589,6 +620,9 @@ final class LiveVoiceNativeTests: XCTestCase {
             if request.url?.path.hasSuffix("/voice/transcript") == true {
                 XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer fixture")
                 return try await transcriptResponse(request)
+            }
+            if request.url?.path.hasSuffix("/agent/input") == true, let inputResponse {
+                return try await inputResponse(request)
             }
             if request.url?.path.hasSuffix("/messages") == true {
                 let snapshot: [String: Any] = [

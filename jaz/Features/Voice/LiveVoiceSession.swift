@@ -280,7 +280,7 @@ final class LiveVoiceSession {
         guard loaded, wantsStart, !disposed else { return }
         wantsStart = false
         transportStarted = true
-        bridge?.command("start", value: sessionID, settings: settings)
+        bridge?.command("start", value: sessionID)
     }
 
     private func fetchSettings() async throws -> LiveVoiceSettings {
@@ -320,6 +320,14 @@ final class LiveVoiceSession {
             do {
                 let result: LiveVoiceJSON
                 switch operation {
+                case "settings":
+                    let current: LiveVoiceSettings
+                    if let settings {
+                        current = settings
+                    } else {
+                        current = try await fetchSettings()
+                    }
+                    result = try JSONDecoder().decode(LiveVoiceJSON.self, from: JSONEncoder().encode(current))
                 case "claude":
                     guard var command = body as? [String: Any],
                           let callID = command.removeValue(forKey: "id") as? String,

@@ -1,34 +1,38 @@
-import { VoiceSession } from './session.js'
-import { post, receive } from './bridge.js'
+import { VoiceSession } from 'jaz-voice-engine'
+import { nativeVoiceHost, post, receive } from './bridge.js'
 
 let session
 let meter
-let analyser
+let analysers = []
 const levels = new Uint8Array(256)
 
 function update(state) {
-  analyser = state.analyser
-  const { analyser: _analyser, ...status } = state
-  post({ type: 'state', value: status })
+  const { analyser, outputAnalyser, transcript: _transcript, ...status } = state
+  analysers = [analyser, outputAnalyser].filter(Boolean)
+  post({ type: 'state', value: { ...status, working: state.activity !== null } })
   clearInterval(meter)
-  if (analyser) {
+  if (analysers.length) {
     meter = setInterval(() => {
-      analyser.getByteTimeDomainData(levels)
-      let sum = 0
-      for (const sample of levels) {
-        sum += ((sample - 128) / 128) ** 2
+      let level = 0
+      for (const analyser of analysers) {
+        analyser.getByteTimeDomainData(levels)
+        let sum = 0
+        for (const sample of levels) {
+          sum += ((sample - 128) / 128) ** 2
+        }
+        level = Math.max(level, Math.sqrt(sum / levels.length) * 5)
       }
-      post({ type: 'level', value: Math.min(1, Math.sqrt(sum / levels.length) * 5) })
+      post({ type: 'level', value: Math.min(1, level) })
     }, 60)
   }
 }
 
 window.jazVoice = {
   receive,
-  command(command, value, settings) {
+  command(command, value) {
     if (command === 'start') {
       session?.dispose()
-      session = new VoiceSession(value, update, settings)
+      session = new VoiceSession(value, update, () => {}, nativeVoiceHost())
       session.start()
     } else if (command === 'end') {
       session?.end()
