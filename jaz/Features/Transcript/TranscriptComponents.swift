@@ -15,12 +15,7 @@ struct MessageBubble: View {
     var onArtifactPrompt: (String) -> Void = { _ in }
 
     private var text: String {
-        let blockText = message.blocks
-            .filter { $0.type == "text" }
-            .compactMap { $0.text?.trimmed }
-            .filter { !$0.isEmpty }
-            .joined(separator: "\n\n")
-        return blockText.isEmpty ? message.content : blockText
+        message.displayText
     }
 
     private var reasoning: String {

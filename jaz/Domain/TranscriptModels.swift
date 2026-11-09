@@ -60,6 +60,16 @@ struct ActivityEntry: Codable, Identifiable, Hashable, Sendable {
 }
 
 struct ChatMessage: Codable, Identifiable, Hashable, Sendable {
+    /// What the message says: its text blocks, or its content when it has none.
+    var displayText: String {
+        let blockText = blocks
+            .filter { $0.type == "text" }
+            .compactMap { $0.text?.trimmed }
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n\n")
+        return blockText.isEmpty ? content : blockText
+    }
+
     var seq: Int
     var role: String
     var content: String

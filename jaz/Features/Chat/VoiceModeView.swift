@@ -38,6 +38,7 @@ struct VoiceModeView: View {
     @Environment(SessionStore.self) private var sessions
     @Environment(SystemIntegrationStore.self) private var system
     @State private var voice: LiveVoiceSession?
+    @State private var history: [LiveVoiceChatLine] = []
     @State private var setupError = ""
     @State private var closing = false
 
@@ -49,7 +50,7 @@ struct VoiceModeView: View {
     var body: some View {
         Group {
             if let voice {
-                LiveVoiceScreen(voice: voice, bot: bot, onExit: close)
+                LiveVoiceScreen(voice: voice, bot: bot, history: history, onExit: close)
             } else {
                 ContentUnavailableView {
                     Label("Voice unavailable", systemImage: "waveform")
@@ -72,6 +73,11 @@ struct VoiceModeView: View {
             session.activity.title = bot?.name ?? conversation?.title ?? conversation?.slug ?? "Jaz"
             session.activity.kind = bot == nil ? "chat" : "bot"
             session.activity.installationID = system.currentInstallationID
+            history = LiveVoiceChatLine.history(
+                messages: sessions.details[sessionID]?.messages ?? [],
+                events: sessions.details[sessionID]?.events ?? [],
+                isBot: bot != nil
+            )
             voice = session
             session.start()
         }
@@ -99,8 +105,13 @@ struct LiveVoiceScreen: View {
     @Bindable var voice: LiveVoiceSession
     /// A bot speaks with its own face; anything else with Jaz's.
     var bot: Bot?
+    var history: [LiveVoiceChatLine] = []
     var onExit: () -> Void
 
+    @State private var chatShown = false
+    @State private var avatarPull: CGFloat = 0
+    @Namespace private var avatarSpace
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var settingsPresented = false
     @State private var draft = ""
     @State private var sendingText = false
@@ -118,10 +129,12 @@ struct LiveVoiceScreen: View {
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
 
-                    if geometry.size.height < 360 {
+                    if chatShown {
+                        chatLayout
+                    } else if geometry.size.height < 360 {
                         HStack(spacing: 24) {
                             if geometry.size.height > 160 {
-                                character(size: min(geometry.size.height * 0.7, 180) * 0.8)
+                                pullableCharacter(size: min(geometry.size.height * 0.7, 180) * 0.8)
                             }
                             statusPanel
                                 .frame(maxWidth: 360)
@@ -131,7 +144,7 @@ struct LiveVoiceScreen: View {
                     } else {
                         VStack(spacing: 24) {
                             Spacer(minLength: 8)
-                            character(size: min(geometry.size.width * 0.56, 320) * 0.8)
+                            pullableCharacter(size: min(geometry.size.width * 0.56, 320) * 0.8)
                             statusPanel
                                 .frame(maxWidth: 360)
                                 .frame(maxHeight: min(geometry.size.height * 0.32, 200))
@@ -167,6 +180,84 @@ struct LiveVoiceScreen: View {
             }
         }
         .tint(.white)
+    }
+
+    /// The chat above, the live text between it and the composer.
+    private var chatLayout: some View {
+        VStack(spacing: 0) {
+            LiveVoiceChatLog(lines: chatLines)
+            HStack(spacing: 12) {
+                pullableCharacter(size: 44)
+                statusPanel
+                    .frame(maxHeight: 96)
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 8)
+        }
+        .transition(.opacity)
+    }
+
+    /// The response being spoken stays in the live text until the next one.
+    private var chatLines: [LiveVoiceChatLine] {
+        let spoken = captionedResponse?.id
+        return history + voice.messages.filter { $0.id != spoken }.map {
+            LiveVoiceChatLine(id: $0.id, isUser: $0.role == "user", text: $0.text)
+        }
+    }
+
+    private var captionedResponse: LiveVoiceMessage? {
+        guard status == nil,
+              let response = voice.messages.last(where: { $0.role == "assistant" }),
+              !response.text.trimmed.isEmpty
+        else { return nil }
+        return response
+    }
+
+    private func pullableCharacter(size: CGFloat) -> some View {
+        character(size: size)
+            .overlay(alignment: .top) {
+                if !chatShown {
+                    Capsule()
+                        .fill(.white.opacity(0.25))
+                        .frame(width: 36, height: 4)
+                        .offset(y: -20)
+                        .accessibilityHidden(true)
+                }
+            }
+            .matchedGeometryEffect(id: "avatar", in: avatarSpace)
+            .offset(y: avatarPull)
+            .contentShape(Rectangle())
+            .onTapGesture(perform: toggleChat)
+            .gesture(avatarDrag)
+            .accessibilityAction(named: chatShown ? "Hide chat" : "Show chat", toggleChat)
+    }
+
+    private var avatarDrag: some Gesture {
+        DragGesture(minimumDistance: 8)
+            .onChanged { value in
+                let distance = value.translation.height
+                avatarPull = (chatShown ? min(0, distance) : max(0, distance)) * 0.5
+            }
+            .onEnded { value in
+                let distance = value.predictedEndTranslation.height
+                let toggles = chatShown ? distance < -80 : distance > 120
+                withAnimation(chatAnimation) {
+                    avatarPull = 0
+                    if toggles {
+                        chatShown.toggle()
+                    }
+                }
+            }
+    }
+
+    private var chatAnimation: Animation? {
+        reduceMotion ? nil : .smooth(duration: 0.32)
+    }
+
+    private func toggleChat() {
+        withAnimation(chatAnimation) {
+            chatShown.toggle()
+        }
     }
 
     private var status: String? {
@@ -223,7 +314,7 @@ struct LiveVoiceScreen: View {
     }
 
     private var statusView: some View {
-        VStack(spacing: 12) {
+        VStack(alignment: chatShown ? .leading : .center, spacing: 12) {
             if let status {
                 Text(status)
                     .font(.system(size: 14))
@@ -234,11 +325,11 @@ struct LiveVoiceScreen: View {
                     )
                     .contentTransition(.opacity)
                     .accessibilityAddTraits(.updatesFrequently)
-            } else if let response = voice.messages.last(where: { $0.role == "assistant" }), !response.text.trimmed.isEmpty {
+            } else if let response = captionedResponse {
                 Text(response.text)
                     .font(.system(size: responseTextSize))
                     .foregroundStyle(.white.opacity(0.9))
-                    .multilineTextAlignment(.center)
+                    .multilineTextAlignment(chatShown ? .leading : .center)
                     .textSelection(.enabled)
                     .accessibilityIdentifier("voice-response-caption")
                     .accessibilityAddTraits(.updatesFrequently)
@@ -270,7 +361,7 @@ struct LiveVoiceScreen: View {
                 .font(.system(size: 13))
             }
         }
-        .frame(maxWidth: .infinity, minHeight: 40)
+        .frame(maxWidth: .infinity, minHeight: 40, alignment: chatShown ? .leading : .center)
     }
 
     private var controls: some View {
