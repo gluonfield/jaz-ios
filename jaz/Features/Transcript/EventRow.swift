@@ -104,6 +104,7 @@ struct EventRow: View {
             BoundedMarkdownText(
                 text: content,
                 findHighlight: findHighlight,
+                documentCards: true,
                 onOpenFileReference: onOpenFileReference,
                 onOpenWebURL: onOpenWebURL
             )
@@ -268,6 +269,7 @@ private struct ChildAgentMessage: View {
             BoundedMarkdownText(
                 text: content,
                 findHighlight: findHighlight,
+                documentCards: true,
                 onOpenFileReference: onOpenFileReference,
                 onOpenWebURL: onOpenWebURL
             )

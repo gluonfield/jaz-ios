@@ -9,7 +9,8 @@ struct MarkdownInlineContent {
         fontSize: CGFloat,
         weight: Font.Weight,
         foreground: Color,
-        findHighlight: TextFindHighlight?
+        findHighlight: TextFindHighlight?,
+        baseURL: URL? = nil
     ) -> MarkdownInlineContent {
         var containsMath = false
         var highlightCursor = MarkdownInlineHighlightCursor(findHighlight: findHighlight)
@@ -20,6 +21,7 @@ struct MarkdownInlineContent {
                 fontSize: fontSize,
                 weight: weight,
                 foreground: foreground,
+                baseURL: baseURL,
                 highlightCursor: &highlightCursor,
                 containsMath: &containsMath
             ))
@@ -32,6 +34,7 @@ struct MarkdownInlineContent {
         fontSize: CGFloat,
         weight: Font.Weight,
         foreground: Color,
+        baseURL: URL?,
         highlightCursor: inout MarkdownInlineHighlightCursor,
         containsMath: inout Bool
     ) -> [MarkdownInlineFlowRun] {
@@ -78,7 +81,8 @@ struct MarkdownInlineContent {
                         inline.text,
                         fontSize: fontSize,
                         weight: weight,
-                        foreground: foreground
+                        foreground: foreground,
+                        baseURL: baseURL
                     )
                     highlightCursor.apply(to: &attributed)
                     appendText(attributed)

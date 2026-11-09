@@ -44,10 +44,8 @@ struct ChatView: View {
     @State private var queueContext = UUID()
     @State private var archivedActionError: String?
     @State private var restoringArchived = false
-    @State private var showContext = false
+    @State private var contentDestination: ThreadContentDestination?
     @State private var showTokenUsage = false
-    @State private var contextFileReference: FileReference?
-    @State private var contextPreviewURL: URL?
     @State private var transcriptNearBottom = true
     @State private var transcriptScrollPosition = ScrollPosition(idType: String.self)
     @State private var transcriptScrollPolicy = TranscriptScrollPolicy()
@@ -134,10 +132,9 @@ struct ChatView: View {
                     findOpen: findOpen,
                     onNewChat: { navigation.showNewChat() },
                     onFind: toggleFind,
-                    onShowContext: {
-                        contextFileReference = nil
-                        showContext = true
-                    },
+                    onShowOverview: { contentDestination = .overview },
+                    onShowFiles: { contentDestination = .files },
+                    onShowPreview: { contentDestination = .preview(nil) },
                     onShowTokenUsage: { showTokenUsage = true }
                 )
             }
@@ -156,9 +153,7 @@ struct ChatView: View {
             queueError = nil
             archivedActionError = nil
             restoringArchived = false
-            showContext = false
-            contextFileReference = nil
-            contextPreviewURL = nil
+            contentDestination = nil
             transcriptNearBottom = true
             transcriptScrollPosition = ScrollPosition(idType: String.self)
             transcriptScrollPolicy.reset()
@@ -168,13 +163,9 @@ struct ChatView: View {
             highlightedMessageToken = nil
             historyPrependAnchor = nil
         }
-        .sheet(isPresented: $showContext) {
-            ThreadContextView(
-                sessionID: sessionID,
-                initialFileReference: contextFileReference,
-                initialPreviewURL: contextPreviewURL
-            )
-                .presentationDetents([.medium, .large])
+        .sheet(item: $contentDestination) { destination in
+            ThreadContentSheet(sessionID: sessionID, destination: destination)
+                .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showTokenUsage) {
@@ -1232,9 +1223,7 @@ struct ChatView: View {
     }
 
     private func openFileReference(_ reference: FileReference) {
-        contextFileReference = reference
-        contextPreviewURL = nil
-        showContext = true
+        contentDestination = .file(reference)
     }
 
     private func openPreviewURL(_ url: URL) {
@@ -1242,9 +1231,7 @@ struct ChatView: View {
             navigation.open(deepLink)
             return
         }
-        contextPreviewURL = url
-        contextFileReference = nil
-        showContext = true
+        contentDestination = .preview(url)
     }
 
     private func sessionErrorContext(_ session: JazSession) -> String? {

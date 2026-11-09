@@ -284,6 +284,34 @@ final class BotPanelTests: XCTestCase {
         XCTAssertTrue(rendered.contains("This task is closed"), "A completed task must not leave stale details on screen: \(rendered)")
     }
 
+    func testStoppedTaskShowsReasonAndKeepsDormantEvidence() async throws {
+        activityJSON = #"{"items":[],"owed":[{"id":44,"request":"Find a usable route","status":"stopped","next":"Checked both routes; neither supports this input. No useful retry condition is known.","opened_at":"2026-10-24T10:00:00Z","threads":[{"id":"worker","title":"Route analysis","state":"finished"}]}]}"#
+        let panel = store.panel("bot-1")
+        await panel.reload()
+        XCTAssertFalse(panel.isBusy)
+        let surfaces = [
+            AnyView(NavigationStack { BotActivityPage(panel: panel, onOpenThread: { _ in }) }),
+            AnyView(NavigationStack { BotTaskPage(panel: panel, taskID: 44, onOpenThread: { _ in }) }),
+        ]
+        for (index, surface) in surfaces.enumerated() {
+            let (window, _) = try showInWindow(surface, size: CGSize(width: 390, height: 844))
+            defer {
+                window.isHidden = true
+                window.rootViewController = nil
+            }
+            let rendered = try await renderedText(window, containing: "Stopped")
+            capture(window, name: "Stopped Task \(index) — Phone")
+            XCTAssertTrue(rendered.contains("Stopped"), rendered)
+            XCTAssertFalse(rendered.contains("Active"), rendered)
+            if index == 1 {
+                XCTAssertTrue(rendered.localizedCaseInsensitiveContains("Reason"), rendered)
+                XCTAssertTrue(rendered.contains("Checked both routes"), rendered)
+                XCTAssertTrue(rendered.contains("Route analysis"), rendered)
+                XCTAssertFalse(rendered.contains("Next Step"), rendered)
+            }
+        }
+    }
+
     private var taskActivity: String {
         #"""
         {"items":[],"owed":[

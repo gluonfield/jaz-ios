@@ -61,7 +61,7 @@ struct BotTaskPage: View {
                 }
                 .listRowBackground(JazTheme.surface)
                 if let next = task.next, !next.isEmpty {
-                    Section("Next Step") {
+                    Section(task.status == "stopped" ? "Reason" : "Next Step") {
                         Text(next)
                             .textSelection(.enabled)
                     }

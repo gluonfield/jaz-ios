@@ -34,17 +34,13 @@ final class ThreadContextStore {
     private let connection: ConnectionStore
 
     private(set) var repoInfo: [String: RepoInfo] = [:]
-    private(set) var repoChanges: [String: RepoChanges] = [:]
-    private(set) var fileDiffs: [String: RepoFilePatch] = [:]
     private(set) var sessionFiles: [String: SessionFileRead] = [:]
 
     private(set) var loadingRepo: Set<String> = []
-    private(set) var loadingDiffs: Set<String> = []
     private(set) var loadingFiles: Set<String> = []
     private(set) var repoActionBusy: [String: RepoActionKind] = [:]
 
     private(set) var repoErrors: [String: String] = [:]
-    private(set) var diffErrors: [String: String] = [:]
     private(set) var fileErrors: [String: String] = [:]
     private(set) var repoActionErrors: [String: String] = [:]
     private(set) var repoActionMessages: [String: String] = [:]
@@ -56,15 +52,11 @@ final class ThreadContextStore {
 
     func reset() {
         repoInfo = [:]
-        repoChanges = [:]
-        fileDiffs = [:]
         sessionFiles = [:]
         loadingRepo = []
-        loadingDiffs = []
         loadingFiles = []
         repoActionBusy = [:]
         repoErrors = [:]
-        diffErrors = [:]
         fileErrors = [:]
         repoActionErrors = [:]
         repoActionMessages = [:]
@@ -72,7 +64,7 @@ final class ThreadContextStore {
     }
 
     func loadRepoContext(sessionID: String, force: Bool = false) async {
-        guard force || repoInfo[sessionID] == nil || repoChanges[sessionID] == nil else { return }
+        guard force || repoInfo[sessionID] == nil else { return }
         guard let repository = connection.repository else {
             repoErrors[sessionID] = APIError.missingRepository.localizedDescription
             return
@@ -81,44 +73,13 @@ final class ThreadContextStore {
         defer { loadingRepo.remove(sessionID) }
         repoErrors[sessionID] = nil
 
-        var errors: [String] = []
         do {
             repoInfo[sessionID] = try await repository.repoInfo(sessionID: sessionID)
         } catch {
             if repoInfo[sessionID] == nil {
                 repoInfo[sessionID] = RepoInfo(git: false)
             }
-            errors.append(error.localizedDescription)
-        }
-
-        do {
-            repoChanges[sessionID] = try await repository.repoChanges(sessionID: sessionID)
-        } catch {
-            if repoChanges[sessionID] == nil {
-                repoChanges[sessionID] = RepoChanges(base: nil, files: [], totalAdded: 0, totalDeleted: 0)
-            }
-            errors.append(error.localizedDescription)
-        }
-
-        if !errors.isEmpty {
-            repoErrors[sessionID] = errors.joined(separator: "\n")
-        }
-    }
-
-    func loadDiff(sessionID: String, file: RepoFileChange, base: String?, force: Bool = false) async {
-        let key = diffKey(sessionID: sessionID, file: file, base: base)
-        guard force || fileDiffs[key] == nil else { return }
-        guard let repository = connection.repository else {
-            diffErrors[key] = APIError.missingRepository.localizedDescription
-            return
-        }
-        loadingDiffs.insert(key)
-        defer { loadingDiffs.remove(key) }
-        diffErrors[key] = nil
-        do {
-            fileDiffs[key] = try await repository.repoFileDiff(sessionID: sessionID, file: file, base: base)
-        } catch {
-            diffErrors[key] = error.localizedDescription
+            repoErrors[sessionID] = error.localizedDescription
         }
     }
 
@@ -194,7 +155,6 @@ final class ThreadContextStore {
             }
 
             repoInfo[sessionID] = result.info
-            clearRepoDerivedData(sessionID: sessionID)
             repoActionMessages[sessionID] = result.message
             await loadRepoContext(sessionID: sessionID, force: true)
             return result
@@ -203,15 +163,6 @@ final class ThreadContextStore {
             await loadRepoContext(sessionID: sessionID, force: true)
             return nil
         }
-    }
-
-    func diffKey(sessionID: String, file: RepoFileChange, base: String?) -> String {
-        [
-            sessionID,
-            file.id,
-            base ?? "",
-            file.oldPath ?? "",
-        ].joined(separator: "|")
     }
 
     func fileKey(sessionID: String, path: String) -> String {
@@ -282,12 +233,6 @@ final class ThreadContextStore {
             return URL(string: "\(webURL)/compare/\(defaultPath)...\(branchPath)?expand=1")
         }
         return URL(string: "\(webURL)/pull/new/\(branchPath)")
-    }
-
-    private func clearRepoDerivedData(sessionID: String) {
-        repoChanges[sessionID] = nil
-        fileDiffs = fileDiffs.filter { !$0.key.hasPrefix("\(sessionID)|") }
-        diffErrors = diffErrors.filter { !$0.key.hasPrefix("\(sessionID)|") }
     }
 }
 
