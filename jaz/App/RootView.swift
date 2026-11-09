@@ -2,6 +2,7 @@ import SwiftUI
 
 struct RootView: View {
     @Environment(ConnectionStore.self) private var connection
+    @State private var teleport = TeleportAuthentication.shared
 
     var body: some View {
         ZStack {
@@ -24,6 +25,9 @@ struct RootView: View {
                 .zIndex(10)
         }
         .animation(.easeInOut(duration: 0.22), value: statusKey)
+        .sheet(item: Binding(get: { teleport.challenge }, set: { if $0 == nil { teleport.cancel() } })) { challenge in
+            TeleportLoginView(challenge: challenge)
+        }
     }
 
     private var statusKey: String {

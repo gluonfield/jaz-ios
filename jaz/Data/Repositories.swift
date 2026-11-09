@@ -40,7 +40,7 @@ protocol SessionRepository {
     func markThreadSeen(id: String) async throws -> JazSession
     func cancelSession(id: String) async throws
     func answerInteractive(sessionID: String, request: InteractiveResponseRequest) async throws
-    func terminalWebSocket(sessionID: String, cols: Int, rows: Int) throws -> URLSessionWebSocketTask
+    func terminalWebSocket(sessionID: String, cols: Int, rows: Int) async throws -> URLSessionWebSocketTask
     func streamMessage(sessionID: String, request: SendMessageRequest) -> AsyncThrowingStream<AgentStreamEvent, Error>
     func streamEvents(sessionID: String, afterSeq: Int?) -> AsyncThrowingStream<SessionEvent, Error>
     func listBots() async throws -> [Bot]
@@ -309,8 +309,8 @@ final class RemoteSessionRepository: SessionRepository {
         let _: OKResponse = try await client.post("/v1/sessions/\(sessionID)/interactive-response", body: request)
     }
 
-    func terminalWebSocket(sessionID: String, cols: Int, rows: Int) throws -> URLSessionWebSocketTask {
-        try client.webSocketTask(Self.queryPath(
+    func terminalWebSocket(sessionID: String, cols: Int, rows: Int) async throws -> URLSessionWebSocketTask {
+        try await client.webSocketTask(Self.queryPath(
             "/v1/sessions/\(sessionID)/terminal",
             queryItems: [
                 URLQueryItem(name: "cols", value: String(cols)),
