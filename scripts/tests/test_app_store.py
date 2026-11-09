@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -309,6 +310,18 @@ class SubmissionTests(unittest.TestCase):
             self.run_release()
         self.assertEqual(self.transport.writes, [])
 
+    def test_item_added_concurrently_cannot_be_submitted(self):
+        original = self.transport.get
+        def changed(path):
+            response = original(path)
+            if path.endswith("/items"):
+                response["data"] = response["data"] + [app_store.resource("reviewSubmissionItems", "unrelated")]
+            return response
+        with patch.object(self.transport, "get", side_effect=changed):
+            with self.assertRaisesRegex(app_store.ReleaseError, "unrelated content"):
+                self.run_release()
+        self.assertFalse(any(data.get("attributes", {}).get("submitted") for method, path, data in self.transport.writes))
+
 
 class BoundaryTests(unittest.TestCase):
     def test_submission_cli_requires_activation_before_credentials(self):
@@ -326,6 +339,15 @@ class BoundaryTests(unittest.TestCase):
     def test_redirect_is_blocked(self):
         with self.assertRaisesRegex(app_store.ReleaseError, "not forwarded"):
             app_store.NoRedirect().redirect_request(None, None, 302, "Found", {}, "https://example.com")
+
+    def test_apple_required_metadata_error_is_actionable_without_token(self):
+        api = app_store.AppleAPI("private-fixture-token", writable=True)
+        error_body = {"errors": [{"code": "ENTITY_ERROR.REQUIRED", "detail": "Missing required screenshot."}]}
+        error = HTTPError("https://api.appstoreconnect.apple.com/v1/reviewSubmissions/review", 409, "Conflict", {}, io.BytesIO(json.dumps(error_body).encode()))
+        with patch.object(api.opener, "open", side_effect=error):
+            with self.assertRaisesRegex(app_store.ReleaseError, "Missing required screenshot") as raised:
+                api.request("PATCH", "/v1/reviewSubmissions/review", data={})
+        self.assertNotIn("private-fixture-token", str(raised.exception))
 
     def test_jwt_signature_verifies_with_openssl(self):
         scratch = app_store.ROOT / "runs/app-store-automation"

@@ -21,7 +21,7 @@ The current `0.4.0` submission stays unchanged. No existing build is enrolled me
 
 ## Trigger, recovery and stopping
 
-Apple's successful archive GitHub check wakes the serialized job. A 15-minute scheduled retry also handles processing delays, releases completing and check events suppressed by GitHub; scheduled jobs may run later than their nominal time. Manual dispatch is read-only by default. [GitHub check events and schedules](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows)
+Apple's successful archive GitHub check wakes the serialized job. An hourly retry at minute 17 UTC (`17 * * * *`) also handles processing delays, releases completing and check events suppressed by GitHub. Eligible builds may wait for that fallback; scheduled jobs may run later than their nominal time. Manual dispatch is read-only by default. [GitHub check events and schedules](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows)
 
 The runner accepts only successful complete `Default` builds from `main` whose source commit is in current main history, whose iOS build is valid and App Store eligible, and whose version matches the stamp. It requires an answered encryption declaration and, for non-exempt encryption, an approved export declaration; it never invents either. Apple validates remaining required metadata, screenshots, review information and agreements when submission is requested. Any rejection or validation failure appears as a failed Actions run with Apple's error. Fix the stated requirement in App Store Connect before retrying. [Apple review submissions](https://developer.apple.com/documentation/appstoreconnectapi/review-submissions)
 
