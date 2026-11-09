@@ -190,13 +190,10 @@ struct LiveVoiceScreen: View {
     private var chatLayout: some View {
         VStack(spacing: 0) {
             LiveVoiceChatLog(lines: chatLines)
-            HStack(spacing: 12) {
-                pullableCharacter(size: 44)
-                statusPanel
-                    .frame(maxHeight: 96)
-            }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 8)
+            pullableCharacter(size: 44)
+            statusPanel
+                .frame(maxHeight: 96)
+                .padding(.horizontal, 20)
         }
         .transition(.opacity)
     }
@@ -219,19 +216,11 @@ struct LiveVoiceScreen: View {
 
     private func pullableCharacter(size: CGFloat) -> some View {
         character(size: size)
-            .overlay(alignment: .top) {
-                if !chatShown {
-                    Capsule()
-                        .fill(.white.opacity(0.25))
-                        .frame(width: 36, height: 4)
-                        .offset(y: -20)
-                        .accessibilityHidden(true)
-                }
-            }
             .matchedGeometryEffect(id: "avatar", in: avatarSpace)
             .offset(y: avatarPull)
+            .padding(.horizontal, 40)
+            .padding(.vertical, 16)
             .contentShape(Rectangle())
-            .onTapGesture(perform: toggleChat)
             .gesture(avatarDrag)
             .accessibilityAction(named: chatShown ? "Hide chat" : "Show chat", toggleChat)
     }
@@ -240,11 +229,11 @@ struct LiveVoiceScreen: View {
         DragGesture(minimumDistance: 8)
             .onChanged { value in
                 let distance = value.translation.height
-                avatarPull = (chatShown ? min(0, distance) : max(0, distance)) * 0.5
+                avatarPull = (chatShown ? min(0, distance) : max(0, distance)) * 0.7
             }
             .onEnded { value in
-                let distance = value.predictedEndTranslation.height
-                let toggles = chatShown ? distance < -80 : distance > 120
+                let distance = value.translation.height
+                let toggles = chatShown ? distance < -40 : distance > 40
                 withAnimation(chatAnimation) {
                     avatarPull = 0
                     if toggles {
@@ -314,11 +303,12 @@ struct LiveVoiceScreen: View {
         }
         .defaultScrollAnchor(.bottom)
         .defaultScrollAnchor(.top, for: .alignment)
+        .scrollBounceBehavior(.basedOnSize)
         .accessibilityIdentifier("voice-response-scroll")
     }
 
     private var statusView: some View {
-        VStack(alignment: chatShown ? .leading : .center, spacing: 12) {
+        VStack(spacing: 12) {
             if let status {
                 Text(status)
                     .font(.system(size: 14))
@@ -333,7 +323,7 @@ struct LiveVoiceScreen: View {
                 Text(response.text)
                     .font(.system(size: responseTextSize))
                     .foregroundStyle(.white.opacity(0.9))
-                    .multilineTextAlignment(chatShown ? .leading : .center)
+                    .multilineTextAlignment(.center)
                     .textSelection(.enabled)
                     .accessibilityIdentifier("voice-response-caption")
                     .accessibilityAddTraits(.updatesFrequently)
@@ -365,7 +355,7 @@ struct LiveVoiceScreen: View {
                 .font(.system(size: 13))
             }
         }
-        .frame(maxWidth: .infinity, minHeight: 40, alignment: chatShown ? .leading : .center)
+        .frame(maxWidth: .infinity, minHeight: 40)
     }
 
     private var controls: some View {
