@@ -60,7 +60,7 @@ final class LiveVoiceSession {
                 let currentSettings = try await fetchSettings()
                 guard !Task.isCancelled, !disposed else { return }
                 settings = currentSettings
-                if let reason = currentSettings.unavailableOnIOSReason {
+                if let reason = currentSettings.unavailableReason {
                     fail(reason)
                     return
                 }
@@ -171,8 +171,8 @@ final class LiveVoiceSession {
         settingsError = ""
         defer { settingsBusy = false }
         do {
-            let _: LiveVoiceSettings = try await client.put("/v1/settings/voice", body: Update(agent: provider == "claude" ? "claude" : "openai", provider: provider, voice: voice))
-            settings = try await fetchSettings()
+            let value: LiveVoiceSettings = try await client.put("/v1/settings/voice", body: Update(agent: provider == "claude" ? "claude" : "openai", provider: provider, voice: voice))
+            settings = await resolveAvailability(value)
         } catch {
             settingsError = error.localizedDescription
         }
@@ -284,7 +284,12 @@ final class LiveVoiceSession {
     }
 
     private func fetchSettings() async throws -> LiveVoiceSettings {
-        var value: LiveVoiceSettings = try await client.get("/v1/settings/voice")
+        let value: LiveVoiceSettings = try await client.get("/v1/settings/voice")
+        return await resolveAvailability(value)
+    }
+
+    private func resolveAvailability(_ settings: LiveVoiceSettings) async -> LiveVoiceSettings {
+        var value = settings
         if value.provider == "claude", let index = value.providers.firstIndex(where: { $0.id == "claude" }) {
             do {
                 let status: LiveVoiceRelayStatus = try await client.get("/v1/voice/claude/status")

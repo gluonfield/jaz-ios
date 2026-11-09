@@ -27,13 +27,14 @@ async function fixture(work) {
   }
 }
 
-test('full check consumes the exact pin despite another checkout HEAD and dirty source', async () => {
+test('full check ignores checkout state and local Git replacement refs', async () => {
   await fixture(async (project, temporary) => {
     const clone = join(temporary, 'canonical')
     execFileSync('git', ['clone', '--quiet', '--shared', '--no-checkout', source, clone])
     const lock = JSON.parse(await readFile(join(project, web, 'source.lock.json'), 'utf8'))
     execFileSync('git', ['-C', clone, 'checkout', '--quiet', '--detach', `${lock.commit}^`])
     await writeFile(join(clone, 'frontend/src/renderer/src/lib/voice/session.ts'), 'throw new Error("Unpinned dirty source must never execute")\n')
+    execFileSync('git', ['-C', clone, 'replace', lock.commit, `${lock.commit}^`])
     const result = run(project, [process.execPath, `${web}/build.mjs`, '--check', '--source', clone])
     expect(result.exitCode).toBe(0)
   })

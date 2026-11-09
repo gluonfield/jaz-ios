@@ -30,7 +30,7 @@ if (Bun.version !== bunVersion) {
   throw new Error(`Use pinned Bun ${bunVersion}; running ${Bun.version}`)
 }
 const source = resolve(argument('--source') ?? process.env.JAZ_VOICE_SOURCE ?? resolve(root, '../../jaz'))
-const git = (...parameters) => execFileSync('git', ['-C', source, ...parameters], { maxBuffer: 64 * 1024 * 1024 })
+const git = (...parameters) => execFileSync('git', ['--no-replace-objects', '-C', source, ...parameters], { maxBuffer: 64 * 1024 * 1024 })
 if (git('rev-parse', `${commit}^{commit}`).toString().trim() !== commit) {
   throw new Error('Canonical source does not contain the pinned commit')
 }

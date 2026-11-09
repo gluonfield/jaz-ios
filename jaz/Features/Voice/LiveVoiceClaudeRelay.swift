@@ -2,6 +2,14 @@ import Foundation
 
 @MainActor
 final class LiveVoiceClaudeRelay {
+    private struct Response: Decodable {
+        var id: String?
+        var type: String?
+        var data: String?
+        var value: LiveVoiceJSON?
+        var error: String?
+    }
+
     let id: String
     private let socket: URLSessionWebSocketTask
     private let event: (String) -> Void
@@ -14,37 +22,51 @@ final class LiveVoiceClaudeRelay {
         self.event = event
         socket = try client.webSocketTask("/v1/sessions/\(sessionID)/voice/claude")
         socket.resume()
+        let socket = self.socket
         reader = Task { @MainActor [weak self] in
-            guard let self else { return }
             do {
                 while !Task.isCancelled {
                     let message = try await socket.receive()
-                    let data: Data
-                    switch message {
-                    case .string(let text):
-                        data = Data(text.utf8)
-                    case .data(let bytes):
-                        data = bytes
-                    @unknown default:
-                        throw APIError.invalidResponse
-                    }
-                    guard let response = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                        throw APIError.invalidResponse
-                    }
-                    if response["type"] as? String == "event", let text = response["data"] as? String {
-                        event(text)
-                    } else if let id = response["id"] as? String, let continuation = pending.removeValue(forKey: id) {
-                        if let error = response["error"] as? String {
-                            continuation.finish(throwing: APIError.http(status: 502, message: error))
-                        } else {
-                            continuation.yield(try LiveVoiceJSON.decode(response["value"] ?? NSNull()))
-                            continuation.finish()
-                        }
+                    if let self {
+                        try receive(message)
+                    } else {
+                        return
                     }
                 }
             } catch {
-                close(error: error, notify: true)
+                self?.close(error: error, notify: true)
             }
+        }
+    }
+
+    deinit {
+        reader?.cancel()
+        socket.cancel(with: .normalClosure, reason: nil)
+    }
+
+    private func receive(_ message: URLSessionWebSocketTask.Message) throws {
+        let data: Data
+        switch message {
+        case .string(let text):
+            data = Data(text.utf8)
+        case .data(let bytes):
+            data = bytes
+        @unknown default:
+            throw APIError.invalidResponse
+        }
+        let response = try JSONDecoder().decode(Response.self, from: data)
+        if response.type == "event" {
+            guard let text = response.data else { throw APIError.invalidResponse }
+            event(text)
+            return
+        }
+        guard response.type == nil, let id = response.id else { throw APIError.invalidResponse }
+        guard let continuation = pending.removeValue(forKey: id) else { return }
+        if let error = response.error {
+            continuation.finish(throwing: APIError.http(status: 502, message: error))
+        } else {
+            continuation.yield(response.value ?? .null)
+            continuation.finish()
         }
     }
 

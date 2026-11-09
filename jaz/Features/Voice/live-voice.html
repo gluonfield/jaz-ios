@@ -3,12 +3,22 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="jaz-voice-source" content="2d29f620367156d64da851155a403ba6273d4fa5">
+<meta name="jaz-voice-source" content="7065e1cd87ccc92f16485609e5f4d82beb177a59">
 <meta name="jaz-voice-bun" content="1.2.21">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; media-src blob:; connect-src 'none'">
 <title>Jaz live voice transport</title>
 </head>
 <body><script>(() => {
+  // canonical:frontend/src/renderer/src/lib/voice/provider.ts
+  var providers = ["openai", "openai-api-key", "claude"];
+  function voiceProvider(value) {
+    const provider = providers.find((provider2) => provider2 === value);
+    if (!provider) {
+      throw new Error("Unsupported voice provider. Choose a provider in Voice settings.");
+    }
+    return provider;
+  }
+
   // canonical:frontend/src/renderer/src/lib/voice/protocol.ts
   function decodeVoiceEvent(data) {
     const event = JSON.parse(data);
@@ -99,19 +109,20 @@
     onEvent;
     trace;
     host;
+    provider;
     channel;
     abort = new AbortController;
-    provider;
     appends = new Map;
     ready = false;
     ending = false;
     closed = false;
     timer;
-    constructor(peer, onEvent, trace, host) {
+    constructor(peer, onEvent, trace, host, provider) {
       this.peer = peer;
       this.onEvent = onEvent;
       this.trace = trace;
       this.host = host;
+      this.provider = provider;
       this.channel = peer.createDataChannel("oai-events");
       this.channel.onmessage = ({ data }) => {
         if (this.closed)
@@ -162,10 +173,9 @@
     }
     async start(sessionId, sdp, context) {
       const result = await this.host.connect(sessionId, sdp, context, this.abort.signal);
-      if (result.provider !== "openai" && result.provider !== "openai-api-key") {
+      if (voiceProvider(result?.provider) !== this.provider || result.provider === "claude") {
         throw new Error("Voice provider changed. Start voice again.");
       }
-      this.provider = result.provider;
       if (!this.closed) {
         await this.peer.setRemoteDescription({ type: "answer", sdp: voiceAnswerSDP(result.sdp) });
       }
@@ -173,7 +183,7 @@
     append(text, speak = false, delegationId, sourceSeq) {
       if (this.ending || this.closed)
         return;
-      if (!this.ready || !this.provider || this.channel.readyState !== "open") {
+      if (!this.ready || this.channel.readyState !== "open") {
         this.trace("context_failed", { request_id: delegationId, source_seq: sourceSeq });
         this.fail("Voice could not receive the agent result. It remains available in the chat.");
         return;
@@ -289,6 +299,7 @@
       if (this.closed) {
         return;
       }
+      voiceProvider(result?.provider);
       if (result.provider !== "claude" || typeof result.instructions !== "string" || !result.instructions) {
         throw new Error("Voice provider changed. Start voice again.");
       }
@@ -454,10 +465,11 @@
       if (this.closed || this.ending) {
         return;
       }
-      if (settings.provider === "claude") {
-        const provider = settings.providers.find((provider2) => provider2.id === "claude");
-        if (!provider?.available) {
-          throw new Error(provider?.reason ?? "Sign in to Claude in the Jaz side browser.");
+      const provider = voiceProvider(settings?.provider);
+      if (provider === "claude") {
+        const provider2 = settings.providers.find((provider3) => provider3.id === "claude");
+        if (!provider2?.available) {
+          throw new Error(provider2?.reason ?? "Sign in to Claude in the Jaz side browser.");
         }
       }
       const event = (event2) => {
@@ -472,7 +484,7 @@
         }
         this.onEvent(event2);
       };
-      this.signaling = settings.provider === "claude" ? new ClaudeVoiceSignaling(this.peer, event, this.trace, settings.voice, this.host) : new OpenAIVoiceSignaling(this.peer, event, this.trace, this.host);
+      this.signaling = provider === "claude" ? new ClaudeVoiceSignaling(this.peer, event, this.trace, settings.voice, this.host) : new OpenAIVoiceSignaling(this.peer, event, this.trace, this.host, provider);
       if (this.closed || this.ending) {
         return;
       }
