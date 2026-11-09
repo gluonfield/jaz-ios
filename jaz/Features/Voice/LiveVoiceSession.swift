@@ -15,7 +15,11 @@ final class LiveVoiceSession {
     private(set) var speakerMuted = false
     private(set) var working = false
     private var connectionError = ""
-    private(set) var level: Double = 0
+    private(set) var inputLevel: Double = 0
+    private(set) var outputLevel: Double = 0
+    private(set) var inputActive = false
+    private(set) var outputActive = false
+    private(set) var finalizedTranscripts: Set<String> = []
     private(set) var messages: [LiveVoiceMessage] = []
     private(set) var settings: LiveVoiceSettings?
     private(set) var settingsError = ""
@@ -96,7 +100,7 @@ final class LiveVoiceSession {
         cancelRequests()
         cancelSubscriptions()
         phase = .off
-        level = 0
+        resetLevels()
         working = false
         // Accepted transcripts remain owned by the outbox after this screen closes.
         outbox.flushPending()
@@ -187,10 +191,13 @@ final class LiveVoiceSession {
             if phase == .connecting {
                 // The bridge starts a fresh call here; the outbox owns saved transcripts.
                 messages.removeAll()
+                finalizedTranscripts.removeAll()
             }
             muted = value["muted"] as? Bool ?? false
             speakerMuted = value["speakerMuted"] as? Bool ?? false
             working = value["working"] as? Bool ?? false
+            if muted { inputLevel = 0; inputActive = false }
+            if speakerMuted { outputLevel = 0; outputActive = false }
             connectionError = value["error"] as? String ?? ""
             if phase == .ending || phase == .off || phase == .error {
                 outbox.flushPending()
@@ -198,17 +205,21 @@ final class LiveVoiceSession {
             if phase == .off || phase == .error {
                 wantsStart = false
                 transportStarted = false
-                level = 0
+                resetLevels()
             }
             updateActivity()
         case "level":
-            guard !disposed, let value = message["value"] as? Double else { return }
-            level = value
+            guard !disposed, phase == .listening else { return }
+            inputLevel = muted ? 0 : boundedLevel(message["input"])
+            outputLevel = speakerMuted ? 0 : boundedLevel(message["output"])
+            inputActive = !muted && message["inputActive"] as? Bool == true
+            outputActive = !speakerMuted && message["outputActive"] as? Bool == true
         case "transcript":
             guard let value = message["value"],
                   let data = try? JSONSerialization.data(withJSONObject: value),
                   let transcript = try? JSONDecoder().decode(LiveVoiceMessage.self, from: data)
             else { return }
+            if message["final"] as? Bool == true { finalizedTranscripts.insert(transcript.id) }
             // The outbox exposes journal/write failures independently of transport state.
             try? outbox.enqueue([transcript], final: message["final"] as? Bool == true)
             if let index = messages.firstIndex(where: { $0.id == transcript.id }) {
@@ -249,13 +260,25 @@ final class LiveVoiceSession {
         outbox.flushPending()
         connectionError = message
         working = false
-        level = 0
+        resetLevels()
     }
 
     func transportTerminated() {
         loaded = false
         fail("Voice disconnected. Start voice again to reconnect.")
         bridge?.reload()
+    }
+
+    private func boundedLevel(_ value: Any?) -> Double {
+        guard let value = value as? Double, value.isFinite else { return 0 }
+        return min(1, max(0, value))
+    }
+
+    private func resetLevels() {
+        inputLevel = 0
+        outputLevel = 0
+        inputActive = false
+        outputActive = false
     }
 
     private func startIfReady() {

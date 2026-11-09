@@ -18,6 +18,7 @@ export class VoiceConnection {
   closed = false;
   timer;
   analyser = this.context.createAnalyser();
+  inputAnalyser = this.context.createAnalyser();
   constructor(onEvent, trace) {
     this.onEvent = onEvent;
     this.trace = trace;
@@ -26,6 +27,7 @@ export class VoiceConnection {
       this.audio.addEventListener(type, () => this.trace(`playback_${type}`, { detail: this.audio.muted ? "muted media element" : "media element" }));
     }
     this.analyser.fftSize = 256;
+    this.inputAnalyser.fftSize = 256;
     this.channel.onmessage = ({ data }) => {
       if (this.closed)
         return;
@@ -113,7 +115,7 @@ export class VoiceConnection {
       this.peer.addTrack(track, microphone);
       track.onended = () => this.fail("Microphone disconnected. Start voice again to reconnect.");
     }
-    this.context.createMediaStreamSource(microphone).connect(this.analyser);
+    this.context.createMediaStreamSource(microphone).connect(this.inputAnalyser);
     await this.peer.setLocalDescription(await this.peer.createOffer());
     await this.gatherICE();
     if (this.closed || this.ending)

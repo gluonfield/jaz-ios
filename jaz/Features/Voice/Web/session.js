@@ -7,7 +7,7 @@ import { VoiceTaskStream } from "./taskStream.js";
 import { VoiceRecorder } from "./recorder.js";
 import { VoiceAdmission } from "./admission.js";
 import { VoiceTranscriptWriter } from "./writer.js";
-export const initialVoiceState = { phase: "off", muted: false, speakerMuted: false, working: false, error: "", analyser: null };
+export const initialVoiceState = { phase: "off", muted: false, speakerMuted: false, working: false, error: "", analyser: null, inputAnalyser: null };
 
 export class VoiceSession {
   sessionId;
@@ -134,7 +134,7 @@ export class VoiceSession {
         }
         switch (event.type) {
           case "ready": {
-            this.update({ phase: "listening", analyser: connection.analyser });
+            this.update({ phase: "listening", analyser: connection.analyser, inputAnalyser: connection.inputAnalyser });
             stream.start();
             break;
           }
@@ -154,7 +154,7 @@ export class VoiceSession {
         connection.dispose();
         this.connection = undefined;
         this.stop();
-        this.update({ phase: "error", analyser: null, error: error.message });
+        this.update({ phase: "error", analyser: null, inputAnalyser: null, error: error.message });
       });
     } catch (error) {
       this.stop();

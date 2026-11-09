@@ -1,25 +1,19 @@
+import { VoiceMeter } from './meter.js'
 import { VoiceSession } from './session.js'
 import { post, receive } from './bridge.js'
 
 let session
 let meter
-let analyser
-const levels = new Uint8Array(256)
+let levels = new VoiceMeter()
 
 function update(state) {
-  analyser = state.analyser
-  const { analyser: _analyser, ...status } = state
+  const { analyser, inputAnalyser, ...status } = state
   post({ type: 'state', value: status })
   clearInterval(meter)
-  if (analyser) {
-    meter = setInterval(() => {
-      analyser.getByteTimeDomainData(levels)
-      let sum = 0
-      for (const sample of levels) {
-        sum += ((sample - 128) / 128) ** 2
-      }
-      post({ type: 'level', value: Math.min(1, Math.sqrt(sum / levels.length) * 5) })
-    }, 60)
+  if (analyser || inputAnalyser) {
+    meter = setInterval(() => post({ type: 'level', ...levels.sample(state, performance.now()) }), 60)
+  } else {
+    levels = new VoiceMeter()
   }
 }
 

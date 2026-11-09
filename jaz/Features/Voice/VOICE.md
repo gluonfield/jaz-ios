@@ -30,6 +30,16 @@ flush, HTTP batch limits and retry. A permanent HTTP rejection
 retains the journal and waits for explicit voice reconnection; transport state
 cannot erase persistence or voice-settings failures.
 
+`LiveVoiceCaptions` displays both speakers and keeps partial text in place until
+its final update arrives. Recognition is distinct from backend acceptance. The
+caption history follows new text until the user scrolls away; Latest resumes it.
+Microphone and remote playback have separate analysers, so bot audio cannot light
+the input meter. The meter measures sound energy, not semantic speech detection.
+Transcription latency remains provider-dependent.
+
+Run `LiveVoicePresentationTests` for silent native state and layout checks; these
+do not start capture or connect to a voice provider.
+
 Rebuild the checked-in document after editing Web sources:
 
 ```sh
