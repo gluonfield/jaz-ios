@@ -61,6 +61,21 @@ final class QueueMutationStoreTests: XCTestCase {
         XCTAssertEqual(store.queuedMessages(for: "thread").map(\.text), ["Duplicate", "Changed first duplicate", "Third"])
     }
 
+    func testSendNowQueuesThenSteersOnlyTheNewPrompt() async {
+        let error = await store.sendPromptNow(sessionID: "thread", text: "Change course", planRequested: false, attachments: [])
+        XCTAssertNil(error)
+        XCTAssertEqual(server.mutations.map { $0["op"] as? String }, ["append", "steer"])
+        XCTAssertEqual(server.mutations.last?["id"] as? String, "appended")
+        XCTAssertEqual(ids, ["a", "b", "c"])
+    }
+
+    func testFailedSteerLeavesSendNowPromptQueued() async {
+        server.failingOperation = "steer"
+        let error = await store.sendPromptNow(sessionID: "thread", text: "Change course", planRequested: false, attachments: [])
+        XCTAssertNotNil(error)
+        XCTAssertEqual(store.queuedMessages(for: "thread").last?.text, "Change course")
+    }
+
     func testFailedReorderKeepsNewerQueueWhenRecoveryIsOffline() async throws {
         let gate = QueueTestGate()
         server.gate = gate
@@ -194,6 +209,7 @@ private final class QueueTestServer {
     )
     var gate: QueueTestGate?
     var mutationStatus = 200
+    var failingOperation: String?
     var recoveryOffline = false
     private(set) var mutations: [[String: Any]] = []
     private(set) var recoveryReads = 0
@@ -209,16 +225,17 @@ private final class QueueTestServer {
         case "/v1/sessions/thread/queue":
             let body = try XCTUnwrap(JSONSerialization.jsonObject(with: requestData(request)) as? [String: Any])
             mutations.append(body)
-            if mutationStatus == 200 {
+            let status = body["op"] as? String == failingOperation ? 400 : mutationStatus
+            if status == 200 {
                 apply(body)
             }
-            let response = mutationStatus == 200
+            let response = status == 200
                 ? try JSONEncoder().encode(session)
                 : Data(#"{"error":"queued prompt order changed; refresh and try again"}"#.utf8)
             if mutations.count == 1, let gate {
                 await gate.wait()
             }
-            return (mutationStatus, response)
+            return (status, response)
         case "/v1/sessions/thread/messages":
             recoveryReads += 1
             if recoveryOffline {
@@ -241,6 +258,9 @@ private final class QueueTestServer {
             if let index = queue.firstIndex(where: { $0.id == body["id"] as? String }) {
                 queue[index].text = (body["message"] as? [String: Any])?["text"] as? String ?? ""
             }
+        case "append":
+            let message = body["message"] as? [String: Any]
+            queue.append(QueuedMessage(id: "appended", text: message?["text"] as? String ?? ""))
         case "delete", "steer":
             queue.removeAll { $0.id == body["id"] as? String }
         default:

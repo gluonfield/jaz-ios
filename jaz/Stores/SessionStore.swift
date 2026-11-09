@@ -566,6 +566,30 @@ final class SessionStore {
         await mutateQueue(sessionID: sessionID, mutation: .steer(id: id))
     }
 
+    /// Delivers a prompt into the running turn. It is queued first, so a failed
+    /// steer leaves it waiting rather than lost.
+    func sendPromptNow(
+        sessionID: String,
+        text: String,
+        planRequested: Bool,
+        attachments: [AttachmentUpload]
+    ) async -> String? {
+        let existing = Set(queuedMessages(for: sessionID).compactMap(\.id))
+        if let error = await queuePrompt(
+            sessionID: sessionID,
+            text: text,
+            planRequested: planRequested,
+            attachments: attachments
+        ) {
+            return error
+        }
+        // No new entry means the finished turn already took it from the queue.
+        guard let id = queuedMessages(for: sessionID).compactMap(\.id).last(where: { !existing.contains($0) }) else {
+            return nil
+        }
+        return await steerQueuedPrompt(sessionID: sessionID, id: id)
+    }
+
     func setDetail(_ detail: ThreadDetail, for id: String) {
         details[id] = detail
         detailRevisions[id, default: 0] += 1

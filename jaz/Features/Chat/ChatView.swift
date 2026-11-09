@@ -309,7 +309,8 @@ struct ChatView: View {
                     running: runPolicy.messageDisposition == .queue,
                     stopping: cancelling,
                     planAvailable: planAvailable,
-                    onSend: sendComposerMessage,
+                    onSend: { sendComposerMessage($0, $1, $2) },
+                    onSendNow: steerDisabled ? nil : { sendComposerMessage($0, $1, $2, now: true) },
                     onVoice: voiceAvailable ? { voiceMode = true } : nil,
                     onCancel: {
                         Task { await streams.cancel(sessionID: sessionID) }
@@ -350,7 +351,7 @@ struct ChatView: View {
         return planAt >= latestUserAt
     }
 
-    private func sendComposerMessage(_ text: String, _ planRequested: Bool, _ attachments: [AttachmentUpload]) {
+    private func sendComposerMessage(_ text: String, _ planRequested: Bool, _ attachments: [AttachmentUpload], now: Bool = false) {
         guard !isArchived else {
             archivedActionError = "Restore this thread before sending a message."
             return
@@ -358,12 +359,21 @@ struct ChatView: View {
         if runPolicy.messageDisposition == .queue {
             Task {
                 await applyQueueMutation {
-                    await sessionStore.queuePrompt(
-                        sessionID: sessionID,
-                        text: text,
-                        planRequested: planRequested,
-                        attachments: attachments
-                    )
+                    if now {
+                        await sessionStore.sendPromptNow(
+                            sessionID: sessionID,
+                            text: text,
+                            planRequested: planRequested,
+                            attachments: attachments
+                        )
+                    } else {
+                        await sessionStore.queuePrompt(
+                            sessionID: sessionID,
+                            text: text,
+                            planRequested: planRequested,
+                            attachments: attachments
+                        )
+                    }
                 }
             }
         } else {

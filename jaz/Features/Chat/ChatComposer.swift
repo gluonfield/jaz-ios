@@ -29,6 +29,8 @@ struct ChatComposer: View {
     var topPadding: CGFloat = 4
     var messaging: ComposerMessaging? = nil
     var onSend: (String, Bool, [AttachmentUpload]) -> Void
+    /// Delivers into the running turn instead of queueing; nil when it can't be steered.
+    var onSendNow: ((String, Bool, [AttachmentUpload]) -> Void)? = nil
     var onVoice: (() -> Void)? = nil
     var onCancel: () -> Void
 
@@ -257,6 +259,14 @@ struct ChatComposer: View {
                     .sensoryFeedback(.impact(weight: .light), trigger: submissions)
                     .keyboardShortcut(.return, modifiers: .command)
                     .accessibilityLabel(queues ? "Queue message" : "Send message")
+                    .contextMenu {
+                        if queues, let onSendNow {
+                            Button("Send now", systemImage: "arrow.up") {
+                                submit(via: onSendNow)
+                            }
+                            Button("Add to queue", systemImage: "text.badge.plus", action: submitComposer)
+                        }
+                    }
                 }
             }
             .animation(.easeOut(duration: 0.16), value: planRequested)
@@ -453,6 +463,10 @@ struct ChatComposer: View {
     }
 
     private func submitComposer() {
+        submit(via: onSend)
+    }
+
+    private func submit(via send: (String, Bool, [AttachmentUpload]) -> Void) {
         guard !sendDisabled else { return }
         let outgoing = MentionCodec.expandMentions(
             in: text.trimmed,
@@ -463,7 +477,7 @@ struct ChatComposer: View {
         let outgoingAttachments = attachments
         guard !outgoing.isEmpty || !outgoingAttachments.isEmpty else { return }
         submissions += 1
-        onSend(outgoing, offersPlan && planRequested, outgoingAttachments)
+        send(outgoing, offersPlan && planRequested, outgoingAttachments)
         // Sending hands the screen back to the transcript.
         focused = false
         text = ""
