@@ -13,6 +13,23 @@ struct ComposerMessaging: Equatable {
     var bots: [Bot]
 }
 
+/// What the composer's main button does for the current draft.
+enum ComposerPrimaryAction: Equatable {
+    case stop
+    case voice
+    case send
+
+    static func resolve(running: Bool, hasContent: Bool, voiceAvailable: Bool) -> ComposerPrimaryAction {
+        if hasContent {
+            return .send
+        }
+        if running {
+            return .stop
+        }
+        return voiceAvailable ? .voice : .send
+    }
+}
+
 /// Key this view by `draftKey ?? sessionID` so transient state belongs to that draft.
 struct ChatComposer: View {
     @Environment(AppPreferences.self) private var preferences

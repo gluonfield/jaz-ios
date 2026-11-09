@@ -357,23 +357,10 @@ struct ChatView: View {
             return
         }
         if runPolicy.messageDisposition == .queue {
+            let deliver = now ? sessionStore.sendPromptNow : sessionStore.queuePrompt
             Task {
                 await applyQueueMutation {
-                    if now {
-                        await sessionStore.sendPromptNow(
-                            sessionID: sessionID,
-                            text: text,
-                            planRequested: planRequested,
-                            attachments: attachments
-                        )
-                    } else {
-                        await sessionStore.queuePrompt(
-                            sessionID: sessionID,
-                            text: text,
-                            planRequested: planRequested,
-                            attachments: attachments
-                        )
-                    }
+                    await deliver(sessionID, text, planRequested, attachments)
                 }
             }
         } else {

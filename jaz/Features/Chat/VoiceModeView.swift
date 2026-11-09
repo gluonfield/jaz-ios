@@ -73,11 +73,10 @@ struct VoiceModeView: View {
             session.activity.title = bot?.name ?? conversation?.title ?? conversation?.slug ?? "Jaz"
             session.activity.kind = bot == nil ? "chat" : "bot"
             session.activity.installationID = system.currentInstallationID
-            history = LiveVoiceChatLine.history(
-                messages: sessions.details[sessionID]?.messages ?? [],
-                events: sessions.details[sessionID]?.events ?? [],
-                isBot: bot != nil
-            )
+            let detail = sessions.details[sessionID]
+            history = bot == nil
+                ? LiveVoiceChatLine.threadHistory(messages: detail?.messages ?? [])
+                : LiveVoiceChatLine.botHistory(messages: detail?.messages ?? [], events: detail?.events ?? [])
             voice = session
             session.start()
         }

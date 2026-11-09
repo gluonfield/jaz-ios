@@ -6,23 +6,24 @@ struct LiveVoiceChatLine: Identifiable, Equatable {
     var text: String
 
     /// The chat as it stood when the call began; the call's own turns follow it.
-    /// A bot's thread shows only what people typed and what the bot sent.
-    static func history(messages: [ChatMessage], events: [SessionEvent], isBot: Bool) -> [LiveVoiceChatLine] {
-        if isBot {
-            return BotChatBuilder.build(messages: messages, events: events).entries.compactMap { entry in
-                switch entry.content {
-                case let .user(text, _):
-                    LiveVoiceChatLine(id: entry.id, isUser: true, text: text)
-                case let .bot(_, _, text):
-                    LiveVoiceChatLine(id: entry.id, isUser: false, text: text)
-                case .activity, .question:
-                    nil
-                }
-            }
-        }
-        return messages.compactMap { message in
+    static func threadHistory(messages: [ChatMessage]) -> [LiveVoiceChatLine] {
+        messages.compactMap { message in
             guard message.role == "user" || message.role == "assistant", !message.displayText.trimmed.isEmpty else { return nil }
             return LiveVoiceChatLine(id: "\(message.seq)", isUser: message.role == "user", text: message.displayText)
+        }
+    }
+
+    /// A bot's thread shows only what people typed and what the bot sent.
+    static func botHistory(messages: [ChatMessage], events: [SessionEvent]) -> [LiveVoiceChatLine] {
+        BotChatBuilder.build(messages: messages, events: events).entries.compactMap { entry in
+            switch entry.content {
+            case let .user(text, _):
+                LiveVoiceChatLine(id: entry.id, isUser: true, text: text)
+            case let .bot(_, _, text):
+                LiveVoiceChatLine(id: entry.id, isUser: false, text: text)
+            case .activity, .question:
+                nil
+            }
         }
     }
 }

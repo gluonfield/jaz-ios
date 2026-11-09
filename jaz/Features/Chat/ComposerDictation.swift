@@ -1,24 +1,6 @@
 @preconcurrency import AVFoundation
 import Observation
 import Speech
-import SwiftUI
-
-/// What the composer's main button does for the current draft.
-enum ComposerPrimaryAction: Equatable {
-    case stop
-    case voice
-    case send
-
-    static func resolve(running: Bool, hasContent: Bool, voiceAvailable: Bool) -> ComposerPrimaryAction {
-        if hasContent {
-            return .send
-        }
-        if running {
-            return .stop
-        }
-        return voiceAvailable ? .voice : .send
-    }
-}
 
 private struct ComposerDictationError: LocalizedError {
     let errorDescription: String?
@@ -49,7 +31,6 @@ final class ComposerDictation {
     @ObservationIgnored private var input: AsyncStream<AnalyzerInput>.Continuation?
     @ObservationIgnored private var analyzer: SpeechAnalyzer?
     @ObservationIgnored private var run: Task<Void, Never>?
-    @ObservationIgnored private var capturing = false
 
     static func inserting(_ transcript: String, into text: String) -> String {
         let spoken = transcript.trimmed
@@ -76,19 +57,14 @@ final class ComposerDictation {
                     onComplete(text)
                 }
             } catch {
-                guard !Task.isCancelled else {
-                    if run == nil {
-                        stopCapture()
-                    }
-                    return
-                }
+                guard !Task.isCancelled else { return }
                 reset()
                 self.error = error.localizedDescription
             }
         }
     }
 
-    /// Stops listening and transcribes what was said so far.
+    /// Stops listening and transcribes what was said; before recording there is nothing to keep.
     func finish() {
         guard phase == .recording, let analyzer else {
             cancel()
@@ -162,24 +138,27 @@ final class ComposerDictation {
     }
 
     private func record(using analyzer: SpeechAnalyzer, transcriber: SpeechTranscriber) async throws {
+        guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber]) else {
+            throw ComposerDictationError("No usable microphone was found.")
+        }
+        let (stream, continuation) = AsyncStream<AnalyzerInput>.makeStream()
+        try await analyzer.prepareToAnalyze(in: format)
+        try await analyzer.start(inputSequence: stream)
+        try Task.checkCancellation()
+        // Nothing below suspends, so a cancel finds capture either untouched or running.
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.record, mode: .default)
         try session.setActive(true)
         let engine = AVAudioEngine()
         self.engine = engine
+        input = continuation
         let node = engine.inputNode
         let source = node.outputFormat(forBus: 0)
         guard source.sampleRate > 0, source.channelCount > 0,
-              let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber]),
               let converter = AVAudioConverter(from: source, to: format)
         else {
             throw ComposerDictationError("No usable microphone was found.")
         }
-        let (stream, continuation) = AsyncStream<AnalyzerInput>.makeStream()
-        input = continuation
-        try await analyzer.prepareToAnalyze(in: format)
-        try await analyzer.start(inputSequence: stream)
-        try Task.checkCancellation()
         let tap = composerDictationTap(converter: converter) { [weak self] result in
             switch result {
             case let .success(audio):
@@ -189,27 +168,24 @@ final class ComposerDictation {
                     self?.level = level
                 }
             case let .failure(failure):
-                continuation.finish()
                 let message = failure.localizedDescription
                 Task { @MainActor in
                     self?.error = message
+                    self?.finish()
                 }
             }
         }
         node.installTap(onBus: 0, bufferSize: 4096, format: source, block: tap)
-        capturing = true
         engine.prepare()
         try engine.start()
         phase = .recording
     }
 
     private func stopCapture() {
-        if capturing {
-            engine?.stop()
-            engine?.inputNode.removeTap(onBus: 0)
-            capturing = false
-        }
-        engine = nil
+        guard let engine else { return }
+        engine.stop()
+        engine.inputNode.removeTap(onBus: 0)
+        self.engine = nil
         input?.finish()
         input = nil
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
@@ -258,83 +234,5 @@ private nonisolated func composerDictationTap(
             energy /= Float(buffer.frameLength)
         }
         consume(.success(ComposerDictationAudio(buffer: converted, level: Double(min(1, energy.squareRoot())))))
-    }
-}
-
-/// Replaces the composer's row while dictating: cancel, progress, finish.
-struct ComposerDictationControls: View {
-    var dictation: ComposerDictation
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    private var label: String {
-        switch dictation.phase {
-        case .downloading:
-            "Downloading speech model…"
-        case .transcribing:
-            "Transcribing…"
-        default:
-            "Starting dictation…"
-        }
-    }
-
-    var body: some View {
-        HStack(spacing: 2) {
-            Button(action: dictation.cancel) {
-                Image(systemName: "xmark")
-                    .font(.jazSystem(18, weight: .medium))
-                    .foregroundStyle(JazTheme.ink)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(PressableButtonStyle())
-            .accessibilityLabel("Cancel dictation")
-
-            Group {
-                if dictation.phase == .recording {
-                    meter
-                } else {
-                    Text(label)
-                        .font(.jazSystem(15))
-                        .foregroundStyle(JazTheme.ink3)
-                        .lineLimit(1)
-                }
-            }
-            .frame(maxWidth: .infinity)
-
-            Button(action: dictation.finish) {
-                Group {
-                    if dictation.phase == .recording {
-                        Image(systemName: "square.fill")
-                            .font(.jazSystem(12, weight: .bold))
-                            .foregroundStyle(JazTheme.bg)
-                    } else {
-                        ProgressView()
-                            .tint(JazTheme.bg)
-                    }
-                }
-                .frame(width: 36, height: 36)
-                .background(Circle().fill(JazTheme.ink))
-                .frame(width: 44, height: 44)
-                .contentShape(Circle())
-            }
-            .buttonStyle(PressableButtonStyle())
-            .disabled(dictation.phase != .recording)
-            .accessibilityLabel("Finish dictation")
-        }
-    }
-
-    private var meter: some View {
-        HStack(spacing: 3) {
-            ForEach(0..<9, id: \.self) { index in
-                Capsule()
-                    .fill(JazTheme.ink)
-                    .frame(width: 3, height: 4 + min(1, dictation.level * 6) * CGFloat(24 - abs(4 - index) * 4))
-            }
-        }
-        .frame(height: 32)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.1), value: dictation.level)
-        .accessibilityLabel("Listening")
-        .accessibilityAddTraits(.updatesFrequently)
     }
 }
