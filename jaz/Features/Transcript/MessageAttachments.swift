@@ -188,7 +188,7 @@ struct TranscriptImageViewer: View {
         let current = images.first { $0.id == selection }
         ZStack {
             Color.black
-                .opacity(1 - min(0.6, abs(dragOffset) / 600))
+                .opacity(1 - min(0.6, Double(abs(dragOffset)) / 600))
                 .ignoresSafeArea()
 
             TabView(selection: $selection) {
