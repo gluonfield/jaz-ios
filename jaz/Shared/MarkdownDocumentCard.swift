@@ -43,28 +43,27 @@ struct MarkdownDocumentCard: View {
     }
 
     var body: some View {
-        preview
-            .padding(.horizontal, 16)
-            .padding(.vertical, 14)
-            .frame(maxWidth: .infinity, alignment: .topLeading)
-            .frame(height: 240, alignment: .topLeading)
-            .clipped()
-            .mask(LinearGradient(stops: [.init(color: .black, location: 0.75), .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom))
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-            .jazPanelBackground()
-            .overlay {
-                Button {
-                    onOpen(link.reference)
-                } label: {
-                    Color.clear.contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Open \(title)")
-            }
-            .task(id: key) {
-                await files.loadFile(sessionID: sessionID, path: link.reference.path, force: true)
-            }
+        Button {
+            onOpen(link.reference)
+        } label: {
+            preview
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 14)
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+                .frame(height: 240, alignment: .topLeading)
+                .clipped()
+                .mask(LinearGradient(stops: [.init(color: .black, location: 0.75), .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom))
+                .jazPanelBackground()
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Open \(title)")
+        .accessibilityIdentifier("markdown-document-card")
+        .task(id: key) {
+            await files.loadFile(sessionID: sessionID, path: link.reference.path, force: true)
+        }
     }
 
     @ViewBuilder

@@ -49,6 +49,11 @@ final class BotChatImageTests: XCTestCase {
                 return (200, try history())
             case "/v1/sessions/\(botID)/file", "/v1/sessions/\(botID)/attachments/uploaded":
                 requests.append(request)
+                let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems
+                let filePath = query?.first { $0.name == "path" }?.value ?? ""
+                if filePath.hasSuffix(".md") || filePath.hasSuffix(".html") {
+                    return (200, try JSONEncoder().encode(SessionFileRead(path: filePath, content: "# Opened document", size: 17)))
+                }
                 return (200, imageData)
             case "/v1/sessions/\(botID)/events":
                 await withCheckedContinuation { waiting.append($0) }
@@ -164,6 +169,54 @@ final class BotChatImageTests: XCTestCase {
         }
     }
 
+    func testBotFileLinksOpenAuthenticatedReaderForPlainAndStructuredMessages() async throws {
+        for (message, expectedPath) in [
+            ("Read [the report](reports/notes.md) first.", "reports/notes.md"),
+            ("## Result\n\n[HTML result](</server/runs/My report.html>)", "/server/runs/My report.html"),
+            ("The output is /server/runs/report.html", "/server/runs/report.html"),
+        ] {
+            text = message
+            await sessions.loadThread(id: botID, force: true)
+            requests = []
+            try await show()
+            var activated = false
+            let ready = await layoutSettles(window!) {
+                for view in self.window!.descendants(of: UITextView.self) {
+                    var link: URL?
+                    view.attributedText.enumerateAttribute(.link, in: NSRange(location: 0, length: view.attributedText.length)) { value, _, _ in
+                        if let url = value as? URL, DocumentFileResolver.reference(from: url, relativeTo: nil) != nil { link = url }
+                    }
+                    if let link, let delegate = view.delegate as? SelectableText.Coordinator {
+                        if !activated { delegate.openURL(link); activated = true }
+                        return true
+                    }
+                }
+                return false
+            }
+            XCTAssertTrue(ready, message)
+            let opened = await layoutSettles(window!) { !self.requests.isEmpty }
+            XCTAssertTrue(opened, "A bot file tap must reach the server reader: \(message)")
+            XCTAssertEqual(requests.last?.url?.path, "/v1/sessions/\(botID)/file")
+            let query = URLComponents(url: try XCTUnwrap(requests.last?.url), resolvingAgainstBaseURL: false)?.queryItems
+            XCTAssertEqual(query?.first { $0.name == "path" }?.value, expectedPath)
+            XCTAssertEqual(requests.last?.value(forHTTPHeaderField: "Authorization"), "Bearer test-token")
+            window?.isHidden = true
+            window?.rootViewController = nil
+        }
+    }
+
+    func testStandaloneBotMarkdownUsesDocumentCard() async throws {
+        text = "[Report](reports/notes.md)"
+        await sessions.loadThread(id: botID, force: true)
+        try await show()
+        let preview = await layoutSettles(window!) { !self.requests.isEmpty }
+        XCTAssertTrue(preview)
+        let request = try XCTUnwrap(requests.last)
+        let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems
+        XCTAssertEqual(query?.first { $0.name == "path" }?.value, "reports/notes.md")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer test-token")
+    }
+
     private func verifySurroundingMarkdown() throws {
         let texts = try XCTUnwrap(window).descendants(of: UITextView.self).compactMap(\.attributedText)
         let prose = try XCTUnwrap(texts.first { $0.string == "Before strong and code." })
@@ -190,6 +243,7 @@ final class BotChatImageTests: XCTestCase {
                 .environment(NavigationStore())
                 .environment(AppPreferences())
                 .environment(WorkspaceFileStore(connection: connection))
+                .environment(ThreadContextStore(connection: connection))
                 .environment(SkillCatalogStore(connection: connection))
                 .preferredColorScheme(.dark),
             size: CGSize(width: 402, height: 874)
