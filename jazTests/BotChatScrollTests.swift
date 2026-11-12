@@ -170,7 +170,7 @@ final class BotChatScrollTests: XCTestCase {
         await sessions.loadThread(id: botChatID)
         let model = TranscriptScrollState()
         let (window, host) = try await show(ScrollHarness(state: model) {
-            BotChatLogView(bot: botChatBot, onOpenURL: { _ in }, onOpenRoutines: {}, onStarter: { _ in }, onBrowseHistory: { model.policy.stopFollowing() })
+            BotChatLogView(bot: botChatBot, onOpenURL: { _ in }, onOpenFile: { _ in }, onOpenRoutines: {}, onStarter: { _ in }, onBrowseHistory: { model.policy.stopFollowing() })
                 .padding(.horizontal, 14)
         })
 
@@ -285,7 +285,7 @@ final class BotChatScrollTests: XCTestCase {
         XCTAssertEqual(sessions.details[botChatID]?.events.count, 14)
         let model = TranscriptScrollState()
         let (window, host) = try await show(ScrollHarness(state: model) {
-            BotChatLogView(bot: botChatBot, onOpenURL: { _ in }, onOpenRoutines: {}, onStarter: { _ in }, onBrowseHistory: { model.policy.stopFollowing() })
+            BotChatLogView(bot: botChatBot, onOpenURL: { _ in }, onOpenFile: { _ in }, onOpenRoutines: {}, onStarter: { _ in }, onBrowseHistory: { model.policy.stopFollowing() })
                 .padding(.horizontal, 14)
         })
         let opened = await layoutSettles(host.view) {
@@ -432,7 +432,7 @@ private struct BotHistoryHarness: View {
         ScrollHarness(state: state) {
             BotChatLogView(
                 bot: botChatBot,
-                onOpenURL: { _ in },
+                onOpenURL: { _ in }, onOpenFile: { _ in },
                 onOpenRoutines: {},
                 onStarter: { _ in },
                 loadsHistoryOnScroll: !state.policy.isFollowing,
