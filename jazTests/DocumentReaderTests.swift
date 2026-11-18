@@ -98,6 +98,61 @@ final class DocumentReaderTests: XCTestCase {
         XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer test-token")
     }
 
+    func testPDFLinkFromMarkdownOpensReferencedPageWithoutSendingFragmentToBackend() async throws {
+        rawFileData = pdfData()
+        content = "# Review\n\n[View page two](<reports/Review.PDF#page=2>)"
+        try show(reference: FileReference(path: "/workspace/notes.md", line: nil))
+        let ready = await settle { self.visibleText.contains("View page two") }
+        XCTAssertTrue(ready)
+        try activateLink { $0.fragment == "page=2" }
+        let opened = await settle {
+            guard let pdf = self.window?.descendants(of: PDFView.self).first else { return false }
+            return pdf.currentPage == pdf.document?.page(at: 1)
+        }
+        XCTAssertTrue(opened)
+        let request = try XCTUnwrap(requests.last)
+        let query = URLComponents(url: try XCTUnwrap(request.url), resolvingAgainstBaseURL: false)?.queryItems
+        XCTAssertEqual(query?.first { $0.name == "path" }?.value, "/workspace/reports/Review.PDF")
+        XCTAssertEqual(query?.first { $0.name == "raw" }?.value, "1")
+        XCTAssertEqual(requests.count, 2)
+    }
+
+    func testReplacingPDFFileAndSessionCancelsOldDownloadWithoutReplacingNewPages() async throws {
+        let oldData = pdfData(title: "Old download")
+        let newData = pdfData(title: "New download")
+        var oldStarted = false
+        var releaseOld: CheckedContinuation<Void, Never>?
+        defer { releaseOld?.resume() }
+        StubBackendURLProtocol.handler = { [unowned self] request in
+            requests.append(request)
+            if request.url?.path == "/v1/sessions/reader/file" {
+                await withCheckedContinuation { continuation in
+                    releaseOld = continuation
+                    oldStarted = true
+                }
+                return (200, oldData)
+            }
+            XCTAssertEqual(request.url?.path, "/v1/sessions/next/file")
+            return (200, newData)
+        }
+        let original = DocumentReaderView(sessionID: "reader", reference: FileReference(path: "/workspace/old.pdf", line: nil), onOpenFile: { _ in }, onOpenWebURL: { _ in })
+        let shown = try showInWindow(original.environment(files).environment(connection), size: CGSize(width: 393, height: 852))
+        window = shown.window
+        let started = await settle { oldStarted }
+        XCTAssertTrue(started)
+        let replacement = DocumentReaderView(sessionID: "next", reference: FileReference(path: "/workspace/new.pdf", line: nil), onOpenFile: { _ in }, onOpenWebURL: { _ in })
+        shown.host.rootView = replacement.environment(files).environment(connection)
+        let opened = await settle {
+            self.window?.descendants(of: PDFView.self).first?.document?.page(at: 0)?.string?.contains("New download") == true
+        }
+        XCTAssertTrue(opened)
+        releaseOld?.resume()
+        releaseOld = nil
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertTrue(window?.descendants(of: PDFView.self).first?.document?.page(at: 0)?.string?.contains("New download") == true)
+        XCTAssertEqual(requests.count, 2)
+    }
+
     func testPDFDownloadFailureCanRetryAndFailedReloadKeepsItsPages() async throws {
         rawFileData = pdfData()
         status = 404
@@ -138,9 +193,9 @@ final class DocumentReaderTests: XCTestCase {
         XCTAssertTrue(error.contains("Try again"), error)
     }
 
-    private func pdfData() -> Data {
+    private func pdfData(title: String = "Native PDF preview") -> Data {
         UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 612, height: 792)).pdfData { context in
-            for title in ["Native PDF preview", "Second PDF page"] {
+            for title in [title, "Second PDF page"] {
                 context.beginPage()
                 (title as NSString).draw(at: CGPoint(x: 72, y: 72), withAttributes: [.font: UIFont.systemFont(ofSize: 28)])
             }

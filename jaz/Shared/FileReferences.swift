@@ -3,8 +3,12 @@ import Foundation
 struct FileReference: Hashable, Sendable {
     var path: String
     var line: Int?
+    var page: Int? = nil
 
     var display: String {
+        if let page {
+            return "\(path)#page=\(page)"
+        }
         if let line {
             return "\(path):\(line)"
         }
@@ -15,7 +19,7 @@ struct FileReference: Hashable, Sendable {
 enum FileReferenceParser {
     private static let localURLScheme = "jaz-file-reference"
     private static let rawReferencePattern =
-        #"(?:file:\/\/\/|\/)(?:[^\s<>(){}]+\/)+[^\s<>(){}]+\.[A-Za-z0-9][A-Za-z0-9]*(?::\d+(?::\d+)?)?"#
+        #"(?:file:\/\/\/|\/)(?:[^\s<>(){}]+\/)+[^\s<>(){}]+\.(?:(?i:pdf)#[^\s<>(){}]+|[A-Za-z0-9][A-Za-z0-9]*)(?::\d+(?::\d+)?)?"#
 
     static func parse(_ value: String, requireAbsolute: Bool = true) -> FileReference? {
         var path = value.trimmed
@@ -23,6 +27,8 @@ enum FileReferenceParser {
             path.removeLast()
         }
         guard !path.isEmpty else { return nil }
+        let location = splitPDFLocation(from: path)
+        path = location.path
 
         if path.lowercased().hasPrefix("file://") {
             guard let url = URL(string: path), url.isFileURL else { return nil }
@@ -35,7 +41,7 @@ enum FileReferenceParser {
             return nil
         }
 
-        return FileReference(path: path, line: lineSplit.line)
+        return FileReference(path: path, line: lineSplit.line, page: location.page)
     }
 
     static func parseLoose(_ value: String) -> FileReference? {
@@ -99,25 +105,43 @@ enum FileReferenceParser {
         components.host = "open"
         components.queryItems = [
             URLQueryItem(name: "path", value: reference.path),
-            reference.line.map { URLQueryItem(name: "line", value: String($0)) }
+            reference.line.map { URLQueryItem(name: "line", value: String($0)) },
+            reference.page.map { URLQueryItem(name: "page", value: String($0)) }
         ].compactMap { $0 }
         return components.url
     }
 
-    static func reference(from url: URL) -> FileReference? {
+    static func reference(from url: URL, requireAbsolute: Bool = true) -> FileReference? {
         if url.scheme == localURLScheme {
             let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
             let path = components?.queryItems?.first { $0.name == "path" }?.value?.trimmed ?? ""
             let line = components?.queryItems?.first { $0.name == "line" }?.value.flatMap(Int.init)
             guard !path.isEmpty else { return nil }
-            return FileReference(path: path, line: line)
+            return FileReference(path: path, line: line, page: pageNumber(in: components?.queryItems))
         }
 
-        if url.isFileURL {
-            return parse(url.absoluteString, requireAbsolute: true)
+        if url.isFileURL || (url.scheme == nil && url.host == nil) {
+            guard var reference = parse(url.path, requireAbsolute: requireAbsolute) else { return nil }
+            if DocumentFileResolver.isPDF(reference.path), let fragment = url.fragment {
+                reference.page = pageNumber(in: URLComponents(string: "?\(fragment)")?.queryItems)
+            }
+            return reference
         }
 
-        return parse(url.absoluteString.removingPercentEncoding ?? url.absoluteString, requireAbsolute: true)
+        return parse(url.absoluteString.removingPercentEncoding ?? url.absoluteString, requireAbsolute: requireAbsolute)
+    }
+
+    private static func splitPDFLocation(from value: String) -> (path: String, page: Int?) {
+        guard let hash = value.firstIndex(of: "#"),
+              DocumentFileResolver.isPDF(String(value[..<hash]))
+        else { return (value, nil) }
+        let fragment = value[value.index(after: hash)...]
+        return (String(value[..<hash]), pageNumber(in: URLComponents(string: "?\(fragment)")?.queryItems))
+    }
+
+    private static func pageNumber(in queryItems: [URLQueryItem]?) -> Int? {
+        guard let page = queryItems?.first(where: { $0.name == "page" })?.value.flatMap(Int.init), page > 0 else { return nil }
+        return page
     }
 
     private static func linkifyPlainSegment(_ value: String) -> String {

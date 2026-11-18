@@ -8,6 +8,7 @@ struct PDFDocumentReaderView: View {
 
     var sessionID: String
     var path: String
+    var page: Int? = nil
     var reloadVersion = 0
 
     @State private var document: PDFDocument?
@@ -17,7 +18,7 @@ struct PDFDocumentReaderView: View {
     var body: some View {
         Group {
             if let document {
-                NativePDFView(document: document)
+                NativePDFView(document: document, page: page)
                     .accessibilityIdentifier("document-pdf")
             } else if let error {
                 ContentUnavailableView {
@@ -77,18 +78,44 @@ private enum PDFReadError: LocalizedError {
 
 private struct NativePDFView: UIViewRepresentable {
     var document: PDFDocument
+    var page: Int?
 
-    func makeUIView(context: Context) -> PDFView {
-        let view = PDFView()
+    func makeUIView(context: Context) -> PDFPageView {
+        let view = PDFPageView()
         view.autoScales = true
         view.displayMode = .singlePageContinuous
         view.displayDirection = .vertical
         return view
     }
 
-    func updateUIView(_ view: PDFView, context: Context) {
-        if view.document !== document {
-            view.document = document
+    func updateUIView(_ view: PDFPageView, context: Context) {
+        view.display(document: document, page: page)
+    }
+}
+
+/// PDFKit needs a measured viewport before it can position a target page.
+private final class PDFPageView: PDFView {
+    private var requestedPage: Int?
+    private var pendingPage: PDFPage?
+
+    func display(document: PDFDocument, page: Int?) {
+        let changedDocument = self.document !== document
+        if changedDocument {
+            self.document = document
         }
+        guard changedDocument || requestedPage != page else { return }
+        requestedPage = page
+        pendingPage = nil
+        if let page, (1...document.pageCount).contains(page) {
+            pendingPage = document.page(at: page - 1)
+        }
+        setNeedsLayout()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard bounds.width > 0, bounds.height > 0, let page = pendingPage else { return }
+        pendingPage = nil
+        go(to: page)
     }
 }

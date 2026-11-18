@@ -37,7 +37,9 @@ enum DocumentFileResolver {
         guard !FileReferenceParser.isAbsoluteFilePath(reference.path) else { return reference }
         let folder = (document as NSString).deletingLastPathComponent
         let path = (folder as NSString).appendingPathComponent(reference.path)
-        return FileReference(path: (path as NSString).standardizingPath, line: reference.line)
+        var resolved = reference
+        resolved.path = (path as NSString).standardizingPath
+        return resolved
     }
 
     static func reference(from url: URL, relativeTo document: String?) -> FileReference? {
@@ -46,7 +48,7 @@ enum DocumentFileResolver {
         }
         guard url.scheme == nil, url.host == nil,
               !url.path.isEmpty,
-              let reference = FileReferenceParser.parseLoose(url.path)
+              let reference = FileReferenceParser.reference(from: url, requireAbsolute: false)
         else { return nil }
         if let document {
             return resolve(reference, relativeTo: document)

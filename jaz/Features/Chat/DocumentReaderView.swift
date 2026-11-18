@@ -30,7 +30,7 @@ struct DocumentReaderView: View {
     var body: some View {
         Group {
             if isPDF {
-                PDFDocumentReaderView(sessionID: sessionID, path: reference.path, reloadVersion: pdfReloadVersion)
+                PDFDocumentReaderView(sessionID: sessionID, path: reference.path, page: reference.page, reloadVersion: pdfReloadVersion)
                     .id(key)
             } else if let file {
                 if isMarkdown, !showsSource, file.binary != true {
