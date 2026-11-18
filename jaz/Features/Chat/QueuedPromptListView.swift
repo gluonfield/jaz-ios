@@ -91,13 +91,8 @@ struct QueuedPromptListView: View {
                         .accessibilityIdentifier("Queued messages")
                     }
                 }
-                .background(JazTheme.surface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
                 .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 22, style: .continuous)
-                        .strokeBorder(JazTheme.ink.opacity(0.045), lineWidth: 0.5)
-                        .allowsHitTesting(false)
-                }
+                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
                 .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .bottom)))
             }
         }

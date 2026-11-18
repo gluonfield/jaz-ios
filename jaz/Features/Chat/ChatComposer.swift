@@ -288,10 +288,10 @@ struct ChatComposer: View {
             }
             .animation(.easeOut(duration: 0.16), value: planRequested)
             .accessibilityHidden(dictation.phase != nil)
+            .opacity(dictation.phase == nil ? 1 : 0)
             .overlay {
                 if dictation.phase != nil {
                     ComposerDictationControls(dictation: dictation)
-                        .background(JazTheme.surface)
                 }
             }
         }

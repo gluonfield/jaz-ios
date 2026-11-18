@@ -1,16 +1,10 @@
 import SwiftUI
 
 extension View {
-    /// Shared chrome for message and search inputs.
+    /// Shared chrome for message and search inputs: glass, so what scrolls
+    /// behind an input shows through it.
     func jazInputSurface() -> some View {
         padding(8)
-            .background(
-                RoundedRectangle(cornerRadius: 28, style: .continuous)
-                    .fill(JazTheme.surface)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 28, style: .continuous)
-                    .strokeBorder(JazTheme.borderDim, lineWidth: 0.5)
-            )
+            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
     }
 }
