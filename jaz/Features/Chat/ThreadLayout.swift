@@ -11,8 +11,11 @@ struct ThreadScaffold<Transcript: View, Dock: View>: View {
         VStack(spacing: 0) {
             transcript
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // The dock sizes first, so a growing message or its attachments
+            // take height from the transcript, never from each other.
             dock
                 .padding(.bottom, 6)
+                .layoutPriority(1)
         }
     }
 }

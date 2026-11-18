@@ -85,7 +85,6 @@ struct QueuedPromptListView: View {
                         }
                         .listStyle(.plain)
                         .scrollContentBackground(.hidden)
-                        .environment(\.editMode, .constant(.active))
                         .environment(\.defaultMinListRowHeight, 60)
                         .disabled(busy)
                         .frame(height: listHeight)
@@ -245,13 +244,16 @@ struct QueuedPromptRow: Identifiable {
     }
 }
 
+/// A queued message's text. It is not selectable: a long press anywhere on
+/// the row picks the row up to reorder it.
 private struct QueuedPromptLabel: View {
     var prompt: QueuedMessage
     @ScaledMetric(relativeTo: .body) private var fontSize = 16.0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            MentionText(text: prompt.queueDisplayText, fontSize: fontSize)
+            Text(MentionText.attributed(prompt.queueDisplayText, fontSize: fontSize))
+                .lineSpacing(4)
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
             if !prompt.queueMetadata.isEmpty && !prompt.text.trimmed.isEmpty {
