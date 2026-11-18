@@ -513,19 +513,6 @@ struct EmptyThreadView: View {
     }
 }
 
-struct TimelinePreparingView: View {
-    var body: some View {
-        Text("Opening thread")
-            .font(JazFont.ui(12))
-            .foregroundStyle(JazTheme.ink3)
-            .liveShimmer()
-            .padding(12)
-            .accessibilityLabel("Opening thread")
-            .accessibilityHidden(false)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-}
-
 func chatElapsedMilliseconds(since start: Date) -> Int {
     max(0, Int(Date().timeIntervalSince(start) * 1_000))
 }

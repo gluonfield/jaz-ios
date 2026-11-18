@@ -13,7 +13,7 @@ private let visibleItemBatch = 120
 private let initialVisibleSectionsPerTurn = 80
 private let visibleTurnSectionBatch = 120
 /// Threads up to this size build their timeline within a frame, so they open
-/// at once instead of behind "Opening thread" while the background build runs.
+/// at once instead of behind the opening outline while the background build runs.
 private let immediateTimelineItemLimit = 24
 private let liveUserFindID = "live-turn:user"
 private let liveAssistantFindID = "live-turn:assistant"
@@ -556,11 +556,40 @@ struct ChatView: View {
                 : [])
     }
 
+    /// What the thread's body shows. Opening is one phase however it is
+    /// reached, so the outline stays put from loading through preparation.
+    private enum TranscriptPhase {
+        case opening
+        case failed(String)
+        case ready(ThreadDetail, ChatTimelineRequest, ChatTimelineEntry)
+        case empty
+    }
+
+    private var transcriptPhase: TranscriptPhase {
+        if loading && detail == nil {
+            return .opening
+        }
+        if let error = sessionStore.detailErrors[sessionID], detail == nil {
+            return .failed(error)
+        }
+        guard let detail else {
+            return .empty
+        }
+        guard let request = timelineRequest(for: detail),
+              let entry = timelineEntryToDisplay(for: request)
+        else {
+            return .opening
+        }
+        return .ready(detail, request, entry)
+    }
+
     @ViewBuilder
     private var bodyContent: some View {
-        if loading && detail == nil {
-            TimelinePreparingView()
-        } else if let error = sessionStore.detailErrors[sessionID], detail == nil {
+        switch transcriptPhase {
+        case .opening:
+            ThreadOpeningPlaceholder()
+                .transition(.threadOpeningPlaceholder)
+        case let .failed(error):
             VStack(spacing: 12) {
                 ErrorNotice(message: error)
                     .frame(maxWidth: 520)
@@ -572,20 +601,16 @@ struct ChatView: View {
             }
             .padding(24)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if let detail {
-            if let request = timelineRequest(for: detail),
-               let entry = timelineEntryToDisplay(for: request) {
-                transcript(
-                    detail,
-                    entry: entry,
-                    showsSeparateLiveUser: request.showsSeparateLiveUser,
-                    optimisticUser: request.optimisticUser
-                )
-                    .id(sessionID)
-            } else {
-                TimelinePreparingView()
-            }
-        } else {
+        case let .ready(detail, request, entry):
+            transcript(
+                detail,
+                entry: entry,
+                showsSeparateLiveUser: request.showsSeparateLiveUser,
+                optimisticUser: request.optimisticUser
+            )
+                .id(sessionID)
+                .transition(.threadTranscript)
+        case .empty:
             Color.clear
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
