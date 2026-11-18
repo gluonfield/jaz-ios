@@ -14,6 +14,7 @@ protocol SessionRepository {
     func listFeed() async throws -> [FeedItem]
     func searchSessions(query: String, limit: Int, includeArchived: Bool) async throws -> [ThreadSearchResult]
     func createSession(_ request: CreateSessionRequest) async throws -> JazSession
+    func session(id: String) async throws -> JazSession
     func sessionMessages(id: String) async throws -> SessionMessagesPayload
     func sessionMessages(id: String, before cursor: TranscriptHistoryCursor) async throws -> SessionMessagesPayload
     func uploadAttachment(sessionID: String, attachment: AttachmentUpload) async throws -> Attachment
@@ -135,6 +136,10 @@ final class RemoteSessionRepository: SessionRepository {
 
     func createSession(_ request: CreateSessionRequest) async throws -> JazSession {
         try await client.post("/v1/sessions", body: request)
+    }
+
+    func session(id: String) async throws -> JazSession {
+        try await client.get("/v1/sessions/\(id)")
     }
 
     func sessionMessages(id: String) async throws -> SessionMessagesPayload {

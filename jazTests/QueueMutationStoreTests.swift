@@ -118,13 +118,53 @@ final class QueueMutationStoreTests: XCTestCase {
         try await waitUntil { gate.started }
         server.session.title = "A newer live title"
         server.session.queuedMessages?.removeAll { $0.id == "b" }
+        server.save()
         store.applySessionUpdate(server.session)
         gate.release()
         let error = await task.value
         XCTAssertNil(error)
         XCTAssertEqual(ids, ["a", "c"])
         XCTAssertEqual(store.sessions.first?.title, "A newer live title")
-        XCTAssertEqual(server.recoveryReads, 1)
+    }
+
+    func testAppendShowsItsServerIDWhileLiveEventsArrive() async {
+        server.liveEvent = { [store] in
+            store!.updateSessionStatus(sessionID: "thread", status: "running")
+        }
+        let error = await store.queuePrompt(sessionID: "thread", text: "Next", planRequested: false, attachments: [])
+        XCTAssertNil(error)
+        XCTAssertEqual(ids, ["a", "b", "c", "appended"])
+    }
+
+    func testAppendSavedBeforeItsResponseWasLostShowsQueuedWithoutError() async {
+        server.losesMutationResponse = true
+        server.liveEvent = { [store] in
+            store!.updateSessionStatus(sessionID: "thread", status: "running")
+        }
+        let error = await store.queuePrompt(sessionID: "thread", text: "Next", planRequested: false, attachments: [])
+        XCTAssertNil(error)
+        XCTAssertEqual(ids, ["a", "b", "c", "appended"])
+        XCTAssertEqual(server.mutations.count, 1, "A lost response is never answered by sending again")
+    }
+
+    func testAppendTheServerNeverSavedStillFails() async {
+        server.mutationStatus = 502
+        let error = await store.queuePrompt(sessionID: "thread", text: "Next", planRequested: false, attachments: [])
+        XCTAssertNotNil(error)
+        XCTAssertEqual(ids, ["a", "b", "c"])
+        XCTAssertEqual(store.queuedMessages(for: "thread").count, 3)
+    }
+
+    func testThreadLoadReadBeforeAnAppendKeepsTheAppendedPrompt() async throws {
+        let gate = QueueTestGate()
+        server.threadLoadGate = gate
+        let load = Task { await store.loadThread(id: "thread", force: true) }
+        try await waitUntil { gate.started }
+        let error = await store.queuePrompt(sessionID: "thread", text: "Next", planRequested: false, attachments: [])
+        XCTAssertNil(error)
+        gate.release()
+        await load.value
+        XCTAssertEqual(ids, ["a", "b", "c", "appended"])
     }
 
     func testResetIgnoresInFlightResponseAndCancelsWaitingMutation() async throws {
@@ -208,9 +248,13 @@ private final class QueueTestServer {
         lastAttentionAt: "2026-09-12T12:00:00Z"
     )
     var gate: QueueTestGate?
+    var threadLoadGate: QueueTestGate?
     var mutationStatus = 200
     var failingOperation: String?
+    var losesMutationResponse = false
     var recoveryOffline = false
+    /// A running turn's event, arriving while each request is in flight.
+    var liveEvent: (@MainActor () -> Void)?
     private(set) var mutations: [[String: Any]] = []
     private(set) var recoveryReads = 0
 
@@ -229,6 +273,10 @@ private final class QueueTestServer {
             if status == 200 {
                 apply(body)
             }
+            liveEvent?()
+            if losesMutationResponse {
+                throw URLError(.timedOut)
+            }
             let response = status == 200
                 ? try JSONEncoder().encode(session)
                 : Data(#"{"error":"queued prompt order changed; refresh and try again"}"#.utf8)
@@ -236,12 +284,21 @@ private final class QueueTestServer {
                 await gate.wait()
             }
             return (status, response)
-        case "/v1/sessions/thread/messages":
+        case "/v1/sessions/thread":
             recoveryReads += 1
+            liveEvent?()
             if recoveryOffline {
                 throw URLError(.notConnectedToInternet)
             }
-            return (200, try JSONEncoder().encode(SessionMessagesPayload(session: session)))
+            return (200, try JSONEncoder().encode(session))
+        case "/v1/sessions/thread/messages":
+            liveEvent?()
+            let payload = try JSONEncoder().encode(SessionMessagesPayload(session: session))
+            if let gate = threadLoadGate {
+                threadLoadGate = nil
+                await gate.wait()
+            }
+            return (200, payload)
         default:
             throw URLError(.badURL)
         }
@@ -267,6 +324,13 @@ private final class QueueTestServer {
             XCTFail("Unexpected queue mutation")
         }
         session.queuedMessages = queue
+        save()
+    }
+
+    /// Stamps the thread as the backend does whenever it saves it.
+    func save() {
+        let stamp = ISODate.parse(session.updatedAt) ?? Date()
+        session.updatedAt = ISODate.format(stamp.addingTimeInterval(1))
     }
 
     private func requestData(_ request: URLRequest) throws -> Data {

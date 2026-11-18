@@ -265,11 +265,13 @@ final class SessionStore {
             if let previous = details[id] {
                 detail.preserveHistory(from: previous)
             }
+            // A load that started before a queue change can finish after it.
+            detail.session = keepingNewerQueue(detail.session)
             let detailMS = elapsedMilliseconds(since: detailStart)
             let applyStart = Date()
             setDetail(detail, for: id)
             detailErrors[id] = nil
-            upsertSession(payload.session)
+            upsertSession(detail.session)
             let applyMS = elapsedMilliseconds(since: applyStart)
             let totalMS = elapsedMilliseconds(since: overallStart)
             sessionStorePerformanceLog.info(
@@ -794,27 +796,87 @@ final class SessionStore {
             guard queueIsCurrent(generation, repository: repository) else {
                 return nil
             }
-            let sessionChanged = queueSession(sessionID) != optimisticSession
-            if !sessionChanged {
+            // Live events that changed the thread meanwhile keep their fields.
+            if queueSession(sessionID) == optimisticSession {
                 applySessionUpdate(session)
+            } else {
+                applyQueue(of: session)
             }
-            switch (mutation, sessionChanged) {
-            case (.steer, _), (_, true):
-                await refreshQueue(sessionID: sessionID, repository: repository, generation: generation)
-            default:
-                break
+            if case .steer = mutation {
+                await reloadSteeredThread(sessionID: sessionID, repository: repository, generation: generation)
             }
             return nil
         } catch {
             guard queueIsCurrent(generation, repository: repository) else {
                 return nil
             }
-            if queuedMessages(for: sessionID) == optimistic {
-                setQueuedMessages(previous, for: sessionID)
+            // The server may have saved a change whose response was lost, so
+            // the thread shows the server's queue rather than a guess.
+            let server = try? await repository.session(id: sessionID)
+            guard queueIsCurrent(generation, repository: repository) else {
+                return nil
             }
-            await refreshQueue(sessionID: sessionID, repository: repository, generation: generation)
+            guard let server else {
+                if queuedMessages(for: sessionID) == optimistic {
+                    setQueuedMessages(previous, for: sessionID)
+                }
+                return error.localizedDescription
+            }
+            applyQueue(of: server)
+            if case let .append(message) = mutation,
+               Self.serverSaved(message, in: server.queuedMessages, besides: previous) {
+                return nil
+            }
             return error.localizedDescription
         }
+    }
+
+    /// Whether the server's `queue` holds `message` in an entry `previous`
+    /// lacked, so the server saved that append.
+    private static func serverSaved(
+        _ message: QueuedMessage,
+        in queue: [QueuedMessage]?,
+        besides previous: [QueuedMessage]
+    ) -> Bool {
+        let previousIDs = Set(previous.compactMap(\.id))
+        return QueuedMessage.normalized(queue).contains { entry in
+            guard let id = entry.id, !previousIDs.contains(id) else {
+                return false
+            }
+            return entry.text == message.text &&
+                entry.attachmentIDs == message.attachmentIDs &&
+                (entry.planRequested ?? false) == (message.planRequested ?? false)
+        }
+    }
+
+    /// Whether the thread shows a server snapshot newer than `snapshot`. One
+    /// stamped earlier was read before it, so its queue is out of date.
+    private func showsNewerSnapshot(than snapshot: JazSession) -> Bool {
+        guard let shown = queueSession(snapshot.id).flatMap({ ISODate.parse($0.updatedAt) }),
+              let read = ISODate.parse(snapshot.updatedAt)
+        else {
+            return false
+        }
+        return shown > read
+    }
+
+    /// `snapshot`, keeping the queue the thread shows from a newer one.
+    private func keepingNewerQueue(_ snapshot: JazSession) -> JazSession {
+        guard showsNewerSnapshot(than: snapshot), let shown = queueSession(snapshot.id) else {
+            return snapshot
+        }
+        var session = snapshot
+        session.queuedMessages = shown.queuedMessages
+        session.updatedAt = shown.updatedAt
+        return session
+    }
+
+    /// Shows a server snapshot's queue unless the thread shows a newer one.
+    private func applyQueue(of snapshot: JazSession) {
+        guard !showsNewerSnapshot(than: snapshot) else {
+            return
+        }
+        setQueuedMessages(snapshot.queuedMessages ?? [], for: snapshot.id, updatedAt: snapshot.updatedAt)
     }
 
     private func queueSession(_ sessionID: String) -> JazSession? {
@@ -825,7 +887,9 @@ final class SessionStore {
         generation == queueGeneration && !Task.isCancelled && connection.repository?.baseURL == repository.baseURL
     }
 
-    private func refreshQueue(sessionID: String, repository: any SessionRepository, generation: UUID) async {
+    /// Reloads the thread to show a steered prompt in its turn, unless live
+    /// events changed the thread meanwhile.
+    private func reloadSteeredThread(sessionID: String, repository: any SessionRepository, generation: UUID) async {
         let revision = detailRevisions[sessionID]
         let previous = queueSession(sessionID)
         do {
@@ -843,20 +907,27 @@ final class SessionStore {
             setDetail(detail, for: sessionID)
             upsertSession(payload.session)
         } catch {
-            // Keep the latest visible queue when recovery cannot reach the server.
+            // The live stream brings the steered prompt when this cannot.
         }
     }
 
-    private func setQueuedMessages(_ messages: [QueuedMessage], for sessionID: String) {
+    /// Sets the queue shown. A server snapshot's queue brings its `updatedAt`.
+    private func setQueuedMessages(_ messages: [QueuedMessage], for sessionID: String, updatedAt: String? = nil) {
         let normalized = QueuedMessage.normalized(messages)
         let stored = normalized.isEmpty ? Optional<[QueuedMessage]>.none : normalized
         if let index = sessions.firstIndex(where: { $0.id == sessionID }) {
             sessions[index].queuedMessages = stored
+            if let updatedAt {
+                sessions[index].updatedAt = newestTimestamp(sessions[index].updatedAt, updatedAt)
+            }
             sessionItems = SessionGrouping.groupForDisplay(sessions)
             cache.setSessions(sessions)
         }
         if var detail = details[sessionID] {
             detail.session.queuedMessages = stored
+            if let updatedAt {
+                detail.session.updatedAt = newestTimestamp(detail.session.updatedAt, updatedAt)
+            }
             setDetail(detail, for: sessionID)
         }
     }
