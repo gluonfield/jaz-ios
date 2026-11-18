@@ -13,6 +13,7 @@ struct BotChatWindow: Equatable {
 struct BotChatLogView: View {
     let bot: Bot
     var onOpenURL: (URL) -> Void
+    var onOpenFile: (FileReference) -> Void
     var onOpenRoutines: () -> Void
     var onStarter: (String) -> Void
     var loadsHistoryOnScroll = false
@@ -63,7 +64,7 @@ struct BotChatLogView: View {
                 ErrorNotice(message: "Couldn't load this chat", context: error)
             }
             ForEach(shown) { entry in
-                BotChatEntryView(entry: entry, bot: bot, onOpenURL: onOpenURL, onOpenRoutines: onOpenRoutines)
+                BotChatEntryView(entry: entry, bot: bot, onOpenURL: onOpenURL, onOpenFile: onOpenFile, onOpenRoutines: onOpenRoutines)
                     .arriving(entry, after: openedAt)
                     .id(entry.id)
                     .background(BotChatHistoryMarker(anchor: historyAnchor))
@@ -363,6 +364,7 @@ private struct BotChatEntryView: View {
     let entry: BotChatEntry
     let bot: Bot
     var onOpenURL: (URL) -> Void
+    var onOpenFile: (FileReference) -> Void
     var onOpenRoutines: () -> Void
 
     @Environment(BotStore.self) private var bots
@@ -386,7 +388,7 @@ private struct BotChatEntryView: View {
     private var content: some View {
         switch entry.content {
         case let .user(text, attachments):
-            UserMessageView(text: text, attachments: attachments, sessionID: bot.id, onOpenWebURL: onOpenURL)
+            UserMessageView(text: text, attachments: attachments, sessionID: bot.id, onOpenFileReference: onOpenFile, onOpenWebURL: onOpenURL)
         case let .bot(botID, name, text):
             BotMessageBubble(
                 speaker: botID.flatMap { bots.bot($0) },
@@ -394,7 +396,8 @@ private struct BotChatEntryView: View {
                 text: text,
                 entry: entry,
                 named: bot.isGroup,
-                onOpenURL: onOpenURL
+                onOpenURL: onOpenURL,
+                onOpenFile: onOpenFile
             )
         case let .activity(activity):
             BotActivityRow(activity: activity, onOpenRoutines: onOpenRoutines)
@@ -417,6 +420,7 @@ private struct BotMessageBubble: View {
     var entry: BotChatEntry
     var named: Bool
     var onOpenURL: (URL) -> Void
+    var onOpenFile: (FileReference) -> Void
 
     var body: some View {
         HStack(alignment: .bottom, spacing: 8) {
@@ -450,19 +454,13 @@ private struct BotMessageBubble: View {
         }
     }
 
-    /// A short message hugs its text; block markdown takes the full renderer.
-    @ViewBuilder
     private var bubble: some View {
-        if MarkdownBlockParser.cachedParse(text).allSatisfy({ block in
-            if case .prose = block.kind {
-                return true
-            }
-            return false
-        }) {
-            SelectableText(text: MentionText.attributed(text, fontSize: 16))
-        } else {
-            BoundedMarkdownText(text: text, onOpenWebURL: onOpenURL)
-        }
+        BoundedMarkdownText(
+            text: text,
+            documentCards: true,
+            onOpenFileReference: onOpenFile,
+            onOpenWebURL: onOpenURL
+        )
     }
 }
 

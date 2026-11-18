@@ -12,6 +12,7 @@ struct BotChatView: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
 
+    @State private var contentDestination: ThreadContentDestination?
     @State private var showingDetails = false
     @State private var detailsFocusesName = false
     @State private var voiceMode = false
@@ -64,6 +65,11 @@ struct BotChatView: View {
                     .accessibilityLabel("\(bot.name) details")
                 }
             }
+        }
+        .sheet(item: $contentDestination) { destination in
+            ThreadContentSheet(sessionID: botID, destination: destination)
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showingDetails) {
             BotDetailsView(botID: botID, focusesName: detailsFocusesName)
@@ -124,6 +130,7 @@ struct BotChatView: View {
                 BotChatLogView(
                     bot: bot,
                     onOpenURL: open,
+                    onOpenFile: { contentDestination = .file($0) },
                     onOpenRoutines: { openDetails() },
                     onStarter: { send(bot, text: $0, attachments: []) },
                     loadsHistoryOnScroll: !scrollPolicy.isFollowing,
@@ -189,6 +196,10 @@ struct BotChatView: View {
     private func open(_ url: URL) {
         if let deepLink = JazDeepLink.parse(url) {
             navigation.open(deepLink)
+        } else if let reference = DocumentFileResolver.reference(from: url, relativeTo: nil) {
+            contentDestination = .file(reference)
+        } else if ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
+            contentDestination = .preview(url)
         } else {
             openURL(url)
         }

@@ -348,6 +348,15 @@ final class DocumentReaderTests: XCTestCase {
         capture("Document card · iPhone")
     }
 
+    func testHTMLLinkInsideChatReachesFileHandler() async throws {
+        var opened: [FileReference] = []
+        try showMessage("Open [the page](</workspace/My page.html>) here.") { opened.append($0) }
+        let rendered = await settle { self.visibleText.contains("the page") }
+        XCTAssertTrue(rendered)
+        try activateLink { $0.path.hasSuffix("My page.html") }
+        XCTAssertEqual(opened, [FileReference(path: "/workspace/My page.html")])
+    }
+
     func testMarkdownOutsideMessagesKeepsReportLinksAsText() async throws {
         let view = BoundedMarkdownText(text: "[Example project report](reports/project-report-example.md)")
             .environment(\.transcriptSessionID, "reader")
