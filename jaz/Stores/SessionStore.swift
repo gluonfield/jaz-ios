@@ -802,10 +802,6 @@ final class SessionStore {
             } else {
                 applyQueue(of: session)
             }
-            if case .steer = mutation {
-                await reloadSteeredThread(sessionID: sessionID, repository: repository, generation: generation)
-            }
-            return nil
         } catch {
             guard queueIsCurrent(generation, repository: repository) else {
                 return nil
@@ -823,30 +819,14 @@ final class SessionStore {
                 return error.localizedDescription
             }
             applyQueue(of: server)
-            if case let .append(message) = mutation,
-               Self.serverSaved(message, in: server.queuedMessages, besides: previous) {
-                return nil
+            guard mutation.isApplied(to: previous, in: QueuedMessage.normalized(server.queuedMessages)) else {
+                return error.localizedDescription
             }
-            return error.localizedDescription
         }
-    }
-
-    /// Whether the server's `queue` holds `message` in an entry `previous`
-    /// lacked, so the server saved that append.
-    private static func serverSaved(
-        _ message: QueuedMessage,
-        in queue: [QueuedMessage]?,
-        besides previous: [QueuedMessage]
-    ) -> Bool {
-        let previousIDs = Set(previous.compactMap(\.id))
-        return QueuedMessage.normalized(queue).contains { entry in
-            guard let id = entry.id, !previousIDs.contains(id) else {
-                return false
-            }
-            return entry.text == message.text &&
-                entry.attachmentIDs == message.attachmentIDs &&
-                (entry.planRequested ?? false) == (message.planRequested ?? false)
+        if case .steer = mutation {
+            await reloadSteeredThread(sessionID: sessionID, repository: repository, generation: generation)
         }
+        return nil
     }
 
     /// Whether the thread shows a server snapshot newer than `snapshot`. One

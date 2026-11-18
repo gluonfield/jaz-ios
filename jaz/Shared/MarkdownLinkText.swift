@@ -10,7 +10,7 @@ struct MarkdownLinkSegment {
         var segments: [MarkdownLinkSegment] = []
         var previousSourcePosition: AttributedString.MarkdownSourcePosition?
         for run in attributed.runs {
-            let url = run.link.flatMap { isDecorated($0) ? $0 : nil }
+            let url = run.link.flatMap { LinkIcon($0) == nil ? nil : $0 }
             let text = AttributedString(attributed[run.range])
             if !segments.isEmpty,
                segments.last?.url == url,
@@ -23,9 +23,28 @@ struct MarkdownLinkSegment {
         }
         return segments
     }
+}
 
-    static func isDecorated(_ url: URL) -> Bool {
-        FaviconSource.host(for: url) != nil || FileReferenceParser.reference(from: url) != nil
+/// What a link shows before its label: a badge for a PDF, a page for any
+/// other file, or the site's favicon. Other links have no icon.
+enum LinkIcon: Equatable {
+    case pdf
+    case file
+    case site
+
+    init?(_ url: URL) {
+        if let file = FileReferenceParser.reference(from: url) {
+            self = DocumentFileResolver.isPDF(file.path) ? .pdf : .file
+        } else if FaviconSource.host(for: url) != nil {
+            self = .site
+        } else {
+            return nil
+        }
+    }
+
+    /// A file has no favicon to say it is a link, so its name is underlined.
+    var underlinesLabel: Bool {
+        self != .site
     }
 }
 
@@ -41,7 +60,6 @@ enum LinkIconStyle {
     static let cornerRadius: CGFloat = 2
     static let borderOpacity: Double = 0.1
     static let fileOpacity: Double = 0.66
-    /// A file has no favicon to say it is a link, so its name is underlined.
     static let fileUnderline = JazTheme.ink3
 }
 
@@ -70,26 +88,27 @@ struct MarkdownLinkText: View {
 
     @Environment(\.colorScheme) private var colorScheme
 
-    private var file: FileReference? {
-        FileReferenceParser.reference(from: url)
+    private var icon: LinkIcon? {
+        LinkIcon(url)
     }
 
     var body: some View {
         Link(destination: url) {
             HStack(alignment: .firstTextBaseline, spacing: fontSize * LinkIconStyle.spacing) {
                 Group {
-                    if let file, DocumentFileResolver.isPDF(file.path) {
+                    switch icon {
+                    case .pdf:
                         Image(uiImage: PDFBadge.image(
                             height: fontSize * LinkIconStyle.symbolScale,
                             traits: UITraitCollection(userInterfaceStyle: colorScheme == .dark ? .dark : .light)
                         ))
                         .accessibilityHidden(true)
-                    } else if file != nil {
+                    case .file:
                         Image(systemName: "doc.text")
                             .font(.system(size: fontSize * LinkIconStyle.symbolScale))
                             .foregroundStyle(JazTheme.primary.opacity(LinkIconStyle.fileOpacity))
                             .accessibilityHidden(true)
-                    } else {
+                    case .site, nil:
                         FaviconView(url: url, size: fontSize)
                     }
                 }
@@ -106,7 +125,7 @@ struct MarkdownLinkText: View {
     private var label: AttributedString {
         var label = text
         label.link = nil
-        if file != nil {
+        if icon?.underlinesLabel == true {
             label.underlineStyle = Text.LineStyle(pattern: .solid, color: LinkIconStyle.fileUnderline)
         }
         return label

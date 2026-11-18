@@ -92,11 +92,6 @@ struct ChatView: View {
         timelineRequest(for: detail)?.signature
     }
 
-    private var timelineNeedsBlockingPreparation: Bool {
-        guard let request = timelineRequest(for: detail) else { return false }
-        return timelineEntryToDisplay(for: request) == nil
-    }
-
     /// Desktop's "Starting <agent>": the backend reports the agent starting and
     /// it has not produced anything for this turn yet.
     private var agentStarting: Bool {
@@ -805,7 +800,7 @@ struct ChatView: View {
                                 agent: session.runtimeRef?.agent ?? session.runtime,
                                 starting: agentStarting,
                                 thinking: timeline.isThinking,
-                                activeOperation: timeline.isCompacting ? "compact" : detail.acpActiveOperation,
+                                compacting: timeline.isCompacting || detail.compacting,
                                 updatedAtDate: livenessUpdatedAtDate,
                                 lastActivityDate: livenessLastActivityDate
                             )

@@ -570,6 +570,11 @@ nonisolated struct ThreadDetail: Hashable, Sendable {
     var latestEventSeq: Int?
     var latestPageEventBoundary: Int
 
+    /// A compaction the backend runs for the thread, such as one the user asked for.
+    var compacting: Bool {
+        acpActiveOperation == "compact"
+    }
+
     /// The event a live stream picks up after: the thread's latest, or the
     /// newest loaded when the server gives none.
     var resumeSeq: Int? {

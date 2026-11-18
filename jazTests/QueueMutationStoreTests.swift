@@ -147,6 +147,14 @@ final class QueueMutationStoreTests: XCTestCase {
         XCTAssertEqual(server.mutations.count, 1, "A lost response is never answered by sending again")
     }
 
+    func testDeleteSavedBeforeItsResponseWasLostShowsDeletedWithoutError() async {
+        server.losesMutationResponse = true
+        let error = await store.deleteQueuedPrompt(sessionID: "thread", id: "b")
+        XCTAssertNil(error)
+        XCTAssertEqual(ids, ["a", "c"])
+        XCTAssertEqual(server.mutations.count, 1, "A lost response is never answered by sending again")
+    }
+
     func testAppendTheServerNeverSavedStillFails() async {
         server.mutationStatus = 502
         let error = await store.queuePrompt(sessionID: "thread", text: "Next", planRequested: false, attachments: [])

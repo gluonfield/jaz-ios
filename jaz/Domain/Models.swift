@@ -117,6 +117,29 @@ enum QueueMutationRequest: Encodable, Sendable {
             try container.encode(id, forKey: .id)
         }
     }
+
+    /// Whether the server's `queue` shows this change made to `previous`, so
+    /// the server saved it even when its response never arrived.
+    func isApplied(to previous: [QueuedMessage], in queue: [QueuedMessage]) -> Bool {
+        switch self {
+        case let .append(message):
+            let previousIDs = Set(previous.compactMap(\.id))
+            return queue.contains { entry in
+                guard let id = entry.id, !previousIDs.contains(id) else {
+                    return false
+                }
+                return entry.text == message.text &&
+                    entry.attachmentIDs == message.attachmentIDs &&
+                    (entry.planRequested ?? false) == (message.planRequested ?? false)
+            }
+        case let .delete(id), let .steer(id):
+            return !queue.contains { $0.id == id }
+        case let .edit(id, text):
+            return queue.first { $0.id == id }?.text == text
+        case let .reorder(ids):
+            return queue.compactMap(\.id) == ids
+        }
+    }
 }
 
 struct JazSession: Codable, Identifiable, Hashable, Sendable {

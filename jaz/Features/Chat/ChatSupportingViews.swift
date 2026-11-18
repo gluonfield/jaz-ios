@@ -323,7 +323,7 @@ struct SessionLivenessIndicator: View {
     var running: Bool
     var starting = false
     var thinking = false
-    var activeOperation: String?
+    var compacting = false
     var updatedAtDate: Date?
     var lastActivityDate: Date?
 
@@ -334,7 +334,7 @@ struct SessionLivenessIndicator: View {
     }
 
     private func label(stale: Bool) -> String {
-        if activeOperation == "compact" {
+        if compacting {
             return stale ? "Compaction is still marked running" : "Compacting"
         }
         if stale {
@@ -400,7 +400,7 @@ struct SessionLivenessTail: View {
     var agent: String?
     var starting = false
     var thinking = false
-    var activeOperation: String?
+    var compacting = false
     var updatedAtDate: Date?
     var lastActivityDate: Date?
 
@@ -413,7 +413,7 @@ struct SessionLivenessTail: View {
                 running: true,
                 starting: starting,
                 thinking: thinking,
-                activeOperation: activeOperation,
+                compacting: compacting,
                 updatedAtDate: updatedAtDate,
                 lastActivityDate: lastActivityDate
             )

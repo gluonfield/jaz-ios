@@ -183,13 +183,13 @@ enum SelectableTextRendering {
         }
         let result = NSMutableAttributedString()
         for segment in MarkdownLinkSegment.parse(text) {
-            let isFile = segment.url.flatMap { FileReferenceParser.reference(from: $0) } != nil
+            let linkIcon = segment.url.flatMap(LinkIcon.init)
             for (index, run) in segment.text.runs.enumerated() {
                 var runAttributes = attributes(of: run, paragraph: paragraph, traits: traits)
-                if index == 0, let url = segment.url {
-                    result.append(icon(for: url, attributes: runAttributes, traits: traits, missingFavicon: missingFavicon))
+                if index == 0, let url = segment.url, let linkIcon {
+                    result.append(icon(linkIcon, for: url, attributes: runAttributes, traits: traits, missingFavicon: missingFavicon))
                 }
-                if isFile {
+                if linkIcon?.underlinesLabel == true {
                     runAttributes[.underlineStyle] = NSUnderlineStyle.single.rawValue
                     runAttributes[.underlineColor] = resolved(LinkIconStyle.fileUnderline, traits)
                 }
@@ -227,6 +227,7 @@ enum SelectableTextRendering {
     /// The site's favicon, a globe while it loads, a badge for a PDF or a
     /// document for any other file, followed by the gap before the label.
     private static func icon(
+        _ kind: LinkIcon,
         for url: URL,
         attributes: [NSAttributedString.Key: Any],
         traits: UITraitCollection,
@@ -234,22 +235,24 @@ enum SelectableTextRendering {
     ) -> NSAttributedString {
         let font = attributes[.font] as? UIFont ?? JazFont.uiFont(16)
         let size = font.pointSize / JazFont.scale
-        let globe = symbol("globe", size: size, color: resolved(JazTheme.ink3, traits))
         let image: UIImage?
         var frame = CGSize(width: size, height: size)
-        let reference = FileReferenceParser.reference(from: url)
-        if let reference, DocumentFileResolver.isPDF(reference.path) {
+        switch kind {
+        case .pdf:
             let badge = PDFBadge.image(height: size * LinkIconStyle.symbolScale, traits: traits)
             image = badge
             frame = badge.size
-        } else if reference != nil {
+        case .file:
             let color = resolved(JazTheme.primary, traits).withAlphaComponent(LinkIconStyle.fileOpacity)
             image = symbol("doc.text", size: size, color: color)
-        } else if let favicon = FaviconCache.shared.cachedImage(for: url) {
-            image = favicon.map { chip($0, size: size, traits: traits) } ?? globe
-        } else {
-            missingFavicon(url)
-            image = globe
+        case .site:
+            let globe = symbol("globe", size: size, color: resolved(JazTheme.ink3, traits))
+            if let favicon = FaviconCache.shared.cachedImage(for: url) {
+                image = favicon.map { chip($0, size: size, traits: traits) } ?? globe
+            } else {
+                missingFavicon(url)
+                image = globe
+            }
         }
         guard let image else { return NSAttributedString() }
         let picture = NSTextAttachment(image: image)

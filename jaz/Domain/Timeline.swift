@@ -279,7 +279,7 @@ nonisolated enum TimelineBuilder {
         }
 
         let visibleMessages = messages.filter { $0.role == "user" || $0.role == "assistant" }
-        let merged = groupToolRuns(merge(messages: visibleMessages, events: renderedEvents))
+        let merged = groupToolRuns(markCompactions(merge(messages: visibleMessages, events: renderedEvents)))
         let pendingCards = merged.filter { item in
             if case let .event(event, _) = item,
                event.type == "permission_request",
@@ -597,21 +597,25 @@ nonisolated enum TimelineBuilder {
         return out
     }
 
-    /// Groups consecutive tool calls into runs. A compaction, reported as a
-    /// tool call or as text, becomes its own item and ends the run before it.
+    /// An event reporting a compaction, as a tool call or as text, becomes a
+    /// compaction item, so tool runs end before it rather than absorb it.
+    private static func markCompactions(_ items: [TimelineItem]) -> [TimelineItem] {
+        items.map { item in
+            guard case let .event(event, _) = item,
+                  let compaction = ContextCompaction.phase(of: event)
+            else { return item }
+            let key = event.acp?.toolCalls?.first.map { "compaction-\($0.id)" } ?? item.id
+            return .compaction(compaction, key: key, at: event.at)
+        }
+    }
+
     private static func groupToolRuns(_ items: [TimelineItem]) -> [TimelineItem] {
         var out: [TimelineItem] = []
         for item in items {
-            guard case let .event(event, _) = item else {
-                out.append(item)
-                continue
-            }
-            if let compaction = ContextCompaction.phase(of: event) {
-                let key = event.acp?.toolCalls?.first.map { "compaction-\($0.id)" } ?? item.id
-                out.append(.compaction(compaction, key: key, at: event.at))
-                continue
-            }
-            guard event.type == "acp_tool", let call = event.acp?.toolCalls?.first else {
+            guard case let .event(event, _) = item,
+                  event.type == "acp_tool",
+                  let call = event.acp?.toolCalls?.first
+            else {
                 out.append(item)
                 continue
             }
