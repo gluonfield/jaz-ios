@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// A complete link remains one flow item, even when its label has mixed styling.
 struct MarkdownLinkSegment {
@@ -40,6 +41,26 @@ enum LinkIconStyle {
     static let cornerRadius: CGFloat = 2
     static let borderOpacity: Double = 0.1
     static let fileOpacity: Double = 0.66
+    /// A file has no favicon to say it is a link, so its name is underlined.
+    static let fileUnderline = JazTheme.ink3
+}
+
+/// The red tag reading PDF that marks a link to a PDF, as mail and file
+/// apps mark one. Drawn at the size it shows, with the theme's red.
+enum PDFBadge {
+    static func image(height: CGFloat, traits: UITraitCollection) -> UIImage {
+        let label = NSAttributedString(string: "PDF", attributes: [
+            .font: UIFont.systemFont(ofSize: height * 0.5, weight: .heavy),
+            .foregroundColor: UIColor.white,
+        ])
+        let text = label.size()
+        let size = CGSize(width: ceil(text.width + height * 0.46), height: height)
+        return UIGraphicsImageRenderer(size: size).image { _ in
+            UIColor(JazTheme.danger).resolvedColor(with: traits).setFill()
+            UIBezierPath(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: height * 0.22).fill()
+            label.draw(at: CGPoint(x: (size.width - text.width) / 2, y: (size.height - text.height) / 2))
+        }
+    }
 }
 
 struct MarkdownLinkText: View {
@@ -47,11 +68,23 @@ struct MarkdownLinkText: View {
     var url: URL
     var fontSize: CGFloat
 
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var file: FileReference? {
+        FileReferenceParser.reference(from: url)
+    }
+
     var body: some View {
         Link(destination: url) {
             HStack(alignment: .firstTextBaseline, spacing: fontSize * LinkIconStyle.spacing) {
                 Group {
-                    if FileReferenceParser.reference(from: url) != nil {
+                    if let file, DocumentFileResolver.isPDF(file.path) {
+                        Image(uiImage: PDFBadge.image(
+                            height: fontSize * LinkIconStyle.symbolScale,
+                            traits: UITraitCollection(userInterfaceStyle: colorScheme == .dark ? .dark : .light)
+                        ))
+                        .accessibilityHidden(true)
+                    } else if file != nil {
                         Image(systemName: "doc.text")
                             .font(.system(size: fontSize * LinkIconStyle.symbolScale))
                             .foregroundStyle(JazTheme.primary.opacity(LinkIconStyle.fileOpacity))
@@ -73,6 +106,9 @@ struct MarkdownLinkText: View {
     private var label: AttributedString {
         var label = text
         label.link = nil
+        if file != nil {
+            label.underlineStyle = Text.LineStyle(pattern: .solid, color: LinkIconStyle.fileUnderline)
+        }
         return label
     }
 }
