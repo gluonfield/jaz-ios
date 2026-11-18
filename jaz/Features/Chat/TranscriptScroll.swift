@@ -152,8 +152,6 @@ struct TranscriptScrollContainer<Content: View>: View {
         ScrollView {
             content
                 .offset(y: settleOffset)
-                // Code blocks and tables keep scrolling inside their own bounds.
-                .scrollClipDisabled(false)
         }
         // The transcript scrolls on behind the composer dock below it, so it
         // shows around and through the dock instead of ending at a blank strip.

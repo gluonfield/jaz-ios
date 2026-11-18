@@ -10,6 +10,12 @@ private struct TrackedTask {
     var task: Task<Void, Never>
 }
 
+/// A thread's record being fetched, and whether it changed again since.
+private struct RecordRefresh {
+    var task: Task<Void, Never>
+    var stale = false
+}
+
 @MainActor
 @Observable
 final class StreamCoordinator {
@@ -30,9 +36,7 @@ final class StreamCoordinator {
     private var pendingAssistantDeltas: [String: String] = [:]
     private var pendingReasoningDeltas: [String: String] = [:]
     private var reconciliationTasks: [String: TrackedTask] = [:]
-    private var recordRefreshes: [String: TrackedTask] = [:]
-    /// Threads whose record changed again while it was being fetched.
-    private var staleRecords: Set<String> = []
+    private var recordRefreshes: [String: RecordRefresh] = [:]
 
     private(set) var liveTurns: [String: LiveTurn] = [:]
     private(set) var liveEvents: [String: [SessionEvent]] = [:]
@@ -295,11 +299,10 @@ final class StreamCoordinator {
         }
         liveFlushTasks = [:]
         reconciliationTasks = [:]
-        for trackedTask in recordRefreshes.values {
-            trackedTask.task.cancel()
+        for refresh in recordRefreshes.values {
+            refresh.task.cancel()
         }
         recordRefreshes = [:]
-        staleRecords = []
         pendingAssistantDeltas = [:]
         pendingReasoningDeltas = [:]
         liveTurns = [:]
@@ -385,6 +388,12 @@ final class StreamCoordinator {
                 error: acp.error,
                 attentionAt: event.at
             )
+        }
+
+        // A switched agent brings its own modes and plan, which load with the
+        // thread.
+        if event.type == "agent_switch" {
+            await reconcileSession(sessionID)
         }
 
         let state = SessionEventLogic.normalized(event.acp?.state)
@@ -517,20 +526,19 @@ final class StreamCoordinator {
     /// changes that arrived meanwhile.
     private func refreshRecord(_ sessionID: String) {
         guard recordRefreshes[sessionID] == nil else {
-            staleRecords.insert(sessionID)
+            recordRefreshes[sessionID]?.stale = true
             return
         }
-        let token = UUID()
         let task = Task { @MainActor [weak self, sessionStore] in
             repeat {
-                self?.staleRecords.remove(sessionID)
+                self?.recordRefreshes[sessionID]?.stale = false
                 await sessionStore.refreshSession(id: sessionID)
-            } while !Task.isCancelled && self?.staleRecords.contains(sessionID) == true
-            if self?.recordRefreshes[sessionID]?.token == token {
-                self?.recordRefreshes[sessionID] = nil
-            }
+                // A cleared coordinator may already track a newer fetch.
+                guard !Task.isCancelled else { return }
+            } while self?.recordRefreshes[sessionID]?.stale == true
+            self?.recordRefreshes[sessionID] = nil
         }
-        recordRefreshes[sessionID] = TrackedTask(token: token, task: task)
+        recordRefreshes[sessionID] = RecordRefresh(task: task)
     }
 
     private func enqueueLiveText(sessionID: String, assistant: String? = nil, reasoning: String? = nil) {
