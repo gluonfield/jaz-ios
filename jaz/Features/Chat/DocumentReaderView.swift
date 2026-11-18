@@ -11,6 +11,7 @@ struct DocumentReaderView: View {
     var onOpenWebURL: (URL) -> Void
 
     @State private var showsSource = false
+    @State private var pdfReloadVersion = 0
 
     private var key: String {
         files.fileKey(sessionID: sessionID, path: reference.path)
@@ -22,9 +23,16 @@ struct DocumentReaderView: View {
         DocumentFileResolver.isMarkdown(file?.path ?? reference.path)
     }
 
+    private var isPDF: Bool {
+        DocumentFileResolver.isPDF(reference.path)
+    }
+
     var body: some View {
         Group {
-            if let file {
+            if isPDF {
+                PDFDocumentReaderView(sessionID: sessionID, path: reference.path, reloadVersion: pdfReloadVersion)
+                    .id(key)
+            } else if let file {
                 if isMarkdown, !showsSource, file.binary != true {
                     ScrollViewReader { proxy in
                         ScrollView {
@@ -101,12 +109,17 @@ struct DocumentReaderView: View {
         }
         .task(id: reference) {
             showsSource = reference.line != nil
+            guard !isPDF else { return }
             await files.loadFile(sessionID: sessionID, path: reference.path, force: true)
         }
     }
 
     private func reload() {
-        Task { await files.loadFile(sessionID: sessionID, path: reference.path, force: true) }
+        if isPDF {
+            pdfReloadVersion += 1
+        } else {
+            Task { await files.loadFile(sessionID: sessionID, path: reference.path, force: true) }
+        }
     }
 
     private func openLinkedFile(_ linked: FileReference) {

@@ -3,6 +3,7 @@ import UIKit
 import WebKit
 import Vision
 import XCTest
+import PDFKit
 @testable import jaz
 
 @MainActor
@@ -14,6 +15,7 @@ final class DocumentReaderTests: XCTestCase {
     private var requests: [URLRequest] = []
     private var content = "# Field notes\n\nA **readable document**, with [another chapter](<chapter%20two.md>) and [Results](#results).\n\n## Results\n\n| Check | Result |\n| --- | --- |\n| Native reader | Ready |\n\n- Open files directly\n- Keep reading"
     private var status = 200
+    private var rawFileData: Data?
 
     override func setUp() async throws {
         let configuration = URLSessionConfiguration.ephemeral
@@ -32,14 +34,18 @@ final class DocumentReaderTests: XCTestCase {
             }
             if status != 200 { return (status, Data(#"{"error":"File not found"}"#.utf8)) }
             let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems
+            let path = query?.first { $0.name == "path" }?.value ?? ""
             if query?.first(where: { $0.name == "raw" })?.value == "1" {
+                if let rawFileData { return (200, rawFileData) }
                 let image = UIGraphicsImageRenderer(size: CGSize(width: 100, height: 60)).image { context in
                     UIColor.systemOrange.setFill()
                     context.fill(CGRect(x: 0, y: 0, width: 100, height: 60))
                 }
                 return (200, try XCTUnwrap(image.pngData()))
             }
-            let path = query?.first { $0.name == "path" }?.value ?? ""
+            if DocumentFileResolver.isPDF(path) {
+                return (200, try JSONEncoder().encode(SessionFileRead(path: path, size: rawFileData?.count ?? 0, binary: true)))
+            }
             return (200, try JSONEncoder().encode(SessionFileRead(path: path, content: content, size: content.utf8.count)))
         }
     }
@@ -66,6 +72,79 @@ final class DocumentReaderTests: XCTestCase {
         XCTAssertEqual(requests.count, 1)
         XCTAssertEqual(requests.first?.value(forHTTPHeaderField: "Authorization"), "Bearer test-token")
         capture("Markdown document · iPhone")
+    }
+
+    func testPDFDestinationDownloadsAuthenticatedBytesAndRendersNativePages() async throws {
+        rawFileData = pdfData()
+        let path = "/workspace/Field notes/Review.PDF"
+        try show(reference: FileReference(path: path, line: nil))
+        let ready = await settle { self.window?.descendants(of: PDFView.self).first?.document?.pageCount == 2 }
+        XCTAssertTrue(ready)
+        let pdf = try XCTUnwrap(window?.descendants(of: PDFView.self).first)
+        XCTAssertEqual(pdf.displayMode, .singlePageContinuous)
+        XCTAssertGreaterThan(pdf.scaleFactor, 0)
+        XCTAssertTrue(pdf.document?.page(at: 0)?.string?.contains("Native PDF preview") == true)
+        try await Task.sleep(for: .milliseconds(150))
+        let rendered = try screenText()
+        XCTAssertTrue(rendered.contains("Native PDF preview"), rendered)
+        XCTAssertFalse(rendered.contains("Binary file"), rendered)
+        pdf.goToNextPage(nil)
+        XCTAssertEqual(pdf.currentPage, pdf.document?.page(at: 1))
+        XCTAssertEqual(requests.count, 1)
+        let request = try XCTUnwrap(requests.first)
+        let query = URLComponents(url: try XCTUnwrap(request.url), resolvingAgainstBaseURL: false)?.queryItems
+        XCTAssertEqual(query?.first { $0.name == "path" }?.value, path)
+        XCTAssertEqual(query?.first { $0.name == "raw" }?.value, "1")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer test-token")
+    }
+
+    func testPDFDownloadFailureCanRetryAndFailedReloadKeepsItsPages() async throws {
+        rawFileData = pdfData()
+        status = 404
+        let root = PDFDocumentReaderView(sessionID: "reader", path: "/workspace/report.pdf")
+        let shown = try showInWindow(root.environment(connection), size: CGSize(width: 393, height: 852))
+        window = shown.window
+        let failed = await settle { self.requests.count == 1 }
+        XCTAssertTrue(failed)
+        try await Task.sleep(for: .milliseconds(150))
+        let error = try screenText()
+        XCTAssertTrue(error.contains("open PDF"), error)
+        XCTAssertTrue(error.contains("Try again"), error)
+
+        status = 200
+        shown.host.rootView = PDFDocumentReaderView(sessionID: "reader", path: "/workspace/report.pdf", reloadVersion: 1).environment(connection)
+        let retried = await settle { self.window?.descendants(of: PDFView.self).first?.document?.pageCount == 2 }
+        XCTAssertTrue(retried)
+        let document = try XCTUnwrap(window?.descendants(of: PDFView.self).first?.document)
+
+        status = 404
+        shown.host.rootView = PDFDocumentReaderView(sessionID: "reader", path: "/workspace/report.pdf", reloadVersion: 2).environment(connection)
+        let reloadFailed = await settle { self.requests.count == 3 }
+        XCTAssertTrue(reloadFailed)
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertTrue(window?.descendants(of: PDFView.self).first?.document === document)
+        XCTAssertTrue(try screenText().contains("reload this file"))
+    }
+
+    func testInvalidPDFShowsReadableErrorInsteadOfBlankViewer() async throws {
+        rawFileData = Data("This is not a PDF".utf8)
+        try show(reference: FileReference(path: "/workspace/broken.pdf", line: nil))
+        let loaded = await settle { self.requests.count == 1 }
+        XCTAssertTrue(loaded)
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertTrue(window?.descendants(of: PDFView.self).isEmpty == true)
+        let error = try screenText()
+        XCTAssertTrue(error.contains("not a readable PDF"), error)
+        XCTAssertTrue(error.contains("Try again"), error)
+    }
+
+    private func pdfData() -> Data {
+        UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 612, height: 792)).pdfData { context in
+            for title in ["Native PDF preview", "Second PDF page"] {
+                context.beginPage()
+                (title as NSString).draw(at: CGPoint(x: 72, y: 72), withAttributes: [.font: UIFont.systemFont(ofSize: 28)])
+            }
+        }
     }
 
     func testLineReferenceUsesSourceAndOrdinaryTextStillOpens() async throws {

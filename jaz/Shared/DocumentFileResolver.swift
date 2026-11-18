@@ -29,6 +29,10 @@ enum DocumentFileResolver {
         ["md", "markdown", "mdown", "mkd"].contains((path as NSString).pathExtension.lowercased())
     }
 
+    static func isPDF(_ path: String) -> Bool {
+        (path as NSString).pathExtension.lowercased() == "pdf"
+    }
+
     static func resolve(_ reference: FileReference, relativeTo document: String) -> FileReference {
         guard !FileReferenceParser.isAbsoluteFilePath(reference.path) else { return reference }
         let folder = (document as NSString).deletingLastPathComponent
