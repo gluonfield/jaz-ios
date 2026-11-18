@@ -260,6 +260,8 @@ enum SelectableTextRendering {
         icon.append(NSAttributedString(attachment: gap))
         var iconAttributes = attributes
         iconAttributes[.backgroundColor] = nil
+        // Linked attachments make UIKit throw while lifting a link or text selection.
+        iconAttributes[.link] = nil
         iconAttributes[linkIconKey] = true
         icon.addAttributes(iconAttributes, range: NSRange(location: 0, length: icon.length))
         return icon
