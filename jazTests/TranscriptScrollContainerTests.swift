@@ -6,6 +6,42 @@ import XCTest
 
 @MainActor
 final class TranscriptScrollContainerTests: XCTestCase {
+    func testActiveToolDisclosureCollapsesAndExpandsContinuously() async throws {
+        try XCTSkipIf(UIAccessibility.isReduceMotionEnabled, "This test measures the disclosure's full-motion animation")
+        let model = ToolDisclosureMotionModel()
+        let (window, host) = try showInWindow(ToolDisclosureMotionHarness(model: model), size: CGSize(width: 390, height: 700))
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        let ready = await layoutSettles(host.view) {
+            host.view.descendants(of: UIScrollView.self).first?.isAtBottom == true && model.marker.window != nil
+        }
+        XCTAssertTrue(ready)
+        try await Task.sleep(for: .milliseconds(400))
+        for revealed in [false, true] {
+            let initialY = model.marker.presentationY(in: window)
+            var samples = [initialY]
+            // Find revelation uses the real disclosure's layout and transition,
+            // with the same transaction as its expand/collapse button.
+            withAnimation(.easeOut(duration: 0.18)) {
+                model.revealed = revealed
+            }
+            for _ in 0..<50 {
+                try await Task.sleep(for: .milliseconds(10))
+                samples.append(model.marker.presentationY(in: window))
+            }
+            let direction: CGFloat = revealed ? -1 : 1
+            let progress = samples.map { ($0 - initialY) * direction }
+            let travel = try XCTUnwrap(progress.last)
+            XCTAssertGreaterThan(travel, 80)
+            XCTAssertGreaterThan(progress.filter { $0 > 2 && $0 < travel - 2 }.count, 3)
+            XCTAssertGreaterThanOrEqual(try XCTUnwrap(progress.min()), -2, "Disclosure moved the wrong way: \(samples)")
+            let largestBackstep = zip(progress, progress.dropFirst()).map { $0 - $1 }.max() ?? 0
+            XCTAssertLessThan(largestBackstep, 2, "Disclosure jumped ahead and reversed: \(samples)")
+        }
+    }
+
     func testMixedHeightTranscriptOpensAtItsMeasuredBottom() async throws {
         let fixture = try await hostedTranscript()
         defer { fixture.close() }
@@ -216,6 +252,54 @@ final class TranscriptScrollContainerTests: XCTestCase {
     private func assertWithinScrollBounds(_ scrollView: UIScrollView) {
         XCTAssertLessThanOrEqual(scrollView.contentOffset.y, scrollView.bottomOffset + 2)
         XCTAssertGreaterThanOrEqual(scrollView.contentOffset.y, -scrollView.adjustedContentInset.top - 2)
+    }
+}
+
+@MainActor
+private final class ToolDisclosureMotionModel: TranscriptScrollState {
+    @Published var revealed = true
+    let marker = UILabel()
+}
+
+private struct ToolDisclosureMotionHarness: View {
+    @ObservedObject var model: ToolDisclosureMotionModel
+
+    var body: some View {
+        ScrollHarness(state: model) {
+            VStack(alignment: .leading, spacing: 0) {
+                Color.clear.frame(height: 900)
+                ToolDisclosureMotionMarker(view: model.marker).frame(height: 20)
+                ToolRunDisclosure(
+                    calls: [ACPToolCall(
+                        id: "active-tool",
+                        status: "in_progress",
+                        toolName: "diagnostic_tool",
+                        rawOutput: .string(String(repeating: "Measured tool output\n", count: 10))
+                    )],
+                    active: true,
+                    findHighlight: model.revealed ? TextFindHighlight(query: "Measured", active: false, activeOccurrence: nil) : nil
+                )
+                Text("Working").frame(height: 40)
+            }
+        }
+    }
+}
+
+private struct ToolDisclosureMotionMarker: UIViewRepresentable {
+    var view: UILabel
+
+    func makeUIView(context: Context) -> UILabel {
+        view.text = "Before activity"
+        return view
+    }
+
+    func updateUIView(_ uiView: UILabel, context: Context) {}
+}
+
+private extension UIView {
+    func presentationY(in window: UIWindow) -> CGFloat {
+        let presented = layer.presentation() ?? layer
+        return presented.convert(presented.bounds, to: window.layer.presentation() ?? window.layer).minY
     }
 }
 

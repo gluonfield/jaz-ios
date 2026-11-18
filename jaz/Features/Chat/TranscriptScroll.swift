@@ -8,7 +8,7 @@ private let keyboardSizedGrowth: CGFloat = 150
 /// The iOS 26 keyboard's motion as measured frame by frame in the simulator:
 /// critically damped with a 0.28 s response.
 private let keyboardMotion = Animation.spring(response: 0.28, dampingFraction: 1)
-/// How content added or removed at the pinned bottom edge settles into place.
+/// How content added at the pinned bottom edge settles into place.
 private let settleMotion = Animation.spring(response: 0.32, dampingFraction: 0.86)
 
 /// Owns the one sticky choice behind transcript size-change anchoring.
@@ -89,11 +89,11 @@ struct TranscriptViewport: Equatable {
         return max(0, next.offsetY + drift)
     }
 
-    /// How far the native bottom anchor just moved content that grew or
-    /// shrank at the bottom edge (a sent message, a new activity row, a
-    /// finished turn folding up), when that shift is small enough to show as
-    /// motion rather than a jump. Content that fits the viewport stays at the
-    /// top as it grows, so nothing above the change moved.
+    /// How far the native bottom anchor just moved content that grew at the
+    /// bottom edge (a sent message or a new activity row), when that shift is
+    /// small enough to show as motion rather than a jump. Shrinking already
+    /// follows the disclosure's animation; a second offset would jump ahead
+    /// of it. Content that fits the viewport stays at the top as it grows.
     func pinnedContentShift(after next: TranscriptViewport) -> CGFloat? {
         guard contentHeight > 0,
               abs(next.height - height) <= 0.5,
@@ -101,7 +101,7 @@ struct TranscriptViewport: Equatable {
               next.isAtBottom
         else { return nil }
         let shift = next.overflow - overflow
-        guard abs(shift) > 0.5, abs(shift) <= next.height / 2 else { return nil }
+        guard shift > 0.5, shift <= next.height / 2 else { return nil }
         return shift
     }
 }
