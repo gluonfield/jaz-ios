@@ -181,6 +181,22 @@ final class DocumentReaderTests: XCTestCase {
         XCTAssertTrue(try screenText().contains("reload this file"))
     }
 
+    func testOpenPDFOffersItsOriginalFileToShareOrSave() async throws {
+        let original = pdfData()
+        rawFileData = original
+        try show(reference: FileReference(path: "/workspace/Field notes/Review.PDF", line: nil))
+        let shown = await settle { self.barSymbols.contains("square.and.arrow.up") }
+        XCTAssertTrue(shown, "\(barSymbols)")
+        XCTAssertEqual(window?.descendants(of: PDFView.self).first?.document?.pageCount, 2)
+        capture("PDF share button")
+        let file = SharedPDF(data: original, name: "Review.PDF")
+        let exported = try await file.exported(as: .pdf)
+        XCTAssertEqual(exported, original)
+        let provider = NSItemProvider()
+        provider.register(file)
+        XCTAssertEqual(provider.suggestedName, "Review.PDF")
+    }
+
     func testInvalidPDFShowsReadableErrorInsteadOfBlankViewer() async throws {
         rawFileData = Data("This is not a PDF".utf8)
         try show(reference: FileReference(path: "/workspace/broken.pdf", line: nil))
@@ -188,6 +204,8 @@ final class DocumentReaderTests: XCTestCase {
         XCTAssertTrue(loaded)
         try await Task.sleep(for: .milliseconds(150))
         XCTAssertTrue(window?.descendants(of: PDFView.self).isEmpty == true)
+        XCTAssertTrue(barSymbols.contains("ellipsis"), "\(barSymbols)")
+        XCTAssertFalse(barSymbols.contains("square.and.arrow.up"), "Nothing to share without a PDF")
         let error = try screenText()
         XCTAssertTrue(error.contains("not a readable PDF"), error)
         XCTAssertTrue(error.contains("Try again"), error)
@@ -436,6 +454,19 @@ final class DocumentReaderTests: XCTestCase {
         return (window.descendants(of: UITextView.self).map { $0.text ?? "" } +
             window.descendants(of: UILabel.self).map { $0.text ?? "" } +
             window.descendants(of: UIButton.self).map { $0.titleLabel?.text ?? $0.accessibilityLabel ?? "" }).joined(separator: "\n")
+    }
+
+    /// The SF Symbol names of the navigation bar's trailing items.
+    private var barSymbols: [String] {
+        guard let window else { return [] }
+        return window.descendants(of: UINavigationBar.self)
+            .flatMap { $0.items ?? [] }
+            .flatMap { $0.trailingItemGroups.flatMap(\.barButtonItems) }
+            .compactMap { item in
+                let description = item.image?.description ?? ""
+                guard let range = description.range(of: "symbol(system: ") else { return nil }
+                return String(description[range.upperBound...].prefix { $0 != ")" })
+            }
     }
 
     private func settle(_ condition: @escaping @MainActor () -> Bool) async -> Bool {

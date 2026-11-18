@@ -1,8 +1,11 @@
+import CoreTransferable
 import PDFKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// PDFs use the authenticated, untruncated file endpoint rather than the
-/// text reader's binary metadata response.
+/// text reader's binary metadata response. Once loaded, the file can be
+/// shared or saved to Files under its own name.
 struct PDFDocumentReaderView: View {
     @Environment(ConnectionStore.self) private var connection
 
@@ -11,14 +14,14 @@ struct PDFDocumentReaderView: View {
     var page: Int? = nil
     var reloadVersion = 0
 
-    @State private var document: PDFDocument?
+    @State private var loaded: LoadedPDF?
     @State private var error: String?
     @State private var retryAttempt = 0
 
     var body: some View {
         Group {
-            if let document {
-                NativePDFView(document: document, page: page)
+            if let loaded {
+                NativePDFView(document: loaded.document, page: page)
                     .accessibilityIdentifier("document-pdf")
             } else if let error {
                 ContentUnavailableView {
@@ -34,10 +37,20 @@ struct PDFDocumentReaderView: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if document != nil, let error {
+            if loaded != nil, let error {
                 ErrorNotice(message: "Couldn’t reload this file. \(error)")
                     .padding(16)
                     .background(JazTheme.surface)
+            }
+        }
+        .toolbar {
+            if let loaded {
+                ToolbarItem(placement: .topBarTrailing) {
+                    ShareLink(item: loaded.file, preview: SharePreview(loaded.file.name)) {
+                        Image(systemName: "square.and.arrow.up")
+                    }
+                    .accessibilityLabel("Share PDF")
+                }
             }
         }
         .task(id: [reloadVersion, retryAttempt]) {
@@ -51,16 +64,33 @@ struct PDFDocumentReaderView: View {
             guard let repository = connection.repository else { throw APIError.missingRepository }
             let data = try await repository.sessionFileData(sessionID: sessionID, path: path)
             try Task.checkCancellation()
-            guard let loaded = PDFDocument(data: data) else {
+            guard let document = PDFDocument(data: data) else {
                 throw PDFReadError.invalidDocument
             }
-            guard !loaded.isLocked else { throw PDFReadError.passwordProtected }
-            guard loaded.pageCount > 0 else { throw PDFReadError.invalidDocument }
-            document = loaded
+            guard !document.isLocked else { throw PDFReadError.passwordProtected }
+            guard document.pageCount > 0 else { throw PDFReadError.invalidDocument }
+            loaded = LoadedPDF(document: document, file: SharedPDF(data: data, name: (path as NSString).lastPathComponent))
         } catch {
             guard !Task.isCancelled else { return }
             self.error = error.localizedDescription
         }
+    }
+}
+
+private struct LoadedPDF {
+    var document: PDFDocument
+    var file: SharedPDF
+}
+
+/// A PDF's original bytes, exported under its file name so Save to Files,
+/// AirDrop and Mail keep it.
+struct SharedPDF: Transferable {
+    var data: Data
+    var name: String
+
+    static var transferRepresentation: some TransferRepresentation {
+        DataRepresentation(exportedContentType: .pdf) { $0.data }
+            .suggestedFileName { $0.name }
     }
 }
 
