@@ -18,6 +18,13 @@ final class StreamCoordinatorTests: XCTestCase {
     private var heldReloads: [CheckedContinuation<Void, Never>] = []
     private var heldCancels: [CheckedContinuation<Void, Never>] = []
     private var reloads: [String] = []
+    /// Each fetch of a thread's own record, and the agent it reports.
+    private var records: [String] = []
+    private var recordAgent = "claude"
+    /// How many "session" events the first event stream carries; later
+    /// streams stay open until the test ends.
+    private var sessionEvents = 0
+    private var heldEventStreams: [CheckedContinuation<Void, Never>] = []
 
     override func setUp() async throws {
         let configuration = URLSessionConfiguration.ephemeral
@@ -35,9 +42,10 @@ final class StreamCoordinatorTests: XCTestCase {
     }
 
     override func tearDown() async throws {
-        for waiting in openStreams + heldReloads + heldCancels {
+        for waiting in openStreams + heldReloads + heldCancels + heldEventStreams {
             waiting.resume()
         }
+        heldEventStreams = []
         openStreams = []
         heldReloads = []
         heldCancels = []
@@ -124,6 +132,31 @@ final class StreamCoordinatorTests: XCTestCase {
         XCTAssertFalse(streams.isStreaming(sessionID: "thread-1"), "Once its stream ends, the send is over")
     }
 
+    /// A run reports usage many times a minute, each as a "session" event.
+    /// Those refresh the thread's record alone, one fetch at a time, and
+    /// never reload its transcript.
+    func testUsageReportsDuringARunRefreshOnlyTheThreadsRecord() async throws {
+        sessionEvents = 5
+        await sessions.loadThread(id: "thread-1")
+        streams.subscribeEvents(for: "thread-1", afterSeq: nil)
+        try await waitUntil { self.heldEventStreams.count == 1 && self.records.count == 2 }
+        try await waitUntil { self.sessions.details["thread-1"]?.session.usage?.totalTokens == 2000 }
+
+        XCTAssertEqual(records.count, 2, "One fetch, and one more for the reports that arrived during it")
+        XCTAssertEqual(reloads.count, 2, "The transcript loads only to open the thread and when its event stream reconnects")
+    }
+
+    /// A switched agent brings its own modes and plan, which come with the
+    /// transcript, so that record change reloads the thread.
+    func testASwitchedAgentReloadsTheThread() async throws {
+        sessionEvents = 1
+        recordAgent = "codex"
+        await sessions.loadThread(id: "thread-1")
+        streams.subscribeEvents(for: "thread-1", afterSeq: nil)
+        try await waitUntil { self.heldEventStreams.count == 1 && self.records.count == 1 }
+        try await waitUntil { self.reloads.count == 3 }
+    }
+
     private func waitUntil(_ condition: @escaping () -> Bool) async throws {
         let deadline = ContinuousClock.now.advanced(by: .seconds(3))
         while !condition() {
@@ -136,7 +169,24 @@ final class StreamCoordinatorTests: XCTestCase {
 
     private func respond(to request: URLRequest) async throws -> (Int, Data) {
         let parts = (request.url?.path ?? "").split(separator: "/").map(String.init)
+        if request.httpMethod == "GET", parts.count == 3 {
+            records.append(parts[2])
+            // The record crosses the relay while further reports arrive.
+            try await Task.sleep(for: .milliseconds(300))
+            return (200, Data(Self.session(parts[2], agent: recordAgent, totalTokens: records.count * 1000).utf8))
+        }
         switch (request.httpMethod ?? "GET", parts.count == 4 ? parts[3] : "") {
+        case ("GET", "events"):
+            guard sessionEvents > 0 else {
+                await withCheckedContinuation { stream in
+                    heldEventStreams.append(stream)
+                }
+                return (200, Data())
+            }
+            let event = #"data: {"session_id":"\#(parts[2])","type":"session","at":"2026-10-19T09:00:01Z"}"#
+            let body = Array(repeating: event, count: sessionEvents).joined(separator: "\n\n") + "\n\n"
+            sessionEvents = 0
+            return (200, Data(body.utf8))
         case ("POST", "messages:stream"):
             await withCheckedContinuation { stream in
                 openStreams.append(stream)
@@ -161,6 +211,10 @@ final class StreamCoordinatorTests: XCTestCase {
     }
 
     private static func thread(_ id: String) -> String {
-        #"{"session":{"id":"\#(id)","slug":"\#(id)","title":"Press line","status":"running","runtime":"acp","created_at":"2026-10-19T09:00:00Z","updated_at":"2026-10-19T09:00:00Z","last_attention_at":"2026-10-19T09:00:00Z"},"messages":[],"events":[]}"#
+        #"{"session":\#(session(id, agent: "claude", totalTokens: 0)),"messages":[],"events":[]}"#
+    }
+
+    private static func session(_ id: String, agent: String, totalTokens: Int) -> String {
+        #"{"id":"\#(id)","slug":"\#(id)","title":"Press line","status":"running","runtime":"acp","runtime_ref":{"type":"acp","agent":"\#(agent)"},"usage":{"total_tokens":\#(totalTokens)},"created_at":"2026-10-19T09:00:00Z","updated_at":"2026-10-19T09:00:00Z","last_attention_at":"2026-10-19T09:00:00Z"}"#
     }
 }

@@ -652,6 +652,24 @@ final class SessionStore {
         updateDetailSession(session)
     }
 
+    /// Shows a thread's latest record: its title, status, usage, model and
+    /// queue. The transcript stays as it is; message changes arrive as their
+    /// own events. A switched agent reloads the thread, since the agent's
+    /// modes and plan come with the transcript.
+    func refreshSession(id: String) async {
+        guard let repository = connection.repository else { return }
+        let agent = details[id]?.session.runtimeRef?.agent
+        guard let session = try? await repository.session(id: id),
+              !Task.isCancelled,
+              connection.repository?.baseURL == repository.baseURL,
+              !showsNewerSnapshot(than: session)
+        else { return }
+        applySessionUpdate(session)
+        if let agent, details[id] != nil, session.runtimeRef?.agent != agent {
+            await loadThread(id: id, force: true)
+        }
+    }
+
     func unreadState(_ sessionID: String) -> Bool? {
         sessions.first { $0.id == sessionID }?.unread ??
             details[sessionID]?.session.unread

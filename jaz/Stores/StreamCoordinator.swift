@@ -30,6 +30,9 @@ final class StreamCoordinator {
     private var pendingAssistantDeltas: [String: String] = [:]
     private var pendingReasoningDeltas: [String: String] = [:]
     private var reconciliationTasks: [String: TrackedTask] = [:]
+    private var recordRefreshes: [String: TrackedTask] = [:]
+    /// Threads whose record changed again while it was being fetched.
+    private var staleRecords: Set<String> = []
 
     private(set) var liveTurns: [String: LiveTurn] = [:]
     private(set) var liveEvents: [String: [SessionEvent]] = [:]
@@ -292,6 +295,11 @@ final class StreamCoordinator {
         }
         liveFlushTasks = [:]
         reconciliationTasks = [:]
+        for trackedTask in recordRefreshes.values {
+            trackedTask.task.cancel()
+        }
+        recordRefreshes = [:]
+        staleRecords = []
         pendingAssistantDeltas = [:]
         pendingReasoningDeltas = [:]
         liveTurns = [:]
@@ -346,7 +354,7 @@ final class StreamCoordinator {
         notifySessionEventError(event, sessionID: sessionID)
 
         if event.type == "session" {
-            await reconcileSession(sessionID)
+            refreshRecord(sessionID)
             return
         }
 
@@ -500,6 +508,29 @@ final class StreamCoordinator {
         if reconciliationTasks[sessionID]?.token == token {
             reconciliationTasks[sessionID] = nil
         }
+    }
+
+    /// A "session" event says only the thread's own record changed: its
+    /// title, status, usage, model or queue. A run reports usage many times
+    /// a minute, so this fetches the record alone, without holding up the
+    /// events behind it: one fetch at a time, and one more after it for
+    /// changes that arrived meanwhile.
+    private func refreshRecord(_ sessionID: String) {
+        guard recordRefreshes[sessionID] == nil else {
+            staleRecords.insert(sessionID)
+            return
+        }
+        let token = UUID()
+        let task = Task { @MainActor [weak self, sessionStore] in
+            repeat {
+                self?.staleRecords.remove(sessionID)
+                await sessionStore.refreshSession(id: sessionID)
+            } while !Task.isCancelled && self?.staleRecords.contains(sessionID) == true
+            if self?.recordRefreshes[sessionID]?.token == token {
+                self?.recordRefreshes[sessionID] = nil
+            }
+        }
+        recordRefreshes[sessionID] = TrackedTask(token: token, task: task)
     }
 
     private func enqueueLiveText(sessionID: String, assistant: String? = nil, reasoning: String? = nil) {
