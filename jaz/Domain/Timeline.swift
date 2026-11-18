@@ -4,6 +4,7 @@ nonisolated enum TimelineItem: Identifiable, Hashable, Sendable {
     case message(ChatMessage)
     case event(SessionEvent, index: Int)
     case tools([ACPToolCall], key: String, at: String)
+    case compaction(ContextCompaction, key: String, at: String)
 
     var id: String {
         switch self {
@@ -13,6 +14,8 @@ nonisolated enum TimelineItem: Identifiable, Hashable, Sendable {
             Self.stableEventID(event, index: index)
         case let .tools(_, key, _):
             key
+        case let .compaction(_, key, _):
+            key
         }
     }
 
@@ -21,6 +24,7 @@ nonisolated enum TimelineItem: Identifiable, Hashable, Sendable {
         case let .message(message): message.createdAt
         case let .event(event, _): event.at
         case let .tools(_, _, at): at
+        case let .compaction(_, _, at): at
         }
     }
 
@@ -34,6 +38,8 @@ nonisolated enum TimelineItem: Identifiable, Hashable, Sendable {
             return messageSearchableText(message)
         case let .tools(calls, _, _):
             return toolSearchableText(calls)
+        case .compaction:
+            return "Context compaction"
         case let .event(event, _):
             var parts: [String] = [event.type, event.content].compactMap { $0 }
             if let acp = event.acp {
@@ -164,6 +170,8 @@ nonisolated struct TimelineBuild: Sendable {
     var latestPlanDecision: TimelinePlanDecision?
     var latestProgressSurface: PlanSurface?
     var isThinking: Bool
+    /// The agent's latest activity is a compaction still under way.
+    var isCompacting: Bool
 }
 
 nonisolated struct TimelinePlanDecision: Hashable, Sendable {
@@ -311,7 +319,8 @@ nonisolated enum TimelineBuilder {
             latestPlanSurface: latestPlanSurface,
             latestPlanDecision: latestPlanDecision,
             latestProgressSurface: latestProgressSurface,
-            isThinking: latestActivity?.type == "acp_thought"
+            isThinking: latestActivity?.type == "acp_thought",
+            isCompacting: latestActivity.flatMap(ContextCompaction.phase(of:)) == .running
         )
     }
 
@@ -346,7 +355,7 @@ nonisolated enum TimelineBuilder {
             switch item {
             case .message:
                 previousACP = ""
-            case .tools:
+            case .tools, .compaction:
                 continue
             case let .event(event, _):
                 guard let acp = event.acp else {
@@ -424,7 +433,7 @@ nonisolated enum TimelineBuilder {
         switch item {
         case .tools:
             return true
-        case .message:
+        case .message, .compaction:
             return false
         case let .event(event, index):
             if event.type == "artifact" { return false }
@@ -588,13 +597,21 @@ nonisolated enum TimelineBuilder {
         return out
     }
 
+    /// Groups consecutive tool calls into runs. A compaction, reported as a
+    /// tool call or as text, becomes its own item and ends the run before it.
     private static func groupToolRuns(_ items: [TimelineItem]) -> [TimelineItem] {
         var out: [TimelineItem] = []
         for item in items {
-            guard case let .event(event, _) = item,
-                  event.type == "acp_tool",
-                  let call = event.acp?.toolCalls?.first
-            else {
+            guard case let .event(event, _) = item else {
+                out.append(item)
+                continue
+            }
+            if let compaction = ContextCompaction.phase(of: event) {
+                let key = event.acp?.toolCalls?.first.map { "compaction-\($0.id)" } ?? item.id
+                out.append(.compaction(compaction, key: key, at: event.at))
+                continue
+            }
+            guard event.type == "acp_tool", let call = event.acp?.toolCalls?.first else {
                 out.append(item)
                 continue
             }

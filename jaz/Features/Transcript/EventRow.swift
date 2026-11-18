@@ -32,6 +32,8 @@ struct EventRow: View {
                 findHighlight: findHighlight,
                 onOpenWebURL: onOpenWebURL
             )
+        case let .compaction(compaction, _, _):
+            ContextCompactionDivider(compaction: compaction, active: active)
         case .message:
             EmptyView()
         }

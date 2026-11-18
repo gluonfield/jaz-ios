@@ -13,6 +13,9 @@ struct QueuedPromptListView: View {
     @ScaledMetric(relativeTo: .body) private var estimatedRowHeight = 80.0
     @State private var rows: [QueuedPromptRow]
     @State private var rowHeights: [QueuedPromptRow.ID: CGFloat] = [:]
+    /// Rows that arrived since the last measurement. Their first measured
+    /// height animates with their arrival; the queue's first layout does not.
+    @State private var arrivingRows: Set<QueuedPromptRow.ID> = []
     @State private var authoritativePrompts: [QueuedMessage]
     @State private var collapsed = false
     @State private var busy = false
@@ -44,6 +47,11 @@ struct QueuedPromptListView: View {
         rows.count > 1 && rows.allSatisfy { $0.prompt.id?.isEmpty == false }
     }
 
+    /// Rows arriving, leaving and settling into their measured height.
+    private var rowMotion: Animation? {
+        reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.86)
+    }
+
     private var listHeight: CGFloat {
         let contentHeight = rows.reduce(0) { height, row in
             height + (rowHeights[row.id] ?? estimatedRowHeight)
@@ -63,7 +71,10 @@ struct QueuedPromptListView: View {
                                     .onGeometryChange(for: CGFloat.self) { geometry in
                                         ceil(geometry.size.height) + 20
                                     } action: { height in
-                                        rowHeights[row.id] = height
+                                        let arriving = arrivingRows.remove(row.id) != nil
+                                        withAnimation(arriving ? rowMotion : nil) {
+                                            rowHeights[row.id] = height
+                                        }
                                     }
                                     .moveDisabled(!hasReorderableRows)
                                     .listRowInsets(EdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 4))
@@ -88,12 +99,17 @@ struct QueuedPromptListView: View {
                         .strokeBorder(JazTheme.ink.opacity(0.045), lineWidth: 0.5)
                         .allowsHitTesting(false)
                 }
+                .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .bottom)))
             }
         }
         .onChange(of: prompts) { _, next in
             authoritativePrompts = next
-            rows = QueuedPromptRow.rows(next)
-            let ids = Set(rows.map(\.id))
+            let nextRows = QueuedPromptRow.rows(next, reusing: rows)
+            let ids = Set(nextRows.map(\.id))
+            arrivingRows = ids.subtracting(rows.map(\.id))
+            withAnimation(rowMotion) {
+                rows = nextRows
+            }
             rowHeights = rowHeights.filter { ids.contains($0.key) }
         }
         .sheet(item: $editing) { row in
@@ -120,6 +136,7 @@ struct QueuedPromptListView: View {
                     .liveShimmer(active: busy)
                 Text("\(rows.count)")
                     .font(.caption.monospacedDigit())
+                    .contentTransition(.numericText())
                 Spacer()
                 Image(systemName: "chevron.down")
                     .font(.system(size: 11, weight: .semibold))
@@ -203,18 +220,27 @@ struct QueuedPromptListView: View {
     }
 }
 
-private struct QueuedPromptRow: Identifiable {
+struct QueuedPromptRow: Identifiable {
     enum ID: Hashable {
         case queued(String)
-        case syncing(Int)
+        case local(UUID)
     }
 
     var id: ID
     var prompt: QueuedMessage
 
-    static func rows(_ prompts: [QueuedMessage]) -> [Self] {
-        prompts.enumerated().map { index, prompt in
-            Self(id: prompt.id.map { .queued($0) } ?? .syncing(index), prompt: prompt)
+    /// Rows for `prompts`, keeping each row's identity from `previous`: by
+    /// backend ID, or for a prompt still syncing by its text, so the row a
+    /// queued message lands in stays put when the backend assigns its ID.
+    static func rows(_ prompts: [QueuedMessage], reusing previous: [Self] = []) -> [Self] {
+        var unclaimed = previous
+        return prompts.map { prompt in
+            let match = unclaimed.firstIndex { $0.prompt.id != nil && $0.prompt.id == prompt.id }
+                ?? unclaimed.firstIndex { $0.prompt.id == nil && $0.prompt.text == prompt.text && $0.prompt.action == prompt.action }
+            if let match {
+                return Self(id: unclaimed.remove(at: match).id, prompt: prompt)
+            }
+            return Self(id: prompt.id.map { .queued($0) } ?? .local(UUID()), prompt: prompt)
         }
     }
 }

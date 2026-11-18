@@ -41,6 +41,79 @@ final class TranscriptTurnSectionsTests: XCTestCase {
         XCTAssertEqual(retainedSections.filter(isWork).count, 1)
     }
 
+    func testCodexCompactionStandsApartFromToolRunsAndStaysVisibleAfterTheTurn() throws {
+        let messages = try JSONDecoder().decode([ChatMessage].self, from: Data(#"""
+        [{"seq":10,"role":"user","content":"Find the fair dates","blocks":[],"created_at":"2026-11-18T04:50:00Z"}]
+        """#.utf8))
+        let running = TimelineBuilder.build(
+            messages: messages,
+            events: try compactionEvents(status: "in_progress", includesLaterTool: false),
+            sessionID: "session"
+        )
+        XCTAssertTrue(running.isCompacting)
+        XCTAssertEqual(running.items.last.flatMap(compaction), .running)
+
+        let finished = TimelineBuilder.build(
+            messages: messages,
+            events: try compactionEvents(status: "completed", includesLaterTool: true),
+            sessionID: "session"
+        )
+        XCTAssertFalse(finished.isCompacting)
+        let turn = try XCTUnwrap(finished.turns.last)
+        XCTAssertEqual(turn.items.map(compaction), [nil, .completed, nil])
+        XCTAssertEqual(turn.items.map(\.id), ["tools-search", "compaction-compact", "tools-transcript"])
+
+        let sections = TranscriptTurnSections.inactiveSections(for: turn, timeline: finished)
+        let shown = sections.compactMap { section -> TimelineItem? in
+            if case let .item(item) = section { return item }
+            return nil
+        }
+        XCTAssertEqual(shown.compactMap(compaction), [.completed])
+        XCTAssertEqual(sections.filter(isWork).count, 1)
+    }
+
+    func testClaudeCompactionTextIsRecognisedButOrdinaryProseIsNot() {
+        XCTAssertEqual(ContextCompaction.phase(ofText: "Compacting..."), .running)
+        XCTAssertEqual(ContextCompaction.phase(ofText: "Compacting...\n\nCompacting completed."), .completed)
+        XCTAssertEqual(ContextCompaction.phase(ofText: "Compacting...\n\nCompacting failed: prompt too long"), .failed)
+        XCTAssertNil(ContextCompaction.phase(ofText: "Compacting the T3 layout now: I'm moving the column in."))
+        XCTAssertNil(ContextCompaction.phase(ofText: "Compacting...\n\nCompacting completed.\n\nThe build passes."))
+    }
+
+    private func compactionEvents(status: String, includesLaterTool: Bool) throws -> [SessionEvent] {
+        let later = includesLaterTool ? #"""
+        ,{
+          "seq":14,"session_id":"session","type":"acp_tool","at":"2026-11-18T04:51:20Z",
+          "acp":{
+            "id":"session","slug":"session","agent":"codex","session_id":"native","state":"running",
+            "tool_calls":[{"id":"transcript","title":"mcp.granola.get_meeting_transcript","kind":"other","status":"completed"}]
+          }
+        }
+        """# : ""
+        return try JSONDecoder().decode([SessionEvent].self, from: Data((#"""
+        [{
+          "seq":11,"session_id":"session","type":"acp_tool","at":"2026-11-18T04:50:05Z",
+          "acp":{
+            "id":"session","slug":"session","agent":"codex","session_id":"native","state":"running",
+            "tool_calls":[{"id":"search","title":"Web search: fair dates","kind":"fetch","status":"completed"}]
+          }
+        },{
+          "seq":12,"session_id":"session","type":"acp_tool","at":"2026-11-18T04:50:14Z",
+          "acp":{
+            "id":"session","slug":"session","agent":"codex","session_id":"native","state":"running",
+            "tool_calls":[{"id":"compact","title":"Compact conversation","kind":"think","status":"\#(status)"}]
+          }
+        }
+        """# + later + "]").utf8))
+    }
+
+    private func compaction(_ item: TimelineItem) -> ContextCompaction? {
+        if case let .compaction(compaction, _, _) = item {
+            return compaction
+        }
+        return nil
+    }
+
     private func isWork(_ section: TurnSection) -> Bool {
         if case .work = section {
             return true

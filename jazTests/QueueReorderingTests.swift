@@ -31,4 +31,33 @@ final class QueueReorderingTests: XCTestCase {
         XCTAssertEqual(body["op"] as? String, "reorder")
         XCTAssertEqual(body["ids"] as? [String], ["third", "first", "second"])
     }
+
+    func testQueuedRowKeepsItsIdentityWhenTheBackendAssignsAnID() throws {
+        let first = QueuedMessage(id: "q1", text: "First")
+        let syncing = QueuedMessage(id: nil, text: "Second")
+        let optimistic = QueuedPromptRow.rows([first, syncing])
+
+        var stored = syncing
+        stored.id = "q2"
+        let confirmed = QueuedPromptRow.rows([first, stored], reusing: optimistic)
+
+        XCTAssertEqual(confirmed.map(\.id), optimistic.map(\.id))
+        XCTAssertEqual(confirmed.last?.prompt.id, "q2")
+    }
+
+    func testQueuedRowsKeepIdentityAcrossReorderAndTellApartIdenticalText() throws {
+        let rows = QueuedPromptRow.rows([
+            QueuedMessage(id: "a", text: "Same"),
+            QueuedMessage(id: "b", text: "Same"),
+            QueuedMessage(id: nil, text: "Same")
+        ])
+        let reordered = QueuedPromptRow.rows([
+            QueuedMessage(id: "b", text: "Same"),
+            QueuedMessage(id: "c", text: "Same"),
+            QueuedMessage(id: "a", text: "Same")
+        ], reusing: rows)
+
+        XCTAssertEqual(reordered.map(\.id), [rows[1].id, rows[2].id, rows[0].id])
+        XCTAssertEqual(Set(reordered.map(\.id)).count, 3)
+    }
 }

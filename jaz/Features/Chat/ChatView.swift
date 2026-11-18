@@ -320,6 +320,8 @@ struct ChatView: View {
             }
         }
         .padding(.top, dockTopPadding(decision: decision))
+        // The queue's own rows animate; this carries the dock's gap with them.
+        .animation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.86), value: queuedPrompts.isEmpty)
     }
 
     private func dockTopPadding(decision: TimelinePlanDecision?) -> CGFloat {
@@ -778,7 +780,7 @@ struct ChatView: View {
                                 agent: session.runtimeRef?.agent ?? session.runtime,
                                 starting: agentStarting,
                                 thinking: timeline.isThinking,
-                                activeOperation: detail.acpActiveOperation,
+                                activeOperation: timeline.isCompacting ? "compact" : detail.acpActiveOperation,
                                 updatedAtDate: livenessUpdatedAtDate,
                                 lastActivityDate: livenessLastActivityDate
                             )
@@ -1114,7 +1116,7 @@ struct ChatView: View {
             )
             .modifier(FindMatchHighlight(state: findState))
             .modifier(MessageFocusHighlight(active: highlightedMessageSeq == message.seq))
-        case .event, .tools:
+        case .event, .tools, .compaction:
             EventRow(
                 item: item,
                 timeline: timeline,
