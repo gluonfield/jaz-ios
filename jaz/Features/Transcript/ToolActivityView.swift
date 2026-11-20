@@ -126,6 +126,7 @@ private struct ToolGroupDisclosure: View {
             }
             .buttonStyle(.plain)
             .disabled(!expandable)
+            .toolSweepCovers()
             .accessibilityLabel(label)
             .accessibilityValue([meta, expandable ? (effectiveOpen ? "Expanded" : "Collapsed") : ""]
                 .filter { !$0.isEmpty }

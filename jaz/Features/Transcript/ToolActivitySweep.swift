@@ -38,7 +38,7 @@ final class ToolArrivals {
 /// sweeps left to right and the content appears behind it through a soft
 /// edge. It plays once, when the content first shows. `shown` is a leading
 /// part already on screen, such as a line's earlier phrases, which the sweep
-/// starts after.
+/// starts after. The sweep is drawn by the enclosing `toolSweepCovers()`.
 struct ToolSweepIn<Content: View>: View {
     var shown: Text?
     /// Shows the content whole, cutting short a sweep under way.
@@ -65,10 +65,78 @@ struct ToolSweepIn<Content: View>: View {
     }
 }
 
-/// The sweep at one moment. `time` runs linearly from 0 to 1; the edge eases
-/// along it and the caret fades on desktop's keyframes.
+/// The sweep at one moment. `time` runs linearly from 0 to 1.
+///
+/// The line is never masked: a mask draws it offscreen, which shifts the
+/// colour of its text. The sweep reports the part of the line it crosses, and
+/// `toolSweepCovers()` hides what the edge has not reached. Once the edge has
+/// crossed, nothing is drawn over the line.
 private struct ToolSweepEffect: ViewModifier, Animatable {
     static let duration = 0.63
+
+    var time: Double
+    var shown: Text?
+    var finished: Bool
+    var caretHeight: CGFloat
+
+    var animatableData: Double {
+        get { time }
+        set { time = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        content.overlay(alignment: .leading) {
+            if time < 1, !finished {
+                HStack(spacing: 0) {
+                    if let shown {
+                        shown.fixedSize().hidden()
+                    }
+                    Color.clear.anchorPreference(key: ToolSweepCoverKey.self, value: .bounds) { area in
+                        ToolSweepCover(area: area, time: time, pastPhrases: shown != nil, caretHeight: caretHeight)
+                    }
+                }
+                .accessibilityHidden(true)
+            }
+        }
+    }
+}
+
+extension View {
+    /// Draws the sweep under way in the tool line within this view. A button
+    /// dims a line it cannot open leaf by leaf, which would let what the edge
+    /// has not reached show through a cover drawn among those leaves, so the
+    /// cover is drawn here, over the button.
+    func toolSweepCovers() -> some View {
+        overlayPreferenceValue(ToolSweepCoverKey.self) { cover in
+            if let cover {
+                GeometryReader { proxy in
+                    let area = proxy[cover.area]
+                    cover
+                        .view(size: area.size)
+                        .offset(x: area.minX, y: area.minY)
+                }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
+        }
+    }
+}
+
+/// A line runs one sweep at a time: a phrase joining it cuts short the sweep
+/// under way.
+private struct ToolSweepCoverKey: PreferenceKey {
+    static var defaultValue: ToolSweepCover? { nil }
+
+    static func reduce(value: inout ToolSweepCover?, nextValue: () -> ToolSweepCover?) {
+        value = value ?? nextValue()
+    }
+}
+
+/// The part of a line a sweep crosses and how far it has got. What the edge
+/// has not reached lies under the transcript's background, `JazTheme.bg`, the
+/// only one tool lines sweep in on. The edge eases along desktop's curve and
+/// the caret fades on desktop's keyframes.
+private struct ToolSweepCover {
     private static let feather: CGFloat = 8
     private static let caretWidth: CGFloat = 2
     private static let caretPeak = 0.98
@@ -83,69 +151,53 @@ private struct ToolSweepEffect: ViewModifier, Animatable {
         endControlPoint: UnitPoint(x: 0.25, y: 1)
     )
 
+    var area: Anchor<CGRect>
     var time: Double
-    var shown: Text?
-    var finished: Bool
+    /// Whether the sweep starts past a line's earlier phrases.
+    var pastPhrases: Bool
     var caretHeight: CGFloat
 
-    var animatableData: Double {
-        get { time }
-        set { time = newValue }
-    }
-
-    func body(content: Content) -> some View {
-        content
-            .mask(alignment: .leading) {
-                HStack(spacing: 0) {
-                    if let shown {
-                        shown.fixedSize().hidden().background(.black)
-                    }
-                    GeometryReader { proxy in
-                        mask(width: proxy.size.width)
-                    }
-                }
+    /// As on desktop, a sweep with no room left past earlier phrases does not
+    /// play.
+    @ViewBuilder
+    func view(size: CGSize) -> some View {
+        if !pastPhrases || size.width > Self.feather {
+            ZStack(alignment: .topLeading) {
+                cover(width: size.width)
+                caret(in: size)
             }
-            .overlay(alignment: .leading) {
-                HStack(spacing: 0) {
-                    if let shown {
-                        shown.fixedSize().hidden()
-                    }
-                    GeometryReader { proxy in
-                        caret(in: proxy.size)
-                    }
-                }
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-            }
-    }
-
-    /// Where the edge is across a sweep `width` wide: from its start to a
-    /// feather past the end. As on desktop, a sweep with no room left past
-    /// earlier phrases does not play.
-    private func edge(width: CGFloat) -> CGFloat {
-        let whole = finished || (shown != nil && width <= Self.feather)
-        return (width + Self.feather) * (whole ? 1 : Self.edgeCurve.value(at: time))
-    }
-
-    /// Opaque up to a feather behind the edge, clear past it. Past earlier
-    /// phrases the fade starts no further back than where they end.
-    private func mask(width: CGFloat) -> some View {
-        let edge = edge(width: width)
-        let fadeStart = shown == nil ? edge - Self.feather : max(0, edge - Self.feather)
-        return ZStack(alignment: .leading) {
-            Rectangle()
-                .frame(width: max(0, fadeStart))
-            LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
-                .frame(width: edge - fadeStart)
-                .offset(x: fadeStart)
+            .frame(width: size.width, height: size.height, alignment: .topLeading)
+            // Past a phrase's sweep sit the line's spinner and chevron.
+            .clipped()
         }
     }
 
-    /// A thin bar riding the edge, kept inside the content, fading in over
-    /// the first 12% of the sweep and out over the last 17%.
+    /// Where the edge is across a sweep `width` wide: from its start to a
+    /// feather past the end.
+    private func edge(width: CGFloat) -> CGFloat {
+        (width + Self.feather) * Self.edgeCurve.value(at: time)
+    }
+
+    /// Clear up to a feather behind the edge, the background past it. Past
+    /// earlier phrases the fade starts no further back than where they end.
+    private func cover(width: CGFloat) -> some View {
+        let edge = edge(width: width)
+        let fadeStart = pastPhrases ? max(0, edge - Self.feather) : edge - Self.feather
+        return ZStack(alignment: .leading) {
+            LinearGradient(colors: [JazTheme.bg.opacity(0), JazTheme.bg], startPoint: .leading, endPoint: .trailing)
+                .frame(width: edge - fadeStart)
+                .offset(x: fadeStart)
+            JazTheme.bg
+                .frame(width: max(0, width - edge))
+                .offset(x: edge)
+        }
+    }
+
+    /// A thin bar riding the edge, kept inside the line, fading in over the
+    /// first 12% of the sweep and out over the last 17%.
     @ViewBuilder
     private func caret(in size: CGSize) -> some View {
-        if !finished, size.width > Self.feather {
+        if size.width > Self.feather {
             RoundedRectangle(cornerRadius: 1)
                 .fill(JazTheme.ink)
                 .frame(width: Self.caretWidth, height: caretHeight)
