@@ -171,7 +171,7 @@ final class ToolRenderingTests: XCTestCase {
         for call in calls {
             XCTAssertEqual(ToolRendering.category(for: call), .agent)
             XCTAssertEqual(ToolRendering.presentation(for: call).label, "Created an agent")
-            XCTAssertEqual(ToolRendering.toolRunLabel([call]), "Created an agent")
+            XCTAssertEqual(ToolRendering.toolRunLabel([call]), "Worked with an agent")
         }
     }
 
@@ -188,12 +188,16 @@ final class ToolRenderingTests: XCTestCase {
         for (action, completed, running, failed) in actions {
             for (status, expected) in [("completed", completed), ("in_progress", running), ("failed", failed)] {
                 let call = ACPToolCall(id: action, status: status, toolName: "codex.\(action)")
-                XCTAssertEqual(ToolRendering.toolRunLabel([call]), expected)
+                XCTAssertEqual(ToolRendering.presentation(for: call).label, expected)
+                XCTAssertEqual(ToolRendering.presentation(for: call).meta, "")
                 XCTAssertEqual(ToolRendering.category(for: call), .agent)
             }
         }
         let completed = ACPToolCall(id: "done", toolName: "codex.completed")
-        XCTAssertEqual(ToolRendering.toolRunLabel([completed]), "Agent finished")
+        XCTAssertEqual(ToolRendering.presentation(for: completed).label, "Agent finished")
+        let failed = ACPToolCall(id: "done", status: "failed", toolName: "codex.completed")
+        XCTAssertEqual(ToolRendering.presentation(for: failed).label, "Agent failed")
+        XCTAssertEqual(ToolRendering.presentation(for: failed).meta, "")
     }
 
     func testAgentRecognitionKeepsUnrelatedWaitsAndExecutionToolsOrdinary() {
@@ -206,24 +210,18 @@ final class ToolRenderingTests: XCTestCase {
             "senderThreadId": .string("main"),
             "receiverThreadIds": .array([.string("first"), .string("second")])
         ]))
-        XCTAssertEqual(ToolRendering.toolRunLabel([agents]), "Waited for 2 agents")
+        XCTAssertEqual(ToolRendering.presentation(for: agents).label, "Waited for 2 agents")
     }
 
-    func testActivityGroupsSeparateAgentActionsAndPreserveCompleteCalls() {
-        let read = ACPToolCall(id: "read", toolName: "read", rawOutput: .string("file contents"))
-        let command = ACPToolCall(id: "command", toolName: "exec_command", rawOutput: .string("command output"))
-        let agent = ACPToolCall(id: "agent", toolName: "codex.spawnAgent")
-        let wait = ACPToolCall(id: "wait", toolName: "codex.wait")
-        let search = ACPToolCall(id: "search", toolName: "WebSearch")
-        let calls = [read, command, agent, wait, search]
-        let groups = ToolRendering.activityGroups(calls)
-        XCTAssertEqual(groups.map(\.id), ["read", "agent", "wait", "search"])
-        XCTAssertEqual(groups.map { $0.calls.count }, [2, 1, 1, 1])
-        XCTAssertEqual(groups.flatMap(\.calls), calls)
-
-        let appended = ToolRendering.activityGroups(calls + [ACPToolCall(id: "fetch", toolName: "WebFetch")])
-        XCTAssertEqual(appended.map(\.id), groups.map(\.id))
-        XCTAssertEqual(appended.last?.calls.count, 2)
+    func testAgentActionsJoinTheRunAroundThem() {
+        let calls = [
+            ACPToolCall(id: "command", toolName: "exec_command"),
+            ACPToolCall(id: "agent", toolName: "codex.spawnAgent"),
+            ACPToolCall(id: "wait", toolName: "codex.wait"),
+            ACPToolCall(id: "read", status: "in_progress", toolName: "read")
+        ]
+        XCTAssertTrue(ToolRendering.showsRunSummary([calls[1]]))
+        XCTAssertEqual(ToolRendering.toolRunLabel(calls), "Ran a command, worked with agents, read a file")
     }
 
     func testJSONStringInputsProduceDesktopLabelsAndKeepRawPayload() {
@@ -296,61 +294,19 @@ final class ToolRenderingTests: XCTestCase {
         XCTAssertEqual(ToolRendering.toolRunLabel([first]), "Ran a command")
         XCTAssertEqual(ToolRendering.toolRunLabel([first, second]), "Ran commands")
         XCTAssertEqual(ToolRendering.toolRunLabel([first, second, read]), "Ran commands, read a file")
-        XCTAssertEqual(ToolRendering.activityGroups([first, second, read]).map(\.id), ["first"])
         XCTAssertTrue(ToolRendering.showsRunSummary([first]))
     }
 
-    func testFindIndexCountsEachRunSummaryOnce() {
+    func testFindIndexReadsTheRunSummaryOnceThenEachCall() {
         let calls = [
             ACPToolCall(id: "one", title: "Read first", kind: "read"),
-            ACPToolCall(id: "two", title: "Read second", kind: "read"),
             ACPToolCall(id: "agent", toolName: "codex.spawnAgent"),
-            ACPToolCall(id: "three", title: "Read third", kind: "read")
-        ]
-        let groups = ToolRendering.activityGroups(calls)
-        let highlight = TextFindHighlight(query: "Read", active: true, activeOccurrence: 3)
-        let offsets = toolFindHighlights(
-            groups.map { ($0.id, ToolRendering.searchableText(calls: $0.calls)) },
-            startingAt: highlight
-        )
-        XCTAssertEqual(
-            ToolRendering.searchableText(calls: calls),
-            "Read files Read first Read second Created an agent Created an agent Read a file Read third"
-        )
-        XCTAssertEqual(offsets["three"]?.occurrenceOffset, 3)
-    }
-
-    func testSearchIndexFollowsSeparateAgentSummariesAndDetailRows() {
-        let calls = [
-            ACPToolCall(id: "read-1", title: "Read one", toolName: "read"),
-            ACPToolCall(id: "agent", toolName: "codex.spawnAgent"),
-            ACPToolCall(id: "read-2", title: "Read two", toolName: "read")
+            ACPToolCall(id: "two", title: "Read second", kind: "read")
         ]
         XCTAssertEqual(
             ToolRendering.searchableText(calls: calls),
-            "Read a file Read one Created an agent Created an agent Read a file Read two"
+            "Read files, worked with an agent Read first Created an agent Read second"
         )
-
-        let groups = ToolRendering.activityGroups(calls)
-        let highlight = TextFindHighlight(query: "Read", active: true, activeOccurrence: 3)
-        let offsets = toolFindHighlights(
-            groups.map { ($0.id, ToolRendering.searchableText(calls: $0.calls)) },
-            startingAt: highlight
-        )
-        XCTAssertEqual(offsets["read-1"]?.occurrenceOffset, 0)
-        XCTAssertEqual(offsets["agent"]?.occurrenceOffset, 2)
-        XCTAssertEqual(offsets["read-2"]?.occurrenceOffset, 2)
-
-        // The run's detail rows continue after its summary line.
-        let detailOffsets = toolFindHighlights(
-            [("read-2", ToolRendering.searchableText(call: calls[2]))],
-            startingAt: offsets["read-2"]?.offset(by: TextFindHighlighter.occurrenceCount(
-                in: ToolRendering.toolRunLabel([calls[2]]),
-                highlight: highlight
-            ))
-        )
-        XCTAssertEqual(detailOffsets["read-2"]?.occurrenceOffset, 3)
-        XCTAssertEqual(detailOffsets["read-2"]?.activeOccurrence, 3)
     }
 
 }

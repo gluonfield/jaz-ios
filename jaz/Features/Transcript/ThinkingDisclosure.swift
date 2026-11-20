@@ -92,7 +92,7 @@ struct ThinkingDisclosure: View {
     private func label(_ summary: ThoughtSummary, expandable: Bool, open: Bool) -> some View {
         let title = pending ? nil : summary.title
         return ActivityRowLabel(
-            symbol: "scroll",
+            icon: .scrollText,
             title: title ?? (pending ? "Thinking" : "Thought"),
             findHighlight: title == nil ? nil : findHighlight,
             expandable: expandable,

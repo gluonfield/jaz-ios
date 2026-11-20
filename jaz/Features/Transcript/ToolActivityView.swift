@@ -1,5 +1,8 @@
 import SwiftUI
 
+/// A run of tool calls, agent actions among them, drawn as one line. The line
+/// decides whether it sweeps in as it is made, before it can read the
+/// environment, so the calls that just arrived are read for it here.
 struct ToolRunDisclosure: View {
     var calls: [ACPToolCall]
     var active = false
@@ -9,22 +12,13 @@ struct ToolRunDisclosure: View {
     @Environment(\.arrivedToolIDs) private var arrivedToolIDs
 
     var body: some View {
-        let groups = ToolRendering.activityGroups(calls)
-        let highlights = findHighlight == nil ? [:] : toolFindHighlights(
-            groups.map { ($0.id, ToolRendering.searchableText(calls: $0.calls)) },
-            startingAt: findHighlight
+        ToolRunLine(
+            calls: calls,
+            active: active,
+            findHighlight: findHighlight,
+            arrived: arrivedToolIDs,
+            onOpenWebURL: onOpenWebURL
         )
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(groups) { group in
-                ToolGroupDisclosure(
-                    calls: group.calls,
-                    active: active && group.id == groups.last?.id,
-                    findHighlight: highlights[group.id],
-                    arrived: arrivedToolIDs,
-                    onOpenWebURL: onOpenWebURL
-                )
-            }
-        }
     }
 }
 
@@ -49,7 +43,7 @@ func toolFindHighlights(
 /// grows in place ("Ran a command", then "Ran commands"), opening onto each
 /// call along a rail. A lone call of no known category is its own line,
 /// opening straight onto its details.
-private struct ToolGroupDisclosure: View {
+private struct ToolRunLine: View {
     var calls: [ACPToolCall]
     var active: Bool
     var findHighlight: TextFindHighlight?
@@ -58,7 +52,7 @@ private struct ToolGroupDisclosure: View {
     var onOpenWebURL: (URL) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @ScaledMetric(relativeTo: .subheadline) private var railOffset: CGFloat = 9.5
+    @ScaledMetric(relativeTo: .subheadline) private var railCircleSize = ActivityRowMetrics.railCircleSize
     @State private var open = false
     @State private var openCallIDs: Set<String> = []
     @State private var sweepsIn: Bool
@@ -112,7 +106,7 @@ private struct ToolGroupDisclosure: View {
                 }
             } label: {
                 ActivityRowLabel(
-                    symbol: lone.map { ToolRendering.category(for: $0).symbolName } ?? ToolRendering.runSymbol(calls),
+                    icon: ToolRendering.runIcon(calls),
                     title: label,
                     findHighlight: findHighlight,
                     meta: meta,
@@ -166,11 +160,12 @@ private struct ToolGroupDisclosure: View {
             startingAt: findHighlight
         )
         return ZStack(alignment: .topLeading) {
+            // Through the middle of the calls' glyph circles, which cover it.
             Rectangle()
                 .fill(JazTheme.border.opacity(0.75))
                 .frame(width: 1)
                 .padding(.vertical, 16)
-                .offset(x: railOffset)
+                .offset(x: railCircleSize / 2 - 0.5)
 
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(railCalls) { call in
@@ -192,6 +187,7 @@ private struct ToolGroupDisclosure: View {
                     )
                 }
             }
+            .padding(.vertical, 2)
         }
     }
 }
@@ -207,15 +203,15 @@ private struct ToolCallRailRow: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @ScaledMetric(relativeTo: .subheadline) private var labelSize = 13
+    @ScaledMetric(relativeTo: .subheadline) private var labelSize = ActivityRowMetrics.railLabelSize
     @ScaledMetric(relativeTo: .caption) private var metaSize = ActivityRowMetrics.metaSize
-    @ScaledMetric(relativeTo: .subheadline) private var iconSize = 11
-    @ScaledMetric(relativeTo: .subheadline) private var chevronSize = ActivityRowMetrics.chevronSize
-    @ScaledMetric(relativeTo: .subheadline) private var circleSize = 20
-    @ScaledMetric(relativeTo: .subheadline) private var rowHeight = 36
+    @ScaledMetric(relativeTo: .subheadline) private var symbolSize = ActivityRowMetrics.railSymbolSize
+    @ScaledMetric(relativeTo: .subheadline) private var circleSize = ActivityRowMetrics.railCircleSize
+    @ScaledMetric(relativeTo: .subheadline) private var rowHeight = ActivityRowMetrics.railRowHeight
 
     var body: some View {
         let presentation = ToolRendering.presentation(for: call)
+        let failed = ToolRendering.isFailed(call)
         let expandable = ToolRendering.hasOpenableDetails(call)
         let effectiveOpen = (open || containsFindQuery(ToolRendering.searchableText(call: call), highlight: findHighlight))
             && expandable
@@ -229,33 +225,30 @@ private struct ToolCallRailRow: View {
                 }
             } label: {
                 HStack(spacing: 6) {
-                    Image(systemName: presentation.category.symbolName)
-                        .font(.jazSystem(iconSize, weight: .medium))
+                    LucideGlyph(icon: presentation.category.icon, size: symbolSize)
                         .foregroundStyle(JazTheme.ink3)
                         .frame(width: circleSize, height: circleSize)
                         .background(JazTheme.bg, in: Circle())
-                        .accessibilityHidden(true)
+                    // A failure with no "failed" beside it says so in its colour.
                     Text(highlightedInlineText(
                         presentation.label,
                         font: JazFont.ui(labelSize),
-                        color: JazTheme.ink2,
+                        color: failed && presentation.meta.isEmpty ? JazTheme.danger : JazTheme.ink2,
                         findHighlight: findHighlight
                     ))
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                     .truncationMode(.tail)
                     .multilineTextAlignment(.leading)
                     if expandable {
-                        Image(systemName: "chevron.right")
-                            .font(.jazSystem(chevronSize, weight: .semibold))
+                        LucideGlyph(icon: .chevronRight, size: symbolSize)
                             .foregroundStyle(JazTheme.ink3)
                             .rotationEffect(.degrees(effectiveOpen ? 90 : 0))
-                            .accessibilityHidden(true)
                     }
                     if !presentation.meta.isEmpty {
                         Text(highlightedInlineText(
                             presentation.meta,
                             font: JazFont.ui(metaSize),
-                            color: ToolRendering.isFailed(call) ? JazTheme.danger : JazTheme.ink3,
+                            color: failed ? JazTheme.danger : JazTheme.ink3,
                             findHighlight: findHighlight?.offset(by: TextFindHighlighter.occurrenceCount(
                                 in: presentation.label, highlight: findHighlight
                             ))
@@ -264,10 +257,8 @@ private struct ToolCallRailRow: View {
                         .fixedSize()
                     }
                     if active && ToolRendering.isRunningToolStatus(call.status) {
-                        ProgressView()
-                            .controlSize(.mini)
-                            .tint(JazTheme.ink3)
-                            .accessibilityLabel("Running")
+                        LucideSpinner(size: symbolSize)
+                            .foregroundStyle(JazTheme.ink3)
                     }
                     Spacer(minLength: 0)
                 }
@@ -290,7 +281,7 @@ private struct ToolCallRailRow: View {
                     )),
                     onOpenWebURL: onOpenWebURL
                 )
-                .padding(.leading, ActivityRowMetrics.detailIndent)
+                .padding(.leading, ActivityRowMetrics.railDetailIndent)
                 .padding(.bottom, 6)
                 .transition(.opacity)
             }
@@ -316,33 +307,33 @@ private struct ToolCallDetails: View {
     }
 }
 
-private extension ToolRendering.Category {
-    /// Desktop's category icons, as SF Symbols.
-    var symbolName: String {
+extension ToolRendering.Category {
+    /// Desktop's glyph for a call of this category on a run's rail.
+    var icon: LucideIcon {
         switch self {
-        case .agent: "person.2"
-        case .command: "apple.terminal"
-        case .edit: "square.and.pencil"
-        case .image: "photo"
-        case .read: "doc.text"
-        case .search, .webSearch: "magnifyingglass"
-        case .tool: "ellipsis.circle"
-        case .webFetch: "globe"
+        case .agent: .bot
+        case .command: .squareTerminal
+        case .edit: .filePenLine
+        case .image: .image
+        case .read: .fileText
+        case .search, .webSearch: .search
+        case .tool: .circleEllipsis
+        case .webFetch: .globe
         }
     }
 }
 
-private extension ToolRendering {
-    /// The icon desktop puts on a run of calls: the most telling category wins.
-    static func runSymbol(_ calls: [ACPToolCall]) -> String {
+extension ToolRendering {
+    /// Desktop's glyph for a run: the first of these its calls fall under.
+    static func runIcon(_ calls: [ACPToolCall]) -> LucideIcon {
         let categories = Set(calls.map(category(for:)))
-        if categories.contains(.agent) { return Category.agent.symbolName }
-        if categories.contains(.edit) { return Category.edit.symbolName }
-        if categories.contains(.read) { return "folder" }
-        if categories.contains(.command) { return Category.command.symbolName }
-        if categories.contains(.webFetch) || categories.contains(.webSearch) { return Category.webFetch.symbolName }
-        if categories.contains(.search) { return Category.search.symbolName }
-        if categories.contains(.image) { return Category.image.symbolName }
-        return Category.tool.symbolName
+        if categories.contains(.edit) { return .filePenLine }
+        if categories.contains(.read) { return .folderOpen }
+        if categories.contains(.command) { return .squareTerminal }
+        if categories.contains(.webFetch) || categories.contains(.webSearch) { return .globe }
+        if categories.contains(.search) { return .search }
+        if categories.contains(.image) { return .image }
+        if categories.contains(.agent) { return .bot }
+        return .circleEllipsis
     }
 }

@@ -278,7 +278,7 @@ enum ToolRendering {
         return Presentation(
             category: category,
             label: callLabel(call, category: category, command: command, description: description),
-            meta: callMeta(call, totalResults: results.count),
+            meta: callMeta(call, category: category, totalResults: results.count),
             output: call.rawOutput ?? previewOutput(call.content),
             command: command.nilIfEmpty,
             description: description.nilIfEmpty,
@@ -317,36 +317,15 @@ enum ToolRendering {
         return .tool
     }
 
-    struct ActivityGroup: Identifiable {
-        var id: String
-        var calls: [ACPToolCall]
-    }
-
-    // Desktop keeps each agent lifecycle action on its own row. Ordinary tools
-    // on either side remain consecutive disclosures in their original order.
-    static func activityGroups(_ calls: [ACPToolCall]) -> [ActivityGroup] {
-        var groups: [ActivityGroup] = []
-        for call in calls {
-            if category(for: call) != .agent,
-               let previous = groups.last?.calls.last,
-               category(for: previous) != .agent {
-                groups[groups.count - 1].calls.append(call)
-            } else {
-                groups.append(ActivityGroup(id: call.id, calls: [call]))
-            }
-        }
-        return groups
-    }
-
     static func isRunningToolStatus(_ status: String?) -> Bool {
         ["pending", "in_progress", "in-progress", "running"].contains(normalized(status))
     }
 
-    /// Desktop's run summary. Agent actions and a lone call of no known
-    /// category name the action itself; otherwise the phrase grows with the
-    /// run ("Ran a command", then "Ran commands") instead of changing shape.
+    /// Desktop's run summary: the phrase grows with the run ("Ran a command",
+    /// then "Ran commands, worked with an agent") instead of changing shape.
+    /// A lone call of no known category names the action itself.
     static func toolRunLabel(_ calls: [ACPToolCall]) -> String {
-        if calls.count == 1, let call = calls.first, [.agent, .tool].contains(category(for: call)) {
+        if !showsRunSummary(calls), let call = calls.first {
             return presentation(for: call).label
         }
         var counts: [Category: Int] = [:]
@@ -406,11 +385,8 @@ enum ToolRendering {
     }
 
     static func searchableText(calls: [ACPToolCall]) -> String {
-        activityGroups(calls).map { group in
-            let summary = showsRunSummary(group.calls) ? [toolRunLabel(group.calls)] : []
-            return (summary + group.calls.map { searchableText(call: $0) })
-                .joined(separator: " ")
-        }.joined(separator: " ")
+        let summary = showsRunSummary(calls) ? [toolRunLabel(calls)] : []
+        return (summary + calls.map { searchableText(call: $0) }).joined(separator: " ")
     }
 
     /// Whether a run is drawn as a summary line over its calls. Only a lone call
@@ -502,7 +478,9 @@ enum ToolRendering {
         } else {
             return nil
         }
-        if action == "completed" { return "Agent finished" }
+        if action == "completed" {
+            return normalized(call.status) == "failed" ? "Agent failed" : "Agent finished"
+        }
         let verbs: (active: String, completed: String, verb: String)
         switch action {
         case "spawnAgent", "started": verbs = ("Creating", "Created", "create")
@@ -634,8 +612,9 @@ enum ToolRendering {
         return title.nilIfEmpty ?? hint.nilIfEmpty ?? toolNameLabel(call.toolName).nilIfEmpty ?? "Tool"
     }
 
-    private static func callMeta(_ call: ACPToolCall, totalResults: Int) -> String {
-        if normalized(call.status) == "failed" { return "failed" }
+    /// A failed agent action already says so in its label.
+    private static func callMeta(_ call: ACPToolCall, category: Category, totalResults: Int) -> String {
+        if normalized(call.status) == "failed" { return category == .agent ? "" : "failed" }
         if totalResults > 0 { return "\(totalResults) result\(totalResults == 1 ? "" : "s")" }
         if let elapsed = call.runtime?.elapsedTimeSeconds {
             return elapsed < 10 ? String(format: "%.1fs", elapsed) : "\(Int(elapsed.rounded()))s"
