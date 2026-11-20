@@ -59,6 +59,14 @@ final class StreamCoordinator {
         liveEvents[sessionID] ?? []
     }
 
+    /// The tool calls the thread's event stream and this device's send have
+    /// delivered, as opposed to those loaded with its record.
+    func liveToolIDs(for sessionID: String) -> Set<String> {
+        let streamed = events(for: sessionID).flatMap { $0.acp?.toolCalls ?? [] }.map(\.id)
+        let sent = liveTurn(for: sessionID)?.tools.map(\.id) ?? []
+        return Set(streamed + sent)
+    }
+
     func latestEventActivity(for sessionID: String) -> ParsedTimestamp? {
         liveEventActivity[sessionID]
     }

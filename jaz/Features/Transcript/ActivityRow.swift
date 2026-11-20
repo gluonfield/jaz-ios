@@ -29,6 +29,11 @@ struct ActivityRowLabel: View {
     var running = false
     var expandable = false
     var open = false
+    /// Sweeps the line in as it first shows: a tool arriving mid-turn.
+    var sweepsIn = false
+    /// The title before a tool joined the line mid-turn: only what the title
+    /// gained since sweeps in.
+    var sweptFrom: String?
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .subheadline) private var labelSize = ActivityRowMetrics.labelSize
@@ -40,6 +45,23 @@ struct ActivityRowLabel: View {
 
     var body: some View {
         HStack(spacing: ActivityRowMetrics.symbolSpacing) {
+            // The sweep crosses the line's content, not the empty width after it.
+            if sweepsIn {
+                ToolSweepIn(finished: sweptFrom != nil) {
+                    line
+                }
+            } else {
+                line
+            }
+            Spacer(minLength: 0)
+        }
+        .foregroundStyle(JazTheme.ink3)
+        .frame(maxWidth: .infinity, minHeight: rowHeight, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+
+    private var line: some View {
+        HStack(spacing: ActivityRowMetrics.symbolSpacing) {
             if let symbol {
                 Image(systemName: symbol)
                     .font(.jazSystem(symbolSize, weight: .regular))
@@ -47,16 +69,14 @@ struct ActivityRowLabel: View {
                     .accessibilityHidden(true)
             }
             HStack(spacing: 6) {
-                Text(highlightedInlineText(
-                    title,
-                    font: JazFont.ui(labelSize, weight: weight),
-                    color: JazTheme.ink3,
-                    findHighlight: findHighlight
-                ))
-                .monospacedDigit()
-                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
-                .truncationMode(.tail)
-                .multilineTextAlignment(.leading)
+                if let sweptFrom {
+                    ToolSweepIn(shown: Text(sweptFrom).font(JazFont.ui(labelSize, weight: weight)).monospacedDigit()) {
+                        titleText
+                    }
+                    .id(sweptFrom)
+                } else {
+                    titleText
+                }
                 if running {
                     ProgressView()
                         .controlSize(.mini)
@@ -82,10 +102,19 @@ struct ActivityRowLabel: View {
                     .fixedSize()
                 }
             }
-            Spacer(minLength: 0)
         }
-        .foregroundStyle(JazTheme.ink3)
-        .frame(maxWidth: .infinity, minHeight: rowHeight, alignment: .leading)
-        .contentShape(Rectangle())
+    }
+
+    private var titleText: some View {
+        Text(highlightedInlineText(
+            title,
+            font: JazFont.ui(labelSize, weight: weight),
+            color: JazTheme.ink3,
+            findHighlight: findHighlight
+        ))
+        .monospacedDigit()
+        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+        .truncationMode(.tail)
+        .multilineTextAlignment(.leading)
     }
 }

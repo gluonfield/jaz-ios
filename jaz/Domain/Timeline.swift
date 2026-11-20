@@ -156,6 +156,20 @@ nonisolated struct TimelineTurn: Identifiable, Hashable, Sendable {
         }
         return "turn:\(index)"
     }
+
+    /// The agent's tool calls in this turn, from its events and tool runs.
+    var toolCallIDs: Set<String> {
+        Set(items.flatMap { item -> [String] in
+            switch item {
+            case let .tools(calls, _, _):
+                calls.map(\.id)
+            case let .event(event, _):
+                (event.acp?.toolCalls ?? []).map(\.id)
+            case .message, .compaction:
+                []
+            }
+        })
+    }
 }
 
 nonisolated struct TimelineBuild: Sendable {

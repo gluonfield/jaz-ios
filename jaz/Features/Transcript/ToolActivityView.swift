@@ -6,6 +6,8 @@ struct ToolRunDisclosure: View {
     var findHighlight: TextFindHighlight?
     var onOpenWebURL: (URL) -> Void = { _ in }
 
+    @Environment(\.arrivedToolIDs) private var arrivedToolIDs
+
     var body: some View {
         let groups = ToolRendering.activityGroups(calls)
         let highlights = findHighlight == nil ? [:] : toolFindHighlights(
@@ -18,6 +20,7 @@ struct ToolRunDisclosure: View {
                     calls: group.calls,
                     active: active && group.id == groups.last?.id,
                     findHighlight: highlights[group.id],
+                    arrived: arrivedToolIDs,
                     onOpenWebURL: onOpenWebURL
                 )
             }
@@ -48,14 +51,35 @@ func toolFindHighlights(
 /// opening straight onto its details.
 private struct ToolGroupDisclosure: View {
     var calls: [ACPToolCall]
-    var active = false
+    var active: Bool
     var findHighlight: TextFindHighlight?
-    var onOpenWebURL: (URL) -> Void = { _ in }
+    /// Calls that have just arrived during the turn.
+    var arrived: Set<String>
+    var onOpenWebURL: (URL) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .subheadline) private var railOffset: CGFloat = 9.5
     @State private var open = false
     @State private var openCallIDs: Set<String> = []
+    @State private var sweepsIn: Bool
+    @State private var sweptFrom: String?
+
+    init(
+        calls: [ACPToolCall],
+        active: Bool,
+        findHighlight: TextFindHighlight?,
+        arrived: Set<String>,
+        onOpenWebURL: @escaping (URL) -> Void
+    ) {
+        self.calls = calls
+        self.active = active
+        self.findHighlight = findHighlight
+        self.arrived = arrived
+        self.onOpenWebURL = onOpenWebURL
+        // As on desktop, a line sweeps in only when every call on it has just
+        // arrived. Decided once, as the line first shows.
+        _sweepsIn = State(initialValue: calls.allSatisfy { arrived.contains($0.id) })
+    }
 
     private var lone: ACPToolCall? {
         ToolRendering.showsRunSummary(calls) ? nil : calls.first
@@ -95,7 +119,9 @@ private struct ToolGroupDisclosure: View {
                     failed: lone.map(ToolRendering.isFailed) ?? false,
                     running: active && calls.contains { ToolRendering.isRunningToolStatus($0.status) },
                     expandable: expandable,
-                    open: effectiveOpen
+                    open: effectiveOpen,
+                    sweepsIn: sweepsIn,
+                    sweptFrom: sweptFrom
                 )
             }
             .buttonStyle(.plain)
@@ -105,6 +131,15 @@ private struct ToolGroupDisclosure: View {
                 .filter { !$0.isEmpty }
                 .joined(separator: ", "))
             .accessibilityIdentifier("tool-run-\(calls.first?.id ?? "empty")")
+            .onChange(of: label) { previous, current in
+                // A call joining the line mid-turn sweeps in just the phrase it
+                // adds, ending any entrance still under way.
+                guard current.hasPrefix("\(previous), "),
+                      let call = calls.last,
+                      arrived.contains(call.id)
+                else { return }
+                sweptFrom = previous
+            }
 
             if effectiveOpen {
                 let detailHighlight = findHighlight?.offset(by: TextFindHighlighter.occurrenceCount(

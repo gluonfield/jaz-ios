@@ -57,6 +57,7 @@ struct ChatView: View {
     @State private var highlightedMessageSeq: Int?
     @State private var highlightedMessageToken: UUID?
     @State private var historyPrependAnchor: String?
+    @State private var toolArrivals = ToolArrivals()
     @FocusState private var findFocused: Bool
 
     private var detail: ThreadDetail? {
@@ -671,6 +672,11 @@ struct ChatView: View {
             errorItemID: sessionError == nil ? trailingErrorItemID(in: timeline) : nil,
             errorAction: continueErrorAction
         )
+        let liveTurnTools = renderSeparateLiveTurn ? liveTurn?.tools ?? [] : []
+        let shownToolIDs = Set(liveTurnTools.map(\.id)).union(timeline.turns.last?.toolCallIDs ?? [])
+        let arrivedToolIDs: Set<String> = runPolicy.showsCurrentWork && !findActive
+            ? toolArrivals.arrived(shown: shownToolIDs, live: streams.liveToolIDs(for: sessionID), sessionID: sessionID)
+            : []
         return ScrollViewReader { proxy in
             ZStack(alignment: .bottom) {
                 TranscriptScrollContainer(
@@ -832,6 +838,10 @@ struct ChatView: View {
                     .scrollTargetLayout()
                     .transcriptColumn()
                     .environment(\.transcriptSessionID, sessionID)
+                    .environment(\.arrivedToolIDs, arrivedToolIDs)
+                    .onChange(of: shownToolIDs, initial: true) { _, shown in
+                        toolArrivals.commit(shown: shown, sessionID: sessionID)
+                    }
                 }
 
                 let scrollButtonVisible = !transcriptNearBottom && !findActive
