@@ -9,6 +9,7 @@ final class ModelCatalogTests: XCTestCase {
               "value": "gpt-5.6-sol",
               "label": "GPT-5.6 Sol",
               "aliases": ["sol"],
+              "description": "Most capable for the hardest tasks",
               "context_length": 400000,
               "openrouter_id": "openai/gpt-5.6-sol",
               "reasoning": {
@@ -38,7 +39,6 @@ final class ModelCatalogTests: XCTestCase {
             value: "gpt-5.6-sol",
             label: "GPT-5.6 Sol",
             aliases: ["sol"],
-            description: nil,
             contextLength: nil,
             openRouterID: nil,
             reasoning: ModelReasoningCapabilities(
@@ -66,7 +66,6 @@ final class ModelCatalogTests: XCTestCase {
             value: "pending-model",
             label: "Pending",
             aliases: nil,
-            description: nil,
             contextLength: nil,
             openRouterID: nil,
             reasoning: ModelReasoningCapabilities(

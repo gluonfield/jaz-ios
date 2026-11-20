@@ -33,7 +33,6 @@ struct ModelCatalogEntry: Codable, Identifiable, Hashable, Sendable {
     var value: String
     var label: String
     var aliases: [String]?
-    var description: String?
     var contextLength: Int?
     var openRouterID: String?
     var reasoning: ModelReasoningCapabilities
@@ -44,7 +43,6 @@ struct ModelCatalogEntry: Codable, Identifiable, Hashable, Sendable {
         case value
         case label
         case aliases
-        case description
         case contextLength = "context_length"
         case openRouterID = "openrouter_id"
         case reasoning

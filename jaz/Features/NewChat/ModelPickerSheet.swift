@@ -14,7 +14,6 @@ struct ModelPickerSheet: View {
             $0.label.lowercased().contains(q)
                 || $0.value.lowercased().contains(q)
                 || ($0.aliases?.contains { $0.lowercased().contains(q) } ?? false)
-                || ($0.description?.lowercased().contains(q) ?? false)
         }
     }
 
@@ -159,12 +158,6 @@ struct ModelPickerSheet: View {
                 Text(suggestion.label)
                     .font(.system(size: labelSize, weight: .medium))
                     .foregroundStyle(JazTheme.ink)
-                if let description = suggestion.description, !description.isEmpty {
-                    Text(description)
-                        .font(.subheadline)
-                        .foregroundStyle(JazTheme.ink2)
-                        .lineLimit(2)
-                }
                 if configuration.availableModels.contains(where: { $0.id != suggestion.id && $0.label == suggestion.label }) {
                     Text(suggestion.value)
                         .font(.caption.monospaced())
