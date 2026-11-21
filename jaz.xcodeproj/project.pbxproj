@@ -58,6 +58,8 @@
 			membershipExceptions = (
 				Features/Apps/Web/build.mjs,
 				Features/Apps/Web/main.js,
+				Features/Chat/Web/build.mjs,
+				Features/Chat/Web/viewer.tsx,
 				Info.plist,
 			);
 			target = 2AF501632FDEB9A100617E8A /* jaz */;

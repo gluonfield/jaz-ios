@@ -11,7 +11,7 @@ struct DocumentReaderView: View {
     var onOpenWebURL: (URL) -> Void
 
     @State private var showsSource = false
-    @State private var pdfReloadVersion = 0
+    @State private var reloadVersion = 0
 
     private var key: String {
         files.fileKey(sessionID: sessionID, path: reference.path)
@@ -27,10 +27,22 @@ struct DocumentReaderView: View {
         DocumentFileResolver.isPDF(reference.path)
     }
 
+    private var isOffice: Bool {
+        DocumentFileResolver.isSpreadsheet(reference.path) || DocumentFileResolver.isWord(reference.path)
+    }
+
+    /// PDFs, spreadsheets and Word documents read their own untruncated bytes.
+    private var readsOwnBytes: Bool {
+        isPDF || isOffice
+    }
+
     var body: some View {
         Group {
             if isPDF {
-                PDFDocumentReaderView(sessionID: sessionID, path: reference.path, page: reference.page, reloadVersion: pdfReloadVersion)
+                PDFDocumentReaderView(sessionID: sessionID, path: reference.path, page: reference.page, reloadVersion: reloadVersion)
+                    .id(key)
+            } else if isOffice {
+                OfficeDocumentReaderView(sessionID: sessionID, reference: reference, reloadVersion: reloadVersion)
                     .id(key)
             } else if let file {
                 if isMarkdown, !showsSource, file.binary != true {
@@ -109,14 +121,14 @@ struct DocumentReaderView: View {
         }
         .task(id: reference) {
             showsSource = reference.line != nil
-            guard !isPDF else { return }
+            guard !readsOwnBytes else { return }
             await files.loadFile(sessionID: sessionID, path: reference.path, force: true)
         }
     }
 
     private func reload() {
-        if isPDF {
-            pdfReloadVersion += 1
+        if readsOwnBytes {
+            reloadVersion += 1
         } else {
             Task { await files.loadFile(sessionID: sessionID, path: reference.path, force: true) }
         }

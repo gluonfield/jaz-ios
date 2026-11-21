@@ -160,7 +160,8 @@ enum ArtifactDocumentBuilder {
         """
     }
 
-    private static func themeCSS(colorScheme: ColorScheme) -> String {
+    /// The Jaz colours and fonts as the CSS variables a hosted page reads.
+    static func themeCSS(colorScheme: ColorScheme) -> String {
         let dark = colorScheme == .dark
         let values = dark ? darkValues : lightValues
         let vars = values.map { "\($0.key):\($0.value);" }.joined()
