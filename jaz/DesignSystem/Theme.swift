@@ -23,6 +23,9 @@ enum JazTheme {
     static let primaryStrong = ink
     static let primarySoft = surface2
     static let onPrimary = bg
+    // The frontend's `bubble-sent` with this theme's primary: `primary-soft`
+    // in light, 40% primary over `surface` in dark.
+    static let bubbleSent = pair(lL: 0.906, cL: 0.011, hL: 262, lD: 0.527, cD: 0.006, hD: 262)
 
     static let accent = pair(lL: 0.62, cL: 0.13, hL: 55, lD: 0.72, cD: 0.12, hD: 55)
     static let accentStrong = pair(lL: 0.52, cL: 0.12, hL: 55, lD: 0.78, cD: 0.12, hD: 55)

@@ -46,6 +46,7 @@ struct UserMessageView: View {
     var attachments: [MessageAttachmentItem]
     var sessionID: String?
     var findHighlight: TextFindHighlight?
+    var look = MessageBubbleLook.prompt
     var onOpenFileReference: (FileReference) -> Void = { _ in }
     var onOpenWebURL: (URL) -> Void = { _ in }
 
@@ -53,8 +54,7 @@ struct UserMessageView: View {
         let attachmentFindHighlight = findHighlight?.offset(
             by: TextFindHighlighter.occurrenceCount(in: text, highlight: findHighlight)
         )
-        HStack(spacing: 0) {
-            Spacer(minLength: userMessageLeadingGutter)
+        MessageRow(edge: .trailing, look: look) {
             VStack(alignment: .trailing, spacing: 6) {
                 if !attachments.isEmpty {
                     MessageAttachmentsView(
@@ -67,12 +67,7 @@ struct UserMessageView: View {
                 }
                 if !text.trimmed.isEmpty {
                     SelectableText(text: MentionText.attributed(text, fontSize: 16, findHighlight: findHighlight))
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                        .background(
-                            RoundedRectangle(cornerRadius: JazTheme.radiusCard, style: .continuous)
-                                .fill(JazTheme.surface2)
-                        )
+                        .messageBubble(look)
                         .environment(\.messageText, text)
                 }
             }

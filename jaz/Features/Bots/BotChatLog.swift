@@ -229,15 +229,15 @@ private struct BotChatTail: View {
             }
             ForEach(status.workers) { worker in
                 HStack(spacing: 8) {
-                    BotFace(avatar: worker.avatar, size: 20, mood: .working, live: true)
+                    BotFace(avatar: worker.avatar, size: 22, mood: .working, live: true)
                     Text(worker.text)
-                        .font(JazFont.ui(13))
+                        .font(JazFont.ui(14))
                         .foregroundStyle(JazTheme.ink3)
                         .lineLimit(1)
                         .liveShimmer()
                 }
                 .accessibilityElement(children: .combine)
-                .padding(.top, 10)
+                .padding(.top, 16)
                 .transition(.statusLine(reduceMotion: reduceMotion))
             }
             switch opening {
@@ -373,22 +373,29 @@ private struct BotChatEntryView: View {
         VStack(alignment: .leading, spacing: 0) {
             if let time = entry.time {
                 Text(BotChatTime.string(time))
-                    .font(JazFont.ui(11, weight: .medium))
+                    .font(JazFont.ui(12))
                     .foregroundStyle(JazTheme.ink3)
                     .frame(maxWidth: .infinity)
-                    .padding(.top, 14)
-                    .padding(.bottom, 8)
+                    .padding(.bottom, 12)
             }
             content
         }
-        .padding(.top, entry.startsRun && entry.time == nil ? 10 : 2)
+        // Desktop's `mt-4` between runs and `mt-1` within one.
+        .padding(.top, entry.startsRun ? 16 : 4)
     }
 
     @ViewBuilder
     private var content: some View {
         switch entry.content {
         case let .user(text, attachments):
-            UserMessageView(text: text, attachments: attachments, sessionID: bot.id, onOpenFileReference: onOpenFile, onOpenWebURL: onOpenURL)
+            UserMessageView(
+                text: text,
+                attachments: attachments,
+                sessionID: bot.id,
+                look: .sent,
+                onOpenFileReference: onOpenFile,
+                onOpenWebURL: onOpenURL
+            )
         case let .bot(botID, name, text):
             BotMessageBubble(
                 speaker: botID.flatMap { bots.bot($0) },
@@ -423,7 +430,7 @@ private struct BotMessageBubble: View {
     var onOpenFile: (FileReference) -> Void
 
     var body: some View {
-        HStack(alignment: .bottom, spacing: 8) {
+        HStack(alignment: .bottom, spacing: 10) {
             if named {
                 Group {
                     if entry.endsRun {
@@ -434,23 +441,31 @@ private struct BotMessageBubble: View {
                 }
                 .frame(width: 28, height: 28)
             }
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 4) {
                 if named && entry.startsRun {
                     Text(name)
-                        .font(JazFont.ui(12, weight: .semibold))
+                        .font(JazFont.ui(12, weight: .medium))
                         .foregroundStyle((speaker?.avatar.color ?? .gray).ink)
-                        .padding(.leading, 4)
+                        .padding(.horizontal, 4)
                 }
-                bubble
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .background(
-                        RoundedRectangle(cornerRadius: JazTheme.radiusCard, style: .continuous)
-                            .fill(JazTheme.surface)
-                    )
-                    .environment(\.messageText, text)
+                MessageRow(edge: .leading, look: .received, fills: fills) {
+                    bubble
+                        .messageBubble(.received)
+                        .environment(\.messageText, text)
+                }
             }
-            Spacer(minLength: userMessageLeadingGutter)
+        }
+    }
+
+    /// Words take the width they need; a table, code, a picture or a
+    /// document card takes the bubble's whole share of the row.
+    private var fills: Bool {
+        MarkdownBlockParser.cachedParse(text).contains { block in
+            switch block.kind {
+            case let .prose(value): DocumentFileResolver.documentLink(in: value) != nil
+            case .heading, .list, .quote, .footnotes: false
+            case .code, .math, .rule, .table, .image: true
+            }
         }
     }
 
