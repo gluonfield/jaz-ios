@@ -4,8 +4,6 @@ import UIKit
 private let markdownCodeBlockMaxHeight: CGFloat = 360
 
 struct MarkdownText: View {
-    @Environment(\.markdownFilePath) private var documentPath
-    @Environment(\.transcriptSessionID) private var sessionID
     var text: String
     var fontSize: CGFloat = 16
     var findHighlight: TextFindHighlight?
@@ -16,84 +14,15 @@ struct MarkdownText: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
             ForEach(MarkdownBlockParser.cachedParse(text)) { block in
-                switch block.kind {
-                case let .prose(value):
-                    if documentCards, let sessionID, let link = DocumentFileResolver.documentLink(in: value) {
-                        MarkdownDocumentCard(sessionID: sessionID, link: link, onOpen: onOpenFileReference)
-                    } else {
-                        MarkdownProseText(
-                            text: value,
-                            fontSize: fontSize,
-                            findHighlight: findHighlight,
-                            onOpenFileReference: onOpenFileReference,
-                            onOpenWebURL: onOpenWebURL
-                        )
-                    }
-                case let .code(language, value):
-                    if documentPath != nil, let artifact = DocumentFileResolver.artifact(language: language, code: value) {
-                        ArtifactCard(artifact: artifact, onOpenURL: onOpenWebURL)
-                    } else {
-                        MarkdownCodeBlock(language: language, code: value, findHighlight: findHighlight)
-                    }
-                case let .math(value):
-                    MarkdownMathBlock(expression: value, findHighlight: findHighlight)
-                case let .heading(level, value):
-                    MarkdownHeading(
-                        level: level,
-                        text: value,
-                        baseFontSize: fontSize,
-                        findHighlight: findHighlight,
-                        onOpenFileReference: onOpenFileReference,
-                        onOpenWebURL: onOpenWebURL
-                    )
-                case let .list(block):
-                    MarkdownList(
-                        items: block.items,
-                        orderedStart: block.orderedStart,
-                        fontSize: fontSize,
-                        findHighlight: findHighlight,
-                        onOpenFileReference: onOpenFileReference,
-                        onOpenWebURL: onOpenWebURL
-                    )
-                case let .quote(value):
-                    MarkdownQuote(
-                        text: value,
-                        fontSize: fontSize,
-                        findHighlight: findHighlight,
-                        onOpenFileReference: onOpenFileReference,
-                        onOpenWebURL: onOpenWebURL
-                    )
-                case .rule:
-                    MarkdownRule()
-                case let .table(header, alignments, rows):
-                    MarkdownTable(
-                        header: header,
-                        alignments: alignments,
-                        rows: rows,
-                        fontSize: fontSize,
-                        findHighlight: findHighlight,
-                        onOpenFileReference: onOpenFileReference,
-                        onOpenWebURL: onOpenWebURL
-                    )
-                case let .image(alt, source, title):
-                    MarkdownImageBlock(
-                        alt: alt,
-                        source: source,
-                        title: title,
-                        fontSize: fontSize,
-                        findHighlight: findHighlight,
-                        onOpenFileReference: onOpenFileReference,
-                        onOpenWebURL: onOpenWebURL
-                    )
-                case let .footnotes(definitions):
-                    MarkdownFootnoteList(
-                        definitions: definitions,
-                        fontSize: fontSize,
-                        findHighlight: findHighlight,
-                        onOpenFileReference: onOpenFileReference,
-                        onOpenWebURL: onOpenWebURL
-                    )
-                }
+                MarkdownBlockView(
+                    kind: block.kind,
+                    fontSize: fontSize,
+                    findHighlight: findHighlight,
+                    documentCards: documentCards,
+                    onOpenFileReference: onOpenFileReference,
+                    onOpenWebURL: onOpenWebURL
+                )
+                .equatable()
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -109,6 +38,110 @@ struct MarkdownText: View {
             case .heading, .list, .quote, .footnotes: false
             case .code, .math, .rule, .table, .image: true
             }
+        }
+    }
+}
+
+/// One block of a message. A transcript redraws on every streamed chunk, and
+/// the callbacks its rows carry are new closures each time, so SwiftUI cannot
+/// tell an unchanged block from a changed one. Blocks are compared by what
+/// they draw instead: one that has not changed is not styled, measured or
+/// laid out again. The callbacks must act the same for as long as it does.
+private struct MarkdownBlockView: View, Equatable {
+    @Environment(\.markdownFilePath) private var documentPath
+    @Environment(\.transcriptSessionID) private var sessionID
+    var kind: MarkdownBlock.Kind
+    var fontSize: CGFloat
+    var findHighlight: TextFindHighlight?
+    var documentCards: Bool
+    var onOpenFileReference: (FileReference) -> Void
+    var onOpenWebURL: (URL) -> Void
+
+    static func == (lhs: MarkdownBlockView, rhs: MarkdownBlockView) -> Bool {
+        lhs.kind == rhs.kind &&
+            lhs.fontSize == rhs.fontSize &&
+            lhs.findHighlight == rhs.findHighlight &&
+            lhs.documentCards == rhs.documentCards
+    }
+
+    var body: some View {
+        switch kind {
+        case let .prose(value):
+            if documentCards, let sessionID, let link = DocumentFileResolver.documentLink(in: value) {
+                MarkdownDocumentCard(sessionID: sessionID, link: link, onOpen: onOpenFileReference)
+            } else {
+                MarkdownProseText(
+                    text: value,
+                    fontSize: fontSize,
+                    findHighlight: findHighlight,
+                    onOpenFileReference: onOpenFileReference,
+                    onOpenWebURL: onOpenWebURL
+                )
+            }
+        case let .code(language, value):
+            if documentPath != nil, let artifact = DocumentFileResolver.artifact(language: language, code: value) {
+                ArtifactCard(artifact: artifact, onOpenURL: onOpenWebURL)
+            } else {
+                MarkdownCodeBlock(language: language, code: value, findHighlight: findHighlight)
+            }
+        case let .math(value):
+            MarkdownMathBlock(expression: value, findHighlight: findHighlight)
+        case let .heading(level, value):
+            MarkdownHeading(
+                level: level,
+                text: value,
+                baseFontSize: fontSize,
+                findHighlight: findHighlight,
+                onOpenFileReference: onOpenFileReference,
+                onOpenWebURL: onOpenWebURL
+            )
+        case let .list(block):
+            MarkdownList(
+                items: block.items,
+                orderedStart: block.orderedStart,
+                fontSize: fontSize,
+                findHighlight: findHighlight,
+                onOpenFileReference: onOpenFileReference,
+                onOpenWebURL: onOpenWebURL
+            )
+        case let .quote(value):
+            MarkdownQuote(
+                text: value,
+                fontSize: fontSize,
+                findHighlight: findHighlight,
+                onOpenFileReference: onOpenFileReference,
+                onOpenWebURL: onOpenWebURL
+            )
+        case .rule:
+            MarkdownRule()
+        case let .table(header, alignments, rows):
+            MarkdownTable(
+                header: header,
+                alignments: alignments,
+                rows: rows,
+                fontSize: fontSize,
+                findHighlight: findHighlight,
+                onOpenFileReference: onOpenFileReference,
+                onOpenWebURL: onOpenWebURL
+            )
+        case let .image(alt, source, title):
+            MarkdownImageBlock(
+                alt: alt,
+                source: source,
+                title: title,
+                fontSize: fontSize,
+                findHighlight: findHighlight,
+                onOpenFileReference: onOpenFileReference,
+                onOpenWebURL: onOpenWebURL
+            )
+        case let .footnotes(definitions):
+            MarkdownFootnoteList(
+                definitions: definitions,
+                fontSize: fontSize,
+                findHighlight: findHighlight,
+                onOpenFileReference: onOpenFileReference,
+                onOpenWebURL: onOpenWebURL
+            )
         }
     }
 }
@@ -134,7 +167,7 @@ struct BoundedMarkdownText: View {
     }
 }
 
-struct MarkdownProseText: View {
+struct MarkdownProseText: View, Equatable {
     @Environment(SkillCatalogStore.self) private var skillCatalog
     @Environment(\.markdownFilePath) private var documentPath
     @Environment(\.markdownOpenAnchor) private var openAnchor
@@ -148,6 +181,18 @@ struct MarkdownProseText: View {
     var findHighlight: TextFindHighlight?
     var onOpenFileReference: (FileReference) -> Void
     var onOpenWebURL: (URL) -> Void
+
+    /// Compared by what it draws, as a block is, so a list or table that
+    /// grows leaves the items and cells it already has alone.
+    static func == (lhs: MarkdownProseText, rhs: MarkdownProseText) -> Bool {
+        lhs.text == rhs.text &&
+            lhs.fontSize == rhs.fontSize &&
+            lhs.weight == rhs.weight &&
+            lhs.foreground == rhs.foreground &&
+            lhs.frameAlignment == rhs.frameAlignment &&
+            lhs.textAlignment == rhs.textAlignment &&
+            lhs.findHighlight == rhs.findHighlight
+    }
 
     /// Prose is selected in place; only inline math needs the flow layout,
     /// which draws each equation as its own view.
@@ -365,6 +410,7 @@ private struct MarkdownList: View {
                             onOpenFileReference: onOpenFileReference,
                             onOpenWebURL: onOpenWebURL
                         )
+                        .equatable()
                     }
 
                     ForEach(item.children.indices, id: \.self) { childIndex in
@@ -565,6 +611,7 @@ private struct MarkdownTable: View {
                     onOpenFileReference: onOpenFileReference,
                     onOpenWebURL: onOpenWebURL
                 )
+                .equatable()
                 .padding(.vertical, fontSize * 0.6)
                 .padding(.leading, column == 0 ? 0 : fontSize * 0.75)
                 .padding(.trailing, column == cells.count - 1 ? 0 : fontSize * 0.75)

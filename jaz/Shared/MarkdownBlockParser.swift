@@ -42,7 +42,7 @@ enum MarkdownTableAlignment: Hashable {
 }
 
 struct MarkdownBlock: Identifiable {
-    enum Kind {
+    enum Kind: Equatable {
         case prose(String)
         case code(language: String?, String)
         case math(String)

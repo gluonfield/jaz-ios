@@ -9,7 +9,8 @@ private let keyboardSizedGrowth: CGFloat = 150
 /// critically damped with a 0.28 s response.
 private let keyboardMotion = Animation.spring(response: 0.28, dampingFraction: 1)
 /// How content added at the pinned bottom edge settles into place.
-private let settleMotion = Animation.spring(response: 0.32, dampingFraction: 0.86)
+private let settleDuration: TimeInterval = 0.32
+private let settleBounce: CGFloat = 0.14
 
 /// Owns the one sticky choice behind transcript size-change anchoring.
 /// Content updates never resume following; only the reader does, by sending,
@@ -125,7 +126,7 @@ struct TranscriptScrollContainer<Content: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var phase: ScrollPhase = .idle
     @State private var atBottom = true
-    @State private var settleOffset: CGFloat = 0
+    @State private var settleGlide = TranscriptSettleGlide()
     @State private var settledLeadingID: String?
 
     init(
@@ -151,7 +152,7 @@ struct TranscriptScrollContainer<Content: View>: View {
     var body: some View {
         ScrollView {
             content
-                .offset(y: settleOffset)
+                .background(TranscriptSettleAnchor(glide: settleGlide))
         }
         // The transcript scrolls on behind the composer dock below it, so it
         // shows around and through the dock instead of ending at a blank strip.
@@ -221,19 +222,49 @@ struct TranscriptScrollContainer<Content: View>: View {
     /// its previous place for that frame, then let it glide into position.
     private func settle(_ shift: CGFloat?) {
         guard let shift, !reduceMotion else { return }
-        var transaction = Transaction(animation: nil)
-        transaction.disablesAnimations = true
-        withTransaction(transaction) {
-            settleOffset = shift
-        }
-        DispatchQueue.main.async {
-            withAnimation(settleMotion) {
-                settleOffset = 0
-            }
-        }
+        settleGlide.start(from: shift)
     }
 }
 
+/// Glides the transcript into place on the render server. A streamed answer
+/// grows several times a second; offsetting the content in SwiftUI moved
+/// every text view in the transcript on every frame of each glide.
+@MainActor
+final class TranscriptSettleGlide {
+    /// A view inside the transcript's scroll view.
+    fileprivate weak var anchor: UIView?
+
+    /// Draws the content `shift` points lower than it now sits and lets it
+    /// rise into place. Glides still under way carry on beneath a new one.
+    func start(from shift: CGFloat) {
+        var ancestor = anchor?.superview
+        while let view = ancestor, !(view is UIScrollView) {
+            ancestor = view.superview
+        }
+        guard let scrollView = ancestor else { return }
+        let glide = CASpringAnimation(perceptualDuration: settleDuration, bounce: settleBounce)
+        glide.keyPath = "bounds.origin.y"
+        glide.isAdditive = true
+        glide.fromValue = -shift
+        glide.toValue = 0
+        glide.duration = glide.settlingDuration
+        scrollView.layer.add(glide, forKey: nil)
+    }
+}
+
+/// Marks the transcript's scroll view for its glide.
+private struct TranscriptSettleAnchor: UIViewRepresentable {
+    var glide: TranscriptSettleGlide
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.isUserInteractionEnabled = false
+        glide.anchor = view
+        return view
+    }
+
+    func updateUIView(_ view: UIView, context: Context) {}
+}
 private struct TranscriptAppearance: UIViewControllerRepresentable {
     var appeared: () -> Void
 

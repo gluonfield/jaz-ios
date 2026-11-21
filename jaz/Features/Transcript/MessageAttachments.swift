@@ -41,7 +41,7 @@ nonisolated struct MessageAttachmentItem: Identifiable, Hashable, Sendable {
 
 /// Mirrors the desktop `Bubble`: attachments stack above a right-aligned
 /// `rounded-card` text bubble, with a leading gutter so it never fills the row.
-struct UserMessageView: View {
+struct UserMessageView: View, Equatable {
     var text: String
     var attachments: [MessageAttachmentItem]
     var sessionID: String?
@@ -49,6 +49,16 @@ struct UserMessageView: View {
     var look = MessageBubbleLook.prompt
     var onOpenFileReference: (FileReference) -> Void = { _ in }
     var onOpenWebURL: (URL) -> Void = { _ in }
+
+    /// Compared by what it draws, as Markdown is, so a transcript redrawn
+    /// for a streamed chunk leaves its earlier prompts alone.
+    static func == (lhs: UserMessageView, rhs: UserMessageView) -> Bool {
+        lhs.text == rhs.text &&
+            lhs.attachments == rhs.attachments &&
+            lhs.sessionID == rhs.sessionID &&
+            lhs.findHighlight == rhs.findHighlight &&
+            lhs.look == rhs.look
+    }
 
     var body: some View {
         let attachmentFindHighlight = findHighlight?.offset(

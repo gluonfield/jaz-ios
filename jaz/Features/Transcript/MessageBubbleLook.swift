@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// How a message bubble is drawn and how much of its row it may take.
-struct MessageBubbleLook {
+struct MessageBubbleLook: Equatable {
     var radius: CGFloat
     var inset: CGFloat
     var fill: Color

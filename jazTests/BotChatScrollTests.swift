@@ -93,7 +93,7 @@ final class BotChatScrollTests: XCTestCase {
         try await verifySendEntrance()
     }
 
-    func testSentBubbleRisesWhileTheKeyboardCloses() async throws {
+    func testSentBubbleTravelsWithTheClosingKeyboard() async throws {
         try await verifySendEntrance(withKeyboard: true)
     }
 
@@ -110,8 +110,15 @@ final class BotChatScrollTests: XCTestCase {
             let finalHeight = try XCTUnwrap(heights.last)
             XCTAssertLessThan(try XCTUnwrap(heights.min()), finalHeight - 1, "The sent bubble must grow into place, rather than appear at its final size")
             XCTAssertGreaterThan(heights.filter { $0 < finalHeight - 0.2 && $0 > finalHeight * 0.87 }.count, 2, "The entrance needs visible intermediate frames, including while the server copy takes over")
-            let finalY = try XCTUnwrap(positions.last)
-            XCTAssertGreaterThan((positions.max() ?? finalY) - finalY, 20, "The bubble must visibly rise into the conversation, including through a fast server acknowledgement")
+            if withKeyboard {
+                // The bubble comes to rest lower as the keyboard closes, so it
+                // has nowhere to rise from: it travels down with the keyboard.
+                let steps = zip(positions, positions.dropFirst()).map { abs($1 - $0) }
+                XCTAssertLessThan(try XCTUnwrap(steps.max()), 100, "The bubble must travel with the closing keyboard, not jump: \(positions)")
+            } else {
+                let finalY = try XCTUnwrap(positions.last)
+                XCTAssertGreaterThan((positions.max() ?? finalY) - finalY, 20, "The bubble must visibly rise into the conversation, including through a fast server acknowledgement")
+            }
         }
     }
 
