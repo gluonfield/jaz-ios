@@ -506,7 +506,7 @@ private struct MarkdownImageBlock: View {
         let trimmed = source.trimmed
         guard previewURL == nil, !trimmed.isEmpty else { return nil }
         let relative = !trimmed.contains("://") &&
-            (trimmed.contains("/") || TranscriptImageKind.hasImageExtension(trimmed))
+            (trimmed.contains("/") || TranscriptImageKind.hasImageExtension(trimmed) || TranscriptImageKind.hasSVGExtension(trimmed))
         guard trimmed.hasPrefix("/") ||
             trimmed.lowercased().hasPrefix("file://") ||
             relative
@@ -523,6 +523,22 @@ private struct MarkdownImageBlock: View {
         return reference
     }
 
+    /// What the image store draws: a file in the thread, or an SVG the web
+    /// loads from its own address, which `AsyncImage` cannot decode.
+    private var storedSource: TranscriptImageSource? {
+        let trimmed = source.trimmed
+        if trimmed.lowercased().hasPrefix("data:image/svg+xml") {
+            return .webSVG(trimmed)
+        }
+        if let previewURL {
+            return TranscriptImageKind.hasSVGExtension(previewURL.path) ? .webSVG(previewURL.absoluteString) : nil
+        }
+        if let fileReference, let sessionID {
+            return .sessionFile(sessionID: sessionID, path: fileReference.path)
+        }
+        return nil
+    }
+
     private var caption: String? {
         if let title, !title.isEmpty { return title }
         if !alt.isEmpty { return alt }
@@ -531,28 +547,16 @@ private struct MarkdownImageBlock: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if let previewURL {
-                Button {
-                    onOpenWebURL(previewURL)
-                } label: {
-                    AsyncImage(
-                        url: previewURL,
-                        transaction: Transaction(animation: .easeOut(duration: 0.18))
-                    ) { phase in
-                        imagePhaseView(phase)
-                    }
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(accessibilityLabel)
-            } else if let fileReference, let sessionID {
-                TranscriptImageLoader(
-                    source: .sessionFile(sessionID: sessionID, path: fileReference.path),
-                    tier: .inline
-                ) { phase in
+            if let storedSource {
+                TranscriptImageLoader(source: storedSource, tier: .inline) { phase in
                     switch phase {
                     case let .loaded(image):
                         Button {
-                            showingImage = true
+                            if let previewURL {
+                                onOpenWebURL(previewURL)
+                            } else {
+                                showingImage = true
+                            }
                         } label: {
                             Image(uiImage: image)
                                 .resizable()
@@ -571,11 +575,24 @@ private struct MarkdownImageBlock: View {
                 }
                 .fullScreenCover(isPresented: $showingImage) {
                     let image = TranscriptViewerImage(
-                        source: .sessionFile(sessionID: sessionID, path: fileReference.path),
-                        name: caption ?? (fileReference.path as NSString).lastPathComponent
+                        source: storedSource,
+                        name: caption ?? fileReference.map { ($0.path as NSString).lastPathComponent } ?? "Image"
                     )
                     TranscriptImageViewer(images: [image], selection: image.id)
                 }
+            } else if let previewURL {
+                Button {
+                    onOpenWebURL(previewURL)
+                } label: {
+                    AsyncImage(
+                        url: previewURL,
+                        transaction: Transaction(animation: .easeOut(duration: 0.18))
+                    ) { phase in
+                        imagePhaseView(phase)
+                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(accessibilityLabel)
             } else {
                 fallbackRow
             }

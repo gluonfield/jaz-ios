@@ -7,10 +7,12 @@ extension EnvironmentValues {
     @Entry var transcriptSessionID: String?
 }
 
-/// Where a transcript image's bytes live on the paired backend.
+/// Where a transcript image comes from: bytes on the paired backend, or an
+/// SVG the web loads itself from a `data:` or `https:` URL.
 nonisolated enum TranscriptImageSource: Hashable, Sendable {
     case attachment(sessionID: String, attachmentID: String)
     case sessionFile(sessionID: String, path: String)
+    case webSVG(String)
 
     var key: String {
         switch self {
@@ -18,6 +20,8 @@ nonisolated enum TranscriptImageSource: Hashable, Sendable {
             "attachment:\(sessionID):\(attachmentID)"
         case let .sessionFile(sessionID, path):
             "file:\(sessionID):\(path)"
+        case let .webSVG(address):
+            "svg:\(address)"
         }
     }
 }
@@ -92,12 +96,24 @@ final class TranscriptImageStore {
         if let cached = cachedImage(for: source, tier: tier) {
             return cached
         }
-        guard let data = await data(for: source, repository: repository) else {
-            return nil
+        let image: UIImage?
+        if case let .webSVG(address) = source {
+            image = await Self.drawSVG(at: address, maxPixelSize: tier.rawValue)
+        } else {
+            guard let data = await data(for: source, repository: repository) else {
+                return nil
+            }
+            if TranscriptImageKind.isSVG(data) {
+                image = await Self.drawSVG(
+                    at: "data:image/svg+xml;base64,\(data.base64EncodedString())",
+                    maxPixelSize: tier.rawValue
+                )
+            } else {
+                image = await Task.detached(priority: .userInitiated) {
+                    Self.downsample(data, maxPixelSize: tier.rawValue)
+                }.value
+            }
         }
-        let image = await Task.detached(priority: .userInitiated) {
-            Self.downsample(data, maxPixelSize: tier.rawValue)
-        }.value
         if let image {
             let cost = Int(image.size.width * image.size.height * image.scale * image.scale * 4)
             images.setObject(image, forKey: imageKey(source, tier), cost: cost)
@@ -121,6 +137,8 @@ final class TranscriptImageStore {
                 return try? await repository.attachmentData(sessionID: sessionID, attachmentID: attachmentID)
             case let .sessionFile(sessionID, path):
                 return try? await repository.sessionFileData(sessionID: sessionID, path: path)
+            case .webSVG:
+                return nil
             }
         }
         loads[source.key] = load
@@ -137,6 +155,15 @@ final class TranscriptImageStore {
 
     private func imageKey(_ source: TranscriptImageSource, _ tier: TranscriptImageTier) -> NSString {
         "\(source.key)@\(tier.rawValue)" as NSString
+    }
+
+    /// An SVG has no pixels of its own, so it is drawn as large as its tier
+    /// keeps a photo, in its own proportions.
+    private static func drawSVG(at address: String, maxPixelSize: Int) async -> UIImage? {
+        await WebImageRasterizer.shared.image(source: address, scale: 1) { natural in
+            let ratio = CGFloat(maxPixelSize) / max(natural.width, natural.height)
+            return CGSize(width: (natural.width * ratio).rounded(), height: (natural.height * ratio).rounded())
+        }
     }
 
     nonisolated static func downsample(_ data: Data, maxPixelSize: Int) -> UIImage? {
@@ -158,7 +185,8 @@ final class TranscriptImageStore {
 }
 
 nonisolated enum TranscriptImageKind {
-    /// Raster formats ImageIO decodes; SVG stays a file chip.
+    /// Raster formats ImageIO decodes. An SVG attachment stays a file chip;
+    /// markdown draws an SVG image through the web.
     private static let extensions: Set<String> = [
         "avif", "bmp", "gif", "heic", "heif", "jpeg", "jpg", "png", "tif", "tiff", "webp",
     ]
@@ -173,6 +201,15 @@ nonisolated enum TranscriptImageKind {
 
     static func hasImageExtension(_ name: String?) -> Bool {
         extensions.contains(((name ?? "") as NSString).pathExtension.lowercased())
+    }
+
+    static func hasSVGExtension(_ name: String?) -> Bool {
+        ((name ?? "") as NSString).pathExtension.lowercased() == "svg"
+    }
+
+    /// SVG is text, so its opening tag is within reach of the start.
+    static func isSVG(_ data: Data) -> Bool {
+        String(decoding: data.prefix(4_096), as: UTF8.self).range(of: "<svg", options: .caseInsensitive) != nil
     }
 }
 

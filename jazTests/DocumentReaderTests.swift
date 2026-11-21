@@ -307,6 +307,28 @@ final class DocumentReaderTests: XCTestCase {
         XCTAssertEqual(imageRequest.value(forHTTPHeaderField: "Authorization"), "Bearer test-token")
     }
 
+    /// Desktop draws an SVG a document points at. UIKit has no decoder for
+    /// one, so it used to show as a file row.
+    func testRelativeSVGImageIsDrawnInItsOwnProportions() async throws {
+        rawFileData = Data(#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100"><rect width="200" height="100" fill="red"/></svg>"#.utf8)
+        content = "# Diagram\n\n![Flow](flow.svg)"
+        try show(reference: FileReference(path: "/workspace/notes/report.md", line: nil))
+        let source = TranscriptImageSource.sessionFile(sessionID: "reader", path: "/workspace/notes/flow.svg")
+        let drawn = await layoutSettles(window!, within: .seconds(20)) {
+            TranscriptImageStore.shared.cachedImage(for: source, tier: .inline) != nil
+        }
+        XCTAssertTrue(drawn, "The SVG beside the document was never drawn")
+        let image = try XCTUnwrap(TranscriptImageStore.shared.cachedImage(for: source, tier: .inline))
+        XCTAssertEqual(image.size, CGSize(width: 1_400, height: 700))
+
+        var pixel = [UInt8](repeating: 0, count: 4)
+        let context = CGContext(data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        let centre = try XCTUnwrap(image.cgImage?.cropping(to: CGRect(x: 700, y: 350, width: 1, height: 1)))
+        context?.draw(centre, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        XCTAssertEqual(pixel, [255, 0, 0, 255], "The drawing should be the SVG's own red")
+        capture("svg-in-document")
+    }
+
     func testActivatingRelativeLinkPushesDocumentAndAnchorStaysInReader() async throws {
         try show(reference: FileReference(path: "/workspace/docs/notes.md", line: nil))
         let ready = await settle { self.visibleText.contains("Field notes") }

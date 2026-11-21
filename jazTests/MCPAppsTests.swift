@@ -2,6 +2,24 @@ import XCTest
 @testable import jaz
 
 final class MCPAppsTests: XCTestCase {
+    /// Sidebar icons are drawn by the web, as SVG images in markdown are.
+    @MainActor
+    func testAnSVGIconIsDrawnAtItsSide() async throws {
+        // A fresh icon each run, so the drawing is never read back from disk.
+        let svg = #"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><!-- \#(UUID().uuidString) --><rect width="24" height="24"/></svg>"#
+        let icon = "data:image/svg+xml;base64,\(Data(svg.utf8).base64EncodedString())"
+        let drawn = await MCPAppIconRenderer.shared.image(for: icon, side: 20)
+        let image = try XCTUnwrap(drawn)
+
+        XCTAssertEqual(image.size, CGSize(width: 20, height: 20))
+        var pixel = [UInt8](repeating: 0, count: 4)
+        let context = CGContext(data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        let middle = CGRect(x: (image.cgImage?.width ?? 0) / 2, y: (image.cgImage?.height ?? 0) / 2, width: 1, height: 1)
+        let centre = try XCTUnwrap(image.cgImage?.cropping(to: middle))
+        context?.draw(centre, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        XCTAssertEqual(pixel[3], 255, "The icon's filled square should cover its centre")
+    }
+
     // The shape of a live GET /v1/mcp/apps response (icons shortened), plus a
     // file viewer, which belongs in no sidebar.
     func testEntrypointsDecodeFromTheBackendAndKeepOnlySidebarApps() throws {
