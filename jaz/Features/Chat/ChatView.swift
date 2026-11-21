@@ -649,7 +649,7 @@ struct ChatView: View {
         // it. It is the active turn, so the previous turn stays folded.
         let optimisticTurn = grouped ? entry.optimisticTurn(for: optimisticUser) : nil
         let displayedTurns = Array(visibleTurns) + (optimisticTurn.map { [$0] } ?? [])
-        let activeTurnID = runPolicy.showsCurrentWork ? displayedTurns.last?.id : nil
+        let runningTurn = RunningTurn(turns: displayedTurns, policy: runPolicy)
         let findMatches = findActive
             ? cachedFindMatches(in: entry, query: trimmedFindQuery) +
                 (renderSeparateLiveTurn
@@ -672,9 +672,12 @@ struct ChatView: View {
         )
         let livenessUpdatedAtDate = detail.sessionUpdated?.date ?? ISODate.parse(detail.session.updatedAt)
         let livenessLastActivityDate = ChatRunPolicy.lastActivity(sessionID: sessionID, detail: detail, streams: streams)?.date
-        let sessionError = detail.session.status == "error"
+        let storedError = detail.session.status == "error"
             ? detail.session.error?.trimmed.nilIfEmpty ?? "Unknown error."
             : nil
+        // Desktop's visible error: the thread's own, else a failed send's,
+        // which a separately drawn live turn shows itself.
+        let sessionError = storedError ?? (renderSeparateLiveTurn ? nil : liveTurn?.error?.trimmed.nilIfEmpty)
         let continueErrorAction = continueFromErrorAction(timeline: timeline)
         let timelineItemActions = TimelineItemActions(
             errorItemID: sessionError == nil ? trailingErrorItemID(in: timeline) : nil,
@@ -761,7 +764,7 @@ struct ChatView: View {
                                     turn,
                                     entry: entry,
                                     timeline: timeline,
-                                    active: turn.id == activeTurnID,
+                                    running: runningTurn,
                                     findActive: findActive,
                                     findMatches: findMatchIDs,
                                     activeFindMatch: activeFindMatch,
@@ -778,7 +781,7 @@ struct ChatView: View {
                                     timelineView(
                                         item,
                                         timeline: timeline,
-                                        active: runPolicy.showsCurrentWork && item.id == timeline.items.last?.id,
+                                        active: runPolicy.running && item.id == timeline.items.last?.id,
                                         findState: findState(for: item.id, matches: findMatchIDs, activeID: activeMatchID),
                                         activeFindMatch: activeFindMatch,
                                         itemActions: timelineItemActions
@@ -845,7 +848,7 @@ struct ChatView: View {
                         if let error = sessionError {
                             ErrorNotice(
                                 message: error,
-                                context: sessionErrorContext(detail.session),
+                                context: storedError == nil ? nil : sessionErrorContext(detail.session),
                                 action: continueErrorAction
                             )
                         }
@@ -1183,14 +1186,14 @@ struct ChatView: View {
         _ turn: TimelineTurn,
         entry: ChatTimelineEntry,
         timeline: TimelineBuild,
-        active: Bool,
+        running: RunningTurn?,
         findActive: Bool,
         findMatches: Set<String>,
         activeFindMatch: FindMatch?,
         itemActions: TimelineItemActions
     ) -> some View {
         let activeMatchID = activeFindMatch?.id
-        let allSections = entry.sections(for: turn, active: active)
+        let allSections = entry.sections(for: turn, active: turn.id == running?.id)
         let visibleLimit = turnSectionLimit(for: turn, sectionCount: allSections.count, findActive: findActive)
         let hiddenSectionCount = max(0, allSections.count - visibleLimit)
         let sections = Array(allSections.dropFirst(hiddenSectionCount))
@@ -1210,7 +1213,7 @@ struct ChatView: View {
                         timelineView(
                             item,
                             timeline: timeline,
-                            active: active,
+                            active: item.id == running?.liveRowID,
                             findState: findState(for: item.id, matches: findMatches, activeID: activeMatchID),
                             activeFindMatch: activeFindMatch,
                             itemActions: itemActions
@@ -1222,7 +1225,6 @@ struct ChatView: View {
                             duration: duration,
                             timeline: timeline,
                             currentSessionID: sessionID,
-                            active: active,
                             forceOpen: findActive,
                             findQuery: self.findQuery.trimmed,
                             findMatches: findMatches,
@@ -1289,7 +1291,6 @@ struct ChatView: View {
     private func continueFromErrorAction(timeline: TimelineBuild) -> ErrorNoticeAction? {
         guard !isArchived,
               runPolicy.allowsErrorRecovery,
-              liveTurn == nil,
               timeline.blockingPermissionIDs.isEmpty
         else { return nil }
         return ErrorNoticeAction(

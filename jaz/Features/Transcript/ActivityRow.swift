@@ -43,6 +43,9 @@ struct ActivityRowLabel: View {
     var meta = ""
     var failed = false
     var running = false
+    /// The title shimmers while its work is under way, as desktop's
+    /// `live-shimmer` label.
+    var shimmers = false
     var expandable = false
     var open = false
     /// Sweeps the line in as it first shows: a tool arriving mid-turn.
@@ -124,5 +127,6 @@ struct ActivityRowLabel: View {
         .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
         .truncationMode(.tail)
         .multilineTextAlignment(.leading)
+        .liveShimmer(active: shimmers)
     }
 }

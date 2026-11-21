@@ -3,39 +3,6 @@ import XCTest
 @testable import jaz
 
 final class TranscriptPresentationTests: XCTestCase {
-    func testCodexReasoningTitleNamesTheThoughtRow() {
-        let summary = ThoughtSummary("\n\n**Checking product page**\n\nThe variant page lists the ROS kit.")
-
-        XCTAssertEqual(summary.title, "Checking product page")
-        XCTAssertEqual(summary.body, "The variant page lists the ROS kit.")
-    }
-
-    func testTitleOnlyThoughtHasNothingToExpand() {
-        let summary = ThoughtSummary("\n\n**Locating second female jack**")
-
-        XCTAssertEqual(summary.title, "Locating second female jack")
-        XCTAssertTrue(summary.body.isEmpty)
-        XCTAssertFalse(summary.isEmpty)
-    }
-
-    func testPlainReasoningKeepsGenericLabelAndFullBody() {
-        let text = "The user wants a **quick** answer.\nCheck the manual first."
-        let summary = ThoughtSummary(text)
-
-        XCTAssertNil(summary.title)
-        XCTAssertEqual(summary.body, text)
-    }
-
-    func testBoldLeadInsideASentenceIsNotATitle() {
-        let summary = ThoughtSummary("**Note** the arm needs 12 V.")
-
-        XCTAssertNil(summary.title)
-    }
-
-    func testWhitespaceOnlyThoughtIsEmpty() {
-        XCTAssertTrue(ThoughtSummary(" \n\n ").isEmpty)
-    }
-
     func testConsecutiveActivityRowsStackWithoutGaps() throws {
         let timeline = try timelineFixture()
         let turn = try XCTUnwrap(timeline.turns.last)

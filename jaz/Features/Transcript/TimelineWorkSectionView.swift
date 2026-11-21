@@ -5,7 +5,6 @@ struct WorkSectionView: View {
     var duration: TimeInterval
     var timeline: TimelineBuild
     var currentSessionID: String
-    var active = false
     var forceOpen = false
     var findQuery = ""
     var findMatches: Set<String> = []
@@ -61,7 +60,6 @@ struct WorkSectionView: View {
                                     item: item,
                                     timeline: timeline,
                                     currentSessionID: currentSessionID,
-                                    active: active,
                                     findHighlight: textFindHighlight(for: findState(for: item.id), itemID: item.id),
                                     onOpenSession: onOpenSession,
                                     onOpenFileReference: onOpenFileReference,

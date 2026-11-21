@@ -5,7 +5,7 @@ import SwiftUI
 /// transcript carries the running time, as it does for all other work.
 struct ContextCompactionDivider: View {
     var compaction: ContextCompaction
-    /// The divider's turn is still running.
+    /// The divider is the running turn's trailing row.
     var active: Bool
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion

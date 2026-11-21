@@ -1,35 +1,7 @@
 import SwiftUI
 
-/// A reasoning block's collapsed label and expandable remainder. Codex
-/// reasoning summaries open with a bold step title (`**Checking the page**`),
-/// which names the row better than a generic "Thought".
-nonisolated struct ThoughtSummary: Equatable, Sendable {
-    var title: String?
-    var body: String
-
-    init(_ text: String) {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let firstLineEnd = trimmed.firstIndex(of: "\n") ?? trimmed.endIndex
-        let firstLine = trimmed[..<firstLineEnd].trimmingCharacters(in: .whitespaces)
-        if firstLine.count > 4,
-           firstLine.hasPrefix("**"),
-           firstLine.hasSuffix("**") {
-            let inner = firstLine.dropFirst(2).dropLast(2).trimmingCharacters(in: .whitespaces)
-            if !inner.isEmpty, !inner.contains("**") {
-                title = inner
-                body = trimmed[firstLineEnd...].trimmingCharacters(in: .whitespacesAndNewlines)
-                return
-            }
-        }
-        title = nil
-        body = trimmed
-    }
-
-    var isEmpty: Bool {
-        title == nil && body.isEmpty
-    }
-}
-
+/// A reasoning block as desktop's `ThinkingBlock`: "Thinking" while it is
+/// under way, else "Thought", opening onto the whole text.
 struct ThinkingDisclosure: View {
     var text: String
     var pending = false
@@ -41,34 +13,31 @@ struct ThinkingDisclosure: View {
     @State private var open = false
 
     var body: some View {
-        let summary = ThoughtSummary(text)
-        let expandable = !summary.body.isEmpty
-        let effectiveOpen = (open || containsFindQuery(summary.body, highlight: findHighlight)) && expandable
-        if !summary.isEmpty {
+        let thought = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveOpen = open || containsFindQuery(thought, highlight: findHighlight)
+        if !thought.isEmpty {
             VStack(alignment: .leading, spacing: 0) {
-                if expandable {
-                    Button {
-                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
-                            open = !effectiveOpen
-                        }
-                    } label: {
-                        label(summary, expandable: true, open: effectiveOpen)
+                Button {
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+                        open = !effectiveOpen
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityValue(effectiveOpen ? "Expanded" : "Collapsed")
-                } else {
-                    label(summary, expandable: false, open: false)
-                        .accessibilityElement(children: .combine)
+                } label: {
+                    ActivityRowLabel(
+                        icon: .scrollText,
+                        title: pending ? "Thinking" : "Thought",
+                        shimmers: pending,
+                        expandable: true,
+                        open: effectiveOpen
+                    )
                 }
+                .buttonStyle(.plain)
+                .accessibilityValue(effectiveOpen ? "Expanded" : "Collapsed")
 
                 if effectiveOpen {
                     BoundedMarkdownText(
-                        text: summary.body,
+                        text: thought,
                         fontSize: 13,
-                        findHighlight: findHighlight?.offset(by: TextFindHighlighter.occurrenceCount(
-                            in: summary.title ?? "",
-                            highlight: findHighlight
-                        )),
+                        findHighlight: findHighlight,
                         onOpenFileReference: onOpenFileReference,
                         onOpenWebURL: onOpenWebURL
                     )
@@ -85,19 +54,5 @@ struct ThinkingDisclosure: View {
                 }
             }
         }
-    }
-
-    /// The title precedes the body in the thought's searchable text, so find
-    /// highlights it first and the body continues the occurrence count.
-    private func label(_ summary: ThoughtSummary, expandable: Bool, open: Bool) -> some View {
-        let title = pending ? nil : summary.title
-        return ActivityRowLabel(
-            icon: .scrollText,
-            title: title ?? (pending ? "Thinking" : "Thought"),
-            findHighlight: title == nil ? nil : findHighlight,
-            expandable: expandable,
-            open: open
-        )
-        .liveShimmer(active: pending)
     }
 }

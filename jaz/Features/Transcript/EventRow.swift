@@ -1,5 +1,5 @@
 // Event-stream rendering: the timeline EventRow and its child-agent header,
-// run links, nested messages, tool-run summaries and grouped tool disclosure.
+// run links, tool-run summaries and grouped tool disclosure.
 // Extracted from the former TranscriptComponents grab-bag.
 
 import SwiftUI
@@ -8,6 +8,8 @@ struct EventRow: View {
     var item: TimelineItem
     var timeline: TimelineBuild
     var currentSessionID: String
+    /// The running turn's trailing row, which desktop draws live
+    /// (`activityActive`): its thought reads "Thinking", its tools spin.
     var active = false
     var findHighlight: TextFindHighlight?
     var onOpenSession: (String) -> Void = { _ in }
@@ -74,23 +76,17 @@ struct EventRow: View {
             )
         } else if event.type == "acp_thought", let thought = event.acp?.thought {
             // An event's ACP state is the job's state when it was recorded, so
-            // every thought of a running turn reads "running". The liveness tail
-            // below the transcript is the single live indicator.
+            // every thought of a running turn reads "running". As on desktop,
+            // only the running turn's trailing thought is still under way.
             ThinkingDisclosure(
                 text: thought,
+                pending: active,
                 findHighlight: findHighlight,
                 onOpenFileReference: onOpenFileReference,
                 onOpenWebURL: onOpenWebURL
             )
         } else if event.type == "acp_message", let content = event.content {
-            ChildAgentMessage(
-                event: event,
-                content: content,
-                showsInlineHeader: !showsChildHeader,
-                findHighlight: findHighlight,
-                onOpenFileReference: onOpenFileReference,
-                onOpenWebURL: onOpenWebURL
-            )
+            text(content)
         } else if let acp = event.acp,
                   acp.toolCalls?.isEmpty == false,
                   !SessionEventLogic.isParentChildACPEvent(event, pageSessionID: currentSessionID) {
@@ -103,19 +99,23 @@ struct EventRow: View {
         } else if let acp = event.acp, acp.error?.isEmpty == false {
             ErrorNotice(message: acp.error ?? "Agent failed.", findHighlight: findHighlight, action: errorAction)
         } else if let content = event.content, !content.trimmed.isEmpty {
-            BoundedMarkdownText(
-                text: content,
-                findHighlight: findHighlight,
-                documentCards: true,
-                onOpenFileReference: onOpenFileReference,
-                onOpenWebURL: onOpenWebURL
-            )
-            .environment(\.messageText, content)
+            text(content)
         } else if let acp = event.acp,
                   SessionEventLogic.isACPStateRunning(acp.state),
                   acp.id != currentSessionID {
             ChildRunLink(event: event, findHighlight: findHighlight, onOpenSession: onOpenSession)
         }
+    }
+
+    private func text(_ content: String) -> some View {
+        BoundedMarkdownText(
+            text: content,
+            findHighlight: findHighlight,
+            documentCards: true,
+            onOpenFileReference: onOpenFileReference,
+            onOpenWebURL: onOpenWebURL
+        )
+        .environment(\.messageText, content)
     }
 }
 
@@ -127,7 +127,7 @@ private struct ChildAgentHeader: View {
         if let acp = event.acp {
             HStack(spacing: 6) {
                 Text(highlightedInlineText(
-                    agentDisplayName(acp.agent),
+                    AgentLabel.name(acp.agent),
                     font: JazFont.mono(12, weight: .semibold),
                     color: JazTheme.ink3,
                     findHighlight: findHighlight
@@ -162,15 +162,13 @@ private struct ChildAgentHeader: View {
         }
     }
 
+    /// Desktop's byline names the run only by its title.
     private func headerTitle(_ acp: ACPEvent) -> String? {
-        let title = acp.title?.trimmed ?? ""
-        if !title.isEmpty { return title }
-        let slug = acp.slug.trimmed
-        return slug.isEmpty ? nil : slug
+        acp.title?.trimmed.nilIfEmpty
     }
 
     private func accessibilityLabel(_ acp: ACPEvent) -> String {
-        [agentDisplayName(acp.agent), headerTitle(acp), RelativeTime.string(from: event.at)]
+        [AgentLabel.name(acp.agent), headerTitle(acp), RelativeTime.string(from: event.at)]
             .compactMap { value in
                 let text = value?.trimmed ?? ""
                 return text.isEmpty ? nil : text
@@ -186,7 +184,7 @@ private struct ChildRunLink: View {
 
     var body: some View {
         if let acp = event.acp {
-            let label = "\(agentDisplayName(acp.agent)) is working on \(childLabel(acp))"
+            let label = "\(AgentLabel.name(acp.agent)) is working on \(childLabel(acp))"
             Button {
                 onOpenSession(acp.id)
             } label: {
@@ -227,56 +225,6 @@ private struct ChildRunLink: View {
         if !title.isEmpty { return title }
         let slug = acp.slug.trimmed
         return slug.isEmpty ? "child task" : slug
-    }
-}
-
-private func agentDisplayName(_ value: String?) -> String {
-    let slug = (value ?? "").trimmed
-    if slug.isEmpty { return "Agent" }
-    switch slug.lowercased().replacingOccurrences(of: "-", with: "_") {
-    case "codex":
-        return "Codex"
-    case "claude":
-        return "Claude"
-    case "grok":
-        return "Grok"
-    default:
-        return slug
-            .split { $0 == "_" || $0 == "-" || $0 == " " }
-            .map { part in
-                part.prefix(1).uppercased() + part.dropFirst()
-            }
-            .joined(separator: " ")
-    }
-}
-
-private struct ChildAgentMessage: View {
-    var event: SessionEvent
-    var content: String
-    var showsInlineHeader = true
-    var findHighlight: TextFindHighlight?
-    var onOpenFileReference: (FileReference) -> Void = { _ in }
-    var onOpenWebURL: (URL) -> Void = { _ in }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if showsInlineHeader, let acp = event.acp, acp.id != event.sessionID {
-                Text(highlightedInlineText(
-                    acp.title ?? acp.slug,
-                    font: JazFont.mono(11, weight: .medium),
-                    color: JazTheme.ink3,
-                    findHighlight: findHighlight
-                ))
-            }
-            BoundedMarkdownText(
-                text: content,
-                findHighlight: findHighlight,
-                documentCards: true,
-                onOpenFileReference: onOpenFileReference,
-                onOpenWebURL: onOpenWebURL
-            )
-            .environment(\.messageText, content)
-        }
     }
 }
 

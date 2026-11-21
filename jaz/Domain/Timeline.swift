@@ -646,27 +646,35 @@ nonisolated enum TimelineBuilder {
         }
     }
 
+    /// Consecutive tool updates join one run, as desktop's activity entries:
+    /// every call an update carries joins it, since calls made in parallel
+    /// arrive together, and a call already on the run is updated in place.
     private static func groupToolRuns(_ items: [TimelineItem]) -> [TimelineItem] {
         var out: [TimelineItem] = []
         for item in items {
             guard case let .event(event, _) = item,
                   event.type == "acp_tool",
-                  let call = event.acp?.toolCalls?.first
+                  let updates = event.acp?.toolCalls,
+                  let first = updates.first
             else {
                 out.append(item)
                 continue
             }
-            if let last = out.last, case let .tools(existingCalls, key, _) = last {
-                var calls = existingCalls
+            var calls: [ACPToolCall] = []
+            var key = "tools-\(first.id)"
+            if let last = out.last, case let .tools(existingCalls, existingKey, _) = last {
+                calls = existingCalls
+                key = existingKey
+                out.removeLast()
+            }
+            for call in updates {
                 if let index = calls.firstIndex(where: { $0.id == call.id }) {
                     calls[index] = call
                 } else {
                     calls.append(call)
                 }
-                out[out.count - 1] = .tools(calls, key: key, at: event.at)
-            } else {
-                out.append(.tools([call], key: "tools-\(call.id)", at: event.at))
             }
+            out.append(.tools(calls, key: key, at: event.at))
         }
         return out
     }

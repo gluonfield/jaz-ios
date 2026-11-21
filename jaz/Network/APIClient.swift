@@ -294,7 +294,7 @@ final class APIClient {
                                 break
                             }
                         }
-                        throw APIError.http(status: http.statusCode, message: detail)
+                        throw APIError.http(status: http.statusCode, message: namedError(in: Data(detail.utf8)) ?? detail)
                     }
 
                     do {
@@ -378,13 +378,17 @@ final class APIClient {
     }
 
     private func errorMessage(from data: Data, response: HTTPURLResponse) -> String {
-        if let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           let error = body["error"] as? String,
-           !error.isEmpty {
-            return error
-        }
-        return "\(response.statusCode) \(HTTPURLResponse.localizedString(forStatusCode: response.statusCode))"
+        namedError(in: data) ?? "\(response.statusCode) \(HTTPURLResponse.localizedString(forStatusCode: response.statusCode))"
     }
+}
+
+/// The message a JSON error body names, as desktop reads it.
+nonisolated private func namedError(in data: Data) -> String? {
+    guard let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+          let error = body["error"] as? String,
+          !error.isEmpty
+    else { return nil }
+    return error
 }
 
 private struct JSONDecodeJob<T: Decodable>: @unchecked Sendable {

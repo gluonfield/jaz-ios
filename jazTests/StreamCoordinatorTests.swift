@@ -15,6 +15,8 @@ final class StreamCoordinatorTests: XCTestCase {
     /// Each send's stream, waiting to be let go, in the order sent.
     private var openStreams: [CheckedContinuation<Void, Never>] = []
     private var holdsReloads = false
+    /// Sends are refused rather than streamed.
+    private var refusesSends = false
     private var heldReloads: [CheckedContinuation<Void, Never>] = []
     private var heldCancels: [CheckedContinuation<Void, Never>] = []
     private var reloads: [String] = []
@@ -80,6 +82,20 @@ final class StreamCoordinatorTests: XCTestCase {
         XCTAssertEqual(streams.liveTurn(for: "thread-1")?.user, "And the paint shop", "The first send's ending leaves the second message in place")
         XCTAssertTrue(streams.isStreaming(sessionID: "thread-1"), "The second send is still under way")
         XCTAssertEqual(reloads, ["thread-1"], "The thread reloads, so the first message shows as stored")
+    }
+
+    /// As on desktop, a send that fails ends this device's part in the run:
+    /// its turn stays only to show the error, and the next message sends.
+    func testAFailedSendNoLongerHoldsTheThreadRunning() async throws {
+        refusesSends = true
+        let send = streams.sendMessage(sessionID: "thread-1", text: "Check the press line", planRequested: false)
+        await send?.value
+
+        XCTAssertEqual(streams.liveTurn(for: "thread-1")?.error, "Backend unavailable", "The failed turn stays to show the error the backend names")
+        XCTAssertFalse(streams.isStreaming(sessionID: "thread-1"))
+        let policy = ChatRunPolicy.current(sessionID: "thread-1", session: nil, detail: nil, streams: streams)
+        XCTAssertFalse(policy.running)
+        XCTAssertEqual(policy.messageDisposition, .send)
     }
 
     func testAMessageSentWhileTheLastSendReloadsKeepsItsTurn() async throws {
@@ -187,6 +203,9 @@ final class StreamCoordinatorTests: XCTestCase {
             eventTypes = []
             return (200, Data(body.utf8))
         case ("POST", "messages:stream"):
+            if refusesSends {
+                return (503, Data(#"{"error":"Backend unavailable"}"#.utf8))
+            }
             await withCheckedContinuation { stream in
                 openStreams.append(stream)
             }
