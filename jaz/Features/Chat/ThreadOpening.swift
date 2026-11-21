@@ -16,7 +16,7 @@ struct ThreadOpeningPlaceholder: View {
             exchange(questionWidth: 150, answerInsets: [0, 92])
         }
         .transcriptColumn()
-        .opacity(dimmed ? 0.45 : 1)
+        .opacity(dimmed ? 0.6 : 1)
         .opacity(shown ? 1 : 0)
         .task {
             do {
@@ -52,7 +52,7 @@ struct ThreadOpeningPlaceholder: View {
                 }
             }
         }
-        .foregroundStyle(JazTheme.surface2)
+        .foregroundStyle(JazTheme.surface3)
     }
 }
 
