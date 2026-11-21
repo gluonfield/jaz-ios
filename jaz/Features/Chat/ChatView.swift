@@ -230,7 +230,9 @@ struct ChatView: View {
     }
 
     private var composerDock: some View {
-        let decision = currentPlanDecision
+        let timeline = detail.flatMap { timelineEntryToDisplay(for: timelineRequest(for: $0)) }?.timeline
+        let decision = timeline.flatMap { currentPlanDecision(in: $0) }
+        let goal = isArchived ? nil : timeline?.activeGoal(recorded: detail?.session.goal)
 
         return VStack(spacing: 8) {
             if isArchived {
@@ -248,6 +250,11 @@ struct ChatView: View {
                 )
                 .padding(.horizontal, 12)
             } else {
+                if let goal {
+                    GoalStatusBar(goal: goal)
+                        .padding(.horizontal, 12)
+                }
+
                 if let queueError {
                     HStack(spacing: 8) {
                         Image(systemName: "exclamationmark.triangle.fill")
@@ -302,7 +309,7 @@ struct ChatView: View {
                     fileRoot: fileMentionRoot,
                     // Non-decayed so the queue icon / stop button match the actual
                     // queue-vs-send behaviour in `sendComposerMessage`.
-                    running: runPolicy.messageDisposition == .queue,
+                    running: runPolicy.running,
                     stopping: cancelling,
                     planAvailable: planAvailable,
                     onSend: { sendComposerMessage($0, $1, $2) },
@@ -315,27 +322,27 @@ struct ChatView: View {
                 .id(sessionID)
             }
         }
-        .padding(.top, dockTopPadding(decision: decision))
+        .padding(.top, dockTopPadding(decision: decision, goal: goal))
         // The queue's own rows animate; this carries the dock's gap with them.
         .animation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.86), value: queuedPrompts.isEmpty)
     }
 
-    private func dockTopPadding(decision: TimelinePlanDecision?) -> CGFloat {
-        if isArchived || !queuedPrompts.isEmpty || queueError != nil || decision != nil {
+    private func dockTopPadding(decision: TimelinePlanDecision?, goal: ThreadGoal?) -> CGFloat {
+        if isArchived || !queuedPrompts.isEmpty || queueError != nil || decision != nil || goal != nil {
             return 10
         }
         return 0
     }
 
-    private var currentPlanDecision: TimelinePlanDecision? {
+    private func currentPlanDecision(in timeline: TimelineBuild) -> TimelinePlanDecision? {
         guard !isArchived else { return nil }
         guard let detail else { return nil }
-        guard let entry = timelineEntryToDisplay(for: timelineRequest(for: detail))
-        else { return nil }
-        guard let decision = entry.timeline.latestPlanDecision,
+        guard let decision = timeline.latestPlanDecision,
               decision.surface.awaitingApproval,
               decision.surface.approvalSessionID?.trimmed.isEmpty == false,
-              entry.timeline.pendingPermissionIDs.isEmpty,
+              // A plan asked as a permission is answered here while it waits.
+              decision.surface.approvalRequestID.map(timeline.pendingPermissionIDs.contains) ?? true,
+              timeline.blockingPermissionIDs.isEmpty,
               liveTurn == nil,
               !streams.isStreaming(sessionID: sessionID),
               planDecisionIsCurrent(decision, detail: detail)
@@ -665,8 +672,9 @@ struct ChatView: View {
         )
         let livenessUpdatedAtDate = detail.sessionUpdated?.date ?? ISODate.parse(detail.session.updatedAt)
         let livenessLastActivityDate = ChatRunPolicy.lastActivity(sessionID: sessionID, detail: detail, streams: streams)?.date
-        let showsLivenessTail = grouped && runPolicy.showsCurrentWork && !(liveTurn != nil && renderSeparateLiveTurn) && session != nil
-        let sessionError = detail.session.status == "error" ? detail.session.error : nil
+        let sessionError = detail.session.status == "error"
+            ? detail.session.error?.trimmed.nilIfEmpty ?? "Unknown error."
+            : nil
         let continueErrorAction = continueFromErrorAction(timeline: timeline)
         let timelineItemActions = TimelineItemActions(
             errorItemID: sessionError == nil ? trailingErrorItemID(in: timeline) : nil,
@@ -801,17 +809,24 @@ struct ChatView: View {
                                 onOpenWebURL: openPreviewURL,
                                 onArtifactPrompt: sendArtifactPrompt
                             )
-                        } else if showsLivenessTail, let session {
-                            SessionLivenessTail(
-                                agent: session.runtimeRef?.agent ?? session.runtime,
-                                starting: agentStarting,
-                                thinking: timeline.isThinking,
-                                compacting: timeline.isCompacting || detail.compacting,
-                                updatedAtDate: livenessUpdatedAtDate,
-                                lastActivityDate: livenessLastActivityDate
-                            )
-                            .padding(.top, displayedTurns.isEmpty ? 0 : TranscriptRhythm.statusLineInset)
-                            .transition(.statusLine(reduceMotion: reduceMotion))
+                        } else if grouped {
+                            if let steer = detail.session.pendingSteerMessage {
+                                PendingSteerBubble(prompt: steer)
+                                    .transition(.pendingSteer(reduceMotion: reduceMotion))
+                            }
+                            if runPolicy.running {
+                                SessionLivenessIndicator(
+                                    agent: detail.session.runtimeRef?.agent ?? detail.session.runtime,
+                                    starting: agentStarting,
+                                    thinking: timeline.isThinking,
+                                    compacting: timeline.isCompacting || detail.compacting,
+                                    retrying: timeline.retrying,
+                                    updatedAtDate: livenessUpdatedAtDate,
+                                    lastActivityDate: livenessLastActivityDate
+                                )
+                                .padding(.top, displayedTurns.isEmpty ? 0 : TranscriptRhythm.statusLineInset)
+                                .transition(.liveStatus(reduceMotion: reduceMotion))
+                            }
                         }
 
                         if !timeline.anchored.isEmpty {
@@ -848,8 +863,7 @@ struct ChatView: View {
                 Button {
                     scrollToTranscriptBottom()
                 } label: {
-                    Image(systemName: "arrow.down")
-                        .font(.jazSystem(15, weight: .bold))
+                    LucideGlyph(icon: .arrowDown, size: 17)
                         .foregroundStyle(JazTheme.ink)
                         .frame(width: 40, height: 40)
                         .background(Circle().fill(JazTheme.surface))
@@ -861,10 +875,11 @@ struct ChatView: View {
                 .padding(.bottom, 6)
                 .opacity(scrollButtonVisible ? 1 : 0)
                 .scaleEffect(scrollButtonVisible ? 1 : 0.85)
+                .offset(y: scrollButtonVisible ? 0 : 6)
                 .allowsHitTesting(scrollButtonVisible)
-                .animation(.easeOut(duration: 0.16), value: scrollButtonVisible)
+                .animation(.spring(duration: 0.3, bounce: 0), value: scrollButtonVisible)
                 .accessibilityHidden(!scrollButtonVisible)
-                .accessibilityLabel("Jump to latest message")
+                .accessibilityLabel("Scroll to latest message")
             }
             .shimmerRefreshable {
                 TranscriptImageStore.shared.forgetSessionFiles(sessionID: sessionID)
@@ -1267,7 +1282,7 @@ struct ChatView: View {
         let parts = [session.modelProvider, session.model]
             .compactMap { $0?.trimmed }
             .filter { !$0.isEmpty }
-        let context = parts.joined(separator: " / ")
+        let context = parts.joined(separator: " · ")
         return context.isEmpty ? nil : context
     }
 
@@ -1275,11 +1290,11 @@ struct ChatView: View {
         guard !isArchived,
               runPolicy.allowsErrorRecovery,
               liveTurn == nil,
-              timeline.pendingPermissionIDs.isEmpty
+              timeline.blockingPermissionIDs.isEmpty
         else { return nil }
         return ErrorNoticeAction(
             label: "Continue",
-            systemImage: "play.fill",
+            icon: .play,
             accessibilityHint: "Continues this thread after the error",
             action: sendContinueFromError
         )

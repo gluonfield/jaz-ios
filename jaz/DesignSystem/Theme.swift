@@ -157,9 +157,11 @@ private func gammaEncode(_ x: Double) -> CGFloat {
 }
 
 struct PressableButtonStyle: ButtonStyle {
+    var pressedScale: CGFloat = 0.96
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed ? 0.96 : 1)
+            .scaleEffect(configuration.isPressed ? pressedScale : 1)
             .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
     }
 }

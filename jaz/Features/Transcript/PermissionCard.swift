@@ -72,7 +72,7 @@ struct PermissionCard: View {
     }
 
     private var permissionTitle: String {
-        permission.title ?? (permission.questions?.isEmpty == false ? "Clarifying questions" : "Permission request")
+        permission.title?.nilIfEmpty ?? (permission.questions?.isEmpty == false ? "Clarifying questions" : "Permission requested")
     }
 
     private var collapsedQuestionSummary: String {
@@ -362,7 +362,7 @@ struct PermissionCard: View {
 
             if !isSettled {
                 HStack(alignment: .center, spacing: 8) {
-                    TextField("Reply with details", text: $text, axis: .vertical)
+                    TextField("Reply with details...", text: $text, axis: .vertical)
                         .font(JazFont.ui(12))
                         .textFieldStyle(.plain)
                         .lineLimit(1...3)

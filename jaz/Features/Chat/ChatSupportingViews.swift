@@ -110,36 +110,24 @@ struct PlanDecisionDockCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Image(systemName: "list.bullet.clipboard")
-                    .font(.jazSystem(13, weight: .semibold))
-                    .foregroundStyle(JazTheme.primary)
-                    .frame(width: 22, height: 22)
-                    .background(Circle().fill(JazTheme.primarySoft))
-
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Implement this plan?")
-                        .font(JazFont.ui(14, weight: .semibold))
-                        .foregroundStyle(JazTheme.ink)
-                    Text(planSummary)
-                        .font(JazFont.ui(12))
-                        .foregroundStyle(JazTheme.ink3)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 8)
-            }
+            Text("Implement this plan?")
+                .font(JazFont.ui(14, weight: .semibold))
+                .foregroundStyle(JazTheme.ink)
+                .padding(.horizontal, 8)
+                .padding(.top, 2)
 
             Button {
                 Task { await sendApproval() }
             } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "checkmark")
-                        .font(.jazSystem(12, weight: .bold))
-                        .foregroundStyle(JazTheme.primary)
-                    Text(pending && !clarifying ? "Starting implementation..." : "Yes, implement this plan")
+                let starting = pending && !clarifying
+                HStack(spacing: 10) {
+                    if starting {
+                        LucideSpinner(size: Self.glyphSize)
+                            .foregroundStyle(JazTheme.primary)
+                    }
+                    Text(starting ? "Starting implementation…" : "Yes, implement this plan")
                         .font(JazFont.ui(13, weight: .semibold))
                         .foregroundStyle(JazTheme.ink)
-                        .liveShimmer(active: pending && !clarifying, color: JazTheme.ink)
                     Spacer()
                 }
                 .padding(.horizontal, 12)
@@ -163,13 +151,13 @@ struct PlanDecisionDockCard: View {
                     Button {
                         Task { await sendClarification() }
                     } label: {
-                        Image(systemName: "arrow.up")
-                            .font(.jazSystem(12, weight: .bold))
+                        LucideGlyph(icon: .arrowUp, size: 14 * JazFont.scale)
                             .foregroundStyle(canSendClarification ? JazTheme.onPrimary : JazTheme.ink3)
                             .liveShimmer(active: pending, color: JazTheme.onPrimary)
                             .frame(width: 40, height: 40)
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("Send clarification")
                     .background(Circle().fill(canSendClarification ? JazTheme.primary : JazTheme.surface3))
                     .disabled(!canSendClarification || pending)
                 }
@@ -182,15 +170,14 @@ struct PlanDecisionDockCard: View {
                 }
             } else {
                 Button {
-                    withAnimation(.easeOut(duration: 0.16)) {
+                    withAnimation(.easeOut(duration: 0.15)) {
                         clarifying = true
                     }
                 } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "text.bubble")
-                            .font(.jazSystem(12, weight: .semibold))
+                    HStack(spacing: 10) {
+                        LucideGlyph(icon: .x, size: Self.glyphSize)
                             .foregroundStyle(JazTheme.ink3)
-                        Text("Ask for changes")
+                        Text("No, I'll clarify first")
                             .font(JazFont.ui(13, weight: .semibold))
                             .foregroundStyle(JazTheme.ink2)
                         Spacer()
@@ -213,12 +200,8 @@ struct PlanDecisionDockCard: View {
         .jazPanelBackground(cornerRadius: JazTheme.radiusCard)
     }
 
-    private var planSummary: String {
-        let count = surface.entries.count
-        if count == 0 { return "Plan waiting for approval" }
-        if count == 1 { return "1 step waiting for approval" }
-        return "\(count) steps waiting for approval"
-    }
+    /// Desktop's 15 px glyph beside its 14 px choice.
+    private static let glyphSize = 15 * JazFont.scale
 
     private var canSendClarification: Bool {
         !clarification.trimmed.isEmpty && approvalSessionID != nil
@@ -317,63 +300,57 @@ extension LiveTurn {
 
 }
 
+/// Desktop's live status line under a running thread's last turn: what it
+/// is doing and how recently it was heard from, or a red alert once it looks
+/// stuck or its provider is retrying.
 struct SessionLivenessIndicator: View {
-    /// The thread's agent, named while it starts or looks stuck.
     var agent: String?
-    var running: Bool
     var starting = false
     var thinking = false
     var compacting = false
+    /// The provider's retry status, shown in place of the status.
+    var retrying: String?
     var updatedAtDate: Date?
     var lastActivityDate: Date?
 
     @ScaledMetric(relativeTo: .subheadline) private var labelSize = ActivityRowMetrics.labelSize
-
-    private var agentName: String {
-        displayAgentName(agent)
-    }
-
-    private func label(stale: Bool) -> String {
-        if compacting {
-            return stale ? "Compaction is still marked running" : "Compacting"
-        }
-        if stale {
-            return "\(agentName) is still marked running"
-        }
-        if starting {
-            return "Starting \(agentName)"
-        }
-        return thinking ? "Thinking" : "Working"
-    }
+    @ScaledMetric(relativeTo: .subheadline) private var rowHeight = ActivityRowMetrics.rowHeight
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { timeline in
             let signal = SessionLiveness.signal(
-                running: running,
+                running: true,
                 updatedAtDate: updatedAtDate,
                 lastActivityDate: lastActivityDate,
                 now: timeline.date
             )
-            if signal.isVisible {
-                let detail = SessionLiveness.detailText(for: signal)
-                HStack(spacing: 6) {
-                    if signal.isStale {
-                        Image(systemName: "exclamationmark.circle")
-                            .font(.jazSystem(14, weight: .medium))
-                    }
-                    Text(label(stale: signal.isStale))
-                        .lineLimit(1)
-                    if !detail.isEmpty {
-                        Text(detail)
-                            .lineLimit(1)
-                            .monospacedDigit()
-                    }
+            let alert = signal.isStale || retrying != nil
+            let detail = SessionLiveness.detailText(for: signal, retrying: retrying != nil)
+            HStack(spacing: 6) {
+                if alert {
+                    // Desktop's 14 px glyph beside its 14 px status.
+                    LucideGlyph(icon: .circleAlert, size: labelSize * JazFont.scale)
                 }
-                .font(JazFont.ui(labelSize))
-                .foregroundStyle(signal.isStale ? JazTheme.danger : JazTheme.ink3)
-                .liveShimmer(active: !signal.isStale)
-                .accessibilityElement(children: .combine)
+                Text(retrying ?? SessionLiveness.label(
+                    agent: agent,
+                    compacting: compacting,
+                    stale: signal.isStale,
+                    starting: starting,
+                    thinking: thinking
+                ))
+                .lineLimit(1)
+                if !detail.isEmpty {
+                    Text(detail)
+                        .lineLimit(1)
+                        .monospacedDigit()
+                        .fixedSize()
+                }
             }
+            .font(JazFont.ui(labelSize))
+            .foregroundStyle(alert ? JazTheme.danger : JazTheme.ink3)
+            .liveShimmer(active: !alert)
+            .frame(minHeight: rowHeight)
+            .accessibilityElement(children: .combine)
         }
     }
 }
@@ -393,55 +370,6 @@ struct TranscriptStatusLabel: View {
             .liveShimmer()
             .frame(minHeight: rowHeight, alignment: .leading)
             .accessibilityLabel(text)
-    }
-}
-
-struct SessionLivenessTail: View {
-    var agent: String?
-    var starting = false
-    var thinking = false
-    var compacting = false
-    var updatedAtDate: Date?
-    var lastActivityDate: Date?
-
-    @ScaledMetric(relativeTo: .subheadline) private var rowHeight = ActivityRowMetrics.rowHeight
-
-    var body: some View {
-        HStack {
-            SessionLivenessIndicator(
-                agent: agent,
-                running: true,
-                starting: starting,
-                thinking: thinking,
-                compacting: compacting,
-                updatedAtDate: updatedAtDate,
-                lastActivityDate: lastActivityDate
-            )
-            Spacer(minLength: 0)
-        }
-        .frame(minHeight: rowHeight)
-        .frame(maxWidth: 720, alignment: .leading)
-        .accessibilityElement(children: .combine)
-    }
-}
-
-private func displayAgentName(_ value: String?) -> String {
-    let slug = (value ?? "").trimmed
-    if slug.isEmpty { return "Agent" }
-    switch slug.lowercased().replacingOccurrences(of: "-", with: "_") {
-    case "codex":
-        return "Codex"
-    case "claude":
-        return "Claude"
-    case "grok":
-        return "Grok"
-    default:
-        return slug
-            .split { $0 == "_" || $0 == "-" || $0 == " " }
-            .map { part in
-                part.prefix(1).uppercased() + part.dropFirst()
-            }
-            .joined(separator: " ")
     }
 }
 

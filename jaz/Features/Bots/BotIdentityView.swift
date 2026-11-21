@@ -60,7 +60,7 @@ struct BotFileEditorView: View {
             } else if let openError {
                 ErrorNotice(
                     message: "Couldn't open \(name.label): \(openError)",
-                    action: ErrorNoticeAction(label: "Try again", systemImage: "arrow.clockwise") {
+                    action: ErrorNoticeAction(label: "Try again", icon: .rotateCw) {
                         Task { await open() }
                     }
                 )

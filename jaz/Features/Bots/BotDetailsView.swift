@@ -383,7 +383,7 @@ struct BotPanelLoading: View {
             if let error = panel.loadError {
                 ErrorNotice(
                     message: "Couldn't load: \(error)",
-                    action: ErrorNoticeAction(label: "Try again", systemImage: "arrow.clockwise") {
+                    action: ErrorNoticeAction(label: "Try again", icon: .rotateCw) {
                         Task { await panel.reload() }
                     }
                 )

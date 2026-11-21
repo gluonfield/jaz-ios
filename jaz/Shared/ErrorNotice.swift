@@ -5,7 +5,7 @@ import SwiftUI
 
 struct ErrorNoticeAction {
     var label: String
-    var systemImage: String
+    var icon: LucideIcon
     var disabled = false
     var accessibilityHint: String? = nil
     var action: @MainActor () -> Void
@@ -39,8 +39,7 @@ struct ErrorNotice: View {
                 Button {
                     copyError()
                 } label: {
-                    Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                        .font(.jazSystem(12, weight: .semibold))
+                    LucideGlyph(icon: copied ? .check : .copy, size: 14)
                         .foregroundStyle(copied ? JazTheme.ok : JazTheme.ink3)
                         .frame(width: 40, height: 40)
                         .background(Circle().fill(JazTheme.surface2))
@@ -58,15 +57,19 @@ struct ErrorNotice: View {
                 Button {
                     action.action()
                 } label: {
-                    Label(action.label, systemImage: action.systemImage)
-                        .font(JazFont.ui(13, weight: .medium))
-                        .foregroundStyle(action.disabled ? JazTheme.ink3 : JazTheme.ink)
-                        .padding(.horizontal, 12)
-                        .frame(minHeight: 40)
-                        .background(
-                            Capsule(style: .continuous)
-                                .fill(action.disabled ? JazTheme.surface2.opacity(0.7) : JazTheme.surface2)
-                        )
+                    Label {
+                        Text(action.label)
+                    } icon: {
+                        LucideGlyph(icon: action.icon, size: 13)
+                    }
+                    .font(JazFont.ui(13, weight: .medium))
+                    .foregroundStyle(action.disabled ? JazTheme.ink3 : JazTheme.ink)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 40)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(action.disabled ? JazTheme.surface2.opacity(0.7) : JazTheme.surface2)
+                    )
                 }
                 .buttonStyle(PressableButtonStyle())
                 .disabled(action.disabled)

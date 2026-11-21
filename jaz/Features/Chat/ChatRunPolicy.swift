@@ -13,6 +13,13 @@ struct ChatRunPolicy: Equatable {
         messageDisposition == .send
     }
 
+    /// The thread holds a turn as far as its record and this client know,
+    /// however long it has been quiet: desktop's `sessionRunning`, which
+    /// shows its live status, red once the run looks stuck.
+    var running: Bool {
+        messageDisposition == .queue
+    }
+
     static func resolve(
         locallyActive: Bool,
         sessionStatus: String?,

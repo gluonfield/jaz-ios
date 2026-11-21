@@ -6,11 +6,6 @@ enum SessionRunSignal: Hashable, Sendable {
     case quiet(TimeInterval?)
     case stale(TimeInterval?)
 
-    var isVisible: Bool {
-        if case .idle = self { return false }
-        return true
-    }
-
     var isStale: Bool {
         if case .stale = self { return true }
         return false
@@ -88,17 +83,36 @@ enum SessionLiveness {
         }
     }
 
-    static func detailText(for signal: SessionRunSignal) -> String {
+    /// Desktop's words beside the status: how recently the run was heard from.
+    static func detailText(for signal: SessionRunSignal, retrying: Bool) -> String {
         let age = signal.age.map(ElapsedTime.compact) ?? ""
+        if retrying {
+            return age.isEmpty ? "" : "- \(age) ago"
+        }
         switch signal {
         case .idle:
             return ""
         case .live:
-            return ""
+            return age.isEmpty ? "- live" : "- live \(age) ago"
         case .quiet:
             return age.isEmpty ? "- quiet" : "- quiet for \(age)"
         case .stale:
             return age.isEmpty ? "no recent updates" : "no updates for \(age)"
         }
+    }
+
+    /// Desktop's status for a running thread, before any provider retry
+    /// status, which replaces it.
+    static func label(agent: String?, compacting: Bool, stale: Bool, starting: Bool, thinking: Bool) -> String {
+        if compacting {
+            return stale ? "Compaction is still marked running" : "Compacting"
+        }
+        if stale {
+            return "\(AgentLabel.name(agent)) is still marked running"
+        }
+        if starting {
+            return "Starting \(AgentLabel.name(agent))"
+        }
+        return thinking ? "Thinking" : "Working"
     }
 }

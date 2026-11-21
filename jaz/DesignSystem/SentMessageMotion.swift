@@ -32,6 +32,17 @@ extension AnyTransition {
         )
     }
 
+    /// Desktop's live status line coming and going: a fade with a 4 pt rise
+    /// from 98% scale, on a 0.3 s spring. Reduce Motion keeps only the fade.
+    static func liveStatus(reduceMotion: Bool) -> AnyTransition {
+        let motion: AnyTransition = reduceMotion
+            ? .opacity
+            : .opacity
+                .combined(with: .offset(y: 4))
+                .combined(with: .scale(scale: 0.98))
+        return motion.animation(.spring(duration: 0.3, bounce: 0))
+    }
+
     /// The live status line settling in just after a sent message lands. It
     /// leaves at once, so it never lingers over what replaces it.
     static func statusLine(reduceMotion: Bool) -> AnyTransition {

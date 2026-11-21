@@ -165,6 +165,10 @@ struct JazSession: Codable, Identifiable, Hashable, Sendable {
     var lastAttentionAt: String
     /// What created the thread, such as a bot; empty for interactive chat.
     var sourceType: String?
+    /// A prompt sent into the running turn that its agent has not taken yet.
+    var pendingSteerMessage: QueuedMessage?
+    /// The goal the thread's agent keeps working towards, as last recorded.
+    var goal: ThreadGoal?
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -188,6 +192,8 @@ struct JazSession: Codable, Identifiable, Hashable, Sendable {
         case updatedAt = "updated_at"
         case lastAttentionAt = "last_attention_at"
         case sourceType = "source_type"
+        case pendingSteerMessage = "pending_steer_message"
+        case goal
     }
 
     /// The thread list omits sourced threads such as bots, as the backend's

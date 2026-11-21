@@ -712,9 +712,3 @@ enum ToolRendering {
         return String(format: "%.1f MB", Double(size) / Double(1_024 * 1_024))
     }
 }
-
-private extension String {
-    var nilIfEmpty: String? {
-        isEmpty ? nil : self
-    }
-}

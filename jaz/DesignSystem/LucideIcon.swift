@@ -1,23 +1,33 @@
 import SwiftUI
 
-/// The Lucide glyphs desktop draws in its activity log, vendored from the
+/// The Lucide glyphs desktop draws in its threads, vendored from the
 /// lucide-react release desktop ships as template vectors (`Lucide-*` in the
 /// asset catalog, licence in `Lucide-LICENSE.txt`). Each keeps Lucide's
 /// 24-unit grid and 2-unit stroke, so it holds desktop's proportions at any
 /// size.
 enum LucideIcon: String, CaseIterable {
+    case arrowDown = "arrow-down"
+    case arrowUp = "arrow-up"
     case bot
+    case check
+    case chevronDown = "chevron-down"
     case chevronRight = "chevron-right"
+    case circleAlert = "circle-alert"
     case circleEllipsis = "circle-ellipsis"
+    case copy
     case filePenLine = "file-pen-line"
     case fileText = "file-text"
     case folderOpen = "folder-open"
     case globe
     case image
     case loaderCircle = "loader-circle"
+    case paperclip
+    case play
+    case rotateCw = "rotate-cw"
     case scrollText = "scroll-text"
     case search
     case squareTerminal = "square-terminal"
+    case x
 
     var assetName: String {
         "Lucide-\(rawValue)"

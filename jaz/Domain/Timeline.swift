@@ -186,6 +186,14 @@ nonisolated struct TimelineBuild: Sendable {
     var isThinking: Bool
     /// The agent's latest activity is a compaction still under way.
     var isCompacting: Bool
+    /// The provider's retry status while the thread's own run is still
+    /// running: each of its envelopes carries it until the turn makes progress.
+    var retrying: String?
+    /// The thread's latest goal event, which outranks the goal it records.
+    var latestGoal: TimelineGoal?
+    /// Unanswered permission requests other than plan approvals, which the
+    /// dock's plan card answers.
+    var blockingPermissionIDs: Set<String>
 }
 
 nonisolated struct TimelinePlanDecision: Hashable, Sendable {
@@ -243,9 +251,13 @@ nonisolated enum TimelineBuilder {
         }
 
         var pendingPermissionIDs: Set<String> = []
+        var planApprovalIDs: Set<String> = []
         for event in events {
             if event.type == "permission_request", let id = event.permission?.id {
                 pendingPermissionIDs.insert(id)
+                if SessionEventLogic.isPlanApprovalPermission(event.permission) {
+                    planApprovalIDs.insert(id)
+                }
             }
             if event.type == "permission_response", let id = event.permission?.id {
                 pendingPermissionIDs.remove(id)
@@ -321,6 +333,14 @@ nonisolated enum TimelineBuilder {
             SessionEventLogic.eventSortKey(lhs.element, sourceIndex: lhs.offset) <
                 SessionEventLogic.eventSortKey(rhs.element, sourceIndex: rhs.offset)
         }?.element
+        let ownStatus = events.last { $0.acp?.id == sessionID }?.acp
+        let retrying = SessionEventLogic.normalized(ownStatus?.state) == "running"
+            ? ownStatus?.error?.trimmed.nilIfEmpty
+            : nil
+        let latestGoal = events.reversed().lazy
+            .filter { $0.sessionID == sessionID }
+            .compactMap(TimelineGoal.init)
+            .first
 
         return TimelineBuild(
             items: chronological,
@@ -334,7 +354,10 @@ nonisolated enum TimelineBuilder {
             latestPlanDecision: latestPlanDecision,
             latestProgressSurface: latestProgressSurface,
             isThinking: latestActivity?.type == "acp_thought",
-            isCompacting: latestActivity.flatMap(ContextCompaction.phase(of:)) == .running
+            isCompacting: latestActivity.flatMap(ContextCompaction.phase(of:)) == .running,
+            retrying: retrying,
+            latestGoal: latestGoal,
+            blockingPermissionIDs: pendingPermissionIDs.subtracting(planApprovalIDs)
         )
     }
 
