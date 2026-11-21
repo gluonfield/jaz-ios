@@ -26,6 +26,13 @@ enum APIError: LocalizedError, Equatable {
     }
 }
 
+extension APIError {
+    /// A response that arrived but could not be read, naming the field at fault.
+    static func unreadable(_ error: Error) -> APIError {
+        .decoding((error as? DecodingError)?.fieldDescription ?? error.localizedDescription)
+    }
+}
+
 /// The server accepted a streaming request and returned a successful response,
 /// but the client-side connection ended before the response body completed.
 ///
@@ -198,7 +205,7 @@ final class APIClient {
         do {
             return try await decode(T.self, from: responseData)
         } catch {
-            throw APIError.decoding(error.localizedDescription)
+            throw APIError.unreadable(error)
         }
     }
 
@@ -261,7 +268,7 @@ final class APIClient {
             )
             return decoded
         } catch {
-            throw APIError.decoding(error.localizedDescription)
+            throw APIError.unreadable(error)
         }
     }
 

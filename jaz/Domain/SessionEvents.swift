@@ -82,7 +82,7 @@ nonisolated enum SessionEventLogic {
                 ),
                 plan: nil,
                 permission: nil,
-                artifact: nil,
+                presentation: nil,
                 at: job.updatedAt
             ))
         }
@@ -97,7 +97,7 @@ nonisolated enum SessionEventLogic {
                 acp: nil,
                 plan: nil,
                 permission: permission,
-                artifact: nil,
+                presentation: nil,
                 at: job.updatedAt
             ))
         }

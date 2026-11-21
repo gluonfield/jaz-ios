@@ -296,6 +296,60 @@ final class BackendCompatibilityTests: XCTestCase {
         return try JSONDecoder().decode(SessionEvent.self, from: JSONSerialization.data(withJSONObject: object))
     }
 
+    /// The backend wraps what it presents in a kind. A thread holding any
+    /// of them used to fail to open with "the data is missing".
+    func testAPageOpensWithEveryKindOfPresentation() throws {
+        let widget: [String: Any] = ["title": "Delivery flow", "widget_code": "<svg/>"]
+        let payload = try page(events: [
+            presented(sequence: 1, ["kind": "artifact", "presented": true, "artifact": widget]),
+            presented(sequence: 2, ["kind": "plugin-view", "view": ["title": "Tender queries", "widget_code": "<div/>", "file": "queries.json"]]),
+            presented(sequence: 3, ["kind": "canvas"]),
+            presented(sequence: 4, widget),
+        ])
+        let events = try XCTUnwrap(payload.events)
+
+        XCTAssertEqual(events.map(\.presentation?.kind), ["artifact", "plugin-view", "canvas", "artifact"])
+        XCTAssertEqual(events[0].presentation?.artifact?.title, "Delivery flow")
+        XCTAssertEqual(events[3].presentation?.artifact?.widgetCode, "<svg/>", "An older backend's bare artifact still draws")
+        XCTAssertEqual(events.map(\.presentation?.panelTitle), [nil, "Tender queries", "Canvas", nil])
+
+        let timeline = TimelineBuilder.build(messages: [], events: events, sessionID: "session")
+        XCTAssertEqual(timeline.items.count, 4, "Each presentation has a row, as on desktop")
+    }
+
+    func testAnEventThisBuildCannotReadCostsOnlyItsOwnRow() throws {
+        let payload = try page(events: [
+            presented(sequence: 1, ["kind": "artifact", "artifact": ["title": "Delivery flow", "widget_code": "<svg/>"]]),
+            ["seq": 2, "session_id": "session", "type": "acp", "acp": ["id": "session"], "at": "2026-09-12T12:00:00Z"],
+            presented(sequence: 3, ["kind": "canvas"]),
+        ])
+
+        XCTAssertEqual(payload.events?.map(\.seq), [1, 3])
+    }
+
+    func testAnUnreadableResponseNamesTheFieldAtFault() throws {
+        let page = Data(#"{"session":{"id":"session"},"messages":[{"seq":1,"role":"user"}]}"#.utf8)
+        XCTAssertThrowsError(try JSONDecoder().decode(SessionMessagesPayload.self, from: page)) { error in
+            XCTAssertEqual(APIError.unreadable(error).localizedDescription, "Could not read backend response: session.slug is missing")
+        }
+    }
+
+    private func presented(sequence: Int, _ presentation: [String: Any]) -> [String: Any] {
+        ["seq": sequence, "session_id": "session", "type": "artifact", "artifact": presentation, "at": "2026-09-12T12:00:00Z"]
+    }
+
+    private func page(events: [[String: Any]]) throws -> SessionMessagesPayload {
+        let object: [String: Any] = [
+            "session": [
+                "id": "session", "slug": "session", "status": "idle", "runtime": "acp",
+                "created_at": "2026-09-12T12:00:00Z", "updated_at": "2026-09-12T12:00:00Z", "last_attention_at": "2026-09-12T12:00:00Z",
+            ],
+            "messages": [],
+            "events": events,
+        ]
+        return try JSONDecoder().decode(SessionMessagesPayload.self, from: JSONSerialization.data(withJSONObject: object))
+    }
+
     private func event(sequence: Int, text: String, operation: String) throws -> SessionEvent {
         let object: [String: Any] = [
             "seq": sequence,

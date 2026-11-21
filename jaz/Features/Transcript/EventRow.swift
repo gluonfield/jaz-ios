@@ -67,13 +67,15 @@ struct EventRow: View {
                 onOpenFileReference: onOpenFileReference,
                 onOpenWebURL: onOpenWebURL
             )
-        } else if event.type == "artifact", let artifact = event.artifact {
+        } else if event.type == "artifact", let artifact = event.presentation?.artifact {
             ArtifactCard(
                 artifact: artifact,
                 onOpenURL: onOpenWebURL,
                 onSendPrompt: onArtifactPrompt,
                 findHighlight: findHighlight
             )
+        } else if event.type == "artifact", let title = event.presentation?.panelTitle {
+            PresentedPanelRow(title: title)
         } else if event.type == "acp_thought", let thought = event.acp?.thought {
             // An event's ACP state is the job's state when it was recorded, so
             // every thought of a running turn reads "running". As on desktop,
@@ -116,6 +118,31 @@ struct EventRow: View {
             onOpenWebURL: onOpenWebURL
         )
         .environment(\.messageText, content)
+    }
+}
+
+/// Desktop's button for a plugin view or a canvas. Those open in desktop's
+/// side panel, which iOS does not have, so here it only names what was shown.
+private struct PresentedPanelRow: View {
+    var title: String
+
+    var body: some View {
+        HStack(spacing: 8) {
+            LucideGlyph(icon: .layoutDashboard, size: 14)
+                .foregroundStyle(JazTheme.ink3)
+            Text(title)
+                .foregroundStyle(JazTheme.ink)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Text("Opens on desktop")
+                .foregroundStyle(JazTheme.ink3)
+                .layoutPriority(1)
+        }
+        .font(JazFont.ui(14))
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .jazPanelBackground()
+        .accessibilityElement(children: .combine)
     }
 }
 

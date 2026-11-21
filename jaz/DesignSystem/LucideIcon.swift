@@ -20,6 +20,7 @@ enum LucideIcon: String, CaseIterable {
     case folderOpen = "folder-open"
     case globe
     case image
+    case layoutDashboard = "layout-dashboard"
     case loaderCircle = "loader-circle"
     case paperclip
     case play

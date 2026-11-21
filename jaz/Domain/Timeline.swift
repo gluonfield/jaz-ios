@@ -66,9 +66,12 @@ nonisolated enum TimelineItem: Identifiable, Hashable, Sendable {
                         }
                 }
             }
-            if let artifact = event.artifact {
+            if let artifact = event.presentation?.artifact {
                 parts += [artifact.title, artifact.artifactType, artifact.widgetCode].compactMap { $0 }
                 parts += artifact.loadingMessages ?? []
+            }
+            if let panelTitle = event.presentation?.panelTitle {
+                parts.append(panelTitle)
             }
             return parts.joined(separator: " ")
         }
@@ -277,7 +280,10 @@ nonisolated enum TimelineBuilder {
                latestPermissionRequest[id] != index {
                 return nil
             }
-            if event.type == "artifact" { return event.artifact == nil ? nil : (event, index) }
+            if event.type == "artifact" {
+                let presentation = event.presentation
+                return presentation?.artifact == nil && presentation?.panelTitle == nil ? nil : (event, index)
+            }
             if let acp = event.acp {
                 let hasPlan = SessionEventLogic.planSurface(from: event) != nil
                 let hasSurface = (event.content?.isEmpty == false) ||
