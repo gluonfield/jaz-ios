@@ -593,17 +593,9 @@ struct ChatView: View {
             ThreadOpeningPlaceholder()
                 .transition(.threadOpeningPlaceholder)
         case let .failed(error):
-            VStack(spacing: 12) {
-                ErrorNotice(message: error)
-                    .frame(maxWidth: 520)
-                Button("Retry") {
-                    Task { await sessionStore.loadThread(id: sessionID, force: true) }
-                }
-                .font(JazFont.ui(13, weight: .semibold))
-                .foregroundStyle(JazTheme.primary)
+            ThreadLoadFailureView(reason: error) {
+                await sessionStore.loadThread(id: sessionID, force: true)
             }
-            .padding(24)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         case let .ready(detail, request, entry):
             transcript(
                 detail,

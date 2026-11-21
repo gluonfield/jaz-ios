@@ -552,3 +552,46 @@ struct TokenUsageSheet: View {
     }
 
 }
+
+/// Desktop's "Couldn't load this session" state: a title and one way forward.
+/// The reason sits under it, quiet and selectable, since a phone has no
+/// console to look it up in.
+struct ThreadLoadFailureView: View {
+    var reason: String
+    var retry: () async -> Void
+    @State private var retrying = false
+
+    var body: some View {
+        VStack(spacing: 8) {
+            Text("Couldn't load this thread")
+                .font(JazFont.ui(14, weight: .medium))
+                .foregroundStyle(JazTheme.ink)
+            Text(reason)
+                .font(JazFont.ui(12))
+                .foregroundStyle(JazTheme.ink3)
+                .multilineTextAlignment(.center)
+                .textSelection(.enabled)
+                .frame(maxWidth: 420)
+            Button {
+                retrying = true
+                Task {
+                    await retry()
+                    retrying = false
+                }
+            } label: {
+                Text("Retry")
+                    .liveShimmer(active: retrying, color: JazTheme.onPrimary)
+                    .font(JazFont.ui(13, weight: .medium))
+                    .foregroundStyle(JazTheme.onPrimary)
+                    .padding(.horizontal, 16)
+                    .frame(minHeight: 44)
+                    .background(Capsule().fill(JazTheme.primary))
+            }
+            .buttonStyle(PressableButtonStyle())
+            .disabled(retrying)
+            .padding(.top, 8)
+        }
+        .padding(.horizontal, 32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}

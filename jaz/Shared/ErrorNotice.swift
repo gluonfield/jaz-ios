@@ -20,38 +20,48 @@ struct ErrorNotice: View {
     @State private var copyToken = UUID()
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(JazTheme.danger)
-                    .frame(width: 7, height: 7)
-                Text("Error")
-                    .font(JazFont.ui(12, weight: .semibold))
-                    .foregroundStyle(JazTheme.danger)
-                if let context, !context.trimmed.isEmpty {
-                    Text(context)
-                        .font(JazFont.mono(11))
-                        .foregroundStyle(JazTheme.ink3)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 12) {
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(JazTheme.danger)
+                        .frame(width: 6, height: 6)
+                    Text("ERROR")
+                        .font(JazFont.ui(11, weight: .semibold))
+                        .tracking(0.88)
+                        .foregroundStyle(JazTheme.danger)
+                        .accessibilityLabel("Error")
+                    if let context, !context.trimmed.isEmpty {
+                        Text(context)
+                            .font(JazFont.mono(11))
+                            .foregroundStyle(JazTheme.ink3)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
                 }
-                Spacer(minLength: 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 Button {
                     copyError()
                 } label: {
                     LucideGlyph(icon: copied ? .check : .copy, size: 14)
-                        .foregroundStyle(copied ? JazTheme.ok : JazTheme.ink3)
-                        .frame(width: 40, height: 40)
-                        .background(Circle().fill(JazTheme.surface2))
+                        .foregroundStyle(JazTheme.ink3)
+                        .frame(width: 32, height: 32)
+                        // The glyph keeps desktop's size; the touch target is a full 44.
+                        .padding(6)
+                        .contentShape(Circle())
                 }
-                .buttonStyle(PressableButtonStyle())
+                .buttonStyle(QuietFillButtonStyle(shape: Circle(), inset: 6))
+                .padding(.vertical, -12)
+                .padding(.trailing, -12)
                 .accessibilityLabel(copied ? "Copied error" : "Copy error")
                 .accessibilityHint("Copies the diagnostic message")
             }
 
             Text(renderedMessage)
+                .lineSpacing(4)
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
+                .padding(.top, 6)
 
             if let action {
                 Button {
@@ -62,29 +72,35 @@ struct ErrorNotice: View {
                     } icon: {
                         LucideGlyph(icon: action.icon, size: 13)
                     }
+                    .labelStyle(.titleAndIcon)
                     .font(JazFont.ui(13, weight: .medium))
-                    .foregroundStyle(action.disabled ? JazTheme.ink3 : JazTheme.ink)
+                    .foregroundStyle(JazTheme.ink2)
+                    .opacity(action.disabled ? 0.5 : 1)
                     .padding(.horizontal, 12)
-                    .frame(minHeight: 40)
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(action.disabled ? JazTheme.surface2.opacity(0.7) : JazTheme.surface2)
-                    )
+                    .frame(height: 32)
+                    // Desktop's 32-point button, reachable as a 44-point target.
+                    .padding(.vertical, 6)
+                    .contentShape(Capsule())
                 }
-                .buttonStyle(PressableButtonStyle())
+                .buttonStyle(QuietFillButtonStyle(shape: Capsule(), inset: 6))
                 .disabled(action.disabled)
+                // Hung into the card's padding so the icon lines up with the message.
+                .padding(.leading, -12)
+                .padding(.top, 4)
+                .padding(.bottom, -6)
                 .accessibilityHint(action.accessibilityHint ?? "")
             }
         }
-        .padding(12)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-            RoundedRectangle(cornerRadius: JazTheme.radiusControl, style: .continuous)
+            RoundedRectangle(cornerRadius: JazTheme.radiusCard, style: .continuous)
                 .fill(JazTheme.surface)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: JazTheme.radiusControl, style: .continuous)
-                .strokeBorder(JazTheme.danger.opacity(0.28), lineWidth: 0.75)
+            RoundedRectangle(cornerRadius: JazTheme.radiusCard, style: .continuous)
+                .strokeBorder(JazTheme.danger.opacity(0.25), lineWidth: 1)
         )
     }
 
@@ -113,5 +129,24 @@ struct ErrorNotice: View {
                 copied = false
             }
         }
+    }
+}
+
+/// Desktop's hover fill for a button that rests bare, shown while pressed.
+/// `inset` is the padding the label carries only to widen its touch target.
+private struct QuietFillButtonStyle<Fill: Shape>: ButtonStyle {
+    var shape: Fill
+    var inset: CGFloat
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(
+                shape
+                    .fill(JazTheme.surface2)
+                    .padding(inset)
+                    .opacity(configuration.isPressed ? 1 : 0)
+            )
+            .scaleEffect(configuration.isPressed ? 0.96 : 1)
+            .animation(.easeOut(duration: 0.15), value: configuration.isPressed)
     }
 }

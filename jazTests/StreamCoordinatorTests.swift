@@ -12,6 +12,7 @@ final class StreamCoordinatorTests: XCTestCase {
     private var connection: ConnectionStore!
     private var sessions: SessionStore!
     private var streams: StreamCoordinator!
+    private var toasts: ToastStore!
     /// Each send's stream, waiting to be let go, in the order sent.
     private var openStreams: [CheckedContinuation<Void, Never>] = []
     private var holdsReloads = false
@@ -39,7 +40,8 @@ final class StreamCoordinatorTests: XCTestCase {
         let error = await connection.connect(rawURL: "https://\(UUID().uuidString.lowercased()).streams.invalid/#/connect?key=test-root")
         XCTAssertNil(error)
         sessions = SessionStore(connection: connection, cache: InMemoryThreadCache())
-        streams = StreamCoordinator(connection: connection, sessionStore: sessions, toastStore: ToastStore())
+        toasts = ToastStore()
+        streams = StreamCoordinator(connection: connection, sessionStore: sessions, toastStore: toasts)
     }
 
     override func tearDown() async throws {
@@ -96,6 +98,19 @@ final class StreamCoordinatorTests: XCTestCase {
         let policy = ChatRunPolicy.current(sessionID: "thread-1", session: nil, detail: nil, streams: streams)
         XCTAssertFalse(policy.running)
         XCTAssertEqual(policy.messageDisposition, .send)
+    }
+
+    /// The open thread draws a failed turn's error in its transcript, so a
+    /// toast over it would show the same error twice.
+    func testAFailedSendToastsOnlyWhileItsThreadIsOffScreen() async throws {
+        refusesSends = true
+        streams.subscribeEvents(for: "thread-1", afterSeq: nil)
+        await streams.sendMessage(sessionID: "thread-1", text: "Check the press line", planRequested: false)?.value
+        XCTAssertEqual(streams.liveTurn(for: "thread-1")?.error, "Backend unavailable")
+        XCTAssertTrue(toasts.toasts.isEmpty, "The thread on screen shows its own error")
+
+        await streams.sendMessage(sessionID: "thread-2", text: "And the paint shop", planRequested: false)?.value
+        XCTAssertEqual(toasts.toasts.map(\.message), ["Backend unavailable"], "A thread off screen has nowhere else to say so")
     }
 
     func testAMessageSentWhileTheLastSendReloadsKeepsItsTurn() async throws {

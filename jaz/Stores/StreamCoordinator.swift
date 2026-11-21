@@ -610,6 +610,10 @@ final class StreamCoordinator {
     ) {
         let text = message.trimmed
         guard !text.isEmpty else { return }
+        // A thread's events are followed only while it is on screen, where
+        // its transcript already draws this error. A toast over it is the
+        // same error a second time.
+        if eventSubscriptions[sessionID] != nil { return }
         // Reconnect noise — the subscribe / send loops recover automatically.
         // Inline `ErrorNotice` in the transcript still surfaces it; the toast
         // would just pile up while the channel cycles.
