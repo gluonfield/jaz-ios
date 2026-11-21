@@ -78,16 +78,7 @@ final class StreamingTranscriptTests: XCTestCase {
         let toasts = ToastStore()
         streams = StreamCoordinator(connection: connection, sessionStore: sessions, toastStore: toasts)
         let shown = try showInWindow(
-            ChatView(sessionID: thread.rawValue)
-                .environment(connection!)
-                .environment(sessions!)
-                .environment(streams!)
-                .environment(toasts)
-                .environment(NavigationStore(defaults: defaults))
-                .environment(AppPreferences(defaults: defaults))
-                .environment(WorkspaceFileStore(connection: connection))
-                .environment(SkillCatalogStore(connection: connection))
-                .environment(ThreadContextStore(connection: connection)),
+            chatView(sessionID: thread.rawValue, connection: connection, sessions: sessions, streams: streams, toasts: toasts, defaults: defaults),
             size: CGSize(width: 402, height: 874)
         )
         window = shown.window

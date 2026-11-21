@@ -74,16 +74,7 @@ final class ThreadOpeningMotionTests: XCTestCase {
         streams = StreamCoordinator(connection: connection, sessionStore: sessions, toastStore: toasts)
         let frames = TextFrames(prefix: "Answer \(exchanges).")
         let shown = try showInWindow(
-            ChatView(sessionID: threadID)
-                .environment(connection!)
-                .environment(sessions!)
-                .environment(streams!)
-                .environment(toasts)
-                .environment(NavigationStore(defaults: defaults))
-                .environment(AppPreferences(defaults: defaults))
-                .environment(WorkspaceFileStore(connection: connection))
-                .environment(SkillCatalogStore(connection: connection))
-                .environment(ThreadContextStore(connection: connection)),
+            chatView(sessionID: threadID, connection: connection, sessions: sessions, streams: streams, toasts: toasts, defaults: defaults),
             size: CGSize(width: 402, height: 874)
         )
         window = shown.window

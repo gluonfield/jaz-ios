@@ -229,7 +229,6 @@ struct TranscriptScrollContainer<Content: View>: View {
 /// Glides the transcript into place on the render server. A streamed answer
 /// grows several times a second; offsetting the content in SwiftUI moved
 /// every text view in the transcript on every frame of each glide.
-@MainActor
 final class TranscriptSettleGlide {
     /// A view inside the transcript's scroll view.
     fileprivate weak var anchor: UIView?

@@ -396,6 +396,7 @@ private struct BotChatEntryView: View {
                 onOpenFileReference: onOpenFile,
                 onOpenWebURL: onOpenURL
             )
+            .equatable()
         case let .bot(botID, name, text):
             BotMessageBubble(
                 speaker: botID.flatMap { bots.bot($0) },

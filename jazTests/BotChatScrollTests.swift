@@ -113,8 +113,9 @@ final class BotChatScrollTests: XCTestCase {
             if withKeyboard {
                 // The bubble comes to rest lower as the keyboard closes, so it
                 // has nowhere to rise from: it travels down with the keyboard.
-                let steps = zip(positions, positions.dropFirst()).map { abs($1 - $0) }
-                XCTAssertLessThan(try XCTUnwrap(steps.max()), 100, "The bubble must travel with the closing keyboard, not jump: \(positions)")
+                let start = try XCTUnwrap(positions.min())
+                let finalY = try XCTUnwrap(positions.last)
+                XCTAssertGreaterThan(positions.filter { $0 > start + 1 && $0 < finalY - 1 }.count, 4, "The bubble must travel with the closing keyboard, not jump to rest: \(positions)")
             } else {
                 let finalY = try XCTUnwrap(positions.last)
                 XCTAssertGreaterThan((positions.max() ?? finalY) - finalY, 20, "The bubble must visibly rise into the conversation, including through a fast server acknowledgement")

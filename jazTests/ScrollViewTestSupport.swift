@@ -15,6 +15,28 @@ func showInWindow<Root: View>(_ root: Root, size: CGSize) throws -> (window: UIW
     return (window, host)
 }
 
+/// The real chat view for a thread, with the stores it reads.
+@MainActor
+func chatView(
+    sessionID: String,
+    connection: ConnectionStore,
+    sessions: SessionStore,
+    streams: StreamCoordinator,
+    toasts: ToastStore,
+    defaults: UserDefaults
+) -> some View {
+    ChatView(sessionID: sessionID)
+        .environment(connection)
+        .environment(sessions)
+        .environment(streams)
+        .environment(toasts)
+        .environment(NavigationStore(defaults: defaults))
+        .environment(AppPreferences(defaults: defaults))
+        .environment(WorkspaceFileStore(connection: connection))
+        .environment(SkillCatalogStore(connection: connection))
+        .environment(ThreadContextStore(connection: connection))
+}
+
 /// Lays a hosted view out until a condition has held for 100 ms of passes.
 @MainActor
 func layoutSettles(
