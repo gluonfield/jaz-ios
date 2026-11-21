@@ -25,6 +25,7 @@ struct NewChatView: View {
     @State private var attachments: [AttachmentUpload] = []
     @State private var importingFiles = false
     @State private var pickingPhotos = false
+    @State private var takingPicture = false
     @State private var selectedPhotos: [PhotosPickerItem] = []
     @State private var dropTargeted = false
     @State private var projectBrowserPresented = false
@@ -247,6 +248,11 @@ struct NewChatView: View {
         .onChange(of: selectedPhotos) { _, items in
             handlePhotoSelection(items)
         }
+        .sheet(isPresented: $takingPicture) {
+            CameraCaptureSheet { picture in
+                attachments.append(picture)
+            }
+        }
         .alert("Could not attach file", isPresented: Binding(
             get: { importError != nil },
             set: { if !$0 { importError = nil } }
@@ -286,17 +292,22 @@ struct NewChatView: View {
                 HStack(spacing: 4) {
                     Menu {
                         Button {
-                            importingFiles = true
+                            takingPicture = true
                         } label: {
-                            Label("Attach file", systemImage: "paperclip")
+                            Label("Camera", systemImage: "camera")
                         }
                         Button {
                             pickingPhotos = true
                         } label: {
-                            Label("Attach image", systemImage: "photo")
+                            Label("Photos", systemImage: "photo")
+                        }
+                        Button {
+                            importingFiles = true
+                        } label: {
+                            Label("Files", systemImage: "folder")
                         }
                         Toggle(isOn: $planRequested) {
-                            Label("Plan mode", systemImage: "list.bullet.clipboard")
+                            Label("Plan Mode", systemImage: "list.bullet.clipboard")
                         }
                         if configuration.canUseWorktree {
                             Toggle(isOn: $configuration.worktreeRequested) {
@@ -311,6 +322,8 @@ struct NewChatView: View {
                             .contentShape(Rectangle())
                     }
                     .menuStyle(.button)
+                    // The menu opens upwards; keep the list in the order written.
+                    .menuOrder(.fixed)
                     .accessibilityLabel("Composer options")
                     .accessibilityValue(planRequested ? "Plan mode on" : "Plan mode off")
 

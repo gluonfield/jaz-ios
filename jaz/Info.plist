@@ -41,7 +41,7 @@
 		<true/>
 	</dict>
 	<key>NSCameraUsageDescription</key>
-	<string>Scan the Jaz server pairing QR code.</string>
+	<string>Scan the Jaz server pairing QR code and take pictures to attach to messages.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Talk with Jaz using live voice conversations and dictate messages.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
