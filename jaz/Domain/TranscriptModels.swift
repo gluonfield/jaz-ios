@@ -295,9 +295,11 @@ enum JSONValue: Codable, Hashable, Sendable {
         }
     }
 
-    /// The value as JSON text.
+    /// The value as JSON text; equal values give the same text.
     var text: String? {
-        (try? JSONEncoder().encode(self)).map { String(decoding: $0, as: UTF8.self) }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        return (try? encoder.encode(self)).map { String(decoding: $0, as: UTF8.self) }
     }
 
     /// Nil when the text is not JSON.

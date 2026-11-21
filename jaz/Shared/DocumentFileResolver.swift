@@ -38,8 +38,16 @@ enum DocumentFileResolver {
         (path as NSString).pathExtension.lowercased() == "pdf"
     }
 
+    static let spreadsheetExtensions = ["csv", "tsv", "xlsx", "xls", "xlsm", "xlsb", "ods"]
+
     static func isSpreadsheet(_ path: String) -> Bool {
-        ["csv", "tsv", "xlsx", "xls", "xlsm", "xlsb", "ods"].contains((path as NSString).pathExtension.lowercased())
+        spreadsheetExtensions.contains((path as NSString).pathExtension.lowercased())
+    }
+
+    /// Whether a link's `#` fragment names a place in the file: a PDF's
+    /// page, or a spreadsheet's worksheet and cells.
+    static func hasPlaces(_ path: String) -> Bool {
+        isPDF(path) || isSpreadsheet(path)
     }
 
     static func isWord(_ path: String) -> Bool {

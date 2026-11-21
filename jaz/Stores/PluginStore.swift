@@ -9,7 +9,6 @@ final class PluginStore {
     private let connection: ConnectionStore
 
     private(set) var pages: [Plugin] = []
-    private(set) var hasLoaded = false
     let icons = MenuIcons()
 
     init(connection: ConnectionStore) {
@@ -22,8 +21,7 @@ final class PluginStore {
         if let plugins = try? await repository.plugins() {
             pages = plugins.filter { $0.page != nil }
         }
-        hasLoaded = true
-        icons.draw(Dictionary(pages.compactMap { plugin in plugin.iconDataURL.map { (plugin.id, $0) } }) { first, _ in first })
+        icons.draw(pages.map { ($0.id, $0.iconDataURL) })
     }
 
     func page(named name: String) -> Plugin? {
@@ -32,7 +30,6 @@ final class PluginStore {
 
     func reset() {
         pages = []
-        hasLoaded = false
         icons.reset()
     }
 }

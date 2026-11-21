@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import Vision
+import WebKit
 import XCTest
 @testable import jaz
 
@@ -76,6 +77,61 @@ func recognizedText(in window: UIWindow) throws -> String {
     request.usesLanguageCorrection = false
     try VNImageRequestHandler(cgImage: try XCTUnwrap(image.cgImage)).perform([request])
     return request.results?.compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n") ?? ""
+}
+
+extension XCTestCase {
+    /// Keeps a picture of the window with the test's results.
+    @MainActor
+    func attachPicture(of window: UIWindow?, named name: String) {
+        guard let window else { return }
+        let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+        }
+        let attachment = XCTAttachment(image: image)
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+}
+
+extension UIWindow {
+    /// The system symbols of the navigation bar's trailing buttons.
+    var trailingBarSymbols: [String] {
+        descendants(of: UINavigationBar.self)
+            .flatMap { $0.items ?? [] }
+            .flatMap { $0.trailingItemGroups.flatMap(\.barButtonItems) }
+            .compactMap { item in
+                let description = item.image?.description ?? ""
+                guard let range = description.range(of: "symbol(system: ") else { return nil }
+                return String(description[range.upperBound...].prefix { $0 != ")" })
+            }
+    }
+}
+
+extension WKWebView {
+    /// Waits until a script's value, as text, is the expected one.
+    @MainActor
+    func value(of script: String, becomes expected: String, file: StaticString = #filePath, line: UInt = #line) async -> Bool {
+        var last = ""
+        for _ in 0..<200 {
+            last = ((try? await evaluateJavaScript("String(\(script))")) as? String) ?? ""
+            if last == expected { return true }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        XCTFail("Expected \"\(expected)\", the page gives \"\(last)\"", file: file, line: line)
+        return false
+    }
+
+    /// Waits for the page's words, however its paragraphs break them.
+    @MainActor
+    func reads(_ expected: String, file: StaticString = #filePath, line: UInt = #line) async -> Bool {
+        await value(
+            of: "(document.body?.innerText ?? '').split(/\\n/).map((part) => part.trim()).filter(Boolean).join(' ')",
+            becomes: expected,
+            file: file,
+            line: line
+        )
+    }
 }
 
 extension UIView {

@@ -72,14 +72,14 @@ final class PluginPageTests: XCTestCase {
 
     func testAPageDrawsItsTendersAndFollowsThemWithoutReloading() async throws {
         let web = try await openTenders()
-        let drawn = await text(in: web, becomes: "Harbour DC3")
+        let drawn = await web.reads("Harbour DC3")
         XCTAssertTrue(drawn)
         let title = window?.descendants(of: UINavigationBar.self).first?.topItem?.title
         XCTAssertEqual(title, "Tenders", "The page is named as its plugin is")
         _ = try await web.evaluateJavaScript("document.getElementById('notes').value = 'ask about dampers'; 0")
 
         tenders.append("Quay DC1")
-        let followed = await text(in: web, becomes: "Harbour DC3 Quay DC1")
+        let followed = await web.reads("Harbour DC3 Quay DC1")
         XCTAssertTrue(followed, "A tender started elsewhere appears while the page is open")
         let typed = try await web.evaluateJavaScript("document.getElementById('notes').value") as? String
         XCTAssertEqual(typed, "ask about dampers", "Following the tenders never reloads the page")
@@ -87,7 +87,7 @@ final class PluginPageTests: XCTestCase {
 
     func testAPagesPromptAndFilesWaitInANewChatAndAThreadLinkOpensTheThread() async throws {
         let web = try await openTenders()
-        _ = await text(in: web, becomes: "Harbour DC3")
+        _ = await web.reads("Harbour DC3")
         _ = try await web.evaluateJavaScript("window.sendPrompt('Draft the query sheet for this tender.', [new File(['pack'], 'enquiry.txt', { type: 'text/plain' })]); 0")
         let opened = await settle { self.navigation.route == .newChat(projectPath: nil) }
         XCTAssertTrue(opened, "The page's prompt opens a new chat")
@@ -104,7 +104,7 @@ final class PluginPageTests: XCTestCase {
         let returned = await settle { !self.webViews.isEmpty }
         XCTAssertTrue(returned)
         let page = try XCTUnwrap(webViews.first)
-        _ = await text(in: page, becomes: "Harbour DC3")
+        _ = await page.reads("Harbour DC3")
         _ = try await page.evaluateJavaScript("window.openLink('/sessions/20261120T101500-a1b2c3d4'); 0")
         let thread = await settle { self.navigation.route == .session("20261120T101500-a1b2c3d4") }
         XCTAssertTrue(thread, "A tender's thread opens from its row")
@@ -154,17 +154,5 @@ final class PluginPageTests: XCTestCase {
 
     private func settle(_ condition: @escaping @MainActor () -> Bool) async -> Bool {
         await layoutSettles(window!, within: .seconds(8), until: condition)
-    }
-
-    private func text(in web: WKWebView, becomes expected: String) async -> Bool {
-        var last = ""
-        for _ in 0..<160 {
-            let text = (try? await web.evaluateJavaScript("document.body?.innerText ?? ''")) as? String ?? ""
-            last = text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: " ")
-            if last == expected { return true }
-            try? await Task.sleep(for: .milliseconds(50))
-        }
-        XCTFail("Expected \"\(expected)\", the page reads \"\(last)\"")
-        return false
     }
 }

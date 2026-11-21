@@ -32,7 +32,7 @@ final class MCPAppStore {
             // Keep the last known apps through a failed refresh.
         }
         hasLoaded = true
-        icons.draw(Dictionary(sidebarApps.compactMap { entry in entry.icon.map { (entry.id, $0) } }) { first, _ in first })
+        icons.draw(sidebarApps.map { ($0.id, $0.icon) })
     }
 
     func app(serverID: String, tool: String) -> MCPEntrypoint? {

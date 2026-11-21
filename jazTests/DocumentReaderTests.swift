@@ -1,7 +1,6 @@
 import SwiftUI
 import UIKit
 import WebKit
-import Vision
 import XCTest
 import PDFKit
 @testable import jaz
@@ -71,7 +70,7 @@ final class DocumentReaderTests: XCTestCase {
         XCTAssertTrue(window!.descendants(of: UITabBar.self).isEmpty)
         XCTAssertEqual(requests.count, 1)
         XCTAssertEqual(requests.first?.value(forHTTPHeaderField: "Authorization"), "Bearer test-token")
-        capture("Markdown document · iPhone")
+        attachPicture(of: window, named: "Markdown document · iPhone")
     }
 
     func testPDFDestinationDownloadsAuthenticatedBytesAndRendersNativePages() async throws {
@@ -85,7 +84,7 @@ final class DocumentReaderTests: XCTestCase {
         XCTAssertGreaterThan(pdf.scaleFactor, 0)
         XCTAssertTrue(pdf.document?.page(at: 0)?.string?.contains("Native PDF preview") == true)
         try await Task.sleep(for: .milliseconds(150))
-        let rendered = try screenText()
+        let rendered = try recognizedText(in: try XCTUnwrap(window))
         XCTAssertTrue(rendered.contains("Native PDF preview"), rendered)
         XCTAssertFalse(rendered.contains("Binary file"), rendered)
         pdf.goToNextPage(nil)
@@ -162,7 +161,7 @@ final class DocumentReaderTests: XCTestCase {
         let failed = await settle { self.requests.count == 1 }
         XCTAssertTrue(failed)
         try await Task.sleep(for: .milliseconds(150))
-        let error = try screenText()
+        let error = try recognizedText(in: try XCTUnwrap(window))
         XCTAssertTrue(error.contains("open PDF"), error)
         XCTAssertTrue(error.contains("Try again"), error)
 
@@ -178,18 +177,18 @@ final class DocumentReaderTests: XCTestCase {
         XCTAssertTrue(reloadFailed)
         try await Task.sleep(for: .milliseconds(150))
         XCTAssertTrue(window?.descendants(of: PDFView.self).first?.document === document)
-        XCTAssertTrue(try screenText().contains("reload this file"))
+        XCTAssertTrue(try recognizedText(in: try XCTUnwrap(window)).contains("reload this file"))
     }
 
     func testOpenPDFOffersItsOriginalFileToShareOrSave() async throws {
         let original = pdfData()
         rawFileData = original
         try show(reference: FileReference(path: "/workspace/Field notes/Review.PDF", line: nil))
-        let shown = await settle { self.barSymbols.contains("square.and.arrow.up") }
-        XCTAssertTrue(shown, "\(barSymbols)")
+        let shown = await settle { (self.window?.trailingBarSymbols ?? []).contains("square.and.arrow.up") }
+        XCTAssertTrue(shown, "\(window?.trailingBarSymbols ?? [])")
         XCTAssertEqual(window?.descendants(of: PDFView.self).first?.document?.pageCount, 2)
-        capture("PDF share button")
-        let file = SharedPDF(data: original, name: "Review.PDF")
+        attachPicture(of: window, named: "PDF share button")
+        let file = SharedFile(data: original, name: "Review.PDF")
         let exported = try await file.exported(as: .pdf)
         XCTAssertEqual(exported, original)
         let provider = NSItemProvider()
@@ -204,9 +203,9 @@ final class DocumentReaderTests: XCTestCase {
         XCTAssertTrue(loaded)
         try await Task.sleep(for: .milliseconds(150))
         XCTAssertTrue(window?.descendants(of: PDFView.self).isEmpty == true)
-        XCTAssertTrue(barSymbols.contains("ellipsis"), "\(barSymbols)")
-        XCTAssertFalse(barSymbols.contains("square.and.arrow.up"), "Nothing to share without a PDF")
-        let error = try screenText()
+        XCTAssertTrue(window?.trailingBarSymbols.contains("ellipsis") == true, "\(window?.trailingBarSymbols ?? [])")
+        XCTAssertFalse(window?.trailingBarSymbols.contains("square.and.arrow.up") == true, "Nothing to share without a PDF")
+        let error = try recognizedText(in: try XCTUnwrap(window))
         XCTAssertTrue(error.contains("not a readable PDF"), error)
         XCTAssertTrue(error.contains("Try again"), error)
     }
@@ -226,10 +225,10 @@ final class DocumentReaderTests: XCTestCase {
         let settled2 = await settle { self.files.sessionFiles[self.files.fileKey(sessionID: "reader", path: "/workspace/docs/notes.md")] != nil }
         XCTAssertTrue(settled2)
         try? await Task.sleep(for: .milliseconds(150))
-        let source = try screenText()
+        let source = try recognizedText(in: try XCTUnwrap(window))
         XCTAssertTrue(source.contains("# Exact source"), source)
         XCTAssertTrue(source.contains("**Unchanged source syntax**"), source)
-        capture("Source line reference")
+        attachPicture(of: window, named: "Source line reference")
         window?.isHidden = true
         window?.rootViewController = nil
         content = "let answer = 42"
@@ -237,7 +236,7 @@ final class DocumentReaderTests: XCTestCase {
         let settled3 = await settle { self.files.sessionFiles[self.files.fileKey(sessionID: "reader", path: "/workspace/main.swift")] != nil }
         XCTAssertTrue(settled3)
         try? await Task.sleep(for: .milliseconds(150))
-        XCTAssertTrue(try screenText().contains("answer"))
+        XCTAssertTrue(try recognizedText(in: try XCTUnwrap(window)).contains("answer"))
     }
 
     func testMissingFileShowsRecoverableError() async throws {
@@ -246,11 +245,11 @@ final class DocumentReaderTests: XCTestCase {
         let settled4 = await settle { self.files.fileErrors[self.files.fileKey(sessionID: "reader", path: "/workspace/missing.md")] != nil }
         XCTAssertTrue(settled4)
         try? await Task.sleep(for: .milliseconds(150))
-        let error = try screenText()
+        let error = try recognizedText(in: try XCTUnwrap(window))
         XCTAssertTrue(error.contains("open file"), error)
         XCTAssertTrue(error.contains("Try again"), error)
         XCTAssertEqual(requests.count, 1)
-        capture("Missing file")
+        attachPicture(of: window, named: "Missing file")
     }
 
     func testFailedReloadKeepsDocumentAndShowsError() async throws {
@@ -262,7 +261,7 @@ final class DocumentReaderTests: XCTestCase {
         await files.loadFile(sessionID: "reader", path: path, force: true)
         try? await Task.sleep(for: .milliseconds(150))
         XCTAssertTrue(visibleText.contains("Field notes"))
-        let screen = try screenText()
+        let screen = try recognizedText(in: try XCTUnwrap(window))
         XCTAssertTrue(screen.contains("reload this file"), screen)
         XCTAssertTrue(screen.contains("File not found"), screen)
         XCTAssertEqual(requests.count, 2)
@@ -276,7 +275,7 @@ final class DocumentReaderTests: XCTestCase {
         for view in window!.descendants(of: UITextView.self) where !view.text.isEmpty {
             XCTAssertLessThanOrEqual(view.bounds.width, 776)
         }
-        capture("Markdown document · iPad dark large text")
+        attachPicture(of: window, named: "Markdown document · iPad dark large text")
     }
 
     func testEmbeddedArtifactUsesExistingSandboxRenderer() async throws {
@@ -292,7 +291,7 @@ final class DocumentReaderTests: XCTestCase {
         let body = try await web.evaluateJavaScript("document.body.textContent") as? String
         XCTAssertTrue(body?.contains("Document to reader") == true)
         try? await Task.sleep(for: .milliseconds(300))
-        capture("Embedded visualisation")
+        attachPicture(of: window, named: "Embedded visualisation")
     }
 
     func testRelativeImageLoadsThroughAuthenticatedDocumentFolder() async throws {
@@ -326,7 +325,7 @@ final class DocumentReaderTests: XCTestCase {
         let centre = try XCTUnwrap(image.cgImage?.cropping(to: CGRect(x: 700, y: 350, width: 1, height: 1)))
         context?.draw(centre, in: CGRect(x: 0, y: 0, width: 1, height: 1))
         XCTAssertEqual(pixel, [255, 0, 0, 255], "The drawing should be the SVG's own red")
-        capture("svg-in-document")
+        attachPicture(of: window, named: "svg-in-document")
     }
 
     func testActivatingRelativeLinkPushesDocumentAndAnchorStaysInReader() async throws {
@@ -341,7 +340,7 @@ final class DocumentReaderTests: XCTestCase {
         XCTAssertTrue(pushed)
         let query = URLComponents(url: requests.last!.url!, resolvingAgainstBaseURL: false)?.queryItems
         XCTAssertEqual(query?.first { $0.name == "path" }?.value, "/workspace/docs/chapter two.md")
-        capture("Linked document")
+        attachPicture(of: window, named: "Linked document")
     }
 
     func testAnchorActivationScrollsToHeading() async throws {
@@ -385,7 +384,7 @@ final class DocumentReaderTests: XCTestCase {
         let query = URLComponents(url: try XCTUnwrap(requests.first?.url), resolvingAgainstBaseURL: false)?.queryItems
         XCTAssertEqual(query?.first { $0.name == "path" }?.value, "reports/project-report-example.md")
         XCTAssertFalse(visibleText.contains("Example project report"))
-        capture("Document card · iPhone")
+        attachPicture(of: window, named: "Document card · iPhone")
     }
 
     func testHTMLLinkInsideChatReachesFileHandler() async throws {
@@ -479,17 +478,6 @@ final class DocumentReaderTests: XCTestCase {
     }
 
     /// The SF Symbol names of the navigation bar's trailing items.
-    private var barSymbols: [String] {
-        guard let window else { return [] }
-        return window.descendants(of: UINavigationBar.self)
-            .flatMap { $0.items ?? [] }
-            .flatMap { $0.trailingItemGroups.flatMap(\.barButtonItems) }
-            .compactMap { item in
-                let description = item.image?.description ?? ""
-                guard let range = description.range(of: "symbol(system: ") else { return nil }
-                return String(description[range.upperBound...].prefix { $0 != ")" })
-            }
-    }
 
     private func settle(_ condition: @escaping @MainActor () -> Bool) async -> Bool {
         await layoutSettles(window!, until: condition)
@@ -509,26 +497,5 @@ final class DocumentReaderTests: XCTestCase {
         XCTFail("Expected an actionable native Markdown link")
     }
 
-    private func screenText() throws -> String {
-        let window = try XCTUnwrap(window)
-        let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
-            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
-        }
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        request.usesLanguageCorrection = false
-        try VNImageRequestHandler(cgImage: try XCTUnwrap(image.cgImage)).perform([request])
-        return request.results?.compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n") ?? ""
-    }
 
-    private func capture(_ name: String) {
-        guard let window else { return }
-        let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
-            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
-        }
-        let attachment = XCTAttachment(image: image)
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
-    }
 }

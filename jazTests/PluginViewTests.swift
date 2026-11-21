@@ -92,36 +92,36 @@ final class PluginViewTests: XCTestCase {
 
     func testAViewDrawsItsFileAndFollowsItWhileTheAgentWorksWithoutReloading() async throws {
         let web = try await openStatus()
-        let drawn = await text(in: web, becomes: "Harbour DC3 idle function {\"picked\":2}")
+        let drawn = await web.reads("Harbour DC3 idle function {\"picked\":2}")
         XCTAssertTrue(drawn, "The view starts with its file, the agent's state and what it saved")
         _ = try await web.evaluateJavaScript("window.typed = 'half an answer'; 0")
 
         files["status.json"] = #"{"project":"Harbour DC3 rev B"}"#
         agent.state = .working
-        let followed = await text(in: web, becomes: "Harbour DC3 rev B working function {\"picked\":2}")
+        let followed = await web.reads("Harbour DC3 rev B working function {\"picked\":2}")
         XCTAssertTrue(followed, "A working agent's file is read again and the view hears both changes")
 
         files["status.json"] = #"{"project":"Harbour DC3 rev C"}"#
-        let polled = await text(in: web, becomes: "Harbour DC3 rev C working function {\"picked\":2}")
+        let polled = await web.reads("Harbour DC3 rev C working function {\"picked\":2}")
         XCTAssertTrue(polled, "The file is read again while the agent keeps working")
 
         files["status.json"] = "{\"project\":"
         agent.state = .asking
-        let asking = await text(in: web, becomes: "Harbour DC3 rev C asking function {\"picked\":2}")
+        let asking = await web.reads("Harbour DC3 rev C asking function {\"picked\":2}")
         XCTAssertTrue(asking, "A file caught mid-write keeps what is drawn")
 
         files["status.json"] = #"{"project":"Harbour DC3 final"}"#
         agent.state = .idle
-        let settled = await text(in: web, becomes: "Harbour DC3 final idle function {\"picked\":2}")
+        let settled = await web.reads("Harbour DC3 final idle function {\"picked\":2}")
         XCTAssertTrue(settled, "The file is read once more when the work ends")
         let typed = try await web.evaluateJavaScript("window.typed") as? String
         XCTAssertEqual(typed, "half an answer", "Following the file never reloads the page")
-        capture("Plugin view in the thread sheet")
+        attachPicture(of: window, named: "Plugin view in the thread sheet")
     }
 
     func testAViewSavesItsStateForTheThreadAndCannotReplaceStateItNeverRead() async throws {
         let web = try await openStatus()
-        _ = await text(in: web, becomes: "Harbour DC3 idle function {\"picked\":2}")
+        _ = await web.reads("Harbour DC3 idle function {\"picked\":2}")
         _ = try await web.evaluateJavaScript("window.setViewState({ picked: 3, sent: false }); 0")
         let state = JSONValue.object(["picked": .integer(3), "sent": .bool(false)])
         let saved = await settle { self.savedState.flatMap(JSONValue.init(text:)) == state }
@@ -134,13 +134,13 @@ final class PluginViewTests: XCTestCase {
         close()
         savedState = nil
         let unread = try await openStatus()
-        let drawn = await text(in: unread, becomes: "Harbour DC3 idle undefined undefined")
+        let drawn = await unread.reads("Harbour DC3 idle undefined undefined")
         XCTAssertTrue(drawn, "A view whose state could not be read opens unable to save")
     }
 
     func testAViewOpensItsSiblingAFileBesideItsDataAndSendsToTheThread() async throws {
         let web = try await openStatus()
-        _ = await text(in: web, becomes: "Harbour DC3 idle function {\"picked\":2}")
+        _ = await web.reads("Harbour DC3 idle function {\"picked\":2}")
 
         _ = try await web.evaluateJavaScript("window.sendPrompt('Continue with this tender.', [new File(['pack'], 'pack.txt', { type: 'text/plain' })]); 0")
         let prompted = await settle { !self.sent.isEmpty }
@@ -159,7 +159,7 @@ final class PluginViewTests: XCTestCase {
             ["reference": "tenders/status", "file": "status.json", "name": "practice", "title": "Know Your Tender"]
         )
         let quiz = try XCTUnwrap(webViews.first { $0 !== web })
-        let questions = await text(in: quiz, becomes: "Questions for Harbour DC3")
+        let questions = await quiz.reads("Questions for Harbour DC3")
         XCTAssertTrue(questions, "The sibling draws the caller's file")
 
         files["questions.md"] = "# Know your tender\n\nWhat is the rating?"
@@ -180,7 +180,8 @@ final class PluginViewTests: XCTestCase {
         window = try showInWindow(ArtifactCard(artifact: artifact), size: CGSize(width: 393, height: 852)).window
         let appeared = await settle { !self.webViews.isEmpty }
         XCTAssertTrue(appeared)
-        let drawn = await text(in: try XCTUnwrap(webViews.first), becomes: "Harbour </script> DC3 undefined")
+        let web = try XCTUnwrap(webViews.first)
+        let drawn = await web.reads("Harbour </script> DC3 undefined")
         XCTAssertTrue(drawn, "A card has its data and nothing of a thread view's saved state")
     }
 
@@ -222,29 +223,5 @@ final class PluginViewTests: XCTestCase {
 
     private func settle(_ condition: @escaping @MainActor () -> Bool) async -> Bool {
         await layoutSettles(window!, within: .seconds(8), until: condition)
-    }
-
-    /// Waits for the page's words, however its paragraphs break them.
-    private func text(in web: WKWebView, becomes expected: String) async -> Bool {
-        var last = ""
-        for _ in 0..<160 {
-            let text = (try? await web.evaluateJavaScript("document.body?.innerText ?? ''")) as? String ?? ""
-            last = text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: " ")
-            if last == expected { return true }
-            try? await Task.sleep(for: .milliseconds(50))
-        }
-        XCTFail("Expected \"\(expected)\", the page reads \"\(last)\"")
-        return false
-    }
-
-    private func capture(_ name: String) {
-        guard let window else { return }
-        let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
-            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
-        }
-        let attachment = XCTAttachment(image: image)
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
     }
 }

@@ -26,7 +26,9 @@ struct FileReference: Hashable, Sendable {
 enum FileReferenceParser {
     private static let localURLScheme = "jaz-file-reference"
     private static let rawReferencePattern =
-        #"(?:file:\/\/\/|\/)(?:[^\s<>(){}]+\/)+[^\s<>(){}]+\.(?:(?i:pdf|csv|tsv|xlsx|xls|xlsm|xlsb|ods)#[^\s<>(){}]+|[A-Za-z0-9][A-Za-z0-9]*)(?::\d+(?::\d+)?)?"#
+        #"(?:file:\/\/\/|\/)(?:[^\s<>(){}]+\/)+[^\s<>(){}]+\.(?:(?i:pdf|"#
+        + DocumentFileResolver.spreadsheetExtensions.joined(separator: "|")
+        + #")#[^\s<>(){}]+|[A-Za-z0-9][A-Za-z0-9]*)(?::\d+(?::\d+)?)?"#
 
     static func parse(_ value: String, requireAbsolute: Bool = true) -> FileReference? {
         var path = value.trimmed
@@ -34,8 +36,11 @@ enum FileReferenceParser {
             path.removeLast()
         }
         guard !path.isEmpty else { return nil }
-        let location = splitLocation(from: path)
-        path = location.path
+        var fragment: String?
+        if let hash = path.firstIndex(of: "#"), DocumentFileResolver.hasPlaces(String(path[..<hash])) {
+            fragment = String(path[path.index(after: hash)...])
+            path = String(path[..<hash])
+        }
 
         if path.lowercased().hasPrefix("file://") {
             guard let url = URL(string: path), url.isFileURL else { return nil }
@@ -48,7 +53,11 @@ enum FileReferenceParser {
             return nil
         }
 
-        return FileReference(path: path, line: lineSplit.line, page: location.page, sheet: location.sheet, range: location.range)
+        var reference = FileReference(path: path, line: lineSplit.line)
+        if let fragment {
+            locate(fragment, in: &reference)
+        }
+        return reference
     }
 
     static func parseLoose(_ value: String) -> FileReference? {
@@ -138,10 +147,7 @@ enum FileReferenceParser {
         if url.isFileURL || (url.scheme == nil && url.host == nil) {
             guard var reference = parse(url.path, requireAbsolute: requireAbsolute) else { return nil }
             if let fragment = url.fragment(percentEncoded: true) {
-                let location = splitLocation(from: "\(reference.path)#\(fragment)")
-                reference.page = location.page
-                reference.sheet = location.sheet
-                reference.range = location.range
+                locate(fragment, in: &reference)
             }
             return reference
         }
@@ -149,27 +155,25 @@ enum FileReferenceParser {
         return parse(url.absoluteString.removingPercentEncoding ?? url.absoluteString, requireAbsolute: requireAbsolute)
     }
 
-    /// Splits a path from the place in it a `#` fragment names: a PDF's page,
+    /// Reads a `#` fragment as the place it names in the file: a PDF's page,
     /// or a spreadsheet's worksheet and cells as desktop's `resolveFileLink`
     /// reads them.
-    private static func splitLocation(from value: String) -> (path: String, page: Int?, sheet: String?, range: String?) {
-        guard let hash = value.firstIndex(of: "#") else { return (value, nil, nil, nil) }
-        let path = String(value[..<hash])
-        let fragment = String(value[value.index(after: hash)...])
-        if DocumentFileResolver.isPDF(path) {
-            return (path, pageNumber(in: URLComponents(string: "?\(fragment)")?.queryItems), nil, nil)
+    private static func locate(_ fragment: String, in reference: inout FileReference) {
+        if DocumentFileResolver.isPDF(reference.path) {
+            reference.page = pageNumber(in: URLComponents(string: "?\(fragment)")?.queryItems)
+        } else if DocumentFileResolver.isSpreadsheet(reference.path) {
+            let selection = fragment.removingPercentEncoding ?? fragment
+            let split = selection.lastIndex(of: "!")
+            let cells = split.map { String(selection[selection.index(after: $0)...]) } ?? selection
+            let range = cells.wholeMatch(of: /\$?[A-Za-z]+\$?[1-9][0-9]*(:\$?[A-Za-z]+\$?[1-9][0-9]*)?/) == nil ? nil : cells.uppercased()
+            var sheet = split.map { String(selection[..<$0]) } ?? (range == nil ? selection : "")
+            if sheet.count >= 2, sheet.hasPrefix("'"), sheet.hasSuffix("'") {
+                sheet = String(sheet.dropFirst().dropLast())
+            }
+            sheet = sheet.replacingOccurrences(of: "''", with: "'")
+            reference.sheet = sheet.isEmpty ? nil : sheet
+            reference.range = range
         }
-        guard DocumentFileResolver.isSpreadsheet(path) else { return (value, nil, nil, nil) }
-        let selection = fragment.removingPercentEncoding ?? fragment
-        let split = selection.lastIndex(of: "!")
-        let cells = split.map { String(selection[selection.index(after: $0)...]) } ?? selection
-        let range = cells.wholeMatch(of: /\$?[A-Za-z]+\$?[1-9][0-9]*(:\$?[A-Za-z]+\$?[1-9][0-9]*)?/) == nil ? nil : cells.uppercased()
-        var sheet = split.map { String(selection[..<$0]) } ?? (range == nil ? selection : "")
-        if sheet.count >= 2, sheet.hasPrefix("'"), sheet.hasSuffix("'") {
-            sheet = String(sheet.dropFirst().dropLast())
-        }
-        sheet = sheet.replacingOccurrences(of: "''", with: "'")
-        return (path, nil, sheet.isEmpty ? nil : sheet, range)
     }
 
     private static func pageNumber(in queryItems: [URLQueryItem]?) -> Int? {

@@ -13,8 +13,10 @@ final class MenuIcons {
         images[id]
     }
 
-    /// Draws each item's icon, a data URL, under the item's id.
-    func draw(_ icons: [String: String]) {
+    /// Draws each item's icon, a data URL, under the item's id; an item that
+    /// publishes none keeps its stand-in.
+    func draw(_ items: [(id: String, icon: String?)]) {
+        let icons = Dictionary(items.compactMap { item in item.icon.map { (item.id, $0) } }) { first, _ in first }
         let renderer = MCPAppIconRenderer.shared
         var drawn: [String: UIImage] = [:]
         for (id, icon) in icons {

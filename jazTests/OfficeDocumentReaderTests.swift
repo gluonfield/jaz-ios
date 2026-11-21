@@ -54,7 +54,7 @@ final class OfficeDocumentReaderTests: XCTestCase {
 
     func testASpreadsheetLinkOpensItsWorksheetAtItsCellsAndOtherSheetsAreATapAway() async throws {
         let web = try await open(FileReference(path: "/workspace/BOQ.xlsx", line: nil, sheet: "Line level cost -DG", range: "A21"))
-        let opened = await value("document.querySelector('[role=tab][aria-selected=true]')?.textContent", in: web, becomes: "Line level cost -DG")
+        let opened = await web.value(of: "document.querySelector('[role=tab][aria-selected=true]')?.textContent", becomes: "Line level cost -DG")
         XCTAssertTrue(opened, "The link's worksheet is the one shown")
         let address = try await web.evaluateJavaScript("document.querySelector('.spreadsheet-address').textContent") as? String
         XCTAssertEqual(address, "A21")
@@ -68,16 +68,16 @@ final class OfficeDocumentReaderTests: XCTestCase {
         XCTAssertEqual(pans, "pan-x pan-y", "A finger scrolls the grid")
 
         _ = try await web.evaluateJavaScript("[...document.querySelectorAll('[role=tab]')].find((tab) => tab.textContent === 'Summary').click(); 0")
-        let switched = await value("[...document.querySelectorAll('[role=gridcell]')].map((cell) => cell.textContent).filter(Boolean).join(' ')", in: web, becomes: "Tender Harbour DC3 Sets 12")
+        let switched = await web.value(of: "[...document.querySelectorAll('[role=gridcell]')].map((cell) => cell.textContent).filter(Boolean).join(' ')", becomes: "Tender Harbour DC3 Sets 12")
         XCTAssertTrue(switched, "Another worksheet opens from its tab")
         XCTAssertEqual(requests.count, 1)
-        XCTAssertTrue(barSymbols.contains("square.and.arrow.up"), "The open file can be shared or saved")
-        capture("Spreadsheet in the file reader")
+        XCTAssertTrue(window?.trailingBarSymbols.contains("square.and.arrow.up") == true, "The open file can be shared or saved")
+        attachPicture(of: window, named: "Spreadsheet in the file reader")
     }
 
     func testACommaSeparatedFileOpensAsAGrid() async throws {
         let web = try await open(FileReference(path: "/workspace/rates.csv", line: nil, range: "B3"))
-        let opened = await value("document.querySelector('.spreadsheet-address')?.textContent", in: web, becomes: "B3")
+        let opened = await web.value(of: "document.querySelector('.spreadsheet-address')?.textContent", becomes: "B3")
         XCTAssertTrue(opened)
         let cell = try await web.evaluateJavaScript("document.querySelector('.spreadsheet-formula-bar textarea').value") as? String
         XCTAssertEqual(cell, "502000")
@@ -86,14 +86,14 @@ final class OfficeDocumentReaderTests: XCTestCase {
     func testAWordDocumentIsLaidOutAsPagesAPhoneCanZoom() async throws {
         let web = try await open(FileReference(path: "/workspace/Statement.docx", line: nil))
         let text = "document.querySelector('iframe')?.contentDocument?.body?.innerText?.replace(/\\s+/g, ' ').trim()"
-        let opened = await value(text, in: web, becomes: "Technical compliance statement Northfield Power offers twelve 2500 kVA sets for Harbour DC3.")
+        let opened = await web.value(of: text, becomes: "Technical compliance statement Northfield Power offers twelve 2500 kVA sets for Harbour DC3.")
         XCTAssertTrue(opened)
         let viewport = try await web.evaluateJavaScript("document.querySelector('meta[name=viewport]').content") as? String
         XCTAssertEqual(viewport, "width=840", "The page is laid out whole on a phone")
         let policy = try await web.evaluateJavaScript("document.querySelector('meta[http-equiv=\"Content-Security-Policy\"]').content") as? String
         XCTAssertTrue(policy?.contains("default-src 'none'") == true, "A document reaches no network")
         try await Task.sleep(for: .milliseconds(500))
-        capture("Word document in the file reader")
+        attachPicture(of: window, named: "Word document in the file reader")
     }
 
     func testAnUnreadableDocumentSaysSoAndAReloadReadsItAfresh() async throws {
@@ -104,29 +104,26 @@ final class OfficeDocumentReaderTests: XCTestCase {
         )
         window = shown.window
         var error = ""
-        for _ in 0..<40 where !error.contains("open file") {
+        for _ in 0..<40 where !error.contains("open document") {
             try await Task.sleep(for: .milliseconds(250))
-            error = try screenText()
+            error = try recognizedText(in: try XCTUnwrap(window))
         }
-        XCTAssertTrue(error.contains("open file"), error)
+        XCTAssertTrue(error.contains("open document"), error)
         XCTAssertTrue(error.contains("not a readable Word document"), error)
         XCTAssertTrue(error.contains("Try again"), error)
 
         bytes["/workspace/Broken.docx"] = bytes["/workspace/Statement.docx"]
         shown.host.rootView = OfficeDocumentReaderView(sessionID: "reader", reference: reference, reloadVersion: 1).environment(connection)
+        let returned = await settle { self.window?.descendants(of: WKWebView.self).isEmpty == false }
+        XCTAssertTrue(returned, "A reload downloads the file again")
         let web = try XCTUnwrap(window?.descendants(of: WKWebView.self).first)
-        let reopened = await value(
-            "document.querySelector('iframe')?.contentDocument?.body?.innerText?.includes('Technical compliance statement')",
-            in: web,
+        let reopened = await web.value(
+            of: "document.querySelector('iframe')?.contentDocument?.body?.innerText?.includes('Technical compliance statement')",
             becomes: "true"
         )
         XCTAssertTrue(reopened, "A reload reads the file afresh")
         try await Task.sleep(for: .milliseconds(300))
-        XCTAssertFalse(try screenText().contains("open file"), "The error gives way to the document")
-    }
-
-    private func screenText() throws -> String {
-        try recognizedText(in: try XCTUnwrap(window))
+        XCTAssertFalse(try recognizedText(in: try XCTUnwrap(window)).contains("open document"), "The error gives way to the document")
     }
 
     private func fixture(_ name: String, _ type: String) throws -> Data {
@@ -150,42 +147,9 @@ final class OfficeDocumentReaderTests: XCTestCase {
         return try XCTUnwrap(window?.descendants(of: WKWebView.self).first)
     }
 
-    private var barSymbols: [String] {
-        guard let window else { return [] }
-        return window.descendants(of: UINavigationBar.self)
-            .flatMap { $0.items ?? [] }
-            .flatMap { $0.trailingItemGroups.flatMap(\.barButtonItems) }
-            .compactMap { item in
-                let description = item.image?.description ?? ""
-                guard let range = description.range(of: "symbol(system: ") else { return nil }
-                return String(description[range.upperBound...].prefix { $0 != ")" })
-            }
-    }
-
     private func settle(_ condition: @escaping @MainActor () -> Bool) async -> Bool {
         guard let window else { return false }
         return await layoutSettles(window, within: .seconds(10), until: condition)
     }
 
-    private func value(_ script: String, in web: WKWebView, becomes expected: String) async -> Bool {
-        var last = ""
-        for _ in 0..<200 {
-            last = ((try? await web.evaluateJavaScript("String(\(script))")) as? String) ?? ""
-            if last == expected { return true }
-            try? await Task.sleep(for: .milliseconds(50))
-        }
-        XCTFail("Expected \"\(expected)\", the page gives \"\(last)\"")
-        return false
-    }
-
-    private func capture(_ name: String) {
-        guard let window else { return }
-        let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
-            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
-        }
-        let attachment = XCTAttachment(image: image)
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
-    }
 }
