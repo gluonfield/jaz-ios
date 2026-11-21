@@ -448,23 +448,11 @@ private struct BotMessageBubble: View {
                         .foregroundStyle((speaker?.avatar.color ?? .gray).ink)
                         .padding(.horizontal, 4)
                 }
-                MessageRow(edge: .leading, look: .received, fills: fills) {
+                MessageRow(edge: .leading, look: .received, fills: MarkdownText.fillsWidth(text)) {
                     bubble
                         .messageBubble(.received)
                         .environment(\.messageText, text)
                 }
-            }
-        }
-    }
-
-    /// Words take the width they need; a table, code, a picture or a
-    /// document card takes the bubble's whole share of the row.
-    private var fills: Bool {
-        MarkdownBlockParser.cachedParse(text).contains { block in
-            switch block.kind {
-            case let .prose(value): DocumentFileResolver.documentLink(in: value) != nil
-            case .heading, .list, .quote, .footnotes: false
-            case .code, .math, .rule, .table, .image: true
             }
         }
     }

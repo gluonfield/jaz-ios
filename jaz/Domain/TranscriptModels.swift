@@ -1,13 +1,10 @@
 import Foundation
-import os
-
-private let transcriptDecodingLog = Logger(subsystem: "jaz.ios", category: "TranscriptDecoding")
 
 struct SessionMessagesPayload: Codable, Sendable {
     var session: JazSession
     var messages: [ChatMessage]?
     var activity: [ActivityEntry]?
-    var events: [SessionEvent]?
+    @ReadableElements var events: [SessionEvent]? = nil
     var acpMeta: [String: ACPMetaEntry]?
     var acpState: String?
     var acpActiveOperation: String?
@@ -48,55 +45,6 @@ struct SessionMessagesPayload: Codable, Sendable {
         case latestEventSeq = "latest_event_seq"
     }
 }
-
-extension SessionMessagesPayload {
-    /// Reads a page whose events this build may not all understand. The live
-    /// stream already skips an event it cannot read, so history does too: a
-    /// shape newer than the app costs that one row, never the whole thread.
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        session = try container.decode(JazSession.self, forKey: .session)
-        messages = try container.decodeIfPresent([ChatMessage].self, forKey: .messages)
-        activity = try container.decodeIfPresent([ActivityEntry].self, forKey: .activity)
-        events = try container.decodeIfPresent(ReadableElements<SessionEvent>.self, forKey: .events)?.elements
-        acpMeta = try container.decodeIfPresent([String: ACPMetaEntry].self, forKey: .acpMeta)
-        acpState = try container.decodeIfPresent(String.self, forKey: .acpState)
-        acpActiveOperation = try container.decodeIfPresent(String.self, forKey: .acpActiveOperation)
-        acpAssistant = try container.decodeIfPresent(String.self, forKey: .acpAssistant)
-        acpThought = try container.decodeIfPresent(String.self, forKey: .acpThought)
-        acpModes = try container.decodeIfPresent(ACPModeState.self, forKey: .acpModes)
-        acpPlan = try container.decodeIfPresent([PlanEntry].self, forKey: .acpPlan)
-        acpToolCalls = try container.decodeIfPresent([ACPToolCall].self, forKey: .acpToolCalls)
-        acpPermissions = try container.decodeIfPresent([ACPPermission].self, forKey: .acpPermissions)
-        acpError = try container.decodeIfPresent(String.self, forKey: .acpError)
-        acpChildren = try container.decodeIfPresent([ACPJobSnapshot].self, forKey: .acpChildren)
-        hasEarlier = try container.decodeIfPresent(Bool.self, forKey: .hasEarlier)
-        beforeMessageSeq = try container.decodeIfPresent(Int.self, forKey: .beforeMessageSeq)
-        beforeEventSeq = try container.decodeIfPresent(Int.self, forKey: .beforeEventSeq)
-        historyRevision = try container.decodeIfPresent(Int.self, forKey: .historyRevision)
-        latestEventSeq = try container.decodeIfPresent(Int.self, forKey: .latestEventSeq)
-    }
-}
-
-/// The elements of a JSON array this build can read, in order.
-private struct ReadableElements<Element: Decodable>: Decodable {
-    var elements: [Element] = []
-
-    init(from decoder: Decoder) throws {
-        var container = try decoder.unkeyedContainer()
-        while !container.isAtEnd {
-            do {
-                elements.append(try container.decode(Element.self))
-            } catch let error as DecodingError {
-                // A failed decode leaves the container on the same element.
-                _ = try container.decode(UnreadElement.self)
-                transcriptDecodingLog.error("skipped \(String(describing: Element.self), privacy: .public): \(error.fieldDescription, privacy: .public)")
-            }
-        }
-    }
-}
-
-private struct UnreadElement: Decodable {}
 
 struct ACPMetaEntry: Codable, Hashable, Sendable {
     var title: String?
@@ -515,9 +463,16 @@ struct ACPQuestionOption: Codable, Hashable, Sendable {
 /// an artifact drawn inline, or a plugin view or canvas desktop opens in its
 /// side panel.
 struct PresentationEvent: Codable, Hashable, Sendable {
-    static let artifactKind = "artifact"
-    static let pluginViewKind = "plugin-view"
-    static let canvasKind = "canvas"
+    private static let artifactKind = "artifact"
+    private static let pluginViewKind = "plugin-view"
+    private static let canvasKind = "canvas"
+
+    /// What a presentation draws in the transcript.
+    enum Surface {
+        case artifact(ArtifactEvent)
+        /// Desktop's side-panel button, by the name it carries.
+        case panel(title: String)
+    }
 
     var kind: String
     var artifact: ArtifactEvent?
@@ -529,11 +484,12 @@ struct PresentationEvent: Codable, Hashable, Sendable {
         case view
     }
 
-    /// The name desktop gives the side-panel button for a view or a canvas.
-    var panelTitle: String? {
+    /// Nil for a kind this build does not know.
+    var surface: Surface? {
         switch kind {
-        case Self.canvasKind: "Canvas"
-        case Self.pluginViewKind: view?.title
+        case Self.artifactKind: artifact.map(Surface.artifact)
+        case Self.pluginViewKind: view.map { .panel(title: $0.title) }
+        case Self.canvasKind: .panel(title: "Canvas")
         default: nil
         }
     }

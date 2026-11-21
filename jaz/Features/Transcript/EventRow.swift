@@ -67,15 +67,18 @@ struct EventRow: View {
                 onOpenFileReference: onOpenFileReference,
                 onOpenWebURL: onOpenWebURL
             )
-        } else if event.type == "artifact", let artifact = event.presentation?.artifact {
-            ArtifactCard(
-                artifact: artifact,
-                onOpenURL: onOpenWebURL,
-                onSendPrompt: onArtifactPrompt,
-                findHighlight: findHighlight
-            )
-        } else if event.type == "artifact", let title = event.presentation?.panelTitle {
-            PresentedPanelRow(title: title)
+        } else if event.type == "artifact", let surface = event.presentation?.surface {
+            switch surface {
+            case let .artifact(artifact):
+                ArtifactCard(
+                    artifact: artifact,
+                    onOpenURL: onOpenWebURL,
+                    onSendPrompt: onArtifactPrompt,
+                    findHighlight: findHighlight
+                )
+            case let .panel(title):
+                PresentedPanelRow(title: title)
+            }
         } else if event.type == "acp_thought", let thought = event.acp?.thought {
             // An event's ACP state is the job's state when it was recorded, so
             // every thought of a running turn reads "running". As on desktop,

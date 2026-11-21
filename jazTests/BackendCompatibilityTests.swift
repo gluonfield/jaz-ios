@@ -308,10 +308,19 @@ final class BackendCompatibilityTests: XCTestCase {
         ])
         let events = try XCTUnwrap(payload.events)
 
-        XCTAssertEqual(events.map(\.presentation?.kind), ["artifact", "plugin-view", "canvas", "artifact"])
-        XCTAssertEqual(events[0].presentation?.artifact?.title, "Delivery flow")
-        XCTAssertEqual(events[3].presentation?.artifact?.widgetCode, "<svg/>", "An older backend's bare artifact still draws")
-        XCTAssertEqual(events.map(\.presentation?.panelTitle), [nil, "Tender queries", "Canvas", nil])
+        let drawn = events.map { event in
+            switch event.presentation?.surface {
+            case let .artifact(artifact): "artifact \(artifact.title) \(artifact.widgetCode)"
+            case let .panel(title): "panel \(title)"
+            case nil: "nothing"
+            }
+        }
+        XCTAssertEqual(drawn, [
+            "artifact Delivery flow <svg/>",
+            "panel Tender queries",
+            "panel Canvas",
+            "artifact Delivery flow <svg/>",
+        ], "An older backend's bare artifact still draws")
 
         let timeline = TimelineBuilder.build(messages: [], events: events, sessionID: "session")
         XCTAssertEqual(timeline.items.count, 4, "Each presentation has a row, as on desktop")

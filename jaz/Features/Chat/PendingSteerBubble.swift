@@ -10,8 +10,7 @@ struct PendingSteerBubble: View {
     }
 
     var body: some View {
-        HStack(spacing: 0) {
-            Spacer(minLength: userMessageLeadingGutter)
+        MessageRow(edge: .trailing, look: .prompt) {
             VStack(alignment: .leading, spacing: 0) {
                 Text("Steering...")
                     .font(JazFont.ui(11, weight: .medium))
@@ -36,12 +35,7 @@ struct PendingSteerBubble: View {
                     .padding(.top, 8)
                 }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .background(
-                RoundedRectangle(cornerRadius: JazTheme.radiusCard, style: .continuous)
-                    .fill(JazTheme.surface2)
-            )
+            .messageBubble(.prompt)
         }
     }
 }

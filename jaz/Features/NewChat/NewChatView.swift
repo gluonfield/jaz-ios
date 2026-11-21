@@ -1,4 +1,3 @@
-import PhotosUI
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -23,10 +22,7 @@ struct NewChatView: View {
     @State private var sentMessage: SentFirstMessage?
     @State private var launches = 0
     @State private var attachments: [AttachmentUpload] = []
-    @State private var importingFiles = false
-    @State private var pickingPhotos = false
-    @State private var takingPicture = false
-    @State private var selectedPhotos: [PhotosPickerItem] = []
+    @State private var attachmentSource: AttachmentSource?
     @State private var dropTargeted = false
     @State private var projectBrowserPresented = false
     @State private var agentPickerPresented = false
@@ -237,30 +233,7 @@ struct NewChatView: View {
         .padding(.horizontal, 12)
         .padding(.top, 4)
         .padding(.bottom, 6)
-        .fileImporter(
-            isPresented: $importingFiles,
-            allowedContentTypes: [.item],
-            allowsMultipleSelection: true
-        ) { result in
-            handleImport(result)
-        }
-        .photosPicker(isPresented: $pickingPhotos, selection: $selectedPhotos, matching: .images)
-        .onChange(of: selectedPhotos) { _, items in
-            handlePhotoSelection(items)
-        }
-        .sheet(isPresented: $takingPicture) {
-            CameraCaptureSheet { picture in
-                attachments.append(picture)
-            }
-        }
-        .alert("Could not attach file", isPresented: Binding(
-            get: { importError != nil },
-            set: { if !$0 { importError = nil } }
-        )) {
-            Button("OK", role: .cancel) { importError = nil }
-        } message: {
-            Text(importError ?? "")
-        }
+        .attachmentSources($attachmentSource, attachments: $attachments, failure: $importError)
     }
 
     private var composerCard: some View {
@@ -291,21 +264,7 @@ struct NewChatView: View {
 
                 HStack(spacing: 4) {
                     Menu {
-                        Button {
-                            takingPicture = true
-                        } label: {
-                            Label("Camera", systemImage: "camera")
-                        }
-                        Button {
-                            pickingPhotos = true
-                        } label: {
-                            Label("Photos", systemImage: "photo")
-                        }
-                        Button {
-                            importingFiles = true
-                        } label: {
-                            Label("Files", systemImage: "folder")
-                        }
+                        AttachmentSourceButtons(source: $attachmentSource)
                         Toggle(isOn: $planRequested) {
                             Label("Plan Mode", systemImage: "list.bullet.clipboard")
                         }
@@ -680,29 +639,6 @@ struct NewChatView: View {
 
     private func removeAttachment(_ id: AttachmentUpload.ID) {
         attachments.removeAll { $0.id == id }
-    }
-
-    private func handleImport(_ result: Result<[URL], Error>) {
-        do {
-            let urls = try result.get()
-            let loaded = try urls.map { try AttachmentUploadLoader.load(from: $0) }
-            attachments.append(contentsOf: loaded)
-        } catch {
-            importError = error.localizedDescription
-        }
-    }
-
-    private func handlePhotoSelection(_ items: [PhotosPickerItem]) {
-        guard !items.isEmpty else { return }
-        Task {
-            do {
-                let loaded = try await AttachmentUploadLoader.loadPhotos(items)
-                attachments.append(contentsOf: loaded)
-            } catch {
-                importError = error.localizedDescription
-            }
-            selectedPhotos = []
-        }
     }
 
     private func handleDrop(_ providers: [NSItemProvider]) -> Bool {

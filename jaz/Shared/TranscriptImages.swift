@@ -96,24 +96,7 @@ final class TranscriptImageStore {
         if let cached = cachedImage(for: source, tier: tier) {
             return cached
         }
-        let image: UIImage?
-        if case let .webSVG(address) = source {
-            image = await Self.drawSVG(at: address, maxPixelSize: tier.rawValue)
-        } else {
-            guard let data = await data(for: source, repository: repository) else {
-                return nil
-            }
-            if TranscriptImageKind.isSVG(data) {
-                image = await Self.drawSVG(
-                    at: "data:image/svg+xml;base64,\(data.base64EncodedString())",
-                    maxPixelSize: tier.rawValue
-                )
-            } else {
-                image = await Task.detached(priority: .userInitiated) {
-                    Self.downsample(data, maxPixelSize: tier.rawValue)
-                }.value
-            }
-        }
+        let image = await draw(source, maxPixelSize: tier.rawValue, repository: repository)
         if let image {
             let cost = Int(image.size.width * image.size.height * image.scale * image.scale * 4)
             images.setObject(image, forKey: imageKey(source, tier), cost: cost)
@@ -155,6 +138,21 @@ final class TranscriptImageStore {
 
     private func imageKey(_ source: TranscriptImageSource, _ tier: TranscriptImageTier) -> NSString {
         "\(source.key)@\(tier.rawValue)" as NSString
+    }
+
+    private func draw(_ source: TranscriptImageSource, maxPixelSize: Int, repository: (any SessionRepository)?) async -> UIImage? {
+        if case let .webSVG(address) = source {
+            return await Self.drawSVG(at: address, maxPixelSize: maxPixelSize)
+        }
+        guard let data = await data(for: source, repository: repository) else {
+            return nil
+        }
+        if TranscriptImageKind.isSVG(data) {
+            return await Self.drawSVG(at: "data:image/svg+xml;base64,\(data.base64EncodedString())", maxPixelSize: maxPixelSize)
+        }
+        return await Task.detached(priority: .userInitiated) {
+            Self.downsample(data, maxPixelSize: maxPixelSize)
+        }.value
     }
 
     /// An SVG has no pixels of its own, so it is drawn as large as its tier
