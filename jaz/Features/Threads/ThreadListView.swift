@@ -11,6 +11,7 @@ struct ThreadListView: View {
     @Environment(SessionStore.self) private var sessionStore
     @Environment(FeedStore.self) private var feedStore
     @Environment(MCPAppStore.self) private var apps
+    @Environment(PluginStore.self) private var plugins
     @Environment(NavigationStore.self) private var navigation
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -30,6 +31,7 @@ struct ThreadListView: View {
                 await sessionStore.refreshSessions()
                 await feedStore.refresh()
                 await apps.refresh()
+                await plugins.refresh()
             }
             .background(JazTheme.bg.ignoresSafeArea())
             .navigationTitle("Chats")

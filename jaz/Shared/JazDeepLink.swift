@@ -5,6 +5,7 @@ enum JazDeepLink: Hashable, Sendable {
     case session(id: String, messageSeq: Int?, voice: Bool = false)
     case allThreads
     case app(serverID: String, tool: String)
+    case plugin(String)
     case bots
     case bot(id: String, voice: Bool = false)
 
@@ -47,6 +48,11 @@ enum JazDeepLink: Hashable, Sendable {
             return .app(serverID: pathParts[0], tool: pathParts[1])
         }
 
+        // jaz://plugins/{name}, the desktop's /plugins/$plugin route.
+        if host == "plugins", pathParts.count == 1 {
+            return .plugin(pathParts[0])
+        }
+
         // jaz://bots and jaz://bots/{id}, the desktop's /bots/$botId route.
         if host == "bots" {
             guard let id = pathParts.first, !id.isEmpty else { return .bots }
@@ -69,6 +75,8 @@ extension NavigationStore {
             showAllThreads()
         case let .app(serverID, tool):
             route = .app(serverID: serverID, tool: tool)
+        case let .plugin(name):
+            showPlugin(name)
         case .bots:
             showHome(.bots)
         case let .bot(id, voice):

@@ -341,8 +341,6 @@ private struct ArtifactInlinePreview: View {
 
 /// An artifact's page: a card's own data never changes once it is shown.
 private struct ArtifactPage: View {
-    @Environment(\.colorScheme) private var colorScheme
-
     var artifact: ArtifactEvent
     @Binding var error: String?
     var scrollEnabled = true
@@ -352,12 +350,10 @@ private struct ArtifactPage: View {
     var onHeightChange: (CGFloat) -> Void = { _ in }
 
     var body: some View {
-        let state = ArtifactLiveState(data: artifact.data?.text)
         ArtifactWebView(
-            document: ArtifactDocumentBuilder.document(for: artifact.widgetCode, colorScheme: colorScheme, built: state),
+            code: artifact.widgetCode,
             error: $error,
-            built: state,
-            live: state,
+            live: ArtifactLiveState(data: artifact.data?.text),
             scrollEnabled: scrollEnabled,
             contentInset: contentInset,
             actions: ArtifactActions(

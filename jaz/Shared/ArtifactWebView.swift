@@ -27,14 +27,17 @@ struct ArtifactActions {
     var saveViewState: (String) -> Void = { _ in }
 }
 
-/// The sandboxed page of an artifact or a plugin's view. `document` holds
-/// what the page starts with (`built`); later data and agent states reach the
-/// running page without reloading it, as on desktop.
+/// The sandboxed page of an artifact or a plugin's view. The page is built
+/// from what `live` and `viewState` hold when it loads; later data and agent
+/// states reach the running page without reloading it, as on desktop, so
+/// what the person has typed into it stays.
 struct ArtifactWebView: UIViewRepresentable {
-    var document: String
+    var code: String
     @Binding var error: String?
-    var built = ArtifactLiveState()
     var live = ArtifactLiveState()
+    /// The JSON text a view saved for itself before; nil for a page that
+    /// cannot save any.
+    var viewState: String?
     var scrollEnabled = true
     var contentInset: CGFloat = 14
     var actions = ArtifactActions()
@@ -59,15 +62,16 @@ struct ArtifactWebView: UIViewRepresentable {
         webView.backgroundColor = .clear
         webView.scrollView.backgroundColor = .clear
         context.coordinator.webView = webView
-        update(webView, coordinator: context.coordinator)
+        update(webView, context: context)
         return webView
     }
 
     func updateUIView(_ webView: WKWebView, context: Context) {
-        update(webView, coordinator: context.coordinator)
+        update(webView, context: context)
     }
 
-    private func update(_ webView: WKWebView, coordinator: Coordinator) {
+    private func update(_ webView: WKWebView, context: Context) {
+        let coordinator = context.coordinator
         coordinator.actions = actions
         coordinator.onHeightChange = onHeightChange
         webView.scrollView.isScrollEnabled = scrollEnabled
@@ -77,11 +81,12 @@ struct ArtifactWebView: UIViewRepresentable {
             bottom: contentInset,
             right: contentInset
         )
-        if coordinator.loadedDocument != document {
-            if coordinator.loadedDocument != nil {
+        let page = Coordinator.Page(code: code, colorScheme: context.environment.colorScheme)
+        if coordinator.loaded != page {
+            if coordinator.loaded != nil {
                 error = nil
             }
-            coordinator.load(document, built: built)
+            coordinator.load(page, with: live, viewState: viewState)
         }
         coordinator.follow(live)
     }
@@ -95,20 +100,33 @@ struct ArtifactWebView: UIViewRepresentable {
         var actions = ArtifactActions()
         var onHeightChange: (CGFloat) -> Void = { _ in }
         weak var webView: WKWebView?
-        private(set) var loadedDocument: String?
-        /// What the page holds, once it has loaded.
-        private var page: ArtifactLiveState?
+        private(set) var loaded: Page?
+        /// What the running page holds, once it has loaded.
+        private var shown: ArtifactLiveState?
         private var built = ArtifactLiveState()
         private var live = ArtifactLiveState()
+
+        /// What a page is built from, apart from its data: a change in
+        /// either loads it again.
+        struct Page: Equatable {
+            var code: String
+            var colorScheme: ColorScheme
+        }
 
         init(error: Binding<String?>) {
             self._error = error
         }
 
-        func load(_ document: String, built: ArtifactLiveState) {
-            loadedDocument = document
-            self.built = built
-            page = nil
+        func load(_ next: Page, with state: ArtifactLiveState, viewState: String?) {
+            loaded = next
+            built = state
+            shown = nil
+            let document = ArtifactDocumentBuilder.document(
+                for: next.code,
+                colorScheme: next.colorScheme,
+                built: state,
+                viewState: viewState
+            )
             webView?.loadHTMLString(document, baseURL: URL(string: "https://artifact.local/"))
         }
 
@@ -116,26 +134,26 @@ struct ArtifactWebView: UIViewRepresentable {
         /// up when it finishes.
         func follow(_ live: ArtifactLiveState) {
             self.live = live
-            guard let webView, var page else { return }
-            if let data = live.data, data != page.data {
+            guard let webView, var shown else { return }
+            if let data = live.data, data != shown.data {
                 webView.callAsyncJavaScript(
                     "window.postMessage({ type: 'jaz:canvas-data', data: JSON.parse(data) }, '*')",
                     arguments: ["data": data],
                     in: nil,
                     in: .page
                 )
-                page.data = data
+                shown.data = data
             }
-            if live.agentState != page.agentState {
+            if live.agentState != shown.agentState {
                 webView.callAsyncJavaScript(
                     "window.postMessage({ type: 'jaz:artifact-agent-state', state }, '*')",
                     arguments: ["state": live.agentState.rawValue],
                     in: nil,
                     in: .page
                 )
-                page.agentState = live.agentState
+                shown.agentState = live.agentState
             }
-            self.page = page
+            self.shown = shown
         }
 
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -183,7 +201,7 @@ struct ArtifactWebView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            page = built
+            shown = built
             follow(live)
         }
 

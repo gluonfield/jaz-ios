@@ -36,6 +36,12 @@ This is the iOS client for jaz (sibling backend + Electron frontend live at `../
   `Connection`, `Shell`, `Apps`, `Bots`). `Apps` hosts sidebar MCP apps through
   `mcp-app-host.html`; regenerate it with `bun jaz/Features/Apps/Web/build.mjs`
   (see `docs/ios-mcp-sidebar-apps-2026-10-10.md`).
+  `Apps` also shows a plugin's own page (`PluginPageView`); a plugin's views in
+  a thread open through `Chat/PluginViewPanel`. `Chat` draws spreadsheets and
+  Word documents with desktop's views through `document-viewer.html`;
+  regenerate it with `bun jaz/Features/Chat/Web/build.mjs` after desktop
+  changes them (`--check` verifies; set `JAZ_FRONTEND_DIR` if the desktop
+  checkout is elsewhere).
 - `Shared/` — cross-feature view helpers (Markdown, attachments, mentions, toasts,
   tool rendering, etc.).
 

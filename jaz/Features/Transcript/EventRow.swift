@@ -129,7 +129,22 @@ struct EventRow: View {
 extension EnvironmentValues {
     /// Opens a plugin's view from its transcript row. Nil where the thread's
     /// tools are not at hand, such as the feed.
-    @Entry var openPluginView: ((PluginView) -> Void)?
+    @Entry var openPluginView: OpenPluginViewAction?
+}
+
+/// Opens a plugin's view in its thread. Two actions for one thread are equal,
+/// so a chat that redraws as an answer streams leaves its rows alone.
+struct OpenPluginViewAction: Equatable {
+    var sessionID: String
+    var open: (PluginView) -> Void
+
+    func callAsFunction(_ view: PluginView) {
+        open(view)
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.sessionID == rhs.sessionID
+    }
 }
 
 /// Desktop's button for a plugin's view, which opens it.

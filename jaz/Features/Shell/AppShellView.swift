@@ -5,6 +5,7 @@ struct AppShellView: View {
     @Environment(SessionStore.self) private var sessionStore
     @Environment(FeedStore.self) private var feedStore
     @Environment(MCPAppStore.self) private var apps
+    @Environment(PluginStore.self) private var plugins
     @Environment(BotStore.self) private var bots
     @Environment(NavigationStore.self) private var navigation
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -35,6 +36,9 @@ struct AppShellView: View {
         }
         .task {
             await apps.refresh()
+        }
+        .task {
+            await plugins.refresh()
         }
         .task(id: bots.anyWorking) {
             await bots.keepCurrent(every: bots.anyWorking ? 3 : 15)
@@ -108,6 +112,10 @@ struct AppShellView: View {
             ChatView(sessionID: id)
         case let .app(serverID, tool):
             MCPAppView(serverID: serverID, tool: tool)
+        case let .plugin(name):
+            // A page's state belongs to its plugin.
+            PluginPageView(name: name)
+                .id(name)
         case let .bot(id):
             // A chat's state belongs to its bot; another bot gets a fresh one.
             BotChatView(botID: id)

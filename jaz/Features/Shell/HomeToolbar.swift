@@ -53,10 +53,11 @@ private struct HomeSwitchButton: View {
     }
 }
 
-/// The sidebar apps, archived threads and signing out.
+/// The sidebar apps, plugin pages, archived threads and signing out.
 private struct HomeMenu: View {
     @Environment(AppServices.self) private var services
     @Environment(MCPAppStore.self) private var apps
+    @Environment(PluginStore.self) private var plugins
     @Environment(NavigationStore.self) private var navigation
 
     @State private var showArchivedThreads = false
@@ -72,7 +73,18 @@ private struct HomeMenu: View {
                         Label {
                             Text(entry.title)
                         } icon: {
-                            appIcon(entry)
+                            icon(apps.icons[entry.id], title: entry.title)
+                        }
+                    }
+                }
+                ForEach(plugins.pages) { plugin in
+                    Button {
+                        navigation.showPlugin(plugin.name)
+                    } label: {
+                        Label {
+                            Text(plugin.displayName)
+                        } icon: {
+                            icon(plugins.icons[plugin.id], title: plugin.displayName)
                         }
                     }
                 }
@@ -109,13 +121,13 @@ private struct HomeMenu: View {
         }
     }
 
-    /// A connected server's sidebar app icon, or its title's initial until the
-    /// icon is drawn or when the server publishes none.
-    private func appIcon(_ entry: MCPEntrypoint) -> Image {
-        if let icon = apps.icons[entry.id] {
-            return Image(uiImage: icon)
+    /// A sidebar app's or plugin's icon, or its title's initial until the icon
+    /// is drawn or when it publishes none.
+    private func icon(_ drawn: UIImage?, title: String) -> Image {
+        if let drawn {
+            return Image(uiImage: drawn)
         }
-        let initial = entry.title.prefix(1).lowercased()
+        let initial = title.prefix(1).lowercased()
         let letter = initial.count == 1 && initial >= "a" && initial <= "z"
         return Image(systemName: letter ? "\(initial).square" : "square.grid.2x2")
     }

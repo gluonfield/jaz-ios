@@ -123,7 +123,8 @@ final class PluginViewTests: XCTestCase {
         let web = try await openStatus()
         _ = await text(in: web, becomes: "Harbour DC3 idle function {\"picked\":2}")
         _ = try await web.evaluateJavaScript("window.setViewState({ picked: 3, sent: false }); 0")
-        let saved = await settle { self.savedState == #"{"picked":3,"sent":false}"# }
+        let state = JSONValue.object(["picked": .integer(3), "sent": .bool(false)])
+        let saved = await settle { self.savedState.flatMap(JSONValue.init(text:)) == state }
         XCTAssertTrue(saved, "Saved \(savedState ?? "nothing")")
         let save = try XCTUnwrap(requests.last { $0.httpMethod == "PUT" })
         let query = URLComponents(url: try XCTUnwrap(save.url), resolvingAgainstBaseURL: false)?.queryItems

@@ -5,7 +5,6 @@ import SwiftUI
 /// while the agent works.
 struct PluginViewPanel: View {
     @Environment(ConnectionStore.self) private var connection
-    @Environment(\.colorScheme) private var colorScheme
 
     var sessionID: String
     var view: PluginView
@@ -18,7 +17,6 @@ struct PluginViewPanel: View {
     @State private var file: DataFile?
     @State private var fileRead = false
     @State private var stateRead = false
-    @State private var page: Page?
     @State private var notice: String?
     @State private var pageError: String?
     @State private var saver = PluginViewStateSaver()
@@ -29,21 +27,14 @@ struct PluginViewPanel: View {
         var json: String
     }
 
-    /// The page as first drawn. Later data reaches it without a reload, so
-    /// what the person has typed into the view stays.
-    private struct Page: Equatable {
-        var document: String
-        var built: ArtifactLiveState
-    }
-
     var body: some View {
         Group {
-            if let page, let file {
+            if let file, stateRead {
                 ArtifactWebView(
-                    document: page.document,
+                    code: view.widgetCode,
                     error: $pageError,
-                    built: page.built,
                     live: ArtifactLiveState(data: file.json, agentState: agentState),
+                    viewState: saver.latest,
                     contentInset: 0,
                     actions: ArtifactActions(
                         openLink: openLink,
@@ -89,9 +80,6 @@ struct PluginViewPanel: View {
                 await readFile()
             }
         }
-        .onChange(of: colorScheme) {
-            draw()
-        }
     }
 
     private struct FollowKey: Hashable {
@@ -108,7 +96,6 @@ struct PluginViewPanel: View {
             file = DataFile(path: read.path, json: json)
         }
         fileRead = true
-        draw(onlyIfMissing: true)
     }
 
     /// What the view saved is read once each time it opens. After a failed
@@ -120,21 +107,6 @@ struct PluginViewPanel: View {
         }
         guard !Task.isCancelled else { return }
         stateRead = true
-        draw(onlyIfMissing: true)
-    }
-
-    private func draw(onlyIfMissing: Bool = false) {
-        guard fileRead, stateRead, let file, !(onlyIfMissing && page != nil) else { return }
-        let built = ArtifactLiveState(data: file.json, agentState: agentState)
-        page = Page(
-            document: ArtifactDocumentBuilder.document(
-                for: view.widgetCode,
-                colorScheme: colorScheme,
-                built: built,
-                viewState: saver.latest
-            ),
-            built: built
-        )
     }
 
     private func openLink(_ href: String) {

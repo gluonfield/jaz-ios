@@ -17,6 +17,7 @@ struct jazApp: App {
                 .environment(services.workspaceFiles)
                 .environment(services.skills)
                 .environment(services.apps)
+                .environment(services.plugins)
                 .environment(services.navigation)
                 .environment(services.toasts)
                 .environment(services.streams)

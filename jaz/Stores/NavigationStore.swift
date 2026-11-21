@@ -6,6 +6,14 @@ struct PendingMessageFocus: Hashable, Sendable {
     var token = UUID()
 }
 
+/// A prompt and files for the new chat's composer to open on, as a plugin's
+/// page hands them over.
+struct NewChatDraft: Hashable, Sendable {
+    var text: String
+    var attachments: [AttachmentUpload] = []
+    var token = UUID()
+}
+
 @MainActor
 @Observable
 final class NavigationStore {
@@ -21,6 +29,7 @@ final class NavigationStore {
         case newChat(projectPath: String?)
         case session(String)
         case app(serverID: String, tool: String)
+        case plugin(String)
         case bot(String)
     }
 
@@ -36,6 +45,7 @@ final class NavigationStore {
     }
 
     var messageFocusRequests: [String: PendingMessageFocus] = [:]
+    private(set) var newChatDraft: NewChatDraft?
     private var pendingVoiceSessions: Set<String> = []
     private(set) var voiceRequestVersion = 0
     private var pendingNamingBots: Set<String> = []
@@ -65,8 +75,14 @@ final class NavigationStore {
         route = .session(id)
     }
 
-    func showNewChat(projectPath: String? = nil) {
+    func showNewChat(projectPath: String? = nil, draft: NewChatDraft? = nil) {
+        newChatDraft = draft
         route = .newChat(projectPath: projectPath)
+    }
+
+    func takeNewChatDraft() -> NewChatDraft? {
+        defer { newChatDraft = nil }
+        return newChatDraft
     }
 
     func showFeed() {
@@ -79,6 +95,10 @@ final class NavigationStore {
 
     func showApp(_ entry: MCPEntrypoint) {
         route = .app(serverID: entry.serverID, tool: entry.tool)
+    }
+
+    func showPlugin(_ name: String) {
+        route = .plugin(name)
     }
 
     /// Opens a bot's chat; a bot just created opens on its name first.
@@ -108,6 +128,7 @@ final class NavigationStore {
     func clear() {
         route = nil
         messageFocusRequests = [:]
+        newChatDraft = nil
         pendingVoiceSessions = []
         pendingNamingBots = []
     }

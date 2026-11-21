@@ -142,7 +142,7 @@ struct ChatView: View {
                     onShowPluginView: { contentDestination = .view($0) }
                 )
             }
-            .environment(\.openPluginView) { contentDestination = .view($0) }
+            .environment(\.openPluginView, OpenPluginViewAction(sessionID: sessionID) { contentDestination = .view($0) })
             .safeAreaBar(edge: .top, spacing: 0) {
                 if findOpen {
                     findBar

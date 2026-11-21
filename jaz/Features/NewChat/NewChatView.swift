@@ -62,8 +62,10 @@ struct NewChatView: View {
         }
         .onAppear {
             restorePromptDraft()
+            adoptHandedDraft()
             reconcileConfiguration()
         }
+        .onChange(of: navigation.newChatDraft) { _, _ in adoptHandedDraft() }
         .task {
             await sessionStore.loadMetadata()
             reconcileConfiguration()
@@ -587,6 +589,15 @@ struct NewChatView: View {
         let draft = preferences.composerDraft(for: AppPreferences.newSessionDraftKey)
         mentionTokens = draft.tokens
         prompt = draft.text
+    }
+
+    /// A prompt and files handed over by a plugin's page replace what was
+    /// being written; they wait in the composer to be read and sent.
+    private func adoptHandedDraft() {
+        guard let draft = navigation.takeNewChatDraft() else { return }
+        mentionTokens = [:]
+        prompt = draft.text
+        attachments = draft.attachments
     }
 
     private func clearPromptDraft() {
