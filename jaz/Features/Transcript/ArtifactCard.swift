@@ -3,7 +3,6 @@
 // former TranscriptComponents grab-bag.
 
 import SwiftUI
-import WebKit
 
 private let artifactPreviewMinHeight: CGFloat = 180
 private let artifactInlineMaxHeight: CGFloat = 520
@@ -182,7 +181,6 @@ private enum ArtifactPreviewTab: String, CaseIterable, Identifiable {
 }
 
 private struct ArtifactPreviewSheet: View {
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
     @Environment(ToastStore.self) private var toastStore
 
@@ -212,10 +210,6 @@ private struct ArtifactPreviewSheet: View {
         ArtifactDocumentBuilder.isRenderable(artifact)
     }
 
-    private var document: String {
-        ArtifactDocumentBuilder.document(for: artifact, colorScheme: colorScheme)
-    }
-
     private var sourceText: String {
         artifact.widgetCode.trimmed.isEmpty ? "No artifact source." : artifact.widgetCode
     }
@@ -242,8 +236,8 @@ private struct ArtifactPreviewSheet: View {
 
                 Group {
                     if tab == .preview, renderable {
-                        ArtifactWebView(
-                            document: document,
+                        ArtifactPage(
+                            artifact: artifact,
                             error: $error,
                             onOpenURL: onOpenURL,
                             onSendPrompt: { text in
@@ -300,8 +294,6 @@ private struct ArtifactPreviewSheet: View {
 }
 
 private struct ArtifactInlinePreview: View {
-    @Environment(\.colorScheme) private var colorScheme
-
     var artifact: ArtifactEvent
     var onOpenURL: (URL) -> Void
     var onSendPrompt: (String) -> Void
@@ -309,14 +301,10 @@ private struct ArtifactInlinePreview: View {
     @State private var height: CGFloat = artifactSheetInitialHeight
     @State private var error: String?
 
-    private var document: String {
-        ArtifactDocumentBuilder.document(for: artifact, colorScheme: colorScheme)
-    }
-
     var body: some View {
         VStack(spacing: 0) {
-            ArtifactWebView(
-                document: document,
+            ArtifactPage(
+                artifact: artifact,
                 error: $error,
                 scrollEnabled: false,
                 contentInset: 0,
@@ -351,8 +339,11 @@ private struct ArtifactInlinePreview: View {
     }
 }
 
-private struct ArtifactWebView: UIViewRepresentable {
-    var document: String
+/// An artifact's page: a card's own data never changes once it is shown.
+private struct ArtifactPage: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    var artifact: ArtifactEvent
     @Binding var error: String?
     var scrollEnabled = true
     var contentInset: CGFloat = 14
@@ -360,119 +351,25 @@ private struct ArtifactWebView: UIViewRepresentable {
     var onSendPrompt: (String) -> Void
     var onHeightChange: (CGFloat) -> Void = { _ in }
 
-    func makeCoordinator() -> Coordinator {
-        Coordinator(
+    var body: some View {
+        let state = ArtifactLiveState(data: artifact.data?.text)
+        ArtifactWebView(
+            document: ArtifactDocumentBuilder.document(for: artifact.widgetCode, colorScheme: colorScheme, built: state),
             error: $error,
-            onOpenURL: onOpenURL,
-            onSendPrompt: onSendPrompt,
+            built: state,
+            live: state,
+            scrollEnabled: scrollEnabled,
+            contentInset: contentInset,
+            actions: ArtifactActions(
+                openLink: { href in
+                    if let url = URL(string: href), url.scheme != nil {
+                        onOpenURL(url)
+                    }
+                },
+                sendPrompt: { text, _ in onSendPrompt(text) }
+            ),
             onHeightChange: onHeightChange
         )
-    }
-
-    func makeUIView(context: Context) -> WKWebView {
-        let contentController = WKUserContentController()
-        contentController.add(context.coordinator, name: "jazArtifact")
-
-        let configuration = WKWebViewConfiguration()
-        configuration.userContentController = contentController
-        configuration.websiteDataStore = .nonPersistent()
-        configuration.defaultWebpagePreferences.allowsContentJavaScript = true
-
-        let webView = WKWebView(frame: .zero, configuration: configuration)
-        webView.navigationDelegate = context.coordinator
-        webView.isOpaque = false
-        webView.backgroundColor = .clear
-        webView.scrollView.backgroundColor = .clear
-        webView.scrollView.isScrollEnabled = scrollEnabled
-        webView.scrollView.contentInset = UIEdgeInsets(
-            top: contentInset,
-            left: contentInset,
-            bottom: contentInset,
-            right: contentInset
-        )
-        context.coordinator.loadedDocument = document
-        webView.loadHTMLString(document, baseURL: URL(string: "https://artifact.local/"))
-        return webView
-    }
-
-    func updateUIView(_ webView: WKWebView, context: Context) {
-        context.coordinator.onOpenURL = onOpenURL
-        context.coordinator.onSendPrompt = onSendPrompt
-        context.coordinator.onHeightChange = onHeightChange
-        webView.scrollView.isScrollEnabled = scrollEnabled
-        webView.scrollView.contentInset = UIEdgeInsets(
-            top: contentInset,
-            left: contentInset,
-            bottom: contentInset,
-            right: contentInset
-        )
-        if context.coordinator.loadedDocument != document {
-            context.coordinator.loadedDocument = document
-            error = nil
-            webView.loadHTMLString(document, baseURL: URL(string: "https://artifact.local/"))
-        }
-    }
-
-    static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
-        webView.configuration.userContentController.removeScriptMessageHandler(forName: "jazArtifact")
-    }
-
-    final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
-        @Binding var error: String?
-        var onOpenURL: (URL) -> Void
-        var onSendPrompt: (String) -> Void
-        var onHeightChange: (CGFloat) -> Void
-        var loadedDocument = ""
-
-        init(
-            error: Binding<String?>,
-            onOpenURL: @escaping (URL) -> Void,
-            onSendPrompt: @escaping (String) -> Void,
-            onHeightChange: @escaping (CGFloat) -> Void
-        ) {
-            self._error = error
-            self.onOpenURL = onOpenURL
-            self.onSendPrompt = onSendPrompt
-            self.onHeightChange = onHeightChange
-        }
-
-        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-            guard let body = message.body as? [String: Any],
-                  let type = body["type"] as? String
-            else { return }
-
-            switch type {
-            case "jaz:artifact-height":
-                if let height = body["height"] as? CGFloat {
-                    onHeightChange(height)
-                } else if let height = body["height"] as? Double {
-                    onHeightChange(CGFloat(height))
-                } else if let height = body["height"] as? Int {
-                    onHeightChange(CGFloat(height))
-                }
-            case "jaz:artifact-error":
-                error = body["message"] as? String ?? "Artifact error"
-            case "jaz:artifact-link":
-                guard let href = body["href"] as? String,
-                      let url = URL(string: href)
-                else { return }
-                onOpenURL(url)
-            case "jaz:artifact-send-prompt":
-                let text = (body["text"] as? String)?.trimmed ?? ""
-                guard !text.isEmpty else { return }
-                onSendPrompt(text)
-            default:
-                break
-            }
-        }
-
-        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-            self.error = error.localizedDescription
-        }
-
-        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-            self.error = error.localizedDescription
-        }
     }
 }
 

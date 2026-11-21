@@ -302,28 +302,33 @@ final class BackendCompatibilityTests: XCTestCase {
         let widget: [String: Any] = ["title": "Delivery flow", "widget_code": "<svg/>"]
         let payload = try page(events: [
             presented(sequence: 1, ["kind": "artifact", "presented": true, "artifact": widget]),
-            presented(sequence: 2, ["kind": "plugin-view", "view": ["title": "Tender queries", "widget_code": "<div/>", "file": "queries.json"]]),
+            presented(sequence: 2, ["kind": "plugin-view", "view": ["reference": "tenders/status", "title": "Tender queries", "widget_code": "<div/>", "file": "queries.json"]]),
             presented(sequence: 3, ["kind": "canvas"]),
             presented(sequence: 4, widget),
+            presented(sequence: 5, ["title": "Old queries", "widget_code": "<p/>", "file": "old.json"]),
+            presented(sequence: 6, ["kind": "artifact", "artifact": ["title": "Tender card", "widget_code": "<b/>", "data": ["points": [1, 2]]]]),
         ])
         let events = try XCTUnwrap(payload.events)
 
         let drawn = events.map { event in
             switch event.presentation?.surface {
-            case let .artifact(artifact): "artifact \(artifact.title) \(artifact.widgetCode)"
-            case let .panel(title): "panel \(title)"
+            case let .artifact(artifact): "artifact \(artifact.title) \(artifact.widgetCode) \(artifact.data?.text ?? "")"
+            case let .view(view): "view \(view.reference ?? "unowned") \(view.title) \(view.widgetCode) \(view.file)"
+            case .canvas: "canvas"
             case nil: "nothing"
             }
         }
         XCTAssertEqual(drawn, [
-            "artifact Delivery flow <svg/>",
-            "panel Tender queries",
-            "panel Canvas",
-            "artifact Delivery flow <svg/>",
-        ], "An older backend's bare artifact still draws")
+            "artifact Delivery flow <svg/> ",
+            "view tenders/status Tender queries <div/> queries.json",
+            "canvas",
+            "artifact Delivery flow <svg/> ",
+            "view unowned Old queries <p/> old.json",
+            #"artifact Tender card <b/> {"points":[1,2]}"#,
+        ], "An older backend's bare artifact and plugin view still draw, and a plugin's card keeps its data")
 
         let timeline = TimelineBuilder.build(messages: [], events: events, sessionID: "session")
-        XCTAssertEqual(timeline.items.count, 4, "Each presentation has a row, as on desktop")
+        XCTAssertEqual(timeline.items.count, 6, "Each presentation has a row, as on desktop")
     }
 
     func testAnEventThisBuildCannotReadCostsOnlyItsOwnRow() throws {

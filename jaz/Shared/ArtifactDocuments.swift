@@ -5,6 +5,9 @@ enum ArtifactDocumentBuilder {
     private static let csp =
         "default-src 'none'; script-src 'unsafe-inline' https://cdnjs.cloudflare.com https://esm.sh https://cdn.jsdelivr.net https://unpkg.com; style-src 'unsafe-inline' https://fonts.googleapis.com https://cdnjs.cloudflare.com https://cdn.jsdelivr.net https://unpkg.com; font-src data: https://fonts.gstatic.com https://cdnjs.cloudflare.com https://cdn.jsdelivr.net https://unpkg.com; img-src data: blob: https://cdnjs.cloudflare.com https://cdn.jsdelivr.net https://unpkg.com https://fonts.gstatic.com https://fonts.googleapis.com; connect-src https://cdnjs.cloudflare.com https://esm.sh https://cdn.jsdelivr.net https://unpkg.com; media-src data: blob: https://cdnjs.cloudflare.com https://cdn.jsdelivr.net https://unpkg.com; frame-src 'none'; base-uri 'none'; form-action 'none'"
 
+    // Desktop's bridge (`lib/artifacts.ts`), posting to the app where desktop
+    // posts to its parent frame. Picked files are read before they cross: a
+    // script message carries text, not `File` objects.
     private static let bridgeScript = """
     (() => {
       const post = (message) => {
@@ -13,15 +16,28 @@ enum ArtifactDocumentBuilder {
         } catch (_) {}
       };
       const measure = () => post({ type: 'jaz:artifact-height', height: Math.max(document.body?.scrollHeight || 0, document.documentElement.scrollHeight || 0) });
-      window.sendPrompt = (text) => post({ type: 'jaz:artifact-send-prompt', text: String(text || '') });
+      const read = (file) => new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve({ name: String(file.name || 'file'), type: String(file.type || ''), data: String(reader.result).split(',')[1] || '' });
+        reader.onerror = () => reject(new Error('Could not read ' + (file.name || 'the file')));
+        reader.readAsDataURL(file);
+      });
+      window.sendPrompt = (text, files) => {
+        const picked = Array.from(files || []).filter((file) => file instanceof Blob);
+        Promise.all(picked.map(read)).then(
+          (files) => post({ type: 'jaz:artifact-send-prompt', text: String(text || ''), files }),
+          (error) => post({ type: 'jaz:artifact-error', message: String(error.message) })
+        );
+      };
       window.openLink = (href) => post({ type: 'jaz:artifact-link', href: String(href || '') });
+      window.openView = (name, title) => post({ type: 'jaz:artifact-open-view', name: String(name || ''), title: String(title || '') });
       window.addEventListener('error', (event) => post({ type: 'jaz:artifact-error', message: String(event.message || 'Artifact script error') }));
       window.addEventListener('unhandledrejection', (event) => post({ type: 'jaz:artifact-error', message: String(event.reason?.message || event.reason || 'Artifact promise rejection') }));
       document.addEventListener('click', (event) => {
         const link = event.target?.closest?.('a[href]');
         if (!link) return;
         event.preventDefault();
-        window.openLink(link.href);
+        window.openLink(link.getAttribute('href'));
       });
       if ('ResizeObserver' in window) new ResizeObserver(measure).observe(document.documentElement);
       window.addEventListener('load', measure);
@@ -29,26 +45,88 @@ enum ArtifactDocumentBuilder {
     })();
     """
 
+    // A view draws `data` and hears of later changes, and of changes in what
+    // the thread's agent is doing. The app posts both to the page itself.
+    private static func dataScript(_ state: ArtifactLiveState) -> String {
+        guard let data = state.data else { return "" }
+        return """
+        (() => {
+          const listeners = new Set();
+          const watchers = new Set();
+          window.data = \(inlineJSON(data));
+          window.agentState = '\(state.agentState.rawValue)';
+          window.onAgentState = (listener) => {
+            watchers.add(listener);
+            return () => watchers.delete(listener);
+          };
+          window.saveData = (value) => { window.data = value; };
+          window.onData = (listener) => {
+            listeners.add(listener);
+            return () => listeners.delete(listener);
+          };
+          window.addEventListener('message', (event) => {
+            if (event.source !== window) return;
+            if (event.data?.type === 'jaz:canvas-data') {
+              window.data = event.data.data;
+              listeners.forEach((listener) => listener(window.data));
+            }
+            if (event.data?.type === 'jaz:artifact-agent-state' && event.data.state !== window.agentState) {
+              window.agentState = event.data.state;
+              watchers.forEach((listener) => listener(window.agentState));
+            }
+          });
+        })();
+        """
+    }
+
+    // A view in a thread keeps one JSON value of its own, which is there
+    // again when the view next opens.
+    private static func viewStateScript(_ state: String?) -> String {
+        guard let state else { return "" }
+        return """
+        window.viewState = \(inlineJSON(state));
+        window.setViewState = (value) => {
+          window.viewState = value;
+          window.webkit?.messageHandlers?.jazArtifact?.postMessage({ type: 'jaz:artifact-view-state', state: JSON.stringify(value ?? null) });
+        };
+        """
+    }
+
+    /// JSON text made safe inside a script element.
+    private static func inlineJSON(_ json: String) -> String {
+        json
+            .replacingOccurrences(of: "<", with: "\\u003c")
+            .replacingOccurrences(of: "\u{2028}", with: "\\u2028")
+            .replacingOccurrences(of: "\u{2029}", with: "\\u2029")
+    }
+
     static func isRenderable(_ artifact: ArtifactEvent) -> Bool {
         !artifact.title.trimmed.isEmpty && !artifact.widgetCode.trimmed.isEmpty
     }
 
-    static func document(for artifact: ArtifactEvent, colorScheme: ColorScheme) -> String {
-        let code = artifact.widgetCode
-        let support = supportMarkup(colorScheme: colorScheme, includeCSP: !hasContentSecurityPolicy(code))
+    /// The page for an artifact or a plugin's view. `built` is what the page
+    /// starts with; `viewState` is nil for a page that cannot save any.
+    static func document(
+        for code: String,
+        colorScheme: ColorScheme,
+        built: ArtifactLiveState = ArtifactLiveState(),
+        viewState: String? = nil
+    ) -> String {
+        let bridge = bridgeScript + dataScript(built) + viewStateScript(viewState)
         if isFullHTMLDocument(code) {
+            let support = supportMarkup(colorScheme: colorScheme, bridge: bridge, includeCSP: !hasContentSecurityPolicy(code))
             return injectSupport(support, into: code)
         }
         return """
-        <!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="\(htmlAttributeEscape(csp))"><style>\(artifactCSS(colorScheme: colorScheme))</style><script>\(bridgeScript)</script></head><body>\(code)</body></html>
+        <!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="\(htmlAttributeEscape(csp))"><style>\(artifactCSS(colorScheme: colorScheme))</style><script>\(bridge)</script></head><body>\(code)</body></html>
         """
     }
 
-    private static func supportMarkup(colorScheme: ColorScheme, includeCSP: Bool) -> String {
+    private static func supportMarkup(colorScheme: ColorScheme, bridge: String, includeCSP: Bool) -> String {
         let cspMeta = includeCSP
             ? #"<meta http-equiv="Content-Security-Policy" content="\#(htmlAttributeEscape(csp))">"#
             : ""
-        return "\(cspMeta)<style>\(themeCSS(colorScheme: colorScheme))</style><script>\(bridgeScript)</script>"
+        return "\(cspMeta)<style>\(themeCSS(colorScheme: colorScheme))</style><script>\(bridge)</script>"
     }
 
     private static func isFullHTMLDocument(_ code: String) -> Bool {
@@ -119,6 +197,7 @@ enum ArtifactDocumentBuilder {
         "--color-primary": "oklch(0.5 0.13 262)",
         "--color-primary-strong": "oklch(0.43 0.13 262)",
         "--color-primary-soft": "oklch(0.92 0.035 262)",
+        "--color-on-primary": "oklch(1 0 0)",
         "--color-border": "oklch(0.853 0.01 262)",
         "--color-danger": "oklch(0.55 0.17 25)",
         "--color-danger-soft": "oklch(0.94 0.035 25)",
@@ -138,6 +217,7 @@ enum ArtifactDocumentBuilder {
         "--color-primary": "oklch(0.79 0.13 262)",
         "--color-primary-strong": "oklch(0.85 0.13 262)",
         "--color-primary-soft": "oklch(0.35 0.05 262)",
+        "--color-on-primary": "oklch(0.2 0.03 262)",
         "--color-border": "oklch(0.325 0.01 262)",
         "--color-danger": "oklch(0.68 0.19 25)",
         "--color-danger-soft": "oklch(0.32 0.07 25)",

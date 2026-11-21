@@ -5,6 +5,11 @@ extension EnvironmentValues {
     @Entry var markdownOpenAnchor: ((String) -> Void)?
 }
 
+enum ViewLink: Equatable {
+    case file(FileReference)
+    case web(URL)
+}
+
 struct MarkdownDocumentLink {
     var reference: FileReference
     var label: String
@@ -31,6 +36,34 @@ enum DocumentFileResolver {
 
     static func isPDF(_ path: String) -> Bool {
         (path as NSString).pathExtension.lowercased() == "pdf"
+    }
+
+    static func isSpreadsheet(_ path: String) -> Bool {
+        ["csv", "tsv", "xlsx", "xls", "xlsm", "xlsb", "ods"].contains((path as NSString).pathExtension.lowercased())
+    }
+
+    static func isWord(_ path: String) -> Bool {
+        (path as NSString).pathExtension.lowercased() == "docx"
+    }
+
+    /// A link a plugin's view asked to open, as desktop's `resolveFileLink`
+    /// reads it: a file beside the view's data, or an address on the web.
+    /// Nil for a link that is neither, such as one within the page.
+    static func viewLink(_ href: String, relativeTo document: String?) -> ViewLink? {
+        let href = href.trimmed
+        if let scheme = href.wholeMatch(of: /([A-Za-z][A-Za-z0-9+.-]*):.*/)?.1.lowercased(), scheme != "file" {
+            return URL(string: href).map(ViewLink.web)
+        }
+        guard !href.hasPrefix("#") else { return nil }
+        let hash = href.firstIndex(of: "#") ?? href.endIndex
+        let path = String(href[..<hash])
+        let decoded = (path.removingPercentEncoding ?? path) + href[hash...]
+        guard let reference = FileReferenceParser.parseLoose(decoded) else { return nil }
+        if FileReferenceParser.isAbsoluteFilePath(reference.path) {
+            return .file(reference)
+        }
+        guard let document, reference.line != nil || !(reference.path as NSString).pathExtension.isEmpty else { return nil }
+        return .file(resolve(reference, relativeTo: document))
     }
 
     static func resolve(_ reference: FileReference, relativeTo document: String) -> FileReference {

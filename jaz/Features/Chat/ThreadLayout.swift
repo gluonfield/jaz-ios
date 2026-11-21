@@ -40,6 +40,9 @@ struct ThreadToolbar: ToolbarContent {
     var onShowFiles: () -> Void = {}
     var onShowPreview: () -> Void = {}
     var onShowTokenUsage: () -> Void = {}
+    /// The plugin views the thread has shown, as desktop's titlebar lists them.
+    var pluginViews: [PluginView] = []
+    var onShowPluginView: (PluginView) -> Void = { _ in }
 
     var body: some ToolbarContent {
         ToolbarItem(placement: .topBarTrailing) {
@@ -51,6 +54,18 @@ struct ThreadToolbar: ToolbarContent {
         }
         ToolbarItem(placement: .topBarTrailing) {
             Menu {
+                if !pluginViews.isEmpty {
+                    Section {
+                        ForEach(pluginViews, id: \.self) { view in
+                            Button {
+                                onShowPluginView(view)
+                            } label: {
+                                Label(view.title, systemImage: "rectangle.3.group")
+                            }
+                        }
+                    }
+                }
+
                 Button(action: onFind) {
                     Label(findOpen ? "Close find" : "Find", systemImage: "magnifyingglass")
                 }

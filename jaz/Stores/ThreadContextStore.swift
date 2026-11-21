@@ -35,6 +35,8 @@ final class ThreadContextStore {
 
     private(set) var repoInfo: [String: RepoInfo] = [:]
     private(set) var sessionFiles: [String: SessionFileRead] = [:]
+    /// The plugin views each thread has shown, latest first.
+    private(set) var pluginViews: [String: [PluginView]] = [:]
 
     private(set) var loadingRepo: Set<String> = []
     private(set) var loadingFiles: Set<String> = []
@@ -53,6 +55,7 @@ final class ThreadContextStore {
     func reset() {
         repoInfo = [:]
         sessionFiles = [:]
+        pluginViews = [:]
         loadingRepo = []
         loadingFiles = []
         repoActionBusy = [:]
@@ -100,6 +103,14 @@ final class ThreadContextStore {
         } catch {
             fileErrors[key] = await fileReadErrorMessage(error, repository: repository)
         }
+    }
+
+    /// A failed read, or a server without plugin views, keeps the last list.
+    func loadPluginViews(sessionID: String) async {
+        guard let repository = connection.repository,
+              let views = try? await repository.sessionPluginViews(sessionID: sessionID)
+        else { return }
+        pluginViews[sessionID] = views
     }
 
     func previewURL(for url: URL) async throws -> URL {

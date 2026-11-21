@@ -76,8 +76,10 @@ struct EventRow: View {
                     onSendPrompt: onArtifactPrompt,
                     findHighlight: findHighlight
                 )
-            case let .panel(title):
-                PresentedPanelRow(title: title)
+            case let .view(view):
+                PresentedViewRow(view: view)
+            case .canvas:
+                PresentedPanelRow(title: "Canvas", hint: "Opens on desktop")
             }
         } else if event.type == "acp_thought", let thought = event.acp?.thought {
             // An event's ACP state is the job's state when it was recorded, so
@@ -124,10 +126,37 @@ struct EventRow: View {
     }
 }
 
-/// Desktop's button for a plugin view or a canvas. Those open in desktop's
-/// side panel, which iOS does not have, so here it only names what was shown.
+extension EnvironmentValues {
+    /// Opens a plugin's view from its transcript row. Nil where the thread's
+    /// tools are not at hand, such as the feed.
+    @Entry var openPluginView: ((PluginView) -> Void)?
+}
+
+/// Desktop's button for a plugin's view, which opens it.
+private struct PresentedViewRow: View {
+    @Environment(\.openPluginView) private var open
+
+    var view: PluginView
+
+    var body: some View {
+        if let open {
+            Button {
+                open(view)
+            } label: {
+                PresentedPanelRow(title: view.title, hint: "Open")
+            }
+            .buttonStyle(PressableButtonStyle())
+            .accessibilityHint("Opens this view")
+        } else {
+            PresentedPanelRow(title: view.title)
+        }
+    }
+}
+
+/// Desktop's row for what it shows in its side panel, by the name it carries.
 private struct PresentedPanelRow: View {
     var title: String
+    var hint: String?
 
     var body: some View {
         HStack(spacing: 8) {
@@ -137,9 +166,11 @@ private struct PresentedPanelRow: View {
                 .foregroundStyle(JazTheme.ink)
                 .lineLimit(1)
                 .truncationMode(.tail)
-            Text("Opens on desktop")
-                .foregroundStyle(JazTheme.ink3)
-                .layoutPriority(1)
+            if let hint {
+                Text(hint)
+                    .foregroundStyle(JazTheme.ink3)
+                    .layoutPriority(1)
+            }
         }
         .font(JazFont.ui(14))
         .padding(.horizontal, 12)

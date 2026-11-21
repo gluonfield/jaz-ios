@@ -36,6 +36,15 @@ protocol SessionRepository {
     func mcpEntrypoints() async throws -> [MCPEntrypoint]
     func mcpAppHTML(serverID: String, tool: String) async throws -> String
     func callMCPAppTool(serverID: String, request: Data) async throws -> Data
+    func plugins() async throws -> [Plugin]
+    func pluginPage(name: String) async throws -> PluginPage
+    /// The plugin views a thread has shown, latest first.
+    func sessionPluginViews(sessionID: String) async throws -> [PluginView]
+    /// Opens another view of a shown view's plugin on the same file.
+    func openPluginView(sessionID: String, request: OpenPluginViewRequest) async throws -> PluginView
+    /// What a view saved for itself in this thread; null when it saved nothing.
+    func pluginViewState(sessionID: String, view: PluginView) async throws -> JSONValue
+    func savePluginViewState(sessionID: String, view: PluginView, state: JSONValue) async throws
     func setSessionArchived(id: String, archived: Bool) async throws -> JazSession
     func setSessionPinned(id: String, pinned: Bool) async throws -> JazSession
     func markThreadSeen(id: String) async throws -> JazSession
@@ -292,6 +301,39 @@ final class RemoteSessionRepository: SessionRepository {
     /// authenticated MCP session; request and result stay in the wire format.
     func callMCPAppTool(serverID: String, request: Data) async throws -> Data {
         try await client.postJSON(Self.pathComponentPath(["v1", "mcp", "apps", serverID, "tools", "call"]), json: request)
+    }
+
+    func plugins() async throws -> [Plugin] {
+        let installed: InstalledPlugins = try await client.get("/v1/plugins")
+        return installed.plugins
+    }
+
+    func pluginPage(name: String) async throws -> PluginPage {
+        try await client.get(Self.pathComponentPath(["v1", "plugins", name, "page"]))
+    }
+
+    func sessionPluginViews(sessionID: String) async throws -> [PluginView] {
+        let overview: SessionPluginViews = try await client.get("/v1/sessions/\(sessionID)/overview")
+        return overview.pluginViews ?? []
+    }
+
+    func openPluginView(sessionID: String, request: OpenPluginViewRequest) async throws -> PluginView {
+        try await client.post("/v1/sessions/\(sessionID)/plugin-views", body: request)
+    }
+
+    func pluginViewState(sessionID: String, view: PluginView) async throws -> JSONValue {
+        try await client.get(Self.pluginViewStatePath(sessionID: sessionID, view: view))
+    }
+
+    func savePluginViewState(sessionID: String, view: PluginView, state: JSONValue) async throws {
+        try await client.send(Self.pluginViewStatePath(sessionID: sessionID, view: view), method: "PUT", body: state)
+    }
+
+    private static func pluginViewStatePath(sessionID: String, view: PluginView) -> String {
+        queryPath("/v1/sessions/\(sessionID)/plugin-views/state", queryItems: [
+            URLQueryItem(name: "reference", value: view.reference ?? ""),
+            URLQueryItem(name: "file", value: view.file)
+        ])
     }
 
     func setSessionArchived(id: String, archived: Bool) async throws -> JazSession {

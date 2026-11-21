@@ -70,8 +70,10 @@ nonisolated enum TimelineItem: Identifiable, Hashable, Sendable {
             case let .artifact(artifact):
                 parts += [artifact.title, artifact.artifactType, artifact.widgetCode].compactMap { $0 }
                 parts += artifact.loadingMessages ?? []
-            case let .panel(title):
-                parts.append(title)
+            case let .view(view):
+                parts.append(view.title)
+            case .canvas:
+                parts.append("Canvas")
             case nil:
                 break
             }

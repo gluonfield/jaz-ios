@@ -25,8 +25,14 @@ private struct TranscriptContentVersion: Equatable {
     var showsCurrentWork: Bool
 }
 
+private struct PluginViewsKey: Hashable {
+    var sessionID: String
+    var running: Bool
+}
+
 struct ChatView: View {
     @Environment(SessionStore.self) private var sessionStore
+    @Environment(ThreadContextStore.self) private var threadContext
     @Environment(StreamCoordinator.self) private var streams
     @Environment(NavigationStore.self) private var navigation
     @Environment(ToastStore.self) private var toastStore
@@ -131,9 +137,12 @@ struct ChatView: View {
                     onShowOverview: { contentDestination = .overview },
                     onShowFiles: { contentDestination = .files },
                     onShowPreview: { contentDestination = .preview(nil) },
-                    onShowTokenUsage: { showTokenUsage = true }
+                    onShowTokenUsage: { showTokenUsage = true },
+                    pluginViews: threadContext.pluginViews[sessionID] ?? [],
+                    onShowPluginView: { contentDestination = .view($0) }
                 )
             }
+            .environment(\.openPluginView) { contentDestination = .view($0) }
             .safeAreaBar(edge: .top, spacing: 0) {
                 if findOpen {
                     findBar
@@ -160,9 +169,18 @@ struct ChatView: View {
             historyPrependAnchor = nil
         }
         .sheet(item: $contentDestination) { destination in
-            ThreadContentSheet(sessionID: sessionID, destination: destination)
+            ThreadContentSheet(
+                sessionID: sessionID,
+                destination: destination,
+                agentState: pluginViewAgentState,
+                onSendPrompt: { text, attachments in sendComposerMessage(text, false, attachments) }
+            )
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
+        }
+        // A view shown during a turn is in the thread's menu once the turn ends.
+        .task(id: PluginViewsKey(sessionID: sessionID, running: runPolicy.running)) {
+            await threadContext.loadPluginViews(sessionID: sessionID)
         }
         .sheet(isPresented: $showTokenUsage) {
             TokenUsageSheet(usage: session?.usage)
@@ -406,6 +424,16 @@ struct ChatView: View {
                 toastStore.show("Restored thread", style: .success)
             }
         }
+    }
+
+    /// What a plugin's view hears of the agent: desktop's `working` and
+    /// `asking`, a question to the person open in the chat.
+    private var pluginViewAgentState: ArtifactAgentState {
+        let timeline = detail.flatMap { timelineEntryToDisplay(for: timelineRequest(for: $0)) }?.timeline
+        if timeline?.blockingPermissionIDs.isEmpty == false {
+            return .asking
+        }
+        return runPolicy.running ? .working : .idle
     }
 
     private func sendArtifactPrompt(_ text: String) {

@@ -294,6 +294,17 @@ enum JSONValue: Codable, Hashable, Sendable {
         case .null: try container.encodeNil()
         }
     }
+
+    /// The value as JSON text.
+    var text: String? {
+        (try? JSONEncoder().encode(self)).map { String(decoding: $0, as: UTF8.self) }
+    }
+
+    /// Nil when the text is not JSON.
+    init?(text: String) {
+        guard let value = try? JSONDecoder().decode(JSONValue.self, from: Data(text.utf8)) else { return nil }
+        self = value
+    }
 }
 
 struct ACPToolCall: Codable, Identifiable, Hashable, Sendable {
@@ -470,8 +481,10 @@ struct PresentationEvent: Codable, Hashable, Sendable {
     /// What a presentation draws in the transcript.
     enum Surface {
         case artifact(ArtifactEvent)
-        /// Desktop's side-panel button, by the name it carries.
-        case panel(title: String)
+        /// A plugin's view that follows a file, which desktop opens in its
+        /// side panel.
+        case view(PluginView)
+        case canvas
     }
 
     var kind: String
@@ -488,8 +501,8 @@ struct PresentationEvent: Codable, Hashable, Sendable {
     var surface: Surface? {
         switch kind {
         case Self.artifactKind: artifact.map(Surface.artifact)
-        case Self.pluginViewKind: view.map { .panel(title: $0.title) }
-        case Self.canvasKind: .panel(title: "Canvas")
+        case Self.pluginViewKind: view.map(Surface.view)
+        case Self.canvasKind: .canvas
         default: nil
         }
     }
@@ -516,7 +529,7 @@ extension PresentationEvent {
             kind = Self.canvasKind
         } else if file?.isEmpty == false {
             kind = Self.pluginViewKind
-            view = PluginView(title: flat.title)
+            view = file.map { PluginView(title: flat.title, widgetCode: flat.widgetCode, file: $0) }
         } else {
             kind = Self.artifactKind
             artifact = flat
@@ -524,8 +537,21 @@ extension PresentationEvent {
     }
 }
 
+/// One of a plugin's own views, drawing a JSON file in the thread's folder.
 struct PluginView: Codable, Hashable, Sendable {
+    /// `<plugin>/<view>`. A view stored before views named their owner has
+    /// none: it still draws, but cannot save state or open a sibling.
+    var reference: String?
     var title: String
+    var widgetCode: String
+    var file: String
+
+    enum CodingKeys: String, CodingKey {
+        case reference
+        case title
+        case widgetCode = "widget_code"
+        case file
+    }
 }
 
 struct ArtifactEvent: Codable, Hashable, Sendable {
@@ -534,6 +560,8 @@ struct ArtifactEvent: Codable, Hashable, Sendable {
     var loadingMessages: [String]?
     var artifactType: String?
     var bytes: Int?
+    /// What a plugin's view draws when it is shown as a card.
+    var data: JSONValue?
 
     enum CodingKeys: String, CodingKey {
         case title
@@ -541,6 +569,7 @@ struct ArtifactEvent: Codable, Hashable, Sendable {
         case loadingMessages = "loading_messages"
         case artifactType = "artifact_type"
         case bytes
+        case data
     }
 }
 

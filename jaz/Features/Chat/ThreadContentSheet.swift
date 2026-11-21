@@ -5,6 +5,7 @@ enum ThreadContentDestination: Hashable, Identifiable {
     case files
     case file(FileReference)
     case preview(URL?)
+    case view(PluginView)
 
     var id: Self { self }
 }
@@ -16,6 +17,9 @@ struct ThreadContentSheet: View {
 
     var sessionID: String
     var destination: ThreadContentDestination
+    /// What the thread's agent is doing, for a plugin's view to follow.
+    var agentState = ArtifactAgentState.idle
+    var onSendPrompt: (String, [AttachmentUpload]) -> Void = { _, _ in }
 
     @State private var path: [ThreadContentDestination] = []
 
@@ -45,6 +49,16 @@ struct ThreadContentSheet: View {
                 )
             case let .preview(url):
                 ThreadWebPreviewView(sessionID: sessionID, initialURL: url)
+            case let .view(view):
+                PluginViewPanel(
+                    sessionID: sessionID,
+                    view: view,
+                    agentState: agentState,
+                    onOpenFile: openFile,
+                    onOpenWebURL: openWebURL,
+                    onOpenView: openView,
+                    onSendPrompt: onSendPrompt
+                )
             }
         }
         .navigationBarTitleDisplayMode(.inline)
@@ -59,6 +73,19 @@ struct ThreadContentSheet: View {
 
     private func openFile(_ reference: FileReference) {
         path.append(.file(reference))
+    }
+
+    /// Each plugin view has one place in the sheet, as it has one tab on
+    /// desktop: opening it again returns to it.
+    private func openView(_ view: PluginView) {
+        let target = ThreadContentDestination.view(view)
+        if destination == target {
+            path = []
+        } else if let index = path.firstIndex(of: target) {
+            path = Array(path[...index])
+        } else {
+            path.append(target)
+        }
     }
 
     private func openWebURL(_ url: URL) {

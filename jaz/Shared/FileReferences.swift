@@ -4,10 +4,17 @@ struct FileReference: Hashable, Sendable {
     var path: String
     var line: Int?
     var page: Int? = nil
+    /// A spreadsheet's worksheet and cells, as `#Sheet!B7:D9` names them.
+    var sheet: String? = nil
+    var range: String? = nil
 
     var display: String {
         if let page {
             return "\(path)#page=\(page)"
+        }
+        let cells = [sheet, range].compactMap { $0 }.joined(separator: "!")
+        if !cells.isEmpty {
+            return "\(path)#\(cells)"
         }
         if let line {
             return "\(path):\(line)"
@@ -19,7 +26,7 @@ struct FileReference: Hashable, Sendable {
 enum FileReferenceParser {
     private static let localURLScheme = "jaz-file-reference"
     private static let rawReferencePattern =
-        #"(?:file:\/\/\/|\/)(?:[^\s<>(){}]+\/)+[^\s<>(){}]+\.(?:(?i:pdf)#[^\s<>(){}]+|[A-Za-z0-9][A-Za-z0-9]*)(?::\d+(?::\d+)?)?"#
+        #"(?:file:\/\/\/|\/)(?:[^\s<>(){}]+\/)+[^\s<>(){}]+\.(?:(?i:pdf|csv|tsv|xlsx|xls|xlsm|xlsb|ods)#[^\s<>(){}]+|[A-Za-z0-9][A-Za-z0-9]*)(?::\d+(?::\d+)?)?"#
 
     static func parse(_ value: String, requireAbsolute: Bool = true) -> FileReference? {
         var path = value.trimmed
@@ -27,7 +34,7 @@ enum FileReferenceParser {
             path.removeLast()
         }
         guard !path.isEmpty else { return nil }
-        let location = splitPDFLocation(from: path)
+        let location = splitLocation(from: path)
         path = location.path
 
         if path.lowercased().hasPrefix("file://") {
@@ -41,7 +48,7 @@ enum FileReferenceParser {
             return nil
         }
 
-        return FileReference(path: path, line: lineSplit.line, page: location.page)
+        return FileReference(path: path, line: lineSplit.line, page: location.page, sheet: location.sheet, range: location.range)
     }
 
     static func parseLoose(_ value: String) -> FileReference? {
@@ -106,7 +113,9 @@ enum FileReferenceParser {
         components.queryItems = [
             URLQueryItem(name: "path", value: reference.path),
             reference.line.map { URLQueryItem(name: "line", value: String($0)) },
-            reference.page.map { URLQueryItem(name: "page", value: String($0)) }
+            reference.page.map { URLQueryItem(name: "page", value: String($0)) },
+            reference.sheet.map { URLQueryItem(name: "sheet", value: $0) },
+            reference.range.map { URLQueryItem(name: "range", value: $0) }
         ].compactMap { $0 }
         return components.url
     }
@@ -117,13 +126,22 @@ enum FileReferenceParser {
             let path = components?.queryItems?.first { $0.name == "path" }?.value?.trimmed ?? ""
             let line = components?.queryItems?.first { $0.name == "line" }?.value.flatMap(Int.init)
             guard !path.isEmpty else { return nil }
-            return FileReference(path: path, line: line, page: pageNumber(in: components?.queryItems))
+            return FileReference(
+                path: path,
+                line: line,
+                page: pageNumber(in: components?.queryItems),
+                sheet: components?.queryItems?.first { $0.name == "sheet" }?.value,
+                range: components?.queryItems?.first { $0.name == "range" }?.value
+            )
         }
 
         if url.isFileURL || (url.scheme == nil && url.host == nil) {
             guard var reference = parse(url.path, requireAbsolute: requireAbsolute) else { return nil }
-            if DocumentFileResolver.isPDF(reference.path), let fragment = url.fragment {
-                reference.page = pageNumber(in: URLComponents(string: "?\(fragment)")?.queryItems)
+            if let fragment = url.fragment(percentEncoded: true) {
+                let location = splitLocation(from: "\(reference.path)#\(fragment)")
+                reference.page = location.page
+                reference.sheet = location.sheet
+                reference.range = location.range
             }
             return reference
         }
@@ -131,12 +149,27 @@ enum FileReferenceParser {
         return parse(url.absoluteString.removingPercentEncoding ?? url.absoluteString, requireAbsolute: requireAbsolute)
     }
 
-    private static func splitPDFLocation(from value: String) -> (path: String, page: Int?) {
-        guard let hash = value.firstIndex(of: "#"),
-              DocumentFileResolver.isPDF(String(value[..<hash]))
-        else { return (value, nil) }
-        let fragment = value[value.index(after: hash)...]
-        return (String(value[..<hash]), pageNumber(in: URLComponents(string: "?\(fragment)")?.queryItems))
+    /// Splits a path from the place in it a `#` fragment names: a PDF's page,
+    /// or a spreadsheet's worksheet and cells as desktop's `resolveFileLink`
+    /// reads them.
+    private static func splitLocation(from value: String) -> (path: String, page: Int?, sheet: String?, range: String?) {
+        guard let hash = value.firstIndex(of: "#") else { return (value, nil, nil, nil) }
+        let path = String(value[..<hash])
+        let fragment = String(value[value.index(after: hash)...])
+        if DocumentFileResolver.isPDF(path) {
+            return (path, pageNumber(in: URLComponents(string: "?\(fragment)")?.queryItems), nil, nil)
+        }
+        guard DocumentFileResolver.isSpreadsheet(path) else { return (value, nil, nil, nil) }
+        let selection = fragment.removingPercentEncoding ?? fragment
+        let split = selection.lastIndex(of: "!")
+        let cells = split.map { String(selection[selection.index(after: $0)...]) } ?? selection
+        let range = cells.wholeMatch(of: /\$?[A-Za-z]+\$?[1-9][0-9]*(:\$?[A-Za-z]+\$?[1-9][0-9]*)?/) == nil ? nil : cells.uppercased()
+        var sheet = split.map { String(selection[..<$0]) } ?? (range == nil ? selection : "")
+        if sheet.count >= 2, sheet.hasPrefix("'"), sheet.hasSuffix("'") {
+            sheet = String(sheet.dropFirst().dropLast())
+        }
+        sheet = sheet.replacingOccurrences(of: "''", with: "'")
+        return (path, nil, sheet.isEmpty ? nil : sheet, range)
     }
 
     private static func pageNumber(in queryItems: [URLQueryItem]?) -> Int? {
