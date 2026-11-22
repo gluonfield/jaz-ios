@@ -109,9 +109,9 @@ struct TranscriptViewport: Equatable {
 
 /// The sole SwiftUI owner of transcript scrolling mechanics. The parent owns
 /// intent (follow latest versus browse history); this view maps that intent to
-/// native anchors, finishes initial positioning after presentation,
-/// keeps the bottom edge in place when the viewport
-/// resizes while browsing, and reports user scrolling.
+/// native anchors, positions the transcript during its first appearance,
+/// keeps the bottom edge in place during viewport resizes while browsing,
+/// and reports user scrolling.
 struct TranscriptScrollContainer<Content: View>: View {
     @Binding private var position: ScrollPosition
     @Binding private var isNearBottom: Bool
@@ -264,31 +264,34 @@ private struct TranscriptSettleAnchor: UIViewRepresentable {
 
     func updateUIView(_ view: UIView, context: Context) {}
 }
+
 private struct TranscriptAppearance: UIViewControllerRepresentable {
-    var appeared: () -> Void
+    var onFirstAppearance: () -> Void
 
     func makeUIViewController(context: Context) -> Controller {
         let controller = Controller()
         controller.view.isUserInteractionEnabled = false
-        controller.appeared = appeared
+        controller.onFirstAppearance = onFirstAppearance
         return controller
     }
 
     func updateUIViewController(_ controller: Controller, context: Context) {
-        controller.appeared = appeared
+        controller.onFirstAppearance = onFirstAppearance
     }
 
     final class Controller: UIViewController {
-        var appeared: () -> Void = {}
+        var onFirstAppearance: () -> Void = {}
         private var hasAppeared = false
 
-        override func viewDidAppear(_ animated: Bool) {
-            super.viewDidAppear(animated)
+        // The safe area is available during this callback, before the push
+        // displays the transcript at its initial offset.
+        override func viewIsAppearing(_ animated: Bool) {
+            super.viewIsAppearing(animated)
             guard !hasAppeared else {
                 return
             }
             hasAppeared = true
-            appeared()
+            onFirstAppearance()
         }
     }
 }

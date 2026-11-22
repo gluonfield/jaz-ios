@@ -239,6 +239,8 @@ final class BotChatScrollTests: XCTestCase {
     }
 
     func testPushingAChatWithItsHistoryLoadedShowsItsLastMessage() async throws {
+        let lastMessage = "Please check those figures against the original notes."
+        savedUser = lastMessage
         // Opened before: the chat is there before it is pushed.
         await sessions.loadThread(id: botChatID)
         let stack = BotChatStack()
@@ -248,10 +250,33 @@ final class BotChatScrollTests: XCTestCase {
 
         stack.path = [botChatID]
 
+        // Sample presentation geometry through the push. Checking only the
+        // settled offset misses a jump when the transition finishes.
+        var gaps: [CGFloat] = []
+        let end = ContinuousClock.now.advanced(by: .seconds(1))
+        while ContinuousClock.now < end {
+            try await Task.sleep(for: .milliseconds(8))
+            guard let scroll = host.view.transcriptScrollView,
+                  let latest = scroll.descendants(of: UITextView.self).first(where: {
+                      $0.attributedText.string == lastMessage
+                  }),
+                  let transcriptLayer = scroll.layer.presentation(),
+                  let messageLayer = latest.layer.presentation()
+            else { continue }
+            let messageBottom = messageLayer.convert(messageLayer.bounds, to: transcriptLayer).maxY
+            let transcriptBottom = transcriptLayer.bounds.maxY
+            gaps.append(transcriptBottom - scroll.adjustedContentInset.bottom - messageBottom)
+        }
+
         let opened = await layoutSettles(host.view) {
             host.view.transcriptScrollView.map { $0.contentSize.height > 2_000 && $0.isAtBottom } == true
         }
         XCTAssertTrue(opened, host.view.transcriptScrollView?.geometryDescription ?? "no transcript")
+        let smallestGap = try XCTUnwrap(gaps.min())
+        let largestGap = try XCTUnwrap(gaps.max())
+        XCTAssertGreaterThanOrEqual(smallestGap, 0, "The last message started under the composer")
+        XCTAssertLessThan(largestGap, 40, "The last message should sit directly above the composer")
+        XCTAssertLessThanOrEqual(largestGap - smallestGap, 2, "The composer gap changed from \(smallestGap) to \(largestGap) points")
         XCTAssertLessThan(host.view.descendants(of: UITextView.self).count, 25,
                           "Opening a long history must lay out only the visible messages")
     }
