@@ -107,7 +107,7 @@ final class BotChatScrollTests: XCTestCase {
         try await verifySendEntrance(withKeyboard: true)
     }
 
-    func testLongReplyUsesPhoneWidthWithCompactListInsets() async throws {
+    func testLongReplyLeavesATrailingGutterWithCompactListInsets() async throws {
         try await verifyReplyLayout(at: .large)
     }
 
@@ -157,23 +157,23 @@ final class BotChatScrollTests: XCTestCase {
         let width = window.bounds.width
         let listInset = listFrame.minX - paragraphFrame.minX
         let nestedInset = nested.minX - listFrame.minX
+        let textGutter = width - max(paragraphFrame.maxX, listFrame.maxX, nestedNext.maxX)
         print("Reply layout \(textSize), screen \(width): paragraph \(paragraphFrame), list \(listFrame), nested width \(nestedNext.width), short \(short), insets \(listInset)/\(nestedInset), font \(font.pointSize)")
         attachPicture(of: window, named: "Bot reply \(Int(width))pt \(textSize)")
 
         XCTAssertEqual(short.minX, 30, accuracy: 1)
         XCTAssertLessThan(short.width, width / 2)
         XCTAssertEqual(paragraphFrame.minX, 30, accuracy: 1)
-        XCTAssertGreaterThan(paragraphFrame.maxX, width - 49)
-        XCTAssertLessThanOrEqual(paragraphFrame.maxX, width - 29)
-        XCTAssertLessThanOrEqual(listFrame.maxX, width - 29)
-        XCTAssertLessThanOrEqual(nestedNext.maxX, width - 29)
-        XCTAssertGreaterThan(nestedNext.width, (width - 60) * 0.6)
+        let minimumTextGutter: CGFloat = textSize.isAccessibilitySize ? 37 : 49
+        XCTAssertGreaterThanOrEqual(textGutter, minimumTextGutter)
+        XCTAssertLessThan(textGutter, minimumTextGutter + 20)
         XCTAssertEqual(nested.minX, nestedNext.minX, accuracy: 1)
         if textSize.isAccessibilitySize {
             XCTAssertGreaterThan(font.pointSize, JazFont.uiFont(16).pointSize + 10)
             XCTAssertGreaterThan(listInset, 38)
         } else {
             XCTAssertLessThan(listInset, 32)
+            XCTAssertEqual(short.width, 54, accuracy: 1)
         }
         if textSize == .accessibility5 {
             let targetY = window.safeAreaInsets.top + 88
@@ -184,6 +184,11 @@ final class BotChatScrollTests: XCTestCase {
                 abs(nestedNextItem.frame(in: window).minY - targetY) < 2
             }
             XCTAssertTrue(markerVisible)
+            let start = nestedNextItem.beginningOfDocument
+            let end = try XCTUnwrap(nestedNextItem.position(from: start, offset: "Compare".utf16.count))
+            let word = try XCTUnwrap(nestedNextItem.textRange(from: start, to: end))
+            let lineOrigins = Set(nestedNextItem.selectionRects(for: word).map(\.rect).filter { !$0.isEmpty }.map(\.minY))
+            XCTAssertEqual(lineOrigins.count, 1, "The nested item's first word must fit on one line")
             attachPicture(of: window, named: "Bot nested list \(Int(width))pt \(textSize)")
         }
         let linkLabel = (listItem.attributedText.string as NSString).range(of: "inspection notes")

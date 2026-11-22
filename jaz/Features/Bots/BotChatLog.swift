@@ -430,6 +430,7 @@ private struct BotMessageBubble: View {
     var onOpenURL: (URL) -> Void
     var onOpenFile: (FileReference) -> Void
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .body) private var fontSize: CGFloat = 16
 
     var body: some View {
@@ -463,6 +464,8 @@ private struct BotMessageBubble: View {
                     .environment(\.messageText, text)
                 }
                 .frame(maxWidth: 720, alignment: .leading)
+                // Give large type more room while keeping the bubble off the trailing edge.
+                .padding(.trailing, dynamicTypeSize.isAccessibilitySize ? JazSpacing.sm : 20)
             }
         }
     }
