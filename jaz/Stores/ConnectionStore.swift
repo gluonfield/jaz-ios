@@ -258,7 +258,13 @@ final class ConnectionStore {
     ) async -> String? {
         do {
             let state = try ServerDiscovery.generateOIDCState()
-            let startURL = try discovery.oidcStartURL(baseURL: target, state: state)
+            let codeVerifier = try ServerDiscovery.generateOIDCState()
+            let codeChallenge = ServerDiscovery.pkceS256Challenge(for: codeVerifier)
+            let startURL = try discovery.oidcStartURL(
+                baseURL: target,
+                state: state,
+                codeChallenge: codeChallenge
+            )
             let callbackURL = try await browserAuth.authenticate(
                 startURL,
                 callbackURLScheme: ServerDiscovery.oidcCallbackScheme
@@ -268,7 +274,12 @@ final class ConnectionStore {
             let token: String
             switch credential {
             case let .code(code):
-                let exchanged = try await ServerDiscovery.exchangeOIDCCode(code, at: target, session: session)
+                let exchanged = try await ServerDiscovery.exchangeOIDCCode(
+                    code,
+                    at: target,
+                    codeVerifier: codeVerifier,
+                    session: session
+                )
                 guard isCurrent(operation) else { return nil }
                 token = exchanged.token.trimmed
             case let .token(fragmentToken):

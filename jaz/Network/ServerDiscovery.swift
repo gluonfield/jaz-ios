@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Security
 
@@ -45,6 +46,12 @@ enum OIDCCallbackCredential: Equatable, Sendable {
 
 struct AuthExchangeRequest: Encodable, Sendable {
     var code: String
+    var codeVerifier: String?
+
+    enum CodingKeys: String, CodingKey {
+        case code
+        case codeVerifier = "code_verifier"
+    }
 }
 
 struct AuthResourceTicket: Decodable, Equatable, Sendable {
@@ -54,6 +61,23 @@ struct AuthResourceTicket: Decodable, Equatable, Sendable {
     enum CodingKeys: String, CodingKey {
         case token
         case expiresAt = "expires_at"
+    }
+
+    init(token: String, expiresAt: String? = nil) {
+        self.token = token
+        self.expiresAt = expiresAt
+    }
+
+    init(from decoder: Decoder) throws {
+        if let single = try? decoder.singleValueContainer(),
+           let rawToken = try? single.decode(String.self) {
+            self.token = rawToken
+            self.expiresAt = nil
+            return
+        }
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.token = try container.decode(String.self, forKey: .token)
+        self.expiresAt = try container.decodeIfPresent(String.self, forKey: .expiresAt)
     }
 }
 
@@ -154,9 +178,19 @@ struct ServerDiscovery: Decodable, Equatable, Sendable {
             .replacingOccurrences(of: "=", with: "")
     }
 
+    static func pkceS256Challenge(for verifier: String) -> String {
+        let digest = SHA256.hash(data: Data(verifier.utf8))
+        return Data(digest)
+            .base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+    }
+
     func oidcStartURL(
         baseURL: String,
         state: String,
+        codeChallenge: String? = nil,
         callbackURL: String = Self.oidcCallbackURL
     ) throws -> URL {
         let trimmedState = state.trimmed
@@ -210,10 +244,13 @@ struct ServerDiscovery: Decodable, Equatable, Sendable {
         }
 
         var queryItems = (components.queryItems ?? []).filter {
-            $0.name != "client_redirect" && $0.name != "state"
+            $0.name != "client_redirect" && $0.name != "state" && $0.name != "code_challenge"
         }
         queryItems.append(URLQueryItem(name: "client_redirect", value: callbackURL))
         queryItems.append(URLQueryItem(name: "state", value: trimmedState))
+        if let challenge = codeChallenge?.trimmed, !challenge.isEmpty {
+            queryItems.append(URLQueryItem(name: "code_challenge", value: challenge))
+        }
         components.queryItems = queryItems
         guard let url = components.url,
               let finalComponents = URLComponents(url: url, resolvingAgainstBaseURL: false),
@@ -285,6 +322,7 @@ struct ServerDiscovery: Decodable, Equatable, Sendable {
     static func exchangeOIDCCode(
         _ code: String,
         at baseURL: String,
+        codeVerifier: String? = nil,
         session: URLSession? = nil
     ) async throws -> AuthExchangeResponse {
         let trimmedCode = code.trimmed
@@ -292,9 +330,13 @@ struct ServerDiscovery: Decodable, Equatable, Sendable {
             throw OIDCAuthError.missingToken
         }
         let client = APIClient(baseURL: baseURL, token: "", session: session, timeoutSeconds: 10)
+        let verifier = codeVerifier?.trimmed
         let response: AuthExchangeResponse = try await client.post(
             "/v1/auth/exchange",
-            body: AuthExchangeRequest(code: trimmedCode)
+            body: AuthExchangeRequest(
+                code: trimmedCode,
+                codeVerifier: verifier?.isEmpty == false ? verifier : nil
+            )
         )
         guard !response.token.trimmed.isEmpty else {
             throw OIDCAuthError.missingToken

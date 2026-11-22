@@ -267,6 +267,7 @@ final class ConnectionStoreTests: XCTestCase {
     func testCloudOIDCExchangesSingleUseCodeViaAuthExchangeAndActivatesClient() async throws {
         let target = freshTarget()
         var paths: [String] = []
+        var capturedChallenge: String?
         ConnectionURLProtocol.handler = { request in
             let path = try XCTUnwrap(request.url?.path)
             if path == "/v1/auth/logout" {
@@ -291,6 +292,9 @@ final class ConnectionStoreTests: XCTestCase {
                 XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
                 let body = try JSONDecoder().decode([String: String].self, from: try request.bodyData())
                 XCTAssertEqual(body["code"], "single-use-code-42")
+                let verifier = try XCTUnwrap(body["code_verifier"])
+                XCTAssertGreaterThanOrEqual(verifier.count, 43)
+                XCTAssertEqual(ServerDiscovery.pkceS256Challenge(for: verifier), capturedChallenge)
                 return (200, """
                 {
                   "token": "exchanged-jwt-999",
@@ -315,6 +319,9 @@ final class ConnectionStoreTests: XCTestCase {
             )
             let state = try XCTUnwrap(components.queryItems?.first(where: { $0.name == "state" })?.value)
             XCTAssertGreaterThanOrEqual(state.count, 43)
+            let challenge = try XCTUnwrap(components.queryItems?.first(where: { $0.name == "code_challenge" })?.value)
+            XCTAssertGreaterThanOrEqual(challenge.count, 43)
+            capturedChallenge = challenge
             return try XCTUnwrap(URL(string: "jaz://auth/callback#code=single-use-code-42&state=\(state)"))
         }
 
@@ -331,6 +338,13 @@ final class ConnectionStoreTests: XCTestCase {
         XCTAssertEqual(settings.endpoint(for: target)?.label, "Staging Cloud")
         XCTAssertNotNil(settings.endpoint(for: target)?.lastConnectedAt)
         await store.signOut().value
+
+        // Backward-compat: string resource_ticket decodes without throwing.
+        let stringTicketResp = try JSONDecoder().decode(
+            AuthExchangeResponse.self,
+            from: Data(#"{"token":"jwt-str","resource_ticket":"plain-ticket-jwt"}"#.utf8)
+        )
+        XCTAssertEqual(stringTicketResp.resourceTicket?.token, "plain-ticket-jwt")
     }
 
     func testCloudOIDCDiscoveryAuthenticatesWithFragmentTokenFallbackWhenCodeAbsent() async throws {
