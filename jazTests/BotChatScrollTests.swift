@@ -39,7 +39,8 @@ final class BotChatScrollTests: XCTestCase {
                 if let before {
                     historyRequests.append(before)
                 }
-                let history = try botChatHistory(count: botChatEvents, before: before, pageSize: paged ? 14 : nil, replies: replyTexts)
+                let eventCount = replyTexts?.count ?? botChatEvents
+                let history = try botChatHistory(count: eventCount, before: before, pageSize: paged ? 14 : nil, replies: replyTexts)
                 let data = Data(history.utf8)
                 guard let savedUser else {
                     return (200, data)
@@ -47,9 +48,9 @@ final class BotChatScrollTests: XCTestCase {
                 var json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
                 if isGroup {
                     var events = json["events"] as? [[String: Any]] ?? []
-                    events.append(["seq": botChatEvents + 1, "session_id": botChatID, "type": "room_message", "at": Date().ISO8601Format(), "room_message": ["speaker": "user", "name": "You", "text": savedUser]])
+                    events.append(["seq": eventCount + 1, "session_id": botChatID, "type": "room_message", "at": Date().ISO8601Format(), "room_message": ["speaker": "user", "name": "You", "text": savedUser]])
                     json["events"] = events
-                    json["latest_event_seq"] = botChatEvents + 1
+                    json["latest_event_seq"] = eventCount + 1
                 } else {
                     json["messages"] = [["seq": 1, "role": "user", "content": savedUser, "created_at": Date().ISO8601Format(), "blocks": []]]
                 }
@@ -114,6 +115,10 @@ final class BotChatScrollTests: XCTestCase {
         try await verifyReplyLayout(at: .accessibility2)
     }
 
+    func testReplyReflowsAtLargestAccessibilityTextSize() async throws {
+        try await verifyReplyLayout(at: .accessibility5)
+    }
+
     private func verifyReplyLayout(at textSize: DynamicTypeSize) async throws {
         replyTexts = ["All set.", """
         Here is the production update and what the team needs to check before the next shift begins. The press schedule is up to date and the quality review is ready.
@@ -123,7 +128,6 @@ final class BotChatScrollTests: XCTestCase {
            10. Compare the readings with the previous batch and record any change.
         2. **Update the handover.** Include the confirmed start time and the name of the person on duty.
         """]
-        botChatEvents = 2
         savedUser = "What's the production update?"
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let (window, host) = try await show(
@@ -147,28 +151,40 @@ final class BotChatScrollTests: XCTestCase {
         let paragraphFrame = paragraph.frame(in: window)
         let listFrame = listItem.frame(in: window)
         let nested = try XCTUnwrap(textView("Check the press schedule")).frame(in: window)
-        let nestedNext = try XCTUnwrap(textView("Compare the readings")).frame(in: window)
+        let nestedNextItem = try XCTUnwrap(textView("Compare the readings"))
+        let nestedNext = nestedNextItem.frame(in: window)
         let font = try XCTUnwrap(paragraph.attributedText.attribute(.font, at: 0, effectiveRange: nil) as? UIFont)
         let width = window.bounds.width
         let listInset = listFrame.minX - paragraphFrame.minX
         let nestedInset = nested.minX - listFrame.minX
-        print("Reply layout \(textSize), screen \(width): paragraph \(paragraphFrame), list \(listFrame), short \(short), insets \(listInset)/\(nestedInset), font \(font.pointSize)")
+        print("Reply layout \(textSize), screen \(width): paragraph \(paragraphFrame), list \(listFrame), nested width \(nestedNext.width), short \(short), insets \(listInset)/\(nestedInset), font \(font.pointSize)")
         attachPicture(of: window, named: "Bot reply \(Int(width))pt \(textSize)")
 
         XCTAssertEqual(short.minX, 30, accuracy: 1)
-        XCTAssertLessThan(short.width, 120)
+        XCTAssertLessThan(short.width, width / 2)
         XCTAssertEqual(paragraphFrame.minX, 30, accuracy: 1)
         XCTAssertGreaterThan(paragraphFrame.maxX, width - 49)
         XCTAssertLessThanOrEqual(paragraphFrame.maxX, width - 29)
         XCTAssertLessThanOrEqual(listFrame.maxX, width - 29)
+        XCTAssertLessThanOrEqual(nestedNext.maxX, width - 29)
+        XCTAssertGreaterThan(nestedNext.width, (width - 60) * 0.6)
         XCTAssertEqual(nested.minX, nestedNext.minX, accuracy: 1)
         if textSize.isAccessibilitySize {
             XCTAssertGreaterThan(font.pointSize, JazFont.uiFont(16).pointSize + 10)
             XCTAssertGreaterThan(listInset, 38)
-            XCTAssertGreaterThan(nestedInset, listInset)
         } else {
             XCTAssertLessThan(listInset, 32)
-            XCTAssertGreaterThan(nestedInset, listInset)
+        }
+        if textSize == .accessibility5 {
+            let targetY = window.safeAreaInsets.top + 88
+            let rowY = nestedNextItem.frame(in: window).minY
+            let offsetY = min(scroll.bottomOffset, scroll.contentOffset.y + rowY - targetY)
+            scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: offsetY), animated: false)
+            let markerVisible = await layoutSettles(host.view) {
+                abs(nestedNextItem.frame(in: window).minY - targetY) < 2
+            }
+            XCTAssertTrue(markerVisible)
+            attachPicture(of: window, named: "Bot nested list \(Int(width))pt \(textSize)")
         }
         let linkLabel = (listItem.attributedText.string as NSString).range(of: "inspection notes")
         XCTAssertNotEqual(linkLabel.location, NSNotFound)

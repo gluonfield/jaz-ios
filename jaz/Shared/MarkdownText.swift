@@ -97,8 +97,7 @@ private struct MarkdownBlockView: View, Equatable {
             )
         case let .list(block):
             MarkdownList(
-                items: block.items,
-                orderedStart: block.orderedStart,
+                block: block,
                 fontSize: fontSize,
                 findHighlight: findHighlight,
                 onOpenFileReference: onOpenFileReference,
@@ -389,80 +388,61 @@ private struct MarkdownHeading: View {
 }
 
 private struct MarkdownList: View {
-    var items: [MarkdownListItem]
-    var orderedStart: Int?
+    var block: MarkdownListBlock
     var fontSize: CGFloat
     var findHighlight: TextFindHighlight?
     var onOpenFileReference: (FileReference) -> Void
     var onOpenWebURL: (URL) -> Void
 
-    private let markerGap: CGFloat = 8
-
     var body: some View {
-        let markerWidth = markerColumnWidth
-        VStack(alignment: .leading, spacing: 6) {
-            ForEach(items.indices, id: \.self) { offset in
-                let item = items[offset]
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(alignment: .top, spacing: markerGap) {
-                        markerView(for: item, offset: offset, width: markerWidth)
-                        MarkdownProseText(
-                            text: item.text,
-                            fontSize: fontSize,
-                            findHighlight: findHighlight,
-                            onOpenFileReference: onOpenFileReference,
-                            onOpenWebURL: onOpenWebURL
-                        )
-                        .equatable()
-                    }
+        Grid(alignment: .topLeading, horizontalSpacing: 8, verticalSpacing: 6) {
+            ForEach(block.items.indices, id: \.self) { offset in
+                let item = block.items[offset]
+                GridRow {
+                    markerView(for: item, offset: offset)
+                        .fixedSize()
+                        .gridColumnAlignment(.trailing)
 
-                    ForEach(item.children.indices, id: \.self) { childIndex in
-                        let child = item.children[childIndex]
-                        MarkdownList(
-                            items: child.items,
-                            orderedStart: child.orderedStart,
-                            fontSize: fontSize,
-                            findHighlight: findHighlight,
-                            onOpenFileReference: onOpenFileReference,
-                            onOpenWebURL: onOpenWebURL
-                        )
-                        .padding(.leading, markerWidth + markerGap)
-                    }
+                    MarkdownProseText(
+                        text: item.text,
+                        fontSize: fontSize,
+                        findHighlight: findHighlight,
+                        onOpenFileReference: onOpenFileReference,
+                        onOpenWebURL: onOpenWebURL
+                    )
+                    .equatable()
+                }
+
+                ForEach(item.children.indices, id: \.self) { childIndex in
+                    // Span the row so parent marker widths don't accumulate at large text sizes.
+                    MarkdownList(
+                        block: item.children[childIndex],
+                        fontSize: fontSize,
+                        findHighlight: findHighlight,
+                        onOpenFileReference: onOpenFileReference,
+                        onOpenWebURL: onOpenWebURL
+                    )
+                    .padding(.leading, JazSpacing.lg)
                 }
             }
         }
     }
 
-    private var markerColumnWidth: CGFloat {
-        guard orderedStart != nil, let last = items.indices.last else {
-            return ceil(14 * fontSize / 16)
-        }
-        // Monospaced numbering keeps the whole list aligned when it spans multiple digits.
-        let label = marker(for: last) as NSString
-        return ceil(label.size(withAttributes: [.font: JazFont.uiMono(fontSize - 1)]).width)
-    }
-
     @ViewBuilder
-    private func markerView(for item: MarkdownListItem, offset: Int, width: CGFloat) -> some View {
-        if let checked = item.taskState, orderedStart == nil {
+    private func markerView(for item: MarkdownListItem, offset: Int) -> some View {
+        if let checked = item.taskState {
             Image(systemName: checked ? "checkmark.circle.fill" : "circle")
                 .font(.jazSystem(fontSize - 1, weight: .semibold))
                 .foregroundStyle(checked ? JazTheme.ok : JazTheme.ink3)
-                .frame(width: width, alignment: .trailing)
                 .padding(.top, 2)
                 .accessibilityLabel(checked ? "Completed task" : "Pending task")
         } else {
-            Text(marker(for: offset))
-                .font(orderedStart == nil ? JazFont.ui(fontSize, weight: .semibold) : JazFont.mono(fontSize - 1))
+            Text(block.orderedStart.map { "\($0 + offset)." } ?? "•")
+                .font(block.orderedStart == nil ? JazFont.ui(fontSize, weight: .semibold) : JazFont.mono(fontSize - 1))
                 .foregroundStyle(JazTheme.ink3)
-                .frame(width: width, alignment: .trailing)
                 .padding(.top, 1)
                 .textSelection(.disabled)
         }
-    }
-
-    private func marker(for offset: Int) -> String {
-        orderedStart.map { "\($0 + offset)." } ?? "•"
     }
 }
 

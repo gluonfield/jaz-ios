@@ -9,7 +9,6 @@ struct MessageBubbleLook: Equatable {
     var share: CGFloat = 1
     /// The room always left beside the bubble.
     var gutter: CGFloat = 0
-    var maxWidth: CGFloat = .infinity
 
     /// A thread's prompt, as the frontend `Bubble`: `rounded-card px-3.5
     /// py-2.5`, kept off the far edge.
@@ -22,8 +21,7 @@ struct MessageBubbleLook: Equatable {
     /// The person's own message in a bot chat, as the frontend `ChatBubble`:
     /// `max-w-[84%] rounded-[20px] px-4 py-2.5 bg-bubble-sent`.
     static let sent = MessageBubbleLook(radius: 20, inset: 16, fill: JazTheme.bubbleSent, share: 0.84)
-    /// Replies can use the transcript width on a phone, with a reading limit on larger screens.
-    static let received = MessageBubbleLook(radius: 20, inset: 16, fill: JazTheme.surface, maxWidth: 720)
+    static let received = MessageBubbleLook(radius: 20, inset: 16, fill: JazTheme.surface)
 }
 
 extension View {
@@ -71,7 +69,7 @@ struct MessageRow: Layout {
     /// Content that would fill any width offered still has a width it
     /// needs; the message takes that, up to the limit.
     private func messageWidth(_ message: LayoutSubview, in width: CGFloat) -> CGFloat {
-        let limit = max(0, min(width * look.share, width - look.gutter, look.maxWidth))
+        let limit = max(0, min(width * look.share, width - look.gutter))
         return fills ? limit : min(limit, ceil(message.sizeThatFits(.unspecified).width))
     }
 }

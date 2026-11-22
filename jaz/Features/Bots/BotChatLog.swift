@@ -452,22 +452,19 @@ private struct BotMessageBubble: View {
                         .padding(.horizontal, 4)
                 }
                 MessageRow(edge: .leading, look: .received, fills: MarkdownText.fillsWidth(text)) {
-                    bubble
-                        .messageBubble(.received)
-                        .environment(\.messageText, text)
+                    MarkdownText(
+                        text: text,
+                        fontSize: fontSize,
+                        documentCards: true,
+                        onOpenFileReference: onOpenFile,
+                        onOpenWebURL: onOpenURL
+                    )
+                    .messageBubble(.received)
+                    .environment(\.messageText, text)
                 }
+                .frame(maxWidth: 720, alignment: .leading)
             }
         }
-    }
-
-    private var bubble: some View {
-        BoundedMarkdownText(
-            text: text,
-            fontSize: fontSize,
-            documentCards: true,
-            onOpenFileReference: onOpenFile,
-            onOpenWebURL: onOpenURL
-        )
     }
 }
 
