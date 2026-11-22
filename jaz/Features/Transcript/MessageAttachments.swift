@@ -64,7 +64,7 @@ struct UserMessageView: View, Equatable {
         let attachmentFindHighlight = findHighlight?.offset(
             by: TextFindHighlighter.occurrenceCount(in: text, highlight: findHighlight)
         )
-        MessageRow(edge: .trailing, look: look) {
+        MessageRow(edge: .trailing, widthLimit: look.widthLimit(in:)) {
             VStack(alignment: .trailing, spacing: 6) {
                 if !attachments.isEmpty {
                     MessageAttachmentsView(

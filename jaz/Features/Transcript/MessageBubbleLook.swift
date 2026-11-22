@@ -6,9 +6,9 @@ struct MessageBubbleLook: Equatable {
     var inset: CGFloat
     var fill: Color
     /// The share of the row the bubble may take.
-    var share: CGFloat = 1
+    private var share: CGFloat = 1
     /// The room always left beside the bubble.
-    var gutter: CGFloat = 0
+    private var gutter: CGFloat = 0
 
     /// A thread's prompt, as the frontend `Bubble`: `rounded-card px-3.5
     /// py-2.5`, kept off the far edge.
@@ -22,6 +22,10 @@ struct MessageBubbleLook: Equatable {
     /// `max-w-[84%] rounded-[20px] px-4 py-2.5 bg-bubble-sent`.
     static let sent = MessageBubbleLook(radius: 20, inset: 16, fill: JazTheme.bubbleSent, share: 0.84)
     static let received = MessageBubbleLook(radius: 20, inset: 16, fill: JazTheme.surface)
+
+    func widthLimit(in rowWidth: CGFloat) -> CGFloat {
+        min(rowWidth * share, rowWidth - gutter)
+    }
 }
 
 extension View {
@@ -36,10 +40,10 @@ extension View {
 }
 
 /// A message on its side of the row, as wide as its content up to the
-/// look's limit, the way a messenger lays a bubble out.
+/// supplied limit, the way a messenger lays a bubble out.
 struct MessageRow: Layout {
     var edge: HorizontalEdge
-    var look: MessageBubbleLook
+    var widthLimit: (CGFloat) -> CGFloat
     /// Takes the whole limit, for content with no width of its own.
     var fills = false
 
@@ -69,7 +73,7 @@ struct MessageRow: Layout {
     /// Content that would fill any width offered still has a width it
     /// needs; the message takes that, up to the limit.
     private func messageWidth(_ message: LayoutSubview, in width: CGFloat) -> CGFloat {
-        let limit = max(0, min(width * look.share, width - look.gutter))
+        let limit = max(0, widthLimit(width))
         return fills ? limit : min(limit, ceil(message.sizeThatFits(.unspecified).width))
     }
 }

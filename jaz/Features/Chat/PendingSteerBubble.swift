@@ -10,7 +10,7 @@ struct PendingSteerBubble: View {
     }
 
     var body: some View {
-        MessageRow(edge: .trailing, look: .prompt) {
+        MessageRow(edge: .trailing, widthLimit: MessageBubbleLook.prompt.widthLimit(in:)) {
             VStack(alignment: .leading, spacing: 0) {
                 Text("Steering...")
                     .font(JazFont.ui(11, weight: .medium))

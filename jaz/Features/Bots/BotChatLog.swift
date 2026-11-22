@@ -434,6 +434,7 @@ private struct BotMessageBubble: View {
     @ScaledMetric(relativeTo: .body) private var fontSize: CGFloat = 16
 
     var body: some View {
+        let trailingGutter = dynamicTypeSize.isAccessibilitySize ? JazSpacing.sm : 20
         HStack(alignment: .bottom, spacing: 10) {
             if named {
                 Group {
@@ -452,7 +453,11 @@ private struct BotMessageBubble: View {
                         .foregroundStyle((speaker?.avatar.color ?? .gray).ink)
                         .padding(.horizontal, 4)
                 }
-                MessageRow(edge: .leading, look: .received, fills: MarkdownText.fillsWidth(text)) {
+                MessageRow(
+                    edge: .leading,
+                    widthLimit: { min($0 - trailingGutter, 720) },
+                    fills: MarkdownText.fillsWidth(text)
+                ) {
                     MarkdownText(
                         text: text,
                         fontSize: fontSize,
@@ -463,9 +468,6 @@ private struct BotMessageBubble: View {
                     .messageBubble(.received)
                     .environment(\.messageText, text)
                 }
-                .frame(maxWidth: 720, alignment: .leading)
-                // Give large type more room while keeping the bubble off the trailing edge.
-                .padding(.trailing, dynamicTypeSize.isAccessibilitySize ? JazSpacing.sm : 20)
             }
         }
     }
