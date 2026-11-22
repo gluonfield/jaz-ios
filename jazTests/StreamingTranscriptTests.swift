@@ -26,7 +26,7 @@ final class StreamingTranscriptTests: XCTestCase {
             return (200, Data(try thread.history().utf8))
         }
         defaults = try XCTUnwrap(UserDefaults(suiteName: "StreamingTranscriptTests.\(UUID().uuidString)"))
-        connection = ConnectionStore(settings: BackendSettings(defaults: defaults), identity: DeviceIdentity(), session: transport)
+        connection = ConnectionStore(settings: BackendSettings(defaults: defaults), session: transport)
         let error = await connection.connect(rawURL: "https://\(UUID().uuidString.lowercased()).thread.invalid/#/connect?key=test-root")
         XCTAssertNil(error)
         sessions = SessionStore(connection: connection, cache: InMemoryThreadCache())

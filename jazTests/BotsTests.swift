@@ -355,7 +355,6 @@ final class BotStoreTests: XCTestCase {
         let defaults = UserDefaults(suiteName: "BotStoreTests.\(UUID().uuidString)")!
         connection = ConnectionStore(
             settings: BackendSettings(defaults: defaults),
-            identity: DeviceIdentity(),
             session: transport
         )
         let target = "https://\(UUID().uuidString.lowercased()).bots.invalid"

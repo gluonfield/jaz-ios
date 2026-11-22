@@ -1,58 +1,22 @@
+import AuthenticationServices
+import Security
 import XCTest
 @testable import jaz
 
 @MainActor
 final class ConnectionStoreTests: XCTestCase {
-    func testWebSocketCredentialsUseHeaderAndSecureURLs() async throws {
-        var checkedAccess = false
-        ConnectionURLProtocol.handler = { request in
-            XCTAssertEqual(request.url?.path, "/health")
-            checkedAccess = true
-            return self.verifiedReply(request)
-        }
-        let task = try await APIClient(baseURL: freshTarget(), token: "sensitive-device-token", session: session)
-            .webSocketTask("/v1/sessions/thread/terminal")
-        XCTAssertTrue(checkedAccess)
-        XCTAssertEqual(task.originalRequest?.url?.scheme, "wss")
-        XCTAssertNil(task.originalRequest?.url?.query)
-        XCTAssertEqual(task.originalRequest?.value(forHTTPHeaderField: "Authorization"), "Bearer sensitive-device-token")
-    }
-
-    func testEnrollmentUsesHTTPSForLoopbackLookalikesAndHTTPForIPv6Loopback() async throws {
-        for (input, expected) in [
-            ("localhost.lookalike.invalid:5299", "https://localhost.lookalike.invalid:5299"),
-            ("127.0.0.1.lookalike.invalid:5299", "https://127.0.0.1.lookalike.invalid:5299"),
-            ("[::1]:5299", "http://[::1]:5299")
-        ] {
-            targets.append(expected)
-            var requests: [URLRequest] = []
-            ConnectionURLProtocol.handler = { request in
-                requests.append(request)
-                if request.url!.path == "/v1/devices/register" {
-                    XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer invite_once")
-                    return (200, #"{"device":{"id":"device-123"},"token":"device-token"}"#)
-                }
-                return self.verifiedReply(request)
-            }
-            let store = makeStore()
-            defer { store.signOut() }
-            let error = await store.connect(rawURL: input + "#key=invite_once")
-            XCTAssertNil(error)
-            XCTAssertEqual(store.status, .connected)
-            XCTAssertEqual(store.baseURL, expected)
-            XCTAssertEqual(requests.count, 3)
-            XCTAssertTrue(requests.allSatisfy { $0.url!.absoluteString.hasPrefix(expected + "/") })
-            store.signOut()
-        }
-    }
-
     private var settings: BackendSettings!
+    private var defaults: UserDefaults!
+    private var suiteName: String!
     private var session: URLSession!
+    private var browserAuth: MockBrowserAuthenticator!
     private var targets: [String] = []
 
     override func setUp() async throws {
-        let defaults = UserDefaults(suiteName: "ConnectionStoreTests.\(UUID().uuidString)")!
+        suiteName = "ConnectionStoreTests.\(UUID().uuidString)"
+        defaults = UserDefaults(suiteName: suiteName)!
         settings = BackendSettings(defaults: defaults)
+        browserAuth = MockBrowserAuthenticator()
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [ConnectionURLProtocol.self]
         session = URLSession(configuration: configuration)
@@ -64,72 +28,544 @@ final class ConnectionStoreTests: XCTestCase {
         }
         session.invalidateAndCancel()
         ConnectionURLProtocol.handler = nil
+        defaults.removePersistentDomain(forName: suiteName)
     }
 
-    // Matches backend/internal/httpapi/devices/handler.go CreatePairing:
-    // the public response has pairing + pairing_secret, with no top-level device.
-    private let pending = """
-    {"pairing":{"id":"pair-123","device_id":"device-123","status":"pending","device":{"id":"device-123"}},"pairing_secret":"pair-secret"}
-    """
+    // MARK: - Transport & URL Normalization
 
-    func testManualPairingUsesPublicContractAndApprovalActivatesDeviceToken() async throws {
-        let target = freshTarget()
-        var requests: [URLRequest] = []
+    func testWebSocketCredentialsUseHeaderAndSecureURLs() async throws {
+        var checkedAccess = false
         ConnectionURLProtocol.handler = { request in
-            requests.append(request)
+            XCTAssertEqual(request.url?.path, "/health")
+            checkedAccess = true
+            return self.localVerifiedReply(request)
+        }
+        let task = try await APIClient(baseURL: freshTarget(), token: "sensitive-token", session: session)
+            .webSocketTask("/v1/sessions/thread/terminal")
+        XCTAssertTrue(checkedAccess)
+        XCTAssertEqual(task.originalRequest?.url?.scheme, "wss")
+        XCTAssertNil(task.originalRequest?.url?.query)
+        XCTAssertEqual(task.originalRequest?.value(forHTTPHeaderField: "Authorization"), "Bearer sensitive-token")
+    }
+
+    func testConnectionUsesHTTPSForLoopbackLookalikesAndHTTPForIPv6Loopback() async throws {
+        for (input, expected) in [
+            ("localhost.lookalike.invalid:5299", "https://localhost.lookalike.invalid:5299"),
+            ("127.0.0.1.lookalike.invalid:5299", "https://127.0.0.1.lookalike.invalid:5299"),
+            ("[::1]:5299", "http://[::1]:5299")
+        ] {
+            targets.append(expected)
+            var requests: [URLRequest] = []
+            ConnectionURLProtocol.handler = { request in
+                if request.url!.path == "/v1/auth/logout" {
+                    return (204, "")
+                }
+                requests.append(request)
+                if request.url!.path == "/.well-known/jaz-server" {
+                    return (200, #"{"ok":true,"mode":"local","auth":"bearer"}"#)
+                }
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer local-secret")
+                return self.localVerifiedReply(request)
+            }
+            let store = makeStore()
+            let error = await store.connect(rawURL: input + "#key=local-secret")
+            XCTAssertNil(error)
+            XCTAssertEqual(store.status, .connected)
+            XCTAssertEqual(store.baseURL, expected)
+            XCTAssertEqual(requests.map { $0.url!.path }, ["/.well-known/jaz-server", "/health", "/v1/auth/check"])
+            XCTAssertTrue(requests.allSatisfy { $0.url!.absoluteString.hasPrefix(expected + "/") })
+            await store.signOut().value
+        }
+    }
+
+    func testRejectsInsecureRemoteHTTPURL() async {
+        let store = makeStore()
+        let error = await store.connect(rawURL: "http://remote.example.invalid")
+        XCTAssertEqual(error, "Remote connections require HTTPS")
+        XCTAssertEqual(store.status, .disconnected)
+        XCTAssertNil(store.repository)
+    }
+
+    // MARK: - Server Discovery & OIDC Helpers
+
+    func testDiscoveryFallsBackToHealthWhenWellKnownReturns404() async throws {
+        let target = freshTarget()
+        var paths: [String] = []
+        ConnectionURLProtocol.handler = { request in
+            paths.append(request.url!.path)
             switch request.url!.path {
-            case "/v1/devices/pairing-requests":
-                XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
-                XCTAssertEqual(request.value(forHTTPHeaderField: "X-Jaz-Client-Platform"), "mobile")
-                XCTAssertEqual(request.value(forHTTPHeaderField: "X-Jaz-Device-ID")?.count, 64)
-                XCTAssertFalse(request.value(forHTTPHeaderField: "X-Jaz-Device-Public-Key")!.isEmpty)
-                return (202, self.pending)
-            case "/v1/devices/pairing-requests/pair-123":
-                XCTAssertNil(request.url?.query)
-                XCTAssertEqual(request.value(forHTTPHeaderField: "X-Jaz-Pairing-Secret"), "pair-secret")
-                return (200, #"{"pairing":{"id":"pair-123","status":"approved"},"token":"device-token"}"#)
+            case "/.well-known/jaz-server":
+                return (404, #"{"error":"not found"}"#)
             case "/health":
-                return (200, #"{"ok":true,"auth_required":true}"#)
-            case "/v1/auth/check":
-                XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer device-token")
-                return (200, #"{"ok":true,"auth_kind":"device"}"#)
+                return (200, #"{"ok":true,"auth_required":true,"capabilities":{"session_file_read":true}}"#)
             default:
                 throw URLError(.badURL)
             }
         }
-        let store = makeStore()
-        defer { store.signOut() }
-        let error = await store.connect(rawURL: target)
-        XCTAssertNil(error)
-        XCTAssertEqual(store.status, .pairingPending(pairingID: "pair-123", deviceID: "device-123"))
-        XCTAssertTrue(settings.token(for: target).isEmpty, "Pending pairing secrets stay in memory")
-        try await waitUntil { store.status == .connected }
-        XCTAssertEqual(settings.token(for: target), "device-token")
-        XCTAssertEqual(settings.storedBaseURL(), target)
-        XCTAssertNotNil(store.repository)
-        XCTAssertEqual(requests.count, 4)
-        store.signOut()
+        let discovery = try await ServerDiscovery.fetch(from: target, session: session)
+        XCTAssertEqual(paths, ["/.well-known/jaz-server", "/health"])
+        XCTAssertEqual(discovery.mode, .local)
+        XCTAssertEqual(discovery.auth, .bearer)
+        XCTAssertEqual(discovery.capabilities?.sessionFileRead, true)
     }
 
-    func testRootKeyConnectionLinkRegistersApprovedDevice() async throws {
+    func testDiscoveryFallbackHandlesUnauthenticatedOlderLocalServer() async throws {
         let target = freshTarget()
         ConnectionURLProtocol.handler = { request in
-            if request.url!.path == "/v1/devices/register" {
-                XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer root-secret")
-                return (200, #"{"device":{"id":"device-123"},"token":"device-token"}"#)
+            if request.url!.path == "/.well-known/jaz-server" {
+                return (404, "404 page not found")
             }
-            return self.verifiedReply(request)
+            return (200, #"{"ok":true,"auth_required":false}"#)
         }
-        let store = makeStore()
-        defer { store.signOut() }
-        let error = await store.connect(rawURL: target + "/#/connect?key=root-secret")
-        XCTAssertNil(error)
-        XCTAssertEqual(store.status, .connected)
-        XCTAssertEqual(settings.token(for: target), "device-token")
-        store.signOut()
+        let discovery = try await ServerDiscovery.fetch(from: target, session: session)
+        XCTAssertEqual(discovery.mode, .local)
+        XCTAssertEqual(discovery.auth, .none)
     }
 
-    func testInvitationFragmentRegistersAndActivatesOnlyTheDeviceToken() async throws {
+    func testDiscoveryFallsBackToHealthWhenWellKnownReturnsHTML() async throws {
+        let target = freshTarget()
+        var paths: [String] = []
+        ConnectionURLProtocol.handler = { request in
+            paths.append(request.url!.path)
+            if request.url!.path == "/.well-known/jaz-server" {
+                return (200, "<!doctype html><html><body>Jaz Web</body></html>")
+            }
+            return (200, #"{"ok":true,"auth_required":true}"#)
+        }
+        let discovery = try await ServerDiscovery.fetch(from: target, session: session)
+        XCTAssertEqual(paths, ["/.well-known/jaz-server", "/health"])
+        XCTAssertEqual(discovery.mode, .local)
+        XCTAssertEqual(discovery.auth, .bearer)
+    }
+
+    func testOIDCStartURLRequiresSameOriginOrSafeRelativePath() throws {
+        let base = "https://jaz.example.invalid"
+        let state = try ServerDiscovery.generateOIDCState()
+        XCTAssertGreaterThanOrEqual(state.count, 43)
+
+        let relative = ServerDiscovery(ok: true, mode: .cloud, auth: .oidc, oidcLoginURL: "/v1/auth/login")
+        let relativeURL = try relative.oidcStartURL(baseURL: base, state: state)
+        let relativeComponents = try XCTUnwrap(URLComponents(url: relativeURL, resolvingAgainstBaseURL: false))
+        XCTAssertEqual(relativeComponents.scheme, "https")
+        XCTAssertEqual(relativeComponents.host, "jaz.example.invalid")
+        XCTAssertEqual(relativeComponents.path, "/v1/auth/login")
+        XCTAssertEqual(relativeComponents.queryItems?.first(where: { $0.name == "client_redirect" })?.value, "jaz://auth/callback")
+        XCTAssertEqual(relativeComponents.queryItems?.first(where: { $0.name == "state" })?.value, state)
+
+        let sameOrigin = ServerDiscovery(ok: true, mode: .cloud, auth: .oidc, oidcLoginURL: "https://jaz.example.invalid:443/v1/auth/login")
+        let sameOriginURL = try sameOrigin.oidcStartURL(baseURL: base, state: state)
+        XCTAssertEqual(sameOriginURL.host, "jaz.example.invalid")
+
+        for invalid in [
+            "https://evil.invalid/v1/auth/login",
+            "https://jaz.example.invalid:8443/v1/auth/login",
+            "http://jaz.example.invalid/v1/auth/login",
+            "https://jaz.example.invalid@evil.invalid/v1/auth/login",
+            "//evil.invalid/v1/auth/login",
+            "/\\evil.invalid/v1/auth/login",
+            "v1/auth/login",
+            "javascript:alert(1)"
+        ] {
+            let discovery = ServerDiscovery(ok: true, mode: .cloud, auth: .oidc, oidcLoginURL: invalid)
+            XCTAssertThrowsError(try discovery.oidcStartURL(baseURL: base, state: state), "Expected \(invalid) to fail") { error in
+                guard case .invalidLoginURL = error as? OIDCAuthError else {
+                    return XCTFail("Unexpected error for \(invalid): \(error)")
+                }
+            }
+        }
+    }
+
+    func testOIDCCallbackRequiresStrictPathStateAndFragmentOnly() throws {
+        let state = "expected-state-token-123"
+        XCTAssertEqual(
+            try ServerDiscovery.extractOIDCCredential(
+                from: try XCTUnwrap(URL(string: "jaz://auth/callback#code=one-time-code&state=\(state)")),
+                expectedState: state
+            ),
+            .code("one-time-code")
+        )
+        XCTAssertEqual(
+            try ServerDiscovery.extractOIDCCredential(
+                from: try XCTUnwrap(URL(string: "jaz://auth/callback#token=jwt-frag&state=\(state)")),
+                expectedState: state
+            ),
+            .token("jwt-frag")
+        )
+        XCTAssertEqual(
+            try ServerDiscovery.extractOIDCCredential(
+                from: try XCTUnwrap(URL(string: "jaz://auth/callback#code=preferred-code&token=ignored-token&state=\(state)")),
+                expectedState: state
+            ),
+            .code("preferred-code")
+        )
+        XCTAssertThrowsError(
+            try ServerDiscovery.extractOIDCCredential(
+                from: try XCTUnwrap(URL(string: "jaz://auth/callback?token=jwt-query#state=\(state)")),
+                expectedState: state
+            )
+        ) { error in
+            XCTAssertEqual(error as? OIDCAuthError, .invalidCallback)
+        }
+        XCTAssertThrowsError(
+            try ServerDiscovery.extractOIDCCredential(
+                from: try XCTUnwrap(URL(string: "jaz://auth/callback?code=query-code#state=\(state)")),
+                expectedState: state
+            )
+        ) { error in
+            XCTAssertEqual(error as? OIDCAuthError, .invalidCallback)
+        }
+        XCTAssertThrowsError(
+            try ServerDiscovery.extractOIDCCredential(
+                from: try XCTUnwrap(URL(string: "jaz://auth/callback#code=one-time-code&state=wrong-state")),
+                expectedState: state
+            )
+        ) { error in
+            XCTAssertEqual(error as? OIDCAuthError, .stateMismatch)
+        }
+        XCTAssertThrowsError(
+            try ServerDiscovery.extractOIDCCredential(
+                from: try XCTUnwrap(URL(string: "jaz://auth/callback#token=jwt-frag")),
+                expectedState: state
+            )
+        ) { error in
+            XCTAssertEqual(error as? OIDCAuthError, .stateMismatch)
+        }
+        XCTAssertThrowsError(
+            try ServerDiscovery.extractOIDCCredential(
+                from: try XCTUnwrap(URL(string: "jaz://auth/callback#error=access_denied&error_description=Account+not+allowed")),
+                expectedState: state
+            )
+        ) { error in
+            XCTAssertEqual(error as? OIDCAuthError, .serverError("Account not allowed"))
+        }
+        XCTAssertThrowsError(
+            try ServerDiscovery.extractOIDCCredential(
+                from: try XCTUnwrap(URL(string: "jaz://auth/callback")),
+                expectedState: state
+            )
+        ) { error in
+            XCTAssertEqual(error as? OIDCAuthError, .missingToken)
+        }
+        for badCallback in [
+            "https://evil.invalid/callback#token=nope&state=\(state)",
+            "jaz://other/callback#code=abc&state=\(state)",
+            "jaz://auth/other#code=abc&state=\(state)"
+        ] {
+            XCTAssertThrowsError(
+                try ServerDiscovery.extractOIDCCredential(
+                    from: try XCTUnwrap(URL(string: badCallback)),
+                    expectedState: state
+                )
+            ) { error in
+                XCTAssertEqual(error as? OIDCAuthError, .invalidCallback)
+            }
+        }
+    }
+
+    // MARK: - Cloud OIDC Flow
+
+    func testCloudOIDCExchangesSingleUseCodeViaAuthExchangeAndActivatesClient() async throws {
+        let target = freshTarget()
+        var paths: [String] = []
+        ConnectionURLProtocol.handler = { request in
+            let path = try XCTUnwrap(request.url?.path)
+            if path == "/v1/auth/logout" {
+                return (204, "")
+            }
+            paths.append(path)
+            switch path {
+            case "/.well-known/jaz-server":
+                XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+                return (200, """
+                {
+                  "ok": true,
+                  "mode": "cloud",
+                  "auth": "oidc",
+                  "oidc_login_url": "/v1/auth/login",
+                  "oidc_issuer": "https://accounts.example.invalid",
+                  "public_url": "\(target)"
+                }
+                """)
+            case "/v1/auth/exchange":
+                XCTAssertEqual(request.httpMethod, "POST")
+                XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+                let body = try JSONDecoder().decode([String: String].self, from: try request.bodyData())
+                XCTAssertEqual(body["code"], "single-use-code-42")
+                return (200, """
+                {
+                  "token": "exchanged-jwt-999",
+                  "user": { "id": "user-1", "email": "member@example.invalid" },
+                  "resource_ticket": { "token": "ticket-1", "expires_at": "2026-12-01T00:00:00Z" }
+                }
+                """)
+            case "/v1/auth/me":
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer exchanged-jwt-999")
+                return (200, #"{"ok":true,"sub":"user-1","email":"member@example.invalid"}"#)
+            default:
+                throw URLError(.badURL)
+            }
+        }
+        browserAuth.handler = { url, scheme in
+            XCTAssertEqual(scheme, "jaz")
+            let components = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false))
+            XCTAssertEqual(components.path, "/v1/auth/login")
+            XCTAssertEqual(
+                components.queryItems?.first(where: { $0.name == "client_redirect" })?.value,
+                "jaz://auth/callback"
+            )
+            let state = try XCTUnwrap(components.queryItems?.first(where: { $0.name == "state" })?.value)
+            XCTAssertGreaterThanOrEqual(state.count, 43)
+            return try XCTUnwrap(URL(string: "jaz://auth/callback#code=single-use-code-42&state=\(state)"))
+        }
+
+        let store = makeStore()
+        let error = await store.connect(rawURL: target, label: "Staging Cloud")
+        XCTAssertNil(error)
+        XCTAssertEqual(store.status, .connected)
+        XCTAssertEqual(store.baseURL, target)
+        XCTAssertNotNil(store.repository)
+        XCTAssertEqual(paths, ["/.well-known/jaz-server", "/v1/auth/exchange", "/v1/auth/me"])
+        XCTAssertEqual(settings.token(for: target), "exchanged-jwt-999")
+        XCTAssertEqual(settings.storedBaseURL(), target)
+        XCTAssertEqual(settings.endpoint(for: target)?.mode, .cloud)
+        XCTAssertEqual(settings.endpoint(for: target)?.label, "Staging Cloud")
+        XCTAssertNotNil(settings.endpoint(for: target)?.lastConnectedAt)
+        await store.signOut().value
+    }
+
+    func testCloudOIDCDiscoveryAuthenticatesWithFragmentTokenFallbackWhenCodeAbsent() async throws {
+        let target = freshTarget()
+        var paths: [String] = []
+        ConnectionURLProtocol.handler = { request in
+            let path = try XCTUnwrap(request.url?.path)
+            if path == "/v1/auth/logout" {
+                return (204, "")
+            }
+            paths.append(path)
+            switch path {
+            case "/.well-known/jaz-server":
+                return (200, #"{"ok":true,"mode":"cloud","auth":"oidc"}"#)
+            case "/v1/auth/me":
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer cloud-jwt-123")
+                return (200, #"{"ok":true}"#)
+            default:
+                throw URLError(.badURL)
+            }
+        }
+        browserAuth.handler = { url, _ in
+            XCTAssertEqual(url.path, "/v1/auth/login")
+            let components = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false))
+            let state = try XCTUnwrap(components.queryItems?.first(where: { $0.name == "state" })?.value)
+            return try XCTUnwrap(URL(string: "jaz://auth/callback#token=cloud-jwt-123&state=\(state)"))
+        }
+
+        let store = makeStore()
+        let error = await store.connect(rawURL: target)
+        XCTAssertNil(error)
+        XCTAssertEqual(store.status, .connected)
+        XCTAssertEqual(paths, ["/.well-known/jaz-server", "/v1/auth/me"])
+        XCTAssertEqual(settings.token(for: target), "cloud-jwt-123")
+        await store.signOut().value
+    }
+
+    func testCloudOIDCRejectsQueryTokenAndStateMismatch() async throws {
+        for callback in [
+            "jaz://auth/callback?token=query-jwt",
+            "jaz://auth/callback#code=abc&state=tampered-state"
+        ] {
+            let target = freshTarget()
+            ConnectionURLProtocol.handler = { request in
+                XCTAssertEqual(request.url?.path, "/.well-known/jaz-server")
+                return (200, #"{"ok":true,"mode":"cloud","auth":"oidc"}"#)
+            }
+            browserAuth.handler = { _, _ in
+                try XCTUnwrap(URL(string: callback))
+            }
+
+            let store = makeStore()
+            let error = await store.connect(rawURL: target)
+            XCTAssertNotNil(error)
+            guard case .failed = store.status else {
+                return XCTFail("Expected failure for callback \(callback)")
+            }
+            XCTAssertNil(store.repository)
+            XCTAssertEqual(settings.token(for: target), "")
+        }
+    }
+
+    func testCloudOIDCUserCancellationReturnsToDisconnectedWithoutError() async throws {
+        let target = freshTarget()
+        ConnectionURLProtocol.handler = { request in
+            XCTAssertEqual(request.url?.path, "/.well-known/jaz-server")
+            return (200, #"{"ok":true,"mode":"cloud","auth":"oidc"}"#)
+        }
+        browserAuth.handler = { _, _ in
+            throw ASWebAuthenticationSessionError(.canceledLogin)
+        }
+
+        let store = makeStore()
+        let error = await store.connect(rawURL: target)
+        XCTAssertNil(error)
+        XCTAssertEqual(store.status, .disconnected)
+        XCTAssertNil(store.repository)
+        XCTAssertEqual(settings.token(for: target), "")
+    }
+
+    func testCloudStoredToken401RecoversByRunningFreshOIDC() async throws {
+        let target = freshTarget()
+        settings.setToken("expired-jwt", for: target)
+        settings.upsertEndpoint(url: target, label: "CAS Cloud", mode: .cloud)
+        var paths: [String] = []
+        ConnectionURLProtocol.handler = { request in
+            let path = try XCTUnwrap(request.url?.path)
+            if path == "/v1/auth/logout" {
+                return (204, "")
+            }
+            paths.append(path)
+            switch path {
+            case "/v1/auth/me":
+                if request.value(forHTTPHeaderField: "Authorization") == "Bearer expired-jwt" {
+                    return (401, #"{"error":"token expired"}"#)
+                }
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer fresh-jwt")
+                return (200, #"{"ok":true}"#)
+            case "/.well-known/jaz-server":
+                return (200, #"{"ok":true,"mode":"cloud","auth":"oidc","oidc_login_url":"/v1/auth/login"}"#)
+            default:
+                throw URLError(.badURL)
+            }
+        }
+        browserAuth.handler = { url, _ in
+            let state = try self.queryValue("state", in: url)
+            return try XCTUnwrap(URL(string: "jaz://auth/callback#token=fresh-jwt&state=\(state)"))
+        }
+
+        let store = makeStore()
+        let error = await store.connect(rawURL: target)
+        XCTAssertNil(error)
+        XCTAssertEqual(store.status, .connected)
+        XCTAssertEqual(paths, ["/v1/auth/me", "/.well-known/jaz-server", "/v1/auth/me"])
+        XCTAssertEqual(settings.token(for: target), "fresh-jwt")
+        XCTAssertEqual(settings.endpoint(for: target)?.label, "CAS Cloud")
+        await store.signOut().value
+    }
+
+    func testCloudVerificationFallsBackToHealthzAndAuthCheckWhenMeReturns404() async throws {
+        let target = freshTarget()
+        settings.setToken("valid-jwt", for: target)
+        settings.upsertEndpoint(url: target, label: "On-Prem Cloud", mode: .cloud)
+        var paths: [String] = []
+        ConnectionURLProtocol.handler = { request in
+            let path = try XCTUnwrap(request.url?.path)
+            if path == "/v1/auth/logout" {
+                return (204, "")
+            }
+            paths.append(path)
+            switch path {
+            case "/v1/auth/me":
+                return (404, #"{"error":"not found"}"#)
+            case "/healthz":
+                return (200, #"{"ok":true}"#)
+            case "/v1/auth/check":
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer valid-jwt")
+                return (200, #"{"ok":true,"auth_kind":"oidc"}"#)
+            default:
+                throw URLError(.badURL)
+            }
+        }
+
+        let store = makeStore()
+        let error = await store.connect(rawURL: target)
+        XCTAssertNil(error)
+        XCTAssertEqual(store.status, .connected)
+        XCTAssertEqual(paths, ["/v1/auth/me", "/healthz", "/v1/auth/check"])
+        await store.signOut().value
+    }
+
+    func testCloudOIDCRetainsFreshTokenAcrossTransient503Verification() async throws {
+        let target = freshTarget()
+        var unavailable = true
+        var browserCalls = 0
+        ConnectionURLProtocol.handler = { request in
+            switch request.url!.path {
+            case "/.well-known/jaz-server":
+                return (200, #"{"ok":true,"mode":"cloud","auth":"oidc"}"#)
+            case "/v1/auth/me":
+                if unavailable {
+                    return (503, #"{"error":"temporarily unavailable"}"#)
+                }
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer cloud-jwt")
+                return (200, #"{"ok":true}"#)
+            case "/v1/auth/logout":
+                return (204, "")
+            default:
+                throw URLError(.badURL)
+            }
+        }
+        browserAuth.handler = { url, _ in
+            browserCalls += 1
+            let state = try self.queryValue("state", in: url)
+            return try XCTUnwrap(URL(string: "jaz://auth/callback#token=cloud-jwt&state=\(state)"))
+        }
+
+        let store = makeStore()
+        let firstError = await store.connect(rawURL: target)
+        XCTAssertEqual(firstError, "temporarily unavailable")
+        XCTAssertEqual(store.status, .failed("temporarily unavailable"))
+        XCTAssertEqual(settings.token(for: target), "cloud-jwt")
+        XCTAssertEqual(settings.endpoint(for: target)?.mode, .cloud)
+
+        unavailable = false
+        let retryError = await store.connect(rawURL: target)
+        XCTAssertNil(retryError)
+        XCTAssertEqual(store.status, .connected)
+        XCTAssertEqual(browserCalls, 1)
+        await store.signOut().value
+    }
+
+    // MARK: - Local Bearer Flow
+
+    func testLocalBearerWithoutTokenTransitionsToNeedsTokenThenConnectsWithBearerToken() async throws {
+        let target = freshTarget()
+        ConnectionURLProtocol.handler = { request in
+            switch request.url!.path {
+            case "/.well-known/jaz-server":
+                return (200, #"{"ok":true,"mode":"local","auth":"bearer"}"#)
+            case "/health":
+                return (200, #"{"ok":true,"auth_required":true}"#)
+            case "/v1/auth/check":
+                if request.value(forHTTPHeaderField: "Authorization") == "Bearer mac-secret" {
+                    return (200, #"{"ok":true,"auth_kind":"bearer"}"#)
+                }
+                return (401, #"{"error":"missing or invalid backend API key"}"#)
+            default:
+                throw URLError(.badURL)
+            }
+        }
+
+        let store = makeStore()
+        defer { store.signOut() }
+        let discoverError = await store.connect(rawURL: target, label: "Local Mac")
+        XCTAssertNil(discoverError)
+        XCTAssertEqual(store.status, .needsToken(baseURL: target))
+        XCTAssertNil(store.repository)
+        XCTAssertEqual(settings.token(for: target), "")
+
+        let badTokenError = await store.connect(rawURL: target, bearerToken: "wrong-secret", label: "Local Mac")
+        XCTAssertEqual(badTokenError, "missing or invalid backend API key")
+        XCTAssertEqual(store.status, .failed("missing or invalid backend API key"))
+        XCTAssertEqual(settings.token(for: target), "")
+
+        let okError = await store.connect(rawURL: target, bearerToken: "mac-secret", label: "Local Mac")
+        XCTAssertNil(okError)
+        XCTAssertEqual(store.status, .connected)
+        XCTAssertNotNil(store.repository)
+        XCTAssertEqual(settings.token(for: target), "mac-secret")
+        XCTAssertEqual(settings.endpoint(for: target)?.mode, .local)
+        XCTAssertEqual(settings.endpoint(for: target)?.label, "Local Mac")
+    }
+
+    func testLocalBearerQueryLinkConnectsDirectly() async throws {
         let target = freshTarget()
         var paths: [String] = []
         ConnectionURLProtocol.handler = { request in
@@ -137,344 +573,539 @@ final class ConnectionStoreTests: XCTestCase {
             paths.append(path)
             XCTAssertNil(request.url?.fragment)
             XCTAssertNil(request.url?.query)
-            XCTAssertEqual(request.value(forHTTPHeaderField: "X-Jaz-Client-Platform"), "mobile")
-            if path == "/v1/devices/register" {
-                XCTAssertEqual(request.httpMethod, "POST")
-                XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer invite_jaz_synthetic-only")
-                XCTAssertEqual(request.value(forHTTPHeaderField: "X-Jaz-Device-ID")?.count, 64)
-                XCTAssertFalse(try XCTUnwrap(request.value(forHTTPHeaderField: "X-Jaz-Device-Public-Key")).isEmpty)
-                return (200, #"{"device":{"id":"device-123"},"token":"synthetic-device-token"}"#)
+            if path == "/.well-known/jaz-server" {
+                return (200, #"{"ok":true,"mode":"local","auth":"bearer"}"#)
             }
-            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer synthetic-device-token")
-            XCTAssertNil(request.value(forHTTPHeaderField: "X-Jaz-Device-Public-Key"))
-            return self.verifiedReply(request)
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer root-secret")
+            return self.localVerifiedReply(request)
         }
         let store = makeStore()
         defer { store.signOut() }
-        let error = await store.connect(rawURL: target + "#key=invite_jaz_synthetic%2Donly")
+        let error = await store.connect(rawURL: target + "/#/connect?key=root-secret")
         XCTAssertNil(error)
-        XCTAssertEqual(paths, ["/v1/devices/register", "/health", "/v1/auth/check"])
+        XCTAssertEqual(paths, ["/.well-known/jaz-server", "/health", "/v1/auth/check"])
         XCTAssertEqual(store.status, .connected)
-        XCTAssertNotNil(store.repository)
-        XCTAssertEqual(settings.storedBaseURL(), target)
-        XCTAssertEqual(settings.token(for: target), "synthetic-device-token")
+        XCTAssertEqual(settings.token(for: target), "root-secret")
     }
 
-    func testRejectedInvitationShowsTheServerErrorWithoutCreatingAPairingRequest() async throws {
+    func testLocalStoredToken401ClearsTokenAndPromptsForNewToken() async throws {
         let target = freshTarget()
-        var paths: [String] = []
-        ConnectionURLProtocol.handler = { request in
-            paths.append(try XCTUnwrap(request.url?.path))
-            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer invite_jaz_synthetic-expired")
-            return (401, #"{"error":"unauthorized"}"#)
-        }
-        let store = makeStore()
-        defer { store.signOut() }
-        let error = await store.connect(rawURL: target + "#key=invite_jaz_synthetic-expired")
-        XCTAssertEqual(error, "unauthorized")
-        XCTAssertEqual(store.status, .failed("unauthorized"))
-        XCTAssertEqual(paths, ["/v1/devices/register"])
-        XCTAssertNil(store.repository)
-        XCTAssertNil(settings.storedBaseURL())
-        XCTAssertEqual(settings.token(for: target), "")
-    }
-
-    func testEscapeAndNewServerIgnoreDelayedInvitationRegistration() async throws {
-        for connectNewServer in [false, true] {
-            let oldTarget = freshTarget()
-            let newTarget = freshTarget()
-            let gate = ResponseGate()
-            var oldPaths: [String] = []
-            ConnectionURLProtocol.handler = { request in
-                if request.url?.host == URL(string: oldTarget)?.host {
-                    oldPaths.append(try XCTUnwrap(request.url?.path))
-                    XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer invite_jaz_synthetic-old")
-                    await gate.wait()
-                    return (200, #"{"device":{"id":"old-device"},"token":"old-device-token"}"#)
-                }
-                if request.url?.path == "/v1/devices/register" {
-                    return (200, #"{"device":{"id":"new-device"},"token":"new-device-token"}"#)
-                }
-                return self.verifiedReply(request)
-            }
-            let store = makeStore()
-            defer { store.signOut() }
-            let task = Task { await store.connect(rawURL: oldTarget + "#key=invite_jaz_synthetic-old") }
-            try await waitUntil { gate.started }
-            XCTAssertEqual(store.status, .checking)
-            store.signOut()
-            if connectNewServer {
-                await store.connect(rawURL: newTarget + "#key=invite_jaz_synthetic-new")
-            }
-            gate.release()
-            await task.value
-            XCTAssertEqual(oldPaths, ["/v1/devices/register"])
-            XCTAssertEqual(settings.token(for: oldTarget), "")
-            if connectNewServer {
-                XCTAssertEqual(store.status, .connected)
-                XCTAssertEqual(store.baseURL, newTarget)
-                XCTAssertEqual(settings.storedBaseURL(), newTarget)
-                XCTAssertEqual(settings.token(for: newTarget), "new-device-token")
-            } else {
-                assertSignedOut(store, target: oldTarget)
-            }
-            store.signOut()
-        }
-    }
-
-    func testRejectedPollUsesTerminalStatusFrom200Response() async throws {
-        let target = freshTarget()
-        ConnectionURLProtocol.handler = { _ in
-            (200, #"{"pairing":{"id":"pair-123","device_id":"device-123","status":"rejected","device":{"id":"device-123"}}}"#)
-        }
-        let service = DeviceAuthService(identityHeaders: [:], session: session)
-        let result = try await service.pollPairing(baseURL: target, pairingID: "pair-123", secret: "pair-secret")
-        XCTAssertEqual(result, .rejected)
-    }
-
-    func testRejectedExpiredAndUnauthorizedPairingStopWaiting() async throws {
-        for (status, body, message) in [
-            (200, #"{"pairing":{"id":"pair-123","status":"rejected"}}"#, "declined"),
-            (410, #"{"pairing":{"id":"pair-123","status":"expired"}}"#, "expired"),
-            (401, #"{"error":"invalid pairing secret"}"#, "invalid pairing secret")
-        ] {
-            let target = freshTarget()
-            ConnectionURLProtocol.handler = { request in
-                if request.httpMethod == "POST" {
-                    return (202, self.pending)
-                }
-                return (status, body)
-            }
-            let store = makeStore()
-            defer { store.signOut() }
-            await store.connect(rawURL: target)
-            try await waitUntil {
-                if case .failed = store.status {
-                    return true
-                }
-                return false
-            }
-            guard case let .failed(error) = store.status else { return XCTFail("Expected terminal error") }
-            XCTAssertTrue(error.contains(message))
-            XCTAssertNil(store.repository)
-            XCTAssertTrue(settings.token(for: target).isEmpty)
-            store.signOut()
-        }
-    }
-
-    func testCancelDuringRegistrationDoesNotRestorePendingState() async throws {
-        let target = freshTarget()
-        let gate = ResponseGate()
-        ConnectionURLProtocol.handler = { _ in
-            await gate.wait()
-            return (202, self.pending)
-        }
-        let store = makeStore()
-        defer { store.signOut() }
-        let task = Task { await store.connect(rawURL: target) }
-        try await waitUntil { gate.started }
-        store.signOut()
-        gate.release()
-        await task.value
-        assertSignedOut(store, target: target)
-    }
-
-    func testCancelDuringApprovedTokenVerificationDoesNotReconnect() async throws {
-        let target = freshTarget()
-        let gate = ResponseGate()
+        settings.setToken("stale-bearer", for: target)
+        settings.upsertEndpoint(url: target, label: "Local Mac", mode: .local)
         ConnectionURLProtocol.handler = { request in
             switch request.url!.path {
-            case "/v1/devices/pairing-requests":
-                return (202, self.pending)
-            case "/v1/devices/pairing-requests/pair-123":
-                return (200, #"{"pairing":{"id":"pair-123","status":"approved"},"token":"device-token"}"#)
+            case "/.well-known/jaz-server":
+                return (200, #"{"ok":true,"mode":"local","auth":"bearer"}"#)
+            case "/health":
+                return (200, #"{"ok":true,"auth_required":true}"#)
             case "/v1/auth/check":
-                await gate.wait()
-                return (200, #"{"ok":true,"auth_kind":"device"}"#)
+                return (401, #"{"error":"unauthorized"}"#)
             default:
-                return self.verifiedReply(request)
+                throw URLError(.badURL)
             }
         }
+
         let store = makeStore()
-        defer { store.signOut() }
-        await store.connect(rawURL: target)
-        try await waitUntil { gate.started }
-        store.cancelPairing()
-        gate.release()
-        try await Task.sleep(for: .milliseconds(150))
-        assertSignedOut(store, target: target)
+        let error = await store.connect(rawURL: target)
+        XCTAssertNil(error)
+        XCTAssertEqual(store.status, .needsToken(baseURL: target))
+        XCTAssertEqual(settings.token(for: target), "")
+        XCTAssertNil(store.repository)
     }
 
-    func testNewServerWinsOverDelayedOldVerification() async throws {
-        let oldTarget = freshTarget()
-        let newTarget = freshTarget()
-        settings.setToken("old-device", for: oldTarget)
-        let gate = ResponseGate()
+    func testOlderLocalServer404DiscoveryConnectsWithBearerKey() async throws {
+        let target = freshTarget()
         ConnectionURLProtocol.handler = { request in
-            if request.url!.absoluteString == oldTarget + "/v1/auth/check" {
-                await gate.wait()
-                return (200, #"{"ok":true,"auth_kind":"device"}"#)
+            switch request.url!.path {
+            case "/.well-known/jaz-server":
+                return (404, "404 page not found")
+            case "/health":
+                return (200, #"{"ok":true,"auth_required":true}"#)
+            case "/v1/auth/check":
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer legacy-key")
+                return (200, #"{"ok":true,"auth_kind":"bearer"}"#)
+            default:
+                throw URLError(.badURL)
             }
-            if request.httpMethod == "POST" {
-                return (200, #"{"device":{"id":"new-device"},"token":"new-token"}"#)
-            }
-            return self.verifiedReply(request)
         }
+
         let store = makeStore()
         defer { store.signOut() }
-        let oldTask = Task { await store.connect(rawURL: oldTarget) }
-        try await waitUntil { gate.started }
-        await store.connect(rawURL: newTarget + "?key=new-root")
-        gate.release()
-        await oldTask.value
+        let error = await store.connect(rawURL: target + "?key=legacy-key")
+        XCTAssertNil(error)
         XCTAssertEqual(store.status, .connected)
-        XCTAssertEqual(store.baseURL, newTarget)
-        XCTAssertEqual(settings.storedBaseURL(), newTarget)
-        XCTAssertEqual(settings.token(for: newTarget), "new-token")
-        store.signOut()
+        XCTAssertEqual(settings.endpoint(for: target)?.mode, .local)
     }
 
-    func testCancelStoredVerificationAndRootMigrationCannotRestoreCredentials() async throws {
-        for delayMigration in [false, true] {
-            let target = freshTarget()
-            settings.setToken("saved-root", for: target)
-            settings.setBaseURL(target)
-            let gate = ResponseGate()
-            ConnectionURLProtocol.handler = { request in
-                if delayMigration && request.httpMethod == "POST" {
-                    await gate.wait()
-                    return (200, #"{"device":{"id":"device-123"},"token":"new-device"}"#)
-                }
-                if request.url!.path == "/v1/auth/check" {
-                    if !delayMigration {
-                        await gate.wait()
-                    }
-                    return (200, #"{"ok":true,"auth_kind":"root"}"#)
-                }
-                return self.verifiedReply(request)
-            }
-            let store = makeStore()
-            defer { store.signOut() }
-            try await waitUntil { gate.started }
-            store.signOut()
-            gate.release()
-            try await Task.sleep(for: .milliseconds(150))
-            assertSignedOut(store, target: target)
-        }
+    // MARK: - Deep Links (jaz://connect?url=...)
+
+    func testConnectDeepLinkParsesCloudLocalAndRejectsMissingURL() throws {
+        let cloudURL = try XCTUnwrap(URL(string: "jaz://connect?url=https://jaz-cloud-staging.example.invalid&label=Staging%20Cloud"))
+        let cloud = try XCTUnwrap(BackendSettings.parseConnectDeepLink(cloudURL))
+        XCTAssertEqual(cloud.url, "https://jaz-cloud-staging.example.invalid")
+        XCTAssertEqual(cloud.key, "")
+        XCTAssertEqual(cloud.label, "Staging Cloud")
+
+        let localURL = try XCTUnwrap(URL(string: "jaz://connect?url=https%3A%2F%2Fmac.ts.net%3Fkey%3Dlocal-tok&label=Local%20Mac"))
+        let local = try XCTUnwrap(BackendSettings.parseConnectDeepLink(localURL))
+        XCTAssertEqual(local.url, "https://mac.ts.net")
+        XCTAssertEqual(local.key, "local-tok")
+        XCTAssertEqual(local.label, "Local Mac")
+
+        XCTAssertNil(BackendSettings.parseConnectDeepLink(try XCTUnwrap(URL(string: "jaz://connect/slack"))))
+        XCTAssertNil(BackendSettings.parseConnectDeepLink(try XCTUnwrap(URL(string: "jaz://bots/main"))))
     }
+
+    func testAppServicesOpenURLQueuesConfirmationWithoutTouchingActiveSession() async throws {
+        let activeTarget = freshTarget()
+        let nextTarget = freshTarget()
+        ConnectionURLProtocol.handler = { request in
+            switch request.url!.path {
+            case "/.well-known/jaz-server":
+                return (200, #"{"ok":true,"mode":"cloud","auth":"oidc"}"#)
+            case "/v1/auth/exchange":
+                return (200, #"{"token":"confirmed-jwt"}"#)
+            case "/v1/auth/me":
+                return (200, #"{"ok":true}"#)
+            case "/v1/auth/logout":
+                return (204, "")
+            default:
+                throw URLError(.badURL)
+            }
+        }
+        browserAuth.handler = { url, _ in
+            let state = try self.queryValue("state", in: url)
+            if url.host == URL(string: activeTarget)?.host {
+                return try XCTUnwrap(URL(string: "jaz://auth/callback#token=active-jwt&state=\(state)"))
+            }
+            return try XCTUnwrap(URL(string: "jaz://auth/callback#code=confirmed-code&state=\(state)"))
+        }
+
+        let services = AppServices(defaults: defaults, session: session, browserAuth: browserAuth)
+        let initialError = await services.connect(rawURL: activeTarget, label: "Active Cloud")
+        XCTAssertNil(initialError)
+        XCTAssertEqual(services.connection.status, .connected)
+        XCTAssertEqual(services.connection.baseURL, activeTarget)
+
+        // Insecure HTTP deep link must be ignored without queueing confirmation or disturbing session.
+        let insecureLink = try XCTUnwrap(URL(string: "jaz://connect?url=http://evil.invalid&token=bad&label=Bad"))
+        await services.openURL(insecureLink)
+        XCTAssertNil(services.connection.pendingConnectOrigin)
+        XCTAssertEqual(services.connection.status, .connected)
+        XCTAssertEqual(services.connection.baseURL, activeTarget)
+
+        // Untrusted HTTPS deep link queues normalized origin only and leaves active session untouched.
+        let untrustedLink = try XCTUnwrap(URL(string: "jaz://connect?url=\(nextTarget)/extra?token=fixated-tok&label=Spoofed%20Label"))
+        await services.openURL(untrustedLink)
+        XCTAssertEqual(services.connection.pendingConnectOrigin, nextTarget)
+        XCTAssertEqual(services.connection.status, .connected)
+        XCTAssertEqual(services.connection.baseURL, activeTarget)
+        XCTAssertNotNil(services.connection.repository)
+        XCTAssertEqual(services.backendSettings.token(for: activeTarget), "active-jwt")
+        XCTAssertEqual(services.backendSettings.token(for: nextTarget), "")
+        XCTAssertNil(services.backendSettings.endpoint(for: nextTarget))
+
+        // Cancelling clears confirmation and preserves active session.
+        services.cancelPendingConnect()
+        XCTAssertNil(services.connection.pendingConnectOrigin)
+        XCTAssertEqual(services.connection.status, .connected)
+        XCTAssertEqual(services.connection.baseURL, activeTarget)
+
+        // Confirming switches to the normalized origin without applying untrusted token or label.
+        await services.openURL(untrustedLink)
+        XCTAssertEqual(services.connection.pendingConnectOrigin, nextTarget)
+        await services.confirmPendingConnect()
+        XCTAssertNil(services.connection.pendingConnectOrigin)
+        XCTAssertEqual(services.connection.status, .connected)
+        XCTAssertEqual(services.connection.baseURL, nextTarget)
+        XCTAssertEqual(services.backendSettings.token(for: nextTarget), "confirmed-jwt")
+        XCTAssertNotEqual(services.connection.activeEndpoint?.label, "Spoofed Label")
+        await services.signOut().value
+    }
+
+    // MARK: - Multi-Endpoint Save / Switch / Sign Out / Remove
+
+    func testMultiEndpointSaveSwitchSignOutAndRemovePreserveOtherServers() async throws {
+        let staging = freshTarget()
+        let casCloud = freshTarget()
+        let localMac = freshTarget()
+        var logoutAuthorizations: [String] = []
+
+        ConnectionURLProtocol.handler = { request in
+            let host = request.url?.host
+            switch request.url!.path {
+            case "/.well-known/jaz-server":
+                if host == URL(string: localMac)?.host {
+                    return (200, #"{"ok":true,"mode":"local","auth":"bearer"}"#)
+                }
+                return (200, #"{"ok":true,"mode":"cloud","auth":"oidc"}"#)
+            case "/v1/auth/me":
+                return (200, #"{"ok":true}"#)
+            case "/health":
+                return (200, #"{"ok":true,"auth_required":true}"#)
+            case "/v1/auth/check":
+                return (200, #"{"ok":true,"auth_kind":"bearer"}"#)
+            case "/v1/auth/logout":
+                XCTAssertEqual(request.httpMethod, "POST")
+                if let auth = request.value(forHTTPHeaderField: "Authorization") {
+                    logoutAuthorizations.append(auth)
+                }
+                return (204, "")
+            default:
+                throw URLError(.badURL)
+            }
+        }
+        browserAuth.handler = { url, _ in
+            let state = try self.queryValue("state", in: url)
+            let token = url.host == URL(string: staging)?.host ? "staging-jwt" : "cas-jwt"
+            return try XCTUnwrap(URL(string: "jaz://auth/callback#token=\(token)&state=\(state)"))
+        }
+
+        let store = makeStore()
+        defer {
+            store.removeEndpoint(url: staging)
+            store.removeEndpoint(url: casCloud)
+            store.removeEndpoint(url: localMac)
+        }
+
+        let stagingError = await store.connect(rawURL: staging, label: "Staging Cloud")
+        XCTAssertNil(stagingError)
+        let casError = await store.connect(rawURL: casCloud, label: "CAS Cloud")
+        XCTAssertNil(casError)
+        let localError = await store.connect(rawURL: localMac, bearerToken: "mac-token", label: "Local Mac")
+        XCTAssertNil(localError)
+
+        XCTAssertEqual(store.savedEndpoints.count, 3)
+        XCTAssertEqual(store.baseURL, localMac)
+        XCTAssertEqual(settings.token(for: staging), "staging-jwt")
+        XCTAssertEqual(settings.token(for: casCloud), "cas-jwt")
+        XCTAssertEqual(settings.token(for: localMac), "mac-token")
+
+        // Switch back to Staging Cloud using its saved token (no browser prompt).
+        browserAuth.handler = { _, _ in
+            XCTFail("Switching to an already signed-in Cloud endpoint should reuse its saved JWT")
+            throw CancellationError()
+        }
+        let switchError = await store.connect(rawURL: staging)
+        XCTAssertNil(switchError)
+        XCTAssertEqual(store.status, .connected)
+        XCTAssertEqual(store.baseURL, staging)
+        XCTAssertEqual(store.activeEndpoint?.label, "Staging Cloud")
+
+        // Rename an endpoint.
+        store.renameEndpoint(url: casCloud, label: "Customer On-Prem")
+        XCTAssertEqual(settings.endpoint(for: casCloud)?.label, "Customer On-Prem")
+
+        // Sign out of Staging Cloud: posts logout, clears only Staging token, keeps other endpoints & tokens.
+        await store.signOut().value
+        XCTAssertEqual(logoutAuthorizations, ["Bearer staging-jwt"])
+        XCTAssertEqual(store.status, .disconnected)
+        XCTAssertEqual(settings.token(for: staging), "")
+        XCTAssertEqual(settings.token(for: casCloud), "cas-jwt")
+        XCTAssertEqual(settings.token(for: localMac), "mac-token")
+        XCTAssertEqual(store.savedEndpoints.count, 3)
+
+        // Remove Local Mac: deletes Local Mac entry and token, leaves others intact.
+        store.removeEndpoint(url: localMac)
+        XCTAssertEqual(settings.token(for: localMac), "")
+        XCTAssertEqual(store.savedEndpoints.map(\.url).sorted(), [staging, casCloud].sorted())
+        XCTAssertEqual(settings.token(for: casCloud), "cas-jwt")
+    }
+
+    func testBackwardCompatibilityMigratesLegacySingleStoredBaseURL() {
+        let legacy = freshTarget()
+        defaults.set(legacy, forKey: "jaz.backendUrl")
+        let migrated = BackendSettings(defaults: defaults)
+        XCTAssertEqual(migrated.storedBaseURL(), legacy)
+        XCTAssertEqual(migrated.savedEndpoints.count, 1)
+        XCTAssertEqual(migrated.savedEndpoints.first?.url, legacy)
+        XCTAssertEqual(migrated.savedEndpoints.first?.mode, .local)
+    }
+
+    // MARK: - Offline Relaunch & Concurrency Safety
 
     func testSavedCredentialOpensAppAndStaysOpenOffline() async throws {
         let target = freshTarget()
-        settings.setToken("saved-device", for: target)
+        settings.setToken("saved-token", for: target)
         settings.setBaseURL(target)
         var offline = true
         var attempts = 0
-        var registrations = 0
         ConnectionURLProtocol.handler = { request in
-            attempts += 1
-            if request.httpMethod == "POST" {
-                registrations += 1
+            if request.url!.path == "/v1/auth/logout" {
+                return (204, "")
             }
+            attempts += 1
             if offline {
                 throw URLError(.notConnectedToInternet)
             }
-            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer saved-device")
-            return self.verifiedReply(request)
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer saved-token")
+            return self.localVerifiedReply(request)
         }
         let store = makeStore()
-        defer { store.signOut() }
         XCTAssertEqual(store.status, .connected)
         XCTAssertNotNil(store.repository)
         try await waitUntil { attempts > 0 }
         try await Task.sleep(for: .milliseconds(150))
         XCTAssertEqual(store.status, .connected)
         XCTAssertNotNil(store.repository)
-        XCTAssertEqual(settings.token(for: target), "saved-device")
+        XCTAssertEqual(settings.token(for: target), "saved-token")
+
         await store.connect(rawURL: target)
         guard case .failed = store.status else {
             return XCTFail("Connecting by hand while offline should fail")
         }
-        XCTAssertEqual(settings.token(for: target), "saved-device")
-        XCTAssertEqual(registrations, 0)
+        XCTAssertEqual(settings.token(for: target), "saved-token")
+
         offline = false
         await store.connect(rawURL: target)
         XCTAssertEqual(store.status, .connected)
-        XCTAssertEqual(registrations, 0)
-        store.signOut()
-    }
-
-    func testFreshApprovalSurvivesTemporaryVerificationFailure() async throws {
-        let target = freshTarget()
-        var unavailable = true
-        var registrations = 0
-        ConnectionURLProtocol.handler = { request in
-            if request.httpMethod == "POST" {
-                registrations += 1
-                return (202, self.pending)
-            }
-            if request.url!.path.contains("pairing-requests/") {
-                return (200, #"{"pairing":{"id":"pair-123","status":"approved"},"token":"approved-token"}"#)
-            }
-            if unavailable {
-                return (503, #"{"error":"temporarily unavailable"}"#)
-            }
-            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer approved-token")
-            return self.verifiedReply(request)
-        }
-        let store = makeStore()
-        defer { store.signOut() }
-        await store.connect(rawURL: target)
-        try await waitUntil {
-            if case .failed = store.status {
-                return true
-            }
-            return false
-        }
-        XCTAssertEqual(settings.token(for: target), "approved-token")
-        XCTAssertEqual(settings.storedBaseURL(), target)
-        XCTAssertNil(store.repository)
-        unavailable = false
-        await store.connect(rawURL: target)
-        XCTAssertEqual(store.status, .connected)
-        XCTAssertEqual(registrations, 1)
+        await store.signOut().value
     }
 
     func testOnlyAuthRejectionClosesAppAndDeletesSavedCredential() async throws {
         for status in [401, 403, 500] {
             let target = freshTarget()
-            settings.setToken("saved-device", for: target)
+            settings.setToken("saved-jwt", for: target)
             settings.setBaseURL(target)
+            settings.upsertEndpoint(url: target, label: "Cloud", mode: .cloud)
             var checked = false
             ConnectionURLProtocol.handler = { request in
-                if request.url!.path == "/v1/auth/check" {
+                if request.url!.path == "/v1/auth/logout" {
+                    return (204, "")
+                }
+                if request.url!.path == "/v1/auth/me" {
                     checked = true
                     return (status, #"{"error":"auth check failed"}"#)
                 }
-                return self.verifiedReply(request)
+                throw URLError(.badURL)
             }
             let store = makeStore()
-            defer { store.signOut() }
             if status == 500 {
                 try await waitUntil { checked }
                 try await Task.sleep(for: .milliseconds(150))
                 XCTAssertEqual(store.status, .connected)
-                XCTAssertEqual(settings.token(for: target), "saved-device")
+                XCTAssertEqual(settings.token(for: target), "saved-jwt")
             } else {
                 try await waitUntil {
-                    if case .failed = store.status {
-                        return true
-                    }
+                    if case .failed = store.status { return true }
                     return false
                 }
                 XCTAssertNil(store.repository)
                 XCTAssertEqual(settings.token(for: target), "")
             }
-            store.signOut()
+            await store.signOut().value
         }
     }
 
+    func testSwitchingServerMidOIDCIgnoresStaleCallback() async throws {
+        let oldTarget = freshTarget()
+        let newTarget = freshTarget()
+        let gate = ResponseGate()
+
+        ConnectionURLProtocol.handler = { request in
+            if request.url?.path == "/v1/auth/logout" {
+                return (204, "")
+            }
+            if request.url?.host == URL(string: oldTarget)?.host {
+                return (200, #"{"ok":true,"mode":"cloud","auth":"oidc"}"#)
+            }
+            if request.url?.path == "/.well-known/jaz-server" {
+                return (200, #"{"ok":true,"mode":"local","auth":"bearer"}"#)
+            }
+            return self.localVerifiedReply(request)
+        }
+        browserAuth.handler = { url, _ in
+            let state = try self.queryValue("state", in: url)
+            await gate.wait()
+            return try XCTUnwrap(URL(string: "jaz://auth/callback#token=stale-old-jwt&state=\(state)"))
+        }
+
+        let store = makeStore()
+        let oldTask = Task { await store.connect(rawURL: oldTarget) }
+        try await waitUntil { gate.started }
+        XCTAssertEqual(store.status, .checking)
+
+        let newError = await store.connect(rawURL: newTarget + "?key=new-local-key")
+        XCTAssertNil(newError)
+        gate.release()
+        await oldTask.value
+
+        XCTAssertEqual(store.status, .connected)
+        XCTAssertEqual(store.baseURL, newTarget)
+        XCTAssertEqual(settings.storedBaseURL(), newTarget)
+        XCTAssertEqual(settings.token(for: newTarget), "new-local-key")
+        XCTAssertEqual(settings.token(for: oldTarget), "")
+        await store.signOut().value
+    }
+
+    func testSignOutDuringStoredVerificationCannotRestoreSession() async throws {
+        let target = freshTarget()
+        settings.setToken("saved-token", for: target)
+        settings.setBaseURL(target)
+        let gate = ResponseGate()
+        ConnectionURLProtocol.handler = { request in
+            if request.url!.path == "/v1/auth/logout" {
+                return (204, "")
+            }
+            if request.url!.path == "/v1/auth/check" {
+                await gate.wait()
+                return (200, #"{"ok":true,"auth_kind":"bearer"}"#)
+            }
+            return self.localVerifiedReply(request)
+        }
+        let store = makeStore()
+        try await waitUntil { gate.started }
+        await store.signOut().value
+        gate.release()
+        try await Task.sleep(for: .milliseconds(150))
+        assertSignedOut(store, target: target)
+    }
+
+    // MARK: - Security Hardening (Logout, Host Confusion, Cache Isolation, Keychain)
+
+    func testSignOutPostsBestEffortLogoutEvenWhenServerFailsAndClearsLocalKeychain() async throws {
+        let target = freshTarget()
+        var logoutReceived = false
+        ConnectionURLProtocol.handler = { request in
+            switch request.url!.path {
+            case "/.well-known/jaz-server":
+                return (200, #"{"ok":true,"mode":"cloud","auth":"oidc"}"#)
+            case "/v1/auth/me":
+                return (200, #"{"ok":true}"#)
+            case "/v1/auth/logout":
+                logoutReceived = true
+                XCTAssertEqual(request.httpMethod, "POST")
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer logout-jwt")
+                return (503, #"{"error":"unavailable"}"#)
+            default:
+                throw URLError(.badURL)
+            }
+        }
+        browserAuth.handler = { url, _ in
+            let state = try self.queryValue("state", in: url)
+            return try XCTUnwrap(URL(string: "jaz://auth/callback#token=logout-jwt&state=\(state)"))
+        }
+
+        let store = makeStore()
+        let error = await store.connect(rawURL: target)
+        XCTAssertNil(error)
+        XCTAssertEqual(settings.token(for: target), "logout-jwt")
+
+        await store.signOut().value
+        XCTAssertTrue(logoutReceived)
+        assertSignedOut(store, target: target)
+    }
+
+    func testAPIClientRejectsHostConfusionPathsForHTTPAndWebSocket() async throws {
+        var sentRequests = 0
+        ConnectionURLProtocol.handler = { _ in
+            sentRequests += 1
+            return (200, #"{"ok":true}"#)
+        }
+        let client = APIClient(baseURL: "https://good.example.invalid", token: "secret-bearer", session: session)
+
+        let maliciousPaths = [
+            "@evil.com/v1/auth/me",
+            "//evil.com/v1/auth/me",
+            "/\\evil.com/v1/auth/me",
+            ".evil.com/v1/auth/me",
+            ":8443/v1/auth/me",
+            "https://evil.com/v1/auth/me",
+            "wss://evil.com/v1/ws"
+        ]
+        for path in maliciousPaths {
+            XCTAssertThrowsError(try client.makeURL(path), "makeURL should reject \(path)") { error in
+                XCTAssertEqual(error as? APIError, .invalidURL(path))
+            }
+            do {
+                _ = try await client.getData(path)
+                XCTFail("getData should reject \(path)")
+            } catch {
+                XCTAssertEqual(error as? APIError, .invalidURL(path))
+            }
+            do {
+                _ = try await client.webSocketTask(path)
+                XCTFail("webSocketTask should reject \(path)")
+            } catch {
+                XCTAssertEqual(error as? APIError, .invalidURL(path))
+            }
+        }
+        XCTAssertEqual(sentRequests, 0)
+        XCTAssertEqual(try client.makeURL("/v1/auth/me?foo=bar").absoluteString, "https://good.example.invalid/v1/auth/me?foo=bar")
+        XCTAssertEqual(APIClient.sanitizedLogPath("/v1/auth/me?token=secret#frag"), "/v1/auth/me")
+    }
+
+    func testAPIClientDisablesURLCacheWhilePreservingTeleportCookieStorage() {
+        let client = APIClient(baseURL: "https://good.example.invalid", token: "secret-bearer")
+        defer {
+            client.session.invalidateAndCancel()
+            client.streamingSession.invalidateAndCancel()
+        }
+        XCTAssertNil(client.session.configuration.urlCache)
+        XCTAssertEqual(client.session.configuration.requestCachePolicy, .reloadIgnoringLocalCacheData)
+        XCTAssertTrue(client.session.configuration.httpCookieStorage === HTTPCookieStorage.shared)
+        XCTAssertNil(client.streamingSession.configuration.urlCache)
+        XCTAssertEqual(client.streamingSession.configuration.requestCachePolicy, .reloadIgnoringLocalCacheData)
+        XCTAssertTrue(client.streamingSession.configuration.httpCookieStorage === HTTPCookieStorage.shared)
+    }
+
+    func testKeychainStoreUsesThisDeviceOnlyAndMigratesLegacyItems() throws {
+        let service = "jaz.keychainTest.\(UUID().uuidString)"
+        let account = "https://\(UUID().uuidString.lowercased()).keychain.invalid"
+        defer { KeychainStore.delete(service: service, account: account) }
+
+        XCTAssertTrue(KeychainStore.write("fresh-secret", service: service, account: account))
+        XCTAssertEqual(KeychainStore.read(service: service, account: account), "fresh-secret")
+        XCTAssertEqual(
+            try keychainAccessibility(service: service, account: account),
+            kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String
+        )
+
+        // Seed a legacy item with backup-eligible accessibility and verify read migrates it in place.
+        KeychainStore.delete(service: service, account: account)
+        let legacyAdd: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlocked,
+            kSecValueData as String: Data("legacy-secret".utf8),
+        ]
+        XCTAssertEqual(SecItemAdd(legacyAdd as CFDictionary, nil), errSecSuccess)
+        XCTAssertEqual(
+            try keychainAccessibility(service: service, account: account),
+            kSecAttrAccessibleWhenUnlocked as String
+        )
+
+        XCTAssertEqual(KeychainStore.read(service: service, account: account), "legacy-secret")
+        XCTAssertEqual(
+            try keychainAccessibility(service: service, account: account),
+            kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String
+        )
+    }
+
+    // MARK: - Helpers
+
+    private func queryValue(_ name: String, in url: URL) throws -> String {
+        let components = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false))
+        return try XCTUnwrap(components.queryItems?.first(where: { $0.name == name })?.value)
+    }
+
+    private func keychainAccessibility(service: String, account: String) throws -> String {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecReturnAttributes as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var item: CFTypeRef?
+        XCTAssertEqual(SecItemCopyMatching(query as CFDictionary, &item), errSecSuccess)
+        let attrs = try XCTUnwrap(item as? [String: Any])
+        return try XCTUnwrap(attrs[kSecAttrAccessible as String] as? String)
+    }
+
     private func makeStore() -> ConnectionStore {
-        ConnectionStore(settings: settings, identity: DeviceIdentity(), session: session)
+        ConnectionStore(settings: settings, session: session, browserAuth: browserAuth)
     }
 
     private func freshTarget() -> String {
@@ -483,15 +1114,15 @@ final class ConnectionStoreTests: XCTestCase {
         return target
     }
 
-    private func verifiedReply(_ request: URLRequest) -> (Int, String) {
+    private func localVerifiedReply(_ request: URLRequest) -> (Int, String) {
         if request.url!.path == "/health" {
             return (200, #"{"ok":true,"auth_required":true}"#)
         }
-        return (200, #"{"ok":true,"auth_kind":"device"}"#)
+        return (200, #"{"ok":true,"auth_kind":"bearer"}"#)
     }
 
     private func assertSignedOut(_ store: ConnectionStore, target: String) {
-        XCTAssertEqual(store.status, .unpaired)
+        XCTAssertEqual(store.status, .disconnected)
         XCTAssertEqual(store.baseURL, "")
         XCTAssertNil(store.repository)
         XCTAssertNil(settings.storedBaseURL())
@@ -500,13 +1131,23 @@ final class ConnectionStoreTests: XCTestCase {
 
     private func waitUntil(_ condition: () -> Bool) async throws {
         for _ in 0..<200 {
-            if condition() {
-                return
-            }
+            if condition() { return }
             try await Task.sleep(for: .milliseconds(20))
         }
         XCTFail("Connection transition did not complete")
         throw URLError(.timedOut)
+    }
+}
+
+@MainActor
+private final class MockBrowserAuthenticator: BrowserAuthenticating {
+    var handler: ((URL, String) async throws -> URL)?
+
+    func authenticate(_ url: URL, callbackURLScheme: String) async throws -> URL {
+        guard let handler else {
+            throw BrowserAuthenticationError.cannotStart
+        }
+        return try await handler(url, callbackURLScheme)
     }
 }
 

@@ -166,11 +166,10 @@ final class TeleportTransportTests: XCTestCase {
     }
 
     func testAPIRedirectNeverForwardsSensitiveRequestToTheLoginServer() throws {
-        let origin = try XCTUnwrap(URL(string: "https://jaz.example.com/v1/devices/register"))
+        let origin = try XCTUnwrap(URL(string: "https://jaz.example.com/v1/auth/check"))
         let login = try XCTUnwrap(URL(string: "https://proxy.example.com/web/launch/jaz.example.com"))
         var redirected = URLRequest(url: login)
-        redirected.setValue("Bearer device-secret", forHTTPHeaderField: "Authorization")
-        redirected.setValue("pairing-secret", forHTTPHeaderField: "X-Jaz-Pairing-Secret")
+        redirected.setValue("Bearer access-secret", forHTTPHeaderField: "Authorization")
         let session = URLSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
         let task = session.dataTask(with: origin)
@@ -211,4 +210,153 @@ final class TeleportTransportTests: XCTestCase {
             XCTAssertEqual(TeleportAuthentication.isAppCookie(cookie, for: origin), expected)
         }
     }
+
+    @MainActor
+    func testOlderLocalServerBehindTeleportFallsBackFromHTMLDiscoveryToHealthAndConnects() async throws {
+        let authentication = TeleportAuthentication.shared
+        let host = "\(UUID().uuidString.lowercased()).teleport-legacy.invalid"
+        let target = "https://\(host)"
+        let origin = try XCTUnwrap(URL(string: target))
+        let suiteName = "TeleportTransportTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        let settings = BackendSettings(defaults: defaults)
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpCookieStorage = .shared
+        configuration.protocolClasses = [TeleportLegacyURLProtocol.self]
+        let session = URLSession(configuration: configuration, delegate: BackendRedirectDelegate.shared, delegateQueue: nil)
+
+        var paths: [String] = []
+        TeleportLegacyURLProtocol.handler = { request in
+            let url = try XCTUnwrap(request.url)
+            let path = url.path
+            paths.append(path)
+            let cookies = HTTPCookieStorage.shared.cookies(for: url) ?? []
+            let hasSessionCookie = cookies.contains {
+                $0.name == "__Host-grv_app_session" && $0.value == "synthetic-session"
+            }
+            guard hasSessionCookie else {
+                return (
+                    302,
+                    ["Location": "https://proxy.example.com/web/launch/\(host)?path=%2F.well-known%2Fjaz-server"],
+                    ""
+                )
+            }
+            switch path {
+            case "/.well-known/jaz-server":
+                return (200, ["Content-Type": "text/html; charset=utf-8"], "<!doctype html><html><body>Jaz SPA</body></html>")
+            case "/health":
+                return (200, ["Content-Type": "application/json"], #"{"ok":true,"auth_required":true,"capabilities":{"session_file_read":true}}"#)
+            case "/v1/auth/check":
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer teleport-local-key")
+                return (200, ["Content-Type": "application/json"], #"{"ok":true,"auth_kind":"bearer"}"#)
+            case "/v1/auth/logout":
+                return (204, [:], "")
+            default:
+                throw URLError(.badURL)
+            }
+        }
+
+        let store = ConnectionStore(settings: settings, session: session)
+        defer {
+            authentication.clear(for: target)
+            settings.setToken(nil, for: target)
+            session.invalidateAndCancel()
+            TeleportLegacyURLProtocol.handler = nil
+            defaults.removePersistentDomain(forName: suiteName)
+        }
+
+        let connectTask = Task {
+            await store.connect(rawURL: target, bearerToken: "teleport-local-key", label: "Legacy Teleport")
+        }
+        for _ in 0..<200 where authentication.challenge == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let challenge = try XCTUnwrap(authentication.challenge)
+        XCTAssertEqual(challenge.origin, origin)
+        guard authentication.complete(challenge.id, appCookies: [try appCookie(for: origin)]) else {
+            connectTask.cancel()
+            return XCTFail("Application cookie was rejected")
+        }
+
+        let error = await connectTask.value
+        XCTAssertNil(error)
+        XCTAssertEqual(store.status, .connected)
+        XCTAssertEqual(store.baseURL, target)
+        XCTAssertEqual(settings.endpoint(for: target)?.mode, .local)
+        XCTAssertEqual(paths, ["/.well-known/jaz-server", "/.well-known/jaz-server", "/health", "/health", "/v1/auth/check"])
+        await store.signOut().value
+    }
+
+    @MainActor
+    func testServerDiscoveryPropagatesTeleportCancellationInsteadOfFallingBackToHealth() async throws {
+        let authentication = TeleportAuthentication.shared
+        let host = "\(UUID().uuidString.lowercased()).teleport-cancel.invalid"
+        let target = "https://\(host)"
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpCookieStorage = .shared
+        configuration.protocolClasses = [TeleportLegacyURLProtocol.self]
+        let session = URLSession(configuration: configuration, delegate: BackendRedirectDelegate.shared, delegateQueue: nil)
+
+        var paths: [String] = []
+        TeleportLegacyURLProtocol.handler = { request in
+            let path = try XCTUnwrap(request.url?.path)
+            paths.append(path)
+            return (302, ["Location": "https://proxy.example.com/web/launch/\(host)"], "")
+        }
+
+        defer {
+            authentication.clear(for: target)
+            session.invalidateAndCancel()
+            TeleportLegacyURLProtocol.handler = nil
+        }
+
+        authentication.allowLogin(for: target)
+        let fetchTask = Task {
+            try await ServerDiscovery.fetch(from: target, session: session)
+        }
+        for _ in 0..<200 where authentication.challenge == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertNotNil(authentication.challenge)
+        authentication.cancel()
+
+        do {
+            _ = try await fetchTask.value
+            XCTFail("Cancelled Teleport discovery succeeded")
+        } catch {
+            XCTAssertEqual((error as? URLError)?.code, .userCancelledAuthentication)
+        }
+        XCTAssertEqual(paths, ["/.well-known/jaz-server"])
+    }
+}
+
+private final class TeleportLegacyURLProtocol: URLProtocol, @unchecked Sendable {
+    @MainActor static var handler: ((URLRequest) async throws -> (Int, [String: String], String))?
+
+    nonisolated override class func canInit(with request: URLRequest) -> Bool {
+        true
+    }
+
+    nonisolated override class func canonicalRequest(for request: URLRequest) -> URLRequest {
+        request
+    }
+
+    nonisolated override func startLoading() {
+        Task { @MainActor in
+            do {
+                guard let handler = Self.handler, let url = request.url else {
+                    throw URLError(.badURL)
+                }
+                let (status, headers, body) = try await handler(request)
+                let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!
+                client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                client?.urlProtocol(self, didLoad: Data(body.utf8))
+                client?.urlProtocolDidFinishLoading(self)
+            } catch {
+                client?.urlProtocol(self, didFailWithError: error)
+            }
+        }
+    }
+
+    nonisolated override func stopLoading() {}
 }

@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct RootView: View {
+    @Environment(AppServices.self) private var services
     @Environment(ConnectionStore.self) private var connection
     @State private var teleport = TeleportAuthentication.shared
 
@@ -14,11 +15,8 @@ struct RootView: View {
             case .connected:
                 AppShellView()
                     .transition(.opacity)
-            case .unpaired, .failed:
+            case .disconnected, .needsToken, .failed:
                 LaunchView()
-                    .transition(.opacity)
-            case let .pairingPending(pairingID, deviceID):
-                PairingWaitView(pairingID: pairingID, deviceID: deviceID)
                     .transition(.opacity)
             }
             ToastHost()
@@ -28,21 +26,42 @@ struct RootView: View {
         .sheet(item: Binding(get: { teleport.challenge }, set: { if $0 == nil { teleport.cancel() } })) { challenge in
             TeleportLoginView(challenge: challenge)
         }
+        .alert(
+            "Connect to Server?",
+            isPresented: Binding(
+                get: { connection.pendingConnectOrigin != nil },
+                set: { if !$0 { services.cancelPendingConnect() } }
+            ),
+            presenting: connection.pendingConnectOrigin
+        ) { origin in
+            Button("Connect") {
+                Task { await services.confirmPendingConnect(origin) }
+            }
+            Button("Cancel", role: .cancel) {
+                services.cancelPendingConnect()
+            }
+        } message: { origin in
+            if !connection.baseURL.isEmpty && connection.baseURL != origin {
+                Text("Switch from \(connection.baseURL) to \(origin)?")
+            } else {
+                Text("Connect to \(origin)?")
+            }
+        }
     }
 
     private var statusKey: String {
         switch connection.status {
         case .checking: "checking"
         case .connected: "connected"
-        case .unpaired: "unpaired"
+        case .disconnected: "disconnected"
+        case .needsToken: "needsToken"
         case .failed: "failed"
-        case .pairingPending: "pairingPending"
         }
     }
 }
 
 private struct CheckingView: View {
-    @Environment(ConnectionStore.self) private var connection
+    @Environment(AppServices.self) private var services
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showEscape = false
 
@@ -54,7 +73,7 @@ private struct CheckingView: View {
                 .liveShimmer()
             if showEscape {
                 Button {
-                    connection.signOut()
+                    services.signOut()
                 } label: {
                     Text("Use a different server")
                         .font(.subheadline.weight(.semibold))
@@ -80,6 +99,7 @@ private struct CheckingView: View {
 #Preview {
     let services = AppServices()
     RootView()
+        .environment(services)
         .environment(services.connection)
         .environment(services.feed)
         .environment(services.toasts)

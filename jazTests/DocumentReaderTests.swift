@@ -21,8 +21,8 @@ final class DocumentReaderTests: XCTestCase {
         configuration.protocolClasses = [StubBackendURLProtocol.self]
         transport = URLSession(configuration: configuration)
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "DocumentReaderTests.\(UUID().uuidString)"))
-        connection = ConnectionStore(settings: BackendSettings(defaults: defaults), identity: DeviceIdentity(), session: transport)
-        let error = await connection.connect(rawURL: "https://\(UUID().uuidString).documents.invalid/#/connect?key=test-root")
+        connection = ConnectionStore(settings: BackendSettings(defaults: defaults), session: transport)
+        let error = await connection.connect(rawURL: "https://\(UUID().uuidString).documents.invalid/#/connect?key=test-token")
         XCTAssertNil(error)
         files = ThreadContextStore(connection: connection)
         StubBackendURLProtocol.handler = { [unowned self] request in

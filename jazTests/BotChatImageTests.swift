@@ -63,8 +63,8 @@ final class BotChatImageTests: XCTestCase {
             }
         }
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "BotChatImageTests.\(UUID().uuidString)"))
-        connection = ConnectionStore(settings: BackendSettings(defaults: defaults), identity: DeviceIdentity(), session: transport)
-        let error = await connection.connect(rawURL: "https://\(UUID().uuidString).images.invalid/#/connect?key=test-root")
+        connection = ConnectionStore(settings: BackendSettings(defaults: defaults), session: transport)
+        let error = await connection.connect(rawURL: "https://\(UUID().uuidString).images.invalid/#/connect?key=test-token")
         XCTAssertNil(error)
         sessions = SessionStore(connection: connection, cache: InMemoryThreadCache())
         streams = StreamCoordinator(connection: connection, sessionStore: sessions, toastStore: ToastStore())

@@ -1,28 +1,66 @@
 import AuthenticationServices
+import UIKit
+
+enum BrowserAuthenticationError: LocalizedError, Equatable {
+    case cannotStart
+    case invalidResponse
+
+    var errorDescription: String? {
+        switch self {
+        case .cannotStart:
+            "The sign-in browser could not be opened. Please try again."
+        case .invalidResponse:
+            "The sign-in browser returned an unexpected response."
+        }
+    }
+}
 
 @MainActor
-final class SystemBrowserAuthentication: NSObject, ASWebAuthenticationPresentationContextProviding {
-    private let anchor: ASPresentationAnchor
+protocol BrowserAuthenticating {
+    func authenticate(_ url: URL, callbackURLScheme: String) async throws -> URL
+}
+
+@MainActor
+final class SystemBrowserAuthentication: NSObject, ASWebAuthenticationPresentationContextProviding, BrowserAuthenticating {
+    private let explicitAnchor: ASPresentationAnchor?
+    private var activeAnchor: ASPresentationAnchor?
     private var session: ASWebAuthenticationSession?
     private var continuation: CheckedContinuation<URL, Error>?
 
-    init(anchor: ASPresentationAnchor) { self.anchor = anchor }
+    init(anchor: ASPresentationAnchor? = nil) {
+        self.explicitAnchor = anchor
+    }
 
-    func authenticate(_ url: URL) async throws -> URL {
-        try await withTaskCancellationHandler {
+    func authenticate(_ url: URL, callbackURLScheme: String = ServerDiscovery.oidcCallbackScheme) async throws -> URL {
+        guard let anchor = explicitAnchor ?? Self.foregroundWindow() else {
+            throw BrowserAuthenticationError.cannotStart
+        }
+        if session != nil || continuation != nil {
+            session?.cancel()
+            finish(.failure(CancellationError()))
+        }
+        activeAnchor = anchor
+        return try await withTaskCancellationHandler {
             try Task.checkCancellation()
             return try await withCheckedThrowingContinuation { continuation in
                 self.continuation = continuation
-                let session = ASWebAuthenticationSession(url: url, callbackURLScheme: "jaz") { url, error in
+                let session = ASWebAuthenticationSession(url: url, callbackURLScheme: callbackURLScheme) { url, error in
                     Task { @MainActor in
-                        if let error { self.finish(.failure(error)) }
-                        else if let url { self.finish(.success(url)) }
-                        else { self.finish(.failure(TeleportDirectLogin.Failure.invalidResponse)) }
+                        if let error {
+                            self.finish(.failure(error))
+                        } else if let url {
+                            self.finish(.success(url))
+                        } else {
+                            self.finish(.failure(BrowserAuthenticationError.invalidResponse))
+                        }
                     }
                 }
                 session.presentationContextProvider = self
+                session.prefersEphemeralWebBrowserSession = true
                 self.session = session
-                if !session.start() { finish(.failure(TeleportDirectLogin.Failure.cannotStart)) }
+                if !session.start() {
+                    finish(.failure(BrowserAuthenticationError.cannotStart))
+                }
             }
         } onCancel: {
             Task { @MainActor in
@@ -32,12 +70,21 @@ final class SystemBrowserAuthentication: NSObject, ASWebAuthenticationPresentati
         }
     }
 
-    func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor { anchor }
+    func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
+        activeAnchor ?? explicitAnchor ?? Self.foregroundWindow() ?? ASPresentationAnchor()
+    }
+
+    private static func foregroundWindow() -> ASPresentationAnchor? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let active = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
+        return active?.windows.first(where: \.isKeyWindow) ?? active?.windows.first
+    }
 
     private func finish(_ result: Result<URL, Error>) {
         let pending = continuation
         continuation = nil
         session = nil
+        activeAnchor = nil
         pending?.resume(with: result)
     }
 }

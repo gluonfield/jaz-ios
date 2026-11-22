@@ -340,7 +340,7 @@ struct HealthResponse: Decodable, Sendable {
         case capabilities
     }
 
-    struct Capabilities: Decodable, Sendable {
+    struct Capabilities: Decodable, Equatable, Sendable {
         var sessionFileRead: Bool?
 
         enum CodingKeys: String, CodingKey {
@@ -352,12 +352,10 @@ struct HealthResponse: Decodable, Sendable {
 struct AuthCheckResponse: Decodable, Sendable {
     var ok: Bool
     var authKind: String?
-    var deviceID: String?
 
     enum CodingKeys: String, CodingKey {
         case ok
         case authKind = "auth_kind"
-        case deviceID = "device_id"
     }
 }
 

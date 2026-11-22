@@ -6,7 +6,6 @@ import Observation
 final class AppServices {
     let backendSettings: BackendSettings
     let preferences: AppPreferences
-    let deviceIdentity: DeviceIdentity
     let connection: ConnectionStore
     let sessions: SessionStore
     let feed: FeedStore
@@ -21,11 +20,14 @@ final class AppServices {
     let bots: BotStore
     let system: SystemIntegrationStore
 
-    init() {
-        let backendSettings = BackendSettings()
-        let preferences = AppPreferences()
-        let deviceIdentity = DeviceIdentity()
-        let connection = ConnectionStore(settings: backendSettings, identity: deviceIdentity)
+    init(
+        defaults: UserDefaults = .standard,
+        session: URLSession? = nil,
+        browserAuth: (any BrowserAuthenticating)? = nil
+    ) {
+        let backendSettings = BackendSettings(defaults: defaults)
+        let preferences = AppPreferences(defaults: defaults)
+        let connection = ConnectionStore(settings: backendSettings, session: session, browserAuth: browserAuth)
         let cache = StoredThreadCache(
             file: URL.cachesDirectory.appending(path: "thread-list.json"),
             server: { backendSettings.storedBaseURL() }
@@ -37,18 +39,17 @@ final class AppServices {
         let skills = SkillCatalogStore(connection: connection)
         let apps = MCPAppStore(connection: connection)
         let plugins = PluginStore(connection: connection)
-        let navigation = NavigationStore()
+        let navigation = NavigationStore(defaults: defaults)
         let toasts = ToastStore()
         let streams = StreamCoordinator(connection: connection, sessionStore: sessions, toastStore: toasts)
         let bots = BotStore(connection: connection, sessions: sessions, toasts: toasts)
         let system = SystemIntegrationStore(
             connection: connection, navigation: navigation, sessions: sessions,
-            bots: bots, preferences: preferences
+            bots: bots, preferences: preferences, defaults: defaults
         )
 
         self.backendSettings = backendSettings
         self.preferences = preferences
-        self.deviceIdentity = deviceIdentity
         self.connection = connection
         self.sessions = sessions
         self.feed = feed
@@ -64,7 +65,71 @@ final class AppServices {
         self.system = system
     }
 
-    func signOut() {
+    @discardableResult
+    func connect(rawURL: String, bearerToken: String? = nil, label: String? = nil) async -> String? {
+        let parsed = BackendSettings.parseConnectURL(rawURL)
+        let target = BackendSettings.normalizeBaseURL(parsed.url)
+        guard !target.isEmpty else { return "Enter a server URL" }
+        guard BackendSettings.isSecureConnection(target) else { return "Remote connections require HTTPS" }
+
+        if !connection.baseURL.isEmpty && connection.baseURL != target {
+            resetSessionState()
+        }
+        return await connection.connect(rawURL: rawURL, bearerToken: bearerToken, label: label)
+    }
+
+    func openURL(_ url: URL) async {
+        if let link = BackendSettings.parseConnectDeepLink(url) {
+            let target = BackendSettings.normalizeBaseURL(link.url)
+            guard !target.isEmpty else {
+                toasts.show("Enter a server URL", style: .danger)
+                return
+            }
+            guard BackendSettings.isSecureConnection(target) else {
+                toasts.show("Remote connections require HTTPS", style: .danger)
+                return
+            }
+            connection.queueConnectConfirmation(origin: target)
+            return
+        }
+        await system.open(url)
+    }
+
+    func confirmPendingConnect(_ explicitOrigin: String? = nil) async {
+        let target = connection.takePendingConnect() ?? explicitOrigin
+        guard let target else { return }
+        if let error = await connect(rawURL: target),
+           connection.status == .connected {
+            toasts.show(error, style: .danger)
+        }
+    }
+
+    func cancelPendingConnect() {
+        connection.clearPendingConnect()
+    }
+
+    @discardableResult
+    func signOut() -> Task<Void, Never> {
+        resetSessionState()
+        return connection.signOut()
+    }
+
+    @discardableResult
+    func signOut(endpoint: SavedEndpoint) -> Task<Void, Never> {
+        if endpoint.url == connection.baseURL {
+            return signOut()
+        }
+        return connection.signOut(url: endpoint.url)
+    }
+
+    func removeEndpoint(_ endpoint: SavedEndpoint) {
+        if endpoint.url == connection.baseURL {
+            resetSessionState()
+        }
+        connection.removeEndpoint(url: endpoint.url)
+    }
+
+    private func resetSessionState() {
         system.reset()
         streams.clear()
         toasts.clear()
@@ -77,6 +142,5 @@ final class AppServices {
         plugins.reset()
         bots.reset()
         navigation.clear()
-        connection.signOut()
     }
 }
