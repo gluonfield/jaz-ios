@@ -20,6 +20,7 @@ final class BotChatScrollTests: XCTestCase {
     private var window: UIWindow?
     /// How many messages the bot's history holds.
     private var botChatEvents = 0
+    private var replyTexts: [String]?
     private var paged = false
     private var historyRequests: [Int] = []
 
@@ -38,7 +39,8 @@ final class BotChatScrollTests: XCTestCase {
                 if let before {
                     historyRequests.append(before)
                 }
-                let data = Data(botChatHistory(count: botChatEvents, before: before, pageSize: paged ? 14 : nil).utf8)
+                let history = try botChatHistory(count: botChatEvents, before: before, pageSize: paged ? 14 : nil, replies: replyTexts)
+                let data = Data(history.utf8)
                 guard let savedUser else {
                     return (200, data)
                 }
@@ -52,6 +54,13 @@ final class BotChatScrollTests: XCTestCase {
                     json["messages"] = [["seq": 1, "role": "user", "content": savedUser, "created_at": Date().ISO8601Format(), "blocks": []]]
                 }
                 return (200, try JSONSerialization.data(withJSONObject: json))
+            case "/v1/sessions/\(botChatID)/file":
+                let path = URLComponents(url: try XCTUnwrap(request.url), resolvingAgainstBaseURL: false)?
+                    .queryItems?.first { $0.name == "path" }?.value
+                XCTAssertEqual(path, "/workspace/inspection.md")
+                let content = "## Details\n\nThe inspection record is ready."
+                let file = SessionFileRead(path: try XCTUnwrap(path), content: content, size: content.utf8.count)
+                return (200, try JSONEncoder().encode(file))
             case "/v1/sessions/\(botChatID)/messages:stream", "/v1/bots/\(botChatID)/messages":
                 await withCheckedContinuation { heldSends.append($0) }
                 return (200, Data())
@@ -95,6 +104,82 @@ final class BotChatScrollTests: XCTestCase {
 
     func testSentBubbleTravelsWithTheClosingKeyboard() async throws {
         try await verifySendEntrance(withKeyboard: true)
+    }
+
+    func testLongReplyUsesPhoneWidthWithCompactListInsets() async throws {
+        try await verifyReplyLayout(at: .large)
+    }
+
+    func testReplyReflowsAtAccessibilityTextSize() async throws {
+        try await verifyReplyLayout(at: .accessibility2)
+    }
+
+    private func verifyReplyLayout(at textSize: DynamicTypeSize) async throws {
+        replyTexts = ["All set.", """
+        Here is the production update and what the team needs to check before the next shift begins. The press schedule is up to date and the quality review is ready.
+
+        1. **Review the first run.** The first batch is on schedule. Read the [inspection notes](/workspace/inspection.md#details) before signing off on the next run.
+           9. Check the press schedule before moving the tooling to the next station.
+           10. Compare the readings with the previous batch and record any change.
+        2. **Update the handover.** Include the confirmed start time and the name of the person on duty.
+        """]
+        botChatEvents = 2
+        savedUser = "What's the production update?"
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let (window, host) = try await show(
+            NavigationStack { BotChatView(botID: botChatID) }
+                .environment(\.dynamicTypeSize, textSize)
+                .preferredColorScheme(.dark),
+            size: scene.screen.bounds.size
+        )
+        func textView(_ prefix: String) -> UITextView? {
+            window.descendants(of: UITextView.self).first { $0.attributedText.string.hasPrefix(prefix) }
+        }
+        let settled = await layoutSettles(host.view) {
+            textView("Update the handover") != nil && host.view.transcriptScrollView?.isAtBottom == true
+        }
+        XCTAssertTrue(settled)
+        let scroll = try XCTUnwrap(host.view.transcriptScrollView)
+        scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: -scroll.adjustedContentInset.top), animated: false)
+        let short = try XCTUnwrap(textView("All set.")).frame(in: window)
+        let paragraph = try XCTUnwrap(textView("Here is the production update"))
+        let listItem = try XCTUnwrap(textView("Review the first run."))
+        let paragraphFrame = paragraph.frame(in: window)
+        let listFrame = listItem.frame(in: window)
+        let nested = try XCTUnwrap(textView("Check the press schedule")).frame(in: window)
+        let nestedNext = try XCTUnwrap(textView("Compare the readings")).frame(in: window)
+        let font = try XCTUnwrap(paragraph.attributedText.attribute(.font, at: 0, effectiveRange: nil) as? UIFont)
+        let width = window.bounds.width
+        let listInset = listFrame.minX - paragraphFrame.minX
+        let nestedInset = nested.minX - listFrame.minX
+        print("Reply layout \(textSize), screen \(width): paragraph \(paragraphFrame), list \(listFrame), short \(short), insets \(listInset)/\(nestedInset), font \(font.pointSize)")
+        attachPicture(of: window, named: "Bot reply \(Int(width))pt \(textSize)")
+
+        XCTAssertEqual(short.minX, 30, accuracy: 1)
+        XCTAssertLessThan(short.width, 120)
+        XCTAssertEqual(paragraphFrame.minX, 30, accuracy: 1)
+        XCTAssertGreaterThan(paragraphFrame.maxX, width - 49)
+        XCTAssertLessThanOrEqual(paragraphFrame.maxX, width - 29)
+        XCTAssertLessThanOrEqual(listFrame.maxX, width - 29)
+        XCTAssertEqual(nested.minX, nestedNext.minX, accuracy: 1)
+        if textSize.isAccessibilitySize {
+            XCTAssertGreaterThan(font.pointSize, JazFont.uiFont(16).pointSize + 10)
+            XCTAssertGreaterThan(listInset, 38)
+            XCTAssertGreaterThan(nestedInset, listInset)
+        } else {
+            XCTAssertLessThan(listInset, 32)
+            XCTAssertGreaterThan(nestedInset, listInset)
+        }
+        let linkLabel = (listItem.attributedText.string as NSString).range(of: "inspection notes")
+        XCTAssertNotEqual(linkLabel.location, NSNotFound)
+        guard linkLabel.location != NSNotFound else { return }
+        let url = try XCTUnwrap(listItem.attributedText.attribute(.link, at: linkLabel.location, effectiveRange: nil) as? URL)
+        XCTAssertEqual(url.path, "/workspace/inspection.md")
+        XCTAssertEqual(url.fragment, "details")
+        let coordinator = try XCTUnwrap(listItem.delegate as? SelectableText.Coordinator)
+        coordinator.openURL(url)
+        let documentOpened = await layoutSettles(host.view) { textView("The inspection record is ready.") != nil }
+        XCTAssertTrue(documentOpened)
     }
 
     private func verifySendEntrance(withKeyboard: Bool = false) async throws {
@@ -269,7 +354,7 @@ final class BotChatScrollTests: XCTestCase {
         }
 
         let opened = await layoutSettles(host.view) {
-            host.view.transcriptScrollView.map { $0.contentSize.height > 2_000 && $0.isAtBottom } == true
+            host.view.transcriptScrollView.map { $0.contentSize.height > $0.bounds.height && $0.isAtBottom } == true
         }
         XCTAssertTrue(opened, host.view.transcriptScrollView?.geometryDescription ?? "no transcript")
         let smallestGap = try XCTUnwrap(gaps.min())
@@ -399,7 +484,10 @@ final class BotChatScrollTests: XCTestCase {
 
     /// Shows a view on an iPhone-sized screen with the stores a bot chat
     /// reads, the bot list loaded.
-    private func show(_ root: some View) async throws -> (window: UIWindow, host: UIHostingController<some View>) {
+    private func show(
+        _ root: some View,
+        size: CGSize = CGSize(width: 402, height: 874)
+    ) async throws -> (window: UIWindow, host: UIHostingController<some View>) {
         let toasts = ToastStore()
         bots = BotStore(connection: connection, sessions: sessions, toasts: toasts)
         await bots.refresh()
@@ -413,8 +501,9 @@ final class BotChatScrollTests: XCTestCase {
                 .environment(NavigationStore(defaults: defaults))
                 .environment(AppPreferences(defaults: defaults))
                 .environment(WorkspaceFileStore(connection: connection))
+                .environment(ThreadContextStore(connection: connection))
                 .environment(SkillCatalogStore(connection: connection)),
-            size: CGSize(width: 402, height: 874)
+            size: size
         )
         window = shown.window
         return shown
@@ -478,14 +567,15 @@ private struct BotHistoryHarness: View {
 
 /// One bot's history page, its messages ranging from one line to many
 /// paragraphs, as real chats do.
-private func botChatHistory(count: Int, before: Int? = nil, pageSize: Int? = nil) -> String {
+private func botChatHistory(count: Int, before: Int? = nil, pageSize: Int? = nil, replies: [String]? = nil) throws -> String {
     let end = min(count, (before ?? (count + 1)) - 1)
     let start = max(1, end - (pageSize ?? count) + 1)
-    let events = (start...end).map { seq in
+    let events = try (start...end).map { seq in
         let sentence = "The press line ran its second shift and the scrap rate held steady. "
-        let text = "Update \(seq). " + String(repeating: sentence, count: seq.isMultiple(of: 5) ? 40 : 1 + seq % 2)
+        let text = replies?[seq - 1] ?? "Update \(seq). " + String(repeating: sentence, count: seq.isMultiple(of: 5) ? 40 : 1 + seq % 2)
+        let encodedText = String(decoding: try JSONEncoder().encode(text), as: UTF8.self)
         let at = ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: 1_792_310_400 + Double(seq) * 30))
-        return #"{"seq":\#(seq),"session_id":"\#(botChatID)","type":"room_message","at":"\#(at)","room_message":{"speaker":"bot","bot_id":"\#(botChatID)","name":"Planner","text":"\#(text)"}}"#
+        return #"{"seq":\#(seq),"session_id":"\#(botChatID)","type":"room_message","at":"\#(at)","room_message":{"speaker":"bot","bot_id":"\#(botChatID)","name":"Planner","text":\#(encodedText)}}"#
     }
     return """
     {"session":{"id":"\(botChatID)","slug":"planner","title":"Planner","status":"idle","runtime":"acp","source_type":"bot","created_at":"2026-10-18T08:00:00Z","updated_at":"2026-10-18T10:00:00Z","last_attention_at":"2026-10-18T10:00:00Z"},

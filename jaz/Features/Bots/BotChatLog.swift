@@ -430,6 +430,8 @@ private struct BotMessageBubble: View {
     var onOpenURL: (URL) -> Void
     var onOpenFile: (FileReference) -> Void
 
+    @ScaledMetric(relativeTo: .body) private var fontSize: CGFloat = 16
+
     var body: some View {
         HStack(alignment: .bottom, spacing: 10) {
             if named {
@@ -461,6 +463,7 @@ private struct BotMessageBubble: View {
     private var bubble: some View {
         BoundedMarkdownText(
             text: text,
+            fontSize: fontSize,
             documentCards: true,
             onOpenFileReference: onOpenFile,
             onOpenWebURL: onOpenURL

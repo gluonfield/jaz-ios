@@ -396,13 +396,16 @@ private struct MarkdownList: View {
     var onOpenFileReference: (FileReference) -> Void
     var onOpenWebURL: (URL) -> Void
 
+    private let markerGap: CGFloat = 8
+
     var body: some View {
+        let markerWidth = markerColumnWidth
         VStack(alignment: .leading, spacing: 6) {
             ForEach(items.indices, id: \.self) { offset in
                 let item = items[offset]
                 VStack(alignment: .leading, spacing: 6) {
-                    HStack(alignment: .top, spacing: 8) {
-                        markerView(for: item, offset: offset)
+                    HStack(alignment: .top, spacing: markerGap) {
+                        markerView(for: item, offset: offset, width: markerWidth)
                         MarkdownProseText(
                             text: item.text,
                             fontSize: fontSize,
@@ -423,31 +426,36 @@ private struct MarkdownList: View {
                             onOpenFileReference: onOpenFileReference,
                             onOpenWebURL: onOpenWebURL
                         )
-                        .padding(.leading, markerWidth + 8)
+                        .padding(.leading, markerWidth + markerGap)
                     }
                 }
             }
         }
     }
 
-    private var markerWidth: CGFloat {
-        orderedStart == nil ? 14 : 30
+    private var markerColumnWidth: CGFloat {
+        guard orderedStart != nil, let last = items.indices.last else {
+            return ceil(14 * fontSize / 16)
+        }
+        // Monospaced numbering keeps the whole list aligned when it spans multiple digits.
+        let label = marker(for: last) as NSString
+        return ceil(label.size(withAttributes: [.font: JazFont.uiMono(fontSize - 1)]).width)
     }
 
     @ViewBuilder
-    private func markerView(for item: MarkdownListItem, offset: Int) -> some View {
+    private func markerView(for item: MarkdownListItem, offset: Int, width: CGFloat) -> some View {
         if let checked = item.taskState, orderedStart == nil {
             Image(systemName: checked ? "checkmark.circle.fill" : "circle")
                 .font(.jazSystem(fontSize - 1, weight: .semibold))
                 .foregroundStyle(checked ? JazTheme.ok : JazTheme.ink3)
-                .frame(width: markerWidth, alignment: .trailing)
+                .frame(width: width, alignment: .trailing)
                 .padding(.top, 2)
                 .accessibilityLabel(checked ? "Completed task" : "Pending task")
         } else {
             Text(marker(for: offset))
                 .font(orderedStart == nil ? JazFont.ui(fontSize, weight: .semibold) : JazFont.mono(fontSize - 1))
                 .foregroundStyle(JazTheme.ink3)
-                .frame(width: markerWidth, alignment: .trailing)
+                .frame(width: width, alignment: .trailing)
                 .padding(.top, 1)
                 .textSelection(.disabled)
         }
