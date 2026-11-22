@@ -29,7 +29,7 @@ final class StoredThreadCacheTests: XCTestCase {
 
     private func makeConnection() -> ConnectionStore {
         let defaults = UserDefaults(suiteName: "StoredThreadCacheTests.\(UUID().uuidString)")!
-        return ConnectionStore(settings: BackendSettings(defaults: defaults), identity: DeviceIdentity())
+        return ConnectionStore(settings: BackendSettings(defaults: defaults))
     }
 
     private func session(_ id: String) -> JazSession {

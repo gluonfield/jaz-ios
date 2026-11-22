@@ -22,7 +22,6 @@ final class NewChatLaunchTests: XCTestCase {
         }
         connection = ConnectionStore(
             settings: BackendSettings(defaults: defaults),
-            identity: DeviceIdentity(),
             session: transport
         )
         let target = "https://\(UUID().uuidString.lowercased()).newchat.invalid"
@@ -438,12 +437,12 @@ private final class NewChatTestServer {
     func respond(to request: URLRequest) async throws -> (Int, Data) {
         let path = request.url!.path
         switch path {
-        case "/v1/devices/register":
-            return json(#"{"device":{"id":"test-device"},"token":"test-token"}"#)
+        case "/.well-known/jaz-server":
+            return json(#"{"ok":true,"mode":"local","auth":"bearer"}"#)
         case "/health":
             return json(#"{"ok":true,"auth_required":true}"#)
         case "/v1/auth/check":
-            return json(#"{"ok":true,"auth_kind":"device"}"#)
+            return json(#"{"ok":true,"auth_kind":"bearer"}"#)
         case "/v1/settings/agents":
             settingsRequests += 1
             if let settingsGate {

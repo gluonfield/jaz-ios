@@ -28,7 +28,7 @@ final class ThreadOpeningMotionTests: XCTestCase {
             }
         }
         defaults = try XCTUnwrap(UserDefaults(suiteName: "ThreadOpeningMotionTests.\(UUID().uuidString)"))
-        connection = ConnectionStore(settings: BackendSettings(defaults: defaults), identity: DeviceIdentity(), session: transport)
+        connection = ConnectionStore(settings: BackendSettings(defaults: defaults), session: transport)
         let error = await connection.connect(rawURL: "https://\(UUID().uuidString.lowercased()).thread.invalid/#/connect?key=test-root")
         XCTAssertNil(error)
         sessions = SessionStore(connection: connection, cache: InMemoryThreadCache())

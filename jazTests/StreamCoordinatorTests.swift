@@ -36,7 +36,7 @@ final class StreamCoordinatorTests: XCTestCase {
             try await self.respond(to: request)
         }
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "StreamCoordinatorTests.\(UUID().uuidString)"))
-        connection = ConnectionStore(settings: BackendSettings(defaults: defaults), identity: DeviceIdentity(), session: transport)
+        connection = ConnectionStore(settings: BackendSettings(defaults: defaults), session: transport)
         let error = await connection.connect(rawURL: "https://\(UUID().uuidString.lowercased()).streams.invalid/#/connect?key=test-root")
         XCTAssertNil(error)
         sessions = SessionStore(connection: connection, cache: InMemoryThreadCache())

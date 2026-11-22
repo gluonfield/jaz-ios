@@ -45,7 +45,7 @@ final class SystemIntegrationTests: XCTestCase {
                 return (rejectReplies ? 503 : 204, Data())
             }
         }
-        connection = ConnectionStore(settings: settings, identity: DeviceIdentity(), session: transport)
+        connection = ConnectionStore(settings: settings, session: transport)
         let connectionError = await connection.connect(rawURL: url)
         XCTAssertNil(connectionError)
         navigation = NavigationStore(defaults: defaults)

@@ -3,7 +3,7 @@ import SwiftUI
 import UIKit
 
 /// The same square grain, cobalt palette and ridgelines as desktop's DitherArt.
-/// Static canvases keep the pairing screen quiet and do no idle animation work.
+/// Static canvases keep the connection screen quiet and do no idle animation work.
 struct ConnectionWordmark: View {
     var body: some View {
         Canvas { context, size in

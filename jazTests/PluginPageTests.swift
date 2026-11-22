@@ -32,7 +32,7 @@ final class PluginPageTests: XCTestCase {
         configuration.protocolClasses = [StubBackendURLProtocol.self]
         transport = URLSession(configuration: configuration)
         defaults = try XCTUnwrap(UserDefaults(suiteName: "PluginPageTests.\(UUID().uuidString)"))
-        connection = ConnectionStore(settings: BackendSettings(defaults: defaults), identity: DeviceIdentity(), session: transport)
+        connection = ConnectionStore(settings: BackendSettings(defaults: defaults), session: transport)
         let error = await connection.connect(rawURL: "https://\(UUID().uuidString).plugins.invalid/#/connect?key=test-root")
         XCTAssertNil(error)
         navigation = NavigationStore(defaults: defaults)

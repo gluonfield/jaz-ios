@@ -74,7 +74,7 @@ final class BotChatScrollTests: XCTestCase {
             }
         }
         defaults = try XCTUnwrap(UserDefaults(suiteName: "BotChatScrollTests.\(UUID().uuidString)"))
-        connection = ConnectionStore(settings: BackendSettings(defaults: defaults), identity: DeviceIdentity(), session: transport)
+        connection = ConnectionStore(settings: BackendSettings(defaults: defaults), session: transport)
         let error = await connection.connect(rawURL: "https://\(UUID().uuidString.lowercased()).botchat.invalid/#/connect?key=test-root")
         XCTAssertNil(error)
         sessions = SessionStore(connection: connection, cache: InMemoryThreadCache())

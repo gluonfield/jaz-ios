@@ -35,7 +35,7 @@ nonisolated final class BackendRedirectDelegate: NSObject, URLSessionTaskDelegat
         willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
         completionHandler: @escaping (URLRequest?) -> Void
     ) {
-        // API requests can contain a device key, pairing secret, or an upload.
+        // API requests can contain an auth token or an upload.
         // A login page must never receive a redirected API request.
         completionHandler(nil)
     }

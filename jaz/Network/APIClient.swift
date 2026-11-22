@@ -3,6 +3,11 @@ import os
 
 private let apiPerformanceLog = Logger(subsystem: "jaz.ios", category: "APIPerformance")
 
+enum ClientPlatformHeader {
+    static let name = "X-Jaz-Client-Platform"
+    static let mobile = "mobile"
+}
+
 enum APIError: LocalizedError, Equatable {
     case invalidURL(String)
     case invalidResponse
@@ -58,8 +63,8 @@ final class APIClient {
 
     let baseURL: String
     private let token: String
-    private let session: URLSession
-    private let streamingSession: URLSession
+    let session: URLSession
+    let streamingSession: URLSession
     private let decoder: JSONDecoder
     private let encoder: JSONEncoder
 
@@ -83,6 +88,8 @@ final class APIClient {
             // resource timeout — and the caller hangs with no way to recover,
             // which is what made opening a thread freeze the screen.
             let configuration = URLSessionConfiguration.default
+            configuration.urlCache = nil
+            configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
             // Per-chunk stall detection: fail if no data arrives for this long.
             configuration.timeoutIntervalForRequest = timeoutSeconds
             // Bounded hard cap on the whole request so it can never hang, but
@@ -97,6 +104,8 @@ final class APIClient {
             // generous resource timeout but still fail fast on connect instead
             // of stalling the app-level retry behind URLSession's wait.
             let streamingConfiguration = URLSessionConfiguration.default
+            streamingConfiguration.urlCache = nil
+            streamingConfiguration.requestCachePolicy = .reloadIgnoringLocalCacheData
             streamingConfiguration.timeoutIntervalForRequest = timeoutSeconds
             streamingConfiguration.waitsForConnectivity = false
             self.streamingSession = URLSession(configuration: streamingConfiguration, delegate: BackendRedirectDelegate.shared, delegateQueue: nil)
@@ -219,26 +228,51 @@ final class APIClient {
     }
 
     func makeURL(_ path: String) throws -> URL {
-        guard !path.lowercased().hasPrefix("http://"),
-              !path.lowercased().hasPrefix("https://")
-        else { throw APIError.invalidURL(path) }
-        guard let url = URL(string: baseURL + path) else {
-            throw APIError.invalidURL(baseURL + path)
+        guard path.hasPrefix("/"),
+              !path.hasPrefix("//"),
+              !path.hasPrefix("/\\"),
+              let base = URLComponents(string: baseURL),
+              let baseScheme = base.scheme?.lowercased(),
+              let baseHost = base.host?.lowercased(),
+              !baseHost.isEmpty,
+              base.user == nil,
+              base.password == nil,
+              let resolved = URLComponents(string: baseURL + path),
+              resolved.user == nil,
+              resolved.password == nil,
+              resolved.scheme?.lowercased() == baseScheme,
+              resolved.host?.lowercased() == baseHost,
+              resolved.port == base.port,
+              let url = resolved.url
+        else {
+            throw APIError.invalidURL(path)
         }
         return url
     }
 
     func webSocketTask(_ path: String) async throws -> URLSessionWebSocketTask {
-        guard !path.lowercased().hasPrefix("ws://"),
-              !path.lowercased().hasPrefix("wss://"),
-              !path.lowercased().hasPrefix("http://"),
-              !path.lowercased().hasPrefix("https://")
-        else { throw APIError.invalidURL(path) }
-        guard var components = URLComponents(string: baseURL + path) else {
-            throw APIError.invalidURL(baseURL + path)
+        let httpURL = try makeURL(path)
+        guard let base = URLComponents(string: baseURL),
+              let baseHost = base.host?.lowercased(),
+              !baseHost.isEmpty,
+              var components = URLComponents(url: httpURL, resolvingAgainstBaseURL: false),
+              let scheme = components.scheme?.lowercased(),
+              scheme == "https" || scheme == "http"
+        else {
+            throw APIError.invalidURL(path)
         }
-        components.scheme = components.scheme == "https" ? "wss" : "ws"
-        guard let url = components.url else { throw APIError.invalidURL(baseURL + path) }
+        let expectedScheme = scheme == "https" ? "wss" : "ws"
+        components.scheme = expectedScheme
+        guard let url = components.url,
+              let resolved = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              resolved.scheme?.lowercased() == expectedScheme,
+              resolved.host?.lowercased() == baseHost,
+              resolved.port == base.port,
+              resolved.user == nil,
+              resolved.password == nil
+        else {
+            throw APIError.invalidURL(path)
+        }
         var request = URLRequest(url: url)
         request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         request.setValue(ClientPlatformHeader.mobile, forHTTPHeaderField: ClientPlatformHeader.name)
@@ -247,6 +281,13 @@ final class APIClient {
         }
         _ = try await getData("/health", accept: "application/json")
         return streamingSession.webSocketTask(with: request)
+    }
+
+    static func sanitizedLogPath(_ path: String) -> String {
+        if let end = path.firstIndex(where: { $0 == "?" || $0 == "#" }) {
+            return String(path[..<end])
+        }
+        return path
     }
 
     private func request<T: Decodable>(_ path: String, method: String, body: Data?) async throws -> T {
@@ -263,8 +304,9 @@ final class APIClient {
             let decodeStart = Date()
             let decoded = try await decode(T.self, from: data)
             let decodeMS = apiElapsedMilliseconds(since: decodeStart)
+            let loggedPath = Self.sanitizedLogPath(path)
             apiPerformanceLog.info(
-                "api_request method=\(method, privacy: .public) path=\(path, privacy: .public) status=\(http.statusCode, privacy: .public) bytes=\(data.count, privacy: .public) network_ms=\(networkMS, privacy: .public) decode_ms=\(decodeMS, privacy: .public)"
+                "api_request method=\(method, privacy: .public) path=\(loggedPath, privacy: .private) status=\(http.statusCode, privacy: .public) bytes=\(data.count, privacy: .public) network_ms=\(networkMS, privacy: .public) decode_ms=\(decodeMS, privacy: .public)"
             )
             return decoded
         } catch {
@@ -352,7 +394,7 @@ final class APIClient {
         }
     }
 
-    private func makeRequest(path: String, method: String, body: Data?, accept: String = "application/json") throws -> URLRequest {
+    func makeRequest(path: String, method: String, body: Data? = nil, accept: String = "application/json") throws -> URLRequest {
         var request = URLRequest(url: try makeURL(path))
         request.httpMethod = method
         request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData

@@ -28,7 +28,7 @@ struct jazApp: App {
                 .font(JazFont.ui(15))
                 .preferredColorScheme(.dark)
                 .onOpenURL { url in
-                    Task { await services.system.open(url) }
+                    Task { await services.openURL(url) }
                 }
                 .task(id: services.connection.status == .connected) {
                     guard services.connection.status == .connected else { return }

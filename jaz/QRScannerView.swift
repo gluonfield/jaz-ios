@@ -2,9 +2,8 @@ import AVFoundation
 import SwiftUI
 import UIKit
 
-// AVFoundation-backed QR scanner wrapped as a SwiftUI view. The desktop
-// shows the pairing URL as a QR code; this scans it and hands the raw
-// string back so the connect flow can parse `?key=...`.
+// AVFoundation-backed QR scanner wrapped as a SwiftUI view. Scans a server
+// connection URL (such as a local `?key=...` or `jaz://connect?url=...` link).
 
 struct QRScannerView: UIViewControllerRepresentable {
     var onScan: (String) -> Void

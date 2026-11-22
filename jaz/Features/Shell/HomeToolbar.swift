@@ -56,11 +56,13 @@ private struct HomeSwitchButton: View {
 /// The sidebar apps, plugin pages, archived threads and signing out.
 private struct HomeMenu: View {
     @Environment(AppServices.self) private var services
+    @Environment(ConnectionStore.self) private var connection
     @Environment(MCPAppStore.self) private var apps
     @Environment(PluginStore.self) private var plugins
     @Environment(NavigationStore.self) private var navigation
 
     @State private var showArchivedThreads = false
+    @State private var showServers = false
     @State private var showSystemSettings = false
 
     var body: some View {
@@ -98,16 +100,24 @@ private struct HomeMenu: View {
 
             Divider()
 
-            Button {
-                showSystemSettings = true
-            } label: {
-                Label("Notifications & Controls", systemImage: "bell")
-            }
+            Section(connection.activeEndpoint?.label ?? "") {
+                Button {
+                    showServers = true
+                } label: {
+                    Label("Servers", systemImage: "server.rack")
+                }
 
-            Button(role: .destructive) {
-                services.signOut()
-            } label: {
-                Label("Sign out", systemImage: "rectangle.portrait.and.arrow.right")
+                Button {
+                    showSystemSettings = true
+                } label: {
+                    Label("Notifications & Controls", systemImage: "bell")
+                }
+
+                Button(role: .destructive) {
+                    services.signOut()
+                } label: {
+                    Label("Sign out", systemImage: "rectangle.portrait.and.arrow.right")
+                }
             }
         } label: {
             Image(systemName: "line.3.horizontal")
@@ -115,6 +125,9 @@ private struct HomeMenu: View {
         .accessibilityLabel("Open menu")
         .sheet(isPresented: $showArchivedThreads) {
             ArchivedThreadsSheet()
+        }
+        .sheet(isPresented: $showServers) {
+            ServersSheet()
         }
         .sheet(isPresented: $showSystemSettings) {
             SystemSettingsView()

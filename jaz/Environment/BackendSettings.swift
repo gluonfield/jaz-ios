@@ -3,6 +3,15 @@ import Foundation
 struct BackendConnection: Hashable, Sendable {
     var url: String
     var key: String
+    var label: String? = nil
+}
+
+struct SavedEndpoint: Identifiable, Codable, Hashable, Sendable {
+    var id: String
+    var url: String
+    var label: String
+    var mode: ServerMode
+    var lastConnectedAt: Date?
 }
 
 @MainActor
@@ -10,10 +19,27 @@ struct BackendConnection: Hashable, Sendable {
 final class BackendSettings {
     private let defaults: UserDefaults
     private let baseURLKey = "jaz.backendUrl"
+    private let savedEndpointsKey = "jaz.savedEndpoints"
     private let keychainService = "jaz.backendAuth"
+
+    private(set) var savedEndpoints: [SavedEndpoint] = []
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        savedEndpoints = loadEndpoints()
+        if let legacy = storedBaseURL(), !legacy.isEmpty {
+            let normalized = Self.normalizeBaseURL(legacy)
+            if !savedEndpoints.contains(where: { $0.url == normalized }) {
+                savedEndpoints.append(SavedEndpoint(
+                    id: normalized,
+                    url: normalized,
+                    label: Self.defaultLabel(for: normalized),
+                    mode: .local,
+                    lastConnectedAt: nil
+                ))
+                persistEndpoints()
+            }
+        }
     }
 
     func storedBaseURL() -> String? {
@@ -32,6 +58,10 @@ final class BackendSettings {
         KeychainStore.read(service: keychainService, account: Self.normalizeBaseURL(baseURL)) ?? ""
     }
 
+    func hasToken(for baseURL: String) -> Bool {
+        !token(for: baseURL).isEmpty
+    }
+
     func setToken(_ token: String?, for baseURL: String) {
         let account = Self.normalizeBaseURL(baseURL)
         let value = token?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -40,6 +70,73 @@ final class BackendSettings {
         } else {
             KeychainStore.write(value, service: keychainService, account: account)
         }
+    }
+
+    func endpoint(for url: String) -> SavedEndpoint? {
+        let normalized = Self.normalizeBaseURL(url)
+        return savedEndpoints.first { $0.url == normalized }
+    }
+
+    @discardableResult
+    func upsertEndpoint(
+        url: String,
+        label: String? = nil,
+        mode: ServerMode,
+        lastConnectedAt: Date? = nil
+    ) -> SavedEndpoint {
+        let normalized = Self.normalizeBaseURL(url)
+        let customLabel = label?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let existing = savedEndpoints.first { $0.url == normalized }
+        let resolvedLabel: String
+        if let customLabel, !customLabel.isEmpty {
+            resolvedLabel = customLabel
+        } else if let existing, !existing.label.isEmpty {
+            resolvedLabel = existing.label
+        } else {
+            resolvedLabel = Self.defaultLabel(for: normalized)
+        }
+        let endpoint = SavedEndpoint(
+            id: normalized,
+            url: normalized,
+            label: resolvedLabel,
+            mode: mode,
+            lastConnectedAt: lastConnectedAt ?? existing?.lastConnectedAt
+        )
+        savedEndpoints.removeAll { $0.url == normalized }
+        savedEndpoints.append(endpoint)
+        sortEndpoints()
+        persistEndpoints()
+        return endpoint
+    }
+
+    func renameEndpoint(url: String, label: String) {
+        let normalized = Self.normalizeBaseURL(url)
+        let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let index = savedEndpoints.firstIndex(where: { $0.url == normalized }) else { return }
+        savedEndpoints[index].label = trimmed.isEmpty ? Self.defaultLabel(for: normalized) : trimmed
+        sortEndpoints()
+        persistEndpoints()
+    }
+
+    func removeEndpoint(url: String) {
+        let normalized = Self.normalizeBaseURL(url)
+        savedEndpoints.removeAll { $0.url == normalized }
+        persistEndpoints()
+        setToken(nil, for: normalized)
+        if storedBaseURL() == normalized {
+            clearBaseURL()
+        }
+    }
+
+    static func defaultLabel(for rawURL: String) -> String {
+        let normalized = normalizeBaseURL(rawURL)
+        guard let components = URLComponents(string: normalized),
+              let host = components.host
+        else { return normalized }
+        if isLoopback(host) {
+            return "Local Jaz"
+        }
+        return host
     }
 
     static func isSecureConnection(_ raw: String) -> Bool {
@@ -59,9 +156,70 @@ final class BackendSettings {
         return origin.string ?? raw.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    static func parseConnectDeepLink(_ url: URL) -> BackendConnection? {
+        guard url.scheme?.lowercased() == "jaz",
+              let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              components.host?.lowercased() == "connect",
+              let rawTarget = components.queryItems?
+                .first(where: { $0.name == "url" })?
+                .value?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawTarget.isEmpty
+        else { return nil }
+
+        let inner = parseConnectURL(rawTarget)
+        let outerKey = extractKey(fromQueryItems: components.queryItems) ?? ""
+        let label = components.queryItems?
+            .first(where: { $0.name == "label" })?
+            .value?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return BackendConnection(
+            url: inner.url,
+            key: inner.key.isEmpty ? outerKey : inner.key,
+            label: label?.isEmpty == false ? label : inner.label
+        )
+    }
+
     static func parseConnectURL(_ raw: String) -> BackendConnection {
-        let key = connectionComponents(raw).map(extractKey) ?? ""
-        return BackendConnection(url: normalizeBaseURL(raw), key: key)
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.lowercased().hasPrefix("jaz://"),
+           let url = URL(string: trimmed),
+           let deepLink = parseConnectDeepLink(url) {
+            return deepLink
+        }
+        let key = connectionComponents(trimmed).map(extractKey) ?? ""
+        return BackendConnection(url: normalizeBaseURL(trimmed), key: key)
+    }
+
+    private func loadEndpoints() -> [SavedEndpoint] {
+        guard let data = defaults.data(forKey: savedEndpointsKey),
+              let decoded = try? JSONDecoder().decode([SavedEndpoint].self, from: data)
+        else { return [] }
+        return sorted(decoded)
+    }
+
+    private func persistEndpoints() {
+        guard let data = try? JSONEncoder().encode(savedEndpoints) else { return }
+        defaults.set(data, forKey: savedEndpointsKey)
+    }
+
+    private func sortEndpoints() {
+        savedEndpoints = sorted(savedEndpoints)
+    }
+
+    private func sorted(_ endpoints: [SavedEndpoint]) -> [SavedEndpoint] {
+        endpoints.sorted { lhs, rhs in
+            switch (lhs.lastConnectedAt, rhs.lastConnectedAt) {
+            case let (l?, r?) where l != r:
+                return l > r
+            case (_?, nil):
+                return true
+            case (nil, _?):
+                return false
+            default:
+                return lhs.label.localizedCaseInsensitiveCompare(rhs.label) == .orderedAscending
+            }
+        }
     }
 
     private static func connectionComponents(_ raw: String) -> URLComponents? {
@@ -101,7 +259,7 @@ final class BackendSettings {
 
     private static func extractKey(fromQueryItems queryItems: [URLQueryItem]?) -> String? {
         let key = queryItems?
-            .first(where: { $0.name == "key" })?
+            .first(where: { $0.name == "key" || $0.name == "token" })?
             .value?
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return key?.isEmpty == false ? key : nil

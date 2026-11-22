@@ -19,7 +19,6 @@ final class QueueMutationStoreTests: XCTestCase {
         let defaults = UserDefaults(suiteName: "QueueMutationStoreTests.\(UUID().uuidString)")!
         connection = ConnectionStore(
             settings: BackendSettings(defaults: defaults),
-            identity: DeviceIdentity(),
             session: transport
         )
         let target = "https://\(UUID().uuidString.lowercased()).queue.invalid"
@@ -268,12 +267,12 @@ private final class QueueTestServer {
 
     func respond(to request: URLRequest) async throws -> (Int, Data) {
         switch request.url!.path {
-        case "/v1/devices/register":
-            return (200, Data(#"{"device":{"id":"test-device"},"token":"test-token"}"#.utf8))
+        case "/.well-known/jaz-server":
+            return (200, Data(#"{"ok":true,"mode":"local","auth":"bearer"}"#.utf8))
         case "/health":
             return (200, Data(#"{"ok":true,"auth_required":true}"#.utf8))
         case "/v1/auth/check":
-            return (200, Data(#"{"ok":true,"auth_kind":"device"}"#.utf8))
+            return (200, Data(#"{"ok":true,"auth_kind":"bearer"}"#.utf8))
         case "/v1/sessions/thread/queue":
             let body = try XCTUnwrap(JSONSerialization.jsonObject(with: requestData(request)) as? [String: Any])
             mutations.append(body)

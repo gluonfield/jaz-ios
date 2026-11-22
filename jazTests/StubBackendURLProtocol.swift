@@ -3,7 +3,7 @@ import Synchronization
 import XCTest
 
 /// A backend on any `*.invalid` host for tests that drive the real stores:
-/// it completes the device handshake every connection makes and passes every
+/// it completes the discovery and auth handshake every connection makes and passes every
 /// other request to `handler`.
 class StubBackendURLProtocol: URLProtocol, @unchecked Sendable {
     @MainActor static var handler: ((URLRequest) async throws -> (Int, Data))?
@@ -48,12 +48,14 @@ class StubBackendURLProtocol: URLProtocol, @unchecked Sendable {
     @MainActor
     class func response(to request: URLRequest) async throws -> (Int, Data) {
         switch request.url?.path {
-        case "/v1/devices/register":
-            return (200, Data(#"{"device":{"id":"test-device"},"token":"test-token"}"#.utf8))
+        case "/.well-known/jaz-server":
+            return (200, Data(#"{"ok":true,"mode":"local","auth":"bearer"}"#.utf8))
         case "/health":
             return (200, Data(#"{"ok":true,"auth_required":true}"#.utf8))
         case "/v1/auth/check":
-            return (200, Data(#"{"ok":true,"auth_kind":"device"}"#.utf8))
+            return (200, Data(#"{"ok":true,"auth_kind":"bearer"}"#.utf8))
+        case "/v1/auth/logout":
+            return (204, Data())
         default:
             return try await XCTUnwrap(handler)(request)
         }
