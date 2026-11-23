@@ -317,12 +317,14 @@ final class SessionStore {
         worktree: Bool = false,
         modelProvider: String? = nil,
         model: String? = nil,
-        reasoningEffort: String? = nil
+        reasoningEffort: String? = nil,
+        spaceID: String? = nil
     ) async throws -> JazSession {
         guard let repository = connection.repository else { throw APIError.missingRepository }
         let title = normalizedOverride(title)
         let model = normalizedOverride(model)
         let reasoningEffort = normalizedOverride(reasoningEffort)
+        let spaceID = normalizedOverride(spaceID)
         let request: CreateSessionRequest
         if let agent, !agent.isEmpty {
             request = CreateSessionRequest(
@@ -333,7 +335,8 @@ final class SessionStore {
                 worktree: worktree ? true : nil,
                 modelProvider: nil,
                 model: model,
-                reasoningEffort: reasoningEffort
+                reasoningEffort: reasoningEffort,
+                spaceID: spaceID
             )
         } else {
             let modelProvider = normalizedOverride(modelProvider)
@@ -345,7 +348,8 @@ final class SessionStore {
                 worktree: worktree ? true : nil,
                 modelProvider: modelProvider,
                 model: model,
-                reasoningEffort: reasoningEffort
+                reasoningEffort: reasoningEffort,
+                spaceID: spaceID
             )
         }
         let session = try await repository.createSession(request)
@@ -576,6 +580,17 @@ final class SessionStore {
         planRequested: Bool,
         attachments: [AttachmentUpload]
     ) async -> String? {
+        if let cloudRepo = connection.cloudRepository, attachments.isEmpty {
+            let trimmed = text.trimmed
+            guard !trimmed.isEmpty else { return nil }
+            do {
+                try await cloudRepo.steerThread(id: sessionID, text: trimmed, mode: .steer)
+                updateSessionStatus(sessionID: sessionID, status: "running")
+                return nil
+            } catch {
+                return error.localizedDescription
+            }
+        }
         let existing = Set(queuedMessages(for: sessionID).compactMap(\.id))
         if let error = await queuePrompt(
             sessionID: sessionID,

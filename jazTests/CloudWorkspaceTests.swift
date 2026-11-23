@@ -1,0 +1,615 @@
+import XCTest
+@testable import jaz
+
+@MainActor
+final class CloudWorkspaceTests: XCTestCase {
+    private var defaults: UserDefaults!
+    private var suiteName: String!
+    private var settings: BackendSettings!
+    private var session: URLSession!
+    private var targets: [String] = []
+
+    override func setUp() async throws {
+        suiteName = "CloudWorkspaceTests.\(UUID().uuidString)"
+        defaults = UserDefaults(suiteName: suiteName)!
+        settings = BackendSettings(defaults: defaults)
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [CloudWorkspaceURLProtocol.self]
+        session = URLSession(configuration: config)
+    }
+
+    override func tearDown() async throws {
+        for target in targets {
+            settings.setToken(nil, for: target)
+        }
+        session.invalidateAndCancel()
+        CloudWorkspaceURLProtocol.handler = nil
+        defaults.removePersistentDomain(forName: suiteName)
+    }
+
+    // MARK: - Single Cloud Workspace Semantics
+
+    func testBackendSettingsReplacesPreviousCloudEndpointAndClearsItsToken() throws {
+        let cloudA = freshTarget()
+        let cloudB = freshTarget()
+        let localMac = freshTarget()
+
+        settings.setToken("token-a", for: cloudA)
+        settings.upsertEndpoint(url: cloudA, label: "Cloud A", mode: .cloud, orgName: "Org A", userEmail: "a@example.invalid")
+        settings.setToken("token-local", for: localMac)
+        settings.upsertEndpoint(url: localMac, label: "Local Mac", mode: .local)
+
+        XCTAssertEqual(settings.cloudEndpoint?.url, cloudA)
+        XCTAssertEqual(settings.cloudEndpoint?.orgName, "Org A")
+        XCTAssertEqual(settings.localEndpoints.map(\.url), [localMac])
+
+        settings.setToken("token-b", for: cloudB)
+        settings.upsertEndpoint(url: cloudB, label: "Cloud B", mode: .cloud, orgName: "Org B", userEmail: "b@example.invalid")
+
+        XCTAssertEqual(settings.cloudEndpoint?.url, cloudB)
+        XCTAssertEqual(settings.cloudEndpoint?.orgName, "Org B")
+        XCTAssertEqual(settings.cloudEndpoint?.userEmail, "b@example.invalid")
+        XCTAssertEqual(settings.savedEndpoints.filter { $0.mode == .cloud }.count, 1)
+        XCTAssertNil(settings.endpoint(for: cloudA))
+        XCTAssertEqual(settings.token(for: cloudA), "")
+        XCTAssertEqual(settings.token(for: cloudB), "token-b")
+        XCTAssertEqual(settings.token(for: localMac), "token-local")
+    }
+
+    func testBackendSettingsPrunesLegacyDuplicateCloudEndpointsOnInit() throws {
+        let cloudOld = freshTarget()
+        let cloudActive = freshTarget()
+        let localMac = freshTarget()
+
+        let seeded = [
+            SavedEndpoint(id: cloudOld, url: cloudOld, label: "Old Cloud", mode: .cloud, lastConnectedAt: Date(timeIntervalSince1970: 100)),
+            SavedEndpoint(id: cloudActive, url: cloudActive, label: "Active Cloud", mode: .cloud, lastConnectedAt: Date(timeIntervalSince1970: 200)),
+            SavedEndpoint(id: localMac, url: localMac, label: "Local Mac", mode: .local, lastConnectedAt: nil)
+        ]
+        defaults.set(try JSONEncoder().encode(seeded), forKey: "jaz.savedEndpoints")
+        defaults.set(cloudActive, forKey: "jaz.backendUrl")
+        settings.setToken("old-tok", for: cloudOld)
+        settings.setToken("active-tok", for: cloudActive)
+
+        let reloaded = BackendSettings(defaults: defaults)
+        XCTAssertEqual(reloaded.cloudEndpoint?.url, cloudActive)
+        XCTAssertEqual(reloaded.savedEndpoints.filter { $0.mode == .cloud }.count, 1)
+        XCTAssertEqual(reloaded.localEndpoints.map(\.url), [localMac])
+        XCTAssertEqual(reloaded.token(for: cloudOld), "")
+        XCTAssertEqual(reloaded.token(for: cloudActive), "active-tok")
+    }
+
+    // MARK: - Cloud Event & Model Projection
+
+    func testCloudEventMapperProjectsRichSSESnapshotAndUserState() throws {
+        let threadJSON = #"""
+        {
+          "id": "thr_01",
+          "org_id": "org_01",
+          "owner_user_id": "usr_01",
+          "space_id": "spc_eng",
+          "visibility": "space",
+          "title": "Investigate staging latency",
+          "status": "idle",
+          "model_profile_id": "prof_gpt",
+          "model": "gpt-6.1-sol",
+          "reasoning_effort": "high",
+          "last_seq": 8,
+          "user_state": {
+            "pinned": true,
+            "archived": false,
+            "last_read_seq": 5,
+            "personal_sources_enabled": true
+          },
+          "created_at": "2026-11-23T10:00:00Z",
+          "updated_at": "2026-11-23T10:05:00Z"
+        }
+        """#
+        let thread = try JSONDecoder().decode(CloudThread.self, from: Data(threadJSON.utf8))
+        let session = CloudEventMapper.session(from: thread)
+        XCTAssertEqual(session.id, "thr_01")
+        XCTAssertEqual(session.spaceID, "spc_eng")
+        XCTAssertEqual(session.visibility, "space")
+        XCTAssertEqual(session.pinned, true)
+        XCTAssertEqual(session.archived, false)
+        XCTAssertEqual(session.unread, true)
+        XCTAssertEqual(session.model, "gpt-6.1-sol")
+        XCTAssertEqual(session.reasoningEffort, "high")
+        XCTAssertTrue(session.isACP)
+
+        let sse = """
+        id: 1
+        event: user_message
+        data: {"seq":1,"thread_id":"thr_01","turn_epoch":1,"type":"user_message","payload":{"text":"Check p99"},"created_at":"2026-11-23T10:00:01Z"}
+
+        id: 2
+        event: thinking_delta
+        data: {"seq":2,"thread_id":"thr_01","turn_epoch":1,"type":"thinking_delta","payload":{"delta":"Checking metrics"},"created_at":"2026-11-23T10:00:02Z"}
+
+        id: 3
+        event: tool_call
+        data: {"seq":3,"thread_id":"thr_01","turn_epoch":1,"type":"tool_call","payload":{"call_id":"call_1","tool":"commandExecution","title":"kubectl top pods","status":"running","arguments":{"command":"kubectl top pods"}},"created_at":"2026-11-23T10:00:03Z"}
+
+        id: 4
+        event: tool_delta
+        data: {"seq":4,"thread_id":"thr_01","turn_epoch":1,"type":"tool_delta","payload":{"call_id":"call_1","delta":"api-0 220m 412Mi\\n"},"created_at":"2026-11-23T10:00:04Z"}
+
+        id: 5
+        event: tool_result
+        data: {"seq":5,"thread_id":"thr_01","turn_epoch":1,"type":"tool_result","payload":{"call_id":"call_1","tool":"commandExecution","status":"completed","output":"api-0 220m 412Mi\\n"},"created_at":"2026-11-23T10:00:05Z"}
+
+        id: 6
+        event: assistant_delta
+        data: {"seq":6,"thread_id":"thr_01","turn_epoch":1,"type":"assistant_delta","payload":{"delta":"p99 spiked due to "},"created_at":"2026-11-23T10:00:06Z"}
+
+        id: 7
+        event: assistant_delta
+        data: {"seq":7,"thread_id":"thr_01","turn_epoch":1,"type":"assistant_delta","payload":{"delta":"DB pool saturation."},"created_at":"2026-11-23T10:00:07Z"}
+
+        id: 8
+        event: turn_completed
+        data: {"seq":8,"thread_id":"thr_01","turn_epoch":1,"type":"turn_completed","payload":{"status":"completed"},"created_at":"2026-11-23T10:00:08Z"}
+
+        """
+
+        let parsed = CloudEventMapper.parseSSEEvents(from: Data(sse.utf8))
+        XCTAssertEqual(parsed.count, 8)
+
+        let snapshot = CloudEventMapper.projectSnapshot(thread: thread, events: parsed)
+        XCTAssertEqual(snapshot.messages?.count, 1)
+        XCTAssertEqual(snapshot.messages?.first?.role, "user")
+        XCTAssertEqual(snapshot.messages?.first?.content, "Check p99")
+        XCTAssertEqual(snapshot.acpState, "idle")
+        XCTAssertEqual(snapshot.latestEventSeq, 8)
+
+        let events = snapshot.events ?? []
+        XCTAssertTrue(events.contains(where: { $0.type == "acp_thought" && $0.acp?.thought == "Checking metrics" }))
+        let toolEvents = events.filter { $0.type == "acp_tool" }
+        XCTAssertEqual(toolEvents.count, 3)
+        let completedTool = try XCTUnwrap(toolEvents.last?.acp?.toolCalls?.first)
+        XCTAssertEqual(completedTool.id, "call_1")
+        XCTAssertEqual(completedTool.status, "completed")
+        XCTAssertEqual(completedTool.kind, "execute")
+        XCTAssertEqual(completedTool.content?.first?.text, "api-0 220m 412Mi\n")
+
+        let assistantText = events
+            .filter { $0.type == "acp_message" }
+            .compactMap(\.content)
+            .joined()
+        XCTAssertEqual(assistantText, "p99 spiked due to DB pool saturation.")
+    }
+
+    func testCloudEventMapperProjectsBotThreadRepliesAsRoomMessages() throws {
+        let botThread = try JSONDecoder().decode(CloudThread.self, from: Data(#"""
+        {
+          "id": "bot_main",
+          "source_type": "bot",
+          "source_id": "bot_main",
+          "title": "Chief of Staff",
+          "status": "idle",
+          "updated_at": "2026-11-23T10:00:00Z"
+        }
+        """#.utf8))
+        let events = try JSONDecoder().decode([CloudSessionEvent].self, from: Data(#"""
+        [
+          {"seq":1,"thread_id":"bot_main","turn_epoch":1,"type":"user_message","payload":{"text":"Morning brief"},"created_at":"2026-11-23T10:00:01Z"},
+          {"seq":2,"thread_id":"bot_main","turn_epoch":1,"type":"assistant_delta","payload":{"delta":"Two meetings "},"created_at":"2026-11-23T10:00:02Z"},
+          {"seq":3,"thread_id":"bot_main","turn_epoch":1,"type":"assistant_delta","payload":{"delta":"today."},"created_at":"2026-11-23T10:00:03Z"},
+          {"seq":4,"thread_id":"bot_main","turn_epoch":1,"type":"turn_completed","payload":{},"created_at":"2026-11-23T10:00:04Z"}
+        ]
+        """#.utf8))
+
+        let snapshot = CloudEventMapper.projectSnapshot(thread: botThread, events: events)
+        let roomMessages = (snapshot.events ?? []).compactMap(\.roomMessage)
+        XCTAssertEqual(roomMessages.count, 1)
+        XCTAssertEqual(roomMessages.first?.speaker, "bot")
+        XCTAssertEqual(roomMessages.first?.name, "Chief of Staff")
+        XCTAssertEqual(roomMessages.first?.text, "Two meetings today.")
+    }
+
+    // MARK: - CloudSessionRepository End-to-End API Contracts
+
+    func testCloudSessionRepositoryThreadsTurnsCancelSteerAndUserState() async throws {
+        let baseURL = freshTarget()
+        var capturedRequests: [(method: String, path: String, query: String?, body: String?)] = []
+
+        CloudWorkspaceURLProtocol.handler = { request in
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer cloud-jwt")
+            let method = request.httpMethod ?? "GET"
+            let path = try XCTUnwrap(request.url?.path)
+            let query = request.url?.query
+            let body = try? String(decoding: request.bodyData(), as: UTF8.self)
+            capturedRequests.append((method, path, query, body))
+
+            switch (method, path) {
+            case ("GET", "/v1/models"):
+                return (200, "application/json", #"""
+                {
+                  "models": [
+                    {
+                      "profile_id": "prof_sol",
+                      "display_name": "OpenAI",
+                      "provider": "openai",
+                      "default_model": "gpt-6.1-sol",
+                      "models": ["gpt-6.1-sol", "gpt-5.4"],
+                      "default_effort": "high"
+                    }
+                  ]
+                }
+                """#)
+            case ("GET", "/v1/threads"):
+                return (200, "application/json", #"""
+                {
+                  "threads": [
+                    {
+                      "id": "thr_personal",
+                      "title": "Personal chat",
+                      "status": "idle",
+                      "pinned": true,
+                      "archived": false,
+                      "updated_at": "2026-11-23T11:00:00Z"
+                    },
+                    {
+                      "id": "thr_archived",
+                      "title": "Old chat",
+                      "status": "idle",
+                      "pinned": false,
+                      "archived": true,
+                      "updated_at": "2026-11-20T11:00:00Z"
+                    },
+                    {
+                      "id": "bot_main",
+                      "source_type": "bot",
+                      "title": "Bot",
+                      "status": "idle",
+                      "updated_at": "2026-11-23T11:01:00Z"
+                    }
+                  ]
+                }
+                """#)
+            case ("POST", "/v1/threads"):
+                let payload = try JSONDecoder().decode([String: String].self, from: try request.bodyData())
+                XCTAssertEqual(payload["space_id"], "spc_eng")
+                XCTAssertEqual(payload["model_profile_id"], "prof_sol")
+                XCTAssertEqual(payload["model"], "gpt-6.1-sol")
+                XCTAssertEqual(payload["reasoning_effort"], "xhigh")
+                return (201, "application/json", #"""
+                {
+                  "id": "thr_new",
+                  "space_id": "spc_eng",
+                  "visibility": "space",
+                  "title": "Plan Q1",
+                  "status": "idle",
+                  "model": "gpt-6.1-sol",
+                  "reasoning_effort": "xhigh",
+                  "updated_at": "2026-11-23T11:05:00Z"
+                }
+                """#)
+            case ("PUT", "/v1/threads/thr_new/user-state"):
+                return (200, "application/json", #"{"pinned":true,"archived":false,"last_read_seq":0}"#)
+            case ("GET", "/v1/threads/thr_new"):
+                return (200, "application/json", #"""
+                {
+                  "id": "thr_new",
+                  "space_id": "spc_eng",
+                  "title": "Plan Q1",
+                  "status": "idle",
+                  "pinned": true,
+                  "updated_at": "2026-11-23T11:06:00Z"
+                }
+                """#)
+            case ("POST", "/v1/threads/thr_new/turns"):
+                return (201, "application/json", #"""
+                {
+                  "turn": {"id": "turn_1", "thread_id": "thr_new", "turn_epoch": 1, "status": "queued"},
+                  "replayed": false
+                }
+                """#)
+            case ("GET", "/v1/threads/thr_new/events"):
+                return (200, "text/event-stream", """
+                data: {"seq":1,"thread_id":"thr_new","turn_epoch":1,"type":"thinking_delta","payload":{"delta":"Planning"},"created_at":"2026-11-23T11:06:01Z"}
+
+                data: {"seq":2,"thread_id":"thr_new","turn_epoch":1,"type":"assistant_delta","payload":{"delta":"Done!"},"created_at":"2026-11-23T11:06:02Z"}
+
+                data: {"seq":3,"thread_id":"thr_new","turn_epoch":1,"type":"turn_completed","payload":{},"created_at":"2026-11-23T11:06:03Z"}
+
+                """)
+            case ("POST", "/v1/threads/thr_new/steer"):
+                let payload = try JSONDecoder().decode([String: String].self, from: try request.bodyData())
+                XCTAssertEqual(payload["mode"], "steer")
+                XCTAssertEqual(payload["text"], "Focus on iOS")
+                return (202, "application/json", #"{"mode":"steer"}"#)
+            case ("POST", "/v1/threads/thr_new/cancel"):
+                return (200, "application/json", #"{"canceled":true,"thread_id":"thr_new"}"#)
+            default:
+                throw URLError(.badURL)
+            }
+        }
+
+        let repo = CloudSessionRepository(client: APIClient(baseURL: baseURL, token: "cloud-jwt", session: session))
+
+        let settings = try await repo.agentSettings()
+        XCTAssertEqual(settings.enabledAgents, ["codex"])
+        XCTAssertEqual(settings.models(for: "codex").map(\.value), ["gpt-6.1-sol", "gpt-5.4"])
+
+        let active = try await repo.listSessions()
+        XCTAssertEqual(active.map(\.id), ["thr_personal"])
+        XCTAssertEqual(active.first?.pinned, true)
+
+        let archived = try await repo.listArchivedSessions()
+        XCTAssertEqual(archived.map(\.id), ["thr_archived"])
+
+        let created = try await repo.createSession(CreateSessionRequest(
+            title: "Plan Q1",
+            runtime: "acp",
+            agent: "codex",
+            directory: nil,
+            worktree: nil,
+            modelProvider: nil,
+            model: "gpt-6.1-sol",
+            reasoningEffort: "xhigh",
+            spaceID: "spc_eng"
+        ))
+        XCTAssertEqual(created.id, "thr_new")
+        XCTAssertEqual(created.spaceID, "spc_eng")
+
+        let pinned = try await repo.setSessionPinned(id: "thr_new", pinned: true)
+        XCTAssertEqual(pinned.pinned, true)
+
+        var streamed: [AgentStreamEvent] = []
+        for try await event in repo.streamMessage(
+            sessionID: "thr_new",
+            request: SendMessageRequest(message: "Draft plan", attachmentIDs: nil, planRequested: nil, voice: nil)
+        ) {
+            streamed.append(event)
+        }
+        XCTAssertEqual(streamed.map(\.type), ["reasoning", "delta"])
+        XCTAssertEqual(streamed.first?.reasoning, "Planning")
+        XCTAssertEqual(streamed.last?.delta, "Done!")
+
+        try await repo.steerThread(id: "thr_new", text: "Focus on iOS", mode: .steer)
+        try await repo.cancelSession(id: "thr_new")
+        XCTAssertTrue(capturedRequests.contains(where: { $0.method == "POST" && $0.path == "/v1/threads/thr_new/cancel" }))
+    }
+
+    func testCloudSpacesBoardsSandboxedWidgetsAndTicketRefresh() async throws {
+        let baseURL = freshTarget()
+        var widgetTicketsSeen: [String?] = []
+
+        CloudWorkspaceURLProtocol.handler = { request in
+            let method = request.httpMethod ?? "GET"
+            let path = try XCTUnwrap(request.url?.path)
+            switch (method, path) {
+            case ("GET", "/v1/spaces"):
+                return (200, "application/json", #"""
+                {"spaces":[{"id":"spc_1","name":"Engineering","visibility":"team","created_at":"2026-11-23T10:00:00Z"}]}
+                """#)
+            case ("POST", "/v1/spaces"):
+                return (201, "application/json", #"""
+                {"id":"spc_2","name":"Product","visibility":"private","created_at":"2026-11-23T10:05:00Z"}
+                """#)
+            case ("GET", "/v1/boards"):
+                return (200, "application/json", #"""
+                {"boards":[
+                  {"id":"brd_1","name":"My Focus","visibility":"private","widget_count":1,"updated_at":"2026-11-23T10:00:00Z"},
+                  {"id":"brd_2","name":"Ops Team","visibility":"team","widget_count":2,"updated_at":"2026-11-23T10:10:00Z"}
+                ]}
+                """#)
+            case ("GET", "/v1/boards/brd_1"):
+                return (200, "application/json", #"""
+                {
+                  "board": {"id":"brd_1","name":"My Focus","visibility":"private"},
+                  "items": [
+                    {
+                      "id": "item_1",
+                      "board_id": "brd_1",
+                      "widget_id": "wid_1",
+                      "title": "Build Status",
+                      "current_version": 3,
+                      "loop_id": "loop_1",
+                      "updated_at": "2026-11-23T10:09:00Z"
+                    }
+                  ]
+                }
+                """#)
+            case ("GET", "/v1/widgets/wid_1/content"):
+                let components = URLComponents(url: try XCTUnwrap(request.url), resolvingAgainstBaseURL: false)
+                let ticket = components?.queryItems?.first(where: { $0.name == "ticket" })?.value
+                widgetTicketsSeen.append(ticket)
+                if ticket == "stale-ticket" {
+                    return (401, "application/json", #"{"error":"ticket expired"}"#)
+                }
+                XCTAssertEqual(ticket, "fresh-ticket")
+                return (200, "text/html", "<div>All checks green</div>")
+            case ("GET", "/v1/auth/me"):
+                return (200, "application/json", #"""
+                {
+                  "user_id": "usr_1",
+                  "org_id": "org_1",
+                  "org_name": "CAS",
+                  "email": "member@example.invalid",
+                  "resource_ticket": {"token": "fresh-ticket", "expires_at": "2099-01-01T00:00:00Z"}
+                }
+                """#)
+            default:
+                throw URLError(.badURL)
+            }
+        }
+
+        let staleTicket = AuthResourceTicket(token: "stale-ticket", expiresAt: "2099-01-01T00:00:00Z")
+        let repo = CloudSessionRepository(
+            client: APIClient(baseURL: baseURL, token: "cloud-jwt", session: session),
+            initialTicket: staleTicket
+        )
+
+        let spaces = try await repo.listSpaces()
+        XCTAssertEqual(spaces.map(\.name), ["Engineering"])
+        let createdSpace = try await repo.createSpace(name: "Product", visibility: "private")
+        XCTAssertEqual(createdSpace.id, "spc_2")
+
+        let boards = try await repo.listBoards()
+        XCTAssertEqual(boards.count, 2)
+        XCTAssertTrue(boards[0].isPersonal)
+        XCTAssertFalse(boards[1].isPersonal)
+
+        let detail = try await repo.boardDetail(id: "brd_1")
+        XCTAssertEqual(detail.board.name, "My Focus")
+        XCTAssertEqual(detail.items.count, 1)
+        XCTAssertEqual(detail.items.first?.widgetID, "wid_1")
+
+        let html = try await repo.widgetContentHTML(id: "wid_1", version: 3)
+        XCTAssertEqual(html, "<div>All checks green</div>")
+        XCTAssertEqual(widgetTicketsSeen, ["stale-ticket", "fresh-ticket"])
+    }
+
+    func testCloudBotsFilesAndIntervalLoopsDecodeResiliently() async throws {
+        let baseURL = freshTarget()
+        CloudWorkspaceURLProtocol.handler = { request in
+            let method = request.httpMethod ?? "GET"
+            let path = try XCTUnwrap(request.url?.path)
+            switch (method, path) {
+            case ("GET", "/v1/bots"):
+                return (200, "application/json", #"""
+                {
+                  "bots": [
+                    {
+                      "id": "bot_1",
+                      "kind": "bot",
+                      "name": "Ops Assistant",
+                      "avatar": {},
+                      "pinned": 0,
+                      "unread": false,
+                      "status": "idle"
+                    },
+                    {
+                      "id": "grp_1",
+                      "kind": "group",
+                      "name": "Incident Room",
+                      "members": ["bot_1"],
+                      "avatar": {"shape": "square", "color": "cobalt"},
+                      "pinned": 1,
+                      "unread": false,
+                      "status": "idle"
+                    }
+                  ]
+                }
+                """#)
+            case ("GET", "/v1/bots/bot_1/files"):
+                return (200, "application/json", #"""
+                {
+                  "files": [
+                    {"name": "BOTS.md", "content": "# Ops Bot", "version": "v1", "updated_at": "2026-11-23T10:00:00Z"},
+                    {"name": "MEMORY.md", "content": "Remembers deploys", "version": "v2", "updated_at": "2026-11-23T10:01:00Z"}
+                  ]
+                }
+                """#)
+            case ("PUT", "/v1/bots/bot_1/files/BOTS.md"):
+                return (200, "application/json", #"""
+                {"name": "BOTS.md", "content": "# Updated", "version": "v2", "updated_at": "2026-11-23T10:02:00Z"}
+                """#)
+            case ("GET", "/v1/loops"):
+                return (200, "application/json", #"""
+                {
+                  "loops": [
+                    {
+                      "id": "loop_1",
+                      "name": "Status Check",
+                      "status": "active",
+                      "bot_id": "bot_1",
+                      "prompt": "Check health",
+                      "schedule": {"kind": "interval", "every_seconds": 3600}
+                    }
+                  ]
+                }
+                """#)
+            case ("GET", "/v1/loops/loop_1/runs"):
+                return (200, "application/json", #"""
+                {
+                  "runs": [
+                    {"id": "run_1", "loop_id": "loop_1", "status": "completed", "started_at": "2026-11-23T10:00:00Z"}
+                  ]
+                }
+                """#)
+            default:
+                throw URLError(.badURL)
+            }
+        }
+
+        let repo = CloudSessionRepository(client: APIClient(baseURL: baseURL, token: "cloud-jwt", session: session))
+        let bots = try await repo.listBots()
+        XCTAssertEqual(bots.count, 2)
+        XCTAssertNil(bots[0].pinned)
+        XCTAssertEqual(bots[0].avatar, .defaultCloud)
+        XCTAssertEqual(bots[1].isGroup, true)
+        XCTAssertEqual(bots[1].pinned, 1)
+
+        let files = try await repo.botFiles(botID: "bot_1")
+        XCTAssertEqual(files.map(\.name), [.agents, .memory])
+        let saved = try await repo.saveBotFile(botID: "bot_1", name: .agents, content: "# Updated", version: "v1")
+        XCTAssertEqual(saved.name, .agents)
+        XCTAssertEqual(saved.version, "v2")
+
+        let loops = try await repo.botRoutines(botID: "bot_1")
+        XCTAssertEqual(loops.count, 1)
+        XCTAssertEqual(loops.first?.timing, "Every hour")
+
+        let runs = try await repo.routineRuns(id: "loop_1")
+        XCTAssertEqual(runs.map(\.id), ["run_1"])
+    }
+
+    func testCloudWorkspaceStoreFiltersBySpaceAndPersonal() throws {
+        let store = CloudWorkspaceStore(connection: ConnectionStore(settings: settings, session: session))
+        let personal = try JSONDecoder().decode(CloudThread.self, from: Data(#"{"id":"t1","title":"Mine","status":"idle","updated_at":"2026-11-23T10:00:00Z"}"#.utf8))
+        let eng = try JSONDecoder().decode(CloudThread.self, from: Data(#"{"id":"t2","space_id":"spc_eng","title":"Eng","status":"idle","updated_at":"2026-11-23T10:01:00Z"}"#.utf8))
+        let items = [
+            SessionListItem(session: CloudEventMapper.session(from: personal), child: false),
+            SessionListItem(session: CloudEventMapper.session(from: eng), child: false)
+        ]
+
+        store.selectedSpaceFilter = .all
+        XCTAssertEqual(store.filteredItems(items).map(\.id), ["t1", "t2"])
+
+        store.selectedSpaceFilter = .personal
+        XCTAssertEqual(store.filteredItems(items).map(\.id), ["t1"])
+
+        store.selectedSpaceFilter = .space("spc_eng")
+        XCTAssertEqual(store.filteredItems(items).map(\.id), ["t2"])
+    }
+
+    private func freshTarget() -> String {
+        let target = "https://\(UUID().uuidString.lowercased()).cloudtest.invalid"
+        targets.append(target)
+        return target
+    }
+}
+
+private final class CloudWorkspaceURLProtocol: URLProtocol, @unchecked Sendable {
+    @MainActor static var handler: ((URLRequest) async throws -> (Int, String, String))?
+
+    nonisolated override class func canInit(with request: URLRequest) -> Bool { true }
+    nonisolated override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    nonisolated override func startLoading() {
+        Task { @MainActor in
+            do {
+                guard let handler = Self.handler, let url = request.url else {
+                    throw URLError(.badURL)
+                }
+                let (status, contentType, body) = try await handler(request)
+                let response = HTTPURLResponse(
+                    url: url,
+                    statusCode: status,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Type": contentType]
+                )!
+                client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                client?.urlProtocol(self, didLoad: Data(body.utf8))
+                client?.urlProtocolDidFinishLoading(self)
+            } catch {
+                client?.urlProtocol(self, didFailWithError: error)
+            }
+        }
+    }
+
+    nonisolated override func stopLoading() {}
+}

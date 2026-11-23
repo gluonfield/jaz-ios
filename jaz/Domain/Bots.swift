@@ -52,6 +52,72 @@ nonisolated struct Bot: Codable, Identifiable, Hashable, Sendable {
         case away
     }
 
+    init(
+        id: String,
+        kind: String,
+        name: String,
+        avatar: BotAvatar,
+        pinned: Int? = nil,
+        main: Bool? = nil,
+        unread: Bool = false,
+        status: String = "idle",
+        preview: String? = nil,
+        createdAt: String? = nil,
+        completedAt: String? = nil,
+        updatedAt: String = "",
+        agent: String? = nil,
+        model: String? = nil,
+        reasoningEffort: String? = nil,
+        members: [String]? = nil,
+        working: [String]? = nil,
+        waiting: Bool? = nil,
+        away: Bool? = nil
+    ) {
+        self.id = id
+        self.kind = kind
+        self.name = name
+        self.avatar = avatar
+        self.pinned = pinned
+        self.main = main
+        self.unread = unread
+        self.status = status
+        self.preview = preview
+        self.createdAt = createdAt
+        self.completedAt = completedAt
+        self.updatedAt = updatedAt
+        self.agent = agent
+        self.model = model
+        self.reasoningEffort = reasoningEffort
+        self.members = members
+        self.working = working
+        self.waiting = waiting
+        self.away = away
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        kind = try container.decodeIfPresent(String.self, forKey: .kind) ?? "bot"
+        name = try container.decodeIfPresent(String.self, forKey: .name) ?? "Bot"
+        avatar = (try? container.decodeIfPresent(BotAvatar.self, forKey: .avatar)) ?? .defaultCloud
+        let rawPinned = try container.decodeIfPresent(Int.self, forKey: .pinned)
+        pinned = rawPinned.flatMap { $0 > 0 ? $0 : nil }
+        main = try container.decodeIfPresent(Bool.self, forKey: .main)
+        unread = try container.decodeIfPresent(Bool.self, forKey: .unread) ?? false
+        status = try container.decodeIfPresent(String.self, forKey: .status) ?? "idle"
+        preview = try container.decodeIfPresent(String.self, forKey: .preview)
+        createdAt = try container.decodeIfPresent(String.self, forKey: .createdAt)
+        completedAt = try container.decodeIfPresent(String.self, forKey: .completedAt)
+        updatedAt = try container.decodeIfPresent(String.self, forKey: .updatedAt) ?? createdAt ?? ""
+        agent = try container.decodeIfPresent(String.self, forKey: .agent)
+        model = try container.decodeIfPresent(String.self, forKey: .model)
+        reasoningEffort = try container.decodeIfPresent(String.self, forKey: .reasoningEffort)
+        members = try container.decodeIfPresent([String].self, forKey: .members)
+        working = try container.decodeIfPresent([String].self, forKey: .working)
+        waiting = try container.decodeIfPresent(Bool.self, forKey: .waiting)
+        away = try container.decodeIfPresent(Bool.self, forKey: .away)
+    }
+
     var isGroup: Bool {
         kind == "group"
     }
@@ -125,6 +191,22 @@ nonisolated struct BotAvatar: Codable, Hashable, Sendable {
     var shape: BotShape
     var color: BotColor
 
+    enum CodingKeys: String, CodingKey {
+        case shape
+        case color
+    }
+
+    init(shape: BotShape, color: BotColor) {
+        self.shape = shape
+        self.color = color
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        shape = (try? container.decodeIfPresent(BotShape.self, forKey: .shape)) ?? .circle
+        color = (try? container.decodeIfPresent(BotColor.self, forKey: .color)) ?? .teal
+    }
+
     /// A random face skips the neutral white and gray, as the desktop does.
     static func random() -> BotAvatar {
         BotAvatar(
@@ -132,6 +214,9 @@ nonisolated struct BotAvatar: Codable, Hashable, Sendable {
             color: BotColor.vivid.randomElement() ?? .teal
         )
     }
+
+    /// Default face for Cloud bots created with an empty `{}` avatar.
+    static let defaultCloud = BotAvatar(shape: .circle, color: .teal)
 
     /// A bot missing from the list, such as a deleted group member.
     static let missing = BotAvatar(shape: .circle, color: .gray)

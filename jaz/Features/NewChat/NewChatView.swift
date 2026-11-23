@@ -4,6 +4,8 @@ import UniformTypeIdentifiers
 
 struct NewChatView: View {
     @Environment(AppPreferences.self) private var preferences
+    @Environment(ConnectionStore.self) private var connection
+    @Environment(CloudWorkspaceStore.self) private var cloudWorkspace
     @Environment(SessionStore.self) private var sessionStore
     @Environment(NavigationStore.self) private var navigation
     @Environment(WorkspaceFileStore.self) private var workspaceFiles
@@ -63,6 +65,13 @@ struct NewChatView: View {
         .onAppear {
             restorePromptDraft()
             adoptHandedDraft()
+            if connection.isCloud {
+                if let requestedSpace = navigation.takeNewChatSpaceID() {
+                    configuration.selectedSpaceID = requestedSpace
+                } else if configuration.selectedSpaceID == nil {
+                    configuration.selectedSpaceID = cloudWorkspace.selectedSpaceFilter.spaceID
+                }
+            }
             reconcileConfiguration()
         }
         .onChange(of: navigation.newChatDraft) { _, _ in adoptHandedDraft() }
@@ -133,7 +142,24 @@ struct NewChatView: View {
 
     private var selectionRows: some View {
         Group {
-            if verticalSizeClass == .compact {
+            if connection.isCloud {
+                if verticalSizeClass == .compact {
+                    HStack(spacing: 16) {
+                        if configuration.enabledAgents.count > 1 {
+                            agentSelectionButton
+                                .frame(maxWidth: 180)
+                        }
+                        spaceSelectionButton
+                    }
+                } else {
+                    VStack(alignment: .leading, spacing: 2) {
+                        if configuration.enabledAgents.count > 1 {
+                            agentSelectionButton
+                        }
+                        spaceSelectionButton
+                    }
+                }
+            } else if verticalSizeClass == .compact {
                 HStack(spacing: 16) {
                     agentSelectionButton
                         .frame(maxWidth: 180)
@@ -151,6 +177,60 @@ struct NewChatView: View {
         .buttonStyle(.plain)
         .padding(.horizontal, 14)
         .padding(.bottom, verticalSizeClass == .compact ? 0 : 8)
+    }
+
+    private var spaceSelectionButton: some View {
+        Menu {
+            Button {
+                configuration.selectedSpaceID = nil
+            } label: {
+                if configuration.selectedSpaceID == nil {
+                    Label("Personal", systemImage: "checkmark")
+                } else {
+                    Label("Personal", systemImage: "person")
+                }
+            }
+
+            if !cloudWorkspace.spaces.isEmpty {
+                Divider()
+                ForEach(cloudWorkspace.spaces) { space in
+                    Button {
+                        configuration.selectedSpaceID = space.id
+                    } label: {
+                        if configuration.selectedSpaceID == space.id {
+                            Label(space.name, systemImage: "checkmark")
+                        } else {
+                            Label(space.name, systemImage: "square.stack.3d.up")
+                        }
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: configuration.selectedSpaceID == nil ? "person" : "square.stack.3d.up")
+                    .font(.jazSystem(20))
+                    .frame(width: 28, height: 28)
+                Text(spaceRowLabel)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Image(systemName: "chevron.down")
+                    .font(.jazSystem(10, weight: .semibold))
+                    .foregroundStyle(JazTheme.ink3)
+                Spacer(minLength: 0)
+            }
+            .frame(minHeight: verticalSizeClass == .compact ? 44 : 48)
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel("Choose space")
+        .accessibilityValue(spaceRowLabel)
+    }
+
+    private var spaceRowLabel: String {
+        if let spaceID = configuration.selectedSpaceID,
+           let name = cloudWorkspace.spaceName(for: spaceID) {
+            return name
+        }
+        return "Personal"
     }
 
     private var agentSelectionButton: some View {
@@ -270,7 +350,7 @@ struct NewChatView: View {
                         Toggle(isOn: $planRequested) {
                             Label("Plan Mode", systemImage: "list.bullet.clipboard")
                         }
-                        if configuration.canUseWorktree {
+                        if !connection.isCloud && configuration.canUseWorktree {
                             Toggle(isOn: $configuration.worktreeRequested) {
                                 Label("Worktree", systemImage: "arrow.triangle.branch")
                             }
@@ -317,7 +397,7 @@ struct NewChatView: View {
                     .accessibilityValue([configuration.modelLabel, configuration.reasoningEffortLabel]
                         .filter { !$0.isEmpty }.joined(separator: ", "))
 
-                    if prompt.trimmed.isEmpty && attachments.isEmpty {
+                    if !connection.isCloud && prompt.trimmed.isEmpty && attachments.isEmpty {
                         Button {
                             Task { await startVoice() }
                         } label: {
@@ -482,8 +562,9 @@ struct NewChatView: View {
     private func captureSubmission(voice: Bool) -> NewChatSubmission {
         NewChatSubmission(
             agent: configuration.selectedAgent,
-            project: configuration.selectedProject,
-            worktree: configuration.canUseWorktree && configuration.worktreeRequested,
+            project: connection.isCloud ? nil : configuration.selectedProject,
+            spaceID: connection.isCloud ? configuration.selectedSpaceID : nil,
+            worktree: !connection.isCloud && configuration.canUseWorktree && configuration.worktreeRequested,
             model: configuration.selectedModel,
             reasoningEffort: configuration.reasoningEffortToSend,
             prompt: prompt,

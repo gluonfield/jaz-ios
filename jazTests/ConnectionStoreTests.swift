@@ -330,6 +330,9 @@ final class ConnectionStoreTests: XCTestCase {
         XCTAssertNil(error)
         XCTAssertEqual(store.status, .connected)
         XCTAssertEqual(store.baseURL, target)
+        XCTAssertTrue(store.isCloud)
+        XCTAssertTrue(store.repository is CloudSessionRepository)
+        XCTAssertEqual(store.cloudProfile?.email, "member@example.invalid")
         XCTAssertNotNil(store.repository)
         XCTAssertEqual(paths, ["/.well-known/jaz-server", "/v1/auth/exchange", "/v1/auth/me"])
         XCTAssertEqual(settings.token(for: target), "exchanged-jwt-999")
@@ -737,9 +740,9 @@ final class ConnectionStoreTests: XCTestCase {
         await services.signOut().value
     }
 
-    // MARK: - Multi-Endpoint Save / Switch / Sign Out / Remove
+    // MARK: - Single Cloud Workspace + Local Server Switching
 
-    func testMultiEndpointSaveSwitchSignOutAndRemovePreserveOtherServers() async throws {
+    func testSingleCloudWorkspaceReplacesPreviousCloudWhilePreservingLocalServer() async throws {
         let staging = freshTarget()
         let casCloud = freshTarget()
         let localMac = freshTarget()
@@ -752,9 +755,12 @@ final class ConnectionStoreTests: XCTestCase {
                 if host == URL(string: localMac)?.host {
                     return (200, #"{"ok":true,"mode":"local","auth":"bearer"}"#)
                 }
-                return (200, #"{"ok":true,"mode":"cloud","auth":"oidc"}"#)
+                return (200, #"{"ok":true,"mode":"cloud","auth":"oidc","capabilities":{"spaces":true,"boards":true}}"#)
             case "/v1/auth/me":
-                return (200, #"{"ok":true}"#)
+                if host == URL(string: casCloud)?.host {
+                    return (200, #"{"user_id":"u-2","org_id":"org-cas","org_name":"CAS Cloud Org","email":"user@cas.invalid","role":"owner"}"#)
+                }
+                return (200, #"{"user_id":"u-1","org_id":"org-stg","org_name":"Staging Org","email":"user@staging.invalid","role":"member"}"#)
             case "/health":
                 return (200, #"{"ok":true,"auth_required":true}"#)
             case "/v1/auth/check":
@@ -782,48 +788,66 @@ final class ConnectionStoreTests: XCTestCase {
             store.removeEndpoint(url: localMac)
         }
 
+        // Connect to Staging Cloud first.
         let stagingError = await store.connect(rawURL: staging, label: "Staging Cloud")
         XCTAssertNil(stagingError)
+        XCTAssertTrue(store.isCloud)
+        XCTAssertTrue(store.repository is CloudSessionRepository)
+        XCTAssertEqual(store.workspaceDisplayName, "Staging Org")
+        XCTAssertEqual(settings.token(for: staging), "staging-jwt")
+
+        // Connecting to a second Cloud workspace replaces and signs out Staging Cloud.
         let casError = await store.connect(rawURL: casCloud, label: "CAS Cloud")
         XCTAssertNil(casError)
+        try await waitUntil { logoutAuthorizations.contains("Bearer staging-jwt") }
+        XCTAssertEqual(store.cloudEndpoint?.url, casCloud)
+        XCTAssertEqual(store.savedEndpoints.filter { $0.mode == .cloud }.count, 1)
+        XCTAssertEqual(settings.token(for: staging), "")
+        XCTAssertEqual(settings.token(for: casCloud), "cas-jwt")
+        XCTAssertEqual(store.workspaceDisplayName, "CAS Cloud Org")
+        XCTAssertEqual(store.cloudProfile?.email, "user@cas.invalid")
+
+        // Connecting a Local Mac server preserves the single Cloud workspace alongside it.
         let localError = await store.connect(rawURL: localMac, bearerToken: "mac-token", label: "Local Mac")
         XCTAssertNil(localError)
-
-        XCTAssertEqual(store.savedEndpoints.count, 3)
+        XCTAssertFalse(store.isCloud)
+        XCTAssertTrue(store.repository is RemoteSessionRepository)
+        XCTAssertEqual(store.savedEndpoints.count, 2)
         XCTAssertEqual(store.baseURL, localMac)
-        XCTAssertEqual(settings.token(for: staging), "staging-jwt")
         XCTAssertEqual(settings.token(for: casCloud), "cas-jwt")
         XCTAssertEqual(settings.token(for: localMac), "mac-token")
 
-        // Switch back to Staging Cloud using its saved token (no browser prompt).
+        // Switch back to the single Cloud workspace using its saved token (no browser prompt).
         browserAuth.handler = { _, _ in
-            XCTFail("Switching to an already signed-in Cloud endpoint should reuse its saved JWT")
+            XCTFail("Switching to the already signed-in Cloud workspace should reuse its saved JWT")
             throw CancellationError()
         }
-        let switchError = await store.connect(rawURL: staging)
+        let switchError = await store.connect(rawURL: casCloud)
         XCTAssertNil(switchError)
         XCTAssertEqual(store.status, .connected)
-        XCTAssertEqual(store.baseURL, staging)
-        XCTAssertEqual(store.activeEndpoint?.label, "Staging Cloud")
+        XCTAssertTrue(store.isCloud)
+        XCTAssertTrue(store.repository is CloudSessionRepository)
+        XCTAssertEqual(store.baseURL, casCloud)
+        XCTAssertEqual(store.activeEndpoint?.label, "CAS Cloud")
 
-        // Rename an endpoint.
+        // Rename the Cloud endpoint.
         store.renameEndpoint(url: casCloud, label: "Customer On-Prem")
         XCTAssertEqual(settings.endpoint(for: casCloud)?.label, "Customer On-Prem")
 
-        // Sign out of Staging Cloud: posts logout, clears only Staging token, keeps other endpoints & tokens.
+        // Sign out of Cloud: posts logout, clears Cloud token, preserves Local Mac.
         await store.signOut().value
-        XCTAssertEqual(logoutAuthorizations, ["Bearer staging-jwt"])
+        XCTAssertTrue(logoutAuthorizations.contains("Bearer cas-jwt"))
         XCTAssertEqual(store.status, .disconnected)
-        XCTAssertEqual(settings.token(for: staging), "")
-        XCTAssertEqual(settings.token(for: casCloud), "cas-jwt")
+        XCTAssertFalse(store.isCloud)
+        XCTAssertNil(store.cloudProfile)
+        XCTAssertEqual(settings.token(for: casCloud), "")
         XCTAssertEqual(settings.token(for: localMac), "mac-token")
-        XCTAssertEqual(store.savedEndpoints.count, 3)
+        XCTAssertEqual(store.savedEndpoints.count, 2)
 
-        // Remove Local Mac: deletes Local Mac entry and token, leaves others intact.
+        // Remove Local Mac: deletes Local Mac entry and token, leaves Cloud entry intact.
         store.removeEndpoint(url: localMac)
         XCTAssertEqual(settings.token(for: localMac), "")
-        XCTAssertEqual(store.savedEndpoints.map(\.url).sorted(), [staging, casCloud].sorted())
-        XCTAssertEqual(settings.token(for: casCloud), "cas-jwt")
+        XCTAssertEqual(store.savedEndpoints.map(\.url), [casCloud])
     }
 
     func testBackwardCompatibilityMigratesLegacySingleStoredBaseURL() {
@@ -942,7 +966,7 @@ final class ConnectionStoreTests: XCTestCase {
         let newError = await store.connect(rawURL: newTarget + "?key=new-local-key")
         XCTAssertNil(newError)
         gate.release()
-        await oldTask.value
+        _ = await oldTask.value
 
         XCTAssertEqual(store.status, .connected)
         XCTAssertEqual(store.baseURL, newTarget)

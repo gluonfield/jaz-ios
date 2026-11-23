@@ -65,7 +65,9 @@ struct VoiceModeView: View {
         .task {
             guard voice == nil else { return }
             guard let repository = connection.repository as? RemoteSessionRepository else {
-                setupError = APIError.missingRepository.localizedDescription
+                setupError = connection.isCloud
+                    ? "Voice mode requires a local Jaz server."
+                    : APIError.missingRepository.localizedDescription
                 return
             }
             let session = repository.makeLiveVoiceSession(sessionID: sessionID)

@@ -131,7 +131,7 @@ struct LaunchView: View {
                 focusedField = .url
             } label: {
                 Label(
-                    connection.savedEndpoints.isEmpty ? "Connect to a server" : "Add server",
+                    connection.savedEndpoints.isEmpty ? "Connect to a server" : "Connect to a different server",
                     systemImage: "link"
                 )
             }
@@ -169,11 +169,11 @@ struct LaunchView: View {
                         .frame(width: 28)
 
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(endpoint.label)
+                        Text(endpoint.mode == .cloud ? (endpoint.orgName?.trimmed.nilIfEmpty ?? endpoint.label) : endpoint.label)
                             .font(.body.weight(.semibold))
                             .foregroundStyle(JazTheme.ink)
                             .lineLimit(1)
-                        Text(endpointHost(endpoint.url))
+                        Text(endpoint.mode == .cloud ? (endpoint.userEmail?.trimmed.nilIfEmpty ?? endpointHost(endpoint.url)) : endpointHost(endpoint.url))
                             .font(.caption)
                             .foregroundStyle(JazTheme.ink3)
                             .lineLimit(1)

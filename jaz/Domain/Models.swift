@@ -164,11 +164,15 @@ struct JazSession: Codable, Identifiable, Hashable, Sendable {
     var updatedAt: String
     var lastAttentionAt: String
     /// What created the thread, such as a bot; empty for interactive chat.
-    var sourceType: String?
+    var sourceType: String? = nil
+    /// Cloud space membership, when the thread belongs to a Cloud space.
+    var spaceID: String? = nil
+    /// Cloud thread visibility (`private` or `space`), absent on local servers.
+    var visibility: String? = nil
     /// A prompt sent into the running turn that its agent has not taken yet.
-    var pendingSteerMessage: QueuedMessage?
+    var pendingSteerMessage: QueuedMessage? = nil
     /// The goal the thread's agent keeps working towards, as last recorded.
-    var goal: ThreadGoal?
+    var goal: ThreadGoal? = nil
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -192,6 +196,8 @@ struct JazSession: Codable, Identifiable, Hashable, Sendable {
         case updatedAt = "updated_at"
         case lastAttentionAt = "last_attention_at"
         case sourceType = "source_type"
+        case spaceID = "space_id"
+        case visibility
         case pendingSteerMessage = "pending_steer_message"
         case goal
     }
@@ -342,9 +348,21 @@ struct HealthResponse: Decodable, Sendable {
 
     struct Capabilities: Decodable, Equatable, Sendable {
         var sessionFileRead: Bool?
+        var spaces: Bool?
+        var boards: Bool?
+        var bots: Bool?
+        var loops: Bool?
+        var widgets: Bool?
+        var threadControls: Bool?
 
         enum CodingKeys: String, CodingKey {
             case sessionFileRead = "session_file_read"
+            case spaces
+            case boards
+            case bots
+            case loops
+            case widgets
+            case threadControls = "thread_controls"
         }
     }
 }
@@ -361,23 +379,23 @@ struct AuthCheckResponse: Decodable, Sendable {
 
 struct RepoInfo: Codable, Hashable, Sendable {
     var git: Bool
-    var branch: String?
-    var defaultBranch: String?
-    var remoteURL: String?
-    var webURL: String?
-    var host: String?
-    var owner: String?
-    var repo: String?
-    var hasUpstream: Bool?
-    var noCommits: Bool?
-    var needsPush: Bool?
-    var dirty: Bool?
-    var isWorktree: Bool?
-    var mainBranch: String?
-    var behind: Int?
-    var worktreeMissing: Bool?
-    var worktreeRestorable: Bool?
-    var worktreeBranch: String?
+    var branch: String? = nil
+    var defaultBranch: String? = nil
+    var remoteURL: String? = nil
+    var webURL: String? = nil
+    var host: String? = nil
+    var owner: String? = nil
+    var repo: String? = nil
+    var hasUpstream: Bool? = nil
+    var noCommits: Bool? = nil
+    var needsPush: Bool? = nil
+    var dirty: Bool? = nil
+    var isWorktree: Bool? = nil
+    var mainBranch: String? = nil
+    var behind: Int? = nil
+    var worktreeMissing: Bool? = nil
+    var worktreeRestorable: Bool? = nil
+    var worktreeBranch: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case git
@@ -585,6 +603,20 @@ struct AgentSettings: Codable, Hashable, Sendable {
         case acp
         case agents
         case acpOptions = "acp_options"
+    }
+
+    init(
+        native: NativeSettings? = nil,
+        providers: [NativeProviderOption]? = nil,
+        acp: [String: ACPAgentSettings] = [:],
+        agents: [String] = [],
+        acpOptions: [String: ACPOptions]? = nil
+    ) {
+        self.native = native
+        self.providers = providers
+        self.acp = acp
+        self.agents = agents
+        self.acpOptions = acpOptions
     }
 
     init(from decoder: Decoder) throws {

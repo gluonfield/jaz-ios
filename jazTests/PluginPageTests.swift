@@ -115,6 +115,7 @@ final class PluginPageTests: XCTestCase {
         navigation.showPlugin("tenders")
         let view = Detail(refreshEvery: .milliseconds(200))
             .environment(connection)
+            .environment(CloudWorkspaceStore(connection: connection))
             .environment(plugins)
             .environment(navigation)
             .environment(AppPreferences(defaults: defaults))

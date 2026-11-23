@@ -17,10 +17,11 @@ struct NewChatDraft: Hashable, Sendable {
 @MainActor
 @Observable
 final class NavigationStore {
-    /// What the app's root shows: the person's chats or their bots.
+    /// What the app's root shows: the person's chats, bots, or Cloud boards.
     enum Home: String {
         case chats
         case bots
+        case boards
     }
 
     enum Route: Hashable {
@@ -28,6 +29,7 @@ final class NavigationStore {
         case allThreads
         case newChat(projectPath: String?)
         case session(String)
+        case board(String)
         case app(serverID: String, tool: String)
         case plugin(String)
         case bot(String)
@@ -46,6 +48,7 @@ final class NavigationStore {
 
     var messageFocusRequests: [String: PendingMessageFocus] = [:]
     private(set) var newChatDraft: NewChatDraft?
+    private(set) var newChatSpaceID: String?
     private var pendingVoiceSessions: Set<String> = []
     private(set) var voiceRequestVersion = 0
     private var pendingNamingBots: Set<String> = []
@@ -75,14 +78,24 @@ final class NavigationStore {
         route = .session(id)
     }
 
-    func showNewChat(projectPath: String? = nil, draft: NewChatDraft? = nil) {
+    func showNewChat(projectPath: String? = nil, spaceID: String? = nil, draft: NewChatDraft? = nil) {
         newChatDraft = draft
+        newChatSpaceID = spaceID?.trimmed.nilIfEmpty
         route = .newChat(projectPath: projectPath)
     }
 
     func takeNewChatDraft() -> NewChatDraft? {
         defer { newChatDraft = nil }
         return newChatDraft
+    }
+
+    func takeNewChatSpaceID() -> String? {
+        defer { newChatSpaceID = nil }
+        return newChatSpaceID
+    }
+
+    func showBoard(_ id: String) {
+        route = .board(id)
     }
 
     func showFeed() {
@@ -129,6 +142,7 @@ final class NavigationStore {
         route = nil
         messageFocusRequests = [:]
         newChatDraft = nil
+        newChatSpaceID = nil
         pendingVoiceSessions = []
         pendingNamingBots = []
     }

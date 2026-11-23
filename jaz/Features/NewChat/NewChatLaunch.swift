@@ -10,6 +10,7 @@ struct NewChatSubmission: Equatable {
 
     var agent: String
     var project: Project?
+    var spaceID: String? = nil
     var worktree: Bool
     var model: String
     var reasoningEffort: String
@@ -60,7 +61,8 @@ final class NewChatLaunch {
                     title: submission.initialMessage,
                     worktree: submission.worktree,
                     model: submission.model,
-                    reasoningEffort: submission.reasoningEffort
+                    reasoningEffort: submission.reasoningEffort,
+                    spaceID: submission.spaceID
                 )
                 sessionID = session.id
             }
