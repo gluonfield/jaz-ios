@@ -87,7 +87,7 @@ final class CloudWorkspaceStore {
     @discardableResult
     func createSpace(name: String, visibility: String = "team") async throws -> CloudSpace {
         guard connection.canWriteWorkspace else {
-            throw APIError.http(status: 403, message: "Viewer role is read-only.")
+            throw ConnectionStore.viewerReadOnlyError
         }
         guard let repo = connection.cloudRepository else { throw APIError.missingRepository }
         let trimmed = name.trimmed
@@ -118,7 +118,7 @@ final class CloudWorkspaceStore {
     @discardableResult
     func createBoard(name: String, visibility: String = "private") async throws -> CloudBoard {
         guard connection.canWriteWorkspace else {
-            throw APIError.http(status: 403, message: "Viewer role is read-only.")
+            throw ConnectionStore.viewerReadOnlyError
         }
         guard let repo = connection.cloudRepository else { throw APIError.missingRepository }
         let trimmed = name.trimmed
@@ -184,7 +184,7 @@ final class CloudWorkspaceStore {
     @discardableResult
     func runWidgetLoop(loopID: String, boardID: String) async -> String? {
         guard connection.canWriteWorkspace else {
-            return "Viewer role is read-only."
+            return ConnectionStore.viewerReadOnlyMessage
         }
         guard let repo = connection.cloudRepository else {
             return APIError.missingRepository.localizedDescription

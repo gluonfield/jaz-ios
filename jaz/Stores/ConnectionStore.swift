@@ -42,6 +42,9 @@ final class ConnectionStore {
         return settings.endpoint(for: baseURL)
     }
 
+    static let viewerReadOnlyMessage = "Viewer role is read-only."
+    static let viewerReadOnlyError = APIError.http(status: 403, message: viewerReadOnlyMessage)
+
     var isCloud: Bool {
         mode == .cloud
     }

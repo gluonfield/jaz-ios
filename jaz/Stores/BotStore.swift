@@ -171,6 +171,10 @@ final class BotStore {
     /// Posts to a group: uploads the files to the group thread, then hands
     /// the post to the room, which routes it to the members it mentions.
     func postToGroup(_ groupID: String, text: String, attachments: [AttachmentUpload]) async {
+        guard connection.canWriteWorkspace else {
+            toasts.show(ConnectionStore.viewerReadOnlyMessage, style: .danger)
+            return
+        }
         let post = PendingGroupPost(
             text: text,
             attachments: attachments,
@@ -216,7 +220,7 @@ final class BotStore {
     /// returns nil.
     private func request<T>(_ failure: String, _ body: (any SessionRepository) async throws -> T) async -> T? {
         guard connection.canWriteWorkspace else {
-            toasts.show("Viewer role is read-only.", style: .danger)
+            toasts.show(ConnectionStore.viewerReadOnlyMessage, style: .danger)
             return nil
         }
         guard let repository = connection.repository else { return nil }

@@ -138,6 +138,12 @@ struct BotRoutineDetailView: View {
                 dismiss()
             }
         }
+        .onChange(of: routineID) { _, _ in
+            rotatedWebhookSecret = nil
+        }
+        .onDisappear {
+            rotatedWebhookSecret = nil
+        }
     }
 
     private func content(_ routine: BotRoutine) -> some View {

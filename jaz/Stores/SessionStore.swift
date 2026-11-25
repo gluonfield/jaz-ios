@@ -321,7 +321,7 @@ final class SessionStore {
         spaceID: String? = nil
     ) async throws -> JazSession {
         guard connection.canWriteWorkspace else {
-            throw APIError.http(status: 403, message: "Viewer role is read-only.")
+            throw ConnectionStore.viewerReadOnlyError
         }
         guard let repository = connection.repository else { throw APIError.missingRepository }
         let title = normalizedOverride(title)
@@ -367,7 +367,7 @@ final class SessionStore {
 
     func setPinned(sessionID: String, pinned: Bool) async -> String? {
         guard connection.canWriteWorkspace else {
-            return "Viewer role is read-only."
+            return ConnectionStore.viewerReadOnlyMessage
         }
         guard let repository = connection.repository else {
             return APIError.missingRepository.localizedDescription
@@ -387,7 +387,7 @@ final class SessionStore {
     /// failed request puts it back where it was.
     func archive(sessionID: String) async -> String? {
         guard connection.canWriteWorkspace else {
-            return "Viewer role is read-only."
+            return ConnectionStore.viewerReadOnlyMessage
         }
         guard let repository = connection.repository else {
             return APIError.missingRepository.localizedDescription
@@ -412,7 +412,7 @@ final class SessionStore {
 
     func unarchive(sessionID: String) async -> String? {
         guard connection.canWriteWorkspace else {
-            return "Viewer role is read-only."
+            return ConnectionStore.viewerReadOnlyMessage
         }
         guard let repository = connection.repository else {
             return APIError.missingRepository.localizedDescription
@@ -537,7 +537,7 @@ final class SessionStore {
         attachments: [AttachmentUpload]
     ) async -> PromptAppend {
         guard connection.canWriteWorkspace else {
-            return .failed("Viewer role is read-only.")
+            return .failed(ConnectionStore.viewerReadOnlyMessage)
         }
         guard let repository = connection.repository else {
             return .failed(APIError.missingRepository.localizedDescription)
@@ -596,7 +596,7 @@ final class SessionStore {
         attachments: [AttachmentUpload]
     ) async -> String? {
         guard connection.canWriteWorkspace else {
-            return "Viewer role is read-only."
+            return ConnectionStore.viewerReadOnlyMessage
         }
         if let cloudRepo = connection.cloudRepository, attachments.isEmpty {
             let trimmed = text.trimmed
@@ -768,7 +768,7 @@ final class SessionStore {
 
     private func mutateQueue(sessionID: String, mutation: QueueMutationRequest) async -> String? {
         guard connection.canWriteWorkspace else {
-            return "Viewer role is read-only."
+            return ConnectionStore.viewerReadOnlyMessage
         }
         guard let repository = connection.repository else {
             return APIError.missingRepository.localizedDescription

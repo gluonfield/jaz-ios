@@ -72,22 +72,23 @@ final class SystemIntegrationStore {
         guard !baseURL.isEmpty, connection.repository != nil else {
             return
         }
-        guard let client = pushClient else {
-            error = ""
-            serverConfigured = false
-            pushSupported = false
-            replyOutbox.recover(server: baseURL, preferences: preferences)
-            await openPendingAction()
-            return
-        }
-        pushSupported = true
         let operation = generation
         let previous = activationTask
+        let client = pushClient
         let task = Task {
             await previous?.value
-            guard operation == generation, self.pushClient?.baseURL == client.baseURL else {
+            guard operation == generation, connection.baseURL == baseURL else {
                 return
             }
+            guard let client, self.pushClient?.baseURL == client.baseURL else {
+                error = ""
+                serverConfigured = false
+                pushSupported = false
+                replyOutbox.recover(server: baseURL, preferences: preferences)
+                await openPendingAction()
+                return
+            }
+            pushSupported = true
             await activate(client: client, operation: operation)
         }
         activationTask = task
@@ -121,29 +122,31 @@ final class SystemIntegrationStore {
         guard operation == generation, self.pushClient?.baseURL == client.baseURL else {
             return
         }
-        do {
-            struct Status: Decodable {
-                var configured: Bool
+        if pushSupported {
+            do {
+                struct Status: Decodable {
+                    var configured: Bool
+                }
+                let status: Status = try await client.get("/v1/mobile/push")
+                guard operation == generation else {
+                    return
+                }
+                pushSupported = true
+                serverConfigured = status.configured
+            } catch let apiError as APIError where Self.isUnsupportedPushError(apiError) {
+                guard operation == generation else {
+                    return
+                }
+                pushSupported = false
+                serverConfigured = false
+                self.error = ""
+            } catch {
+                guard operation == generation else {
+                    return
+                }
+                serverConfigured = false
+                self.error = error.localizedDescription
             }
-            let status: Status = try await client.get("/v1/mobile/push")
-            guard operation == generation else {
-                return
-            }
-            pushSupported = true
-            serverConfigured = status.configured
-        } catch let apiError as APIError where Self.isUnsupportedPushError(apiError) {
-            guard operation == generation else {
-                return
-            }
-            pushSupported = false
-            serverConfigured = false
-            self.error = ""
-        } catch {
-            guard operation == generation else {
-                return
-            }
-            serverConfigured = false
-            self.error = error.localizedDescription
         }
         let pending = SystemAppDelegate.pendingNotifications
         SystemAppDelegate.pendingNotifications = []

@@ -159,6 +159,10 @@ final class BotPanel {
     /// does whether the action worked or not: the panel, the routine's runs
     /// and the bot list.
     private func act(on routine: BotRoutine, failure: String, _ request: @MainActor (any SessionRepository) async throws -> Void) async {
+        guard connection.canWriteWorkspace else {
+            toasts.show(ConnectionStore.viewerReadOnlyMessage, style: .danger)
+            return
+        }
         if case let .failure(error) = await attempt(request) {
             toasts.show("\(failure): \(error.localizedDescription)", style: .danger)
         }
@@ -255,6 +259,7 @@ final class BotFileDraft {
     /// Saves 0.8s after the person stops typing; while the bot's newer
     /// version waits for a choice, nothing saves by itself.
     func edit(_ next: String) {
+        guard connection.canWriteWorkspace else { return }
         guard next != text else { return }
         text = next
         edited = true
@@ -296,6 +301,10 @@ final class BotFileDraft {
 
     /// Saves the person's edit over the bot's newer version.
     func keepMine() async {
+        guard connection.canWriteWorkspace else {
+            state = .failed(ConnectionStore.viewerReadOnlyMessage)
+            return
+        }
         guard let current = await latest() else { return }
         version = current.version
         edited = true
@@ -303,6 +312,11 @@ final class BotFileDraft {
     }
 
     private func saveEdit() async {
+        guard connection.canWriteWorkspace else {
+            edited = false
+            state = .failed(ConnectionStore.viewerReadOnlyMessage)
+            return
+        }
         guard edited else { return }
         edited = false
         state = .saving

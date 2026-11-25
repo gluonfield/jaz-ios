@@ -238,6 +238,7 @@ final class StreamCoordinator {
     }
 
     func sendFallback(sessionID: String, text: String, planRequested: Bool = false, parentVisible: Bool = false) async throws {
+        guard connection.canWriteWorkspace else { throw ConnectionStore.viewerReadOnlyError }
         guard let repository = connection.repository else { throw APIError.missingRepository }
         try await repository.answerInteractive(
             sessionID: sessionID,
@@ -254,12 +255,14 @@ final class StreamCoordinator {
     }
 
     func answer(sessionID: String, request: InteractiveResponseRequest) async throws {
+        guard connection.canWriteWorkspace else { throw ConnectionStore.viewerReadOnlyError }
         guard let repository = connection.repository else { throw APIError.missingRepository }
         try await repository.answerInteractive(sessionID: sessionID, request: request)
         await reconcileSession(sessionID)
     }
 
     func cancel(sessionID: String) async {
+        guard connection.canWriteWorkspace else { return }
         guard !cancellingSessionIDs.contains(sessionID) else { return }
         cancellingSessionIDs.insert(sessionID)
         defer { cancellingSessionIDs.remove(sessionID) }

@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 import os
 
@@ -18,9 +17,6 @@ protocol CloudWorkspaceRepository: SessionRepository {
 }
 
 final class CloudSessionRepository: CloudWorkspaceRepository {
-    private static let maxUploadSizeBytes = 100 * 1024 * 1024
-    private static let filePreviewReadLimit = 1024 * 1024
-
     private struct MutableState: Sendable {
         var resourceTicket: AuthResourceTicket?
         var profileByModel: [String: String] = [:]
@@ -430,14 +426,14 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         return String(decoding: data, as: UTF8.self)
     }
 
-    private func ensureFreshResourceTicket() async -> String? {
+    func ensureFreshResourceTicket() async -> String? {
         if let ticket = state.withLock({ $0.resourceTicket }), ticket.isFresh() {
             return ticket.token
         }
         return await refreshResourceTicket()
     }
 
-    private func refreshResourceTicket() async -> String? {
+    func refreshResourceTicket() async -> String? {
         guard let profile: CloudProfile = try? await client.get("/v1/auth/me"),
               let ticket = profile.resourceTicket,
               !ticket.token.trimmed.isEmpty
@@ -576,99 +572,6 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
 
     func savePluginViewState(sessionID: String, view: PluginView, state: JSONValue) async throws {}
 
-    func uploadAttachment(sessionID: String, attachment: AttachmentUpload) async throws -> Attachment {
-        guard attachment.data.count <= Self.maxUploadSizeBytes else {
-            throw APIError.http(status: 413, message: "Upload exceeds 100 MiB limit.")
-        }
-        let runID = await resolveRunID(for: sessionID)
-        let relpath = try Self.normalizeUploadRelpath(attachment.name)
-        let contentType = attachment.mimeType?.trimmed.nilIfEmpty ?? "application/octet-stream"
-        let sha256 = Self.sha256Hex(attachment.data)
-
-        let presigned: CloudPresignUploadResponse = try await client.post(
-            Self.pathComponentPath(["v1", "runs", runID, "uploads", "presign"]),
-            body: CloudPresignUploadRequest(
-                relpath: relpath,
-                contentType: contentType,
-                sha256: sha256,
-                sizeBytes: attachment.data.count
-            )
-        )
-        let putURL = try resolveExternalURL(
-            presigned.putURL,
-            relativeTo: URL(string: client.baseURL),
-            errorMessage: "Upload presign URL must use HTTPS or loopback."
-        )
-        let uploadContentType = presigned.contentType?.trimmed.nilIfEmpty ?? contentType
-        var putRequest = URLRequest(url: putURL)
-        putRequest.httpMethod = "PUT"
-        putRequest.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        var hasContentType = false
-        for (header, value) in presigned.headers ?? [:] {
-            if header.caseInsensitiveCompare("Authorization") == .orderedSame {
-                continue
-            }
-            if header.caseInsensitiveCompare("Content-Type") == .orderedSame {
-                hasContentType = true
-            }
-            putRequest.setValue(value, forHTTPHeaderField: header)
-        }
-        if !hasContentType {
-            putRequest.setValue(uploadContentType, forHTTPHeaderField: "Content-Type")
-        }
-
-        let (putResponseData, putResponse) = try await client.session.upload(for: putRequest, from: attachment.data)
-        guard let putHTTP = putResponse as? HTTPURLResponse else {
-            throw APIError.invalidResponse
-        }
-        guard (200..<300).contains(putHTTP.statusCode) else {
-            let detail = Self.httpErrorMessage(from: putResponseData, response: putHTTP)
-            throw APIError.http(status: putHTTP.statusCode, message: "Upload storage rejected file (\(detail)).")
-        }
-
-        let finalRelpath = try Self.normalizeCloudRunRelpath(
-            presigned.relpath.trimmed.nilIfEmpty ?? relpath,
-            runID: runID
-        )
-        let committed: CloudCommitUploadResponse = try await client.post(
-            Self.pathComponentPath(["v1", "runs", runID, "uploads", "commit"]),
-            body: CloudCommitUploadRequest(
-                inputID: presigned.inputID,
-                relpath: finalRelpath,
-                objectKey: presigned.objectKey,
-                sha256: sha256,
-                sizeBytes: attachment.data.count,
-                contentType: uploadContentType
-            )
-        )
-        let committedRelpath = try Self.normalizeCloudRunRelpath(
-            committed.relpath?.trimmed.nilIfEmpty ?? finalRelpath,
-            runID: runID
-        )
-        let attachmentID = committed.attachment?.id
-            ?? committed.inputID?.trimmed.nilIfEmpty
-            ?? presigned.inputID
-        recordAttachmentRelpath(committedRelpath, for: sessionID, attachmentID: attachmentID)
-
-        if var returned = committed.attachment {
-            if returned.serverPath?.trimmed.isEmpty ?? true {
-                returned.serverPath = "/workspace/\(committedRelpath)"
-            }
-            if returned.uri?.trimmed.isEmpty ?? true {
-                returned.uri = try Self.cloudRunFilePath(runID: runID, relpath: committedRelpath)
-            }
-            return returned
-        }
-        return Attachment(
-            id: attachmentID,
-            name: attachment.name,
-            mimeType: committed.contentType?.trimmed.nilIfEmpty ?? uploadContentType,
-            size: committed.sizeBytes ?? attachment.data.count,
-            uri: try Self.cloudRunFilePath(runID: runID, relpath: committedRelpath),
-            serverPath: "/workspace/\(committedRelpath)"
-        )
-    }
-
     func repoInfo(sessionID: String) async throws -> RepoInfo {
         RepoInfo(git: false)
     }
@@ -701,44 +604,6 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         throw APIError.http(status: 501, message: "Git actions aren't available on Cloud threads.")
     }
 
-    func sessionFile(sessionID: String, path: String) async throws -> SessionFileRead {
-        let (data, cleanRelpath) = try await fetchCloudRunFileData(sessionID: sessionID, path: path)
-        let truncated = data.count > Self.filePreviewReadLimit
-        let sample = truncated ? data.prefix(Self.filePreviewReadLimit) : data[...]
-        var isBinary = sample.contains(0)
-        var content: String?
-        if !isBinary {
-            if let decoded = String(bytes: sample, encoding: .utf8) {
-                content = decoded
-            } else {
-                isBinary = true
-            }
-        }
-        return SessionFileRead(
-            path: "/workspace/\(cleanRelpath)",
-            relativePath: cleanRelpath,
-            content: isBinary ? nil : content,
-            size: data.count,
-            binary: isBinary,
-            truncated: truncated
-        )
-    }
-
-    func attachmentData(sessionID: String, attachmentID: String) async throws -> Data {
-        if let relpath = state.withLock({ $0.attachmentRelpathByID[Self.attachmentKey(sessionID: sessionID, attachmentID: attachmentID)] }) {
-            return try await sessionFileData(sessionID: sessionID, path: relpath)
-        }
-        let trimmed = attachmentID.trimmed
-        if trimmed.contains("/") || trimmed.contains(".") {
-            return try await sessionFileData(sessionID: sessionID, path: trimmed)
-        }
-        throw APIError.http(status: 404, message: "Attachment not found.")
-    }
-
-    func sessionFileData(sessionID: String, path: String) async throws -> Data {
-        try await fetchCloudRunFileData(sessionID: sessionID, path: path).data
-    }
-
     func previewURL(for url: URL) async throws -> URL {
         url
     }
@@ -759,64 +624,7 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
 
     // MARK: - Helpers
 
-    private func fetchCloudRunFileData(sessionID: String, path: String) async throws -> (data: Data, relpath: String) {
-        let runID = await resolveRunID(for: sessionID)
-        let cleanRelpath = try Self.normalizeCloudRunRelpath(path, runID: runID)
-        let ticket = await ensureFreshResourceTicket()
-        do {
-            let data = try await fetchRunFileBytes(runID: runID, relpath: cleanRelpath, ticket: ticket)
-            return (data, cleanRelpath)
-        } catch let APIError.http(status, _) where status == 401 {
-            let refreshed = await refreshResourceTicket()
-            guard refreshed != ticket else {
-                throw APIError.http(status: 401, message: "File preview authorization expired.")
-            }
-            let data = try await fetchRunFileBytes(runID: runID, relpath: cleanRelpath, ticket: refreshed)
-            return (data, cleanRelpath)
-        }
-    }
-
-    private func fetchRunFileBytes(runID: String, relpath: String, ticket: String?) async throws -> Data {
-        let basePath = try Self.cloudRunFilePath(runID: runID, relpath: relpath)
-        let path: String
-        if let ticket, !ticket.isEmpty {
-            path = Self.queryPath(basePath, queryItems: [URLQueryItem(name: "ticket", value: ticket)])
-        } else {
-            path = basePath
-        }
-        let request = try client.makeRequest(path: path, method: "GET", accept: "*/*")
-        let (data, response) = try await client.session.backendData(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw APIError.invalidResponse
-        }
-        if (200..<300).contains(http.statusCode) {
-            return data
-        }
-        if [301, 302, 303, 307, 308].contains(http.statusCode),
-           let location = http.value(forHTTPHeaderField: "Location")?.trimmed,
-           !location.isEmpty {
-            let redirectURL = try resolveExternalURL(
-                location,
-                relativeTo: http.url ?? URL(string: client.baseURL),
-                errorMessage: "File preview redirect URL must use HTTPS or loopback."
-            )
-            // Never forward Jaz Bearer credentials to a presigned object-store URL.
-            var redirectRequest = URLRequest(url: redirectURL)
-            redirectRequest.httpMethod = "GET"
-            redirectRequest.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-            let (finalData, finalResponse) = try await client.session.data(for: redirectRequest)
-            guard let finalHTTP = finalResponse as? HTTPURLResponse else {
-                throw APIError.invalidResponse
-            }
-            guard (200..<300).contains(finalHTTP.statusCode) else {
-                throw APIError.http(status: finalHTTP.statusCode, message: Self.httpErrorMessage(from: finalData, response: finalHTTP))
-            }
-            return finalData
-        }
-        throw APIError.http(status: http.statusCode, message: Self.httpErrorMessage(from: data, response: http))
-    }
-
-    private func resolveRunID(for threadID: String) async -> String {
+    func resolveRunID(for threadID: String) async -> String {
         if let cached = state.withLock({ $0.runIDByThread[threadID] }) {
             return cached
         }
@@ -827,29 +635,14 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         return threadID
     }
 
-    private func resolveExternalURL(_ raw: String, relativeTo base: URL?, errorMessage: String) throws -> URL {
-        let trimmed = raw.trimmed
-        guard !trimmed.isEmpty else {
-            throw APIError.http(status: 502, message: errorMessage)
-        }
-        let resolved: URL?
-        if trimmed.hasPrefix("/") {
-            guard !trimmed.hasPrefix("//"), !trimmed.hasPrefix("/\\") else {
-                throw APIError.http(status: 502, message: errorMessage)
-            }
-            resolved = URL(string: trimmed, relativeTo: base)?.absoluteURL
-        } else {
-            resolved = URL(string: trimmed)
-        }
-        guard let url = resolved,
-              BackendSettings.isSecureConnection(url.absoluteString),
-              let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              components.user == nil,
-              components.password == nil
-        else {
-            throw APIError.http(status: 502, message: errorMessage)
-        }
-        return url
+    func recordAttachmentRelpath(_ relpath: String, for sessionID: String, attachmentID: String) {
+        let key = Self.attachmentKey(sessionID: sessionID, attachmentID: attachmentID)
+        state.withLock { $0.attachmentRelpathByID[key] = relpath }
+    }
+
+    func attachmentRelpath(for sessionID: String, attachmentID: String) -> String? {
+        let key = Self.attachmentKey(sessionID: sessionID, attachmentID: attachmentID)
+        return state.withLock { $0.attachmentRelpathByID[key] }
     }
 
     private func effectivePromptText(_ rawText: String, attachmentIDs: [String]?, sessionID: String) -> String {
@@ -869,97 +662,8 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         return "Attached files: " + paths.map { "/workspace/\($0)" }.joined(separator: ", ")
     }
 
-    private func recordAttachmentRelpath(_ relpath: String, for sessionID: String, attachmentID: String) {
-        let key = Self.attachmentKey(sessionID: sessionID, attachmentID: attachmentID)
-        state.withLock { $0.attachmentRelpathByID[key] = relpath }
-    }
-
     private static func attachmentKey(sessionID: String, attachmentID: String) -> String {
         "\(sessionID)|\(attachmentID)"
-    }
-
-    static func normalizeUploadRelpath(_ rawName: String) throws -> String {
-        let candidate = rawName.trimmed.isEmpty ? "attachment" : rawName
-        return try normalizeCloudRunRelpath(candidate)
-    }
-
-    static func normalizeCloudRunRelpath(_ rawPath: String, runID: String? = nil) throws -> String {
-        var value = rawPath.trimmed
-        if value.lowercased().hasPrefix("file://") {
-            value = String(value.dropFirst("file://".count))
-            if let decoded = value.removingPercentEncoding {
-                value = decoded
-            }
-        }
-        if let url = URL(string: value),
-           let scheme = url.scheme?.lowercased(),
-           scheme == "http" || scheme == "https" {
-            value = url.path
-        }
-        if let cut = value.firstIndex(where: { $0 == "?" || $0 == "#" }) {
-            value = String(value[..<cut])
-        }
-        value = value.replacingOccurrences(of: "\\", with: "/")
-        if let runID, !runID.isEmpty {
-            let escapedRunID = runID.addingPercentEncoding(
-                withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: "/"))
-            ) ?? runID
-            for prefix in ["/v1/runs/\(runID)/files/", "/v1/runs/\(escapedRunID)/files/"] {
-                if value.hasPrefix(prefix) {
-                    let remainder = String(value.dropFirst(prefix.count))
-                    value = remainder.removingPercentEncoding ?? remainder
-                    break
-                }
-            }
-        }
-        if value == "/workspace" {
-            value = ""
-        } else if value.hasPrefix("/workspace/") {
-            value = String(value.dropFirst("/workspace/".count))
-        }
-        var parts: [String] = []
-        for rawSegment in value.drop(while: { $0 == "/" }).split(separator: "/", omittingEmptySubsequences: false) {
-            let segment = String(rawSegment)
-            if segment.isEmpty || segment == "." {
-                continue
-            }
-            if segment == ".." {
-                guard !parts.isEmpty else {
-                    throw APIError.http(status: 400, message: "Invalid file path.")
-                }
-                parts.removeLast()
-                continue
-            }
-            parts.append(segment)
-        }
-        guard !parts.isEmpty else {
-            throw APIError.http(status: 400, message: "File path is required.")
-        }
-        return parts.joined(separator: "/")
-    }
-
-    static func cloudRunFilePath(runID: String, relpath: String) throws -> String {
-        let normalized = try normalizeCloudRunRelpath(relpath, runID: runID)
-        let allowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/"))
-        let encodedRun = runID.addingPercentEncoding(withAllowedCharacters: allowed) ?? runID
-        let encodedPath = normalized
-            .split(separator: "/")
-            .map { String($0).addingPercentEncoding(withAllowedCharacters: allowed) ?? String($0) }
-            .joined(separator: "/")
-        return "/v1/runs/\(encodedRun)/files/\(encodedPath)"
-    }
-
-    static func sha256Hex(_ data: Data) -> String {
-        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-    }
-
-    private static func httpErrorMessage(from data: Data, response: HTTPURLResponse) -> String {
-        if let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           let error = body["error"] as? String,
-           !error.isEmpty {
-            return error
-        }
-        return "\(response.statusCode) \(HTTPURLResponse.localizedString(forStatusCode: response.statusCode))"
     }
 
     private func recordThreadStates(_ threads: [CloudThread]) {
@@ -975,13 +679,7 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
     }
 
     private func recordThreadState(_ thread: CloudThread) {
-        state.withLock { state in
-            state.statusByThread[thread.id] = CloudEventMapper.normalizeThreadStatus(thread.status)
-            state.runIDByThread[thread.id] = thread.runID?.trimmed.nilIfEmpty ?? thread.id
-            if let seq = thread.lastSeq, seq > (state.latestSeqByThread[thread.id] ?? 0) {
-                state.latestSeqByThread[thread.id] = seq
-            }
-        }
+        recordThreadStates([thread])
     }
 
     private func recordSeq(_ seq: Int, for threadID: String) {
