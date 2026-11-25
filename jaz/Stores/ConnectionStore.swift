@@ -46,6 +46,20 @@ final class ConnectionStore {
         mode == .cloud
     }
 
+    var cloudRole: String? {
+        guard isCloud else { return nil }
+        let liveRole = cloudProfile?.role?.trimmed.lowercased().nilIfEmpty
+        return liveRole ?? activeEndpoint?.userRole?.trimmed.lowercased().nilIfEmpty
+    }
+
+    var isCloudViewer: Bool {
+        cloudRole == "viewer"
+    }
+
+    var canWriteWorkspace: Bool {
+        !isCloudViewer
+    }
+
     var cloudRepository: (any CloudWorkspaceRepository)? {
         repository as? any CloudWorkspaceRepository
     }
@@ -428,6 +442,7 @@ final class ConnectionStore {
         }
         let orgName = profile?.orgName?.trimmed.nilIfEmpty
         let userEmail = profile?.email?.trimmed.nilIfEmpty
+        let userRole = profile?.role?.trimmed.lowercased().nilIfEmpty
         let existingLabel = settings.endpoint(for: target)?.label.trimmed.nilIfEmpty
         let resolvedLabel = label?.trimmed.nilIfEmpty ?? existingLabel ?? orgName
 
@@ -439,7 +454,8 @@ final class ConnectionStore {
             mode: mode,
             lastConnectedAt: Date(),
             orgName: mode == .cloud ? orgName : nil,
-            userEmail: mode == .cloud ? userEmail : nil
+            userEmail: mode == .cloud ? userEmail : nil,
+            userRole: mode == .cloud ? userRole : nil
         )
         self.mode = mode
         self.cloudProfile = mode == .cloud ? profile : nil
@@ -495,13 +511,19 @@ final class ConnectionStore {
             let current = settings.endpoint(for: target)
             let orgName = profile?.orgName?.trimmed.nilIfEmpty
             let userEmail = profile?.email?.trimmed.nilIfEmpty
+            let userRole = profile?.role?.trimmed.lowercased().nilIfEmpty
             if current?.mode != resolvedMode ||
-                (resolvedMode == .cloud && (orgName != nil && current?.orgName != orgName || userEmail != nil && current?.userEmail != userEmail)) {
+                (resolvedMode == .cloud && (
+                    (orgName != nil && current?.orgName != orgName) ||
+                    (userEmail != nil && current?.userEmail != userEmail) ||
+                    (userRole != nil && current?.userRole != userRole)
+                )) {
                 settings.upsertEndpoint(
                     url: target,
                     mode: resolvedMode,
                     orgName: resolvedMode == .cloud ? orgName : nil,
-                    userEmail: resolvedMode == .cloud ? userEmail : nil
+                    userEmail: resolvedMode == .cloud ? userEmail : nil,
+                    userRole: resolvedMode == .cloud ? userRole : nil
                 )
             }
         case let .failure(message, invalidToken):

@@ -20,7 +20,16 @@ final class SystemIntegrationStore {
 
     private(set) var notificationStatus: UNAuthorizationStatus = .notDetermined
     private(set) var serverConfigured = false
+    private(set) var pushSupported = true
     private(set) var error = ""
+
+    var isCloud: Bool {
+        connection.isCloud
+    }
+
+    var supportsPush: Bool {
+        !connection.isCloud && pushSupported
+    }
 
     var notificationsEnabled: Bool {
         didSet { defaults.set(notificationsEnabled, forKey: "jaz.notificationsEnabled") }
@@ -53,19 +62,30 @@ final class SystemIntegrationStore {
         }
     }
 
-    private var client: APIClient? {
-        (connection.repository as? RemoteSessionRepository)?.client
+    private var pushClient: APIClient? {
+        guard !connection.isCloud else { return nil }
+        return (connection.repository as? RemoteSessionRepository)?.client
     }
 
     func activate() async {
-        guard let client else {
+        let baseURL = connection.baseURL
+        guard !baseURL.isEmpty, connection.repository != nil else {
             return
         }
+        guard let client = pushClient else {
+            error = ""
+            serverConfigured = false
+            pushSupported = false
+            replyOutbox.recover(server: baseURL, preferences: preferences)
+            await openPendingAction()
+            return
+        }
+        pushSupported = true
         let operation = generation
         let previous = activationTask
         let task = Task {
             await previous?.value
-            guard operation == generation, self.client?.baseURL == client.baseURL else {
+            guard operation == generation, self.pushClient?.baseURL == client.baseURL else {
                 return
             }
             await activate(client: client, operation: operation)
@@ -86,7 +106,7 @@ final class SystemIntegrationStore {
                 self.error = error.localizedDescription
             }
         }
-        guard operation == generation, self.client?.baseURL == client.baseURL else {
+        guard operation == generation, self.pushClient?.baseURL == client.baseURL else {
             return
         }
         replyOutbox.recover(server: client.baseURL, preferences: preferences)
@@ -98,7 +118,7 @@ final class SystemIntegrationStore {
         } else {
             try? await client.send("/v1/mobile/push", method: "DELETE", body: Optional<String>.none)
         }
-        guard operation == generation, self.client?.baseURL == client.baseURL else {
+        guard operation == generation, self.pushClient?.baseURL == client.baseURL else {
             return
         }
         do {
@@ -109,7 +129,15 @@ final class SystemIntegrationStore {
             guard operation == generation else {
                 return
             }
+            pushSupported = true
             serverConfigured = status.configured
+        } catch let apiError as APIError where Self.isUnsupportedPushError(apiError) {
+            guard operation == generation else {
+                return
+            }
+            pushSupported = false
+            serverConfigured = false
+            self.error = ""
         } catch {
             guard operation == generation else {
                 return
@@ -126,10 +154,11 @@ final class SystemIntegrationStore {
     }
 
     func syncProgress() {
-        guard let client else {
+        let baseURL = connection.baseURL
+        guard !baseURL.isEmpty, connection.repository != nil else {
             return
         }
-        let installation = installationID(for: client)
+        let installation = installationID(forBaseURL: baseURL)
         let catalog = bots.bots.filter { !$0.isGroup }.map {
             ConversationEntity(conversationID: $0.id, title: $0.name, kind: "bot", installationID: installation)
         } + chatSessions.filter { $0.archived != true }.map {
@@ -137,7 +166,7 @@ final class SystemIntegrationStore {
         }
         SystemActionStore.conversations = catalog
         JazShortcuts.updateAppShortcutParameters()
-        activities.reconcile(progress, client: client, installationID: installation, enabled: progressEnabled)
+        activities.reconcile(progress, client: pushClient, installationID: installation, enabled: progressEnabled)
     }
 
     var progress: [ConversationProgress] {
@@ -168,35 +197,36 @@ final class SystemIntegrationStore {
     }
 
     func openPendingAction() async {
-        guard client != nil, let url = SystemActionStore.takeRequest() else {
+        guard connection.repository != nil, let url = SystemActionStore.takeRequest() else {
             return
         }
         await open(url)
     }
 
     func open(_ url: URL) async {
-        guard let client else {
+        let baseURL = connection.baseURL
+        guard !baseURL.isEmpty, let repository = connection.repository else {
             return
         }
         let operation = UUID()
         actionID = operation
         if let installation = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "installation" })?.value,
-           installation != installationID(for: client) {
+           installation != installationID(forBaseURL: baseURL) {
             error = "This conversation belongs to a different server."
             return
         }
         if url.scheme?.lowercased() == "jaz", url.host?.lowercased() == "assistant" {
-            let response: BotsResponse? = try? await client.get("/v1/bots")
-            guard actionID == operation, self.client?.baseURL == client.baseURL else {
+            let loadedBots = try? await repository.listBots()
+            guard actionID == operation, connection.baseURL == baseURL else {
                 return
             }
-            guard let bot = response?.bots?.first(where: \.isMain) else {
+            guard let bot = loadedBots?.first(where: \.isMain) else {
                 navigation.showHome(.bots)
                 return
             }
             let wantsVoice = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.contains { $0.name == "voice" && $0.value == "1" } == true
-            let configured = wantsVoice ? await voiceConfigured(client) : false
-            guard actionID == operation, self.client?.baseURL == client.baseURL else {
+            let configured = wantsVoice ? await voiceConfigured() : false
+            guard actionID == operation, connection.baseURL == baseURL else {
                 return
             }
             let voice = wantsVoice && configured
@@ -208,14 +238,14 @@ final class SystemIntegrationStore {
         }
         switch link {
         case let .bot(id, voice):
-            let configured = voice ? await voiceConfigured(client) : false
-            guard actionID == operation, self.client?.baseURL == client.baseURL else {
+            let configured = voice ? await voiceConfigured() : false
+            guard actionID == operation, connection.baseURL == baseURL else {
                 return
             }
             navigation.showBot(id, voice: voice && configured)
         case let .session(id, messageSeq, voice):
-            let configured = voice ? await voiceConfigured(client) : false
-            guard actionID == operation, self.client?.baseURL == client.baseURL else {
+            let configured = voice ? await voiceConfigured() : false
+            guard actionID == operation, connection.baseURL == baseURL else {
                 return
             }
             navigation.selectSession(id, voice: voice && configured, messageSeq: messageSeq)
@@ -227,7 +257,7 @@ final class SystemIntegrationStore {
     func reset() {
         generation = UUID()
         actionID = UUID()
-        let previousClient = client
+        let previousClient = pushClient
         let previous = activationTask
         let ending = activities.reset()
         activationTask = Task {
@@ -240,15 +270,17 @@ final class SystemIntegrationStore {
         SystemAppDelegate.pendingNotifications = []
         SystemVisibility.conversationID = nil
         serverConfigured = false
+        pushSupported = !connection.isCloud
         error = ""
     }
 
     func registrationFailed(_ message: String) {
+        guard supportsPush else { return }
         error = message
     }
 
-    private func installationID(for client: APIClient) -> String {
-        let key = "jaz.pushInstallation.\(client.baseURL)"
+    private func installationID(forBaseURL baseURL: String) -> String {
+        let key = "jaz.pushInstallation.\(baseURL)"
         if let id = defaults.string(forKey: key) {
             return id
         }
@@ -258,7 +290,8 @@ final class SystemIntegrationStore {
     }
 
     var currentInstallationID: String {
-        client.map { installationID(for: $0) } ?? ""
+        let baseURL = connection.baseURL
+        return baseURL.isEmpty ? "" : installationID(forBaseURL: baseURL)
     }
 
     private func register(token: String, client: APIClient, operation: UUID) async {
@@ -269,28 +302,45 @@ final class SystemIntegrationStore {
         }
         do {
             try await client.send("/v1/mobile/push", method: "PUT", body: Registration(
-                token: token, environment: Self.environment, installation_id: installationID(for: client)
+                token: token, environment: Self.environment, installation_id: installationID(forBaseURL: client.baseURL)
             ))
+        } catch let apiError as APIError where Self.isUnsupportedPushError(apiError) {
+            if operation == generation, self.pushClient?.baseURL == client.baseURL {
+                pushSupported = false
+                serverConfigured = false
+                self.error = ""
+            }
         } catch {
-            if operation == generation, self.client?.baseURL == client.baseURL {
+            if operation == generation, self.pushClient?.baseURL == client.baseURL {
                 self.error = error.localizedDescription
             }
         }
     }
 
-    private func voiceConfigured(_ client: APIClient) async -> Bool {
+    private func voiceConfigured() async -> Bool {
+        guard let client = pushClient else {
+            return false
+        }
         guard let settings: LiveVoiceSettings = try? await client.get("/v1/settings/voice") else {
             return false
         }
         return settings.providers.contains { $0.id == settings.provider && $0.available }
     }
 
+    private static func isUnsupportedPushError(_ error: APIError) -> Bool {
+        if case let .http(status, _) = error {
+            return status == 404 || status == 501
+        }
+        return false
+    }
+
     func receive(_ notification: ConversationNotification) async {
-        guard let client else {
+        guard let client = pushClient else {
+            guard !connection.isCloud else { return }
             SystemAppDelegate.pendingNotifications.append(notification)
             return
         }
-        guard notification.installationID == installationID(for: client) else {
+        guard notification.installationID == installationID(forBaseURL: client.baseURL) else {
             error = "This notification belongs to a different server."
             return
         }
@@ -315,7 +365,7 @@ final class SystemIntegrationStore {
                 replyOutbox.finish(replyID, sent: true)
             } catch {
                 replyOutbox.finish(replyID, sent: false)
-                if generation == operation && self.client?.baseURL == client.baseURL {
+                if generation == operation && self.pushClient?.baseURL == client.baseURL {
                     replyOutbox.recover(server: client.baseURL, preferences: preferences)
                     self.error = "Your reply wasn’t sent. It’s saved in the conversation."
                 }

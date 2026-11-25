@@ -14,6 +14,7 @@ struct SavedEndpoint: Identifiable, Codable, Hashable, Sendable {
     var lastConnectedAt: Date?
     var orgName: String? = nil
     var userEmail: String? = nil
+    var userRole: String? = nil
 }
 
 @MainActor
@@ -95,15 +96,18 @@ final class BackendSettings {
         mode: ServerMode,
         lastConnectedAt: Date? = nil,
         orgName: String? = nil,
-        userEmail: String? = nil
+        userEmail: String? = nil,
+        userRole: String? = nil
     ) -> SavedEndpoint {
         let normalized = Self.normalizeBaseURL(url)
         let customLabel = label?.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalizedOrg = orgName?.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalizedEmail = userEmail?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedRole = userRole?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let existing = savedEndpoints.first { $0.url == normalized }
         let resolvedOrg = normalizedOrg?.isEmpty == false ? normalizedOrg : existing?.orgName
         let resolvedEmail = normalizedEmail?.isEmpty == false ? normalizedEmail : existing?.userEmail
+        let resolvedRole = normalizedRole?.isEmpty == false ? normalizedRole : existing?.userRole
         let defaultHostLabel = Self.defaultLabel(for: normalized)
         let resolvedLabel: String
         if let customLabel, !customLabel.isEmpty {
@@ -133,7 +137,8 @@ final class BackendSettings {
             mode: mode,
             lastConnectedAt: lastConnectedAt ?? existing?.lastConnectedAt,
             orgName: mode == .cloud ? resolvedOrg : nil,
-            userEmail: mode == .cloud ? resolvedEmail : nil
+            userEmail: mode == .cloud ? resolvedEmail : nil,
+            userRole: mode == .cloud ? resolvedRole : nil
         )
         savedEndpoints.removeAll { $0.url == normalized }
         savedEndpoints.append(endpoint)

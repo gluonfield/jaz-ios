@@ -28,6 +28,7 @@ struct ThreadRowList: View {
 }
 
 struct ThreadRow: View {
+    @Environment(ConnectionStore.self) private var connection: ConnectionStore?
     @Environment(SessionStore.self) private var sessionStore
     @Environment(NavigationStore.self) private var navigation
     @Environment(ToastStore.self) private var toastStore
@@ -56,15 +57,17 @@ struct ThreadRow: View {
         )
         .opacity(leaving ? 0 : 1)
         .contextMenu {
-            Button {
-                Task { await setPinned(!(item.session.pinned == true)) }
-            } label: {
-                Label(item.session.pinned == true ? "Unpin thread" : "Pin thread", systemImage: item.session.pinned == true ? "pin.slash" : "pin")
-            }
-            Button {
-                Task { await archive() }
-            } label: {
-                Label("Archive thread", systemImage: "archivebox")
+            if connection?.canWriteWorkspace ?? true {
+                Button {
+                    Task { await setPinned(!(item.session.pinned == true)) }
+                } label: {
+                    Label(item.session.pinned == true ? "Unpin thread" : "Pin thread", systemImage: item.session.pinned == true ? "pin.slash" : "pin")
+                }
+                Button {
+                    Task { await archive() }
+                } label: {
+                    Label("Archive thread", systemImage: "archivebox")
+                }
             }
         }
         .accessibilityLabel(item.session.displayTitle)

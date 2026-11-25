@@ -17,10 +17,15 @@ struct BotDetailsView: View {
     let botID: String
     var focusesName = false
 
+    @Environment(ConnectionStore.self) private var connection: ConnectionStore?
     @Environment(BotStore.self) private var bots
     @Environment(SessionStore.self) private var sessionStore
     @Environment(NavigationStore.self) private var navigation
     @Environment(\.dismiss) private var dismiss
+
+    private var canWrite: Bool {
+        connection?.canWriteWorkspace ?? true
+    }
 
     @State private var name = ""
     /// The name last sent, so closing while the field lets go sends it once.
@@ -90,7 +95,7 @@ struct BotDetailsView: View {
         .onAppear {
             name = bot?.name ?? ""
             sentName = name
-            if focusesName {
+            if focusesName && canWrite {
                 nameFocused = true
             }
         }
@@ -118,7 +123,9 @@ struct BotDetailsView: View {
             header(bot)
             if bot.isGroup {
                 membersSection(bot)
-                deleteSection(bot)
+                if canWrite {
+                    deleteSection(bot)
+                }
             } else {
                 if let activity = panel.activity {
                     BotTasksSection(tasks: activity.owed ?? [])
@@ -136,7 +143,7 @@ struct BotDetailsView: View {
                 }
                 BotIdentitySection(panel: panel)
                 agentSection(bot)
-                if !bot.isMain {
+                if canWrite && !bot.isMain {
                     deleteSection(bot)
                 }
             }
@@ -187,28 +194,37 @@ struct BotDetailsView: View {
     private func header(_ bot: Bot) -> some View {
         Section {
             VStack(spacing: 6) {
-                if bot.isGroup {
+                if bot.isGroup || !canWrite {
                     BotIcon(bot: bot, size: 72)
                 } else {
                     faceButton(bot)
                 }
-                TextField("Name", text: $name)
-                    .font(JazFont.ui(22, weight: .semibold))
-                    .foregroundStyle(JazTheme.ink)
-                    .multilineTextAlignment(.center)
-                    .focused($nameFocused)
-                    .submitLabel(.done)
-                    .onChange(of: nameFocused) { _, focused in
-                        if !focused {
-                            saveName()
+                if canWrite {
+                    TextField("Name", text: $name)
+                        .font(JazFont.ui(22, weight: .semibold))
+                        .foregroundStyle(JazTheme.ink)
+                        .multilineTextAlignment(.center)
+                        .focused($nameFocused)
+                        .submitLabel(.done)
+                        .onChange(of: nameFocused) { _, focused in
+                            if !focused {
+                                saveName()
+                            }
                         }
-                    }
-                    .padding(.horizontal, 12)
-                    .frame(minHeight: 44)
-                    .background(
-                        RoundedRectangle(cornerRadius: JazTheme.radiusControl, style: .continuous)
-                            .fill(nameFocused ? JazTheme.surface : .clear)
-                    )
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 44)
+                        .background(
+                            RoundedRectangle(cornerRadius: JazTheme.radiusControl, style: .continuous)
+                                .fill(nameFocused ? JazTheme.surface : .clear)
+                        )
+                } else {
+                    Text(bot.name)
+                        .font(JazFont.ui(22, weight: .semibold))
+                        .foregroundStyle(JazTheme.ink)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 44)
+                }
             }
             .frame(maxWidth: .infinity)
             .listRowBackground(Color.clear)
@@ -261,7 +277,7 @@ struct BotDetailsView: View {
         let model = chosenModel.isEmpty ? settings?.defaultModel(for: agent) ?? "" : chosenModel
         let efforts = settings?.reasoningAvailability(for: agent, model: model).options ?? []
         let effort = bot.reasoningEffort ?? ""
-        let locked = bot.isWorking || saving
+        let locked = !canWrite || bot.isWorking || saving
         Section {
             Picker("Agent", selection: Binding(get: { agent }, set: { if $0 != agent { pendingAgent = $0 } })) {
                 ForEach(Self.choices(enabledAgents, current: agent), id: \.self) { value in
@@ -328,20 +344,22 @@ struct BotDetailsView: View {
                         .font(JazFont.ui(16))
                         .foregroundStyle(JazTheme.ink)
                     Spacer()
-                    Button {
-                        save(BotPatch(members: members.filter { $0 != memberID }))
-                    } label: {
-                        Image(systemName: "minus.circle")
-                            .font(.jazSystem(17))
-                            .foregroundStyle(JazTheme.ink3)
-                            .frame(width: 44, height: 44)
+                    if canWrite {
+                        Button {
+                            save(BotPatch(members: members.filter { $0 != memberID }))
+                        } label: {
+                            Image(systemName: "minus.circle")
+                                .font(.jazSystem(17))
+                                .foregroundStyle(JazTheme.ink3)
+                                .frame(width: 44, height: 44)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(members.count <= 2 || saving)
+                        .accessibilityLabel("Remove \(member?.name ?? "bot")")
                     }
-                    .buttonStyle(.plain)
-                    .disabled(members.count <= 2 || saving)
-                    .accessibilityLabel("Remove \(member?.name ?? "bot")")
                 }
             }
-            if !others.isEmpty {
+            if canWrite, !others.isEmpty {
                 Menu {
                     ForEach(others) { other in
                         Button(other.name) {
@@ -367,6 +385,7 @@ struct BotDetailsView: View {
     // MARK: Saving
 
     private func saveName() {
+        guard canWrite else { return }
         let trimmed = name.trimmed
         guard let bot, !trimmed.isEmpty, trimmed != sentName else { return }
         sentName = trimmed
@@ -374,6 +393,7 @@ struct BotDetailsView: View {
     }
 
     private func save(_ patch: BotPatch) {
+        guard canWrite else { return }
         saving = true
         Task {
             await bots.update(botID, patch)

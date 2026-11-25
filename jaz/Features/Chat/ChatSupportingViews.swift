@@ -91,6 +91,42 @@ struct ArchivedThreadDock: View {
     }
 }
 
+struct ReadOnlyWorkspaceDock: View {
+    var detail = "Your workspace role is Viewer. You can read conversations and preview files."
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 10) {
+            Image(systemName: "eye")
+                .font(.jazSystem(14, weight: .semibold))
+                .foregroundStyle(JazTheme.ink2)
+                .frame(width: 32, height: 32)
+                .background(Circle().fill(JazTheme.surface2))
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("View-only workspace")
+                    .font(JazFont.ui(13, weight: .semibold))
+                    .foregroundStyle(JazTheme.ink)
+                Text(detail)
+                    .font(JazFont.ui(12))
+                    .foregroundStyle(JazTheme.ink3)
+                    .lineLimit(2)
+            }
+
+            Spacer(minLength: 0)
+        }
+        .padding(12)
+        .background(
+            RoundedRectangle(cornerRadius: JazTheme.radiusPanel, style: .continuous)
+                .fill(JazTheme.surface)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: JazTheme.radiusPanel, style: .continuous)
+                .strokeBorder(JazTheme.borderDim, lineWidth: 0.5)
+        )
+        .accessibilityElement(children: .combine)
+    }
+}
+
 struct PlanDecisionDockCard: View {
     @Environment(StreamCoordinator.self) private var streams
 

@@ -50,8 +50,14 @@ struct BotFileEditorView: View {
     let panel: BotPanel
     let name: BotFileName
 
+    @Environment(ConnectionStore.self) private var connection: ConnectionStore?
+
     @State private var draft: BotFileDraft?
     @State private var openError: String?
+
+    private var canWrite: Bool {
+        connection?.canWriteWorkspace ?? true
+    }
 
     var body: some View {
         Group {
@@ -89,7 +95,7 @@ struct BotFileEditorView: View {
             await open()
         }
         .onDisappear {
-            if let draft {
+            if canWrite, let draft {
                 Task { await draft.save() }
             }
         }
@@ -107,13 +113,26 @@ struct BotFileEditorView: View {
 
     private func editor(_ draft: BotFileDraft) -> some View {
         VStack(spacing: 0) {
-            TextEditor(text: Binding(get: { draft.text }, set: { draft.edit($0) }))
-                .font(JazFont.ui(16))
-                .foregroundStyle(JazTheme.ink)
-                .scrollContentBackground(.hidden)
-                .padding(.horizontal, 12)
+            if canWrite {
+                TextEditor(text: Binding(get: { draft.text }, set: { draft.edit($0) }))
+                    .font(JazFont.ui(16))
+                    .foregroundStyle(JazTheme.ink)
+                    .scrollContentBackground(.hidden)
+                    .padding(.horizontal, 12)
+                    .accessibilityLabel(name.label)
+                notice(draft)
+            } else {
+                ScrollView {
+                    Text(draft.text.isEmpty ? "Not written yet." : draft.text)
+                        .font(JazFont.ui(16))
+                        .foregroundStyle(draft.text.isEmpty ? JazTheme.ink3 : JazTheme.ink)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
+                }
                 .accessibilityLabel(name.label)
-            notice(draft)
+            }
         }
     }
 

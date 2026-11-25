@@ -11,17 +11,25 @@ struct SystemSettingsView: View {
         NavigationStack {
             Form {
                 Section {
-                    Toggle("Notifications", isOn: $system.notificationsEnabled)
-                        .onChange(of: system.notificationsEnabled) { _, _ in
-                            Task {
-                                await system.activate()
+                    if system.supportsPush {
+                        Toggle("Notifications", isOn: $system.notificationsEnabled)
+                            .onChange(of: system.notificationsEnabled) { _, _ in
+                                Task {
+                                    await system.activate()
+                                }
                             }
+                        if system.notificationsEnabled && system.notificationStatus == .denied {
+                            Button("Allow Notifications in Settings", action: openSettings)
                         }
-                    if system.notificationsEnabled && system.notificationStatus == .denied {
-                        Button("Allow Notifications in Settings", action: openSettings)
-                    }
-                    if system.notificationsEnabled && !system.serverConfigured {
-                        Text("Your server needs Apple push configured to deliver notifications while Jaz is closed.")
+                        if system.notificationsEnabled && !system.serverConfigured {
+                            Text("Your server needs Apple push configured to deliver notifications while Jaz is closed.")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    } else {
+                        Text(system.isCloud
+                             ? "Push notifications aren’t available for Cloud workspaces yet."
+                             : "Push notifications aren’t supported by this server.")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }

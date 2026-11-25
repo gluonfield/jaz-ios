@@ -22,7 +22,7 @@ final class ConversationActivities {
         }
     }
 
-    func reconcile(_ conversations: [ConversationProgress], client: APIClient, installationID: String, enabled: Bool) {
+    func reconcile(_ conversations: [ConversationProgress], client: APIClient?, installationID: String, enabled: Bool) {
         let current = Dictionary(conversations.map { ($0.id, $0) }, uniquingKeysWith: { _, next in next })
         let before = self.installationID == installationID ? previous : [:]
         previous = current

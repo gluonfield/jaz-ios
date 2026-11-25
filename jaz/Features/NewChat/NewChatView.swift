@@ -49,7 +49,10 @@ struct NewChatView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 if sentMessage != nil {
-                    ThreadToolbar(onNewChat: { navigation.showNewChat() })
+                    ThreadToolbar(
+                        canCreateChat: connection.canWriteWorkspace,
+                        onNewChat: { navigation.showNewChat() }
+                    )
                 }
             }
             .sensoryFeedback(.impact(weight: .light), trigger: launches)
@@ -122,7 +125,16 @@ struct NewChatView: View {
 
     @ViewBuilder
     private var content: some View {
-        if let sentMessage {
+        if !connection.canWriteWorkspace {
+            emptyTranscript
+                .jazScrollEdgeFade(top: 60)
+                .safeAreaBar(edge: .bottom, spacing: 0) {
+                    ReadOnlyWorkspaceDock(detail: "Your workspace role is Viewer. You can browse threads and boards, but cannot start new chats.")
+                        .padding(.horizontal, 12)
+                        .padding(.top, 10)
+                        .padding(.bottom, 6)
+                }
+        } else if let sentMessage {
             NewChatLaunchView(sent: sentMessage)
         } else {
             emptyTranscript
@@ -462,7 +474,8 @@ struct NewChatView: View {
     }
 
     private var canSend: Bool {
-        !sending
+        connection.canWriteWorkspace
+            && !sending
             && (!prompt.trimmed.isEmpty || !attachments.isEmpty)
             && configuration.hasAgent
             && configuration.enabledAgents.contains(configuration.selectedAgent)
@@ -471,7 +484,8 @@ struct NewChatView: View {
     }
 
     private var canStartVoice: Bool {
-        !sending
+        connection.canWriteWorkspace
+            && !sending
             && configuration.hasAgent
             && configuration.enabledAgents.contains(configuration.selectedAgent)
             && !configuration.projectLaunchBlocked

@@ -1,12 +1,17 @@
 import SwiftUI
 
 struct BoardDetailView: View {
+    @Environment(ConnectionStore.self) private var connection
     @Environment(CloudWorkspaceStore.self) private var cloudWorkspace
 
     let boardID: String
 
     private var detail: CloudBoardDetail? {
         cloudWorkspace.boardDetails[boardID]
+    }
+
+    private var canEditBoard: Bool {
+        connection.canWriteWorkspace && (detail?.board.canEdit ?? true)
     }
 
     private var fallbackBoard: CloudBoard? {
@@ -94,7 +99,7 @@ struct BoardDetailView: View {
                 ScrollView {
                     LazyVStack(spacing: 14) {
                         ForEach(detail.items) { item in
-                            BoardWidgetCard(boardID: boardID, item: item)
+                            BoardWidgetCard(boardID: boardID, item: item, canRunLoop: canEditBoard)
                         }
                     }
                     .padding(.horizontal, 14)
@@ -118,6 +123,7 @@ private struct BoardWidgetCard: View {
 
     let boardID: String
     let item: CloudBoardItem
+    var canRunLoop = true
 
     @State private var widgetHeight: CGFloat = 220
     @State private var renderError: String?
@@ -191,7 +197,7 @@ private struct BoardWidgetCard: View {
 
             Spacer(minLength: 8)
 
-            if !item.loopID.isEmpty {
+            if canRunLoop, !item.loopID.isEmpty {
                 Button {
                     Task {
                         if let error = await cloudWorkspace.runWidgetLoop(loopID: item.loopID, boardID: boardID) {

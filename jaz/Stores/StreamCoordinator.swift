@@ -153,7 +153,9 @@ final class StreamCoordinator {
         voice: Bool = false
     ) -> Task<Void, Never>? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty || !attachments.isEmpty, let repository = connection.repository else {
+        guard connection.canWriteWorkspace,
+              !trimmed.isEmpty || !attachments.isEmpty,
+              let repository = connection.repository else {
             return nil
         }
 

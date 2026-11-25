@@ -162,10 +162,9 @@ final class BotStore {
     }
 
     func markSeen(_ id: String) async {
-        guard let index = bots.firstIndex(where: { $0.id == id }), bots[index].unread,
-              let repository = connection.repository
-        else { return }
+        guard let index = bots.firstIndex(where: { $0.id == id }), bots[index].unread else { return }
         bots[index].unread = false
+        guard connection.canWriteWorkspace, let repository = connection.repository else { return }
         _ = try? await repository.markThreadSeen(id: id)
     }
 
@@ -216,6 +215,10 @@ final class BotStore {
     /// Runs one request against the backend; a failure shows as a toast and
     /// returns nil.
     private func request<T>(_ failure: String, _ body: (any SessionRepository) async throws -> T) async -> T? {
+        guard connection.canWriteWorkspace else {
+            toasts.show("Viewer role is read-only.", style: .danger)
+            return nil
+        }
         guard let repository = connection.repository else { return nil }
         do {
             return try await body(repository)

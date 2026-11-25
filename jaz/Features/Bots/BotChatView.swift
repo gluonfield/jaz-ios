@@ -158,29 +158,42 @@ struct BotChatView: View {
         }
     }
 
+    private var canWrite: Bool {
+        connection?.canWriteWorkspace ?? true
+    }
+
     private func composer(_ bot: Bot) -> some View {
-        let detail = sessionStore.details[bot.id]
-        return ChatComposer(
-            sessionID: bot.id,
-            fileRoot: nil,
-            running: ChatRunPolicy.current(sessionID: bot.id, session: detail?.session, detail: detail, streams: streams).showsCurrentWork,
-            stopping: streams.isCancelling(sessionID: bot.id),
-            messaging: ComposerMessaging(name: bot.name, bots: BotDirectory.mentionCandidates(for: bot, in: bots.bots)),
-            onSend: { text, _, attachments in
-                send(bot, text: text, attachments: attachments)
-            },
-            // A bot can be talked to on local servers; a group, which runs no
-            // turns of its own, or a Cloud bot cannot start local voice mode.
-            onVoice: (bot.isGroup || connection?.isCloud == true) ? nil : { voiceMode = true },
-            onCancel: {
-                Task { await streams.cancel(sessionID: bot.id) }
+        Group {
+            if canWrite {
+                let detail = sessionStore.details[bot.id]
+                ChatComposer(
+                    sessionID: bot.id,
+                    fileRoot: nil,
+                    running: ChatRunPolicy.current(sessionID: bot.id, session: detail?.session, detail: detail, streams: streams).showsCurrentWork,
+                    stopping: streams.isCancelling(sessionID: bot.id),
+                    messaging: ComposerMessaging(name: bot.name, bots: BotDirectory.mentionCandidates(for: bot, in: bots.bots)),
+                    onSend: { text, _, attachments in
+                        send(bot, text: text, attachments: attachments)
+                    },
+                    // A bot can be talked to on local servers; a group, which runs no
+                    // turns of its own, or a Cloud bot cannot start local voice mode.
+                    onVoice: (bot.isGroup || connection?.isCloud == true) ? nil : { voiceMode = true },
+                    onCancel: {
+                        Task { await streams.cancel(sessionID: bot.id) }
+                    }
+                )
+                .id(bot.id)
+                .padding(.bottom, 8)
+            } else {
+                ReadOnlyWorkspaceDock()
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
             }
-        )
-        .id(bot.id)
-        .padding(.bottom, 8)
+        }
     }
 
     private func send(_ bot: Bot, text: String, attachments: [AttachmentUpload]) {
+        guard canWrite else { return }
         let browsing = !scrollPolicy.isFollowing
         scrollPolicy.resumeFollowing()
         if bot.isGroup {

@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct BoardsView: View {
+    @Environment(ConnectionStore.self) private var connection
     @Environment(CloudWorkspaceStore.self) private var cloudWorkspace
     @Environment(NavigationStore.self) private var navigation
 
@@ -39,13 +40,15 @@ struct BoardsView: View {
     @ToolbarContentBuilder
     private var boardsToolbar: some ToolbarContent {
         HomeLeadingToolbar()
-        ToolbarItem(placement: .topBarTrailing) {
-            Button {
-                showCreateSheet = true
-            } label: {
-                Image(systemName: "plus")
+        if connection.canWriteWorkspace {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    showCreateSheet = true
+                } label: {
+                    Image(systemName: "plus")
+                }
+                .accessibilityLabel("Create board")
             }
-            .accessibilityLabel("Create board")
         }
         HomeSwitchToolbarItem()
     }
@@ -90,15 +93,17 @@ struct BoardsView: View {
                     .font(JazFont.ui(13))
                     .foregroundStyle(JazTheme.ink3)
                     .multilineTextAlignment(.center)
-                Button {
-                    showCreateSheet = true
-                } label: {
-                    Text("Create board")
-                        .font(JazFont.ui(13, weight: .semibold))
-                        .foregroundStyle(JazTheme.primary)
+                if connection.canWriteWorkspace {
+                    Button {
+                        showCreateSheet = true
+                    } label: {
+                        Text("Create board")
+                            .font(JazFont.ui(13, weight: .semibold))
+                            .foregroundStyle(JazTheme.primary)
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, 2)
                 }
-                .buttonStyle(.plain)
-                .padding(.top, 2)
             }
             .padding(28)
             .frame(maxWidth: .infinity, maxHeight: .infinity)

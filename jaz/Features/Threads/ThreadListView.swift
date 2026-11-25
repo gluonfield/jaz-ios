@@ -57,9 +57,10 @@ struct ThreadListView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { threadListToolbar }
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                ThreadSearchDock(query: $searchQuery) {
-                    navigation.showNewChat(spaceID: activeSpaceID)
-                }
+                ThreadSearchDock(
+                    query: $searchQuery,
+                    onNewChat: connection.canWriteWorkspace ? { navigation.showNewChat(spaceID: activeSpaceID) } : nil
+                )
             }
             .sheet(isPresented: $showCreateSpace) {
                 CreateSpaceSheet { name, visibility in
@@ -108,18 +109,20 @@ struct ThreadListView: View {
                 ForEach(cloudWorkspace.spaces) { space in
                     spaceChip(title: space.name, systemImage: "square.stack.3d.up", filter: .space(space.id))
                 }
-                Button {
-                    showCreateSpace = true
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.jazSystem(12, weight: .semibold))
-                        .foregroundStyle(JazTheme.ink2)
-                        .frame(width: 30, height: 30)
-                        .background(Capsule().fill(JazTheme.surface))
-                        .overlay(Capsule().strokeBorder(JazTheme.borderDim, lineWidth: 1))
+                if connection.canWriteWorkspace {
+                    Button {
+                        showCreateSpace = true
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.jazSystem(12, weight: .semibold))
+                            .foregroundStyle(JazTheme.ink2)
+                            .frame(width: 30, height: 30)
+                            .background(Capsule().fill(JazTheme.surface))
+                            .overlay(Capsule().strokeBorder(JazTheme.borderDim, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Create space")
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Create space")
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
@@ -207,14 +210,20 @@ struct ThreadListView: View {
                 Text(emptySpaceFilterLabel)
                     .font(JazFont.ui(14, weight: .semibold))
                     .foregroundStyle(JazTheme.ink)
-                Button {
-                    navigation.showNewChat(spaceID: activeSpaceID)
-                } label: {
-                    Text("Start new chat")
-                        .font(JazFont.ui(13, weight: .semibold))
-                        .foregroundStyle(JazTheme.primary)
+                if connection.canWriteWorkspace {
+                    Button {
+                        navigation.showNewChat(spaceID: activeSpaceID)
+                    } label: {
+                        Text("Start new chat")
+                            .font(JazFont.ui(13, weight: .semibold))
+                            .foregroundStyle(JazTheme.primary)
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    Text("View-only access to this workspace.")
+                        .font(JazFont.ui(12))
+                        .foregroundStyle(JazTheme.ink3)
                 }
-                .buttonStyle(.plain)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if sortByProject && !connection.isCloud {
@@ -366,6 +375,7 @@ struct ThreadListView: View {
 }
 
 struct AllThreadsView: View {
+    @Environment(ConnectionStore.self) private var connection
     @Environment(SessionStore.self) private var sessionStore
     @Environment(NavigationStore.self) private var navigation
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -405,14 +415,16 @@ struct AllThreadsView: View {
 
             Spacer()
 
-            Button {
-                navigation.showNewChat()
-            } label: {
-                CircularChromeButton(systemImage: "plus")
+            if connection.canWriteWorkspace {
+                Button {
+                    navigation.showNewChat()
+                } label: {
+                    CircularChromeButton(systemImage: "plus")
+                }
+                .buttonStyle(PressableButtonStyle())
+                .accessibilityLabel("Start new chat")
+                .keyboardShortcut("n", modifiers: .command)
             }
-            .buttonStyle(PressableButtonStyle())
-            .accessibilityLabel("Start new chat")
-            .keyboardShortcut("n", modifiers: .command)
         }
         .padding(.horizontal, 16)
         .padding(.top, 8)
@@ -467,14 +479,16 @@ struct AllThreadsView: View {
                 Text("No threads yet")
                     .font(JazFont.ui(15, weight: .semibold))
                     .foregroundStyle(JazTheme.ink)
-                Button {
-                    navigation.showNewChat()
-                } label: {
-                    Label("Start new chat", systemImage: "plus")
-                        .font(JazFont.ui(13, weight: .semibold))
-                        .foregroundStyle(JazTheme.primary)
+                if connection.canWriteWorkspace {
+                    Button {
+                        navigation.showNewChat()
+                    } label: {
+                        Label("Start new chat", systemImage: "plus")
+                            .font(JazFont.ui(13, weight: .semibold))
+                            .foregroundStyle(JazTheme.primary)
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             }
             .padding(24)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -695,7 +709,7 @@ private struct CollapsibleThreadSectionHeightKey: PreferenceKey {
 
 private struct ThreadSearchDock: View {
     @Binding var query: String
-    let onNewChat: () -> Void
+    let onNewChat: (() -> Void)?
     @FocusState private var searchFocused: Bool
 
     var body: some View {
@@ -745,7 +759,7 @@ private struct ThreadSearchDock: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Cancel search")
                 .keyboardShortcut(.cancelAction)
-            } else {
+            } else if let onNewChat {
                 Button {
                     onNewChat()
                 } label: {

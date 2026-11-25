@@ -3,8 +3,13 @@ import SwiftUI
 /// Bots and groups, the root in Bots: pinned ones as tiles, the rest by
 /// latest activity.
 struct BotsView: View {
+    @Environment(ConnectionStore.self) private var connection: ConnectionStore?
     @Environment(BotStore.self) private var bots
     @Environment(NavigationStore.self) private var navigation
+
+    private var canWrite: Bool {
+        connection?.canWriteWorkspace ?? true
+    }
 
     @State private var creatingGroup = false
     @State private var creatingBot = false
@@ -19,22 +24,24 @@ struct BotsView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 HomeLeadingToolbar()
-                ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        Button(action: newBot) {
-                            Label("New bot", systemImage: "plus")
-                        }
-                        Button {
-                            creatingGroup = true
+                if canWrite {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Menu {
+                            Button(action: newBot) {
+                                Label("New bot", systemImage: "plus")
+                            }
+                            Button {
+                                creatingGroup = true
+                            } label: {
+                                Label("New group chat", systemImage: "person.2")
+                            }
+                            .disabled(BotDirectory.groupCandidates(bots.bots).count < 2)
                         } label: {
-                            Label("New group chat", systemImage: "person.2")
+                            Image(systemName: "plus")
                         }
-                        .disabled(BotDirectory.groupCandidates(bots.bots).count < 2)
-                    } label: {
-                        Image(systemName: "plus")
+                        .disabled(creatingBot)
+                        .accessibilityLabel("New bot or group")
                     }
-                    .disabled(creatingBot)
-                    .accessibilityLabel("New bot or group")
                 }
                 HomeSwitchToolbarItem()
             }
@@ -124,16 +131,18 @@ struct BotsView: View {
                 .font(JazFont.ui(15))
                 .foregroundStyle(JazTheme.ink2)
                 .multilineTextAlignment(.center)
-            Button(action: newBot) {
-                Label("New bot", systemImage: "plus")
-                    .font(JazFont.ui(14, weight: .semibold))
-                    .foregroundStyle(JazTheme.onPrimary)
-                    .padding(.horizontal, 18)
-                    .frame(minHeight: 44)
-                    .background(Capsule().fill(JazTheme.primary))
+            if canWrite {
+                Button(action: newBot) {
+                    Label("New bot", systemImage: "plus")
+                        .font(JazFont.ui(14, weight: .semibold))
+                        .foregroundStyle(JazTheme.onPrimary)
+                        .padding(.horizontal, 18)
+                        .frame(minHeight: 44)
+                        .background(Capsule().fill(JazTheme.primary))
+                }
+                .buttonStyle(PressableButtonStyle())
+                .disabled(creatingBot)
             }
-            .buttonStyle(PressableButtonStyle())
-            .disabled(creatingBot)
         }
         .padding(32)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -196,22 +205,24 @@ struct BotsView: View {
 
     @ViewBuilder
     private func menu(_ bot: Bot) -> some View {
-        Button {
-            Task { await bots.setPinned(bot.id, pinned: bot.pinned == nil) }
-        } label: {
-            Label(bot.pinned == nil ? "Pin" : "Unpin", systemImage: bot.pinned == nil ? "pin" : "pin.slash")
-        }
-        Button {
-            renameText = bot.name
-            renaming = bot
-        } label: {
-            Label("Rename", systemImage: "pencil")
-        }
-        if !bot.isMain {
-            Button(role: .destructive) {
-                deleting = bot
+        if canWrite {
+            Button {
+                Task { await bots.setPinned(bot.id, pinned: bot.pinned == nil) }
             } label: {
-                Label("Delete", systemImage: "trash")
+                Label(bot.pinned == nil ? "Pin" : "Unpin", systemImage: bot.pinned == nil ? "pin" : "pin.slash")
+            }
+            Button {
+                renameText = bot.name
+                renaming = bot
+            } label: {
+                Label("Rename", systemImage: "pencil")
+            }
+            if !bot.isMain {
+                Button(role: .destructive) {
+                    deleting = bot
+                } label: {
+                    Label("Delete", systemImage: "trash")
+                }
             }
         }
     }

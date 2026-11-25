@@ -188,6 +188,7 @@ final class ThreadContextStore {
     }
 
     private func unsupportedFileReader(_ error: Error, repository: any SessionRepository) async -> Bool {
+        guard !connection.isCloud else { return false }
         guard case let APIError.http(status, message) = error,
               status == 404,
               message.trimmed.lowercased() == "not found"

@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct ArchivedThreadsSheet: View {
+    @Environment(ConnectionStore.self) private var connection: ConnectionStore?
     @Environment(SessionStore.self) private var sessionStore
     @Environment(NavigationStore.self) private var navigation
     @Environment(\.dismiss) private var dismiss
@@ -67,6 +68,7 @@ struct ArchivedThreadsSheet: View {
                     ForEach(sessionStore.archivedSessionItems) { item in
                         ArchivedThreadRow(
                             item: item,
+                            canRestore: connection?.canWriteWorkspace ?? true,
                             restoring: restoringIDs.contains(item.session.id),
                             onOpen: { open(item.session.id) },
                             onRestore: { restore(item.session.id) }
@@ -143,6 +145,7 @@ struct ArchivedThreadsSheet: View {
 
 private struct ArchivedThreadRow: View {
     var item: SessionListItem
+    var canRestore = true
     var restoring: Bool
     var onOpen: () -> Void
     var onRestore: () -> Void
@@ -156,19 +159,21 @@ private struct ArchivedThreadRow: View {
             .frame(maxWidth: .infinity)
             .accessibilityLabel("Open archived thread \(item.session.displayTitle)")
 
-            Button(action: onRestore) {
-                Image(systemName: restoring ? "clock" : "arrow.uturn.backward")
-                    .font(.jazSystem(13, weight: .semibold))
-                    .foregroundStyle(JazTheme.primary)
-                    .frame(width: 40, height: 40)
-                    .background(Circle().fill(JazTheme.surface2))
+            if canRestore {
+                Button(action: onRestore) {
+                    Image(systemName: restoring ? "clock" : "arrow.uturn.backward")
+                        .font(.jazSystem(13, weight: .semibold))
+                        .foregroundStyle(JazTheme.primary)
+                        .frame(width: 40, height: 40)
+                        .background(Circle().fill(JazTheme.surface2))
+                }
+                .disabled(restoring)
+                .buttonStyle(PressableButtonStyle())
+                .accessibilityLabel("Restore archived thread")
             }
-            .disabled(restoring)
-            .buttonStyle(PressableButtonStyle())
-            .accessibilityLabel("Restore archived thread")
         }
         .padding(.leading, 10)
-        .padding(.trailing, 4)
+        .padding(.trailing, canRestore ? 4 : 10)
         .frame(minHeight: 40)
         .background(Capsule().fill(JazTheme.surface))
         .overlay(
@@ -180,10 +185,12 @@ private struct ArchivedThreadRow: View {
             Button(action: onOpen) {
                 Label("Open thread", systemImage: "bubble.left.and.text.bubble.right")
             }
-            Button(action: onRestore) {
-                Label("Restore thread", systemImage: "arrow.uturn.backward")
+            if canRestore {
+                Button(action: onRestore) {
+                    Label("Restore thread", systemImage: "arrow.uturn.backward")
+                }
+                .disabled(restoring)
             }
-            .disabled(restoring)
         }
     }
 

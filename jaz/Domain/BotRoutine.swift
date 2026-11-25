@@ -97,7 +97,18 @@ nonisolated struct BotRoutine: Codable, Identifiable, Hashable, Sendable {
     }
 
     var isWebhook: Bool {
-        trigger?.kind == "webhook"
+        trigger?.kind.lowercased() == "webhook"
+    }
+
+    func webhookURL(baseURL: String, isCloud: Bool) -> String {
+        let base = baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let encodedID = id.addingPercentEncoding(
+            withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: "/"))
+        ) ?? id
+        if isCloud {
+            return "\(base)/v1/loops/\(encodedID)/webhook"
+        }
+        return "\(base)/v1/hooks/\(encodedID)"
     }
 
     /// When it runs: on what triggers it, or on its schedule; empty when the
@@ -166,7 +177,17 @@ nonisolated enum RunStatus: String, Codable, Sendable {
 
     init(from decoder: Decoder) throws {
         let raw = try decoder.singleValueContainer().decode(String.self)
-        self = RunStatus(rawValue: raw) ?? .other
+        let normalized = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch normalized {
+        case "completed":
+            self = .ok
+        case "failed":
+            self = .error
+        case "canceled", "interrupted":
+            self = .cancelled
+        default:
+            self = RunStatus(rawValue: normalized) ?? .other
+        }
     }
 
     var label: String {

@@ -677,3 +677,89 @@ nonisolated struct CloudBotFile: Decodable, Sendable {
 nonisolated struct CloudBotFilesResponse: Decodable, Sendable {
     var files: [CloudBotFile]?
 }
+
+nonisolated struct CloudPresignUploadRequest: Encodable, Sendable {
+    var relpath: String
+    var contentType: String
+    var sha256: String
+    var sizeBytes: Int
+
+    enum CodingKeys: String, CodingKey {
+        case relpath
+        case contentType = "content_type"
+        case sha256
+        case sizeBytes = "size_bytes"
+    }
+}
+
+nonisolated struct CloudPresignUploadResponse: Decodable, Equatable, Sendable {
+    var inputID: String
+    var relpath: String
+    var objectKey: String
+    var contentType: String?
+    var putURL: String
+    var headers: [String: String]?
+
+    enum CodingKeys: String, CodingKey {
+        case inputID = "input_id"
+        case relpath
+        case objectKey = "object_key"
+        case contentType = "content_type"
+        case putURL = "put_url"
+        case headers
+    }
+}
+
+nonisolated struct CloudCommitUploadRequest: Encodable, Sendable {
+    var inputID: String
+    var relpath: String
+    var objectKey: String
+    var sha256: String
+    var sizeBytes: Int
+    var contentType: String
+
+    enum CodingKeys: String, CodingKey {
+        case inputID = "input_id"
+        case relpath
+        case objectKey = "object_key"
+        case sha256
+        case sizeBytes = "size_bytes"
+        case contentType = "content_type"
+    }
+}
+
+nonisolated struct CloudCommitUploadResponse: Decodable, Equatable, Sendable {
+    var runID: String?
+    var uploadSeq: Int?
+    var inputID: String?
+    var relpath: String?
+    var objectKey: String?
+    var sha256: String?
+    var sizeBytes: Int?
+    var contentType: String?
+    var createdAt: String?
+    var attachment: Attachment?
+
+    enum CodingKeys: String, CodingKey {
+        case runID = "run_id"
+        case uploadSeq = "upload_seq"
+        case inputID = "input_id"
+        case relpath
+        case objectKey = "object_key"
+        case sha256
+        case sizeBytes = "size_bytes"
+        case contentType = "content_type"
+        case createdAt = "created_at"
+        case attachment
+    }
+}
+
+nonisolated struct CloudLoopWebhookSecret: Decodable, Equatable, Sendable {
+    var secret: String
+    var webhookURL: String
+
+    enum CodingKeys: String, CodingKey {
+        case secret
+        case webhookURL = "webhook_url"
+    }
+}

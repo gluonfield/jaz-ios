@@ -108,9 +108,12 @@ struct BotRoutineDetailView: View {
     var onOpenThread: (String) -> Void
 
     @Environment(ConnectionStore.self) private var connection
+    @Environment(ToastStore.self) private var toasts: ToastStore?
     @Environment(\.dismiss) private var dismiss
 
     @State private var acting = false
+    @State private var rotatingSecret = false
+    @State private var rotatedWebhookSecret: CloudLoopWebhookSecret?
     @State private var confirmingDelete = false
 
     private var routine: BotRoutine? {
@@ -162,15 +165,51 @@ struct BotRoutineDetailView: View {
                 fact("If missed", routine.catchesUp ? "Catches up with one run" : "Skips it")
                 fact("Works in", routine.thread == "main" ? "\(bot.name)'s chat" : "A side chat of its own")
                 if routine.isWebhook {
+                    let webhookURL = rotatedWebhookSecret?.webhookURL.trimmed.nilIfEmpty
+                        ?? routine.webhookURL(baseURL: connection.baseURL, isCloud: connection.isCloud)
                     HStack {
                         Text("Webhook")
                             .foregroundStyle(JazTheme.ink3)
                         Spacer()
                         Button("Copy URL") {
-                            UIPasteboard.general.string = "\(connection.baseURL)/v1/hooks/\(routine.id)"
+                            UIPasteboard.general.string = webhookURL
+                            toasts?.show("Copied webhook URL", style: .success)
                         }
                     }
                     .font(JazFont.ui(15))
+                    if connection.isCloud, connection.canWriteWorkspace {
+                        HStack {
+                            Text("Webhook secret")
+                                .foregroundStyle(JazTheme.ink3)
+                            Spacer()
+                            Button(rotatingSecret ? "Rotating…" : "Rotate secret") {
+                                Task { await rotateWebhookSecret(for: routine) }
+                            }
+                            .disabled(rotatingSecret || acting)
+                        }
+                        .font(JazFont.ui(15))
+                        if let rotated = rotatedWebhookSecret {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("Pass in X-Jaz-Webhook-Secret header (shown once):")
+                                    .font(JazFont.ui(12))
+                                    .foregroundStyle(JazTheme.ink3)
+                                HStack(spacing: 8) {
+                                    Text(rotated.secret)
+                                        .font(JazFont.mono(12))
+                                        .foregroundStyle(JazTheme.ink)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                        .textSelection(.enabled)
+                                    Spacer(minLength: 4)
+                                    Button("Copy") {
+                                        UIPasteboard.general.string = rotated.secret
+                                        toasts?.show("Copied webhook secret", style: .success)
+                                    }
+                                    .font(JazFont.ui(13, weight: .medium))
+                                }
+                            }
+                        }
+                    }
                 }
             }
             .listRowBackground(JazTheme.surface)
@@ -182,19 +221,21 @@ struct BotRoutineDetailView: View {
                 }
                 .listRowBackground(JazTheme.surface)
             }
-            Section {
-                Button("Run now") {
-                    act { await panel.run(routine) }
+            if connection.canWriteWorkspace {
+                Section {
+                    Button("Run now") {
+                        act { await panel.run(routine) }
+                    }
+                    Button(routine.isPaused ? "Resume" : "Pause") {
+                        act { await panel.toggle(routine) }
+                    }
+                    Button("Delete", role: .destructive) {
+                        confirmingDelete = true
+                    }
                 }
-                Button(routine.isPaused ? "Resume" : "Pause") {
-                    act { await panel.toggle(routine) }
-                }
-                Button("Delete", role: .destructive) {
-                    confirmingDelete = true
-                }
+                .disabled(acting)
+                .listRowBackground(JazTheme.surface)
             }
-            .disabled(acting)
-            .listRowBackground(JazTheme.surface)
         }
         .scrollContentBackground(.hidden)
         .confirmationDialog("Delete \(routine.name)?", isPresented: $confirmingDelete, titleVisibility: .visible) {
@@ -261,6 +302,19 @@ struct BotRoutineDetailView: View {
         case .error: JazTheme.danger
         case .ok: JazTheme.ink2
         case .cancelled, .skipped, .other: JazTheme.ink3
+        }
+    }
+
+    private func rotateWebhookSecret(for routine: BotRoutine) async {
+        guard connection.canWriteWorkspace,
+              let repo = connection.cloudRepository,
+              !rotatingSecret else { return }
+        rotatingSecret = true
+        defer { rotatingSecret = false }
+        do {
+            rotatedWebhookSecret = try await repo.rotateLoopWebhookSecret(id: routine.id)
+        } catch {
+            toasts?.show("Couldn't rotate webhook secret: \(error.localizedDescription)", style: .danger)
         }
     }
 

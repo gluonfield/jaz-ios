@@ -133,6 +133,7 @@ struct ChatView: View {
             .toolbar {
                 ThreadToolbar(
                     findOpen: findOpen,
+                    canCreateChat: connection.canWriteWorkspace,
                     onNewChat: { navigation.showNewChat() },
                     onFind: toggleFind,
                     onShowOverview: { contentDestination = .overview },
@@ -244,7 +245,7 @@ struct ChatView: View {
     }
 
     private var voiceAvailable: Bool {
-        guard !connection.isCloud, let session else { return false }
+        guard !connection.isCloud, connection.canWriteWorkspace, let session else { return false }
         return session.archived != true
     }
 
@@ -254,7 +255,10 @@ struct ChatView: View {
         let goal = isArchived ? nil : timeline?.activeGoal(recorded: detail?.session.goal)
 
         return VStack(spacing: 8) {
-            if isArchived {
+            if !connection.canWriteWorkspace {
+                ReadOnlyWorkspaceDock()
+                    .padding(.horizontal, 12)
+            } else if isArchived {
                 ArchivedThreadDock(
                     error: archivedActionError,
                     restoring: restoringArchived,
@@ -347,7 +351,7 @@ struct ChatView: View {
     }
 
     private func dockTopPadding(decision: TimelinePlanDecision?, goal: ThreadGoal?) -> CGFloat {
-        if isArchived || !queuedPrompts.isEmpty || queueError != nil || decision != nil || goal != nil {
+        if !connection.canWriteWorkspace || isArchived || !queuedPrompts.isEmpty || queueError != nil || decision != nil || goal != nil {
             return 10
         }
         return 0
@@ -376,6 +380,7 @@ struct ChatView: View {
     }
 
     private func sendComposerMessage(_ text: String, _ planRequested: Bool, _ attachments: [AttachmentUpload], now: Bool = false) {
+        guard connection.canWriteWorkspace else { return }
         guard !isArchived else {
             archivedActionError = "Restore this thread before sending a message."
             return
@@ -415,7 +420,7 @@ struct ChatView: View {
     }
 
     private func restoreArchivedThread() {
-        guard !restoringArchived else { return }
+        guard connection.canWriteWorkspace, !restoringArchived else { return }
         restoringArchived = true
         archivedActionError = nil
         Task { @MainActor in

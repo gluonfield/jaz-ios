@@ -155,6 +155,7 @@ struct AppShellView: View {
 private struct EmptySelectionView: View {
     var home: NavigationStore.Home
 
+    @Environment(ConnectionStore.self) private var connection
     @Environment(NavigationStore.self) private var navigation
 
     var body: some View {
@@ -191,21 +192,25 @@ private struct EmptySelectionView: View {
             Text("Select a thread")
                 .font(JazFont.ui(16, weight: .semibold))
                 .foregroundStyle(JazTheme.ink)
-            Text("Open an existing conversation or start a new one.")
+            Text(connection.canWriteWorkspace
+                 ? "Open an existing conversation or start a new one."
+                 : "Open an existing conversation.")
                 .font(JazFont.ui(13))
                 .foregroundStyle(JazTheme.ink3)
-            Button {
-                navigation.showNewChat()
-            } label: {
-                Label("Start new chat", systemImage: "plus")
-                    .font(JazFont.ui(13, weight: .semibold))
-                    .foregroundStyle(JazTheme.onPrimary)
-                    .padding(.horizontal, 16)
-                    .frame(minHeight: 40)
-                    .background(Capsule().fill(JazTheme.primary))
+            if connection.canWriteWorkspace {
+                Button {
+                    navigation.showNewChat()
+                } label: {
+                    Label("Start new chat", systemImage: "plus")
+                        .font(JazFont.ui(13, weight: .semibold))
+                        .foregroundStyle(JazTheme.onPrimary)
+                        .padding(.horizontal, 16)
+                        .frame(minHeight: 40)
+                        .background(Capsule().fill(JazTheme.primary))
+                }
+                .buttonStyle(PressableButtonStyle())
+                .padding(.top, 4)
             }
-            .buttonStyle(PressableButtonStyle())
-            .padding(.top, 4)
         }
         .padding(28)
         .frame(maxWidth: .infinity, maxHeight: .infinity)

@@ -62,6 +62,10 @@ final class FeedStore {
     }
 
     func markSeen(sessionID: String) async -> String? {
+        guard connection.canWriteWorkspace else {
+            sessions.setUnread(sessionID: sessionID, unread: false)
+            return nil
+        }
         guard let repository = connection.repository else {
             return APIError.missingRepository.localizedDescription
         }

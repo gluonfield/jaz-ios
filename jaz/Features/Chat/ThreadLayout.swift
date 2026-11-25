@@ -34,6 +34,7 @@ extension View {
 /// A thread's toolbar: start a new chat, and the thread's actions.
 struct ThreadToolbar: ToolbarContent {
     var findOpen = false
+    var canCreateChat = true
     var onNewChat: () -> Void
     var onFind: () -> Void = {}
     var onShowOverview: () -> Void = {}
@@ -45,12 +46,14 @@ struct ThreadToolbar: ToolbarContent {
     var onShowPluginView: (PluginView) -> Void = { _ in }
 
     var body: some ToolbarContent {
-        ToolbarItem(placement: .topBarTrailing) {
-            Button(action: onNewChat) {
-                Image(systemName: "plus")
+        if canCreateChat {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button(action: onNewChat) {
+                    Image(systemName: "plus")
+                }
+                .keyboardShortcut("n", modifiers: .command)
+                .accessibilityLabel("Start new chat")
             }
-            .keyboardShortcut("n", modifiers: .command)
-            .accessibilityLabel("Start new chat")
         }
         ToolbarItem(placement: .topBarTrailing) {
             Menu {
