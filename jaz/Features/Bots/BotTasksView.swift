@@ -50,7 +50,7 @@ struct BotTaskPage: View {
                         Text(task.displayTitle)
                             .font(JazFont.ui(16, weight: .medium))
                             .fixedSize(horizontal: false, vertical: true)
-                        if task.request != task.displayTitle {
+                        if task.request.trimmingCharacters(in: .whitespacesAndNewlines) != task.displayTitle {
                             Text(task.request)
                                 .font(JazFont.ui(14))
                                 .foregroundStyle(JazTheme.ink2)
@@ -131,63 +131,28 @@ private struct BotTaskThreadRow: View {
 
     var body: some View {
         switch row.presentation {
-        case let .direct(thread):
-            threadButton(
-                id: thread.id,
-                title: thread.displayTitle,
-                status: thread.label,
-                statusColor: thread.isFailed ? JazTheme.danger : thread.isWorking ? JazTheme.running : JazTheme.ink3
-            )
+        case let .thread(thread):
+            Button {
+                onOpenThread(thread.id)
+            } label: {
+                BotPanelOpenLabel {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(thread.displayTitle)
+                            .font(JazFont.ui(15, weight: .medium))
+                            .foregroundStyle(JazTheme.ink)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text(thread.label)
+                            .font(JazFont.ui(13))
+                            .foregroundStyle(thread.isFailed ? JazTheme.danger : thread.isWorking ? JazTheme.running : JazTheme.ink3)
+                    }
+                    .padding(.vertical, 2)
+                }
+                .contentShape(Rectangle())
+            }
+            .padding(.leading, leadingIndent)
         case let .started(item):
             BotActivityLink(item: item, onOpenThread: onOpenThread)
                 .padding(.leading, leadingIndent)
-        case let .session(session):
-            threadButton(
-                id: session.id,
-                title: session.displayTitle,
-                status: session.taskThreadLabel,
-                statusColor: session.status == "error" ? JazTheme.danger : session.status == "running" ? JazTheme.running : JazTheme.ink3
-            )
-        }
-    }
-
-    private func threadButton(
-        id: String,
-        title: String,
-        status: String,
-        statusColor: Color
-    ) -> some View {
-        Button {
-            onOpenThread(id)
-        } label: {
-            BotPanelOpenLabel {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                        .font(JazFont.ui(15, weight: .medium))
-                        .foregroundStyle(JazTheme.ink)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Text(status)
-                        .font(JazFont.ui(13))
-                        .foregroundStyle(statusColor)
-                }
-                .padding(.vertical, 2)
-            }
-            .contentShape(Rectangle())
-        }
-        .padding(.leading, leadingIndent)
-        .listRowBackground(JazTheme.surface)
-    }
-}
-
-private extension JazSession {
-    var taskThreadLabel: String {
-        if archived == true {
-            return "Archived"
-        }
-        switch status {
-        case "running", "interrupted": return "Working"
-        case "error": return "Failed"
-        default: return completedAt != nil ? "Finished" : "Not started"
         }
     }
 }

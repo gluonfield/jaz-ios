@@ -43,10 +43,14 @@ struct TranscriptScrollPolicy {
     /// Resumes following the latest message and scrolls the transcript to
     /// its bottom edge.
     @MainActor
-    mutating func scrollToBottom(position: inout ScrollPosition, reduceMotion: Bool) {
+    mutating func scrollToBottom(
+        position: inout ScrollPosition,
+        reduceMotion: Bool,
+        animation: Animation = .easeOut(duration: 0.22)
+    ) {
         resumeFollowing()
         if !reduceMotion {
-            withAnimation(.easeOut(duration: 0.22)) {
+            withAnimation(animation) {
                 position.scrollTo(edge: .bottom)
             }
         } else {
@@ -262,6 +266,8 @@ struct TranscriptScrollToBottomButton: View {
     var visible: Bool
     var action: () -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
         Button(action: action) {
             LucideGlyph(icon: .arrowDown, size: 17)
@@ -275,10 +281,10 @@ struct TranscriptScrollToBottomButton: View {
         .contentShape(Circle())
         .padding(.bottom, 6)
         .opacity(visible ? 1 : 0)
-        .scaleEffect(visible ? 1 : 0.85)
-        .offset(y: visible ? 0 : 6)
+        .scaleEffect(visible || reduceMotion ? 1 : 0.85)
+        .offset(y: visible || reduceMotion ? 0 : 6)
         .allowsHitTesting(visible)
-        .animation(.spring(duration: 0.3, bounce: 0), value: visible)
+        .animation(reduceMotion ? .easeOut(duration: 0.15) : .spring(duration: 0.3, bounce: 0), value: visible)
         .accessibilityHidden(!visible)
         .accessibilityLabel("Scroll to latest message")
     }

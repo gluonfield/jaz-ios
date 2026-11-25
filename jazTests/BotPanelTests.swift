@@ -150,10 +150,15 @@ final class BotActivityTests: XCTestCase {
 
         XCTAssertEqual(connected.map(\.id), ["worker-1", "child-1", "grandchild-1", "worker-2", "fallback-1"])
         XCTAssertEqual(connected.map(\.depth), [0, 1, 2, 0, 1])
-        if case let .direct(thread) = connected[1].presentation {
+        if case let .thread(thread) = connected[1].presentation {
             XCTAssertEqual(thread.state, "working", "Direct thread metadata is preserved when nested under its parent")
         } else {
-            XCTFail("Expected direct presentation for child-1")
+            XCTFail("Expected thread presentation for child-1")
+        }
+        if case let .thread(fallback) = connected[4].presentation {
+            XCTAssertEqual(fallback.state, "gone", "Archived fallback session maps to archived thread state")
+        } else {
+            XCTFail("Expected thread presentation for fallback-1")
         }
     }
 

@@ -189,9 +189,11 @@ struct BotChatView: View {
             streams.sendMessage(sessionID: bot.id, text: text, planRequested: false, attachments: attachments)
         }
         if browsing {
-            withAnimation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.86)) {
-                scrollPosition.scrollTo(edge: .bottom)
-            }
+            scrollPolicy.scrollToBottom(
+                position: &scrollPosition,
+                reduceMotion: reduceMotion,
+                animation: .spring(response: 0.38, dampingFraction: 0.86)
+            )
         }
     }
 

@@ -131,13 +131,9 @@ nonisolated struct BotActivityEntry: Hashable, Sendable {
             detail = failed ? "Side chat · failed" : "Side chat"
             target = item.threadID.map(Target.thread)
         case .task:
-            let status = item.task?.status ?? item.status
+            let status = item.task?.status ?? item.status ?? ""
             title = item.task?.displayTitle ?? item.title
-            detail = switch status {
-            case "completed": "Done"
-            case "cancelled": "Dropped"
-            default: item.task?.standing ?? "Task"
-            }
+            detail = BotTask.standing(for: status) ?? "Task"
             target = item.task.map { .task($0.id) }
         case .routine:
             let run = item.status.flatMap(RunStatus.init(rawValue:))

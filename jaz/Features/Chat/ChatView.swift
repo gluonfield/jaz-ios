@@ -400,9 +400,11 @@ struct ChatView: View {
                 attachments: attachments
             )
             if browsing {
-                withAnimation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.86)) {
-                    transcriptScrollPosition.scrollTo(edge: .bottom)
-                }
+                transcriptScrollPolicy.scrollToBottom(
+                    position: &transcriptScrollPosition,
+                    reduceMotion: reduceMotion,
+                    animation: .spring(response: 0.38, dampingFraction: 0.86)
+                )
             }
         }
     }
