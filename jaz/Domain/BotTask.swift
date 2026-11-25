@@ -23,6 +23,11 @@ nonisolated struct BotTask: Decodable, Identifiable, Hashable, Sendable {
         case openedAt = "opened_at"
     }
 
+    var hasExplicitName: Bool {
+        guard let name else { return false }
+        return !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     var displayTitle: String {
         if let name {
             let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -30,7 +35,45 @@ nonisolated struct BotTask: Decodable, Identifiable, Hashable, Sendable {
                 return trimmed
             }
         }
-        return request
+        return Self.conciseRequestTitle(request)
+    }
+
+    /// Derives a concise single-clause title from a legacy unnamed task's
+    /// request: first non-empty line, stripped of trailing `; done when ...`
+    /// criteria, with collapsed whitespace.
+    static func conciseRequestTitle(_ request: String) -> String {
+        let firstLine = request
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty } ?? request
+        let clause: String
+        if let range = firstLine.range(
+            of: #";\s*done when\b"#,
+            options: [.regularExpression, .caseInsensitive]
+        ) {
+            clause = String(firstLine[..<range.lowerBound])
+        } else {
+            clause = firstLine
+        }
+        let normalized = collapseWhitespace(clause)
+        if !normalized.isEmpty {
+            return normalized
+        }
+        let fallback = collapseWhitespace(firstLine)
+        return fallback.isEmpty ? request.trimmingCharacters(in: .whitespacesAndNewlines) : fallback
+    }
+
+    private static func collapseWhitespace(_ value: String) -> String {
+        value
+            .split(whereSeparator: \.isWhitespace)
+            .joined(separator: " ")
+    }
+
+    func connectedThreadCount(
+        started: [String: [BotActivityItem]],
+        sessions: [JazSession] = []
+    ) -> Int {
+        connectedThreads(started: started, sessions: sessions).count
     }
 
     var isRunning: Bool {
@@ -171,6 +214,39 @@ nonisolated struct BotTaskConnectedThread: Identifiable, Hashable, Sendable {
     var id: String
     var depth: Int
     var presentation: Presentation
+}
+
+nonisolated struct BotTaskRowSummary: Equatable, Sendable {
+    var title: String
+    var titleLineLimit: Int
+    var status: String?
+    var isRunning: Bool
+    var connectedThreadCount: Int
+
+    init(
+        task: BotTask,
+        started: [String: [BotActivityItem]] = [:],
+        sessions: [JazSession] = []
+    ) {
+        title = task.displayTitle
+        titleLineLimit = 1
+        status = task.standing
+        isRunning = task.isRunning
+        connectedThreadCount = task.connectedThreadCount(started: started, sessions: sessions)
+    }
+
+    var accessibilityLabel: String {
+        var parts = [title]
+        if let status {
+            parts.append(status)
+        } else if isRunning {
+            parts.append("Working")
+        }
+        if connectedThreadCount > 0 {
+            parts.append("\(connectedThreadCount) \(connectedThreadCount == 1 ? "thread" : "threads")")
+        }
+        return parts.joined(separator: ", ")
+    }
 }
 
 nonisolated struct BotTaskThread: Decodable, Identifiable, Hashable, Sendable {

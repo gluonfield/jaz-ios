@@ -177,6 +177,42 @@ nonisolated struct Bot: Codable, Identifiable, Hashable, Sendable {
     var bornAt: Date? {
         createdAt.flatMap(ISODate.parse) ?? updatedDate
     }
+
+    /// Applies an optimistic partial update locally while the server request is
+    /// in flight. Changing `agent` without specifying a replacement model or
+    /// reasoning effort clears the previous agent's values so pickers reflect
+    /// the new agent's defaults immediately.
+    func applying(_ patch: BotPatch) -> Bot {
+        var updated = self
+        if let name = patch.name {
+            updated.name = name
+        }
+        if let avatar = patch.avatar {
+            updated.avatar = avatar
+        }
+        if let members = patch.members {
+            updated.members = members
+        }
+        if let agent = patch.agent {
+            let changedAgent = updated.agent != agent
+            updated.agent = agent
+            if changedAgent {
+                if patch.model == nil {
+                    updated.model = nil
+                }
+                if patch.reasoningEffort == nil {
+                    updated.reasoningEffort = nil
+                }
+            }
+        }
+        if let model = patch.model {
+            updated.model = model
+        }
+        if let reasoningEffort = patch.reasoningEffort {
+            updated.reasoningEffort = reasoningEffort
+        }
+        return updated
+    }
 }
 
 nonisolated enum BotMood: Hashable, Sendable {

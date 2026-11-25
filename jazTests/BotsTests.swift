@@ -403,6 +403,188 @@ final class BotStoreTests: XCTestCase {
         XCTAssertEqual(store.bot("bot-a")?.name, "Inbox Helper")
     }
 
+    func testBotDetailsTransitionRespectsReduceMotion() {
+        XCTAssertEqual(BotDetailsTransition.sourceID(for: "bot-a"), "bot-details:bot-a")
+        XCTAssertNotEqual(BotDetailsTransition.sourceID(for: "bot-a"), BotDetailsTransition.sourceID(for: "bot-b"))
+        XCTAssertTrue(BotDetailsTransition.usesZoom(reduceMotion: false))
+        XCTAssertFalse(BotDetailsTransition.usesZoom(reduceMotion: true))
+    }
+
+    func testOptimisticAvatarAndSettingsApplyImmediatelyBeforeServerResponds() async throws {
+        let patchStarted = expectation(description: "PATCH in flight")
+        var releasePatch: CheckedContinuation<Void, Never>?
+        server.onPatch = { _ in
+            await withCheckedContinuation { continuation in
+                releasePatch = continuation
+                patchStarted.fulfill()
+            }
+        }
+
+        let newAvatar = BotAvatar(shape: .hex, color: .pink)
+        let avatarTask = store.startUpdate("bot-a", BotPatch(avatar: newAvatar))
+        XCTAssertEqual(store.bot("bot-a")?.avatar, newAvatar, "Avatar must update synchronously on tap")
+        XCTAssertEqual(
+            store.avatars(for: try XCTUnwrap(store.bot("group-1"))).first,
+            newAvatar,
+            "Group member avatar cache must reflect the optimistic avatar immediately"
+        )
+
+        await fulfillment(of: [patchStarted], timeout: 3)
+        releasePatch?.resume()
+        let saved = await avatarTask.value
+        XCTAssertTrue(saved)
+        XCTAssertEqual(store.bot("bot-a")?.avatar, newAvatar)
+        XCTAssertEqual(toasts.toasts.map(\.message), [])
+
+        server.onPatch = nil
+        let agentTask = store.startUpdate("bot-a", BotPatch(agent: "claude"))
+        XCTAssertEqual(store.bot("bot-a")?.agent, "claude")
+        XCTAssertNil(store.bot("bot-a")?.model, "Switching agent clears stale model optimistically")
+        XCTAssertNil(store.bot("bot-a")?.reasoningEffort, "Switching agent clears stale reasoning effort optimistically")
+        let agentSaved = await agentTask.value
+        XCTAssertTrue(agentSaved)
+    }
+
+    func testFailedOptimisticUpdateRollsBackCleanlyWithErrorToast() async throws {
+        let patchStarted = expectation(description: "Failing PATCH in flight")
+        var releasePatch: CheckedContinuation<Void, Never>?
+        server.patchStatus = 500
+        server.onPatch = { _ in
+            await withCheckedContinuation { continuation in
+                releasePatch = continuation
+                patchStarted.fulfill()
+            }
+        }
+
+        let original = try XCTUnwrap(store.bot("bot-a"))
+        let failedTask = store.startUpdate(
+            "bot-a",
+            BotPatch(
+                name: "Broken Name",
+                avatar: BotAvatar(shape: .drop, color: .red),
+                model: "gpt-99"
+            )
+        )
+        XCTAssertEqual(store.bot("bot-a")?.name, "Broken Name")
+        XCTAssertEqual(store.bot("bot-a")?.avatar, BotAvatar(shape: .drop, color: .red))
+        XCTAssertEqual(store.bot("bot-a")?.model, "gpt-99")
+
+        await fulfillment(of: [patchStarted], timeout: 3)
+        releasePatch?.resume()
+        let saved = await failedTask.value
+        XCTAssertFalse(saved)
+        XCTAssertEqual(store.bot("bot-a"), original, "Failed optimistic edit must roll back to the exact committed bot")
+        XCTAssertEqual(toasts.toasts.count, 1)
+        XCTAssertTrue(try XCTUnwrap(toasts.toasts.first?.message).contains("Couldn't update Planner"))
+    }
+
+    func testRapidOverlappingEditsStayOrderedAndSurviveStaleRefresh() async throws {
+        let firstPatchStarted = expectation(description: "First PATCH in flight")
+        var releaseFirst: CheckedContinuation<Void, Never>?
+        var patchCount = 0
+        server.onPatch = { _ in
+            patchCount += 1
+            if patchCount == 1 {
+                await withCheckedContinuation { continuation in
+                    releaseFirst = continuation
+                    firstPatchStarted.fulfill()
+                }
+            }
+        }
+
+        let firstAvatar = BotAvatar(shape: .hex, color: .teal)
+        let secondAvatar = BotAvatar(shape: .hex, color: .pink)
+        let firstTask = store.startUpdate("bot-a", BotPatch(avatar: firstAvatar))
+        let secondTask = store.startUpdate("bot-a", BotPatch(avatar: secondAvatar))
+
+        XCTAssertEqual(store.bot("bot-a")?.avatar, secondAvatar)
+        await fulfillment(of: [firstPatchStarted], timeout: 3)
+
+        // A background poll returning the old server avatar must not flicker over pending edits.
+        await store.refresh()
+        XCTAssertEqual(store.bot("bot-a")?.avatar, secondAvatar, "Background refresh must preserve pending optimistic edits")
+
+        releaseFirst?.resume()
+        let firstOK = await firstTask.value
+        let secondOK = await secondTask.value
+        XCTAssertTrue(firstOK)
+        XCTAssertTrue(secondOK)
+        XCTAssertEqual(store.bot("bot-a")?.avatar, secondAvatar)
+
+        let patchBodies = try server.requests
+            .filter { $0.line == "PATCH /v1/bots/bot-a" }
+            .map { try $0.json()["avatar"] as? [String: String] }
+        XCTAssertEqual(patchBodies, [
+            ["shape": "hex", "color": "teal"],
+            ["shape": "hex", "color": "pink"],
+        ], "Per-bot patches must arrive at the server in tap order")
+    }
+
+    func testFailedPinUpdateRollsBackImmediatelyWithoutRefresh() async throws {
+        server.pinsStatus = 500
+        let originalPinned = store.pinned.map(\.id)
+
+        await store.setPinned("group-1", pinned: true)
+
+        XCTAssertEqual(store.pinned.map(\.id), originalPinned)
+        XCTAssertEqual(server.requests.map(\.line), ["PUT /v1/bots/pins"], "Rollback uses local snapshot without extra GET")
+        XCTAssertEqual(toasts.toasts.count, 1)
+    }
+
+    func testCloudViewerBlocksOptimisticBotEditsWithoutMutatingLocalState() async throws {
+        let baseURL = "https://\(UUID().uuidString.lowercased()).viewer-bots.invalid"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "BotViewerTests.\(UUID().uuidString)"))
+        let settings = BackendSettings(defaults: defaults)
+        settings.setToken("viewer-jwt", for: baseURL)
+        settings.upsertEndpoint(url: baseURL, label: "Cloud", mode: .cloud)
+        var writeRequests: [String] = []
+        StubBackendURLProtocol.handler = { request in
+            let method = request.httpMethod ?? "GET"
+            let path = request.url?.path ?? ""
+            if method != "GET" {
+                writeRequests.append("\(method) \(path)")
+            }
+            switch (method, path) {
+            case ("GET", "/v1/auth/me"):
+                return (200, Data(#"{"user_id":"u1","org_id":"o1","org_name":"CAS","email":"v@example.invalid","role":"viewer"}"#.utf8))
+            case ("GET", "/v1/bots"):
+                return (200, Data(botsFixture.utf8))
+            default:
+                throw URLError(.badURL)
+            }
+        }
+        let viewerConnection = ConnectionStore(settings: settings, session: transport)
+        let connectError = await viewerConnection.connect(rawURL: baseURL)
+        XCTAssertNil(connectError)
+        XCTAssertFalse(viewerConnection.canWriteWorkspace)
+
+        let viewerToasts = ToastStore()
+        let viewerStore = BotStore(
+            connection: viewerConnection,
+            sessions: SessionStore(connection: viewerConnection, cache: InMemoryThreadCache()),
+            toasts: viewerToasts
+        )
+        await viewerStore.refresh()
+        let original = try XCTUnwrap(viewerStore.bot("bot-a"))
+        let originalPinned = viewerStore.pinned.map(\.id)
+
+        let avatarTask = viewerStore.startUpdate("bot-a", BotPatch(avatar: BotAvatar(shape: .drop, color: .red)))
+        XCTAssertEqual(viewerStore.bot("bot-a"), original, "Cloud Viewer must never apply optimistic avatar edits")
+        let updated = await avatarTask.value
+        XCTAssertFalse(updated)
+
+        let renamed = await viewerStore.rename("bot-a", to: "Blocked")
+        XCTAssertFalse(renamed)
+        XCTAssertEqual(viewerStore.bot("bot-a")?.name, original.name)
+
+        await viewerStore.setPinned("group-1", pinned: true)
+        XCTAssertEqual(viewerStore.pinned.map(\.id), originalPinned)
+
+        XCTAssertTrue(writeRequests.isEmpty, "Cloud Viewer must not send write requests: \(writeRequests)")
+        XCTAssertTrue(viewerToasts.toasts.allSatisfy { $0.message == ConnectionStore.viewerReadOnlyMessage })
+        viewerConnection.signOut()
+    }
+
     func testGroupPostUploadsFilesThenPostsToTheRoomAndShowsItsThread() async throws {
         let image = AttachmentUpload(name: "plan.png", mimeType: "image/png", size: 4, data: Data([1, 2, 3, 4]))
 
@@ -441,6 +623,23 @@ private struct RecordedRequest {
 @MainActor
 private final class BotTestServer {
     var requests: [RecordedRequest] = []
+    var patchStatus = 200
+    var pinsStatus = 204
+    var onPatch: ((URLRequest) async -> Void)?
+    private var currentBotA = Bot(
+        id: "bot-a",
+        kind: "bot",
+        name: "Planner",
+        avatar: BotAvatar(shape: .blob, color: .teal),
+        pinned: 1,
+        unread: true,
+        status: "idle",
+        preview: "Two emails need you today",
+        updatedAt: "2026-10-11T09:30:00Z",
+        agent: "codex",
+        model: "gpt-5",
+        reasoningEffort: "medium"
+    )
 
     func respond(to request: URLRequest) async throws -> (Int, Data) {
         let path = request.url!.path
@@ -450,11 +649,46 @@ private final class BotTestServer {
         switch (method, path) {
         case ("GET", "/v1/bots"):
             return (200, Data(botsFixture.utf8))
-        case ("PUT", "/v1/bots/pins"), ("DELETE", "/v1/bots/bot-b"):
+        case ("PUT", "/v1/bots/pins"):
+            if pinsStatus != 204 {
+                return (pinsStatus, Data(#"{"error":"pin update failed"}"#.utf8))
+            }
+            return (204, Data())
+        case ("DELETE", "/v1/bots/bot-b"):
             return (204, Data())
         case ("PATCH", "/v1/bots/bot-a"):
-            let name = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])["name"] as? String
-            return (200, Data(#"{"id":"bot-a","kind":"bot","name":"\#(name ?? "")","avatar":{"shape":"blob","color":"teal"},"pinned":1,"unread":false,"status":"idle","updated_at":"2026-10-11T09:31:00Z","agent":"codex"}"#.utf8))
+            await onPatch?(request)
+            if patchStatus != 200 {
+                return (patchStatus, Data(#"{"error":"update rejected"}"#.utf8))
+            }
+            let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+            if let name = payload["name"] as? String {
+                currentBotA.name = name
+            }
+            if let avatar = payload["avatar"] as? [String: String],
+               let shapeRaw = avatar["shape"],
+               let colorRaw = avatar["color"],
+               let shape = BotShape(rawValue: shapeRaw),
+               let color = BotColor(rawValue: colorRaw)
+            {
+                currentBotA.avatar = BotAvatar(shape: shape, color: color)
+            }
+            if let agent = payload["agent"] as? String {
+                if currentBotA.agent != agent {
+                    currentBotA.model = nil
+                    currentBotA.reasoningEffort = nil
+                }
+                currentBotA.agent = agent
+            }
+            if let model = payload["model"] as? String {
+                currentBotA.model = model
+            }
+            if let effort = payload["reasoning_effort"] as? String {
+                currentBotA.reasoningEffort = effort
+            }
+            currentBotA.unread = false
+            currentBotA.updatedAt = "2026-10-11T09:31:00Z"
+            return (200, try JSONEncoder().encode(currentBotA))
         case ("POST", "/v1/sessions/group-1/attachments"):
             XCTAssertTrue(String(decoding: body, as: UTF8.self).contains(#"filename="plan.png""#))
             return (200, Data(#"{"id":"att-1","name":"plan.png","mime_type":"image/png","size":4}"#.utf8))

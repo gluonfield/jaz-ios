@@ -5,8 +5,13 @@ import SwiftUI
 struct BotFaceEditor: View {
     let botID: String
 
+    @Environment(ConnectionStore.self) private var connection: ConnectionStore?
     @Environment(BotStore.self) private var bots
     @Environment(\.dismiss) private var dismiss
+
+    private var canWrite: Bool {
+        connection?.canWriteWorkspace ?? true
+    }
 
     var body: some View {
         NavigationStack {
@@ -47,8 +52,8 @@ struct BotFaceEditor: View {
 
     private func choice(_ avatar: BotAvatar, size: CGFloat, height: CGFloat, selected: Bool, label: String) -> some View {
         Button {
-            guard !selected else { return }
-            Task { await bots.update(botID, BotPatch(avatar: avatar)) }
+            guard canWrite, !selected else { return }
+            bots.startUpdate(botID, BotPatch(avatar: avatar))
         } label: {
             BotFace(avatar: avatar, size: size)
                 .frame(maxWidth: .infinity, minHeight: height)
@@ -59,6 +64,7 @@ struct BotFaceEditor: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(PressableButtonStyle())
+        .disabled(!canWrite)
         .accessibilityLabel(label)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }

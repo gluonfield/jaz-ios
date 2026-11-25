@@ -34,7 +34,6 @@ struct BotDetailsView: View {
     @State private var editingFace = false
     @State private var pendingAgent: String?
     @State private var confirmingDelete = false
-    @State private var saving = false
     @FocusState private var nameFocused: Bool
 
     private var bot: Bot? {
@@ -80,7 +79,11 @@ struct BotDetailsView: View {
                             onOpenThread: openThread
                         )
                     case .activity:
-                        BotActivityPage(panel: panel, onOpenThread: openThread)
+                        BotActivityPage(
+                            panel: panel,
+                            sessions: connectedThreadSessions,
+                            onOpenThread: openThread
+                        )
                     case let .routine(id):
                         BotRoutineDetailView(bot: bot, panel: panel, routineID: id, onOpenThread: openThread)
                     case let .file(name):
@@ -97,6 +100,15 @@ struct BotDetailsView: View {
             sentName = name
             if focusesName && canWrite {
                 nameFocused = true
+            }
+        }
+        .onChange(of: bot?.name) { _, latest in
+            guard let latest, !nameFocused else { return }
+            if name != latest {
+                name = latest
+            }
+            if sentName != latest {
+                sentName = latest
             }
         }
         // However the panel closes, a new name is kept.
@@ -128,7 +140,11 @@ struct BotDetailsView: View {
                 }
             } else {
                 if let activity = panel.activity {
-                    BotTasksSection(tasks: activity.owed ?? [])
+                    BotTasksSection(
+                        tasks: activity.owed ?? [],
+                        started: activity.started ?? [:],
+                        sessions: connectedThreadSessions
+                    )
                     BotNowSection(items: activity.items ?? [], onOpenThread: openThread)
                 } else {
                     BotPanelLoading(panel: panel)
@@ -139,7 +155,12 @@ struct BotDetailsView: View {
                     BotPanelLoading(panel: panel)
                 }
                 if let activity = panel.activity {
-                    BotRecentActivitySection(items: activity.items ?? [], onOpenThread: openThread)
+                    BotRecentActivitySection(
+                        items: activity.items ?? [],
+                        started: activity.started ?? [:],
+                        sessions: connectedThreadSessions,
+                        onOpenThread: openThread
+                    )
                 }
                 BotIdentitySection(panel: panel)
                 agentSection(bot)
@@ -206,6 +227,7 @@ struct BotDetailsView: View {
                         .multilineTextAlignment(.center)
                         .focused($nameFocused)
                         .submitLabel(.done)
+                        .onSubmit(saveName)
                         .onChange(of: nameFocused) { _, focused in
                             if !focused {
                                 saveName()
@@ -277,7 +299,7 @@ struct BotDetailsView: View {
         let model = chosenModel.isEmpty ? settings?.defaultModel(for: agent) ?? "" : chosenModel
         let efforts = settings?.reasoningAvailability(for: agent, model: model).options ?? []
         let effort = bot.reasoningEffort ?? ""
-        let locked = !canWrite || bot.isWorking || saving
+        let locked = !canWrite || bot.isWorking
         Section {
             Picker("Agent", selection: Binding(get: { agent }, set: { if $0 != agent { pendingAgent = $0 } })) {
                 ForEach(Self.choices(enabledAgents, current: agent), id: \.self) { value in
@@ -354,7 +376,7 @@ struct BotDetailsView: View {
                                 .frame(width: 44, height: 44)
                         }
                         .buttonStyle(.plain)
-                        .disabled(members.count <= 2 || saving)
+                        .disabled(members.count <= 2)
                         .accessibilityLabel("Remove \(member?.name ?? "bot")")
                     }
                 }
@@ -370,7 +392,6 @@ struct BotDetailsView: View {
                     Label("Add bot", systemImage: "plus")
                         .font(JazFont.ui(16))
                 }
-                .disabled(saving)
             }
         } header: {
             Text("Members")
@@ -387,18 +408,30 @@ struct BotDetailsView: View {
     private func saveName() {
         guard canWrite else { return }
         let trimmed = name.trimmed
-        guard let bot, !trimmed.isEmpty, trimmed != sentName else { return }
+        guard let bot else { return }
+        guard !trimmed.isEmpty else {
+            name = bot.name
+            sentName = bot.name
+            return
+        }
+        guard trimmed != sentName else { return }
+        let previousName = sentName
         sentName = trimmed
-        Task { await bots.rename(bot.id, to: trimmed) }
+        name = trimmed
+        let renameTask = bots.startRename(bot.id, to: trimmed)
+        Task {
+            let succeeded = await renameTask.value
+            if !succeeded, sentName == trimmed {
+                let reverted = bots.bot(botID)?.name ?? previousName
+                name = reverted
+                sentName = reverted
+            }
+        }
     }
 
     private func save(_ patch: BotPatch) {
         guard canWrite else { return }
-        saving = true
-        Task {
-            await bots.update(botID, patch)
-            saving = false
-        }
+        bots.startUpdate(botID, patch)
     }
 }
 

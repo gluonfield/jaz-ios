@@ -17,7 +17,7 @@ final class BotPanel {
     /// Why the last load failed; what was loaded before stays shown.
     private(set) var loadError: String?
 
-    @ObservationIgnored private var drafts: [BotFileName: BotFileDraft] = [:]
+    private var drafts: [BotFileName: BotFileDraft] = [:]
     /// Moves on after every action, so a load that set out before it cannot
     /// put back what the action changed.
     @ObservationIgnored private var generation = 0
@@ -135,11 +135,35 @@ final class BotPanel {
         }
     }
 
+    func draftState(_ name: BotFileName) -> BotFileDraft.State? {
+        drafts[name]?.state
+    }
+
+    func draftStatusLabel(_ name: BotFileName) -> String? {
+        drafts[name]?.statusLabel
+    }
+
     // MARK: Routines
 
     func toggle(_ routine: BotRoutine) async {
-        await act(on: routine, failure: "Couldn't update \(routine.name)") {
-            try await $0.setRoutineStatus(id: routine.id, status: routine.isPaused ? "active" : "paused")
+        guard connection.canWriteWorkspace else {
+            toasts.show(ConnectionStore.viewerReadOnlyMessage, style: .danger)
+            return
+        }
+        let nextStatus = routine.isPaused ? "active" : "paused"
+        let previousRoutines = routines
+        if let index = routines?.firstIndex(where: { $0.id == routine.id }) {
+            routines?[index].status = nextStatus
+            generation += 1
+        }
+        await act(
+            on: routine,
+            failure: "Couldn't update \(routine.name)",
+            onFailure: {
+                self.routines = previousRoutines
+            }
+        ) {
+            try await $0.setRoutineStatus(id: routine.id, status: nextStatus)
         }
     }
 
@@ -158,12 +182,18 @@ final class BotPanel {
     /// Acts on a routine, then reloads all it can change, as the desktop
     /// does whether the action worked or not: the panel, the routine's runs
     /// and the bot list.
-    private func act(on routine: BotRoutine, failure: String, _ request: @MainActor (any SessionRepository) async throws -> Void) async {
+    private func act(
+        on routine: BotRoutine,
+        failure: String,
+        onFailure: (() -> Void)? = nil,
+        _ request: @MainActor (any SessionRepository) async throws -> Void
+    ) async {
         guard connection.canWriteWorkspace else {
             toasts.show(ConnectionStore.viewerReadOnlyMessage, style: .danger)
             return
         }
         if case let .failure(error) = await attempt(request) {
+            onFailure?()
             toasts.show("\(failure): \(error.localizedDescription)", style: .danger)
         }
         generation += 1

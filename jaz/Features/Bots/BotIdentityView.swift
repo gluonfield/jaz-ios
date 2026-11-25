@@ -27,10 +27,12 @@ struct BotIdentitySection: View {
                     .foregroundStyle(JazTheme.ink3)
             }
             Spacer(minLength: 0)
-            Text(updated(file))
+            let draftStatus = panel.draftStatusLabel(name)
+            let draftState = panel.draftState(name)
+            Text(draftStatus ?? updated(file))
                 .font(JazFont.ui(13))
                 .monospacedDigit()
-                .foregroundStyle(JazTheme.ink3)
+                .foregroundStyle(draftStatus != nil && draftState != .saving ? JazTheme.danger : JazTheme.ink3)
         }
         .padding(.vertical, 2)
         .accessibilityElement(children: .combine)

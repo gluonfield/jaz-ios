@@ -20,6 +20,8 @@ struct BotNowSection: View {
 /// The latest few things a bot did, and the way to all of them.
 struct BotRecentActivitySection: View {
     let items: [BotActivityItem]
+    var started: [String: [BotActivityItem]] = [:]
+    var sessions: [JazSession] = []
     var onOpenThread: (String) -> Void
 
     private static let shownCount = 4
@@ -33,7 +35,13 @@ struct BotRecentActivitySection: View {
         } else if !finished.isEmpty {
             Section("Recent activity") {
                 ForEach(finished.prefix(Self.shownCount)) { item in
-                    BotActivityLink(item: item, dated: true, onOpenThread: onOpenThread)
+                    BotActivityLink(
+                        item: item,
+                        dated: true,
+                        started: started,
+                        sessions: sessions,
+                        onOpenThread: onOpenThread
+                    )
                 }
                 if finished.count > Self.shownCount {
                     NavigationLink(value: BotPanelDestination.activity) {
@@ -53,18 +61,29 @@ struct BotRecentActivitySection: View {
 /// to its files, newest first.
 struct BotActivityPage: View {
     let panel: BotPanel
+    var sessions: [JazSession] = []
     var onOpenThread: (String) -> Void
 
     var body: some View {
         // The panel links here once the activity has loaded.
         let items = panel.activity?.items ?? []
+        let started = panel.activity?.started ?? [:]
         List {
-            BotTasksSection(tasks: panel.activity?.owed ?? [])
+            BotTasksSection(
+                tasks: panel.activity?.owed ?? [],
+                started: started,
+                sessions: sessions
+            )
             BotNowSection(items: items, onOpenThread: onOpenThread)
             ForEach(Self.days(items.finished), id: \.title) { day in
                 Section(day.title) {
                     ForEach(day.items) { item in
-                        BotActivityLink(item: item, onOpenThread: onOpenThread)
+                        BotActivityLink(
+                            item: item,
+                            started: started,
+                            sessions: sessions,
+                            onOpenThread: onOpenThread
+                        )
                     }
                 }
             }
@@ -96,11 +115,19 @@ struct BotActivityLink: View {
     let item: BotActivityItem
     /// The row says its day as well as its time, outside a day's section.
     var dated = false
+    var started: [String: [BotActivityItem]] = [:]
+    var sessions: [JazSession] = []
     var onOpenThread: (String) -> Void
 
     var body: some View {
         let entry = BotActivityEntry(item)
-        let content = BotActivityRowView(item: item, row: entry, dated: dated)
+        let threadCount = item.task?.connectedThreadCount(started: started, sessions: sessions) ?? 0
+        let content = BotActivityRowView(
+            item: item,
+            row: entry,
+            dated: dated,
+            connectedThreadCount: threadCount
+        )
         Group {
             if case let .thread(id) = entry.target {
                 Button {
@@ -136,6 +163,7 @@ private struct BotActivityRowView: View {
     let item: BotActivityItem
     let row: BotActivityEntry
     var dated: Bool
+    var connectedThreadCount = 0
 
     var body: some View {
         // A running item's clock ticks every half minute.
@@ -149,27 +177,34 @@ private struct BotActivityRowView: View {
     }
 
     private func content(now: Date) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(row.title)
-                .font(JazFont.ui(15, weight: .medium))
-                .foregroundStyle(JazTheme.ink)
-                .lineLimit(1)
-            // A long detail shortens; the time always shows.
-            HStack(spacing: 0) {
-                if let detail = row.detail, !detail.isEmpty {
-                    Text(detail)
-                        .foregroundStyle(row.failed ? JazTheme.danger : JazTheme.ink3)
-                        .lineLimit(1)
-                    Text(" · ")
-                        .foregroundStyle(JazTheme.ink3)
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(row.title)
+                    .font(JazFont.ui(15, weight: .medium))
+                    .foregroundStyle(JazTheme.ink)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                // A long detail shortens; the time always shows.
+                HStack(spacing: 0) {
+                    if let detail = row.detail, !detail.isEmpty {
+                        Text(detail)
+                            .foregroundStyle(row.failed ? JazTheme.danger : JazTheme.ink3)
+                            .lineLimit(1)
+                        Text(" · ")
+                            .foregroundStyle(JazTheme.ink3)
+                            .fixedSize()
+                    }
+                    Text(time(now: now))
+                        .monospacedDigit()
+                        .foregroundStyle(item.isRunning ? JazTheme.running : JazTheme.ink3)
                         .fixedSize()
                 }
-                Text(time(now: now))
-                    .monospacedDigit()
-                    .foregroundStyle(item.isRunning ? JazTheme.running : JazTheme.ink3)
-                    .fixedSize()
+                .font(JazFont.ui(13))
             }
-            .font(JazFont.ui(13))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if connectedThreadCount > 0 {
+                BotTaskThreadCountBadge(count: connectedThreadCount)
+            }
         }
         .padding(.vertical, 2)
         .accessibilityElement(children: .combine)

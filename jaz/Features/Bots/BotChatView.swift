@@ -13,6 +13,7 @@ struct BotChatView: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var detailsTransition
 
     @State private var contentDestination: ThreadContentDestination?
     @State private var showingDetails = false
@@ -25,6 +26,10 @@ struct BotChatView: View {
 
     private var bot: Bot? {
         bots.bot(botID)
+    }
+
+    private var detailsTransitionSourceID: String {
+        BotDetailsTransition.sourceID(for: botID)
     }
 
     var body: some View {
@@ -65,6 +70,9 @@ struct BotChatView: View {
                     }
                     .buttonStyle(PressableButtonStyle())
                     .accessibilityLabel("\(bot.name) details")
+                    .matchedTransitionSource(id: detailsTransitionSourceID, in: detailsTransition) { source in
+                        source.clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    }
                 }
             }
         }
@@ -75,6 +83,11 @@ struct BotChatView: View {
         }
         .sheet(isPresented: $showingDetails) {
             BotDetailsView(botID: botID, focusesName: detailsFocusesName)
+                .botDetailsTransition(
+                    sourceID: detailsTransitionSourceID,
+                    in: detailsTransition,
+                    reduceMotion: reduceMotion
+                )
         }
         .voiceMode(isPresented: $voiceMode, sessionID: botID, bot: bot)
         .task(id: botID) {
@@ -241,5 +254,46 @@ struct BotChatView: View {
 
     private func dismissKeyboard() {
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
+}
+
+nonisolated enum BotDetailsTransition {
+    static func sourceID(for botID: String) -> String {
+        "bot-details:\(botID)"
+    }
+
+    static func usesZoom(reduceMotion: Bool) -> Bool {
+        !reduceMotion
+    }
+}
+
+private struct BotDetailsZoomTransitionModifier: ViewModifier {
+    let sourceID: String
+    let namespace: Namespace.ID
+    let reduceMotion: Bool
+
+    func body(content: Content) -> some View {
+        if BotDetailsTransition.usesZoom(reduceMotion: reduceMotion) {
+            content
+                .navigationTransition(.zoom(sourceID: sourceID, in: namespace))
+        } else {
+            content
+        }
+    }
+}
+
+private extension View {
+    func botDetailsTransition(
+        sourceID: String,
+        in namespace: Namespace.ID,
+        reduceMotion: Bool
+    ) -> some View {
+        modifier(
+            BotDetailsZoomTransitionModifier(
+                sourceID: sourceID,
+                namespace: namespace,
+                reduceMotion: reduceMotion
+            )
+        )
     }
 }

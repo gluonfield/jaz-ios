@@ -2,25 +2,43 @@ import SwiftUI
 
 struct BotTasksSection: View {
     let tasks: [BotTask]
+    var started: [String: [BotActivityItem]] = [:]
+    var sessions: [JazSession] = []
 
     var body: some View {
         if !tasks.isEmpty {
             Section {
                 ForEach(tasks) { task in
+                    let summary = BotTaskRowSummary(task: task, started: started, sessions: sessions)
                     NavigationLink(value: BotPanelDestination.task(task.id)) {
                         HStack(spacing: 8) {
-                            Text(task.displayTitle)
+                            if summary.isRunning {
+                                Circle()
+                                    .fill(JazTheme.running)
+                                    .frame(width: 6, height: 6)
+                                    .accessibilityHidden(true)
+                            }
+                            Text(summary.title)
                                 .font(JazFont.ui(15, weight: .medium))
                                 .foregroundStyle(JazTheme.ink)
-                                .lineLimit(1)
+                                .lineLimit(summary.titleLineLimit)
+                                .truncationMode(.tail)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                            if let standing = task.standing {
-                                Text(standing)
+                            if let status = summary.status {
+                                Text(status)
                                     .font(JazFont.ui(11))
                                     .foregroundStyle(JazTheme.ink3)
                                     .fixedSize()
                             }
+                            if summary.connectedThreadCount > 0 {
+                                BotTaskThreadCountBadge(
+                                    count: summary.connectedThreadCount,
+                                    isRunning: summary.isRunning
+                                )
+                            }
                         }
+                        .accessibilityElement(children: .combine)
+                        .accessibilityLabel(summary.accessibilityLabel)
                     }
                     .listRowBackground(JazTheme.surface)
                 }
@@ -33,6 +51,31 @@ struct BotTasksSection: View {
                 }
             }
         }
+    }
+}
+
+struct BotTaskThreadCountBadge: View {
+    let count: Int
+    var isRunning = false
+
+    var body: some View {
+        HStack(spacing: 3) {
+            Image(systemName: "arrow.triangle.branch")
+                .font(.jazSystem(9, weight: .semibold))
+                .accessibilityHidden(true)
+            Text(count, format: .number)
+                .font(JazFont.ui(11, weight: .medium))
+                .monospacedDigit()
+        }
+        .foregroundStyle(isRunning ? JazTheme.running : JazTheme.ink3)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
+        .background(
+            Capsule()
+                .fill(JazTheme.surface2)
+        )
+        .fixedSize()
+        .accessibilityLabel("\(count) \(count == 1 ? "thread" : "threads")")
     }
 }
 
@@ -50,6 +93,7 @@ struct BotTaskPage: View {
                         Text(task.displayTitle)
                             .font(JazFont.ui(16, weight: .medium))
                             .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
                         if task.request.trimmingCharacters(in: .whitespacesAndNewlines) != task.displayTitle {
                             Text(task.request)
                                 .font(JazFont.ui(14))

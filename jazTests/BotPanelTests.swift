@@ -181,6 +181,38 @@ final class BotActivityTests: XCTestCase {
         XCTAssertEqual(connected.map(\.id), ["a", "b"])
         XCTAssertEqual(connected.map(\.depth), [0, 1])
     }
+
+    func testTaskDisplayTitleAndCompactRowSummaryNormalizeLegacyRequestsAndCountConnectedThreads() throws {
+        let named = try JSONDecoder().decode(BotTask.self, from: Data(#"""
+        {"id":1,"name":"  Release checklist  ","request":"Long detailed request\nwith extra lines","status":"waiting_for_user","opened_at":"2026-11-22T09:00:00Z","threads":[{"id":"t1","title":"Check build","state":"finished"}]}
+        """#.utf8))
+        let legacyMultiline = try JSONDecoder().decode(BotTask.self, from: Data(#"""
+        {"id":2,"request":"\n  Audit   staging errors; done when all 500s are explained  \nInclude pod logs and traces","status":"in_progress","moving":true,"opened_at":"2026-11-22T09:00:00Z","threads":[{"id":"w1","title":"Logs","state":"working"}]}
+        """#.utf8))
+        let started = try JSONDecoder().decode([String: [BotActivityItem]].self, from: Data(#"""
+        {"w1":[{"kind":"side_chat","at":"2026-11-22T09:05:00Z","title":"Pod trace","thread_id":"c1"}]}
+        """#.utf8))
+
+        XCTAssertTrue(named.hasExplicitName)
+        XCTAssertEqual(named.displayTitle, "Release checklist")
+        XCTAssertFalse(legacyMultiline.hasExplicitName)
+        XCTAssertEqual(legacyMultiline.displayTitle, "Audit staging errors")
+
+        let namedSummary = BotTaskRowSummary(task: named)
+        XCTAssertEqual(namedSummary.title, "Release checklist")
+        XCTAssertEqual(namedSummary.titleLineLimit, 1)
+        XCTAssertEqual(namedSummary.status, "Blocked by Human")
+        XCTAssertEqual(namedSummary.connectedThreadCount, 1)
+        XCTAssertEqual(namedSummary.accessibilityLabel, "Release checklist, Blocked by Human, 1 thread")
+
+        let legacySummary = BotTaskRowSummary(task: legacyMultiline, started: started)
+        XCTAssertEqual(legacySummary.title, "Audit staging errors")
+        XCTAssertEqual(legacySummary.titleLineLimit, 1)
+        XCTAssertNil(legacySummary.status)
+        XCTAssertTrue(legacySummary.isRunning)
+        XCTAssertEqual(legacySummary.connectedThreadCount, 2)
+        XCTAssertEqual(legacySummary.accessibilityLabel, "Audit staging errors, Working, 2 threads")
+    }
 }
 
 /// A bot's panel through the real store over a stubbed backend that keeps
@@ -194,6 +226,8 @@ final class BotPanelTests: XCTestCase {
     private var file = BotFile(name: .memory, content: "Likes short answers", version: "v1")
     private var saves: [SaveBotFileRequest] = []
     private var savesFail = false
+    private var toggleFails = false
+    private var routinePaused = false
     private var ran = false
     private var activityJSON = #"{"items":[]}"#
     private var activityFails = false
@@ -655,6 +689,120 @@ final class BotPanelTests: XCTestCase {
         XCTAssertEqual(reopened.text, "Works in London.", "Nothing kept, so the editor reads the file as it is now")
     }
 
+    func testIdentityPanelReflectsDraftSaveFailuresAndOptimisticRoutineToggleRollsBack() async throws {
+        let panel = store.panel("bot-1")
+        await panel.reload()
+        let draft = try await panel.draft(.memory)
+        savesFail = true
+        draft.edit("Updated memory note")
+        await draft.save()
+        XCTAssertEqual(panel.draftStatusLabel(.memory), "Couldn't save")
+        if case .failed = panel.draftState(.memory) {
+            // Expected failure state surfaced to BotIdentitySection.
+        } else {
+            XCTFail("Expected failed draft state, got \(String(describing: panel.draftState(.memory)))")
+        }
+        savesFail = false
+        await draft.save()
+        XCTAssertNil(panel.draftStatusLabel(.memory))
+
+        let routine = try XCTUnwrap(panel.routine("r1"))
+        XCTAssertFalse(routine.isPaused)
+        toggleFails = true
+        await panel.toggle(routine)
+        XCTAssertFalse(try XCTUnwrap(panel.routine("r1")?.isPaused), "Failed toggle must roll back to active")
+
+        toggleFails = false
+        await panel.toggle(routine)
+        XCTAssertTrue(try XCTUnwrap(panel.routine("r1")?.isPaused))
+    }
+
+    func testLegacyTaskShowsConciseRowWithThreadCountAndKeepsFullRequestInDetails() async throws {
+        activityJSON = #"""
+        {"items":[
+          {"kind":"task","at":"2026-11-22T12:00:00Z","title":"Release audit","status":"completed","task":{
+            "id":99,"name":"Release audit","request":"Audit the release checklist","status":"completed","opened_at":"2026-11-22T09:00:00Z",
+            "threads":[{"id":"t-a","title":"Build check","state":"finished"},{"id":"t-b","title":"Sign-off","state":"finished"}]
+          }}
+        ],"owed":[
+          {"id":61,"request":"Fix iOS bot header transition; done when zoom respects reduce motion\nInclude regression tests for BotDetailsView","next":"Run simulator verification","status":"in_progress","moving":true,"opened_at":"2026-11-22T10:00:00Z","threads":[{"id":"w1","title":"Header transition","state":"working"}]},
+          {"id":62,"name":"Approve release","request":"Approve TestFlight build","status":"waiting_for_user","opened_at":"2026-11-22T10:05:00Z"}
+        ],"started":{
+          "w1":[{"kind":"side_chat","at":"2026-11-22T10:06:00Z","title":"Reduce motion check","thread_id":"c1"}]
+        }}
+        """#
+        await store.refresh()
+        let panel = store.panel("bot-1")
+        await panel.reload()
+
+        let (listWindow, _) = try showInWindow(
+            NavigationStack { BotActivityPage(panel: panel, onOpenThread: { _ in }) },
+            size: CGSize(width: 390, height: 844)
+        )
+        defer {
+            listWindow.isHidden = true
+            listWindow.rootViewController = nil
+        }
+        let listRendered = try await renderedText(listWindow, containing: "Fix iOS bot header")
+        XCTAssertTrue(listRendered.contains("Fix iOS bot header"), listRendered)
+        XCTAssertFalse(listRendered.contains("done when zoom"), "Legacy acceptance criteria stays out of the compact list row")
+        XCTAssertFalse(listRendered.contains("Include regression tests"), "Multi-line details stay out of the compact list row")
+        XCTAssertFalse(listRendered.contains("Run simulator verification"), "Next step stays inside task details")
+        let list = try XCTUnwrap(listWindow.descendants(of: UICollectionView.self).first)
+        let firstTaskRow = try XCTUnwrap(list.cellForItem(at: IndexPath(item: 0, section: 0)))
+        XCTAssertLessThanOrEqual(firstTaskRow.bounds.height, 52, "Legacy unnamed task row must stay compact")
+
+        var opened: [String] = []
+        let (detailWindow, _) = try showInWindow(
+            NavigationStack { BotTaskPage(panel: panel, taskID: 61, onOpenThread: { opened.append($0) }) },
+            size: CGSize(width: 390, height: 844)
+        )
+        defer {
+            detailWindow.isHidden = true
+            detailWindow.rootViewController = nil
+        }
+        let detailRendered = try await renderedText(detailWindow, containing: "Include regression tests")
+        XCTAssertTrue(detailRendered.contains("Fix iOS bot header transition"), detailRendered)
+        XCTAssertTrue(detailRendered.contains("Include regression tests"), "Full request must remain visible in task details")
+        XCTAssertTrue(detailRendered.contains("Run simulator verification"), "Next step must remain visible in task details")
+        XCTAssertTrue(detailRendered.contains("Header transition"), detailRendered)
+        XCTAssertTrue(detailRendered.contains("Reduce motion check"), detailRendered)
+        let detailList = try XCTUnwrap(detailWindow.descendants(of: UICollectionView.self).first)
+        XCTAssertEqual(detailList.numberOfItems(inSection: 2), 2)
+        detailList.delegate?.collectionView?(detailList, performPrimaryActionForItemAt: IndexPath(item: 0, section: 2))
+        detailList.delegate?.collectionView?(detailList, performPrimaryActionForItemAt: IndexPath(item: 1, section: 2))
+        XCTAssertEqual(opened, ["w1", "c1"])
+    }
+
+    func testBotChatHeaderTransitionSourceRendersInNavigationStack() async throws {
+        await store.refresh()
+        let streams = StreamCoordinator(connection: connection, sessionStore: sessions, toastStore: ToastStore())
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "BotHeaderTest.\(UUID().uuidString)"))
+        let navigation = NavigationStore(defaults: defaults)
+        let (window, _) = try showInWindow(
+            NavigationStack {
+                BotChatView(botID: "bot-1")
+            }
+            .environment(connection)
+            .environment(store)
+            .environment(sessions)
+            .environment(streams)
+            .environment(navigation)
+            .environment(AppPreferences(defaults: defaults))
+            .environment(WorkspaceFileStore(connection: connection))
+            .environment(ThreadContextStore(connection: connection))
+            .environment(SkillCatalogStore(connection: connection)),
+            size: CGSize(width: 390, height: 844)
+        )
+        defer {
+            streams.clear()
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        let rendered = try await renderedText(window, containing: "Planning Bot")
+        XCTAssertTrue(rendered.contains("Planning Bot"), rendered)
+    }
+
     private func openMemory() async throws -> BotFileDraft {
         try await store.panel("bot-1").draft(.memory)
     }
@@ -675,7 +823,16 @@ final class BotPanelTests: XCTestCase {
                 return (503, Data(#"{"error":"Unavailable"}"#.utf8))
             }
             let status = ran ? "starting" : "ok"
-            return (200, Data(#"{"loops":[{"id":"r1","name":"Inbox sweep","status":"active","schedule":{"expr":"0 9 * * *"},"last_run_status":"\#(status)"}]}"#.utf8))
+            let routineStatus = routinePaused ? "paused" : "active"
+            return (200, Data(#"{"loops":[{"id":"r1","name":"Inbox sweep","status":"\#(routineStatus)","schedule":{"expr":"0 9 * * *"},"last_run_status":"\#(status)"}]}"#.utf8))
+        case ("PATCH", "/v1/loops/r1"):
+            if toggleFails {
+                return (500, Data(#"{"error":"toggle failed"}"#.utf8))
+            }
+            let body = try request.bodyData()
+            let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+            routinePaused = (payload["status"] as? String) == "paused"
+            return (200, Data("{}".utf8))
         case ("POST", "/v1/loops/r1/run"):
             ran = true
             return (200, Data("{}".utf8))
