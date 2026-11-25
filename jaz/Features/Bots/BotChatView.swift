@@ -81,7 +81,9 @@ struct BotChatView: View {
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
         }
-        .sheet(isPresented: $showingDetails) {
+        .sheet(isPresented: $showingDetails, onDismiss: {
+            detailsFocusesName = false
+        }) {
             BotDetailsView(botID: botID, focusesName: detailsFocusesName)
                 .botDetailsTransition(
                     sourceID: detailsTransitionSourceID,
@@ -91,6 +93,8 @@ struct BotChatView: View {
         }
         .voiceMode(isPresented: $voiceMode, sessionID: botID, bot: bot)
         .task(id: botID) {
+            showingDetails = false
+            detailsFocusesName = false
             nearBottom = true
             scrollPosition = ScrollPosition(idType: String.self)
             scrollPolicy.reset()

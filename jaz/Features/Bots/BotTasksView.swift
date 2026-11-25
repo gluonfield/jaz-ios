@@ -2,14 +2,16 @@ import SwiftUI
 
 struct BotTasksSection: View {
     let tasks: [BotTask]
+    var threadGraph: BotTaskThreadGraph?
     var started: [String: [BotActivityItem]] = [:]
     var sessions: [JazSession] = []
 
     var body: some View {
         if !tasks.isEmpty {
+            let graph = threadGraph ?? BotTaskThreadGraph(started: started, sessions: sessions)
             Section {
                 ForEach(tasks) { task in
-                    let summary = BotTaskRowSummary(task: task, started: started, sessions: sessions)
+                    let summary = BotTaskRowSummary(task: task, graph: graph)
                     NavigationLink(value: BotPanelDestination.task(task.id)) {
                         HStack(spacing: 8) {
                             if summary.isRunning {

@@ -16,23 +16,48 @@ final class BotStore {
     /// when a thread starts or stops, but its page of them can be too short
     /// to reach back to a thread that has run a long while.
     private(set) var sideChats: [String: [JazSession]] = [:]
-    private struct PendingBotEdit {
-        let id: UUID
-        let patch: BotPatch
+    private struct BotEditQueue {
+        struct PendingEdit {
+            let id: UUID
+            let patch: BotPatch
+        }
+
+        var committed: Bot
+        var pending: [PendingEdit] = []
+        var tasks: [UUID: Task<Bool, Never>] = [:]
+        var tailTask: Task<Bool, Never>?
+
+        func effectiveBot(from baseline: Bot? = nil) -> Bot {
+            pending.reduce(baseline ?? committed) { current, edit in
+                current.applying(edit.patch)
+            }
+        }
+
+        mutating func cancelAll() {
+            for task in tasks.values {
+                task.cancel()
+            }
+            tasks.removeAll()
+            pending.removeAll()
+            tailTask = nil
+        }
     }
 
     /// Each bot's panel, made when first asked for. Views observe a panel
     /// itself, so making one while drawing changes nothing they read.
     @ObservationIgnored private var panels: [String: BotPanel] = [:]
-    /// Server-confirmed snapshots for bots with in-flight optimistic edits.
-    @ObservationIgnored private var committedBots: [String: Bot] = [:]
-    /// Ordered in-flight optimistic patches per bot.
-    @ObservationIgnored private var pendingEdits: [String: [PendingBotEdit]] = [:]
-    /// Tail task per bot so rapid consecutive edits reach the server in order.
-    @ObservationIgnored private var pendingUpdateTasks: [String: Task<Bool, Never>] = [:]
-    /// Monotonic counter bumped on optimistic starts and completions so stale
-    /// background polls cannot overwrite fresher local or committed edits.
+    /// Per-bot optimistic edit queues: committed baseline, pending patches,
+    /// and all in-flight serialized tasks so delete/reset can cancel every one.
+    @ObservationIgnored private var editQueues: [String: BotEditQueue] = [:]
+    /// Monotonic counter used to reject stale background `refresh()` results.
     @ObservationIgnored private var mutationGeneration = 0
+    /// Generation of the last list-wide mutation (create, delete, pin, reset).
+    @ObservationIgnored private var listMutationGeneration = 0
+    /// Generation of the last per-bot optimistic start/commit/rollback.
+    @ObservationIgnored private var botMutationGeneration: [String: Int] = [:]
+    /// Generation of the latest `setPinned` call so a failing older request
+    /// never overwrites a newer pin order.
+    @ObservationIgnored private var pinGeneration = 0
     private var refreshInFlight = false
 
     init(connection: ConnectionStore, sessions: SessionStore, toasts: ToastStore) {
@@ -85,12 +110,13 @@ final class BotStore {
             refreshInFlight = false
         }
         let startedGeneration = mutationGeneration
+        let startedListGeneration = listMutationGeneration
         // Polling repeats the same answer; assigning it anyway would redraw
         // every view that reads the list.
         do {
             let loaded = try await repository.listBots()
-            if startedGeneration == mutationGeneration {
-                let merged = applyingPendingEdits(to: loaded)
+            if startedListGeneration == listMutationGeneration {
+                let merged = mergeLoadedBots(loaded, startedGeneration: startedGeneration)
                 if merged != bots {
                     bots = merged
                 }
@@ -130,6 +156,7 @@ final class BotStore {
         guard let bot = await request("Couldn't create a bot", {
             try await $0.createBot(CreateBotRequest(name: "New bot", avatar: .random()))
         }) else { return nil }
+        bumpListGeneration()
         bots.insert(bot, at: 0)
         return bot
     }
@@ -138,6 +165,7 @@ final class BotStore {
         guard let group = await request("Couldn't create the group", {
             try await $0.createBotGroup(CreateBotGroupRequest(name: name, members: members))
         }) else { return nil }
+        bumpListGeneration()
         bots.insert(group, at: 0)
         return group
     }
@@ -161,15 +189,14 @@ final class BotStore {
         }
         let token = UUID()
         let previousName = name(of: id)
-        mutationGeneration += 1
+        bumpBotGeneration(id)
+        let previousTask = editQueues[id]?.tailTask
         if let index = bots.firstIndex(where: { $0.id == id }) {
-            if committedBots[id] == nil {
-                committedBots[id] = bots[index]
-            }
-            pendingEdits[id, default: []].append(PendingBotEdit(id: token, patch: patch))
-            bots[index] = effectiveBot(for: id, fallback: bots[index])
+            var queue = editQueues[id] ?? BotEditQueue(committed: bots[index])
+            queue.pending.append(.init(id: token, patch: patch))
+            bots[index] = queue.effectiveBot()
+            editQueues[id] = queue
         }
-        let previousTask = pendingUpdateTasks[id]
         let task = Task<Bool, Never> {
             _ = await previousTask?.value
             guard !Task.isCancelled else { return false }
@@ -184,7 +211,11 @@ final class BotStore {
                 return false
             }
         }
-        pendingUpdateTasks[id] = task
+        if var queue = editQueues[id] {
+            queue.tasks[token] = task
+            queue.tailTask = task
+            editQueues[id] = queue
+        }
         return task
     }
 
@@ -207,14 +238,18 @@ final class BotStore {
             toasts.show(ConnectionStore.viewerReadOnlyMessage, style: .danger)
             return
         }
+        guard connection.repository != nil else { return }
         let previousPins = Dictionary(uniqueKeysWithValues: bots.map { ($0.id, $0.pinned) })
         let ids = BotDirectory.pinOrder(bots, setting: id, pinned: pinned)
-        mutationGeneration += 1
+        pinGeneration += 1
+        let currentPinGeneration = pinGeneration
+        bumpListGeneration()
         for index in bots.indices {
             bots[index].pinned = ids.firstIndex(of: bots[index].id).map { $0 + 1 }
         }
         if await request("Couldn't update pins", { try await $0.setBotPins(ids: ids) }) == nil {
-            mutationGeneration += 1
+            guard pinGeneration == currentPinGeneration else { return }
+            bumpListGeneration()
             for index in bots.indices {
                 bots[index].pinned = previousPins[bots[index].id] ?? nil
             }
@@ -225,16 +260,16 @@ final class BotStore {
         guard await request("Couldn't delete \(name(of: id))", { try await $0.deleteBot(id: id) }) != nil else {
             return false
         }
-        mutationGeneration += 1
+        bumpListGeneration()
         bots.removeAll { $0.id == id }
         // The backend drops a deleted bot from every group it was in.
         for index in bots.indices where bots[index].members?.contains(id) == true {
             bots[index].members?.removeAll { $0 == id }
         }
-        committedBots[id] = nil
-        pendingEdits[id] = nil
-        pendingUpdateTasks[id]?.cancel()
-        pendingUpdateTasks[id] = nil
+        if var queue = editQueues.removeValue(forKey: id) {
+            queue.cancelAll()
+        }
+        botMutationGeneration[id] = nil
         panels[id] = nil
         sideChats[id] = nil
         return true
@@ -293,13 +328,23 @@ final class BotStore {
         pendingPosts = [:]
         sideChats = [:]
         panels = [:]
-        committedBots = [:]
-        pendingEdits = [:]
-        for task in pendingUpdateTasks.values {
-            task.cancel()
+        for key in Array(editQueues.keys) {
+            editQueues[key]?.cancelAll()
         }
-        pendingUpdateTasks = [:]
+        editQueues = [:]
+        botMutationGeneration = [:]
+        pinGeneration += 1
+        bumpListGeneration()
+    }
+
+    private func bumpListGeneration() {
         mutationGeneration += 1
+        listMutationGeneration = mutationGeneration
+    }
+
+    private func bumpBotGeneration(_ id: String) {
+        mutationGeneration += 1
+        botMutationGeneration[id] = mutationGeneration
     }
 
     private func finishUpdate(
@@ -308,55 +353,54 @@ final class BotStore {
         result: Result<Bot, any Error>,
         previousName: String
     ) {
-        if var edits = pendingEdits[id] {
-            edits.removeAll { $0.id == token }
-            pendingEdits[id] = edits.isEmpty ? nil : edits
+        guard var queue = editQueues[id] else {
+            if case let .success(updated) = result,
+               let index = bots.firstIndex(where: { $0.id == updated.id })
+            {
+                bumpBotGeneration(id)
+                bots[index] = updated
+            } else if case let .failure(error) = result {
+                toasts.show("Couldn't update \(previousName): \(error.localizedDescription)", style: .danger)
+            }
+            return
         }
-        mutationGeneration += 1
+        queue.pending.removeAll { $0.id == token }
+        queue.tasks[token] = nil
+        bumpBotGeneration(id)
         switch result {
         case let .success(updated):
-            if pendingEdits[id] == nil {
-                committedBots[id] = nil
-                pendingUpdateTasks[id] = nil
-                if let index = bots.firstIndex(where: { $0.id == updated.id }) {
-                    bots[index] = updated
-                }
-            } else {
-                committedBots[id] = updated
-                if let index = bots.firstIndex(where: { $0.id == updated.id }) {
-                    bots[index] = effectiveBot(for: id, fallback: updated)
-                }
+            queue.committed = updated
+            let resolved = queue.effectiveBot()
+            if let index = bots.firstIndex(where: { $0.id == updated.id }) {
+                bots[index] = resolved
             }
         case let .failure(error):
             toasts.show("Couldn't update \(previousName): \(error.localizedDescription)", style: .danger)
+            let resolved = queue.effectiveBot()
             if let index = bots.firstIndex(where: { $0.id == id }) {
-                if let baseline = committedBots[id] {
-                    bots[index] = effectiveBot(for: id, fallback: baseline)
-                }
+                bots[index] = resolved
             }
-            if pendingEdits[id] == nil {
-                committedBots[id] = nil
-                pendingUpdateTasks[id] = nil
-            }
+        }
+        if queue.pending.isEmpty {
+            editQueues[id] = nil
+        } else {
+            editQueues[id] = queue
         }
     }
 
-    private func effectiveBot(for id: String, fallback: Bot) -> Bot {
-        let baseline = committedBots[id] ?? fallback
-        return (pendingEdits[id] ?? []).reduce(baseline) { current, edit in
-            current.applying(edit.patch)
-        }
-    }
-
-    private func applyingPendingEdits(to loaded: [Bot]) -> [Bot] {
-        guard !pendingEdits.isEmpty else { return loaded }
-        return loaded.map { bot in
-            guard let edits = pendingEdits[bot.id], !edits.isEmpty else {
-                return bot
+    private func mergeLoadedBots(_ loaded: [Bot], startedGeneration: Int) -> [Bot] {
+        let localByID = Dictionary(uniqueKeysWithValues: bots.map { ($0.id, $0) })
+        return loaded.map { serverBot in
+            let lastBotGeneration = botMutationGeneration[serverBot.id] ?? 0
+            if startedGeneration < lastBotGeneration, let local = localByID[serverBot.id] {
+                return local
             }
-            return edits.reduce(bot) { current, edit in
-                current.applying(edit.patch)
+            if var queue = editQueues[serverBot.id], !queue.pending.isEmpty {
+                queue.committed = serverBot
+                editQueues[serverBot.id] = queue
+                return queue.effectiveBot()
             }
+            return serverBot
         }
     }
 

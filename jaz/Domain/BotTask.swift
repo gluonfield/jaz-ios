@@ -73,7 +73,7 @@ nonisolated struct BotTask: Decodable, Identifiable, Hashable, Sendable {
         started: [String: [BotActivityItem]],
         sessions: [JazSession] = []
     ) -> Int {
-        connectedThreads(started: started, sessions: sessions).count
+        BotTaskThreadGraph(started: started, sessions: sessions).connectedThreadCount(for: self)
     }
 
     var isRunning: Bool {
@@ -102,9 +102,74 @@ nonisolated struct BotTask: Decodable, Identifiable, Hashable, Sendable {
         started: [String: [BotActivityItem]],
         sessions: [JazSession] = []
     ) -> [BotTaskConnectedThread] {
+        BotTaskThreadGraph(started: started, sessions: sessions).connectedThreads(for: self)
+    }
+}
+
+/// Pre-indexed parent->child thread graph built once per bot activity list so
+/// rendering many task rows does not repeatedly filter, parse dates, and sort
+/// all sessions for every task.
+nonisolated struct BotTaskThreadGraph: Sendable {
+    private enum RawEdge: Sendable {
+        case started(id: String, item: BotActivityItem)
+        case session(id: String, session: JazSession)
+
+        var id: String {
+            switch self {
+            case let .started(id, _): id
+            case let .session(id, _): id
+            }
+        }
+    }
+
+    private let rawChildrenByParent: [String: [RawEdge]]
+
+    init(started: [String: [BotActivityItem]], sessions: [JazSession] = []) {
+        var children: [String: [RawEdge]] = [:]
+        var seenPerParent: [String: Set<String>] = [:]
+
+        func record(_ edge: RawEdge, under parentID: String) {
+            guard seenPerParent[parentID, default: []].insert(edge.id).inserted else { return }
+            children[parentID, default: []].append(edge)
+        }
+
+        for (parentID, items) in started {
+            for item in items {
+                guard let childID = item.threadID?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !childID.isEmpty
+                else { continue }
+                record(.started(id: childID, item: item), under: parentID)
+            }
+        }
+
+        let datedSessions: [(session: JazSession, parentID: String, createdAt: Date)] = sessions.compactMap { session in
+            guard session.sourceType != "memory_search",
+                  let parentID = session.parentID,
+                  !parentID.isEmpty
+            else { return nil }
+            return (session, parentID, ISODate.parse(session.createdAt) ?? .distantPast)
+        }
+        .sorted { lhs, rhs in
+            if lhs.createdAt != rhs.createdAt {
+                return lhs.createdAt < rhs.createdAt
+            }
+            return lhs.session.id < rhs.session.id
+        }
+
+        for entry in datedSessions {
+            record(.session(id: entry.session.id, session: entry.session), under: entry.parentID)
+        }
+        rawChildrenByParent = children
+    }
+
+    func connectedThreadCount(for task: BotTask) -> Int {
+        connectedThreads(for: task).count
+    }
+
+    func connectedThreads(for task: BotTask) -> [BotTaskConnectedThread] {
         var directByID: [String: BotTaskThread] = [:]
         var uniqueDirect: [BotTaskThread] = []
-        for raw in threads ?? [] {
+        for raw in task.threads ?? [] {
             let id = raw.id.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !id.isEmpty, directByID[id] == nil else { continue }
             var normalized = raw
@@ -113,12 +178,6 @@ nonisolated struct BotTask: Decodable, Identifiable, Hashable, Sendable {
             uniqueDirect.append(normalized)
         }
         guard !uniqueDirect.isEmpty else { return [] }
-
-        let childrenByParent = Self.connectedChildrenByParent(
-            started: started,
-            sessions: sessions,
-            directByID: directByID
-        )
 
         // Direct threads that are children of another connected thread stay
         // nested under their parent rather than repeating at the top level.
@@ -130,7 +189,7 @@ nonisolated struct BotTask: Decodable, Identifiable, Hashable, Sendable {
             let parentID = queue[cursor]
             cursor += 1
             guard scannedParents.insert(parentID).inserted else { continue }
-            for child in childrenByParent[parentID] ?? [] where child.id != parentID {
+            for child in rawChildrenByParent[parentID] ?? [] where child.id != parentID {
                 nestedChildIDs.insert(child.id)
                 queue.append(child.id)
             }
@@ -139,11 +198,23 @@ nonisolated struct BotTask: Decodable, Identifiable, Hashable, Sendable {
         var rows: [BotTaskConnectedThread] = []
         var visited: Set<String> = []
 
-        func append(_ id: String, presentation: BotTaskConnectedThread.Presentation, depth: Int) {
+        func presentation(for edge: RawEdge) -> BotTaskConnectedThread.Presentation {
+            if let direct = directByID[edge.id] {
+                return .thread(direct)
+            }
+            switch edge {
+            case let .started(_, item):
+                return .started(item)
+            case let .session(_, session):
+                return .thread(BotTaskThread(session: session))
+            }
+        }
+
+        func append(_ id: String, presentation resolved: BotTaskConnectedThread.Presentation, depth: Int) {
             guard visited.insert(id).inserted else { return }
-            rows.append(BotTaskConnectedThread(id: id, depth: depth, presentation: presentation))
-            for child in childrenByParent[id] ?? [] {
-                append(child.id, presentation: child.presentation, depth: depth + 1)
+            rows.append(BotTaskConnectedThread(id: id, depth: depth, presentation: resolved))
+            for child in rawChildrenByParent[id] ?? [] {
+                append(child.id, presentation: presentation(for: child), depth: depth + 1)
             }
         }
 
@@ -156,52 +227,6 @@ nonisolated struct BotTask: Decodable, Identifiable, Hashable, Sendable {
             append(thread.id, presentation: .thread(thread), depth: 0)
         }
         return rows
-    }
-
-    private struct ChildEdge {
-        var id: String
-        var presentation: BotTaskConnectedThread.Presentation
-    }
-
-    private static func connectedChildrenByParent(
-        started: [String: [BotActivityItem]],
-        sessions: [JazSession],
-        directByID: [String: BotTaskThread]
-    ) -> [String: [ChildEdge]] {
-        var children: [String: [ChildEdge]] = [:]
-        var seenPerParent: [String: Set<String>] = [:]
-
-        func record(_ edge: ChildEdge, under parentID: String) {
-            guard seenPerParent[parentID, default: []].insert(edge.id).inserted else { return }
-            children[parentID, default: []].append(edge)
-        }
-
-        for (parentID, items) in started {
-            for item in items {
-                guard let childID = item.threadID?.trimmingCharacters(in: .whitespacesAndNewlines),
-                      !childID.isEmpty
-                else { continue }
-                let presentation: BotTaskConnectedThread.Presentation = directByID[childID].map { .thread($0) } ?? .started(item)
-                record(ChildEdge(id: childID, presentation: presentation), under: parentID)
-            }
-        }
-
-        let sortedSessions = sessions
-            .filter { $0.sourceType != "memory_search" && $0.parentID?.isEmpty == false }
-            .sorted { lhs, rhs in
-                let leftDate = ISODate.parse(lhs.createdAt) ?? .distantPast
-                let rightDate = ISODate.parse(rhs.createdAt) ?? .distantPast
-                if leftDate != rightDate {
-                    return leftDate < rightDate
-                }
-                return lhs.id < rhs.id
-            }
-        for session in sortedSessions {
-            guard let parentID = session.parentID else { continue }
-            let thread = directByID[session.id] ?? BotTaskThread(session: session)
-            record(ChildEdge(id: session.id, presentation: .thread(thread)), under: parentID)
-        }
-        return children
     }
 }
 
@@ -225,14 +250,24 @@ nonisolated struct BotTaskRowSummary: Equatable, Sendable {
 
     init(
         task: BotTask,
-        started: [String: [BotActivityItem]] = [:],
-        sessions: [JazSession] = []
+        graph: BotTaskThreadGraph
     ) {
         title = task.displayTitle
         titleLineLimit = 1
         status = task.standing
         isRunning = task.isRunning
-        connectedThreadCount = task.connectedThreadCount(started: started, sessions: sessions)
+        connectedThreadCount = graph.connectedThreadCount(for: task)
+    }
+
+    init(
+        task: BotTask,
+        started: [String: [BotActivityItem]] = [:],
+        sessions: [JazSession] = []
+    ) {
+        self.init(
+            task: task,
+            graph: BotTaskThreadGraph(started: started, sessions: sessions)
+        )
     }
 
     var accessibilityLabel: String {

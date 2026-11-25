@@ -132,7 +132,7 @@ nonisolated struct BotActivityEntry: Hashable, Sendable {
             target = item.threadID.map(Target.thread)
         case .task:
             let status = item.task?.status ?? item.status ?? ""
-            title = item.task?.displayTitle ?? item.title
+            title = item.task?.displayTitle ?? BotTask.conciseRequestTitle(item.title)
             detail = BotTask.standing(for: status) ?? "Task"
             target = item.task.map { .task($0.id) }
         case .routine:

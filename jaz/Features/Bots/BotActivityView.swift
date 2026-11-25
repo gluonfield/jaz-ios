@@ -20,6 +20,7 @@ struct BotNowSection: View {
 /// The latest few things a bot did, and the way to all of them.
 struct BotRecentActivitySection: View {
     let items: [BotActivityItem]
+    var threadGraph: BotTaskThreadGraph?
     var started: [String: [BotActivityItem]] = [:]
     var sessions: [JazSession] = []
     var onOpenThread: (String) -> Void
@@ -33,13 +34,13 @@ struct BotRecentActivitySection: View {
                 BotPanelNote(text: "Side chats, routine runs and messages show up here.")
             }
         } else if !finished.isEmpty {
+            let graph = threadGraph ?? BotTaskThreadGraph(started: started, sessions: sessions)
             Section("Recent activity") {
                 ForEach(finished.prefix(Self.shownCount)) { item in
                     BotActivityLink(
                         item: item,
                         dated: true,
-                        started: started,
-                        sessions: sessions,
+                        threadGraph: graph,
                         onOpenThread: onOpenThread
                     )
                 }
@@ -67,12 +68,11 @@ struct BotActivityPage: View {
     var body: some View {
         // The panel links here once the activity has loaded.
         let items = panel.activity?.items ?? []
-        let started = panel.activity?.started ?? [:]
+        let graph = BotTaskThreadGraph(started: panel.activity?.started ?? [:], sessions: sessions)
         List {
             BotTasksSection(
                 tasks: panel.activity?.owed ?? [],
-                started: started,
-                sessions: sessions
+                threadGraph: graph
             )
             BotNowSection(items: items, onOpenThread: onOpenThread)
             ForEach(Self.days(items.finished), id: \.title) { day in
@@ -80,8 +80,7 @@ struct BotActivityPage: View {
                     ForEach(day.items) { item in
                         BotActivityLink(
                             item: item,
-                            started: started,
-                            sessions: sessions,
+                            threadGraph: graph,
                             onOpenThread: onOpenThread
                         )
                     }
@@ -115,13 +114,16 @@ struct BotActivityLink: View {
     let item: BotActivityItem
     /// The row says its day as well as its time, outside a day's section.
     var dated = false
-    var started: [String: [BotActivityItem]] = [:]
-    var sessions: [JazSession] = []
+    var threadGraph: BotTaskThreadGraph?
     var onOpenThread: (String) -> Void
 
     var body: some View {
         let entry = BotActivityEntry(item)
-        let threadCount = item.task?.connectedThreadCount(started: started, sessions: sessions) ?? 0
+        let threadCount: Int = if let task = item.task {
+            threadGraph?.connectedThreadCount(for: task) ?? task.connectedThreadCount(started: [:])
+        } else {
+            0
+        }
         let content = BotActivityRowView(
             item: item,
             row: entry,

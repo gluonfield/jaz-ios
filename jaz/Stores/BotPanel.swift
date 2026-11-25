@@ -150,8 +150,9 @@ final class BotPanel {
             toasts.show(ConnectionStore.viewerReadOnlyMessage, style: .danger)
             return
         }
+        guard connection.repository != nil else { return }
+        let previousStatus = routine.status
         let nextStatus = routine.isPaused ? "active" : "paused"
-        let previousRoutines = routines
         if let index = routines?.firstIndex(where: { $0.id == routine.id }) {
             routines?[index].status = nextStatus
             generation += 1
@@ -160,7 +161,9 @@ final class BotPanel {
             on: routine,
             failure: "Couldn't update \(routine.name)",
             onFailure: {
-                self.routines = previousRoutines
+                if let index = self.routines?.firstIndex(where: { $0.id == routine.id }) {
+                    self.routines?[index].status = previousStatus
+                }
             }
         ) {
             try await $0.setRoutineStatus(id: routine.id, status: nextStatus)

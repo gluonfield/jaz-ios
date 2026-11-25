@@ -531,6 +531,63 @@ final class BotStoreTests: XCTestCase {
         XCTAssertEqual(toasts.toasts.count, 1)
     }
 
+    func testStaleRefreshPreservesEditedBotWhileUpdatingSiblingBots() async throws {
+        let refreshStarted = expectation(description: "Stale GET /v1/bots in flight")
+        var releaseRefresh: CheckedContinuation<Void, Never>?
+        server.onListBots = {
+            await withCheckedContinuation { continuation in
+                releaseRefresh = continuation
+                refreshStarted.fulfill()
+            }
+        }
+
+        let refreshTask = Task { await store.refresh() }
+        await fulfillment(of: [refreshStarted], timeout: 3)
+
+        // While GET /v1/bots is in flight, mutate bot-a optimistically and also
+        // update sibling bot-b's server payload returned by the poll.
+        server.botBStatus = "idle"
+        let editAvatar = BotAvatar(shape: .drop, color: .green)
+        let editTask = store.startUpdate("bot-a", BotPatch(avatar: editAvatar))
+        XCTAssertEqual(store.bot("bot-a")?.avatar, editAvatar)
+
+        releaseRefresh?.resume()
+        await refreshTask.value
+
+        XCTAssertEqual(store.bot("bot-a")?.avatar, editAvatar, "Stale refresh must not overwrite bot-a's optimistic edit")
+        XCTAssertEqual(store.bot("bot-b")?.status, "idle", "Untouched sibling bot still receives fresh server updates")
+
+        let saved = await editTask.value
+        XCTAssertTrue(saved)
+        XCTAssertEqual(store.bot("bot-a")?.avatar, editAvatar)
+    }
+
+    func testResetCancelsAllQueuedOptimisticEditsIncludingHeadTask() async throws {
+        let firstPatchStarted = expectation(description: "Head PATCH in flight")
+        var releaseFirst: CheckedContinuation<Void, Never>?
+        server.patchStatus = 500
+        server.onPatch = { _ in
+            await withCheckedContinuation { continuation in
+                releaseFirst = continuation
+                firstPatchStarted.fulfill()
+            }
+        }
+
+        let firstTask = store.startUpdate("bot-a", BotPatch(avatar: BotAvatar(shape: .hex, color: .teal)))
+        let secondTask = store.startUpdate("bot-a", BotPatch(avatar: BotAvatar(shape: .hex, color: .pink)))
+        await fulfillment(of: [firstPatchStarted], timeout: 3)
+
+        // Resetting while both head and tail edits are queued must cancel BOTH
+        // so the head task does not emit a stale failure toast when it finishes.
+        store.reset()
+        releaseFirst?.resume()
+        let firstOK = await firstTask.value
+        let secondOK = await secondTask.value
+        XCTAssertFalse(firstOK)
+        XCTAssertFalse(secondOK)
+        XCTAssertTrue(toasts.toasts.isEmpty, "Cancelled head task after reset must not show a stale error toast")
+    }
+
     func testCloudViewerBlocksOptimisticBotEditsWithoutMutatingLocalState() async throws {
         let baseURL = "https://\(UUID().uuidString.lowercased()).viewer-bots.invalid"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "BotViewerTests.\(UUID().uuidString)"))
@@ -625,7 +682,9 @@ private final class BotTestServer {
     var requests: [RecordedRequest] = []
     var patchStatus = 200
     var pinsStatus = 204
+    var botBStatus = "running"
     var onPatch: ((URLRequest) async -> Void)?
+    var onListBots: (() async -> Void)?
     private var currentBotA = Bot(
         id: "bot-a",
         kind: "bot",
@@ -648,7 +707,12 @@ private final class BotTestServer {
         requests.append(RecordedRequest(line: "\(method) \(path)", body: body))
         switch (method, path) {
         case ("GET", "/v1/bots"):
-            return (200, Data(botsFixture.utf8))
+            await onListBots?()
+            let json = botsFixture.replacingOccurrences(
+                of: #""id":"bot-b","kind":"bot","name":"Researcher","avatar":{"shape":"star","color":"purple"},"unread":false,"status":"running""#,
+                with: #""id":"bot-b","kind":"bot","name":"Researcher","avatar":{"shape":"star","color":"purple"},"unread":false,"status":"\#(botBStatus)""#
+            )
+            return (200, Data(json.utf8))
         case ("PUT", "/v1/bots/pins"):
             if pinsStatus != 204 {
                 return (pinsStatus, Data(#"{"error":"pin update failed"}"#.utf8))

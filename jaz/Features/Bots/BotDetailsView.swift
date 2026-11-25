@@ -63,6 +63,7 @@ struct BotDetailsView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Done") {
+                        saveName()
                         dismiss()
                     }
                     .fontWeight(.semibold)
@@ -126,12 +127,16 @@ struct BotDetailsView: View {
 
     /// A side chat opens as its thread, in place of the bot.
     private func openThread(_ id: String) {
+        saveName()
         dismiss()
         navigation.selectSession(id)
     }
 
     private func form(_ bot: Bot) -> some View {
-        List {
+        let threadGraph = panel.activity.map {
+            BotTaskThreadGraph(started: $0.started ?? [:], sessions: connectedThreadSessions)
+        }
+        return List {
             header(bot)
             if bot.isGroup {
                 membersSection(bot)
@@ -142,8 +147,7 @@ struct BotDetailsView: View {
                 if let activity = panel.activity {
                     BotTasksSection(
                         tasks: activity.owed ?? [],
-                        started: activity.started ?? [:],
-                        sessions: connectedThreadSessions
+                        threadGraph: threadGraph
                     )
                     BotNowSection(items: activity.items ?? [], onOpenThread: openThread)
                 } else {
@@ -157,8 +161,7 @@ struct BotDetailsView: View {
                 if let activity = panel.activity {
                     BotRecentActivitySection(
                         items: activity.items ?? [],
-                        started: activity.started ?? [:],
-                        sessions: connectedThreadSessions,
+                        threadGraph: threadGraph,
                         onOpenThread: openThread
                     )
                 }
