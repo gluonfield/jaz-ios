@@ -11,6 +11,7 @@ struct jazApp: App {
             RootView()
                 .environment(services)
                 .environment(services.connection)
+                .environment(services.cloudWorkspace)
                 .environment(services.sessions)
                 .environment(services.feed)
                 .environment(services.threadContext)

@@ -54,7 +54,7 @@ struct AuthExchangeRequest: Encodable, Sendable {
     }
 }
 
-struct AuthResourceTicket: Decodable, Equatable, Sendable {
+nonisolated struct AuthResourceTicket: Codable, Equatable, Sendable {
     var token: String
     var expiresAt: String?
 
@@ -78,6 +78,50 @@ struct AuthResourceTicket: Decodable, Equatable, Sendable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.token = try container.decode(String.self, forKey: .token)
         self.expiresAt = try container.decodeIfPresent(String.self, forKey: .expiresAt)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(token, forKey: .token)
+        try container.encodeIfPresent(expiresAt, forKey: .expiresAt)
+    }
+
+    func isFresh(now: Date = .now, marginSeconds: TimeInterval = 60) -> Bool {
+        guard !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        guard let expiresAt, let date = ISODate.parse(expiresAt) else { return true }
+        return date.timeIntervalSince(now) > marginSeconds
+    }
+}
+
+nonisolated struct CloudProfile: Codable, Equatable, Sendable {
+    var userID: String?
+    var orgID: String?
+    var orgName: String?
+    var email: String?
+    var displayName: String?
+    var role: String?
+    var resourceTicket: AuthResourceTicket?
+
+    enum CodingKeys: String, CodingKey {
+        case userID = "user_id"
+        case orgID = "org_id"
+        case orgName = "org_name"
+        case email
+        case displayName = "display_name"
+        case role
+        case resourceTicket = "resource_ticket"
+    }
+
+    var preferredOrgName: String? {
+        let trimmed = orgName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    var preferredDisplayName: String? {
+        let name = displayName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !name.isEmpty { return name }
+        let mail = email?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return mail.isEmpty ? nil : mail
     }
 }
 

@@ -6,7 +6,6 @@ struct ServersSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var newURL = ""
-    @State private var newLabel = ""
     @State private var newToken = ""
     @State private var showScanner = false
     @State private var renaming: SavedEndpoint?
@@ -16,10 +15,22 @@ struct ServersSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                if !connection.savedEndpoints.isEmpty {
-                    Section("Saved Servers") {
-                        ForEach(connection.savedEndpoints) { endpoint in
-                            endpointRow(endpoint)
+                if let cloud = connection.cloudEndpoint {
+                    Section("Cloud Workspace") {
+                        cloudWorkspaceRow(cloud)
+                        if connection.isCloud, cloud.url == connection.baseURL {
+                            Button("Sign out of \(connection.workspaceDisplayName)", role: .destructive) {
+                                dismiss()
+                                services.signOut()
+                            }
+                        }
+                    }
+                }
+
+                if !connection.localEndpoints.isEmpty {
+                    Section("Local Servers") {
+                        ForEach(connection.localEndpoints) { endpoint in
+                            localEndpointRow(endpoint)
                         }
                     }
                 }
@@ -29,9 +40,7 @@ struct ServersSheet: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
-                    TextField("Label (optional, e.g. Staging Cloud)", text: $newLabel)
-                        .autocorrectionDisabled()
-                    SecureField("Access token (optional, local servers)", text: $newToken)
+                    SecureField("Access token (local servers only)", text: $newToken)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                     Button("Connect") {
@@ -44,9 +53,9 @@ struct ServersSheet: View {
                         Label("Scan QR code", systemImage: "qrcode.viewfinder")
                     }
                 } header: {
-                    Text("Add Server")
+                    Text(connection.savedEndpoints.isEmpty ? "Connect" : "Change Server")
                 } footer: {
-                    Text("Jaz Cloud servers sign in through your browser. Local servers use a bearer token or QR code.")
+                    Text("iOS connects to one Cloud workspace at a time. Connecting a different Cloud URL signs out and replaces the previous workspace. Local Mac servers use a bearer token or QR code.")
                 }
 
                 if let actionError {
@@ -57,7 +66,7 @@ struct ServersSheet: View {
                     }
                 }
 
-                if let current = connection.activeEndpoint {
+                if !connection.isCloud, let current = connection.activeEndpoint {
                     Section {
                         Button("Sign out of \(current.label)", role: .destructive) {
                             dismiss()
@@ -66,7 +75,7 @@ struct ServersSheet: View {
                     }
                 }
             }
-            .navigationTitle("Servers")
+            .navigationTitle(connection.isCloud ? "Workspace" : "Server")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -105,8 +114,16 @@ struct ServersSheet: View {
         }
     }
 
-    private func endpointRow(_ endpoint: SavedEndpoint) -> some View {
+    private func cloudWorkspaceRow(_ endpoint: SavedEndpoint) -> some View {
         let isActive = endpoint.url == connection.baseURL
+        let title = isActive
+            ? connection.workspaceDisplayName
+            : (endpoint.orgName?.trimmed.nilIfEmpty ?? endpoint.label)
+        let email = (isActive ? connection.cloudProfile?.email?.trimmed.nilIfEmpty : nil)
+            ?? endpoint.userEmail?.trimmed.nilIfEmpty
+        let role = isActive ? connection.cloudProfile?.role?.trimmed.nilIfEmpty : nil
+        let host = URLComponents(string: endpoint.url)?.host ?? endpoint.url
+
         return Button {
             guard !isActive else {
                 dismiss()
@@ -115,14 +132,71 @@ struct ServersSheet: View {
             switchTo(endpoint)
         } label: {
             HStack(spacing: 12) {
-                Image(systemName: endpoint.mode == .cloud ? "cloud" : "desktopcomputer")
+                Image(systemName: isActive ? "cloud.fill" : "cloud")
+                    .foregroundStyle(isActive ? JazTheme.primary : .secondary)
+                    .frame(width: 24)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(title)
+                            .foregroundStyle(.primary)
+                            .fontWeight(.semibold)
+                            .lineLimit(1)
+                        if let role {
+                            Text(role.capitalized)
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(JazTheme.ink2)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Capsule().fill(JazTheme.surface2))
+                        }
+                    }
+                    if let email {
+                        Text(email)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Text(host + (connection.hasToken(for: endpoint.url) ? "" : " · Signed out"))
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                if isActive {
+                    Image(systemName: "checkmark")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(JazTheme.primary)
+                }
+            }
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            endpointSwipeActions(endpoint, isActive: isActive)
+        }
+        .contextMenu {
+            endpointContextMenu(endpoint, isActive: isActive)
+        }
+    }
+
+    private func localEndpointRow(_ endpoint: SavedEndpoint) -> some View {
+        let isActive = endpoint.url == connection.baseURL
+        let host = URLComponents(string: endpoint.url)?.host ?? endpoint.url
+        let signedOut = connection.hasToken(for: endpoint.url) ? "" : " · Signed out"
+        return Button {
+            guard !isActive else {
+                dismiss()
+                return
+            }
+            switchTo(endpoint)
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "desktopcomputer")
                     .foregroundStyle(isActive ? JazTheme.primary : .secondary)
                     .frame(width: 24)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(endpoint.label)
                         .foregroundStyle(.primary)
                         .fontWeight(isActive ? .semibold : .regular)
-                    Text(endpointSubtitle(endpoint))
+                    Text("Local · \(host)\(signedOut)")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -136,60 +210,63 @@ struct ServersSheet: View {
             }
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            Button(role: .destructive) {
-                if isActive {
-                    dismiss()
-                }
-                services.removeEndpoint(endpoint)
-            } label: {
-                Label("Remove", systemImage: "trash")
-            }
-
-            if connection.hasToken(for: endpoint.url) {
-                Button {
-                    if isActive {
-                        dismiss()
-                    }
-                    services.signOut(endpoint: endpoint)
-                } label: {
-                    Label("Sign out", systemImage: "rectangle.portrait.and.arrow.right")
-                }
-                .tint(.orange)
-            }
+            endpointSwipeActions(endpoint, isActive: isActive)
         }
         .contextMenu {
-            Button {
-                renameText = endpoint.label
-                renaming = endpoint
-            } label: {
-                Label("Rename", systemImage: "pencil")
-            }
-            if connection.hasToken(for: endpoint.url) {
-                Button {
-                    if isActive {
-                        dismiss()
-                    }
-                    services.signOut(endpoint: endpoint)
-                } label: {
-                    Label("Sign out", systemImage: "rectangle.portrait.and.arrow.right")
-                }
-            }
-            Button(role: .destructive) {
-                if isActive {
-                    dismiss()
-                }
-                services.removeEndpoint(endpoint)
-            } label: {
-                Label("Remove server", systemImage: "trash")
-            }
+            endpointContextMenu(endpoint, isActive: isActive)
         }
     }
 
-    private func endpointSubtitle(_ endpoint: SavedEndpoint) -> String {
-        let host = URLComponents(string: endpoint.url)?.host ?? endpoint.url
-        let modeText = endpoint.mode == .cloud ? "Cloud" : "Local"
-        let signedOut = connection.hasToken(for: endpoint.url) ? "" : " · Signed out"
-        return "\(modeText) · \(host)\(signedOut)"
+    @ViewBuilder
+    private func endpointSwipeActions(_ endpoint: SavedEndpoint, isActive: Bool) -> some View {
+        Button(role: .destructive) {
+            if isActive {
+                dismiss()
+            }
+            services.removeEndpoint(endpoint)
+        } label: {
+            Label("Remove", systemImage: "trash")
+        }
+
+        if connection.hasToken(for: endpoint.url) {
+            Button {
+                if isActive {
+                    dismiss()
+                }
+                services.signOut(endpoint: endpoint)
+            } label: {
+                Label("Sign out", systemImage: "rectangle.portrait.and.arrow.right")
+            }
+            .tint(.orange)
+        }
+    }
+
+    @ViewBuilder
+    private func endpointContextMenu(_ endpoint: SavedEndpoint, isActive: Bool) -> some View {
+        Button {
+            renameText = endpoint.label
+            renaming = endpoint
+        } label: {
+            Label("Rename", systemImage: "pencil")
+        }
+        if connection.hasToken(for: endpoint.url) {
+            Button {
+                if isActive {
+                    dismiss()
+                }
+                services.signOut(endpoint: endpoint)
+            } label: {
+                Label("Sign out", systemImage: "rectangle.portrait.and.arrow.right")
+            }
+        }
+        Button(role: .destructive) {
+            if isActive {
+                dismiss()
+            }
+            services.removeEndpoint(endpoint)
+        } label: {
+            Label("Remove", systemImage: "trash")
+        }
     }
 
     private func switchTo(_ endpoint: SavedEndpoint) {
@@ -212,11 +289,10 @@ struct ServersSheet: View {
             return
         }
         actionError = nil
-        let label = newLabel.trimmed.isEmpty ? nil : newLabel.trimmed
         let token = newToken.trimmed.isEmpty ? nil : newToken.trimmed
         dismiss()
         Task {
-            _ = await services.connect(rawURL: raw, bearerToken: token, label: label)
+            _ = await services.connect(rawURL: raw, bearerToken: token)
         }
     }
 

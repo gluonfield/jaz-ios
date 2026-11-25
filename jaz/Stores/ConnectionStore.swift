@@ -18,6 +18,9 @@ final class ConnectionStore {
     private let browserAuth: any BrowserAuthenticating
     private(set) var status: Status = .disconnected
     private(set) var baseURL: String = ""
+    private(set) var mode: ServerMode = .local
+    private(set) var cloudProfile: CloudProfile?
+    private(set) var capabilities: HealthResponse.Capabilities?
     private(set) var repository: (any SessionRepository)?
     private(set) var pendingConnectOrigin: String?
     private var operationID = UUID()
@@ -26,9 +29,48 @@ final class ConnectionStore {
         settings.savedEndpoints
     }
 
+    var cloudEndpoint: SavedEndpoint? {
+        settings.cloudEndpoint
+    }
+
+    var localEndpoints: [SavedEndpoint] {
+        settings.localEndpoints
+    }
+
     var activeEndpoint: SavedEndpoint? {
         guard !baseURL.isEmpty else { return nil }
         return settings.endpoint(for: baseURL)
+    }
+
+    var isCloud: Bool {
+        mode == .cloud
+    }
+
+    var cloudRepository: (any CloudWorkspaceRepository)? {
+        repository as? any CloudWorkspaceRepository
+    }
+
+    var supportsBoards: Bool {
+        isCloud && (capabilities?.boards ?? true)
+    }
+
+    var supportsSpaces: Bool {
+        isCloud && (capabilities?.spaces ?? true)
+    }
+
+    var workspaceDisplayName: String {
+        if isCloud {
+            if let org = cloudProfile?.orgName?.trimmed, !org.isEmpty {
+                return org
+            }
+            if let savedOrg = activeEndpoint?.orgName?.trimmed, !savedOrg.isEmpty {
+                return savedOrg
+            }
+        }
+        if let label = activeEndpoint?.label.trimmed, !label.isEmpty {
+            return label
+        }
+        return baseURL.isEmpty ? "Jaz" : BackendSettings.defaultLabel(for: baseURL)
     }
 
     init(
@@ -55,13 +97,14 @@ final class ConnectionStore {
             baseURL = saved
             let token = settings.token(for: saved)
             guard !token.isEmpty else { return }
+            let savedMode = settings.endpoint(for: saved)?.mode
+            mode = savedMode ?? .local
             // The saved credential opens the app at once; verification runs
             // beside the first requests instead of in front of them.
-            repository = RemoteSessionRepository(client: APIClient(baseURL: saved, token: token, session: session))
+            repository = makeRepository(baseURL: saved, token: token, mode: mode, resourceTicket: nil)
             status = .connected
             let operation = operationID
-            let mode = settings.endpoint(for: saved)?.mode
-            Task { await verifyStored(target: saved, token: token, mode: mode, operation: operation) }
+            Task { await verifyStored(target: saved, token: token, mode: savedMode, operation: operation) }
         }
     }
 
@@ -117,12 +160,15 @@ final class ConnectionStore {
             let outcome = await verify(target: target, token: stored, mode: existingMode)
             guard isCurrent(operation) else { return nil }
             switch outcome {
-            case let .success(verifiedMode):
+            case let .success(verifiedMode, profile, verifiedCapabilities):
                 activate(
                     target: target,
                     token: stored,
                     mode: verifiedMode ?? existingMode ?? .local,
-                    label: resolvedLabel
+                    label: resolvedLabel,
+                    profile: profile,
+                    capabilities: verifiedCapabilities,
+                    resourceTicket: profile?.resourceTicket
                 )
                 return nil
             case let .failure(message, invalidToken):
@@ -163,11 +209,21 @@ final class ConnectionStore {
                 token: token,
                 mode: discovery.mode,
                 label: resolvedLabel,
+                capabilities: discovery.capabilities,
+                resourceTicket: nil,
                 retainTokenOnTransientFailure: false,
                 operation: operation
             )
         case .none:
-            activate(target: target, token: "", mode: discovery.mode, label: resolvedLabel)
+            activate(
+                target: target,
+                token: "",
+                mode: discovery.mode,
+                label: resolvedLabel,
+                profile: nil,
+                capabilities: discovery.capabilities,
+                resourceTicket: nil
+            )
             return nil
         }
     }
@@ -175,16 +231,20 @@ final class ConnectionStore {
     @discardableResult
     func signOut() -> Task<Void, Never> {
         let current = baseURL
+        let wasCloud = mode == .cloud || (!current.isEmpty && settings.endpoint(for: current)?.mode == .cloud)
         let token = current.isEmpty ? "" : settings.token(for: current)
         invalidateOperation()
         settings.clearBaseURL()
         repository = nil
         baseURL = ""
+        mode = .local
+        cloudProfile = nil
+        capabilities = nil
         status = .disconnected
         guard !current.isEmpty else {
             return Task {}
         }
-        let logoutTask = revokeRemoteSession(target: current, token: token)
+        let logoutTask = wasCloud ? revokeRemoteSession(target: current, token: token) : Task {}
         TeleportAuthentication.shared.clear(for: current)
         settings.setToken(nil, for: current)
         return logoutTask
@@ -196,8 +256,9 @@ final class ConnectionStore {
         if normalized == baseURL {
             return signOut()
         }
+        let isCloudEndpoint = settings.endpoint(for: normalized)?.mode == .cloud
         let token = settings.token(for: normalized)
-        let logoutTask = revokeRemoteSession(target: normalized, token: token)
+        let logoutTask = isCloudEndpoint ? revokeRemoteSession(target: normalized, token: token) : Task {}
         TeleportAuthentication.shared.clear(for: normalized)
         settings.setToken(nil, for: normalized)
         if settings.storedBaseURL() == normalized {
@@ -215,6 +276,9 @@ final class ConnectionStore {
             invalidateOperation()
             repository = nil
             baseURL = ""
+            mode = .local
+            cloudProfile = nil
+            capabilities = nil
             status = .disconnected
         }
     }
@@ -272,6 +336,7 @@ final class ConnectionStore {
             guard isCurrent(operation) else { return nil }
             let credential = try ServerDiscovery.extractOIDCCredential(from: callbackURL, expectedState: state)
             let token: String
+            var exchangedTicket: AuthResourceTicket?
             switch credential {
             case let .code(code):
                 let exchanged = try await ServerDiscovery.exchangeOIDCCode(
@@ -282,6 +347,7 @@ final class ConnectionStore {
                 )
                 guard isCurrent(operation) else { return nil }
                 token = exchanged.token.trimmed
+                exchangedTicket = exchanged.resourceTicket
             case let .token(fragmentToken):
                 token = fragmentToken
             }
@@ -290,6 +356,8 @@ final class ConnectionStore {
                 token: token,
                 mode: discovery.mode,
                 label: label,
+                capabilities: discovery.capabilities,
+                resourceTicket: exchangedTicket,
                 retainTokenOnTransientFailure: true,
                 operation: operation
             )
@@ -310,14 +378,24 @@ final class ConnectionStore {
         token: String,
         mode: ServerMode,
         label: String?,
+        capabilities: HealthResponse.Capabilities?,
+        resourceTicket: AuthResourceTicket?,
         retainTokenOnTransientFailure: Bool,
         operation: UUID
     ) async -> String? {
         let outcome = await verify(target: target, token: token, mode: mode)
         guard isCurrent(operation) else { return nil }
         switch outcome {
-        case let .success(verifiedMode):
-            activate(target: target, token: token, mode: verifiedMode ?? mode, label: label)
+        case let .success(verifiedMode, profile, verifiedCapabilities):
+            activate(
+                target: target,
+                token: token,
+                mode: verifiedMode ?? mode,
+                label: label,
+                profile: profile,
+                capabilities: verifiedCapabilities ?? capabilities,
+                resourceTicket: profile?.resourceTicket ?? resourceTicket
+            )
             return nil
         case let .failure(message, invalidToken):
             if retainTokenOnTransientFailure && !invalidToken {
@@ -330,13 +408,60 @@ final class ConnectionStore {
         }
     }
 
-    private func activate(target: String, token: String, mode: ServerMode, label: String?) {
+    private func activate(
+        target: String,
+        token: String,
+        mode: ServerMode,
+        label: String?,
+        profile: CloudProfile?,
+        capabilities: HealthResponse.Capabilities?,
+        resourceTicket: AuthResourceTicket?
+    ) {
+        // iOS connects to at most one Cloud workspace at a time. Connecting a
+        // new Cloud URL revokes and removes any previously connected Cloud workspace.
+        if mode == .cloud,
+           let displaced = settings.cloudEndpoint,
+           displaced.url != target {
+            let previousToken = settings.token(for: displaced.url)
+            _ = revokeRemoteSession(target: displaced.url, token: previousToken)
+            TeleportAuthentication.shared.clear(for: displaced.url)
+        }
+        let orgName = profile?.orgName?.trimmed.nilIfEmpty
+        let userEmail = profile?.email?.trimmed.nilIfEmpty
+        let existingLabel = settings.endpoint(for: target)?.label.trimmed.nilIfEmpty
+        let resolvedLabel = label?.trimmed.nilIfEmpty ?? existingLabel ?? orgName
+
         settings.setToken(token.isEmpty ? nil : token, for: target)
         settings.setBaseURL(target)
-        settings.upsertEndpoint(url: target, label: label, mode: mode, lastConnectedAt: Date())
-        repository = RemoteSessionRepository(client: APIClient(baseURL: target, token: token, session: session))
+        settings.upsertEndpoint(
+            url: target,
+            label: resolvedLabel,
+            mode: mode,
+            lastConnectedAt: Date(),
+            orgName: mode == .cloud ? orgName : nil,
+            userEmail: mode == .cloud ? userEmail : nil
+        )
+        self.mode = mode
+        self.cloudProfile = mode == .cloud ? profile : nil
+        self.capabilities = capabilities
+        repository = makeRepository(baseURL: target, token: token, mode: mode, resourceTicket: resourceTicket)
         baseURL = target
         status = .connected
+    }
+
+    private func makeRepository(
+        baseURL: String,
+        token: String,
+        mode: ServerMode,
+        resourceTicket: AuthResourceTicket?
+    ) -> any SessionRepository {
+        let client = APIClient(baseURL: baseURL, token: token, session: session)
+        switch mode {
+        case .cloud:
+            return CloudSessionRepository(client: client, initialTicket: resourceTicket)
+        case .local:
+            return RemoteSessionRepository(client: client)
+        }
     }
 
     /// Only the server rejecting the credential closes the app. While it is
@@ -346,20 +471,51 @@ final class ConnectionStore {
         let outcome = await verify(target: target, token: token, mode: mode)
         guard isCurrent(operation) else { return }
         switch outcome {
-        case let .success(verifiedMode):
-            if let verifiedMode, settings.endpoint(for: target)?.mode != verifiedMode {
-                settings.upsertEndpoint(url: target, mode: verifiedMode)
+        case let .success(verifiedMode, profile, verifiedCapabilities):
+            let resolvedMode = verifiedMode ?? mode ?? .local
+            if let verifiedCapabilities {
+                capabilities = verifiedCapabilities
+            }
+            if resolvedMode == .cloud {
+                if let profile {
+                    cloudProfile = profile
+                }
+                if self.mode != .cloud || !(repository is CloudSessionRepository) {
+                    self.mode = .cloud
+                    repository = makeRepository(
+                        baseURL: target,
+                        token: token,
+                        mode: .cloud,
+                        resourceTicket: profile?.resourceTicket
+                    )
+                } else {
+                    cloudRepository?.updateResourceTicket(profile?.resourceTicket)
+                }
+            }
+            let current = settings.endpoint(for: target)
+            let orgName = profile?.orgName?.trimmed.nilIfEmpty
+            let userEmail = profile?.email?.trimmed.nilIfEmpty
+            if current?.mode != resolvedMode ||
+                (resolvedMode == .cloud && (orgName != nil && current?.orgName != orgName || userEmail != nil && current?.userEmail != userEmail)) {
+                settings.upsertEndpoint(
+                    url: target,
+                    mode: resolvedMode,
+                    orgName: resolvedMode == .cloud ? orgName : nil,
+                    userEmail: resolvedMode == .cloud ? userEmail : nil
+                )
             }
         case let .failure(message, invalidToken):
             guard invalidToken else { return }
             settings.setToken(nil, for: target)
             repository = nil
+            cloudProfile = nil
+            capabilities = nil
             status = .failed(message)
         }
     }
 
     private enum VerifyOutcome {
-        case success(ServerMode?)
+        case success(ServerMode?, profile: CloudProfile?, capabilities: HealthResponse.Capabilities?)
         case failure(String, invalidToken: Bool = false)
     }
 
@@ -380,8 +536,9 @@ final class ConnectionStore {
         }
         let client = APIClient(baseURL: target, token: token, session: session, timeoutSeconds: 10)
         do {
-            _ = try await client.getData("/v1/auth/me", accept: "application/json")
-            return .success(.cloud)
+            let data = try await client.getData("/v1/auth/me", accept: "application/json")
+            let profile = try? JSONDecoder().decode(CloudProfile.self, from: data)
+            return .success(.cloud, profile: profile, capabilities: nil)
         } catch let error as APIError {
             if case let .http(status, _) = error {
                 if status == 401 || status == 403 {
@@ -404,7 +561,7 @@ final class ConnectionStore {
             guard check.ok else {
                 return .failure("Authentication check failed.", invalidToken: true)
             }
-            return .success(.cloud)
+            return .success(.cloud, profile: nil, capabilities: nil)
         } catch let error as APIError {
             if case let .http(status, _) = error, status == 401 || status == 403 {
                 return .failure(error.localizedDescription, invalidToken: true)
@@ -422,10 +579,14 @@ final class ConnectionStore {
             session: session,
             timeoutSeconds: 10
         ))
+        let healthCapabilities: HealthResponse.Capabilities?
         do {
             let health = try await probe.health()
             guard health.ok else { return .failure("Server at \(target) is unhealthy") }
-            guard health.authRequired != false else { return .success(.local) }
+            healthCapabilities = health.capabilities
+            guard health.authRequired != false else {
+                return .success(.local, profile: nil, capabilities: healthCapabilities)
+            }
         } catch let error as APIError {
             if fallbackToCloudOn404, case .http(status: 404, _) = error {
                 return await verifyCloud(target: target, token: token)
@@ -440,7 +601,7 @@ final class ConnectionStore {
         }
         do {
             _ = try await probe.authCheck()
-            return .success(.local)
+            return .success(.local, profile: nil, capabilities: healthCapabilities)
         } catch let error as APIError {
             if case let .http(status, _) = error, status == 401 || status == 403 {
                 return .failure(error.localizedDescription, invalidToken: true)

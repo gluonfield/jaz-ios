@@ -136,21 +136,21 @@ struct Attachment: Codable, Identifiable, Hashable, Sendable {
 }
 
 struct SessionEvent: Codable, Identifiable, Hashable, Sendable {
-    var seq: Int?
+    var seq: Int? = nil
     var sessionID: String
     var type: String
-    var content: String?
-    var acp: ACPEvent?
-    var plan: PlanEvent?
-    var permission: ACPPermission?
-    var presentation: PresentationEvent?
+    var content: String? = nil
+    var acp: ACPEvent? = nil
+    var plan: PlanEvent? = nil
+    var permission: ACPPermission? = nil
+    var presentation: PresentationEvent? = nil
     var at: String
-    var projectionKey: String?
-    var projectionOp: String?
-    var roomMessage: RoomMessageEvent?
-    var botActivity: BotActivityEvent?
-    var loopCreated: LoopCreatedEvent?
-    var goal: ThreadGoal?
+    var projectionKey: String? = nil
+    var projectionOp: String? = nil
+    var roomMessage: RoomMessageEvent? = nil
+    var botActivity: BotActivityEvent? = nil
+    var loopCreated: LoopCreatedEvent? = nil
+    var goal: ThreadGoal? = nil
 
     enum CodingKeys: String, CodingKey {
         case seq
@@ -369,12 +369,12 @@ struct ACPToolCall: Codable, Identifiable, Hashable, Sendable {
 
 struct ACPToolContent: Codable, Hashable, Sendable {
     var type: String
-    var text: String?
-    var uri: String?
-    var title: String?
-    var path: String?
-    var oldText: String?
-    var newText: String?
+    var text: String? = nil
+    var uri: String? = nil
+    var title: String? = nil
+    var path: String? = nil
+    var oldText: String? = nil
+    var newText: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case type
@@ -624,6 +624,7 @@ struct CreateSessionRequest: Encodable, Sendable {
     var modelProvider: String?
     var model: String?
     var reasoningEffort: String?
+    var spaceID: String?
 
     enum CodingKeys: String, CodingKey {
         case title
@@ -634,6 +635,7 @@ struct CreateSessionRequest: Encodable, Sendable {
         case modelProvider = "model_provider"
         case model
         case reasoningEffort = "reasoning_effort"
+        case spaceID = "space_id"
     }
 }
 
@@ -653,13 +655,13 @@ struct SendMessageRequest: Encodable, Sendable {
 
 struct AgentStreamEvent: Decodable, Sendable {
     var type: String
-    var delta: String?
-    var reasoning: String?
-    var toolCall: ToolCallJSON?
-    var toolName: String?
-    var result: String?
-    var error: String?
-    var at: String?
+    var delta: String? = nil
+    var reasoning: String? = nil
+    var toolCall: ToolCallJSON? = nil
+    var toolName: String? = nil
+    var result: String? = nil
+    var error: String? = nil
+    var at: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case type

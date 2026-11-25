@@ -12,6 +12,8 @@ struct SavedEndpoint: Identifiable, Codable, Hashable, Sendable {
     var label: String
     var mode: ServerMode
     var lastConnectedAt: Date?
+    var orgName: String? = nil
+    var userEmail: String? = nil
 }
 
 @MainActor
@@ -24,9 +26,18 @@ final class BackendSettings {
 
     private(set) var savedEndpoints: [SavedEndpoint] = []
 
+    var cloudEndpoint: SavedEndpoint? {
+        savedEndpoints.first { $0.mode == .cloud }
+    }
+
+    var localEndpoints: [SavedEndpoint] {
+        savedEndpoints.filter { $0.mode == .local }
+    }
+
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         savedEndpoints = loadEndpoints()
+        pruneExtraCloudEndpoints()
         if let legacy = storedBaseURL(), !legacy.isEmpty {
             let normalized = Self.normalizeBaseURL(legacy)
             if !savedEndpoints.contains(where: { $0.url == normalized }) {
@@ -82,31 +93,65 @@ final class BackendSettings {
         url: String,
         label: String? = nil,
         mode: ServerMode,
-        lastConnectedAt: Date? = nil
+        lastConnectedAt: Date? = nil,
+        orgName: String? = nil,
+        userEmail: String? = nil
     ) -> SavedEndpoint {
         let normalized = Self.normalizeBaseURL(url)
         let customLabel = label?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedOrg = orgName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedEmail = userEmail?.trimmingCharacters(in: .whitespacesAndNewlines)
         let existing = savedEndpoints.first { $0.url == normalized }
+        let resolvedOrg = normalizedOrg?.isEmpty == false ? normalizedOrg : existing?.orgName
+        let resolvedEmail = normalizedEmail?.isEmpty == false ? normalizedEmail : existing?.userEmail
+        let defaultHostLabel = Self.defaultLabel(for: normalized)
         let resolvedLabel: String
         if let customLabel, !customLabel.isEmpty {
             resolvedLabel = customLabel
+        } else if let existing, !existing.label.isEmpty, existing.label != defaultHostLabel {
+            resolvedLabel = existing.label
+        } else if mode == .cloud, let resolvedOrg, !resolvedOrg.isEmpty {
+            resolvedLabel = resolvedOrg
         } else if let existing, !existing.label.isEmpty {
             resolvedLabel = existing.label
         } else {
-            resolvedLabel = Self.defaultLabel(for: normalized)
+            resolvedLabel = defaultHostLabel
+        }
+        // iOS connects to at most one Cloud workspace at a time: saving a new
+        // Cloud URL replaces any previous Cloud workspace and wipes its token.
+        if mode == .cloud {
+            let displaced = savedEndpoints.filter { $0.mode == .cloud && $0.url != normalized }
+            for previous in displaced {
+                setToken(nil, for: previous.url)
+            }
+            savedEndpoints.removeAll { $0.mode == .cloud && $0.url != normalized }
         }
         let endpoint = SavedEndpoint(
             id: normalized,
             url: normalized,
             label: resolvedLabel,
             mode: mode,
-            lastConnectedAt: lastConnectedAt ?? existing?.lastConnectedAt
+            lastConnectedAt: lastConnectedAt ?? existing?.lastConnectedAt,
+            orgName: mode == .cloud ? resolvedOrg : nil,
+            userEmail: mode == .cloud ? resolvedEmail : nil
         )
         savedEndpoints.removeAll { $0.url == normalized }
         savedEndpoints.append(endpoint)
         sortEndpoints()
         persistEndpoints()
         return endpoint
+    }
+
+    private func pruneExtraCloudEndpoints() {
+        let clouds = savedEndpoints.filter { $0.mode == .cloud }
+        guard clouds.count > 1 else { return }
+        let stored = storedBaseURL().map(Self.normalizeBaseURL)
+        let keepURL = clouds.first(where: { $0.url == stored })?.url ?? clouds[0].url
+        for extra in clouds where extra.url != keepURL {
+            setToken(nil, for: extra.url)
+        }
+        savedEndpoints.removeAll { $0.mode == .cloud && $0.url != keepURL }
+        persistEndpoints()
     }
 
     func renameEndpoint(url: String, label: String) {

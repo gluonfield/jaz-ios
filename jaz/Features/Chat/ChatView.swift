@@ -31,6 +31,7 @@ private struct PluginViewsKey: Hashable {
 }
 
 struct ChatView: View {
+    @Environment(ConnectionStore.self) private var connection
     @Environment(SessionStore.self) private var sessionStore
     @Environment(ThreadContextStore.self) private var threadContext
     @Environment(StreamCoordinator.self) private var streams
@@ -243,7 +244,7 @@ struct ChatView: View {
     }
 
     private var voiceAvailable: Bool {
-        guard let session else { return false }
+        guard !connection.isCloud, let session else { return false }
         return session.archived != true
     }
 

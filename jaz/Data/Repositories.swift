@@ -461,14 +461,18 @@ final class RemoteSessionRepository: SessionRepository {
             body: SaveBotFileRequest(content: content, version: version)
         )
     }
+}
 
-    private static func pathComponentPath(_ components: [String]) -> String {
+struct EmptyBody: Encodable, Sendable {}
+
+extension SessionRepository {
+    static func pathComponentPath(_ components: [String]) -> String {
         "/" + components
             .map { $0.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: "/"))) ?? $0 }
             .joined(separator: "/")
     }
 
-    private static func queryPath(_ path: String, queryItems: [URLQueryItem]) -> String {
+    static func queryPath(_ path: String, queryItems: [URLQueryItem]) -> String {
         var components = URLComponents()
         components.path = path
         components.queryItems = queryItems
@@ -476,11 +480,7 @@ final class RemoteSessionRepository: SessionRepository {
             .replacingOccurrences(of: "+", with: "%2B")
         return components.string ?? path
     }
-}
 
-struct EmptyBody: Encodable, Sendable {}
-
-extension SessionRepository {
     /// Uploads files to a thread in order and seeds images so they show at once.
     func uploadAttachments(_ attachments: [AttachmentUpload], sessionID: String) async throws -> [Attachment] {
         var uploaded: [Attachment] = []

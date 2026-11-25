@@ -6,6 +6,7 @@ import Observation
 final class NewChatConfiguration {
     var selectedAgent = ""
     var selectedProjectPath: String
+    var selectedSpaceID: String?
     var selectedModel = ""
     var selectedReasoningEffort = ""
     var worktreeRequested = false
@@ -16,10 +17,11 @@ final class NewChatConfiguration {
     private var runtimeInitialized = false
     private var projectInitialized = false
 
-    init(initialProjectPath: String?) {
+    init(initialProjectPath: String?, initialSpaceID: String? = nil) {
         let path = initialProjectPath?.trimmed ?? ""
         self.initialProjectPath = path
         selectedProjectPath = path
+        selectedSpaceID = initialSpaceID?.trimmed.nilIfEmpty
     }
 
     var enabledAgents: [String] {

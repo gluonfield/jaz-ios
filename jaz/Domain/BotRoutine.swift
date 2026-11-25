@@ -5,13 +5,57 @@ import Foundation
 
 nonisolated struct BotRoutine: Codable, Identifiable, Hashable, Sendable {
     struct Schedule: Codable, Hashable, Sendable {
+        var kind: String?
         var expr: String
+        var everySeconds: Int?
+        var timezone: String?
+
+        enum CodingKeys: String, CodingKey {
+            case kind
+            case expr
+            case everySeconds = "every_seconds"
+            case timezone
+        }
+
+        init(kind: String? = nil, expr: String, everySeconds: Int? = nil, timezone: String? = nil) {
+            self.kind = kind
+            self.expr = expr
+            self.everySeconds = everySeconds
+            self.timezone = timezone
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            kind = try container.decodeIfPresent(String.self, forKey: .kind)
+            expr = try container.decodeIfPresent(String.self, forKey: .expr) ?? ""
+            everySeconds = try container.decodeIfPresent(Int.self, forKey: .everySeconds)
+            timezone = try container.decodeIfPresent(String.self, forKey: .timezone)
+        }
     }
 
     struct Trigger: Codable, Hashable, Sendable {
         var kind: String
         var from: String?
         var subject: String?
+
+        enum CodingKeys: String, CodingKey {
+            case kind
+            case from
+            case subject
+        }
+
+        init(kind: String, from: String? = nil, subject: String? = nil) {
+            self.kind = kind
+            self.from = from
+            self.subject = subject
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            kind = try container.decodeIfPresent(String.self, forKey: .kind) ?? ""
+            from = try container.decodeIfPresent(String.self, forKey: .from)
+            subject = try container.decodeIfPresent(String.self, forKey: .subject)
+        }
     }
 
     var id: String
@@ -59,17 +103,28 @@ nonisolated struct BotRoutine: Codable, Identifiable, Hashable, Sendable {
     /// When it runs: on what triggers it, or on its schedule; empty when the
     /// schedule is too irregular to say briefly.
     var timing: String {
-        guard let trigger else {
-            return RoutineSchedule.compact(schedule?.expr ?? "", paused: isPaused)
+        if let trigger, !trigger.kind.isEmpty {
+            if isWebhook {
+                return "Webhook"
+            }
+            let sources = ["gmail": "Gmail", "whatsapp": "WhatsApp", "telegram": "Telegram", "slack": "Slack"]
+            let source = sources[trigger.kind] ?? trigger.kind
+            let from = trigger.from.map { " from \($0)" } ?? ""
+            let place = trigger.kind == "slack" ? (trigger.subject.map { " in \($0)" } ?? "") : ""
+            return "New \(source)\(from)\(place)"
         }
-        if isWebhook {
-            return "Webhook"
+        if !isPaused, let seconds = schedule?.everySeconds, seconds > 0 {
+            if seconds % 3600 == 0 {
+                let hours = seconds / 3600
+                return hours == 1 ? "Every hour" : "Every \(hours) hours"
+            }
+            if seconds % 60 == 0 {
+                let minutes = seconds / 60
+                return minutes == 1 ? "Every minute" : "Every \(minutes) minutes"
+            }
+            return "Every \(seconds) seconds"
         }
-        let sources = ["gmail": "Gmail", "whatsapp": "WhatsApp", "telegram": "Telegram", "slack": "Slack"]
-        let source = sources[trigger.kind] ?? trigger.kind
-        let from = trigger.from.map { " from \($0)" } ?? ""
-        let place = trigger.kind == "slack" ? (trigger.subject.map { " in \($0)" } ?? "") : ""
-        return "New \(source)\(from)\(place)"
+        return RoutineSchedule.compact(schedule?.expr ?? "", paused: isPaused)
     }
 
     /// When it runs, and whether it makes up for missed runs.

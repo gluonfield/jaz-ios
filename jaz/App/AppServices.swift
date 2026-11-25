@@ -7,6 +7,7 @@ final class AppServices {
     let backendSettings: BackendSettings
     let preferences: AppPreferences
     let connection: ConnectionStore
+    let cloudWorkspace: CloudWorkspaceStore
     let sessions: SessionStore
     let feed: FeedStore
     let threadContext: ThreadContextStore
@@ -28,6 +29,7 @@ final class AppServices {
         let backendSettings = BackendSettings(defaults: defaults)
         let preferences = AppPreferences(defaults: defaults)
         let connection = ConnectionStore(settings: backendSettings, session: session, browserAuth: browserAuth)
+        let cloudWorkspace = CloudWorkspaceStore(connection: connection)
         let cache = StoredThreadCache(
             file: URL.cachesDirectory.appending(path: "thread-list.json"),
             server: { backendSettings.storedBaseURL() }
@@ -51,6 +53,7 @@ final class AppServices {
         self.backendSettings = backendSettings
         self.preferences = preferences
         self.connection = connection
+        self.cloudWorkspace = cloudWorkspace
         self.sessions = sessions
         self.feed = feed
         self.threadContext = threadContext
@@ -134,6 +137,7 @@ final class AppServices {
         streams.clear()
         toasts.clear()
         feed.reset()
+        cloudWorkspace.reset()
         sessions.reset()
         threadContext.reset()
         workspaceFiles.reset()

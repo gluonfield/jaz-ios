@@ -8,6 +8,8 @@ func threadShortcutMap(for items: [SessionListItem]) -> [String: Int] {
 }
 
 struct ThreadListView: View {
+    @Environment(ConnectionStore.self) private var connection
+    @Environment(CloudWorkspaceStore.self) private var cloudWorkspace
     @Environment(SessionStore.self) private var sessionStore
     @Environment(FeedStore.self) private var feedStore
     @Environment(MCPAppStore.self) private var apps
@@ -17,18 +19,35 @@ struct ThreadListView: View {
 
     @State private var expandedSections: Set<String> = []
     @State private var searchQuery = ""
+    @State private var showCreateSpace = false
     @AppStorage("threadsSortByProject") private var sortByProject = true
     @AppStorage("threadsCollapsedProjectPaths") private var collapsedProjectPathsJSON = "[]"
 
     private var trimmedQuery: String { searchQuery.trimmed }
     private var searching: Bool { !trimmedQuery.isEmpty }
+    private var visibleItems: [SessionListItem] {
+        connection.supportsSpaces
+            ? cloudWorkspace.filteredItems(sessionStore.sessionItems)
+            : sessionStore.sessionItems
+    }
+    private var activeSpaceID: String? {
+        connection.supportsSpaces ? cloudWorkspace.selectedSpaceFilter.spaceID : nil
+    }
 
     var body: some View {
-        ZStack {
-            content
+        VStack(spacing: 0) {
+            if connection.supportsSpaces && !searching {
+                spaceFilterBar
+            }
+            ZStack {
+                content
+            }
         }
             .shimmerRefreshable {
                 await sessionStore.refreshSessions()
+                if connection.isCloud {
+                    await cloudWorkspace.refreshSpaces()
+                }
                 await feedStore.refresh()
                 await apps.refresh()
                 await plugins.refresh()
@@ -39,7 +58,13 @@ struct ThreadListView: View {
             .toolbar { threadListToolbar }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 ThreadSearchDock(query: $searchQuery) {
-                    navigation.showNewChat()
+                    navigation.showNewChat(spaceID: activeSpaceID)
+                }
+            }
+            .sheet(isPresented: $showCreateSpace) {
+                CreateSpaceSheet { name, visibility in
+                    let created = try await cloudWorkspace.createSpace(name: name, visibility: visibility)
+                    cloudWorkspace.selectedSpaceFilter = .space(created.id)
                 }
             }
             .task(id: searchQuery) {
@@ -59,18 +84,89 @@ struct ThreadListView: View {
     @ToolbarContentBuilder
     private var threadListToolbar: some ToolbarContent {
         HomeLeadingToolbar()
-        ToolbarItem(placement: .topBarTrailing) {
-            Menu {
-                Picker("Sort threads", selection: $sortByProject) {
-                    Text("Sort by Project").tag(true)
-                    Text("Sort by Date").tag(false)
+        if !connection.isCloud {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Picker("Sort threads", selection: $sortByProject) {
+                        Text("Sort by Project").tag(true)
+                        Text("Sort by Date").tag(false)
+                    }
+                } label: {
+                    Image(systemName: "arrow.up.arrow.down")
                 }
-            } label: {
-                Image(systemName: "arrow.up.arrow.down")
+                .accessibilityLabel("Sort threads")
             }
-            .accessibilityLabel("Sort threads")
         }
         HomeSwitchToolbarItem()
+    }
+
+    private var spaceFilterBar: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 8) {
+                spaceChip(title: "All", systemImage: nil, filter: .all)
+                spaceChip(title: "Personal", systemImage: "person", filter: .personal)
+                ForEach(cloudWorkspace.spaces) { space in
+                    spaceChip(title: space.name, systemImage: "square.stack.3d.up", filter: .space(space.id))
+                }
+                Button {
+                    showCreateSpace = true
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.jazSystem(12, weight: .semibold))
+                        .foregroundStyle(JazTheme.ink2)
+                        .frame(width: 30, height: 30)
+                        .background(Capsule().fill(JazTheme.surface))
+                        .overlay(Capsule().strokeBorder(JazTheme.borderDim, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Create space")
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+        }
+        .scrollIndicators(.hidden)
+    }
+
+    private func spaceChip(title: String, systemImage: String?, filter: CloudSpaceFilter) -> some View {
+        let selected = cloudWorkspace.selectedSpaceFilter == filter
+        return Button {
+            cloudWorkspace.selectedSpaceFilter = filter
+        } label: {
+            HStack(spacing: 5) {
+                if let systemImage {
+                    Image(systemName: systemImage)
+                        .font(.jazSystem(11, weight: .medium))
+                }
+                Text(title)
+                    .font(JazFont.ui(13, weight: selected ? .semibold : .medium))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(selected ? JazTheme.onPrimary : JazTheme.ink2)
+            .padding(.horizontal, 12)
+            .frame(height: 30)
+            .background(Capsule().fill(selected ? JazTheme.primary : JazTheme.surface))
+            .overlay {
+                if !selected {
+                    Capsule().strokeBorder(JazTheme.borderDim, lineWidth: 1)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var emptySpaceFilterLabel: String {
+        switch cloudWorkspace.selectedSpaceFilter {
+        case .all:
+            "No threads yet"
+        case .personal:
+            "No personal threads yet"
+        case let .space(id):
+            if let name = cloudWorkspace.spaceName(for: id) {
+                "No threads in \(name)"
+            } else {
+                "No threads in this space"
+            }
+        }
     }
 
     @ViewBuilder
@@ -103,16 +199,16 @@ struct ThreadListView: View {
             }
             .padding(24)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if sessionStore.sessionItems.isEmpty {
+        } else if visibleItems.isEmpty {
             VStack(spacing: 12) {
                 Image(systemName: "bubble.left")
                     .font(.jazSystem(24, weight: .medium))
                     .foregroundStyle(JazTheme.ink3)
-                Text("No threads yet")
+                Text(emptySpaceFilterLabel)
                     .font(JazFont.ui(14, weight: .semibold))
                     .foregroundStyle(JazTheme.ink)
                 Button {
-                    navigation.showNewChat()
+                    navigation.showNewChat(spaceID: activeSpaceID)
                 } label: {
                     Text("Start new chat")
                         .font(JazFont.ui(13, weight: .semibold))
@@ -121,7 +217,7 @@ struct ThreadListView: View {
                 .buttonStyle(.plain)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if sortByProject {
+        } else if sortByProject && !connection.isCloud {
             ScrollView {
                 let sections = displaySections
                 let shortcutByID = threadShortcutMap(for: sections.flatMap { section in
@@ -160,7 +256,7 @@ struct ThreadListView: View {
             ScrollView {
                 // No outer horizontal padding: ThreadRow already insets its content
                 // 14pt, so this matches the grouped rows' left alignment exactly.
-                let items = sessionStore.sessionItems
+                let items = visibleItems
                 ThreadRowList(
                     items: items,
                     shortcuts: threadShortcutMap(for: items),
@@ -671,4 +767,66 @@ private struct ThreadSearchDock: View {
         .padding(.bottom, 6)
     }
 
+}
+
+private struct CreateSpaceSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    let onCreate: (String, String) async throws -> Void
+
+    @State private var name = ""
+    @State private var visibility = "team"
+    @State private var saving = false
+    @State private var error: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Space") {
+                    TextField("Name (e.g. Engineering)", text: $name)
+                        .autocorrectionDisabled()
+                    Picker("Visibility", selection: $visibility) {
+                        Text("Team").tag("team")
+                        Text("Private").tag("private")
+                    }
+                }
+
+                if let error {
+                    Section {
+                        Text(error)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                    }
+                }
+            }
+            .navigationTitle("New Space")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                        .disabled(saving)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(saving ? "Creating…" : "Create") {
+                        Task { await create() }
+                    }
+                    .disabled(saving || name.trimmed.isEmpty)
+                }
+            }
+        }
+    }
+
+    private func create() async {
+        let trimmed = name.trimmed
+        guard !trimmed.isEmpty, !saving else { return }
+        saving = true
+        error = nil
+        defer { saving = false }
+        do {
+            try await onCreate(trimmed, visibility)
+            dismiss()
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
 }

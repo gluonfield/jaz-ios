@@ -5,6 +5,7 @@ import SwiftUI
 struct BotChatView: View {
     let botID: String
 
+    @Environment(ConnectionStore.self) private var connection: ConnectionStore?
     @Environment(BotStore.self) private var bots
     @Environment(SessionStore.self) private var sessionStore
     @Environment(StreamCoordinator.self) private var streams
@@ -168,9 +169,9 @@ struct BotChatView: View {
             onSend: { text, _, attachments in
                 send(bot, text: text, attachments: attachments)
             },
-            // A bot can be talked to; a group, which runs no turns of its
-            // own, cannot.
-            onVoice: bot.isGroup ? nil : { voiceMode = true },
+            // A bot can be talked to on local servers; a group, which runs no
+            // turns of its own, or a Cloud bot cannot start local voice mode.
+            onVoice: (bot.isGroup || connection?.isCloud == true) ? nil : { voiceMode = true },
             onCancel: {
                 Task { await streams.cancel(sessionID: bot.id) }
             }

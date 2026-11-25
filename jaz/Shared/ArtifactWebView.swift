@@ -40,6 +40,7 @@ struct ArtifactWebView: UIViewRepresentable {
     var viewState: String?
     var scrollEnabled = true
     var contentInset: CGFloat = 14
+    var sandboxedNavigation = false
     var actions = ArtifactActions()
     var onHeightChange: (CGFloat) -> Void = { _ in }
 
@@ -58,6 +59,7 @@ struct ArtifactWebView: UIViewRepresentable {
 
         let webView = WKWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = context.coordinator
+        webView.uiDelegate = context.coordinator
         webView.isOpaque = false
         webView.backgroundColor = .clear
         webView.scrollView.backgroundColor = .clear
@@ -74,6 +76,7 @@ struct ArtifactWebView: UIViewRepresentable {
         let coordinator = context.coordinator
         coordinator.actions = actions
         coordinator.onHeightChange = onHeightChange
+        coordinator.sandboxedNavigation = sandboxedNavigation
         webView.scrollView.isScrollEnabled = scrollEnabled
         webView.scrollView.contentInset = UIEdgeInsets(
             top: contentInset,
@@ -81,7 +84,11 @@ struct ArtifactWebView: UIViewRepresentable {
             bottom: contentInset,
             right: contentInset
         )
-        let page = Coordinator.Page(code: code, colorScheme: context.environment.colorScheme)
+        let page = Coordinator.Page(
+            code: code,
+            colorScheme: context.environment.colorScheme,
+            sandboxedNavigation: sandboxedNavigation
+        )
         if coordinator.loaded != page {
             if coordinator.loaded != nil {
                 error = nil
@@ -95,10 +102,11 @@ struct ArtifactWebView: UIViewRepresentable {
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "jazArtifact")
     }
 
-    final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
+    final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate {
         @Binding var error: String?
         var actions = ArtifactActions()
         var onHeightChange: (CGFloat) -> Void = { _ in }
+        var sandboxedNavigation = false
         weak var webView: WKWebView?
         private(set) var loaded: Page?
         /// What the running page holds, once it has loaded.
@@ -106,11 +114,15 @@ struct ArtifactWebView: UIViewRepresentable {
         private var built = ArtifactLiveState()
         private var live = ArtifactLiveState()
 
+        private static let artifactOrigin = URL(string: "https://artifact.local/")
+        private static let widgetOrigin = URL(string: "https://widget.local/")
+
         /// What a page is built from, apart from its data: a change in
         /// either loads it again.
         struct Page: Equatable {
             var code: String
             var colorScheme: ColorScheme
+            var sandboxedNavigation: Bool
         }
 
         init(error: Binding<String?>) {
@@ -127,7 +139,8 @@ struct ArtifactWebView: UIViewRepresentable {
                 built: state,
                 viewState: viewState
             )
-            webView?.loadHTMLString(document, baseURL: URL(string: "https://artifact.local/"))
+            let baseURL = next.sandboxedNavigation ? Self.widgetOrigin : Self.artifactOrigin
+            webView?.loadHTMLString(document, baseURL: baseURL)
         }
 
         /// Brings the running page up to `live`; a page still loading catches
@@ -198,6 +211,33 @@ struct ArtifactWebView: UIViewRepresentable {
                 let type = (file["type"] as? String)?.trimmed ?? ""
                 return AttachmentUpload(name: name, mimeType: type.isEmpty ? nil : type, size: data.count, data: data)
             }
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            decidePolicyFor navigationAction: WKNavigationAction,
+            decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void
+        ) {
+            guard sandboxedNavigation else {
+                decisionHandler(.allow)
+                return
+            }
+            if navigationAction.navigationType == .other,
+               let origin = Self.widgetOrigin,
+               navigationAction.request.url == origin {
+                decisionHandler(.allow)
+                return
+            }
+            decisionHandler(.cancel)
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            createWebViewWith configuration: WKWebViewConfiguration,
+            for navigationAction: WKNavigationAction,
+            windowFeatures: WKWindowFeatures
+        ) -> WKWebView? {
+            nil
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {

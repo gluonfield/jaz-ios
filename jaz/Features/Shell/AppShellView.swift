@@ -2,6 +2,8 @@ import SwiftUI
 
 struct AppShellView: View {
     @Environment(AppServices.self) private var services
+    @Environment(ConnectionStore.self) private var connection
+    @Environment(CloudWorkspaceStore.self) private var cloudWorkspace
     @Environment(SessionStore.self) private var sessionStore
     @Environment(FeedStore.self) private var feedStore
     @Environment(MCPAppStore.self) private var apps
@@ -30,6 +32,13 @@ struct AppShellView: View {
                 navigation.selectSession(first.session.id)
             }
             await sessionStore.pollSessionsUntilCancelled()
+        }
+        .task(id: "\(connection.baseURL):\(connection.isCloud)") {
+            if connection.isCloud {
+                await cloudWorkspace.refreshAll()
+            } else if navigation.home == .boards {
+                navigation.showHome(.chats)
+            }
         }
         .task {
             await sessionStore.loadMetadata()
@@ -88,7 +97,7 @@ struct AppShellView: View {
         }
     }
 
-    /// The root: the person's chats or their bots, as they last chose.
+    /// The root: the person's chats, bots, or Cloud boards, as they last chose.
     @ViewBuilder
     private var home: some View {
         switch navigation.home {
@@ -96,6 +105,12 @@ struct AppShellView: View {
             ThreadListView()
         case .bots:
             BotsView()
+        case .boards:
+            if connection.supportsBoards {
+                BoardsView()
+            } else {
+                ThreadListView()
+            }
         }
     }
 
@@ -110,6 +125,8 @@ struct AppShellView: View {
             NewChatView(initialProjectPath: projectPath)
         case let .session(id):
             ChatView(sessionID: id)
+        case let .board(id):
+            BoardDetailView(boardID: id)
         case let .app(serverID, tool):
             MCPAppView(serverID: serverID, tool: tool)
         case let .plugin(name):
@@ -141,7 +158,8 @@ private struct EmptySelectionView: View {
     @Environment(NavigationStore.self) private var navigation
 
     var body: some View {
-        if home == .bots {
+        switch home {
+        case .bots:
             VStack(spacing: 14) {
                 Image(uiImage: BotsGlyph.image)
                     .foregroundStyle(JazTheme.ink3)
@@ -150,7 +168,17 @@ private struct EmptySelectionView: View {
                     .foregroundStyle(JazTheme.ink)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else {
+        case .boards:
+            VStack(spacing: 14) {
+                Image(systemName: "rectangle.3.group")
+                    .font(.jazSystem(28, weight: .medium))
+                    .foregroundStyle(JazTheme.ink3)
+                Text("Select a board")
+                    .font(JazFont.ui(16, weight: .semibold))
+                    .foregroundStyle(JazTheme.ink)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        case .chats:
             threads
         }
     }
