@@ -39,11 +39,27 @@ struct TranscriptScrollPolicy {
             isFollowing = true
         }
     }
+
+    /// Resumes following the latest message and scrolls the transcript to
+    /// its bottom edge.
+    @MainActor
+    mutating func scrollToBottom(position: inout ScrollPosition, reduceMotion: Bool) {
+        resumeFollowing()
+        if !reduceMotion {
+            withAnimation(.easeOut(duration: 0.22)) {
+                position.scrollTo(edge: .bottom)
+            }
+        } else {
+            position.scrollTo(edge: .bottom)
+        }
+    }
 }
 
 /// The scroll metrics that decide how the transcript reacts to its viewport
 /// changing height (keyboard, composer growth, find bar).
 struct TranscriptViewport: Equatable {
+    static let nearBottomThreshold: CGFloat = transcriptNearBottomThreshold
+
     /// Visible height of the scroll container.
     var height: CGFloat
     /// Bottom edge of the visible region, in content coordinates.
@@ -54,6 +70,20 @@ struct TranscriptViewport: Equatable {
     /// How far the content reaches past the viewport. Only content taller than
     /// the viewport is pinned to its bottom edge; shorter content sits at the top.
     var overflow: CGFloat
+
+    init(
+        height: CGFloat,
+        visibleBottom: CGFloat,
+        contentHeight: CGFloat,
+        offsetY: CGFloat = 0,
+        overflow: CGFloat = 0
+    ) {
+        self.height = height
+        self.visibleBottom = visibleBottom
+        self.contentHeight = contentHeight
+        self.offsetY = offsetY
+        self.overflow = overflow
+    }
 
     init(_ geometry: ScrollGeometry) {
         height = geometry.containerSize.height
@@ -223,6 +253,34 @@ struct TranscriptScrollContainer<Content: View>: View {
     private func settle(_ shift: CGFloat?) {
         guard let shift, !reduceMotion else { return }
         settleGlide.start(from: shift)
+    }
+}
+
+/// Floating down-arrow button shown above the composer when the reader scrolls
+/// up past the near-bottom threshold, shared by normal threads and bot chats.
+struct TranscriptScrollToBottomButton: View {
+    var visible: Bool
+    var action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            LucideGlyph(icon: .arrowDown, size: 17)
+                .foregroundStyle(JazTheme.ink)
+                .frame(width: 40, height: 40)
+                .background(Circle().fill(JazTheme.surface))
+                .overlay(Circle().strokeBorder(JazTheme.border, lineWidth: 0.5))
+                .shadow(color: .black.opacity(0.18), radius: 12, y: 4)
+        }
+        .buttonStyle(PressableButtonStyle())
+        .contentShape(Circle())
+        .padding(.bottom, 6)
+        .opacity(visible ? 1 : 0)
+        .scaleEffect(visible ? 1 : 0.85)
+        .offset(y: visible ? 0 : 6)
+        .allowsHitTesting(visible)
+        .animation(.spring(duration: 0.3, bounce: 0), value: visible)
+        .accessibilityHidden(!visible)
+        .accessibilityLabel("Scroll to latest message")
     }
 }
 

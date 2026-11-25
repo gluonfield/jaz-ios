@@ -882,27 +882,12 @@ struct ChatView: View {
                     }
                 }
 
-                let scrollButtonVisible = !transcriptNearBottom && !findActive
-                Button {
-                    scrollToTranscriptBottom()
-                } label: {
-                    LucideGlyph(icon: .arrowDown, size: 17)
-                        .foregroundStyle(JazTheme.ink)
-                        .frame(width: 40, height: 40)
-                        .background(Circle().fill(JazTheme.surface))
-                        .overlay(Circle().strokeBorder(JazTheme.border, lineWidth: 0.5))
-                        .shadow(color: .black.opacity(0.18), radius: 12, y: 4)
+                TranscriptScrollToBottomButton(visible: !transcriptNearBottom && !findActive) {
+                    transcriptScrollPolicy.scrollToBottom(
+                        position: &transcriptScrollPosition,
+                        reduceMotion: reduceMotion
+                    )
                 }
-                .buttonStyle(PressableButtonStyle())
-                .contentShape(Circle())
-                .padding(.bottom, 6)
-                .opacity(scrollButtonVisible ? 1 : 0)
-                .scaleEffect(scrollButtonVisible ? 1 : 0.85)
-                .offset(y: scrollButtonVisible ? 0 : 6)
-                .allowsHitTesting(scrollButtonVisible)
-                .animation(.spring(duration: 0.3, bounce: 0), value: scrollButtonVisible)
-                .accessibilityHidden(!scrollButtonVisible)
-                .accessibilityLabel("Scroll to latest message")
             }
             .shimmerRefreshable {
                 TranscriptImageStore.shared.forgetSessionFiles(sessionID: sessionID)
@@ -1096,18 +1081,6 @@ struct ChatView: View {
     private func normalizedFindIndex(matchCount: Int) -> Int {
         guard matchCount > 0 else { return 0 }
         return ((activeFindIndex % matchCount) + matchCount) % matchCount
-    }
-
-    private func scrollToTranscriptBottom() {
-        transcriptScrollPolicy.resumeFollowing()
-        let action = {
-            transcriptScrollPosition.scrollTo(edge: .bottom)
-        }
-        if !reduceMotion {
-            withAnimation(.easeOut(duration: 0.22), action)
-        } else {
-            action()
-        }
     }
 
     private func dismissKeyboard() {

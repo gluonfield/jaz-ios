@@ -222,6 +222,39 @@ final class TranscriptScrollContainerTests: XCTestCase {
         XCTAssertLessThan(drift, 1, "The first message moved \(drift)pt while content arrived below it")
     }
 
+    func testNearBottomThresholdAndScrollToBottomAction() async throws {
+        let fixture = try await hostedTranscript()
+        defer { fixture.close() }
+        let opened = await layoutSettles(fixture.host.view) {
+            fixture.scrollView.isAtBottom && fixture.model.isNearBottom
+        }
+        XCTAssertTrue(opened, fixture.scrollView.geometryDescription)
+
+        let bottomY = fixture.scrollView.bottomOffset + fixture.scrollView.adjustedContentInset.top
+
+        // Scrolling 50 pt up stays within the 80 pt near-bottom threshold.
+        fixture.model.policy.stopFollowing()
+        fixture.model.position.scrollTo(y: max(0, bottomY - 50))
+        let stayedNearBottom = await layoutSettles(fixture.host.view) {
+            !fixture.scrollView.isAtBottom && fixture.model.isNearBottom
+        }
+        XCTAssertTrue(stayedNearBottom, fixture.scrollView.geometryDescription)
+
+        // Scrolling 300 pt up crosses the 80 pt threshold so the arrow shows.
+        fixture.model.position.scrollTo(y: max(0, bottomY - 300))
+        let leftBottom = await layoutSettles(fixture.host.view) {
+            !fixture.model.isNearBottom
+        }
+        XCTAssertTrue(leftBottom, fixture.scrollView.geometryDescription)
+
+        // Triggering scrollToBottom returns to the bottom edge and resumes following.
+        fixture.model.policy.scrollToBottom(position: &fixture.model.position, reduceMotion: true)
+        let returned = await layoutSettles(fixture.host.view) {
+            fixture.scrollView.isAtBottom && fixture.model.isNearBottom && fixture.model.policy.isFollowing
+        }
+        XCTAssertTrue(returned, fixture.scrollView.geometryDescription)
+    }
+
     private func hostedTranscript(
         rows: [TranscriptScrollHarnessModel.Row]? = nil
     ) async throws -> TranscriptScrollFixture {

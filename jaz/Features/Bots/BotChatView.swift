@@ -11,6 +11,7 @@ struct BotChatView: View {
     @Environment(NavigationStore.self) private var navigation
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var contentDestination: ThreadContentDestination?
     @State private var showingDetails = false
@@ -76,6 +77,8 @@ struct BotChatView: View {
         }
         .voiceMode(isPresented: $voiceMode, sessionID: botID, bot: bot)
         .task(id: botID) {
+            nearBottom = true
+            scrollPosition = ScrollPosition(idType: String.self)
             scrollPolicy.reset()
             if navigation.takePendingNaming(for: botID) {
                 openDetails(focusingName: true)
@@ -117,30 +120,39 @@ struct BotChatView: View {
     }
 
     private func transcript(_ bot: Bot) -> some View {
-        GeometryReader { viewport in
-            TranscriptScrollContainer(
-                position: $scrollPosition,
-                isNearBottom: $nearBottom,
-                sizeChangeAnchor: scrollPolicy.sizeChangeAnchor,
-                leadingContentID: historyWindow.firstID,
-                onUserInteraction: { scrollPolicy.stopFollowing() },
-                onUserScrollSettled: { scrollPolicy.userScrollSettled(atBottom: $0) },
-                onTap: dismissKeyboard
-            ) {
-                BotChatLogView(
-                    bot: bot,
-                    onOpenURL: open,
-                    onOpenFile: { contentDestination = .file($0) },
-                    onOpenRoutines: { openDetails() },
-                    onStarter: { send(bot, text: $0, attachments: []) },
-                    loadsHistoryOnScroll: !scrollPolicy.isFollowing,
-                    onBrowseHistory: { scrollPolicy.stopFollowing() },
-                    onHistoryWindowChange: { historyWindow = $0 }
+        ZStack(alignment: .bottom) {
+            GeometryReader { viewport in
+                TranscriptScrollContainer(
+                    position: $scrollPosition,
+                    isNearBottom: $nearBottom,
+                    sizeChangeAnchor: scrollPolicy.sizeChangeAnchor,
+                    leadingContentID: historyWindow.firstID,
+                    onUserInteraction: { scrollPolicy.stopFollowing() },
+                    onUserScrollSettled: { scrollPolicy.userScrollSettled(atBottom: $0) },
+                    onTap: dismissKeyboard
+                ) {
+                    BotChatLogView(
+                        bot: bot,
+                        onOpenURL: open,
+                        onOpenFile: { contentDestination = .file($0) },
+                        onOpenRoutines: { openDetails() },
+                        onStarter: { send(bot, text: $0, attachments: []) },
+                        loadsHistoryOnScroll: !scrollPolicy.isFollowing,
+                        onBrowseHistory: { scrollPolicy.stopFollowing() },
+                        onHistoryWindowChange: { historyWindow = $0 }
+                    )
+                    .padding(.horizontal, 14)
+                    .padding(.top, 12)
+                    .padding(.bottom, 16)
+                    .frame(minHeight: historyWindow.hasEarlier ? viewport.size.height : nil, alignment: .bottom)
+                }
+            }
+
+            TranscriptScrollToBottomButton(visible: !nearBottom) {
+                scrollPolicy.scrollToBottom(
+                    position: &scrollPosition,
+                    reduceMotion: reduceMotion
                 )
-                .padding(.horizontal, 14)
-                .padding(.top, 12)
-                .padding(.bottom, 16)
-                .frame(minHeight: historyWindow.hasEarlier ? viewport.size.height : nil, alignment: .bottom)
             }
         }
     }
@@ -168,12 +180,18 @@ struct BotChatView: View {
     }
 
     private func send(_ bot: Bot, text: String, attachments: [AttachmentUpload]) {
+        let browsing = !scrollPolicy.isFollowing
         scrollPolicy.resumeFollowing()
         if bot.isGroup {
             Task { await bots.postToGroup(bot.id, text: text, attachments: attachments) }
         } else {
             // A message to a running bot steers its turn.
             streams.sendMessage(sessionID: bot.id, text: text, planRequested: false, attachments: attachments)
+        }
+        if browsing {
+            withAnimation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.86)) {
+                scrollPosition.scrollTo(edge: .bottom)
+            }
         }
     }
 

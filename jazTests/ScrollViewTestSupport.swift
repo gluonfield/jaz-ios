@@ -163,6 +163,7 @@ extension UIScrollView {
 class TranscriptScrollState: ObservableObject {
     @Published var policy = TranscriptScrollPolicy()
     @Published var position = ScrollPosition(idType: String.self)
+    @Published var isNearBottom = true
     @Published var viewportHeight: CGFloat = 600
 }
 
@@ -172,12 +173,10 @@ struct ScrollHarness<Content: View>: View {
     @ObservedObject var state: TranscriptScrollState
     @ViewBuilder var content: Content
 
-    @State private var isNearBottom = true
-
     var body: some View {
         TranscriptScrollContainer(
             position: $state.position,
-            isNearBottom: $isNearBottom,
+            isNearBottom: $state.isNearBottom,
             sizeChangeAnchor: state.policy.sizeChangeAnchor,
             onUserInteraction: { state.policy.stopFollowing() },
             onTap: {}

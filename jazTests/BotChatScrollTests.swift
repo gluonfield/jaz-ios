@@ -503,6 +503,53 @@ final class BotChatScrollTests: XCTestCase {
         XCTAssertEqual(sessions.details[botChatID]?.events.first?.seq, 53)
     }
 
+    func testScrollToBottomArrowAppearsPastThresholdAndHidesAtBottom() async throws {
+        botChatEvents = 40
+        let (window, host) = try await show(NavigationStack {
+            BotChatView(botID: botChatID)
+        })
+        let opened = await layoutSettles(host.view) {
+            host.view.transcriptScrollView.map { $0.isAtBottom && $0.contentSize.height > $0.bounds.height + 300 } == true
+        }
+        XCTAssertTrue(opened, host.view.transcriptScrollView?.geometryDescription ?? "no scroll view")
+        let scroll = try XCTUnwrap(host.view.transcriptScrollView)
+
+        // The 40x40 floating down-arrow button sits horizontally centered, 6 pt
+        // above the bottom of the transcript scroll area (matching ChatView).
+        func scrollButtonLayerVisible() -> Bool {
+            let scrollFrame = scroll.convert(scroll.bounds, to: window)
+            let expectedCenter = CGPoint(x: scrollFrame.midX, y: scrollFrame.maxY - 26)
+            return window.layer.hasVisibleLayer(sized: CGSize(width: 40, height: 40), centeredNear: expectedCenter, in: window.layer)
+        }
+
+        // Hidden while at bottom.
+        let hiddenAtBottom = await layoutSettles(host.view) {
+            !scrollButtonLayerVisible()
+        }
+        XCTAssertTrue(hiddenAtBottom, "Arrow should stay hidden at the bottom of bot chat")
+
+        // Still hidden within the 80 pt near-bottom threshold.
+        scroll.setContentOffset(CGPoint(x: 0, y: max(0, scroll.bottomOffset - 50)), animated: false)
+        let hiddenWithinThreshold = await layoutSettles(host.view) {
+            !scrollButtonLayerVisible()
+        }
+        XCTAssertTrue(hiddenWithinThreshold, "Arrow should stay hidden within the 80 pt threshold")
+
+        // Appears once scrolled past 80 pt above the bottom.
+        scroll.setContentOffset(CGPoint(x: 0, y: max(0, scroll.bottomOffset - 320)), animated: false)
+        let shownWhenScrolledUp = await layoutSettles(host.view) {
+            scrollButtonLayerVisible()
+        }
+        XCTAssertTrue(shownWhenScrolledUp, "Arrow should appear when scrolled up past 80 pt in bot chat: \(scroll.geometryDescription)")
+
+        // Returning to bottom hides the arrow again.
+        scroll.setContentOffset(CGPoint(x: 0, y: scroll.bottomOffset), animated: false)
+        let hiddenAgain = await layoutSettles(host.view) {
+            scroll.isAtBottom && !scrollButtonLayerVisible()
+        }
+        XCTAssertTrue(hiddenAgain, "Arrow should hide again once bot chat returns to bottom: \(scroll.geometryDescription)")
+    }
+
     /// Shows a view on an iPhone-sized screen with the stores a bot chat
     /// reads, the bot list loaded.
     private func show(
@@ -614,6 +661,25 @@ private extension UIView {
     /// is a scroll view).
     func frame(in window: UIWindow) -> CGRect {
         superview?.convert(frame, to: window) ?? frame
+    }
+}
+
+private extension CALayer {
+    func hasVisibleLayer(sized target: CGSize, centeredNear center: CGPoint, in root: CALayer) -> Bool {
+        guard !isHidden, opacity > 0.5 else { return false }
+        let frame = convert(bounds, to: root)
+        if abs(frame.width - target.width) <= 2,
+           abs(frame.height - target.height) <= 2,
+           abs(frame.midX - center.x) <= 4,
+           abs(frame.midY - center.y) <= 4 {
+            return true
+        }
+        for child in sublayers ?? [] {
+            if child.hasVisibleLayer(sized: target, centeredNear: center, in: root) {
+                return true
+            }
+        }
+        return false
     }
 }
 
