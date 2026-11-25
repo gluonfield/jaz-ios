@@ -9,7 +9,7 @@ struct BotTasksSection: View {
                 ForEach(tasks) { task in
                     NavigationLink(value: BotPanelDestination.task(task.id)) {
                         HStack(spacing: 8) {
-                            Text(task.request)
+                            Text(task.displayTitle)
                                 .font(JazFont.ui(15, weight: .medium))
                                 .foregroundStyle(JazTheme.ink)
                                 .lineLimit(1)
@@ -39,15 +39,25 @@ struct BotTasksSection: View {
 struct BotTaskPage: View {
     let panel: BotPanel
     let taskID: Int
+    var sessions: [JazSession] = []
     var onOpenThread: (String) -> Void
 
     var body: some View {
         List {
-            if let task = panel.activity?.owed?.first(where: { $0.id == taskID }) {
+            if let task = panel.activity?.task(id: taskID) {
                 Section {
-                    Text(task.request)
-                        .font(JazFont.ui(16, weight: .medium))
-                        .fixedSize(horizontal: false, vertical: true)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(task.displayTitle)
+                            .font(JazFont.ui(16, weight: .medium))
+                            .fixedSize(horizontal: false, vertical: true)
+                        if task.request != task.displayTitle {
+                            Text(task.request)
+                                .font(JazFont.ui(14))
+                                .foregroundStyle(JazTheme.ink2)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .textSelection(.enabled)
+                        }
+                    }
                     if let standing = task.standing {
                         LabeledContent("Status", value: standing)
                     }
@@ -61,7 +71,7 @@ struct BotTaskPage: View {
                 }
                 .listRowBackground(JazTheme.surface)
                 if let next = task.next, !next.isEmpty {
-                    Section(task.status == "stopped" ? "Reason" : "Next Step") {
+                    Section(task.status == "stopped" || task.status == "cancelled" ? "Reason" : "Next Step") {
                         Text(next)
                             .textSelection(.enabled)
                     }
@@ -70,8 +80,8 @@ struct BotTaskPage: View {
                 if let prerequisites = task.dependsOn, !prerequisites.isEmpty {
                     Section("Prerequisites") {
                         ForEach(prerequisites, id: \.self) { id in
-                            if let prerequisite = panel.activity?.owed?.first(where: { $0.id == id }) {
-                                NavigationLink(prerequisite.request, value: BotPanelDestination.task(id))
+                            if let prerequisite = panel.activity?.task(id: id) {
+                                NavigationLink(prerequisite.displayTitle, value: BotPanelDestination.task(id))
                             } else {
                                 Text("Task #\(id)")
                             }
@@ -79,23 +89,21 @@ struct BotTaskPage: View {
                     }
                     .listRowBackground(JazTheme.surface)
                 }
-                if let threads = task.threads, !threads.isEmpty {
-                    Section("Workers") {
-                        ForEach(threads) { thread in
-                            Button {
-                                onOpenThread(thread.id)
-                            } label: {
-                                BotPanelOpenLabel {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(thread.title)
-                                            .foregroundStyle(JazTheme.ink)
-                                        Text(thread.label)
-                                            .font(JazFont.ui(13))
-                                            .foregroundStyle(JazTheme.ink3)
-                                    }
-                                }
-                            }
-                            BotTaskStartedThreads(panel: panel, parentID: thread.id, onOpenThread: onOpenThread)
+                let connectedThreads = task.connectedThreads(
+                    started: panel.activity?.started ?? [:],
+                    sessions: sessions
+                )
+                if !connectedThreads.isEmpty {
+                    Section {
+                        ForEach(connectedThreads) { row in
+                            BotTaskThreadRow(row: row, onOpenThread: onOpenThread)
+                        }
+                    } header: {
+                        HStack {
+                            Text("Threads")
+                            Spacer()
+                            Text(connectedThreads.count, format: .number)
+                                .monospacedDigit()
                         }
                     }
                     .listRowBackground(JazTheme.surface)
@@ -113,19 +121,73 @@ struct BotTaskPage: View {
     }
 }
 
-private struct BotTaskStartedThreads: View {
-    let panel: BotPanel
-    let parentID: String
-    var indent: CGFloat = 12
+private struct BotTaskThreadRow: View {
+    let row: BotTaskConnectedThread
     var onOpenThread: (String) -> Void
 
+    private var leadingIndent: CGFloat {
+        CGFloat(row.depth) * 12
+    }
+
     var body: some View {
-        ForEach(panel.activity?.started?[parentID] ?? []) { item in
+        switch row.presentation {
+        case let .direct(thread):
+            threadButton(
+                id: thread.id,
+                title: thread.displayTitle,
+                status: thread.label,
+                statusColor: thread.isFailed ? JazTheme.danger : thread.isWorking ? JazTheme.running : JazTheme.ink3
+            )
+        case let .started(item):
             BotActivityLink(item: item, onOpenThread: onOpenThread)
-                .padding(.leading, indent)
-            if let id = item.threadID {
-                BotTaskStartedThreads(panel: panel, parentID: id, indent: indent + 12, onOpenThread: onOpenThread)
+                .padding(.leading, leadingIndent)
+        case let .session(session):
+            threadButton(
+                id: session.id,
+                title: session.displayTitle,
+                status: session.taskThreadLabel,
+                statusColor: session.status == "error" ? JazTheme.danger : session.status == "running" ? JazTheme.running : JazTheme.ink3
+            )
+        }
+    }
+
+    private func threadButton(
+        id: String,
+        title: String,
+        status: String,
+        statusColor: Color
+    ) -> some View {
+        Button {
+            onOpenThread(id)
+        } label: {
+            BotPanelOpenLabel {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(JazFont.ui(15, weight: .medium))
+                        .foregroundStyle(JazTheme.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(status)
+                        .font(JazFont.ui(13))
+                        .foregroundStyle(statusColor)
+                }
+                .padding(.vertical, 2)
             }
+            .contentShape(Rectangle())
+        }
+        .padding(.leading, leadingIndent)
+        .listRowBackground(JazTheme.surface)
+    }
+}
+
+private extension JazSession {
+    var taskThreadLabel: String {
+        if archived == true {
+            return "Archived"
+        }
+        switch status {
+        case "running", "interrupted": return "Working"
+        case "error": return "Failed"
+        default: return completedAt != nil ? "Finished" : "Not started"
         }
     }
 }

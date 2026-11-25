@@ -27,6 +27,7 @@ nonisolated enum BotActivityKind: String, Codable, Sendable {
     /// A side chat the bot started.
     case sideChat = "side_chat"
     case routine
+    case task
     case commitment
     case messageSent = "message_sent"
     case messageReceived = "message_received"
@@ -271,7 +272,7 @@ enum BotChatBuilder {
                     case .messageSent: .messaged(activity.label)
                     case .messageReceived: .messageFrom(activity.label)
                     case .unreachable: .unreachable(activity.label)
-                    case .routine, .commitment, .sideChat, .fileChanged, .fileEdited, .other: nil
+                    case .routine, .task, .commitment, .sideChat, .fileChanged, .fileEdited, .other: nil
                     }
                     if let shown {
                         entries.append(BotChatEntry(id: key, date: date, content: .activity(shown)))

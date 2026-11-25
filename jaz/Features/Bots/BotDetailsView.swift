@@ -40,6 +40,10 @@ struct BotDetailsView: View {
         bots.panel(botID)
     }
 
+    private var connectedThreadSessions: [JazSession] {
+        sessionStore.sessions + sessionStore.archivedSessions + (bots.sideChats[botID] ?? [])
+    }
+
     var body: some View {
         NavigationStack(path: $path) {
             Group {
@@ -64,7 +68,12 @@ struct BotDetailsView: View {
                 if let bot {
                     switch destination {
                     case let .task(id):
-                        BotTaskPage(panel: panel, taskID: id, onOpenThread: openThread)
+                        BotTaskPage(
+                            panel: panel,
+                            taskID: id,
+                            sessions: connectedThreadSessions,
+                            onOpenThread: openThread
+                        )
                     case .activity:
                         BotActivityPage(panel: panel, onOpenThread: openThread)
                     case let .routine(id):

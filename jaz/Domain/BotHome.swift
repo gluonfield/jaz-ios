@@ -16,6 +16,7 @@ nonisolated struct BotActivityItem: Decodable, Identifiable, Hashable, Sendable 
     var status: String?
     var threadID: String?
     var loopID: String?
+    var task: BotTask?
 
     enum CodingKeys: String, CodingKey {
         case kind
@@ -26,11 +27,12 @@ nonisolated struct BotActivityItem: Decodable, Identifiable, Hashable, Sendable 
         case status
         case threadID = "thread_id"
         case loopID = "loop_id"
+        case task
     }
 
     /// Stable across polls, so a row keeps its place as new items arrive.
     var id: String {
-        "\(kind.rawValue):\(threadID ?? loopID ?? title):\(at)"
+        "\(kind.rawValue):\(threadID ?? loopID ?? task.map { String($0.id) } ?? title):\(at)"
     }
 
     var isRunning: Bool {
@@ -46,6 +48,12 @@ nonisolated struct BotActivityResponse: Decodable, Equatable, Sendable {
     var items: [BotActivityItem]?
     var owed: [BotTask]?
     var started: [String: [BotActivityItem]]?
+
+    /// Finds a task by id across open tasks (`owed`) and closed tasks in `items`.
+    func task(id: Int) -> BotTask? {
+        owed?.first { $0.id == id } ??
+            items?.compactMap(\.task).first { $0.id == id }
+    }
 }
 
 /// A bot's identity files: who it is, and what it knows.
@@ -104,6 +112,7 @@ nonisolated struct SaveBotFileRequest: Encodable, Sendable {
 nonisolated struct BotActivityEntry: Hashable, Sendable {
     enum Target: Hashable, Sendable {
         case thread(String)
+        case task(Int)
         case routine(String)
         case file(BotFileName)
         case message
@@ -121,6 +130,15 @@ nonisolated struct BotActivityEntry: Hashable, Sendable {
             title = item.title.isEmpty ? "Side chat" : item.title
             detail = failed ? "Side chat · failed" : "Side chat"
             target = item.threadID.map(Target.thread)
+        case .task:
+            let status = item.task?.status ?? item.status
+            title = item.task?.displayTitle ?? item.title
+            detail = switch status {
+            case "completed": "Done"
+            case "cancelled": "Dropped"
+            default: item.task?.standing ?? "Task"
+            }
+            target = item.task.map { .task($0.id) }
         case .routine:
             let run = item.status.flatMap(RunStatus.init(rawValue:))
             failed = run == .error

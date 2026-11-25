@@ -124,6 +124,7 @@ struct BotActivityLink: View {
     private static func destination(_ target: BotActivityEntry.Target, item: BotActivityItem) -> BotPanelDestination? {
         switch target {
         case .thread: nil
+        case let .task(id): .task(id)
         case let .routine(id): .routine(id)
         case let .file(name): .file(name)
         case .message: .message(item)

@@ -81,6 +81,101 @@ final class BotActivityTests: XCTestCase {
         XCTAssertEqual(entries.map(\.target), [.thread("t1"), .routine("l1"), .routine("l1"), .message, .file(.memory), .file(.memory)])
         XCTAssertTrue(items[0].isRunning)
     }
+
+    func testClosedTaskActivityDecodesAndOpensItsTask() throws {
+        let response = try JSONDecoder().decode(BotActivityResponse.self, from: Data(#"""
+        {"items":[
+          {"kind":"task","at":"2026-11-22T10:00:00Z","title":"Release audit","status":"completed","task":{
+            "id":99,"name":"Release audit","request":"Audit the release checklist","status":"completed","opened_at":"2026-11-22T09:00:00Z",
+            "threads":[{"id":"t-a","title":"Build check","state":"finished"},{"id":"t-b","title":"Sign-off","state":"finished"}]
+          }},
+          {"kind":"task","at":"2026-11-21T10:00:00Z","title":"Old idea","status":"cancelled","task":{
+            "id":100,"request":"Old idea","status":"cancelled","opened_at":"2026-11-21T09:00:00Z"
+          }}
+        ],"owed":[],"started":{}}
+        """#.utf8))
+        let items = try XCTUnwrap(response.items)
+        let entries = items.map(BotActivityEntry.init)
+
+        XCTAssertEqual(entries.map(\.title), ["Release audit", "Old idea"])
+        XCTAssertEqual(entries.map(\.detail), ["Done", "Dropped"])
+        XCTAssertEqual(entries.map(\.target), [.task(99), .task(100)])
+        XCTAssertEqual(response.task(id: 99)?.threads?.map(\.id), ["t-a", "t-b"])
+        XCTAssertEqual(response.task(id: 100)?.standing, "Dropped")
+    }
+
+    func testConnectedThreadsDeduplicatesNestsChildrenAndIncludesFallbackSessions() throws {
+        let task = try JSONDecoder().decode(BotTask.self, from: Data(#"""
+        {"id":41,"request":"Ship feature","status":"in_progress","opened_at":"2026-11-22T09:00:00Z","threads":[
+          {"id":"child-1","title":"Review PR","state":"working"},
+          {"id":"worker-1","title":"Implement feature","state":"finished"},
+          {"id":"worker-2","title":"Verify staging","state":"gone"},
+          {"id":"worker-1","title":"Implement feature","state":"finished"}
+        ]}
+        """#.utf8))
+        let started = try JSONDecoder().decode([String: [BotActivityItem]].self, from: Data(#"""
+        {
+          "worker-1":[{"kind":"side_chat","at":"2026-11-22T09:05:00Z","title":"Review PR","thread_id":"child-1"}],
+          "child-1":[{"kind":"side_chat","at":"2026-11-22T09:06:00Z","title":"Security check","thread_id":"grandchild-1"}]
+        }
+        """#.utf8))
+        let fallbackChild = JazSession(
+            id: "fallback-1",
+            slug: "staging-check",
+            title: "Staging smoke test",
+            parentID: "worker-2",
+            status: "idle",
+            archived: true,
+            runtime: "acp",
+            createdAt: "2026-11-22T09:10:00Z",
+            completedAt: "2026-11-22T09:15:00Z",
+            updatedAt: "2026-11-22T09:15:00Z",
+            lastAttentionAt: "2026-11-22T09:15:00Z",
+            sourceType: "bot_worker"
+        )
+        let memorySearch = JazSession(
+            id: "mem-1",
+            slug: "memory-search",
+            title: "Memory search",
+            parentID: "worker-2",
+            status: "idle",
+            runtime: "acp",
+            createdAt: "2026-11-22T09:11:00Z",
+            updatedAt: "2026-11-22T09:11:00Z",
+            lastAttentionAt: "2026-11-22T09:11:00Z",
+            sourceType: "memory_search"
+        )
+
+        let connected = task.connectedThreads(started: started, sessions: [fallbackChild, memorySearch])
+
+        XCTAssertEqual(connected.map(\.id), ["worker-1", "child-1", "grandchild-1", "worker-2", "fallback-1"])
+        XCTAssertEqual(connected.map(\.depth), [0, 1, 2, 0, 1])
+        if case let .direct(thread) = connected[1].presentation {
+            XCTAssertEqual(thread.state, "working", "Direct thread metadata is preserved when nested under its parent")
+        } else {
+            XCTFail("Expected direct presentation for child-1")
+        }
+    }
+
+    func testConnectedThreadsHandlesCyclesWithoutDuplicatingOrDroppingThreads() throws {
+        let task = try JSONDecoder().decode(BotTask.self, from: Data(#"""
+        {"id":42,"request":"Cyclic check","status":"in_progress","opened_at":"2026-11-22T09:00:00Z","threads":[
+          {"id":"a","title":"Thread A","state":"working"},
+          {"id":"b","title":"Thread B","state":"finished"}
+        ]}
+        """#.utf8))
+        let started = try JSONDecoder().decode([String: [BotActivityItem]].self, from: Data(#"""
+        {
+          "a":[{"kind":"side_chat","at":"2026-11-22T09:01:00Z","title":"Thread B","thread_id":"b"}],
+          "b":[{"kind":"side_chat","at":"2026-11-22T09:02:00Z","title":"Thread A","thread_id":"a"}]
+        }
+        """#.utf8))
+
+        let connected = task.connectedThreads(started: started)
+
+        XCTAssertEqual(connected.map(\.id), ["a", "b"])
+        XCTAssertEqual(connected.map(\.depth), [0, 1])
+    }
 }
 
 /// A bot's panel through the real store over a stubbed backend that keeps
@@ -282,6 +377,100 @@ final class BotPanelTests: XCTestCase {
         rendered = try await renderedText(window, containing: "This task is closed")
         capture(window, name: "Task Closed — Phone")
         XCTAssertTrue(rendered.contains("This task is closed"), "A completed task must not leave stale details on screen: \(rendered)")
+    }
+
+    func testTaskDetailsShowsAllConnectedThreadsAndEachNavigatesToItsThread() async throws {
+        activityJSON = #"""
+        {"items":[],"owed":[
+          {"id":51,"name":"Release prep","request":"Prepare the release notes and verify staging","next":"Verify staging smoke test","status":"in_progress","moving":true,"opened_at":"2026-11-22T10:00:00Z","threads":[
+            {"id":"w1","title":"Draft release notes","state":"finished"},
+            {"id":"c1","title":"Proofread draft","state":"working"},
+            {"id":"w2","title":"Staging deploy","state":"gone"}
+          ]}
+        ],"started":{
+          "w1":[{"kind":"side_chat","at":"2026-11-22T10:05:00Z","title":"Proofread draft","running":true,"status":"running","thread_id":"c1"}],
+          "c1":[{"kind":"side_chat","at":"2026-11-22T10:06:00Z","title":"Check links","thread_id":"g1"}]
+        }}
+        """#
+        let fallbackSession = JazSession(
+            id: "s2",
+            slug: "smoke-test",
+            title: "Smoke test run",
+            parentID: "w2",
+            status: "idle",
+            runtime: "acp",
+            createdAt: "2026-11-22T10:08:00Z",
+            completedAt: "2026-11-22T10:09:00Z",
+            updatedAt: "2026-11-22T10:09:00Z",
+            lastAttentionAt: "2026-11-22T10:09:00Z",
+            sourceType: "bot_worker"
+        )
+        let panel = store.panel("bot-1")
+        await panel.reload()
+        var opened: [String] = []
+        let (window, _) = try showInWindow(
+            NavigationStack {
+                BotTaskPage(panel: panel, taskID: 51, sessions: [fallbackSession], onOpenThread: { opened.append($0) })
+            },
+            size: CGSize(width: 390, height: 844)
+        )
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        let rendered = try await renderedText(window, containing: "Smoke test run")
+        XCTAssertTrue(rendered.contains("Draft release notes"), rendered)
+        XCTAssertTrue(rendered.contains("Proofread draft"), rendered)
+        XCTAssertTrue(rendered.contains("Check links"), rendered)
+        XCTAssertTrue(rendered.contains("Staging deploy"), rendered)
+        XCTAssertTrue(rendered.contains("Smoke test run"), rendered)
+
+        let list = try XCTUnwrap(window.descendants(of: UICollectionView.self).first)
+        XCTAssertEqual(list.numberOfItems(inSection: 2), 5, "All five unique connected threads must appear without duplicates")
+        for item in 0..<5 {
+            list.delegate?.collectionView?(list, performPrimaryActionForItemAt: IndexPath(item: item, section: 2))
+        }
+        XCTAssertEqual(opened, ["w1", "c1", "g1", "w2", "s2"])
+    }
+
+    func testClosedTaskDetailsDisplaysItsConnectedThreads() async throws {
+        activityJSON = #"""
+        {"items":[
+          {"kind":"task","at":"2026-11-22T12:00:00Z","title":"Release audit","status":"completed","task":{
+            "id":99,"name":"Release audit","request":"Audit the release checklist","status":"completed","opened_at":"2026-11-22T09:00:00Z",
+            "threads":[
+              {"id":"t-a","title":"Build check","state":"finished"},
+              {"id":"t-b","title":"Sign-off","state":"finished"}
+            ]
+          }}
+        ],"owed":[],"started":{}}
+        """#
+        let panel = store.panel("bot-1")
+        await panel.reload()
+        var opened: [String] = []
+        let (window, _) = try showInWindow(
+            NavigationStack {
+                BotTaskPage(panel: panel, taskID: 99, onOpenThread: { opened.append($0) })
+            },
+            size: CGSize(width: 390, height: 844)
+        )
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        let rendered = try await renderedText(window, containing: "Sign-off")
+        XCTAssertTrue(rendered.contains("Release audit"), rendered)
+        XCTAssertTrue(rendered.contains("Done"), rendered)
+        XCTAssertTrue(rendered.contains("Build check"), rendered)
+        XCTAssertTrue(rendered.contains("Sign-off"), rendered)
+
+        let list = try XCTUnwrap(window.descendants(of: UICollectionView.self).first)
+        XCTAssertEqual(list.numberOfItems(inSection: 1), 2)
+        list.delegate?.collectionView?(list, performPrimaryActionForItemAt: IndexPath(item: 0, section: 1))
+        list.delegate?.collectionView?(list, performPrimaryActionForItemAt: IndexPath(item: 1, section: 1))
+        XCTAssertEqual(opened, ["t-a", "t-b"])
     }
 
     func testStoppedTaskShowsReasonAndKeepsDormantEvidence() async throws {
