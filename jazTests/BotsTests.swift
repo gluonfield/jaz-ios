@@ -404,10 +404,33 @@ final class BotStoreTests: XCTestCase {
     }
 
     func testBotDetailsTransitionRespectsReduceMotion() {
-        XCTAssertEqual(BotDetailsTransition.sourceID(for: "bot-a"), "bot-details:bot-a")
-        XCTAssertNotEqual(BotDetailsTransition.sourceID(for: "bot-a"), BotDetailsTransition.sourceID(for: "bot-b"))
-        XCTAssertTrue(BotDetailsTransition.usesZoom(reduceMotion: false))
-        XCTAssertFalse(BotDetailsTransition.usesZoom(reduceMotion: true))
+        XCTAssertNotEqual(BotDetailsHeroElement.avatar("bot-a"), BotDetailsHeroElement.name("bot-a"))
+        XCTAssertNotEqual(BotDetailsHeroElement.avatar("bot-a"), BotDetailsHeroElement.avatar("bot-b"))
+        let container = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let source = BotDetailsHeroAnchors(
+            avatar: CGRect(x: 140, y: 66, width: 22, height: 22),
+            name: CGRect(x: 168, y: 67, width: 70, height: 20)
+        )
+        let destination = BotDetailsHeroAnchors(
+            avatar: CGRect(x: 163, y: 120, width: 64, height: 64),
+            name: CGRect(x: 28, y: 194, width: 334, height: 44)
+        )
+        XCTAssertTrue(
+            BotDetailsHeroMotion.canMorph(
+                source: source,
+                destination: destination,
+                containerFrame: container,
+                reduceMotion: false
+            )
+        )
+        XCTAssertFalse(
+            BotDetailsHeroMotion.canMorph(
+                source: source,
+                destination: destination,
+                containerFrame: container,
+                reduceMotion: true
+            )
+        )
     }
 
     func testOptimisticAvatarAndSettingsApplyImmediatelyBeforeServerResponds() async throws {

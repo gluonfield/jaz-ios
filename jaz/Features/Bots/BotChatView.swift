@@ -10,26 +10,27 @@ struct BotChatView: View {
     @Environment(SessionStore.self) private var sessionStore
     @Environment(StreamCoordinator.self) private var streams
     @Environment(NavigationStore.self) private var navigation
+    @Environment(BotDetailsHeroCoordinator.self) private var detailsHero: BotDetailsHeroCoordinator?
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Namespace private var detailsTransition
 
     @State private var contentDestination: ThreadContentDestination?
-    @State private var showingDetails = false
-    @State private var detailsFocusesName = false
+    @State private var showingFallbackDetails = false
+    @State private var fallbackDetailsFocusesName = false
     @State private var voiceMode = false
     @State private var scrollPosition = ScrollPosition(idType: String.self)
     @State private var nearBottom = true
     @State private var scrollPolicy = TranscriptScrollPolicy()
     @State private var historyWindow = BotChatWindow()
+    @AccessibilityFocusState private var headerAccessibilityFocused: Bool
 
     private var bot: Bot? {
         bots.bot(botID)
     }
 
-    private var detailsTransitionSourceID: String {
-        BotDetailsTransition.sourceID(for: botID)
+    private var hidesSourceHeroElements: Bool {
+        detailsHero?.hidesSourceElements(for: botID, reduceMotion: reduceMotion) == true
     }
 
     var body: some View {
@@ -57,11 +58,23 @@ struct BotChatView: View {
                         openDetails()
                     } label: {
                         HStack(spacing: 6) {
-                            BotIcon(bot: bot, size: 22)
+                            BotIcon(bot: bot, size: BotDetailsHeroMotion.sourceAvatarSize)
+                                .onGeometryChange(for: CGRect.self) { proxy in
+                                    proxy.frame(in: .global)
+                                } action: { rect in
+                                    detailsHero?.updateSourceAvatarFrame(rect, for: bot.id)
+                                }
+                                .opacity(hidesSourceHeroElements ? 0 : 1)
                             Text(bot.name)
-                                .font(JazFont.ui(15, weight: .semibold))
+                                .font(JazFont.ui(BotDetailsHeroMotion.sourceNameFontSize, weight: .semibold))
                                 .foregroundStyle(JazTheme.ink)
                                 .lineLimit(1)
+                                .onGeometryChange(for: CGRect.self) { proxy in
+                                    proxy.frame(in: .global)
+                                } action: { rect in
+                                    detailsHero?.updateSourceNameFrame(rect, for: bot.id)
+                                }
+                                .opacity(hidesSourceHeroElements ? 0 : 1)
                         }
                         .padding(.leading, 4)
                         .padding(.trailing, 10)
@@ -70,9 +83,7 @@ struct BotChatView: View {
                     }
                     .buttonStyle(PressableButtonStyle())
                     .accessibilityLabel("\(bot.name) details")
-                    .matchedTransitionSource(id: detailsTransitionSourceID, in: detailsTransition) { source in
-                        source.clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    }
+                    .accessibilityFocused($headerAccessibilityFocused)
                 }
             }
         }
@@ -81,20 +92,18 @@ struct BotChatView: View {
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
         }
-        .sheet(isPresented: $showingDetails, onDismiss: {
-            detailsFocusesName = false
+        .sheet(isPresented: $showingFallbackDetails, onDismiss: {
+            fallbackDetailsFocusesName = false
         }) {
-            BotDetailsView(botID: botID, focusesName: detailsFocusesName)
-                .botDetailsTransition(
-                    sourceID: detailsTransitionSourceID,
-                    in: detailsTransition,
-                    reduceMotion: reduceMotion
-                )
+            BotDetailsView(botID: botID, focusesName: fallbackDetailsFocusesName)
         }
         .voiceMode(isPresented: $voiceMode, sessionID: botID, bot: bot)
         .task(id: botID) {
-            showingDetails = false
-            detailsFocusesName = false
+            showingFallbackDetails = false
+            fallbackDetailsFocusesName = false
+            if let presented = detailsHero?.presentedBotID, presented != botID {
+                detailsHero?.dismissImmediately()
+            }
             nearBottom = true
             scrollPosition = ScrollPosition(idType: String.self)
             scrollPolicy.reset()
@@ -126,7 +135,15 @@ struct BotChatView: View {
         .onChange(of: navigation.voiceRequestVersion) { _, _ in
             consumePendingVoice()
         }
+        .onChange(of: detailsHero?.focusReturnVersion) { _, _ in
+            guard detailsHero?.focusReturnBotID == botID else { return }
+            headerAccessibilityFocused = true
+            UIAccessibility.post(notification: .screenChanged, argument: nil)
+        }
         .onDisappear {
+            if detailsHero?.presentedBotID == botID {
+                detailsHero?.dismissImmediately()
+            }
             streams.disconnectEvents(for: botID)
         }
     }
@@ -229,8 +246,19 @@ struct BotChatView: View {
     }
 
     private func openDetails(focusingName: Bool = false) {
-        detailsFocusesName = focusingName
-        showingDetails = true
+        if !focusingName {
+            dismissKeyboard()
+        }
+        if let detailsHero {
+            detailsHero.present(
+                botID: botID,
+                focusesName: focusingName,
+                reduceMotion: reduceMotion
+            )
+        } else {
+            fallbackDetailsFocusesName = focusingName
+            showingFallbackDetails = true
+        }
     }
 
     /// Older backends can return a page of private work. Read back until
@@ -258,46 +286,5 @@ struct BotChatView: View {
 
     private func dismissKeyboard() {
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-    }
-}
-
-nonisolated enum BotDetailsTransition {
-    static func sourceID(for botID: String) -> String {
-        "bot-details:\(botID)"
-    }
-
-    static func usesZoom(reduceMotion: Bool) -> Bool {
-        !reduceMotion
-    }
-}
-
-private struct BotDetailsZoomTransitionModifier: ViewModifier {
-    let sourceID: String
-    let namespace: Namespace.ID
-    let reduceMotion: Bool
-
-    func body(content: Content) -> some View {
-        if BotDetailsTransition.usesZoom(reduceMotion: reduceMotion) {
-            content
-                .navigationTransition(.zoom(sourceID: sourceID, in: namespace))
-        } else {
-            content
-        }
-    }
-}
-
-private extension View {
-    func botDetailsTransition(
-        sourceID: String,
-        in namespace: Namespace.ID,
-        reduceMotion: Bool
-    ) -> some View {
-        modifier(
-            BotDetailsZoomTransitionModifier(
-                sourceID: sourceID,
-                namespace: namespace,
-                reduceMotion: reduceMotion
-            )
-        )
     }
 }
