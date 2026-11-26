@@ -15,7 +15,7 @@ final class BotDetailsHeroTransitionTests: XCTestCase {
         name: CGRect(x: 28, y: 196, width: 334, height: 44)
     )
 
-    func testHeroScalesAndCoordinateConversionMatchTopBarAndDetailsSizes() {
+    func testHeroScalesCoordinateConversionAndLongNameWidthInterpolation() {
         XCTAssertEqual(BotDetailsHeroMotion.avatarCollapsedScale(destinationSize: 64), 22.0 / 64.0, accuracy: 0.0001)
         XCTAssertEqual(BotDetailsHeroMotion.avatarCollapsedScale(destinationSize: 72), 22.0 / 72.0, accuracy: 0.0001)
         XCTAssertEqual(BotDetailsHeroMotion.nameCollapsedScale, 15.0 / 22.0, accuracy: 0.0001)
@@ -26,6 +26,24 @@ final class BotDetailsHeroTransitionTests: XCTestCase {
         let local = BotDetailsHeroMotion.localRect(from: global, in: container)
         XCTAssertEqual(local, CGRect(x: 200, y: 66, width: 22, height: 22))
 
+        // Long truncated top-bar name stays bounded inside the pill at expansion 0
+        // and expands into the full Bot Details header width at expansion 1.
+        let collapsedMax = BotDetailsHeroMotion.interpolatedNameMaxWidth(
+            sourceWidth: 140,
+            destinationWidth: 358,
+            containerWidth: 390,
+            expansion: 0
+        )
+        let expandedMax = BotDetailsHeroMotion.interpolatedNameMaxWidth(
+            sourceWidth: 140,
+            destinationWidth: 358,
+            containerWidth: 390,
+            expansion: 1
+        )
+        XCTAssertEqual(collapsedMax * BotDetailsHeroMotion.nameCollapsedScale, 142, accuracy: 0.1)
+        XCTAssertEqual(expandedMax, 334, accuracy: 0.1)
+        XCTAssertGreaterThan(expandedMax, collapsedMax)
+
         let mid = BotDetailsHeroMotion.interpolatedCenter(
             from: sampleSource.avatar,
             to: sampleDestination.avatar,
@@ -35,7 +53,7 @@ final class BotDetailsHeroTransitionTests: XCTestCase {
         XCTAssertEqual(mid.y, (sampleSource.avatar.midY + sampleDestination.avatar.midY) / 2, accuracy: 0.001)
     }
 
-    func testCanMorphRejectsScrolledOffScreenHeaderAndReduceMotion() {
+    func testCanMorphRejectsReduceMotionNavBarOverlapAndRecycledHeader() {
         XCTAssertTrue(
             BotDetailsHeroMotion.canMorph(
                 source: sampleSource,
@@ -53,16 +71,29 @@ final class BotDetailsHeroTransitionTests: XCTestCase {
             )
         )
 
-        var scrolledOff = sampleDestination
-        scrolledOff.avatar = CGRect(x: 163, y: -90, width: 64, height: 64)
+        // Header scrolled underneath the top navigation bar must crossfade instead of morphing.
+        var behindNavBar = sampleDestination
+        behindNavBar.avatar = CGRect(x: 163, y: 60, width: 64, height: 64)
         XCTAssertFalse(
             BotDetailsHeroMotion.canMorph(
                 source: sampleSource,
-                destination: scrolledOff,
+                destination: behindNavBar,
                 containerFrame: phoneBounds,
                 reduceMotion: false
             ),
-            "Dismissing when the Bot Details header has scrolled off-screen must not fly from above the viewport"
+            "Dismissing when the avatar has scrolled behind the top bar must fall back to crossfade"
+        )
+
+        // Recycled List header cell (stale rects, unmounted) must also fall back to crossfade.
+        XCTAssertFalse(
+            BotDetailsHeroMotion.canMorph(
+                source: sampleSource,
+                destination: sampleDestination,
+                containerFrame: phoneBounds,
+                reduceMotion: false,
+                isDestinationMounted: false
+            ),
+            "Recycled off-screen List header must never trigger a phantom hero flight"
         )
 
         XCTAssertEqual(BotDetailsHeroMotion.editBadgeOpacity(expansion: 0.5), 0)
@@ -72,8 +103,8 @@ final class BotDetailsHeroTransitionTests: XCTestCase {
     func testMidFlightReversalAndImmediateDismissMaintainCleanState() async throws {
         let coordinator = BotDetailsHeroCoordinator()
         coordinator.updateHeroLayerFrame(phoneBounds)
-        coordinator.updateSourceAvatarFrame(sampleSource.avatar, for: "bot-a")
-        coordinator.updateSourceNameFrame(sampleSource.name, for: "bot-a")
+        coordinator.updateSourceFrame(sampleSource.avatar, for: "bot-a", isAvatar: true)
+        coordinator.updateSourceFrame(sampleSource.name, for: "bot-a", isAvatar: false)
 
         coordinator.present(botID: "bot-a", focusesName: false, reduceMotion: false)
         coordinator.updateDestinationAvatarFrame(sampleDestination.avatar, for: "bot-a", editableFace: false)
@@ -143,11 +174,29 @@ final class BotDetailsHeroTransitionTests: XCTestCase {
         )
     }
 
+    func testFrameZeroSourceNeverDoubleHidesBeforeHeroLayerFrameArrives() {
+        let coordinator = BotDetailsHeroCoordinator()
+        coordinator.updateSourceFrame(sampleSource.avatar, for: "bot-a", isAvatar: true)
+        coordinator.updateSourceFrame(sampleSource.name, for: "bot-a", isAvatar: false)
+
+        // Before heroLayerFrame is known, hero flight layer cannot draw yet,
+        // so source elements must stay visible instead of flashing empty.
+        coordinator.present(botID: "bot-a", focusesName: false, reduceMotion: false)
+        XCTAssertEqual(coordinator.phase, .preparing)
+        XCTAssertFalse(coordinator.showsHeroFlightLayer(reduceMotion: false))
+        XCTAssertFalse(coordinator.hidesSourceElements(for: "bot-a", reduceMotion: false))
+
+        // Once heroLayerFrame is known, hero layer and source hide flip together.
+        coordinator.updateHeroLayerFrame(phoneBounds)
+        XCTAssertTrue(coordinator.showsHeroFlightLayer(reduceMotion: false))
+        XCTAssertTrue(coordinator.hidesSourceElements(for: "bot-a", reduceMotion: false))
+    }
+
     func testCoordinatorLifecycleVisibilityInvariantsAndInteractiveDismiss() async throws {
         let coordinator = BotDetailsHeroCoordinator()
         coordinator.updateHeroLayerFrame(phoneBounds)
-        coordinator.updateSourceAvatarFrame(sampleSource.avatar, for: "bot-a")
-        coordinator.updateSourceNameFrame(sampleSource.name, for: "bot-a")
+        coordinator.updateSourceFrame(sampleSource.avatar, for: "bot-a", isAvatar: true)
+        coordinator.updateSourceFrame(sampleSource.name, for: "bot-a", isAvatar: false)
 
         XCTAssertEqual(coordinator.phase, .idle)
         XCTAssertFalse(coordinator.hidesSourceElements(for: "bot-a", reduceMotion: false))
@@ -173,7 +222,8 @@ final class BotDetailsHeroTransitionTests: XCTestCase {
         XCTAssertFalse(coordinator.showsHeroFlightLayer(reduceMotion: false), "Settled open hands off to real interactive header")
         XCTAssertFalse(coordinator.hidesDestinationElements(for: "bot-a", reduceMotion: false))
 
-        // Interactive drag activates the hero layer and reduces effective expansion.
+        // Interactive drag activates the hero layer and reduces effective expansion;
+        // dragging back past origin smoothly returns progress to 0.
         coordinator.updateInteractiveDismiss(translation: CGSize(width: 90, height: 0), axis: .leadingEdgeSwipe)
         XCTAssertTrue(coordinator.isInteractiveDismissing)
         XCTAssertEqual(willDismissCount, 1, "Starting interactive dismiss flushes edits once")
@@ -181,7 +231,11 @@ final class BotDetailsHeroTransitionTests: XCTestCase {
         XCTAssertTrue(coordinator.hidesDestinationElements(for: "bot-a", reduceMotion: false))
         XCTAssertLessThan(coordinator.effectiveExpansion, 1.0)
 
-        // Small release cancels back to .open cleanly.
+        coordinator.updateInteractiveDismiss(translation: CGSize(width: -12, height: 0), axis: .leadingEdgeSwipe)
+        XCTAssertEqual(coordinator.dragProgress, 0, "Dragging back past origin must clamp cleanly to 0")
+
+        // Small release cancels back to .open and clears activeDragAxis on settle.
+        coordinator.updateInteractiveDismiss(translation: CGSize(width: 30, height: 0), axis: .leadingEdgeSwipe)
         coordinator.endInteractiveDismiss(
             translation: CGSize(width: 30, height: 0),
             predictedEndTranslation: CGSize(width: 40, height: 0),
@@ -190,8 +244,15 @@ final class BotDetailsHeroTransitionTests: XCTestCase {
             reduceMotion: false
         )
         XCTAssertEqual(coordinator.phase, .open)
-        XCTAssertFalse(coordinator.isInteractiveDismissing)
         XCTAssertEqual(coordinator.dragProgress, 0)
+        let cancelSettled = await waitUntil(timeout: 2.0) { !coordinator.isInteractiveDismissing }
+        XCTAssertTrue(cancelSettled, "Cancel spring must clear interactive state on completion")
+
+        // Unmounting destination header (recycled List row) disables hero morph on dismiss.
+        coordinator.setDestinationHeaderMounted(false, for: "bot-a")
+        XCTAssertFalse(coordinator.canMorphActiveTransition(reduceMotion: false))
+        coordinator.setDestinationHeaderMounted(true, for: "bot-a")
+        XCTAssertTrue(coordinator.canMorphActiveTransition(reduceMotion: false))
 
         // Flick past threshold dismisses cleanly back to .idle and bumps focus return.
         coordinator.updateInteractiveDismiss(translation: CGSize(width: 140, height: 0), axis: .leadingEdgeSwipe)
@@ -213,11 +274,12 @@ final class BotDetailsHeroTransitionTests: XCTestCase {
     func testCoordinatorReduceMotionNeverShowsFlyingHeroLayer() async throws {
         let coordinator = BotDetailsHeroCoordinator()
         coordinator.updateHeroLayerFrame(phoneBounds)
-        coordinator.updateSourceAvatarFrame(sampleSource.avatar, for: "bot-a")
-        coordinator.updateSourceNameFrame(sampleSource.name, for: "bot-a")
+        coordinator.updateSourceFrame(sampleSource.avatar, for: "bot-a", isAvatar: true)
+        coordinator.updateSourceFrame(sampleSource.name, for: "bot-a", isAvatar: false)
 
         coordinator.present(botID: "bot-a", focusesName: true, reduceMotion: true)
         XCTAssertFalse(coordinator.showsHeroFlightLayer(reduceMotion: true))
+        XCTAssertFalse(coordinator.hidesSourceElements(for: "bot-a", reduceMotion: true))
         XCTAssertFalse(coordinator.hidesDestinationElements(for: "bot-a", reduceMotion: true))
 
         let opened = await waitUntil(timeout: 2.0) { coordinator.phase == .open }
@@ -298,6 +360,12 @@ final class BotDetailsHeroTransitionTests: XCTestCase {
             sessions.reset()
             connection.signOut()
         }
+
+        // Persistent host measures heroLayerFrame BEFORE present() is ever called.
+        let hostMeasured = await waitUntil(timeout: 3.0) {
+            BotDetailsHeroMotion.isValidRect(coordinator.heroLayerFrame)
+        }
+        XCTAssertTrue(hostMeasured, "Host container must measure heroLayerFrame before the first tap")
 
         // Wait for BotChatView's toolbar pill to measure both avatar and name frames.
         let sourceMeasured = await waitUntil(timeout: 3.0) {

@@ -17,8 +17,6 @@ struct BotDetailsView: View {
     let botID: String
     var focusesName = false
     var heroCoordinator: BotDetailsHeroCoordinator? = nil
-    var onDismiss: (() -> Void)? = nil
-    var onImmediateDismiss: (() -> Void)? = nil
 
     @Environment(ConnectionStore.self) private var connection: ConnectionStore?
     @Environment(BotStore.self) private var bots
@@ -124,7 +122,7 @@ struct BotDetailsView: View {
                 nameFocused = false
                 dismissKeyboard()
             }
-            syncInteractiveState()
+            heroCoordinator?.setAtRoot(isInteractiveDismissRoot)
             if heroCoordinator == nil || heroCoordinator?.phase == .open {
                 applyInitialFocusIfNeeded()
             }
@@ -134,11 +132,8 @@ struct BotDetailsView: View {
                 applyInitialFocusIfNeeded()
             }
         }
-        .onChange(of: isInteractiveDismissRoot) { _, _ in
-            syncInteractiveState()
-        }
-        .onChange(of: isScrolledToTop) { _, _ in
-            syncInteractiveState()
+        .onChange(of: isInteractiveDismissRoot) { _, isAtRoot in
+            heroCoordinator?.setAtRoot(isAtRoot)
         }
         .onChange(of: headerPullDownActive) { _, active in
             if !active {
@@ -171,8 +166,8 @@ struct BotDetailsView: View {
         saveName()
         nameFocused = false
         dismissKeyboard()
-        if let onDismiss {
-            onDismiss()
+        if let heroCoordinator {
+            heroCoordinator.dismiss(reduceMotion: reduceMotion)
         } else {
             dismiss()
         }
@@ -182,20 +177,11 @@ struct BotDetailsView: View {
         saveName()
         nameFocused = false
         dismissKeyboard()
-        if let onImmediateDismiss {
-            onImmediateDismiss()
-        } else if let onDismiss {
-            onDismiss()
+        if let heroCoordinator {
+            heroCoordinator.dismissImmediately()
         } else {
             dismiss()
         }
-    }
-
-    private func syncInteractiveState() {
-        heroCoordinator?.updateInteractiveState(
-            isAtRoot: isInteractiveDismissRoot,
-            isScrolledToTop: isScrolledToTop
-        )
     }
 
     private func applyInitialFocusIfNeeded() {
@@ -204,8 +190,11 @@ struct BotDetailsView: View {
         if focusesName && canWrite {
             nameFocused = true
         } else if heroCoordinator != nil {
-            headerAccessibilityFocused = true
-            UIAccessibility.post(notification: .screenChanged, argument: nil)
+            Task { @MainActor in
+                await Task.yield()
+                headerAccessibilityFocused = true
+                UIAccessibility.post(notification: .screenChanged, argument: nil)
+            }
         }
     }
 
@@ -368,6 +357,12 @@ struct BotDetailsView: View {
             .frame(maxWidth: .infinity)
             .contentShape(Rectangle())
             .simultaneousGesture(headerPullDownGesture)
+            .onAppear {
+                heroCoordinator?.setDestinationHeaderMounted(true, for: bot.id)
+            }
+            .onDisappear {
+                heroCoordinator?.setDestinationHeaderMounted(false, for: bot.id)
+            }
             .listRowBackground(Color.clear)
             .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
         }
@@ -379,13 +374,13 @@ struct BotDetailsView: View {
                 active = true
             }
             .onChanged { value in
-                guard let heroCoordinator,
-                      isInteractiveDismissRoot,
-                      isScrolledToTop,
-                      value.translation.height > 0,
-                      heroCoordinator.activeDragAxis == .pullDown ||
-                        value.translation.height > abs(value.translation.width) * 1.25
-                else { return }
+                guard let heroCoordinator, isInteractiveDismissRoot else { return }
+                if heroCoordinator.activeDragAxis != .pullDown {
+                    guard isScrolledToTop,
+                          value.translation.height > 0,
+                          value.translation.height > abs(value.translation.width) * 1.25
+                    else { return }
+                }
                 heroCoordinator.updateInteractiveDismiss(translation: value.translation, axis: .pullDown)
             }
             .onEnded { value in

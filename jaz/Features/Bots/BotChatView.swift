@@ -62,7 +62,7 @@ struct BotChatView: View {
                                 .onGeometryChange(for: CGRect.self) { proxy in
                                     proxy.frame(in: .global)
                                 } action: { rect in
-                                    detailsHero?.updateSourceAvatarFrame(rect, for: bot.id)
+                                    detailsHero?.updateSourceFrame(rect, for: bot.id, isAvatar: true)
                                 }
                                 .opacity(hidesSourceHeroElements ? 0 : 1)
                             Text(bot.name)
@@ -72,7 +72,7 @@ struct BotChatView: View {
                                 .onGeometryChange(for: CGRect.self) { proxy in
                                     proxy.frame(in: .global)
                                 } action: { rect in
-                                    detailsHero?.updateSourceNameFrame(rect, for: bot.id)
+                                    detailsHero?.updateSourceFrame(rect, for: bot.id, isAvatar: false)
                                 }
                                 .opacity(hidesSourceHeroElements ? 0 : 1)
                         }
@@ -137,8 +137,11 @@ struct BotChatView: View {
         }
         .onChange(of: detailsHero?.focusReturnVersion) { _, _ in
             guard detailsHero?.focusReturnBotID == botID else { return }
-            headerAccessibilityFocused = true
-            UIAccessibility.post(notification: .screenChanged, argument: nil)
+            Task { @MainActor in
+                await Task.yield()
+                headerAccessibilityFocused = true
+                UIAccessibility.post(notification: .screenChanged, argument: nil)
+            }
         }
         .onDisappear {
             if detailsHero?.presentedBotID == botID {
