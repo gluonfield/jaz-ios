@@ -5,6 +5,16 @@ import UIKit
 /// SVGs and data URIs all load through `TranscriptImageStore` with downsampling,
 /// in-flight deduplication, native loading feedback and tap-to-retry.
 struct MarkdownImageBlock: View {
+    private struct ExternalOpenAction {
+        var menuTitle: String
+        var menuIcon: String
+        var fallbackTitle: String
+        var fallbackDetail: String
+        var fallbackIcon: String
+        var accessibilityLabel: String
+        var perform: () -> Void
+    }
+
     @State private var showingImage = false
     @Environment(\.transcriptSessionID) private var sessionID
     @Environment(\.markdownFilePath) private var documentPath
@@ -78,6 +88,32 @@ struct MarkdownImageBlock: View {
         return nil
     }
 
+    private var openAction: ExternalOpenAction? {
+        if let previewURL {
+            return ExternalOpenAction(
+                menuTitle: "Open link",
+                menuIcon: "safari",
+                fallbackTitle: "Open image",
+                fallbackDetail: previewURL.absoluteString,
+                fallbackIcon: "photo",
+                accessibilityLabel: accessibilityLabel,
+                perform: { onOpenWebURL(previewURL) }
+            )
+        }
+        if let fileReference {
+            return ExternalOpenAction(
+                menuTitle: "Open file",
+                menuIcon: "doc.text.magnifyingglass",
+                fallbackTitle: "Open image reference",
+                fallbackDetail: fileReference.display,
+                fallbackIcon: "doc.text.magnifyingglass",
+                accessibilityLabel: "Open \(fileReference.display)",
+                perform: { onOpenFileReference(fileReference) }
+            )
+        }
+        return nil
+    }
+
     private var caption: String? {
         if let title, !title.isEmpty { return title }
         if !alt.isEmpty { return alt }
@@ -109,17 +145,9 @@ struct MarkdownImageBlock: View {
                         }
                         .buttonStyle(.plain)
                         .contextMenu {
-                            if let previewURL {
-                                Button {
-                                    onOpenWebURL(previewURL)
-                                } label: {
-                                    Label("Open link", systemImage: "safari")
-                                }
-                            } else if let fileReference {
-                                Button {
-                                    onOpenFileReference(fileReference)
-                                } label: {
-                                    Label("Open file", systemImage: "doc.text.magnifyingglass")
+                            if let openAction {
+                                Button(action: openAction.perform) {
+                                    Label(openAction.menuTitle, systemImage: openAction.menuIcon)
                                 }
                             }
                         }
@@ -135,7 +163,7 @@ struct MarkdownImageBlock: View {
                         source: storedSource,
                         name: viewerName
                     )
-                    TranscriptImageViewer(images: [image], selection: image.id)
+                    TranscriptImageViewer(images: [image], selection: image.id, store: imageStore)
                 }
             } else {
                 fallbackRow
@@ -203,16 +231,15 @@ struct MarkdownImageBlock: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(PressableButtonStyle())
-            .accessibilityLabel(retryAccessibilityLabel)
+            .accessibilityLabel(failedAccessibilityLabel)
+            .accessibilityHint("Retries loading the image")
             .accessibilityIdentifier("markdown-image-retry")
 
-            if let fileReference {
+            if let openAction {
                 Rectangle()
                     .fill(JazTheme.border)
                     .frame(width: 0.5, height: 28)
-                Button {
-                    onOpenFileReference(fileReference)
-                } label: {
+                Button(action: openAction.perform) {
                     Text("Open")
                         .font(JazFont.ui(12, weight: .medium))
                         .foregroundStyle(JazTheme.ink2)
@@ -221,23 +248,7 @@ struct MarkdownImageBlock: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(PressableButtonStyle())
-                .accessibilityLabel("Open \(fileReference.display)")
-            } else if let previewURL {
-                Rectangle()
-                    .fill(JazTheme.border)
-                    .frame(width: 0.5, height: 28)
-                Button {
-                    onOpenWebURL(previewURL)
-                } label: {
-                    Text("Open")
-                        .font(JazFont.ui(12, weight: .medium))
-                        .foregroundStyle(JazTheme.ink2)
-                        .padding(.horizontal, 12)
-                        .frame(minHeight: 52)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(PressableButtonStyle())
-                .accessibilityLabel(accessibilityLabel)
+                .accessibilityLabel(openAction.accessibilityLabel)
             }
         }
         .background(
@@ -252,22 +263,16 @@ struct MarkdownImageBlock: View {
 
     @ViewBuilder
     private var fallbackRow: some View {
-        if let fileReference {
-            Button {
-                onOpenFileReference(fileReference)
-            } label: {
-                fallbackContent(title: "Open image reference", detail: fileReference.display, icon: "doc.text.magnifyingglass")
+        if let openAction {
+            Button(action: openAction.perform) {
+                fallbackContent(
+                    title: openAction.fallbackTitle,
+                    detail: openAction.fallbackDetail,
+                    icon: openAction.fallbackIcon
+                )
             }
             .buttonStyle(PressableButtonStyle())
-            .accessibilityLabel("Open \(fileReference.display)")
-        } else if let previewURL {
-            Button {
-                onOpenWebURL(previewURL)
-            } label: {
-                fallbackContent(title: "Open image", detail: previewURL.absoluteString, icon: "photo")
-            }
-            .buttonStyle(PressableButtonStyle())
-            .accessibilityLabel(accessibilityLabel)
+            .accessibilityLabel(openAction.accessibilityLabel)
         } else {
             fallbackContent(title: "Image unavailable", detail: source, icon: "photo")
         }
@@ -315,11 +320,11 @@ struct MarkdownImageBlock: View {
         return "Loading image"
     }
 
-    private var retryAccessibilityLabel: String {
+    private var failedAccessibilityLabel: String {
         if let caption {
-            return "Couldn't load image, \(caption). Tap to retry"
+            return "Couldn't load image, \(caption)"
         }
-        return "Couldn't load image. Tap to retry"
+        return "Couldn't load image"
     }
 
     private var accessibilityLabel: String {

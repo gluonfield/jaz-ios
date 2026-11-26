@@ -183,6 +183,7 @@ private struct ImageViewerSelection: Identifiable {
 struct TranscriptImageViewer: View {
     var images: [TranscriptViewerImage]
     @State var selection: String
+    var store: TranscriptImageStore = .shared
 
     @Environment(\.dismiss) private var dismiss
     @State private var loaded: [String: UIImage] = [:]
@@ -201,6 +202,7 @@ struct TranscriptImageViewer: View {
                     ZoomableTranscriptImage(
                         source: item.source,
                         selected: item.id == selection,
+                        store: store,
                         onLoad: { loaded[item.id] = $0 },
                         onZoomChange: { isZoomed in
                             if item.id == selection {
@@ -288,17 +290,19 @@ private struct ZoomableTranscriptImage: View {
 
     var source: TranscriptImageSource
     var selected: Bool
+    var store: TranscriptImageStore
     var onLoad: (UIImage) -> Void
     var onZoomChange: (Bool) -> Void
 
     @State private var image: UIImage?
+    @State private var loadedSource: TranscriptImageSource?
     @State private var failed = false
     @State private var retryAttempt = 0
 
     private var previewImage: UIImage? {
-        TranscriptImageStore.shared.cachedImage(for: source, tier: .full)
-            ?? TranscriptImageStore.shared.cachedImage(for: source, tier: .inline)
-            ?? TranscriptImageStore.shared.cachedImage(for: source, tier: .thumbnail)
+        store.cachedImage(for: source, tier: .full)
+            ?? store.cachedImage(for: source, tier: .inline)
+            ?? store.cachedImage(for: source, tier: .thumbnail)
     }
 
     private struct ViewerLoadKey: Hashable {
@@ -308,11 +312,13 @@ private struct ZoomableTranscriptImage: View {
 
     var body: some View {
         ZStack {
-            if let image {
+            if let image, loadedSource == source {
                 ZoomableImageScrollView(image: image, selected: selected, onZoomChange: onZoomChange)
             } else if failed {
                 Button {
-                    TranscriptImageStore.shared.invalidate(source: source)
+                    store.invalidateCached(source: source)
+                    image = nil
+                    loadedSource = nil
                     failed = false
                     retryAttempt += 1
                 } label: {
@@ -329,6 +335,8 @@ private struct ZoomableTranscriptImage: View {
                     .padding(20)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Couldn't load image")
+                .accessibilityHint("Retries loading the image")
             } else if let preview = previewImage {
                 Image(uiImage: preview)
                     .resizable()
@@ -345,13 +353,18 @@ private struct ZoomableTranscriptImage: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task(id: ViewerLoadKey(source: source, retryAttempt: retryAttempt)) {
-            if let cached = TranscriptImageStore.shared.cachedImage(for: source, tier: .full) {
+            if loadedSource != source {
+                image = nil
+                failed = false
+            }
+            if let cached = store.cachedImage(for: source, tier: .full) {
                 image = cached
+                loadedSource = source
                 failed = false
                 onLoad(cached)
                 return
             }
-            let loaded = await TranscriptImageStore.shared.image(
+            let loaded = await store.image(
                 for: source,
                 tier: .full,
                 repository: connection.repository
@@ -361,9 +374,12 @@ private struct ZoomableTranscriptImage: View {
             }
             if let loaded {
                 image = loaded
+                loadedSource = source
                 failed = false
                 onLoad(loaded)
             } else {
+                image = nil
+                loadedSource = nil
                 failed = true
             }
         }

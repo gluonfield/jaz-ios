@@ -425,6 +425,65 @@ final class InlineImageLoadingTests: XCTestCase {
         XCTAssertEqual(callCount, 2)
     }
 
+    func testCancelledCallerDoesNotAbortSharedInFlightLoadAndCorruptBytesDoNotStick() async throws {
+        let validPNG = makePNG(color: .systemMint, size: CGSize(width: 100, height: 80))
+        var gate: CheckedContinuation<Void, Never>?
+        var requestCount = 0
+
+        StubBackendURLProtocol.handler = { request in
+            guard request.url?.path == "/v1/sessions/s-shared/file" else {
+                return (200, Data("{}".utf8))
+            }
+            requestCount += 1
+            if requestCount == 1 {
+                await withCheckedContinuation { gate = $0 }
+                return (200, validPNG)
+            }
+            if requestCount == 2 {
+                // Corrupt 200 payload (HTML error page instead of image bytes).
+                return (200, Data("<html>bad gateway</html>".utf8))
+            }
+            return (200, validPNG)
+        }
+
+        let sharedSource = TranscriptImageSource.sessionFile(sessionID: "s-shared", path: "/workspace/shared.png")
+        let cancelledCaller = Task { @MainActor in
+            await self.store.image(for: sharedSource, tier: .inline, repository: self.connection.repository)
+        }
+        let started = await waitUntil { gate != nil }
+        XCTAssertTrue(started)
+
+        let survivingCaller = Task { @MainActor in
+            await self.store.image(for: sharedSource, tier: .inline, repository: self.connection.repository)
+        }
+        // Cancelling the first waiter must not cancel the shared in-flight request for the second waiter.
+        cancelledCaller.cancel()
+        gate?.resume()
+        gate = nil
+
+        let survivingImage = await survivingCaller.value
+        XCTAssertNotNil(survivingImage, "Cancelling one waiter must not abort a shared in-flight image load")
+        XCTAssertEqual(requestCount, 1)
+
+        // Corrupt 200 bytes must fail cleanly AND be evicted so a subsequent retry fetches fresh bytes.
+        let corruptSource = TranscriptImageSource.sessionFile(sessionID: "s-shared", path: "/workspace/corrupt.png")
+        let failed = await store.image(for: corruptSource, tier: .inline, repository: connection.repository)
+        XCTAssertNil(failed)
+        let recovered = await store.image(for: corruptSource, tier: .inline, repository: connection.repository)
+        XCTAssertNotNil(recovered, "Undecodable bytes must not stick in cache and block subsequent recovery")
+        XCTAssertEqual(requestCount, 3)
+    }
+
+    func testSameOriginWebImageRequiresConnectionWhileThirdPartyDoesNot() throws {
+        let sameOrigin = try XCTUnwrap(URL(string: "\(connection.baseURL)/v1/sessions/s1/file?path=a.png&raw=1"))
+        let thirdParty = try XCTUnwrap(URL(string: "https://cdn.example.invalid/a.png"))
+
+        XCTAssertTrue(TranscriptImageSource.webImage(sameOrigin).requiresConnection(baseURL: connection.baseURL))
+        XCTAssertFalse(TranscriptImageSource.webImage(thirdParty).requiresConnection(baseURL: connection.baseURL))
+        XCTAssertFalse(TranscriptImageSource.dataURI("data:image/png;base64,AA==").requiresConnection(baseURL: connection.baseURL))
+        XCTAssertFalse(TranscriptImageSource.webSVG("data:image/svg+xml,<svg/>").requiresConnection(baseURL: connection.baseURL))
+    }
+
     private func makePNG(color: UIColor, size: CGSize) -> Data {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1

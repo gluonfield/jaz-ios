@@ -50,6 +50,19 @@ nonisolated enum TranscriptImageSource: Hashable, Sendable {
         }
         return nil
     }
+
+    /// True when loading this source depends on the paired backend's auth/repository
+    /// (attachments, session files, or same-origin backend image URLs).
+    func requiresConnection(baseURL: String) -> Bool {
+        switch self {
+        case .attachment, .sessionFile:
+            true
+        case let .webImage(url):
+            !baseURL.isEmpty && APIClient.sameOriginPath(for: url, baseURL: baseURL) != nil
+        case .webSVG, .dataURI:
+            false
+        }
+    }
 }
 
 struct TranscriptViewerImage: Identifiable {
@@ -68,6 +81,58 @@ nonisolated enum TranscriptImageTier: Int, CaseIterable, Sendable {
     case full = 2_400
 }
 
+/// Deduplicates in-flight `@MainActor` async loads by key using unstructured
+/// tasks so cancelling one caller never aborts a shared load for another waiter,
+/// failed tasks always clean up via `defer`, and invalidated tasks cannot commit
+/// stale results.
+@MainActor
+private final class MainActorCoalescer<Value: Sendable> {
+    private struct Entry {
+        var token: UUID
+        var task: Task<Value?, Never>
+    }
+
+    private var entries: [String: Entry] = [:]
+
+    func hasActiveLoad(for key: String) -> Bool {
+        entries[key] != nil
+    }
+
+    func run(
+        key: String,
+        operation: @escaping @MainActor () async -> Value?,
+        onSuccess: @escaping @MainActor (Value) -> Void
+    ) async -> Value? {
+        if let existing = entries[key] {
+            return await existing.task.value
+        }
+        let token = UUID()
+        let task = Task<Value?, Never> { [weak self] in
+            defer {
+                if let self, self.entries[key]?.token == token {
+                    self.entries.removeValue(forKey: key)
+                }
+            }
+            let value = await operation()
+            guard let self, self.entries[key]?.token == token else {
+                return nil
+            }
+            if let value {
+                onSuccess(value)
+            }
+            return value
+        }
+        entries[key] = Entry(token: token, task: task)
+        return await task.value
+    }
+
+    func invalidate(key: String) {
+        if let entry = entries.removeValue(forKey: key) {
+            entry.task.cancel()
+        }
+    }
+}
+
 /// Fetches transcript images once (authenticating backend files and same-origin
 /// URLs, caching third-party web images separately) and keeps downsampled
 /// bitmaps, so multi-megabyte photos never decode at full size and SwiftUI
@@ -76,21 +141,16 @@ nonisolated enum TranscriptImageTier: Int, CaseIterable, Sendable {
 final class TranscriptImageStore {
     static let shared = TranscriptImageStore()
 
-    private struct InFlightLoad<Value: Sendable> {
-        var token: UUID
-        var task: Task<Value, Never>
-    }
-
     private let images = NSCache<NSString, UIImage>()
     private let bytes = NSCache<NSString, NSData>()
     private let webSession: URLSession
-    private var loads: [String: InFlightLoad<Data?>] = [:]
-    private var inFlightImages: [String: InFlightLoad<UIImage?>] = [:]
+    private let dataLoads = MainActorCoalescer<Data>()
+    private let imageLoads = MainActorCoalescer<UIImage>()
     private var fileKeys: [String: Set<String>] = [:]
 
     init(webSession: URLSession? = nil) {
-        images.totalCostLimit = 96 * 1_024 * 1_024
-        bytes.totalCostLimit = 64 * 1_024 * 1_024
+        images.totalCostLimit = 64 * 1_024 * 1_024
+        bytes.totalCostLimit = 32 * 1_024 * 1_024
         self.webSession = webSession ?? Self.makeDefaultWebSession()
     }
 
@@ -113,15 +173,18 @@ final class TranscriptImageStore {
         seed(upload.data, for: .attachment(sessionID: sessionID, attachmentID: attachmentID))
     }
 
-    /// Clears cached bytes, decoded bitmaps and any in-flight tasks for one
-    /// source so an explicit user retry always performs a fresh fetch.
-    func invalidate(source: TranscriptImageSource) {
-        evict(sourceKey: source.key)
+    /// Evicts cached bytes and decoded bitmaps for one source without aborting
+    /// an active retry started by another view showing the same image.
+    func invalidateCached(source: TranscriptImageSource) {
+        bytes.removeObject(forKey: source.key as NSString)
+        for tier in TranscriptImageTier.allCases {
+            images.removeObject(forKey: imageKey(source, tier))
+        }
     }
 
     func forgetSessionFiles(sessionID: String) {
         for key in fileKeys.removeValue(forKey: sessionID) ?? [] {
-            evict(sourceKey: key)
+            evictAndCancel(sourceKey: key)
         }
     }
 
@@ -136,48 +199,37 @@ final class TranscriptImageStore {
         if source.requiresRepository,
            repository == nil,
            bytes.object(forKey: source.key as NSString) == nil,
-           loads[source.key] == nil {
+           !dataLoads.hasActiveLoad(for: source.key) {
             return nil
-        }
-
-        let cacheKey = imageKeyString(source, tier)
-        if let existing = inFlightImages[cacheKey] {
-            return await existing.task.value
         }
 
         if let sessionID = source.sessionFileSessionID {
             fileKeys[sessionID, default: []].insert(source.key)
         }
 
-        let token = UUID()
-        let task = Task<UIImage?, Never> { [weak self] in
+        let cacheKey = imageKeyString(source, tier)
+        return await imageLoads.run(key: cacheKey) { [weak self] in
             guard let self else { return nil }
-            let image = await self.draw(source, maxPixelSize: tier.rawValue, repository: repository)
-            guard self.inFlightImages[cacheKey]?.token == token else {
-                return image
+            let rendered = await self.draw(source, maxPixelSize: tier.rawValue, repository: repository)
+            if rendered == nil && !Task.isCancelled {
+                // Never leave undecodable/corrupt bytes cached for subsequent retries.
+                self.bytes.removeObject(forKey: source.key as NSString)
             }
-            self.inFlightImages.removeValue(forKey: cacheKey)
-            if let image {
-                let cost = Int(image.size.width * image.size.height * image.scale * image.scale * 4)
-                self.images.setObject(image, forKey: cacheKey as NSString, cost: cost)
-            }
-            return image
+            return rendered
+        } onSuccess: { [weak self] image in
+            guard let self else { return }
+            let cost = Int(image.size.width * image.size.height * image.scale * image.scale * 4)
+            self.images.setObject(image, forKey: cacheKey as NSString, cost: cost)
         }
-        inFlightImages[cacheKey] = InFlightLoad(token: token, task: task)
-        return await task.value
     }
 
-    private func evict(sourceKey: String) {
+    private func evictAndCancel(sourceKey: String) {
         bytes.removeObject(forKey: sourceKey as NSString)
-        if let load = loads.removeValue(forKey: sourceKey) {
-            load.task.cancel()
-        }
+        dataLoads.invalidate(key: sourceKey)
         for tier in TranscriptImageTier.allCases {
             let key = "\(sourceKey)@\(tier.rawValue)"
             images.removeObject(forKey: key as NSString)
-            if let imageLoad = inFlightImages.removeValue(forKey: key) {
-                imageLoad.task.cancel()
-            }
+            imageLoads.invalidate(key: key)
         }
     }
 
@@ -190,10 +242,7 @@ final class TranscriptImageStore {
                 Self.decodeDataURI(uri)
             }.value
         }
-        if let existing = loads[source.key] {
-            return await existing.task.value
-        }
-        if source.requiresRepository, repository == nil {
+        if source.requiresRepository, repository == nil, !dataLoads.hasActiveLoad(for: source.key) {
             return nil
         }
         if let sessionID = source.sessionFileSessionID {
@@ -201,9 +250,8 @@ final class TranscriptImageStore {
         }
 
         let key = source.key
-        let token = UUID()
         let webSession = self.webSession
-        let task = Task<Data?, Never> { [weak self] in
+        return await dataLoads.run(key: key) {
             let fetched: Data?
             switch source {
             case let .attachment(sessionID, attachmentID):
@@ -219,20 +267,15 @@ final class TranscriptImageStore {
             case .webSVG, .dataURI:
                 fetched = nil
             }
-            guard let self, self.loads[key]?.token == token else {
-                return fetched
-            }
-            self.loads.removeValue(forKey: key)
-            if let fetched, !fetched.isEmpty {
-                self.bytes.setObject(fetched as NSData, forKey: key as NSString, cost: fetched.count)
-                if let sessionID = source.sessionFileSessionID {
-                    self.fileKeys[sessionID, default: []].insert(key)
-                }
-            }
+            guard let fetched, !fetched.isEmpty else { return nil }
             return fetched
+        } onSuccess: { [weak self] fetched in
+            guard let self else { return }
+            self.bytes.setObject(fetched as NSData, forKey: key as NSString, cost: fetched.count)
+            if let sessionID = source.sessionFileSessionID {
+                self.fileKeys[sessionID, default: []].insert(key)
+            }
         }
-        loads[key] = InFlightLoad(token: token, task: task)
-        return await task.value
     }
 
     private func imageKey(_ source: TranscriptImageSource, _ tier: TranscriptImageTier) -> NSString {
@@ -273,8 +316,8 @@ final class TranscriptImageStore {
     private static func makeDefaultWebSession() -> URLSession {
         let configuration = URLSessionConfiguration.default
         configuration.urlCache = URLCache(
-            memoryCapacity: 24 * 1_024 * 1_024,
-            diskCapacity: 100 * 1_024 * 1_024
+            memoryCapacity: 8 * 1_024 * 1_024,
+            diskCapacity: 64 * 1_024 * 1_024
         )
         configuration.requestCachePolicy = .returnCacheDataElseLoad
         configuration.httpMaximumConnectionsPerHost = 12
@@ -373,260 +416,31 @@ nonisolated enum TranscriptImageKind {
     private static func hasBinaryRasterHeader(_ data: Data) -> Bool {
         let bytes = Array(data.prefix(12))
         guard bytes.count >= 2 else { return false }
-        // PNG: 89 50 4E 47 0D 0A 1A 0A
         if bytes.count >= 8, bytes[0] == 0x89, bytes[1] == 0x50, bytes[2] == 0x4E, bytes[3] == 0x47 {
             return true
         }
-        // JPEG: FF D8 FF
         if bytes.count >= 3, bytes[0] == 0xFF, bytes[1] == 0xD8, bytes[2] == 0xFF {
             return true
         }
-        // GIF: GIF8
         if bytes.count >= 4, bytes[0] == 0x47, bytes[1] == 0x49, bytes[2] == 0x46, bytes[3] == 0x38 {
             return true
         }
-        // WebP: RIFF....WEBP
         if bytes.count >= 12,
            bytes[0] == 0x52, bytes[1] == 0x49, bytes[2] == 0x46, bytes[3] == 0x46,
            bytes[8] == 0x57, bytes[9] == 0x45, bytes[10] == 0x42, bytes[11] == 0x50 {
             return true
         }
-        // BMP: BM
         if bytes[0] == 0x42, bytes[1] == 0x4D {
             return true
         }
-        // TIFF: II*\0 or MM\0*
         if bytes.count >= 4,
            (bytes[0] == 0x49 && bytes[1] == 0x49 && bytes[2] == 0x2A && bytes[3] == 0x00) ||
            (bytes[0] == 0x4D && bytes[1] == 0x4D && bytes[2] == 0x00 && bytes[3] == 0x2A) {
             return true
         }
-        // HEIC/HEIF/AVIF (ISO BMFF): ....ftyp
         if bytes.count >= 8, bytes[4] == 0x66, bytes[5] == 0x74, bytes[6] == 0x79, bytes[7] == 0x70 {
             return true
         }
         return false
-    }
-}
-
-enum TranscriptImagePhase: Equatable {
-    case loading
-    case loaded(UIImage)
-    case failed
-}
-
-/// Loads one transcript image through `TranscriptImageStore` and renders each
-/// phase with tap-to-retry support. Cached bitmaps render on the first frame,
-/// and SwiftUI re-renders share any in-flight fetch/decode instead of restarting.
-struct TranscriptImageLoader<Content: View>: View {
-    @Environment(ConnectionStore.self) private var connection
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.transcriptImageRefreshGeneration) private var refreshGeneration
-
-    var source: TranscriptImageSource
-    var tier: TranscriptImageTier
-    var store: TranscriptImageStore
-    @ViewBuilder var content: (TranscriptImagePhase, @escaping () -> Void) -> Content
-
-    @State private var phase: TranscriptImagePhase
-    @State private var loadedSource: TranscriptImageSource?
-    @State private var retryAttempt = 0
-
-    init(
-        source: TranscriptImageSource,
-        tier: TranscriptImageTier = .thumbnail,
-        store: TranscriptImageStore = .shared,
-        @ViewBuilder content: @escaping (TranscriptImagePhase, @escaping () -> Void) -> Content
-    ) {
-        self.source = source
-        self.tier = tier
-        self.store = store
-        self.content = content
-        if let cached = store.cachedImage(for: source, tier: tier) {
-            _phase = State(initialValue: .loaded(cached))
-            _loadedSource = State(initialValue: source)
-        } else {
-            _phase = State(initialValue: .loading)
-            _loadedSource = State(initialValue: nil)
-        }
-    }
-
-    private struct LoadKey: Hashable {
-        var source: TranscriptImageSource
-        var tier: TranscriptImageTier
-        var baseURL: String
-        var mode: ServerMode
-        var connected: Bool
-        var checking: Bool
-        var sessionGeneration: Int
-        var retryAttempt: Int
-    }
-
-    private var loadKey: LoadKey {
-        LoadKey(
-            source: source,
-            tier: tier,
-            baseURL: connection.baseURL,
-            mode: connection.mode,
-            connected: connection.repository != nil,
-            checking: connection.status == .checking,
-            sessionGeneration: source.sessionFileSessionID != nil ? refreshGeneration : 0,
-            retryAttempt: retryAttempt
-        )
-    }
-
-    var body: some View {
-        content(phase, retry)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: phase)
-            .task(id: loadKey) {
-                if let cached = store.cachedImage(for: source, tier: tier) {
-                    phase = .loaded(cached)
-                    loadedSource = source
-                    return
-                }
-                if loadedSource != source || phase == .failed {
-                    phase = .loading
-                    loadedSource = nil
-                }
-                if source.requiresRepository && connection.repository == nil && connection.status == .checking {
-                    return
-                }
-                let image = await store.image(
-                    for: source,
-                    tier: tier,
-                    repository: connection.repository
-                )
-                guard !Task.isCancelled else {
-                    return
-                }
-                if let image {
-                    phase = .loaded(image)
-                    loadedSource = source
-                } else {
-                    phase = .failed
-                    loadedSource = nil
-                }
-            }
-    }
-
-    private func retry() {
-        store.invalidate(source: source)
-        loadedSource = nil
-        phase = .loading
-        retryAttempt += 1
-    }
-}
-
-/// Subtle, Reduce Motion aware loading shimmer surface for pending inline
-/// images and attachment tiles. Pauses automatically when inactive or when
-/// Reduce Motion is enabled.
-struct ImageLoadingPlaceholderSurface: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        JazTheme.surface
-            .overlay {
-                if !reduceMotion && scenePhase == .active {
-                    ImageSurfaceShimmer(colorScheme: colorScheme)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                }
-            }
-    }
-}
-
-private struct ImageSurfaceShimmer: View {
-    var colorScheme: ColorScheme
-
-    private var highlight: Color {
-        colorScheme == .dark
-            ? Color.white.opacity(0.06)
-            : Color.white.opacity(0.45)
-    }
-
-    var body: some View {
-        TimelineView(.animation) { timeline in
-            Canvas { context, size in
-                let cycle: TimeInterval = 1.6
-                let progress = timeline.date.timeIntervalSinceReferenceDate
-                    .truncatingRemainder(dividingBy: cycle) / cycle
-                let bandWidth = max(64, size.width * 0.55)
-                let travel = size.width + bandWidth * 2
-                let centerX = -bandWidth + CGFloat(progress) * travel
-                let start = CGPoint(x: centerX - bandWidth / 2, y: size.height * 0.25)
-                let end = CGPoint(x: centerX + bandWidth / 2, y: size.height * 0.75)
-                context.fill(
-                    Path(CGRect(origin: .zero, size: size)),
-                    with: .linearGradient(
-                        Gradient(stops: [
-                            .init(color: .clear, location: 0),
-                            .init(color: highlight, location: 0.5),
-                            .init(color: .clear, location: 1),
-                        ]),
-                        startPoint: start,
-                        endPoint: end
-                    )
-                )
-            }
-        }
-    }
-}
-
-/// A square, cropped attachment tile. The photo fills an overlay so its
-/// overflow never widens the tile's layout, hit area or accessibility frame.
-struct TranscriptImageTile: View {
-    var source: TranscriptImageSource
-    var side: CGFloat
-    var cornerRadius: CGFloat = JazTheme.radiusControl
-
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        Color.clear
-            .frame(width: side, height: side)
-            .overlay { content }
-            .clipShape(shape)
-            .overlay(TranscriptImageOutline(cornerRadius: cornerRadius))
-            .contentShape(shape)
-    }
-
-    private var content: some View {
-        TranscriptImageLoader(source: source) { phase, _ in
-            switch phase {
-            case let .loaded(image):
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFill()
-                    .transition(.opacity)
-            case .loading:
-                ImageLoadingPlaceholderSurface()
-                    .overlay {
-                        ProgressView()
-                            .controlSize(.small)
-                            .tint(JazTheme.ink3)
-                    }
-            case .failed:
-                Rectangle()
-                    .fill(JazTheme.surface)
-                    .overlay {
-                        Image(systemName: "photo.badge.exclamationmark")
-                            .font(.jazSystem(18, weight: .medium))
-                            .foregroundStyle(JazTheme.ink3)
-                    }
-            }
-        }
-    }
-}
-
-/// Hairline outline that keeps light photos separated from the background.
-struct TranscriptImageOutline: View {
-    var cornerRadius: CGFloat
-
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-            .strokeBorder((colorScheme == .dark ? Color.white : Color.black).opacity(0.1), lineWidth: 1)
     }
 }

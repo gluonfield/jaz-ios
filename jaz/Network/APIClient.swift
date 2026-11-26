@@ -318,10 +318,21 @@ final class APIClient {
         guard rawPath.hasPrefix("/"), !rawPath.hasPrefix("//"), !rawPath.hasPrefix("/\\") else {
             return nil
         }
-        if let query = target.percentEncodedQuery, !query.isEmpty {
-            return "\(rawPath)?\(query)"
+        let basePath = base.percentEncodedPath
+        let relativePath: String
+        if basePath.isEmpty || basePath == "/" {
+            relativePath = rawPath
+        } else if rawPath == basePath {
+            relativePath = "/"
+        } else if rawPath.hasPrefix(basePath + "/") {
+            relativePath = String(rawPath.dropFirst(basePath.count))
+        } else {
+            return nil
         }
-        return rawPath
+        if let query = target.percentEncodedQuery, !query.isEmpty {
+            return "\(relativePath)?\(query)"
+        }
+        return relativePath
     }
 
     private static func effectivePort(scheme: String, port: Int?) -> Int? {

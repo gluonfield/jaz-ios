@@ -14,7 +14,7 @@ final class WebImageRasterizer: NSObject, WKNavigationDelegate {
     </head><body><img alt="" referrerpolicy="no-referrer"></body></html>
     """
 
-    private var queue: Task<Void, Never>?
+    private var queue: (token: UUID, task: Task<Void, Never>)?
     private var pageLoaded = false
     private var loaded: CheckedContinuation<Bool, Never>?
     private lazy var webView: WKWebView = {
@@ -30,12 +30,19 @@ final class WebImageRasterizer: NSObject, WKNavigationDelegate {
     /// The image at `source`, a `data:` or `https:` URL, drawn `size` points
     /// large at `scale` pixels a point. `size` is handed the image's own size.
     func image(source: String, scale: CGFloat, size: @escaping (CGSize) -> CGSize) async -> UIImage? {
-        let previous = queue
+        let previous = queue?.task
+        let token = UUID()
         let job = Task { () -> UIImage? in
             await previous?.value
             return await draw(source, scale: scale, size: size)
         }
-        queue = Task { _ = await job.value }
+        let tail = Task { [weak self] in
+            _ = await job.value
+            if self?.queue?.token == token {
+                self?.queue = nil
+            }
+        }
+        queue = (token, tail)
         return await job.value
     }
 
@@ -50,11 +57,24 @@ final class WebImageRasterizer: NSObject, WKNavigationDelegate {
         }
         // Images are drawn one at a time, so one that never arrives gives up
         // its turn rather than holding every image behind it.
-        let measured = try? await webView.callAsyncJavaScript(
-            "const img = document.querySelector('img')\nimg.removeAttribute('style')\nimg.removeAttribute('src')\nimg.src = src\nawait Promise.race([img.decode(), new Promise((_, reject) => setTimeout(reject, patience))])\nreturn [img.naturalWidth, img.naturalHeight]",
-            arguments: ["src": source, "patience": 15_000],
-            contentWorld: .page
-        )
+        let measured: Any?
+        do {
+            measured = try await webView.callAsyncJavaScript(
+                "const img = document.querySelector('img')\nif (!img) return 'missing'\nimg.removeAttribute('style')\nimg.removeAttribute('src')\nimg.src = src\nawait Promise.race([img.decode(), new Promise((_, reject) => setTimeout(reject, patience))])\nreturn [img.naturalWidth, img.naturalHeight]",
+                arguments: ["src": source, "patience": 15_000],
+                contentWorld: .page
+            )
+        } catch {
+            if (error as NSError).domain == WKError.errorDomain,
+               [WKError.webContentProcessTerminated.rawValue, WKError.webViewInvalidated.rawValue].contains((error as NSError).code) {
+                pageLoaded = false
+            }
+            return nil
+        }
+        if (measured as? String) == "missing" {
+            pageLoaded = false
+            return nil
+        }
         guard let natural = measured as? [NSNumber],
               natural.count == 2,
               natural[0].doubleValue > 0,
@@ -105,7 +125,8 @@ final class WebImageRasterizer: NSObject, WKNavigationDelegate {
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        // The page went with the process; the next image loads it again.
+        // The page went with the process; wake any waiter and reload next time.
         pageLoaded = false
+        finishLoading(succeeded: false)
     }
 }
