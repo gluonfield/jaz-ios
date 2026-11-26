@@ -16,7 +16,7 @@ final class WebImageRasterizer: NSObject, WKNavigationDelegate {
 
     private var queue: Task<Void, Never>?
     private var pageLoaded = false
-    private var loaded: CheckedContinuation<Void, Never>?
+    private var loaded: CheckedContinuation<Bool, Never>?
     private lazy var webView: WKWebView = {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
@@ -41,16 +41,17 @@ final class WebImageRasterizer: NSObject, WKNavigationDelegate {
 
     private func draw(_ source: String, scale: CGFloat, size: (CGSize) -> CGSize) async -> UIImage? {
         if !pageLoaded {
-            await withCheckedContinuation { continuation in
+            let ready = await withCheckedContinuation { continuation in
                 loaded = continuation
                 webView.loadHTMLString(Self.page, baseURL: nil)
             }
+            guard ready else { return nil }
             pageLoaded = true
         }
         // Images are drawn one at a time, so one that never arrives gives up
         // its turn rather than holding every image behind it.
         let measured = try? await webView.callAsyncJavaScript(
-            "const img = document.querySelector('img')\nimg.removeAttribute('style')\nimg.src = src\nawait Promise.race([img.decode(), new Promise((_, reject) => setTimeout(reject, patience))])\nreturn [img.naturalWidth, img.naturalHeight]",
+            "const img = document.querySelector('img')\nimg.removeAttribute('style')\nimg.removeAttribute('src')\nimg.src = src\nawait Promise.race([img.decode(), new Promise((_, reject) => setTimeout(reject, patience))])\nreturn [img.naturalWidth, img.naturalHeight]",
             arguments: ["src": source, "patience": 15_000],
             contentWorld: .page
         )
@@ -86,21 +87,21 @@ final class WebImageRasterizer: NSObject, WKNavigationDelegate {
         }
     }
 
-    private func finishLoading() {
-        loaded?.resume()
+    private func finishLoading(succeeded: Bool) {
+        loaded?.resume(returning: succeeded)
         loaded = nil
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        finishLoading()
+        finishLoading(succeeded: true)
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        finishLoading()
+        finishLoading(succeeded: false)
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        finishLoading()
+        finishLoading(succeeded: false)
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {

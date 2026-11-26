@@ -30,6 +30,7 @@ protocol SessionRepository {
     func sessionFile(sessionID: String, path: String) async throws -> SessionFileRead
     func attachmentData(sessionID: String, attachmentID: String) async throws -> Data
     func sessionFileData(sessionID: String, path: String) async throws -> Data
+    func authenticatedData(for url: URL) async throws -> Data
     func previewURL(for url: URL) async throws -> URL
     func workspaceFiles(path: String) async throws -> WorkspaceFileIndex
     func skills() async throws -> [SkillInfo]
@@ -247,6 +248,13 @@ final class RemoteSessionRepository: SessionRepository {
             "/v1/sessions/\(sessionID)/file",
             queryItems: [URLQueryItem(name: "path", value: path), URLQueryItem(name: "raw", value: "1")]
         ))
+    }
+
+    func authenticatedData(for url: URL) async throws -> Data {
+        guard let relativePath = APIClient.sameOriginPath(for: url, baseURL: client.baseURL) else {
+            throw APIError.invalidURL(url.absoluteString)
+        }
+        return try await client.getData(relativePath, accept: "image/*,*/*;q=0.8")
     }
 
     func previewURL(for url: URL) async throws -> URL {

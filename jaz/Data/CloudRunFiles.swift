@@ -129,6 +129,19 @@ enum CloudRunFilePath {
         )
     }
 
+    static func extractRunFileComponents(from path: String) -> (runID: String, relpath: String)? {
+        let prefix = "/v1/runs/"
+        guard path.hasPrefix(prefix) else { return nil }
+        let remainder = path.dropFirst(prefix.count)
+        guard let marker = remainder.range(of: "/files/") else { return nil }
+        let rawRunID = String(remainder[..<marker.lowerBound])
+        let rawRelpath = String(remainder[marker.upperBound...])
+        let runID = (rawRunID.removingPercentEncoding ?? rawRunID).trimmed
+        let relpath = rawRelpath.removingPercentEncoding ?? rawRelpath
+        guard !runID.isEmpty, !relpath.isEmpty else { return nil }
+        return (runID, relpath)
+    }
+
     private static func extractRunFileRelpath(from path: String, runID: String?) -> String? {
         guard let runID, !runID.isEmpty else { return nil }
         let escapedRunID = runID.addingPercentEncoding(withAllowedCharacters: segmentAllowed) ?? runID
@@ -262,20 +275,35 @@ extension CloudSessionRepository {
         try await fetchCloudRunFileData(sessionID: sessionID, path: path).data
     }
 
+    func authenticatedData(for url: URL) async throws -> Data {
+        guard let relativePath = APIClient.sameOriginPath(for: url, baseURL: client.baseURL) else {
+            throw APIError.invalidURL(url.absoluteString)
+        }
+        let pathOnly = relativePath.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? relativePath
+        if let components = CloudRunFilePath.extractRunFileComponents(from: pathOnly) {
+            let cleanRelpath = try CloudRunFilePath.normalizeRelpath(components.relpath, runID: components.runID)
+            return try await fetchCloudRunFileBytesWithTicketRetry(runID: components.runID, relpath: cleanRelpath)
+        }
+        return try await fetchAuthenticatedBytes(path: relativePath)
+    }
+
     private func fetchCloudRunFileData(sessionID: String, path: String) async throws -> (data: Data, relpath: String) {
         let runID = await resolveRunID(for: sessionID)
         let cleanRelpath = try CloudRunFilePath.normalizeRelpath(path, runID: runID)
+        let data = try await fetchCloudRunFileBytesWithTicketRetry(runID: runID, relpath: cleanRelpath)
+        return (data, cleanRelpath)
+    }
+
+    private func fetchCloudRunFileBytesWithTicketRetry(runID: String, relpath: String) async throws -> Data {
         let ticket = await ensureFreshResourceTicket()
         do {
-            let data = try await fetchRunFileBytes(runID: runID, relpath: cleanRelpath, ticket: ticket)
-            return (data, cleanRelpath)
+            return try await fetchRunFileBytes(runID: runID, relpath: relpath, ticket: ticket)
         } catch let APIError.http(status, _) where status == 401 {
-            let refreshed = await refreshResourceTicket()
+            let refreshed = await refreshResourceTicket(replacing: ticket)
             guard refreshed != ticket else {
                 throw APIError.http(status: 401, message: "File preview authorization expired.")
             }
-            let data = try await fetchRunFileBytes(runID: runID, relpath: cleanRelpath, ticket: refreshed)
-            return (data, cleanRelpath)
+            return try await fetchRunFileBytes(runID: runID, relpath: relpath, ticket: refreshed)
         }
     }
 
@@ -287,6 +315,10 @@ extension CloudSessionRepository {
         } else {
             path = basePath
         }
+        return try await fetchAuthenticatedBytes(path: path)
+    }
+
+    private func fetchAuthenticatedBytes(path: String) async throws -> Data {
         let request = try client.makeRequest(path: path, method: "GET", accept: "*/*")
         let (data, response) = try await client.session.data(for: request, delegate: BackendRedirectDelegate.shared)
         guard let http = response as? HTTPURLResponse else {

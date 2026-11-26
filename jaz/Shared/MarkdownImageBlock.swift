@@ -1,8 +1,9 @@
 import SwiftUI
 import UIKit
 
-/// A markdown image: a file in the thread or an SVG drawn through the image
-/// store, any other web picture loaded as it is, with its caption under it.
+/// A markdown image: thread files, same-origin and third-party web pictures,
+/// SVGs and data URIs all load through `TranscriptImageStore` with downsampling,
+/// in-flight deduplication, native loading feedback and tap-to-retry.
 struct MarkdownImageBlock: View {
     @State private var showingImage = false
     @Environment(\.transcriptSessionID) private var sessionID
@@ -13,11 +14,16 @@ struct MarkdownImageBlock: View {
     var title: String?
     var fontSize: CGFloat
     var findHighlight: TextFindHighlight?
+    var imageStore: TranscriptImageStore = .shared
     var onOpenFileReference: (FileReference) -> Void
     var onOpenWebURL: (URL) -> Void
 
+    private var trimmedSource: String {
+        source.trimmed
+    }
+
     private var url: URL? {
-        URL(string: source)
+        URL(string: trimmedSource)
     }
 
     private var previewURL: URL? {
@@ -29,8 +35,11 @@ struct MarkdownImageBlock: View {
     }
 
     private var fileReference: FileReference? {
-        let trimmed = source.trimmed
-        guard previewURL == nil, !trimmed.isEmpty else { return nil }
+        let trimmed = trimmedSource
+        guard previewURL == nil,
+              !trimmed.isEmpty,
+              !trimmed.lowercased().hasPrefix("data:")
+        else { return nil }
         let relative = !trimmed.contains("://") &&
             (trimmed.contains("/") || TranscriptImageKind.hasImageExtension(trimmed) || TranscriptImageKind.hasSVGExtension(trimmed))
         guard trimmed.hasPrefix("/") ||
@@ -49,15 +58,19 @@ struct MarkdownImageBlock: View {
         return reference
     }
 
-    /// What the image store draws: a file in the thread, or an SVG the web
-    /// loads from its own address, which `AsyncImage` cannot decode.
+    /// Resolves any loadable image destination into a `TranscriptImageSource`
+    /// so every inline image shares caching, downsampling and in-flight coalescing.
     private var storedSource: TranscriptImageSource? {
-        let trimmed = source.trimmed
-        if trimmed.lowercased().hasPrefix("data:image/svg+xml") {
+        let trimmed = trimmedSource
+        let lower = trimmed.lowercased()
+        if lower.hasPrefix("data:image/svg+xml") {
             return .webSVG(trimmed)
         }
+        if lower.hasPrefix("data:image/") {
+            return .dataURI(trimmed)
+        }
         if let previewURL {
-            return TranscriptImageKind.hasSVGExtension(previewURL.path) ? .webSVG(previewURL.absoluteString) : nil
+            return .webImage(previewURL)
         }
         if let fileReference, let sessionID {
             return .sessionFile(sessionID: sessionID, path: fileReference.path)
@@ -71,18 +84,21 @@ struct MarkdownImageBlock: View {
         return nil
     }
 
+    private var viewerName: String {
+        caption
+            ?? fileReference.map { ($0.path as NSString).lastPathComponent }
+            ?? previewURL?.lastPathComponent.nilIfEmpty
+            ?? "Image"
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if let storedSource {
-                TranscriptImageLoader(source: storedSource, tier: .inline) { phase in
+                TranscriptImageLoader(source: storedSource, tier: .inline, store: imageStore) { phase, retry in
                     switch phase {
                     case let .loaded(image):
                         Button {
-                            if let previewURL {
-                                onOpenWebURL(previewURL)
-                            } else {
-                                showingImage = true
-                            }
+                            showingImage = true
                         } label: {
                             Image(uiImage: image)
                                 .resizable()
@@ -92,33 +108,35 @@ struct MarkdownImageBlock: View {
                                 .frame(maxWidth: .infinity, maxHeight: 280, alignment: .leading)
                         }
                         .buttonStyle(.plain)
+                        .contextMenu {
+                            if let previewURL {
+                                Button {
+                                    onOpenWebURL(previewURL)
+                                } label: {
+                                    Label("Open link", systemImage: "safari")
+                                }
+                            } else if let fileReference {
+                                Button {
+                                    onOpenFileReference(fileReference)
+                                } label: {
+                                    Label("Open file", systemImage: "doc.text.magnifyingglass")
+                                }
+                            }
+                        }
                         .accessibilityLabel(accessibilityLabel)
                     case .loading:
                         imagePlaceholder
                     case .failed:
-                        fallbackRow
+                        failedCard(retry: retry)
                     }
                 }
                 .fullScreenCover(isPresented: $showingImage) {
                     let image = TranscriptViewerImage(
                         source: storedSource,
-                        name: caption ?? fileReference.map { ($0.path as NSString).lastPathComponent } ?? "Image"
+                        name: viewerName
                     )
                     TranscriptImageViewer(images: [image], selection: image.id)
                 }
-            } else if let previewURL {
-                Button {
-                    onOpenWebURL(previewURL)
-                } label: {
-                    AsyncImage(
-                        url: previewURL,
-                        transaction: Transaction(animation: .easeOut(duration: 0.18))
-                    ) { phase in
-                        imagePhaseView(phase)
-                    }
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(accessibilityLabel)
             } else {
                 fallbackRow
             }
@@ -137,39 +155,99 @@ struct MarkdownImageBlock: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    @ViewBuilder
-    private func imagePhaseView(_ phase: AsyncImagePhase) -> some View {
-        switch phase {
-        case let .success(image):
-            image
-                .resizable()
-                .scaledToFit()
-                .frame(maxWidth: .infinity, maxHeight: 280, alignment: .leading)
-                .clipShape(RoundedRectangle(cornerRadius: JazTheme.radiusControl, style: .continuous))
-                .overlay(imageOutline)
-        case .failure:
-            fallbackRow
-        case .empty:
-            imagePlaceholder
-        @unknown default:
-            imagePlaceholder
-        }
-    }
-
     private var imagePlaceholder: some View {
-        RoundedRectangle(cornerRadius: JazTheme.radiusControl, style: .continuous)
-            .fill(JazTheme.surface)
+        let shape = RoundedRectangle(cornerRadius: JazTheme.radiusControl, style: .continuous)
+        return ImageLoadingPlaceholderSurface()
             .frame(maxWidth: .infinity, minHeight: 154, maxHeight: 154)
+            .clipShape(shape)
             .overlay {
-                VStack(spacing: 8) {
-                    Image(systemName: "photo")
-                        .font(.jazSystem(20, weight: .medium))
+                VStack(spacing: 10) {
+                    ProgressView()
+                        .controlSize(.regular)
+                        .tint(JazTheme.ink3)
                     Text("Loading image")
                         .font(JazFont.ui(12, weight: .medium))
+                        .foregroundStyle(JazTheme.ink3)
+                        .liveShimmer(active: true)
                 }
-                .foregroundStyle(JazTheme.ink3)
             }
             .overlay(imageOutline)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(loadingAccessibilityLabel)
+            .accessibilityIdentifier("markdown-image-loading")
+    }
+
+    private func failedCard(retry: @escaping () -> Void) -> some View {
+        HStack(spacing: 0) {
+            Button(action: retry) {
+                HStack(spacing: 10) {
+                    Image(systemName: "photo.badge.exclamationmark")
+                        .font(.jazSystem(15, weight: .medium))
+                        .foregroundStyle(JazTheme.ink3)
+                        .frame(width: 22)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Couldn't load image")
+                            .font(JazFont.ui(12, weight: .semibold))
+                            .foregroundStyle(JazTheme.ink)
+                        Text("Tap to retry")
+                            .font(JazFont.ui(11, weight: .medium))
+                            .foregroundStyle(JazTheme.ink3)
+                    }
+                    Spacer(minLength: 8)
+                    Image(systemName: "arrow.clockwise")
+                        .font(.jazSystem(13, weight: .semibold))
+                        .foregroundStyle(JazTheme.ink2)
+                }
+                .padding(.horizontal, 12)
+                .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PressableButtonStyle())
+            .accessibilityLabel(retryAccessibilityLabel)
+            .accessibilityIdentifier("markdown-image-retry")
+
+            if let fileReference {
+                Rectangle()
+                    .fill(JazTheme.border)
+                    .frame(width: 0.5, height: 28)
+                Button {
+                    onOpenFileReference(fileReference)
+                } label: {
+                    Text("Open")
+                        .font(JazFont.ui(12, weight: .medium))
+                        .foregroundStyle(JazTheme.ink2)
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 52)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PressableButtonStyle())
+                .accessibilityLabel("Open \(fileReference.display)")
+            } else if let previewURL {
+                Rectangle()
+                    .fill(JazTheme.border)
+                    .frame(width: 0.5, height: 28)
+                Button {
+                    onOpenWebURL(previewURL)
+                } label: {
+                    Text("Open")
+                        .font(JazFont.ui(12, weight: .medium))
+                        .foregroundStyle(JazTheme.ink2)
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 52)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PressableButtonStyle())
+                .accessibilityLabel(accessibilityLabel)
+            }
+        }
+        .background(
+            RoundedRectangle(cornerRadius: JazTheme.radiusControl, style: .continuous)
+                .fill(JazTheme.surface)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: JazTheme.radiusControl, style: .continuous)
+                .strokeBorder(JazTheme.border, lineWidth: 0.5)
+        )
     }
 
     @ViewBuilder
@@ -230,6 +308,20 @@ struct MarkdownImageBlock: View {
             .strokeBorder(markdownImageOutlineColor, lineWidth: 1)
     }
 
+    private var loadingAccessibilityLabel: String {
+        if let caption {
+            return "Loading image, \(caption)"
+        }
+        return "Loading image"
+    }
+
+    private var retryAccessibilityLabel: String {
+        if let caption {
+            return "Couldn't load image, \(caption). Tap to retry"
+        }
+        return "Couldn't load image. Tap to retry"
+    }
+
     private var accessibilityLabel: String {
         if let caption {
             return "Open image, \(caption)"
@@ -243,8 +335,3 @@ private let markdownImageOutlineColor = Color(uiColor: UIColor { trait in
         ? UIColor.white.withAlphaComponent(0.1)
         : UIColor.black.withAlphaComponent(0.1)
 })
-
-/// A chat table as the desktop draws it: rows on a card, no column lines, a
-/// heavier rule closing the header and hairlines between rows. Columns size
-/// like a browser's automatic table layout, so narrow columns stay narrow,
-/// long text wraps, and only a table whose words cannot fit scrolls sideways.

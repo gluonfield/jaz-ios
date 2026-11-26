@@ -90,6 +90,9 @@ final class APIClient {
             let configuration = URLSessionConfiguration.default
             configuration.urlCache = nil
             configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+            // Allow concurrent inline images and interactive API requests to run
+            // in parallel over HTTP/1.1 or proxied hops without queueing behind 4 slots.
+            configuration.httpMaximumConnectionsPerHost = 12
             // Per-chunk stall detection: fail if no data arrives for this long.
             configuration.timeoutIntervalForRequest = timeoutSeconds
             // Bounded hard cap on the whole request so it can never hang, but
@@ -288,6 +291,48 @@ final class APIClient {
             return String(path[..<end])
         }
         return path
+    }
+
+    /// Returns a backend-relative `/path?query` when `url` shares the exact
+    /// scheme, host and effective port of `baseURL` without embedded credentials.
+    static func sameOriginPath(for url: URL, baseURL: String) -> String? {
+        guard let base = URLComponents(string: BackendSettings.normalizeBaseURL(baseURL)),
+              let baseScheme = base.scheme?.lowercased(),
+              baseScheme == "http" || baseScheme == "https",
+              let baseHost = base.host?.lowercased(),
+              !baseHost.isEmpty,
+              base.user == nil,
+              base.password == nil,
+              let target = URLComponents(url: url, resolvingAgainstBaseURL: true),
+              let targetScheme = target.scheme?.lowercased(),
+              let targetHost = target.host?.lowercased(),
+              target.user == nil,
+              target.password == nil,
+              targetScheme == baseScheme,
+              targetHost == baseHost,
+              effectivePort(scheme: targetScheme, port: target.port) == effectivePort(scheme: baseScheme, port: base.port)
+        else {
+            return nil
+        }
+        let rawPath = target.percentEncodedPath.isEmpty ? "/" : target.percentEncodedPath
+        guard rawPath.hasPrefix("/"), !rawPath.hasPrefix("//"), !rawPath.hasPrefix("/\\") else {
+            return nil
+        }
+        if let query = target.percentEncodedQuery, !query.isEmpty {
+            return "\(rawPath)?\(query)"
+        }
+        return rawPath
+    }
+
+    private static func effectivePort(scheme: String, port: Int?) -> Int? {
+        if let port {
+            return port
+        }
+        switch scheme {
+        case "https": return 443
+        case "http": return 80
+        default: return nil
+        }
     }
 
     private func request<T: Decodable>(_ path: String, method: String, body: Data?) async throws -> T {

@@ -65,6 +65,7 @@ struct ChatView: View {
     @State private var highlightedMessageToken: UUID?
     @State private var historyPrependAnchor: String?
     @State private var toolArrivals = ToolArrivals()
+    @State private var imageRefreshGeneration = 0
     @FocusState private var findFocused: Bool
 
     private var detail: ThreadDetail? {
@@ -191,12 +192,18 @@ struct ChatView: View {
         }
         .voiceMode(isPresented: $voiceMode, sessionID: sessionID)
         .task(id: sessionID) {
-            TranscriptImageStore.shared.forgetSessionFiles(sessionID: sessionID)
             let loadStart = Date()
             let hadDetailBeforeLoad = detail != nil
+            let priorUpdatedAt = detail?.session.updatedAt
+            let priorLatestEventSeq = detail?.latestEventSeq
             loading = true
             await sessionStore.loadThread(id: sessionID)
             guard !Task.isCancelled else { return }
+            if hadDetailBeforeLoad,
+               detail?.session.updatedAt != priorUpdatedAt || detail?.latestEventSeq != priorLatestEventSeq {
+                TranscriptImageStore.shared.forgetSessionFiles(sessionID: sessionID)
+                imageRefreshGeneration += 1
+            }
             streams.subscribeEvents(for: sessionID, afterSeq: detail?.resumeSeq)
             let loadMS = chatElapsedMilliseconds(since: loadStart)
             chatPerformanceLog.info(
@@ -884,6 +891,7 @@ struct ChatView: View {
                     .scrollTargetLayout()
                     .transcriptColumn()
                     .environment(\.transcriptSessionID, sessionID)
+                    .environment(\.transcriptImageRefreshGeneration, imageRefreshGeneration)
                     .environment(\.arrivedToolIDs, arrivedToolIDs)
                     .onChange(of: shownToolIDs, initial: true) { _, shown in
                         toolArrivals.commit(shown: shown, sessionID: sessionID)
@@ -899,6 +907,7 @@ struct ChatView: View {
             }
             .shimmerRefreshable {
                 TranscriptImageStore.shared.forgetSessionFiles(sessionID: sessionID)
+                imageRefreshGeneration += 1
                 await sessionStore.loadThread(id: sessionID, force: true)
             }
             .onAppear {

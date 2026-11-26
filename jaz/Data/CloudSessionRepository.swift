@@ -17,6 +17,11 @@ protocol CloudWorkspaceRepository: SessionRepository {
 }
 
 final class CloudSessionRepository: CloudWorkspaceRepository {
+    private struct InFlightTask<Value: Sendable>: Sendable {
+        var token: UUID
+        var task: Task<Value, Never>
+    }
+
     private struct MutableState: Sendable {
         var resourceTicket: AuthResourceTicket?
         var profileByModel: [String: String] = [:]
@@ -24,6 +29,8 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         var statusByThread: [String: String] = [:]
         var runIDByThread: [String: String] = [:]
         var attachmentRelpathByID: [String: String] = [:]
+        var runIDTasks: [String: InFlightTask<String>] = [:]
+        var ticketRefresh: InFlightTask<String?>?
     }
 
     let client: APIClient
@@ -404,7 +411,7 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         do {
             return try await fetchWidgetHTML(id: id, version: version, ticket: ticket)
         } catch let APIError.http(status, _) where status == 401 {
-            let refreshed = await refreshResourceTicket()
+            let refreshed = await refreshResourceTicket(replacing: ticket)
             guard refreshed != ticket else {
                 throw APIError.http(status: 401, message: "Widget authorization expired.")
             }
@@ -430,16 +437,52 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         if let ticket = state.withLock({ $0.resourceTicket }), ticket.isFresh() {
             return ticket.token
         }
-        return await refreshResourceTicket()
+        return await refreshResourceTicket(replacing: nil)
     }
 
-    func refreshResourceTicket() async -> String? {
-        guard let profile: CloudProfile = try? await client.get("/v1/auth/me"),
-              let ticket = profile.resourceTicket,
-              !ticket.token.trimmed.isEmpty
-        else { return nil }
-        state.withLock { $0.resourceTicket = ticket }
-        return ticket.token
+    func refreshResourceTicket(replacing staleToken: String? = nil) async -> String? {
+        enum Lookup {
+            case cached(String)
+            case task(Task<String?, Never>)
+        }
+
+        let client = self.client
+        let lookup: Lookup = state.withLock { state in
+            if let staleToken,
+               let current = state.resourceTicket,
+               current.isFresh(),
+               current.token != staleToken {
+                return .cached(current.token)
+            }
+            if let existing = state.ticketRefresh {
+                return .task(existing.task)
+            }
+            let token = UUID()
+            let task = Task<String?, Never> { [weak self] in
+                defer {
+                    self?.state.withLock { state in
+                        if state.ticketRefresh?.token == token {
+                            state.ticketRefresh = nil
+                        }
+                    }
+                }
+                guard let profile: CloudProfile = try? await client.get("/v1/auth/me"),
+                      let ticket = profile.resourceTicket,
+                      !ticket.token.trimmed.isEmpty
+                else { return nil }
+                self?.state.withLock { $0.resourceTicket = ticket }
+                return ticket.token
+            }
+            state.ticketRefresh = InFlightTask(token: token, task: task)
+            return .task(task)
+        }
+
+        switch lookup {
+        case let .cached(token):
+            return token
+        case let .task(task):
+            return await task.value
+        }
     }
 
     // MARK: - Bots & Loops
@@ -625,14 +668,44 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
     // MARK: - Helpers
 
     func resolveRunID(for threadID: String) async -> String {
-        if let cached = state.withLock({ $0.runIDByThread[threadID] }) {
-            return cached
+        enum Lookup {
+            case cached(String)
+            case task(Task<String, Never>)
         }
-        if let detail: CloudThreadDetailResponse = try? await client.get(Self.pathComponentPath(["v1", "threads", threadID])) {
-            recordThreadState(detail.thread)
-            return detail.thread.runID?.trimmed.nilIfEmpty ?? detail.thread.id
+
+        let client = self.client
+        let lookup: Lookup = state.withLock { state in
+            if let cached = state.runIDByThread[threadID] {
+                return .cached(cached)
+            }
+            if let existing = state.runIDTasks[threadID] {
+                return .task(existing.task)
+            }
+            let token = UUID()
+            let task = Task<String, Never> { [weak self] in
+                defer {
+                    self?.state.withLock { state in
+                        if state.runIDTasks[threadID]?.token == token {
+                            state.runIDTasks.removeValue(forKey: threadID)
+                        }
+                    }
+                }
+                if let detail: CloudThreadDetailResponse = try? await client.get(Self.pathComponentPath(["v1", "threads", threadID])) {
+                    self?.recordThreadState(detail.thread)
+                    return detail.thread.runID?.trimmed.nilIfEmpty ?? detail.thread.id
+                }
+                return threadID
+            }
+            state.runIDTasks[threadID] = InFlightTask(token: token, task: task)
+            return .task(task)
         }
-        return threadID
+
+        switch lookup {
+        case let .cached(runID):
+            return runID
+        case let .task(task):
+            return await task.value
+        }
     }
 
     func recordAttachmentRelpath(_ relpath: String, for sessionID: String, attachmentID: String) {

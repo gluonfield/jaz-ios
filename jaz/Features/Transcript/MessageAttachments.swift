@@ -293,23 +293,64 @@ private struct ZoomableTranscriptImage: View {
 
     @State private var image: UIImage?
     @State private var failed = false
+    @State private var retryAttempt = 0
+
+    private var previewImage: UIImage? {
+        TranscriptImageStore.shared.cachedImage(for: source, tier: .full)
+            ?? TranscriptImageStore.shared.cachedImage(for: source, tier: .inline)
+            ?? TranscriptImageStore.shared.cachedImage(for: source, tier: .thumbnail)
+    }
+
+    private struct ViewerLoadKey: Hashable {
+        var source: TranscriptImageSource
+        var retryAttempt: Int
+    }
 
     var body: some View {
         ZStack {
             if let image {
                 ZoomableImageScrollView(image: image, selected: selected, onZoomChange: onZoomChange)
             } else if failed {
-                Label("Image unavailable", systemImage: "photo")
-                    .font(JazFont.ui(14, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.7))
-            } else if let thumbnail = TranscriptImageStore.shared.cachedImage(for: source, tier: .thumbnail) {
-                Image(uiImage: thumbnail)
+                Button {
+                    TranscriptImageStore.shared.invalidate(source: source)
+                    failed = false
+                    retryAttempt += 1
+                } label: {
+                    VStack(spacing: 10) {
+                        Image(systemName: "photo.badge.exclamationmark")
+                            .font(.jazSystem(24, weight: .medium))
+                        Text("Couldn't load image")
+                            .font(JazFont.ui(14, weight: .medium))
+                        Label("Tap to retry", systemImage: "arrow.clockwise")
+                            .font(JazFont.ui(12, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.65))
+                    }
+                    .foregroundStyle(.white.opacity(0.85))
+                    .padding(20)
+                }
+                .buttonStyle(.plain)
+            } else if let preview = previewImage {
+                Image(uiImage: preview)
                     .resizable()
                     .scaledToFit()
+                    .overlay(alignment: .bottomTrailing) {
+                        ProgressView()
+                            .tint(.white.opacity(0.8))
+                            .padding(16)
+                    }
+            } else {
+                ProgressView()
+                    .tint(.white)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .task(id: source) {
+        .task(id: ViewerLoadKey(source: source, retryAttempt: retryAttempt)) {
+            if let cached = TranscriptImageStore.shared.cachedImage(for: source, tier: .full) {
+                image = cached
+                failed = false
+                onLoad(cached)
+                return
+            }
             let loaded = await TranscriptImageStore.shared.image(
                 for: source,
                 tier: .full,
@@ -320,6 +361,7 @@ private struct ZoomableTranscriptImage: View {
             }
             if let loaded {
                 image = loaded
+                failed = false
                 onLoad(loaded)
             } else {
                 failed = true
