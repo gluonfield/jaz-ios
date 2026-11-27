@@ -18,13 +18,18 @@ final class SheetHeroTests: XCTestCase {
         XCTAssertEqual(SheetHeroMotion.progress(sheetTop: 844, restTop: 844, screenBottom: 844), 0, "A sheet with nowhere to rise")
     }
 
+    /// A long name is cut short sooner in the panel's larger type than in the bar's.
     func testCopiesLeaveTheSourceAndArriveOnTheDestinationAsOnePicture() {
-        let source = CGRect(x: 154, y: 70, width: 22, height: 22)
-        let destination = CGRect(x: 163, y: 128, width: 64, height: 64)
+        let source = CGRect(x: 96, y: 72, width: 215, height: 18)
+        let destination = CGRect(x: 72, y: 206, width: 246, height: 26)
 
         let start = SheetHeroMotion.poses(source: source, destination: destination, progress: 0)
         XCTAssertEqual(start.source, .init(center: CGPoint(x: source.midX, y: source.midY), scale: 1, opacity: 1))
         XCTAssertEqual(start.destination.opacity, 0)
+
+        let midway = SheetHeroMotion.poses(source: source, destination: destination, progress: 0.5)
+        XCTAssertEqual(midway.source.opacity, 0, "The trade is over while the copies are still near the screen's place")
+        XCTAssertEqual(midway.destination.opacity, 1)
 
         let end = SheetHeroMotion.poses(source: source, destination: destination, progress: 1)
         XCTAssertEqual(end.destination, .init(center: CGPoint(x: destination.midX, y: destination.midY), scale: 1, opacity: 1))
@@ -32,12 +37,18 @@ final class SheetHeroTests: XCTestCase {
 
         for step in 0...20 {
             let poses = SheetHeroMotion.poses(source: source, destination: destination, progress: CGFloat(step) / 20)
-            XCTAssertEqual(poses.source.center, poses.destination.center)
+            XCTAssertEqual(
+                poses.source.center.x - source.width * poses.source.scale / 2,
+                poses.destination.center.x - destination.width * poses.destination.scale / 2,
+                accuracy: 0.0001,
+                "Both copies start at the same left edge"
+            )
+            XCTAssertEqual(poses.source.center.y, poses.destination.center.y)
             XCTAssertEqual(
                 source.height * poses.source.scale,
                 destination.height * poses.destination.scale,
                 accuracy: 0.0001,
-                "Both copies are drawn the same size"
+                "Both copies are drawn the same height"
             )
             XCTAssertTrue(
                 poses.source.opacity == 1 || poses.destination.opacity == 1,
@@ -75,24 +86,22 @@ final class SheetHeroTests: XCTestCase {
             window.isHidden = true
             window.rootViewController = nil
         }
-        let phases = PhaseLog(stage.hero)
+        let flights = FlightLog(stage.hero)
         let sourceMeasured = await waitUntil { stage.source.view?.window != nil }
         XCTAssertTrue(sourceMeasured)
         let sourceFrame = try XCTUnwrap(stage.source.frame(in: window))
 
         stage.showsSheet = true
-        let tookOff = await waitUntil { stage.hero.phase == .flying && self.copies(in: window).count == 2 }
+        let tookOff = await waitUntil { stage.hero.isFlying && self.copies(in: window).count == 2 }
         XCTAssertTrue(tookOff, "Both copies fly once the sheet's content is laid out")
         XCTAssertNotNil(host.presentedViewController?.sheetPresentationController, "The sheet is the system's")
-        XCTAssertTrue(stage.hero.hides(.source))
-        XCTAssertTrue(stage.hero.hides(.destination))
 
         var lastCopyFrame = CGRect.zero
         let landed = await waitUntil {
             if let copy = self.copies(in: window).last {
                 lastCopyFrame = copy.frame
             }
-            return stage.hero.phase == .landed
+            return !stage.hero.isFlying
         }
         XCTAssertTrue(landed)
         let destinationFrame = try XCTUnwrap(stage.destination.frame(in: window))
@@ -100,28 +109,25 @@ final class SheetHeroTests: XCTestCase {
         XCTAssertEqual(lastCopyFrame.midX, destinationFrame.midX, accuracy: 2)
         XCTAssertEqual(lastCopyFrame.midY, destinationFrame.midY, accuracy: 2)
         XCTAssertEqual(lastCopyFrame.width, destinationFrame.width, accuracy: 2, "The copy lands at the size of its place")
-        XCTAssertTrue(stage.hero.hides(.source), "The screen's views sit in the sheet while it is up")
-        XCTAssertFalse(stage.hero.hides(.destination))
         let clearedAfterLanding = await waitUntil { self.flightLayer(in: window) == nil }
         XCTAssertTrue(clearedAfterLanding, "Nothing of the flight stays over the sheet")
 
         stage.showsSheet = false
-        let returning = await waitUntil { stage.hero.phase == .flying }
+        let returning = await waitUntil { stage.hero.isFlying }
         XCTAssertTrue(returning)
         let docked = await waitUntil {
             if let copy = self.copies(in: window).first {
                 lastCopyFrame = copy.frame
             }
-            return stage.hero.phase == .docked
+            return !stage.hero.isFlying
         }
         XCTAssertTrue(docked)
         XCTAssertEqual(lastCopyFrame.midX, sourceFrame.midX, accuracy: 2)
         XCTAssertEqual(lastCopyFrame.midY, sourceFrame.midY, accuracy: 2)
         XCTAssertEqual(lastCopyFrame.width, sourceFrame.width, accuracy: 2)
-        XCTAssertFalse(stage.hero.hides(.source))
         let cleared = await waitUntil { self.flightLayer(in: window) == nil }
         XCTAssertTrue(cleared)
-        XCTAssertEqual(phases.seen, [.flying, .landed, .flying, .docked])
+        XCTAssertEqual(flights.seen, [true, false, true, false], "One flight up and one down")
     }
 
     func testASheetLeavingWithItsPlaceScrolledAwayReturnsTheViewsWithoutAFlight() async throws {
@@ -131,10 +137,12 @@ final class SheetHeroTests: XCTestCase {
             window.isHidden = true
             window.rootViewController = nil
         }
-        let phases = PhaseLog(stage.hero)
+        let flights = FlightLog(stage.hero)
 
         stage.showsSheet = true
-        let landed = await waitUntil { stage.hero.phase == .landed }
+        let tookOff = await waitUntil { stage.hero.isFlying }
+        XCTAssertTrue(tookOff)
+        let landed = await waitUntil { !stage.hero.isFlying && host.presentedViewController?.isBeingPresented == false }
         XCTAssertTrue(landed)
         let sheetView = try XCTUnwrap(host.presentedViewController?.view)
         let scroll = try XCTUnwrap(firstScrollView(in: sheetView))
@@ -144,8 +152,7 @@ final class SheetHeroTests: XCTestCase {
         stage.showsSheet = false
         let gone = await waitUntil { host.presentedViewController == nil }
         XCTAssertTrue(gone)
-        XCTAssertEqual(phases.seen, [.flying, .landed, .docked])
-        XCTAssertFalse(stage.hero.hides(.source))
+        XCTAssertEqual(flights.seen, [true, false], "The views flew up and did not fly down")
     }
 
     // MARK: The bot's panel
@@ -331,10 +338,10 @@ private struct FrameProbe: UIViewRepresentable {
     func updateUIView(_ view: UIView, context: Context) {}
 }
 
-/// Every phase a hero passes through, in order.
+/// Every take-off and landing of a hero, in order.
 @MainActor
-private final class PhaseLog {
-    private(set) var seen: [SheetHero.Phase] = []
+private final class FlightLog {
+    private(set) var seen: [Bool] = []
 
     init(_ hero: SheetHero) {
         watch(hero)
@@ -342,10 +349,10 @@ private final class PhaseLog {
 
     private func watch(_ hero: SheetHero) {
         withObservationTracking {
-            _ = hero.phase
+            _ = hero.isFlying
         } onChange: { [weak self] in
             Task { @MainActor in
-                self?.seen.append(hero.phase)
+                self?.seen.append(hero.isFlying)
                 self?.watch(hero)
             }
         }

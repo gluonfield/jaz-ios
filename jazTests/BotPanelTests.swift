@@ -331,7 +331,7 @@ final class BotPanelTests: XCTestCase {
         let navigation = NavigationStore(defaults: try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString)))
         let request = try XCTUnwrap(panel.activity?.owed?.first?.request)
         let surfaces = [
-            AnyView(BotDetailsView(botID: "bot-1").environment(store).environment(sessions).environment(navigation)),
+            AnyView(BotDetailsView(botID: "bot-1", hero: SheetHero()).environment(store).environment(sessions).environment(navigation)),
             AnyView(NavigationStack { BotActivityPage(panel: panel, onOpenThread: { _ in }) }),
         ]
         for (index, surface) in surfaces.enumerated() {

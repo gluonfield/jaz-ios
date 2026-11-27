@@ -23,28 +23,29 @@ nonisolated enum SheetHeroMotion {
         return min(1, max(0, (screenBottom - sheetTop) / travel))
     }
 
-    /// Both copies share a centre and a drawn height, so one covers the other
-    /// as they trade places: the destination's copy fades in over the first
-    /// half, and the source's is gone beneath it by three quarters. They drop
-    /// before they move across, so views side by side on the screen and
-    /// stacked in the sheet pass without crossing.
+    /// Both copies share a left edge, a middle line and a drawn height, so
+    /// what they have in common is drawn in one place as they trade places: a
+    /// face over a face, and a name over as much of it as both show. They
+    /// trade early, near the screen's place where both are small and any
+    /// difference between them is too: the destination's copy fades in over
+    /// the first quarter, and the source's is gone beneath it by the half.
+    /// They drop before they move across, so views side by side on the screen
+    /// and stacked in the sheet pass without crossing.
     static func poses(source: CGRect, destination: CGRect, progress: CGFloat) -> (source: Pose, destination: Pose) {
         let t = min(1, max(0, progress))
         let across = t * t
         let down = 1 - (1 - t) * (1 - t)
-        let center = CGPoint(
-            x: source.midX + (destination.midX - source.midX) * across,
-            y: source.midY + (destination.midY - source.midY) * down
-        )
+        let left = source.minX + (destination.minX - source.minX) * across
+        let middle = source.midY + (destination.midY - source.midY) * down
         let height = source.height + (destination.height - source.height) * t
+        func pose(of frame: CGRect, opacity: CGFloat) -> Pose {
+            let scale = frame.height > 0 ? height / frame.height : 1
+            return Pose(center: CGPoint(x: left + frame.width * scale / 2, y: middle), scale: scale, opacity: opacity)
+        }
         return (
-            Pose(center: center, scale: scale(height, over: source.height), opacity: min(1, max(0, 3 - 4 * t))),
-            Pose(center: center, scale: scale(height, over: destination.height), opacity: min(1, 2 * t))
+            pose(of: source, opacity: min(1, max(0, 2 - 4 * t))),
+            pose(of: destination, opacity: min(1, 4 * t))
         )
-    }
-
-    private static func scale(_ height: CGFloat, over natural: CGFloat) -> CGFloat {
-        natural > 0 ? height / natural : 1
     }
 }
 
@@ -59,27 +60,14 @@ nonisolated enum SheetHeroMotion {
 @MainActor
 @Observable
 final class SheetHero {
-    /// Where the marked views are drawn: in their places on the screen, as
-    /// copies in flight, or in their places in the sheet.
-    enum Phase {
-        case docked
-        case flying
-        case landed
+    /// Whether copies are flying. The views they are copies of go undrawn
+    /// meanwhile, at both ends.
+    var isFlying: Bool {
+        flight != nil
     }
 
-    private(set) var phase: Phase = .docked
-
+    private var flight: Flight?
     @ObservationIgnored private var marks: [Mark: Marked] = [:]
-    @ObservationIgnored private var flight: Flight?
-
-    /// Whether the marked views at an end stay undrawn: both ends while their
-    /// copies fly, and the screen's while they sit in the sheet.
-    func hides(_ end: SheetHeroEnd) -> Bool {
-        switch end {
-        case .source: phase != .docked
-        case .destination: phase == .flying
-        }
-    }
 
     // MARK: Marks
 
@@ -94,72 +82,54 @@ final class SheetHero {
     /// The sheet starts to rise or fall.
     fileprivate func sheetWillMove(_ probe: SheetHeroProbe) {
         let sheet = probe.sheet
-        guard sheet.isBeingPresented || sheet.isBeingDismissed else { return }
-        guard flight == nil else { return }
+        guard flight == nil, sheet.isBeingPresented || sheet.isBeingDismissed else { return }
         guard !UIAccessibility.isReduceMotionEnabled,
               let window = flightWindow(leavingSheet: sheet.isBeingDismissed)
-        else {
-            phase = .docked
-            return
-        }
-        let layer = UIView(frame: window.bounds)
-        layer.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        layer.isUserInteractionEnabled = false
-        layer.accessibilityElementsHidden = true
-        window.addSubview(layer)
-        let link = UIUpdateLink(view: layer) { [weak self, weak probe] _, _ in
+        else { return }
+        flight = Flight(over: window) { [weak self, weak probe] in
             self?.draw(following: probe)
         }
-        link.requiresContinuousUpdates = true
-        link.isEnabled = true
-        flight = Flight(layer: layer, link: link)
-        phase = .flying
         draw(following: probe)
     }
 
-    /// The sheet came to rest, risen or gone.
-    fileprivate func sheetDidSettle(risen: Bool) {
-        guard phase != .docked else { return }
-        endFlight()
-        phase = risen ? .landed : .docked
+    /// The sheet came to rest, risen or gone. The views the copies covered
+    /// are drawn again on the next pass, so the copies leave after it and
+    /// nothing is missing for a frame.
+    fileprivate func sheetDidSettle() {
+        guard let flight else { return }
+        self.flight = nil
+        flight.link.isEnabled = false
+        DispatchQueue.main.async {
+            flight.layer.removeFromSuperview()
+        }
     }
 
     // MARK: Flight
 
     private func draw(following probe: SheetHeroProbe?) {
         guard let flight, let window = flight.layer.window, let probe else {
-            endFlight()
-            phase = .docked
+            sheetDidSettle()
             return
         }
-        let sheet = sheetPosition(of: probe.sheet, in: window)
+        let rise = sheetRise(of: probe.sheet, in: window)
         for source in marks.keys where source.end == .source {
             let destination = Mark(id: source.id, end: .destination)
-            guard let sourceAnchor = anchor(source, in: window) else {
+            guard let from = frame(of: source, in: window) else {
                 flight.copies[source]?.view.isHidden = true
                 flight.copies[destination]?.view.isHidden = true
                 continue
             }
-            let sourceFrame = Self.frameOnScreen(of: sourceAnchor, in: window)
-            guard let sheet, let destinationAnchor = anchor(destination, in: window) else {
-                place(source, size: sourceFrame.size, pose: .init(center: sourceFrame.center, scale: 1, opacity: 1))
-                flight.copies[destination]?.view.isHidden = true
-                continue
+            // Until the sheet is drawn, and for a view with no place in it,
+            // the copy stays where it left.
+            var to = from
+            var progress: CGFloat = 0
+            if let rise, let place = frame(of: destination, in: window) {
+                to = place.offsetBy(dx: 0, dy: -rise.belowRest)
+                progress = rise.progress
             }
-            // Where the place in the sheet will be once the sheet rests.
-            let destinationFrame = Self.frameOnScreen(of: destinationAnchor, in: window)
-                .offsetBy(dx: 0, dy: sheet.restTop - sheet.top)
-            let poses = SheetHeroMotion.poses(
-                source: sourceFrame,
-                destination: destinationFrame,
-                progress: SheetHeroMotion.progress(
-                    sheetTop: sheet.top,
-                    restTop: sheet.restTop,
-                    screenBottom: window.bounds.maxY
-                )
-            )
-            place(source, size: sourceFrame.size, pose: poses.source)
-            place(destination, size: destinationFrame.size, pose: poses.destination)
+            let poses = SheetHeroMotion.poses(source: from, destination: to, progress: progress)
+            place(source, size: from.size, pose: poses.source)
+            place(destination, size: to.size, pose: poses.destination)
         }
     }
 
@@ -187,42 +157,30 @@ final class SheetHero {
         return copy
     }
 
-    /// The views the copies covered are drawn again on the next pass, so the
-    /// copies leave after it and nothing is missing for a frame.
-    private func endFlight() {
-        guard let flight else { return }
-        self.flight = nil
-        flight.link.isEnabled = false
-        let layer = flight.layer
-        DispatchQueue.main.async {
-            layer.removeFromSuperview()
-        }
-    }
-
     // MARK: Geometry
 
-    /// The window to fly in, if there is something to fly: a marked view on
-    /// the screen and, for a sheet about to fall, its place in the sheet in
-    /// view.
+    /// The window to fly in, if there is something to fly: marked views on
+    /// the screen and, for a sheet about to fall, each one's place in the
+    /// sheet in view.
     private func flightWindow(leavingSheet: Bool) -> UIWindow? {
-        for (mark, marked) in marks where mark.end == .source {
-            guard let window = marked.anchor?.window else { continue }
-            guard leavingSheet else { return window }
-            if let destination = marks[Mark(id: mark.id, end: .destination)]?.anchor, Self.isInView(destination) {
-                return window
-            }
+        let sources = marks.filter { $0.key.end == .source && $0.value.anchor?.window != nil }
+        guard let window = sources.first?.value.anchor?.window else { return nil }
+        guard leavingSheet else { return window }
+        let placesInView = sources.keys.allSatisfy { source in
+            marks[Mark(id: source.id, end: .destination)]?.anchor.map(Self.isInView) == true
         }
-        return nil
+        return placesInView ? window : nil
     }
 
-    private func anchor(_ mark: Mark, in window: UIWindow) -> UIView? {
+    /// Where a marked view is drawn in the window this frame, if it is there.
+    private func frame(of mark: Mark, in window: UIWindow) -> CGRect? {
         guard let anchor = marks[mark]?.anchor, anchor.window === window else { return nil }
-        return anchor
+        return Self.frameOnScreen(of: anchor, in: window)
     }
 
-    /// The sheet's top edge now and where it rests, in the window; nothing
-    /// until the sheet has been drawn, when it still reads as resting.
-    private func sheetPosition(of sheet: UIViewController, in window: UIWindow) -> (top: CGFloat, restTop: CGFloat)? {
+    /// How far the sheet has risen and how far below its rest it is drawn;
+    /// nothing until the sheet has been drawn, when it still reads as resting.
+    private func sheetRise(of sheet: UIViewController, in window: UIWindow) -> (progress: CGFloat, belowRest: CGFloat)? {
         guard sheet.presentingViewController != nil,
               let presentation = sheet.presentationController,
               let container = presentation.containerView,
@@ -230,11 +188,14 @@ final class SheetHero {
               presented.window === window,
               presented.layer.presentation() != nil
         else { return nil }
-        let rest = container.convert(presentation.frameOfPresentedViewInContainerView, to: window)
-        return (Self.frameOnScreen(of: presented, in: window).minY, rest.minY)
+        let restTop = container.convert(presentation.frameOfPresentedViewInContainerView, to: window).minY
+        let top = Self.frameOnScreen(of: presented, in: window).minY
+        let progress = SheetHeroMotion.progress(sheetTop: top, restTop: restTop, screenBottom: window.bounds.maxY)
+        return (progress, top - restTop)
     }
 
-    /// A view's frame as drawn this frame, mid-animation included.
+    /// Where a view is drawn this frame, mid-animation included, at its own
+    /// size: the screen behind a sheet is drawn smaller, and a copy is not.
     private static func frameOnScreen(of view: UIView, in window: UIWindow) -> CGRect {
         let layer = view.layer.presentation() ?? view.layer
         let screen = window.layer.presentation() ?? window.layer
@@ -271,14 +232,30 @@ final class SheetHero {
         var copy: AnyView
     }
 
+    /// The copies in the air: a layer over everything in the window, redrawn
+    /// as often as the sheet is.
     private final class Flight {
         let layer: UIView
         let link: UIUpdateLink
         var copies: [Mark: UIHostingController<AnyView>] = [:]
 
-        init(layer: UIView, link: UIUpdateLink) {
-            self.layer = layer
-            self.link = link
+        init(over window: UIWindow, eachFrame: @escaping () -> Void) {
+            layer = UIView(frame: window.bounds)
+            layer.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            layer.isUserInteractionEnabled = false
+            layer.accessibilityElementsHidden = true
+            window.addSubview(layer)
+            link = UIUpdateLink(view: layer) { _, _ in
+                eachFrame()
+            }
+            link.requiresContinuousUpdates = true
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
+            link.isEnabled = true
+        }
+
+        /// A flight never outlasts its hero, however the hero goes.
+        isolated deinit {
+            layer.removeFromSuperview()
         }
     }
 }
@@ -291,18 +268,15 @@ private extension CGRect {
 
 extension View {
     /// Marks a view as one end of a flight; the view at the other end carries
-    /// the same id. It goes undrawn while its copy flies or sits at the other
-    /// end.
-    func sheetHero(_ id: String, _ end: SheetHeroEnd, in hero: SheetHero?) -> some View {
+    /// the same id. It goes undrawn while its copy flies.
+    func sheetHero(_ id: String, _ end: SheetHeroEnd, in hero: SheetHero) -> some View {
         SheetHeroMarked(id: id, end: end, hero: hero, content: self)
     }
 
     /// Marks the content of the sheet the hero's copies fly to.
-    func sheetHeroSheet(_ hero: SheetHero?) -> some View {
+    func sheetHeroSheet(_ hero: SheetHero) -> some View {
         background {
-            if let hero {
-                SheetHeroProbeView(hero: hero)
-            }
+            SheetHeroProbeView(hero: hero)
         }
     }
 }
@@ -310,23 +284,23 @@ extension View {
 private struct SheetHeroMarked<Content: View>: View {
     let id: String
     let end: SheetHeroEnd
-    let hero: SheetHero?
+    let hero: SheetHero
     let content: Content
 
+    /// A copy is drawn outside the view tree, so it takes along everything
+    /// its original is drawn from.
     @Environment(\.self) private var environment
 
     var body: some View {
         content
-            .opacity(hero?.hides(end) == true ? 0 : 1)
+            .opacity(hero.isFlying ? 0 : 1)
             .background {
-                if let hero {
-                    SheetHeroAnchor(
-                        id: id,
-                        end: end,
-                        hero: hero,
-                        copy: AnyView(content.environment(\.self, environment))
-                    )
-                }
+                SheetHeroAnchor(
+                    id: id,
+                    end: end,
+                    hero: hero,
+                    copy: AnyView(content.environment(\.self, environment))
+                )
             }
     }
 }
@@ -386,7 +360,7 @@ private final class SheetHeroProbe: UIViewController {
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        hero?.sheetDidSettle(risen: true)
+        hero?.sheetDidSettle()
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -396,6 +370,6 @@ private final class SheetHeroProbe: UIViewController {
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
-        hero?.sheetDidSettle(risen: !sheet.isBeingDismissed)
+        hero?.sheetDidSettle()
     }
 }

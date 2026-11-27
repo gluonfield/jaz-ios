@@ -23,7 +23,8 @@ nonisolated enum BotDetailsHero {
 struct BotDetailsView: View {
     let botID: String
     var focusesName = false
-    var hero: SheetHero?
+    /// Flies the face and name in from the chat's bar as the panel rises.
+    let hero: SheetHero
 
     @Environment(ConnectionStore.self) private var connection: ConnectionStore?
     @Environment(BotStore.self) private var bots
@@ -50,11 +51,6 @@ struct BotDetailsView: View {
 
     private var panel: BotPanel {
         bots.panel(botID)
-    }
-
-    /// While the face and name fly, what belongs to them in place waits.
-    private var heroInFlight: Bool {
-        hero?.hides(.destination) == true
     }
 
     private var connectedThreadSessions: [JazSession] {
@@ -127,7 +123,7 @@ struct BotDetailsView: View {
             }
         }
         // A new name is in the chat's bar by the time the name lands there.
-        .onChange(of: heroInFlight) { _, flying in
+        .onChange(of: hero.isFlying) { _, flying in
             if flying {
                 saveName()
             }
@@ -257,15 +253,11 @@ struct BotDetailsView: View {
                                 saveName()
                             }
                         }
-                        .opacity(heroInFlight ? 0 : 1)
+                        .opacity(hero.isFlying ? 0 : 1)
                         // The field does not say where its text is drawn; the
                         // same text laid over it does.
                         .background {
-                            Text(name)
-                                .font(JazFont.ui(22, weight: .semibold))
-                                .foregroundStyle(JazTheme.ink)
-                                .lineLimit(1)
-                                .sheetHero(BotDetailsHero.name, .destination, in: hero)
+                            nameInFlight(name)
                                 .opacity(0)
                                 .accessibilityHidden(true)
                         }
@@ -276,11 +268,7 @@ struct BotDetailsView: View {
                                 .fill(nameFocused ? JazTheme.surface : .clear)
                         )
                 } else {
-                    Text(bot.name)
-                        .font(JazFont.ui(22, weight: .semibold))
-                        .foregroundStyle(JazTheme.ink)
-                        .lineLimit(1)
-                        .sheetHero(BotDetailsHero.name, .destination, in: hero)
+                    nameInFlight(bot.name)
                         .padding(.horizontal, 12)
                         .frame(minHeight: 44)
                 }
@@ -289,6 +277,15 @@ struct BotDetailsView: View {
             .listRowBackground(Color.clear)
             .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
         }
+    }
+
+    /// The name as the panel draws it, which is how it lands from the bar.
+    private func nameInFlight(_ name: String) -> some View {
+        Text(name)
+            .font(JazFont.ui(22, weight: .semibold))
+            .foregroundStyle(JazTheme.ink)
+            .lineLimit(1)
+            .sheetHero(BotDetailsHero.name, .destination, in: hero)
     }
 
     // MARK: Face
@@ -308,8 +305,9 @@ struct BotDetailsView: View {
                         .frame(width: 24, height: 24)
                         .background(Circle().fill(JazTheme.surface))
                         .overlay(Circle().strokeBorder(JazTheme.border, lineWidth: 0.5))
-                        .opacity(heroInFlight ? 0 : 1)
-                        .animation(heroInFlight ? nil : .easeOut(duration: 0.15), value: heroInFlight)
+                        // The pencil waits for the face to land.
+                        .opacity(hero.isFlying ? 0 : 1)
+                        .animation(hero.isFlying ? nil : .easeOut(duration: 0.15), value: hero.isFlying)
                 }
         }
         .buttonStyle(PressableButtonStyle())
