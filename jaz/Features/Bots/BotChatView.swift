@@ -10,27 +10,22 @@ struct BotChatView: View {
     @Environment(SessionStore.self) private var sessionStore
     @Environment(StreamCoordinator.self) private var streams
     @Environment(NavigationStore.self) private var navigation
-    @Environment(BotDetailsHeroCoordinator.self) private var detailsHero: BotDetailsHeroCoordinator?
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var contentDestination: ThreadContentDestination?
-    @State private var showingFallbackDetails = false
-    @State private var fallbackDetailsFocusesName = false
+    @State private var showingDetails = false
+    @State private var detailsFocusesName = false
+    @State private var detailsHero = SheetHero()
     @State private var voiceMode = false
     @State private var scrollPosition = ScrollPosition(idType: String.self)
     @State private var nearBottom = true
     @State private var scrollPolicy = TranscriptScrollPolicy()
     @State private var historyWindow = BotChatWindow()
-    @AccessibilityFocusState private var headerAccessibilityFocused: Bool
 
     private var bot: Bot? {
         bots.bot(botID)
-    }
-
-    private var hidesSourceHeroElements: Bool {
-        detailsHero?.hidesSourceElements(for: botID, reduceMotion: reduceMotion) == true
     }
 
     var body: some View {
@@ -58,23 +53,13 @@ struct BotChatView: View {
                         openDetails()
                     } label: {
                         HStack(spacing: 6) {
-                            BotIcon(bot: bot, size: BotDetailsHeroMotion.sourceAvatarSize)
-                                .onGeometryChange(for: CGRect.self) { proxy in
-                                    proxy.frame(in: .global)
-                                } action: { rect in
-                                    detailsHero?.updateSourceFrame(rect, for: bot.id, isAvatar: true)
-                                }
-                                .opacity(hidesSourceHeroElements ? 0 : 1)
+                            BotIcon(bot: bot, size: 22)
+                                .sheetHero(BotDetailsHero.avatar, .source, in: detailsHero)
                             Text(bot.name)
-                                .font(JazFont.ui(BotDetailsHeroMotion.sourceNameFontSize, weight: .semibold))
+                                .font(JazFont.ui(15, weight: .semibold))
                                 .foregroundStyle(JazTheme.ink)
                                 .lineLimit(1)
-                                .onGeometryChange(for: CGRect.self) { proxy in
-                                    proxy.frame(in: .global)
-                                } action: { rect in
-                                    detailsHero?.updateSourceFrame(rect, for: bot.id, isAvatar: false)
-                                }
-                                .opacity(hidesSourceHeroElements ? 0 : 1)
+                                .sheetHero(BotDetailsHero.name, .source, in: detailsHero)
                         }
                         .padding(.leading, 4)
                         .padding(.trailing, 10)
@@ -83,7 +68,6 @@ struct BotChatView: View {
                     }
                     .buttonStyle(PressableButtonStyle())
                     .accessibilityLabel("\(bot.name) details")
-                    .accessibilityFocused($headerAccessibilityFocused)
                 }
             }
         }
@@ -92,18 +76,15 @@ struct BotChatView: View {
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
         }
-        .sheet(isPresented: $showingFallbackDetails, onDismiss: {
-            fallbackDetailsFocusesName = false
+        .sheet(isPresented: $showingDetails, onDismiss: {
+            detailsFocusesName = false
         }) {
-            BotDetailsView(botID: botID, focusesName: fallbackDetailsFocusesName)
+            BotDetailsView(botID: botID, focusesName: detailsFocusesName, hero: detailsHero)
         }
         .voiceMode(isPresented: $voiceMode, sessionID: botID, bot: bot)
         .task(id: botID) {
-            showingFallbackDetails = false
-            fallbackDetailsFocusesName = false
-            if let presented = detailsHero?.presentedBotID, presented != botID {
-                detailsHero?.dismissImmediately()
-            }
+            showingDetails = false
+            detailsFocusesName = false
             nearBottom = true
             scrollPosition = ScrollPosition(idType: String.self)
             scrollPolicy.reset()
@@ -135,18 +116,7 @@ struct BotChatView: View {
         .onChange(of: navigation.voiceRequestVersion) { _, _ in
             consumePendingVoice()
         }
-        .onChange(of: detailsHero?.focusReturnVersion) { _, _ in
-            guard detailsHero?.focusReturnBotID == botID else { return }
-            Task { @MainActor in
-                await Task.yield()
-                headerAccessibilityFocused = true
-                UIAccessibility.post(notification: .screenChanged, argument: nil)
-            }
-        }
         .onDisappear {
-            if detailsHero?.presentedBotID == botID {
-                detailsHero?.dismissImmediately()
-            }
             streams.disconnectEvents(for: botID)
         }
     }
@@ -249,19 +219,8 @@ struct BotChatView: View {
     }
 
     private func openDetails(focusingName: Bool = false) {
-        if !focusingName {
-            dismissKeyboard()
-        }
-        if let detailsHero {
-            detailsHero.present(
-                botID: botID,
-                focusesName: focusingName,
-                reduceMotion: reduceMotion
-            )
-        } else {
-            fallbackDetailsFocusesName = focusingName
-            showingFallbackDetails = true
-        }
+        detailsFocusesName = focusingName
+        showingDetails = true
     }
 
     /// Older backends can return a page of private work. Read back until

@@ -10,20 +10,26 @@ enum BotPanelDestination: Hashable {
     case message(BotActivityItem)
 }
 
+/// The views that fly between a bot's chat bar and its panel as the panel's
+/// sheet rises and falls.
+nonisolated enum BotDetailsHero {
+    static let avatar = "avatar"
+    static let name = "name"
+}
+
 /// A bot's panel, one page as a contact's: its face and name, then what it
 /// runs now, its routines and what it did lately, then who it is and the
 /// agent it runs on. A group's: its face, name and members.
 struct BotDetailsView: View {
     let botID: String
     var focusesName = false
-    var heroCoordinator: BotDetailsHeroCoordinator? = nil
+    var hero: SheetHero?
 
     @Environment(ConnectionStore.self) private var connection: ConnectionStore?
     @Environment(BotStore.self) private var bots
     @Environment(SessionStore.self) private var sessionStore
     @Environment(NavigationStore.self) private var navigation
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var canWrite: Bool {
         connection?.canWriteWorkspace ?? true
@@ -36,11 +42,7 @@ struct BotDetailsView: View {
     @State private var editingFace = false
     @State private var pendingAgent: String?
     @State private var confirmingDelete = false
-    @State private var isScrolledToTop = true
-    @State private var appliedInitialFocus = false
     @FocusState private var nameFocused: Bool
-    @AccessibilityFocusState private var headerAccessibilityFocused: Bool
-    @GestureState private var headerPullDownActive = false
 
     private var bot: Bot? {
         bots.bot(botID)
@@ -50,20 +52,13 @@ struct BotDetailsView: View {
         bots.panel(botID)
     }
 
+    /// While the face and name fly, what belongs to them in place waits.
+    private var heroInFlight: Bool {
+        hero?.hides(.destination) == true
+    }
+
     private var connectedThreadSessions: [JazSession] {
         sessionStore.sessions + sessionStore.archivedSessions + (bots.sideChats[botID] ?? [])
-    }
-
-    private var hidesDestinationHeroElements: Bool {
-        heroCoordinator?.hidesDestinationElements(for: botID, reduceMotion: reduceMotion) == true
-    }
-
-    private var editBadgeOpacity: CGFloat {
-        heroCoordinator?.editBadgeOpacity(for: botID, reduceMotion: reduceMotion) ?? 1
-    }
-
-    private var isInteractiveDismissRoot: Bool {
-        path.isEmpty && !editingFace && !confirmingDelete && pendingAgent == nil && !nameFocused
     }
 
     var body: some View {
@@ -81,7 +76,8 @@ struct BotDetailsView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Done") {
-                        closeDetails()
+                        saveName()
+                        dismiss()
                     }
                     .fontWeight(.semibold)
                 }
@@ -113,31 +109,12 @@ struct BotDetailsView: View {
             }
         }
         .presentationDragIndicator(.visible)
+        .sheetHeroSheet(hero)
         .onAppear {
             name = bot?.name ?? ""
             sentName = name
-            appliedInitialFocus = false
-            heroCoordinator?.onWillDismiss = {
-                saveName()
-                nameFocused = false
-                dismissKeyboard()
-            }
-            heroCoordinator?.setAtRoot(isInteractiveDismissRoot)
-            if heroCoordinator == nil || heroCoordinator?.phase == .open {
-                applyInitialFocusIfNeeded()
-            }
-        }
-        .onChange(of: heroCoordinator?.phase) { _, phase in
-            if phase == .open {
-                applyInitialFocusIfNeeded()
-            }
-        }
-        .onChange(of: isInteractiveDismissRoot) { _, isAtRoot in
-            heroCoordinator?.setAtRoot(isAtRoot)
-        }
-        .onChange(of: headerPullDownActive) { _, active in
-            if !active {
-                heroCoordinator?.cancelInteractiveDismissIfNeeded(reduceMotion: reduceMotion)
+            if focusesName && canWrite {
+                nameFocused = true
             }
         }
         .onChange(of: bot?.name) { _, latest in
@@ -147,6 +124,12 @@ struct BotDetailsView: View {
             }
             if sentName != latest {
                 sentName = latest
+            }
+        }
+        // A new name is in the chat's bar by the time the name lands there.
+        .onChange(of: heroInFlight) { _, flying in
+            if flying {
+                saveName()
             }
         }
         // However the panel closes, a new name is kept.
@@ -162,49 +145,10 @@ struct BotDetailsView: View {
         }
     }
 
-    private func closeDetails() {
-        saveName()
-        nameFocused = false
-        dismissKeyboard()
-        if let heroCoordinator {
-            heroCoordinator.dismiss(reduceMotion: reduceMotion)
-        } else {
-            dismiss()
-        }
-    }
-
-    private func closeDetailsImmediately() {
-        saveName()
-        nameFocused = false
-        dismissKeyboard()
-        if let heroCoordinator {
-            heroCoordinator.dismissImmediately()
-        } else {
-            dismiss()
-        }
-    }
-
-    private func applyInitialFocusIfNeeded() {
-        guard !appliedInitialFocus else { return }
-        appliedInitialFocus = true
-        if focusesName && canWrite {
-            nameFocused = true
-        } else if heroCoordinator != nil {
-            Task { @MainActor in
-                await Task.yield()
-                headerAccessibilityFocused = true
-                UIAccessibility.post(notification: .screenChanged, argument: nil)
-            }
-        }
-    }
-
-    private func dismissKeyboard() {
-        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-    }
-
     /// A side chat opens as its thread, in place of the bot.
     private func openThread(_ id: String) {
-        closeDetailsImmediately()
+        saveName()
+        dismiss()
         navigation.selectSession(id)
     }
 
@@ -251,12 +195,6 @@ struct BotDetailsView: View {
         .listSectionSpacing(.compact)
         .contentMargins(.top, 0, for: .scrollContent)
         .scrollContentBackground(.hidden)
-        .scrollDisabled(heroCoordinator?.isInteractiveDismissing == true)
-        .onScrollGeometryChange(for: Bool.self) { geometry in
-            geometry.contentOffset.y <= -geometry.contentInsets.top + 2
-        } action: { _, atTop in
-            isScrolledToTop = atTop
-        }
         .sheet(isPresented: $editingFace) {
             BotFaceEditor(botID: bot.id)
         }
@@ -268,7 +206,7 @@ struct BotDetailsView: View {
             Button("Delete", role: .destructive) {
                 Task {
                     if await bots.delete(bot.id) {
-                        closeDetailsImmediately()
+                        dismiss()
                         navigation.route = nil
                     }
                 }
@@ -301,23 +239,17 @@ struct BotDetailsView: View {
         Section {
             VStack(spacing: 6) {
                 if bot.isGroup || !canWrite {
-                    BotIcon(bot: bot, size: BotDetailsHeroMotion.destinationStaticIconSize)
-                        .onGeometryChange(for: CGRect.self) { proxy in
-                            proxy.frame(in: .global)
-                        } action: { rect in
-                            heroCoordinator?.updateDestinationAvatarFrame(rect, for: bot.id, editableFace: false)
-                        }
-                        .opacity(hidesDestinationHeroElements ? 0 : 1)
+                    BotIcon(bot: bot, size: 72)
+                        .sheetHero(BotDetailsHero.avatar, .destination, in: hero)
                 } else {
                     faceButton(bot)
                 }
                 if canWrite {
                     TextField("Name", text: $name)
-                        .font(JazFont.ui(BotDetailsHeroMotion.destinationNameFontSize, weight: .semibold))
+                        .font(JazFont.ui(22, weight: .semibold))
                         .foregroundStyle(JazTheme.ink)
                         .multilineTextAlignment(.center)
                         .focused($nameFocused)
-                        .accessibilityFocused($headerAccessibilityFocused)
                         .submitLabel(.done)
                         .onSubmit(saveName)
                         .onChange(of: nameFocused) { _, focused in
@@ -325,73 +257,38 @@ struct BotDetailsView: View {
                                 saveName()
                             }
                         }
+                        .opacity(heroInFlight ? 0 : 1)
+                        // The field does not say where its text is drawn; the
+                        // same text laid over it does.
+                        .background {
+                            Text(name)
+                                .font(JazFont.ui(22, weight: .semibold))
+                                .foregroundStyle(JazTheme.ink)
+                                .lineLimit(1)
+                                .sheetHero(BotDetailsHero.name, .destination, in: hero)
+                                .opacity(0)
+                                .accessibilityHidden(true)
+                        }
                         .padding(.horizontal, 12)
                         .frame(minHeight: 44)
                         .background(
                             RoundedRectangle(cornerRadius: JazTheme.radiusControl, style: .continuous)
                                 .fill(nameFocused ? JazTheme.surface : .clear)
                         )
-                        .onGeometryChange(for: CGRect.self) { proxy in
-                            proxy.frame(in: .global)
-                        } action: { rect in
-                            heroCoordinator?.updateDestinationNameFrame(rect, for: bot.id)
-                        }
-                        .opacity(hidesDestinationHeroElements ? 0 : 1)
                 } else {
                     Text(bot.name)
-                        .font(JazFont.ui(BotDetailsHeroMotion.destinationNameFontSize, weight: .semibold))
+                        .font(JazFont.ui(22, weight: .semibold))
                         .foregroundStyle(JazTheme.ink)
-                        .multilineTextAlignment(.center)
                         .lineLimit(1)
-                        .accessibilityFocused($headerAccessibilityFocused)
+                        .sheetHero(BotDetailsHero.name, .destination, in: hero)
                         .padding(.horizontal, 12)
                         .frame(minHeight: 44)
-                        .onGeometryChange(for: CGRect.self) { proxy in
-                            proxy.frame(in: .global)
-                        } action: { rect in
-                            heroCoordinator?.updateDestinationNameFrame(rect, for: bot.id)
-                        }
-                        .opacity(hidesDestinationHeroElements ? 0 : 1)
                 }
             }
             .frame(maxWidth: .infinity)
-            .contentShape(Rectangle())
-            .simultaneousGesture(headerPullDownGesture)
-            .onAppear {
-                heroCoordinator?.setDestinationHeaderMounted(true, for: bot.id)
-            }
-            .onDisappear {
-                heroCoordinator?.setDestinationHeaderMounted(false, for: bot.id)
-            }
             .listRowBackground(Color.clear)
             .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
         }
-    }
-
-    private var headerPullDownGesture: some Gesture {
-        DragGesture(minimumDistance: 12, coordinateSpace: .local)
-            .updating($headerPullDownActive) { _, active, _ in
-                active = true
-            }
-            .onChanged { value in
-                guard let heroCoordinator, isInteractiveDismissRoot else { return }
-                if heroCoordinator.activeDragAxis != .pullDown {
-                    guard isScrolledToTop,
-                          value.translation.height > 0,
-                          value.translation.height > abs(value.translation.width) * 1.25
-                    else { return }
-                }
-                heroCoordinator.updateInteractiveDismiss(translation: value.translation, axis: .pullDown)
-            }
-            .onEnded { value in
-                heroCoordinator?.endInteractiveDismiss(
-                    translation: value.translation,
-                    predictedEndTranslation: value.predictedEndTranslation,
-                    velocity: value.velocity,
-                    axis: .pullDown,
-                    reduceMotion: reduceMotion
-                )
-            }
     }
 
     // MARK: Face
@@ -401,29 +298,19 @@ struct BotDetailsView: View {
         Button {
             editingFace = true
         } label: {
-            BotFace(
-                avatar: bot.avatar,
-                size: BotDetailsHeroMotion.destinationEditableFaceSize,
-                mood: bot.mood,
-                live: true
-            )
-            .onGeometryChange(for: CGRect.self) { proxy in
-                proxy.frame(in: .global)
-            } action: { rect in
-                heroCoordinator?.updateDestinationAvatarFrame(rect, for: bot.id, editableFace: true)
-            }
-            .opacity(hidesDestinationHeroElements ? 0 : 1)
-            .frame(width: 72, height: 72)
-            .overlay(alignment: .bottomTrailing) {
-                Image(systemName: "pencil")
-                    .font(.jazSystem(11, weight: .semibold))
-                    .foregroundStyle(JazTheme.ink2)
-                    .frame(width: 24, height: 24)
-                    .background(Circle().fill(JazTheme.surface))
-                    .overlay(Circle().strokeBorder(JazTheme.border, lineWidth: 0.5))
-                    .scaleEffect(0.7 + 0.3 * editBadgeOpacity)
-                    .opacity(editBadgeOpacity)
-            }
+            BotFace(avatar: bot.avatar, size: 64, mood: bot.mood, live: true)
+                .sheetHero(BotDetailsHero.avatar, .destination, in: hero)
+                .frame(width: 72, height: 72)
+                .overlay(alignment: .bottomTrailing) {
+                    Image(systemName: "pencil")
+                        .font(.jazSystem(11, weight: .semibold))
+                        .foregroundStyle(JazTheme.ink2)
+                        .frame(width: 24, height: 24)
+                        .background(Circle().fill(JazTheme.surface))
+                        .overlay(Circle().strokeBorder(JazTheme.border, lineWidth: 0.5))
+                        .opacity(heroInFlight ? 0 : 1)
+                        .animation(heroInFlight ? nil : .easeOut(duration: 0.15), value: heroInFlight)
+                }
         }
         .buttonStyle(PressableButtonStyle())
         .accessibilityLabel("Change face")

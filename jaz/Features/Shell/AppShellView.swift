@@ -14,7 +14,6 @@ struct AppShellView: View {
 
     @State private var columnVisibility: NavigationSplitViewVisibility = .automatic
     @State private var compactPath: [NavigationStore.Route] = []
-    @State private var botDetailsHero = BotDetailsHeroCoordinator()
 
     var body: some View {
         Group {
@@ -22,14 +21,6 @@ struct AppShellView: View {
                 compactShell
             } else {
                 splitShell
-            }
-        }
-        .environment(botDetailsHero)
-        .botDetailsHeroHost(coordinator: botDetailsHero)
-        .onChange(of: navigation.route) { _, route in
-            guard let presented = botDetailsHero.presentedBotID else { return }
-            if route != .bot(presented) {
-                botDetailsHero.dismissImmediately()
             }
         }
         .task {
