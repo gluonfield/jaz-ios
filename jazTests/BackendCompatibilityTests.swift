@@ -307,6 +307,7 @@ final class BackendCompatibilityTests: XCTestCase {
             presented(sequence: 4, widget),
             presented(sequence: 5, ["title": "Old queries", "widget_code": "<p/>", "file": "old.json"]),
             presented(sequence: 6, ["kind": "artifact", "artifact": ["title": "Tender card", "widget_code": "<b/>", "data": ["points": [1, 2]]]]),
+            presented(sequence: 7, ["kind": "map", "presented": true, "map": ["title": "Coffee", "places": [["name": "Caravan", "latitude": 51.5357, "longitude": -0.125]]]]),
         ])
         let events = try XCTUnwrap(payload.events)
 
@@ -315,6 +316,7 @@ final class BackendCompatibilityTests: XCTestCase {
             case let .artifact(artifact): "artifact \(artifact.title) \(artifact.widgetCode) \(artifact.data?.text ?? "")"
             case let .view(view): "view \(view.reference ?? "unowned") \(view.title) \(view.widgetCode) \(view.file)"
             case .canvas: "canvas"
+            case let .map(map): "map \(map.title) \(map.places.map(\.name).joined(separator: ","))"
             case nil: "nothing"
             }
         }
@@ -325,10 +327,11 @@ final class BackendCompatibilityTests: XCTestCase {
             "artifact Delivery flow <svg/> ",
             "view unowned Old queries <p/> old.json",
             #"artifact Tender card <b/> {"points":[1,2]}"#,
+            "map Coffee Caravan",
         ], "An older backend's bare artifact and plugin view still draw, and a plugin's card keeps its data")
 
         let timeline = TimelineBuilder.build(messages: [], events: events, sessionID: "session")
-        XCTAssertEqual(timeline.items.count, 6, "Each presentation has a row, as on desktop")
+        XCTAssertEqual(timeline.items.count, 7, "Each presentation has a row, as on desktop")
     }
 
     func testAnEventThisBuildCannotReadCostsOnlyItsOwnRow() throws {

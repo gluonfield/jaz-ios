@@ -74,6 +74,9 @@ nonisolated enum TimelineItem: Identifiable, Hashable, Sendable {
                 parts.append(view.title)
             case .canvas:
                 parts.append("Canvas")
+            case let .map(map):
+                parts.append(map.title)
+                parts += map.places.flatMap { [$0.name, $0.category, $0.address, $0.note].compactMap { $0 } }
             case nil:
                 break
             }

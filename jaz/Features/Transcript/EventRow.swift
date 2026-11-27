@@ -80,6 +80,8 @@ struct EventRow: View {
                 PresentedViewRow(view: view)
             case .canvas:
                 PresentedPanelRow(title: "Canvas", hint: "Opens on desktop")
+            case let .map(map):
+                PlaceMapView(map: map, findHighlight: findHighlight)
             }
         } else if event.type == "acp_thought", let thought = event.acp?.thought {
             // An event's ACP state is the job's state when it was recorded, so

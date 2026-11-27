@@ -79,7 +79,13 @@ private struct MarkdownBlockView: View, Equatable {
                 )
             }
         case let .code(language, value):
-            if let artifact = DocumentFileResolver.artifact(language: language, code: value) {
+            if let map = PlaceMap(fenceLanguage: language, code: value) {
+                if artifactMode == .preview {
+                    MarkdownEmbedPreviewRow(title: map.title, kind: "Map")
+                } else {
+                    PlaceMapView(map: map, findHighlight: findHighlight)
+                }
+            } else if let artifact = DocumentFileResolver.artifact(language: language, code: value) {
                 switch artifactMode {
                 case .live:
                     ArtifactCard(
@@ -89,7 +95,7 @@ private struct MarkdownBlockView: View, Equatable {
                         findHighlight: findHighlight
                     )
                 case .preview:
-                    MarkdownArtifactPreviewRow(title: artifact.title)
+                    MarkdownEmbedPreviewRow(title: artifact.title, kind: "Interactive artifact")
                 case .source:
                     MarkdownCodeBlock(language: language, code: value, findHighlight: findHighlight)
                 }
@@ -693,11 +699,13 @@ enum MarkdownTableColumns {
     }
 }
 
-private struct MarkdownArtifactPreviewRow: View {
+/// What a compact document preview shows for an embed it does not draw.
+private struct MarkdownEmbedPreviewRow: View {
     var title: String
+    var kind: String
 
     var body: some View {
-        Text("\(title) · Interactive artifact")
+        Text("\(title) · \(kind)")
             .font(JazFont.ui(12))
             .foregroundStyle(JazTheme.ink3)
             .lineLimit(2)

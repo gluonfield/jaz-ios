@@ -473,12 +473,13 @@ struct ACPQuestionOption: Codable, Hashable, Sendable {
 }
 
 /// What the backend showed in the thread, as desktop's `PresentationEvent`:
-/// an artifact drawn inline, or a plugin view or canvas desktop opens in its
-/// side panel.
+/// an artifact or a map drawn inline, or a plugin view or canvas desktop
+/// opens in its side panel.
 struct PresentationEvent: Codable, Hashable, Sendable {
     private static let artifactKind = "artifact"
     private static let pluginViewKind = "plugin-view"
     private static let canvasKind = "canvas"
+    private static let mapKind = "map"
 
     /// What a presentation draws in the transcript.
     enum Surface {
@@ -487,24 +488,29 @@ struct PresentationEvent: Codable, Hashable, Sendable {
         /// side panel.
         case view(PluginView)
         case canvas
+        /// Places the agent showed, drawn inline with the answer.
+        case map(PlaceMap)
     }
 
     var kind: String
     var artifact: ArtifactEvent?
     var view: PluginView?
+    var map: PlaceMap?
 
     enum CodingKeys: String, CodingKey {
         case kind
         case artifact
         case view
+        case map
     }
 
-    /// Nil for a kind this build does not know.
+    /// Nil for a kind this build does not know, or one it cannot draw.
     var surface: Surface? {
         switch kind {
         case Self.artifactKind: artifact.map(Surface.artifact)
         case Self.pluginViewKind: view.map(Surface.view)
         case Self.canvasKind: .canvas
+        case Self.mapKind: map.map(Surface.map)
         default: nil
         }
     }
@@ -518,9 +524,16 @@ extension PresentationEvent {
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         if let kind = try container.decodeIfPresent(String.self, forKey: .kind) {
+            // Only the kind's own payload is read, and one this build cannot
+            // read leaves the presentation without a surface. A kind from a
+            // newer backend is skipped whatever it carries.
             self.kind = kind
-            artifact = try container.decodeIfPresent(ArtifactEvent.self, forKey: .artifact)
-            view = try container.decodeIfPresent(PluginView.self, forKey: .view)
+            switch kind {
+            case Self.artifactKind: artifact = try? container.decodeIfPresent(ArtifactEvent.self, forKey: .artifact)
+            case Self.pluginViewKind: view = try? container.decodeIfPresent(PluginView.self, forKey: .view)
+            case Self.mapKind: map = try? container.decodeIfPresent(PlaceMap.self, forKey: .map)
+            default: break
+            }
             return
         }
         // Backends before the presentation kinds sent the artifact's own
