@@ -1,7 +1,8 @@
 import SwiftUI
 
 /// A bot's recording in place of its composer: stop, how long it has run
-/// beside the live level, and send.
+/// beside the live level, and send. The recording stops when the bar leaves
+/// the screen, so Jaz never listens where nobody can see it.
 struct DictationBar: View {
     var dictation: BotDictationStore
     var onSend: () -> Void
@@ -9,7 +10,11 @@ struct DictationBar: View {
     @State private var stoppedAt: Date?
 
     private var phase: ComposerDictation.Phase? {
-        dictation.dictation.phase
+        dictation.recorder.phase
+    }
+
+    private var sending: Bool {
+        dictation.recording?.sending == true
     }
 
     private var recording: Bool {
@@ -20,7 +25,7 @@ struct DictationBar: View {
         HStack(spacing: 10) {
             Button(action: dictation.stop) {
                 Group {
-                    if phase == .transcribing, dictation.ending != .send {
+                    if phase == .transcribing, !sending {
                         ProgressView()
                             .tint(JazTheme.ink)
                     } else {
@@ -45,7 +50,7 @@ struct DictationBar: View {
 
             Button(action: onSend) {
                 Group {
-                    if dictation.ending == .send {
+                    if sending {
                         ProgressView()
                             .tint(JazTheme.bg)
                     } else {
@@ -55,18 +60,19 @@ struct DictationBar: View {
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Capsule().fill(JazTheme.ink.opacity(recording || dictation.ending == .send ? 1 : 0.5)))
+                .background(Capsule().fill(JazTheme.ink.opacity(recording || sending ? 1 : 0.5)))
                 .contentShape(Capsule())
             }
             .buttonStyle(PressableButtonStyle())
             .disabled(!recording)
-            .sensoryFeedback(.impact(weight: .light), trigger: dictation.ending == .send)
+            .sensoryFeedback(.impact(weight: .light), trigger: sending)
             .accessibilityLabel("Send dictation")
         }
         .frame(height: 50)
         .onChange(of: recording) { _, recording in
             stoppedAt = recording ? nil : .now
         }
+        .onDisappear(perform: dictation.stop)
     }
 
     @ViewBuilder
@@ -78,7 +84,7 @@ struct DictationBar: View {
                     .monospacedDigit()
                     .foregroundStyle(JazTheme.ink)
                     .accessibilityLabel("Recording time")
-                DictationLevelBars(level: dictation.dictation.level)
+                DictationLevelBars(level: dictation.recorder.level)
             }
         } else {
             Text(phase == .downloading ? "Downloading…" : "Starting…")

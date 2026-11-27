@@ -1,4 +1,5 @@
 import ActivityKit
+import SwiftUI
 import XCTest
 @testable import jaz
 
@@ -69,10 +70,10 @@ final class BotDictationTests: XCTestCase {
             navigation: services.navigation,
             preferences: services.preferences,
             toasts: services.toasts,
-            dictation: dictation,
+            recorder: dictation,
             listeners: listeners,
             backgroundTasks: .init(begin: { _, _ in .invalid }, end: { _ in }),
-            foregroundNeeded: { false }
+            microphoneUndecided: { false }
         )
     }
 
@@ -91,7 +92,7 @@ final class BotDictationTests: XCTestCase {
 
         XCTAssertEqual(store.recording?.destination.botID, "primary")
         XCTAssertNotNil(store.recording?.startedAt)
-        XCTAssertEqual(store.dictation.phase, .recording)
+        XCTAssertEqual(store.recorder.phase, .recording)
         XCTAssertEqual(services.navigation.route, .bot("primary"))
         XCTAssertNil(services.navigation.shortcutDictation)
         XCTAssertTrue(store.records(inChat: "primary"))
@@ -130,7 +131,6 @@ final class BotDictationTests: XCTestCase {
         engines[0].emit("buy milk", isFinal: true)
 
         store.stop()
-        XCTAssertEqual(store.ending, .draft)
         try await waitUntil { self.store.recording == nil }
 
         XCTAssertEqual(services.preferences.draft(for: "primary"), "Note: buy milk")
@@ -186,7 +186,21 @@ final class BotDictationTests: XCTestCase {
         XCTAssertEqual(services.navigation.shortcutDictation?.botID, "other")
         XCTAssertNil(services.navigation.route)
         XCTAssertFalse(store.records(inChat: "other"), "Its chat is not in the open workspace")
-        XCTAssertEqual(store.dictation.phase, .recording)
+        XCTAssertEqual(store.recorder.phase, .recording)
+    }
+
+    func testLeavingTheBarStopsTheRecordingIntoTheDraft() async throws {
+        _ = try await intent().perform()
+        engines[0].emit("call Alpine", isFinal: true)
+        let shown = try showInWindow(AnyView(DictationBar(dictation: store) {}), size: CGSize(width: 390, height: 80))
+        defer { shown.window.isHidden = true }
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(store.recorder.phase, .recording, "The bar on screen keeps recording")
+
+        shown.host.rootView = AnyView(EmptyView())
+
+        try await waitUntil { self.store.recording == nil }
+        XCTAssertEqual(services.preferences.draft(for: "primary"), "call Alpine")
     }
 
     func testAMicrophoneThatCannotOpenFailsTheShortcutAndLeavesNothingRecording() async throws {

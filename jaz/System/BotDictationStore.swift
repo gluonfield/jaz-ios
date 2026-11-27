@@ -12,18 +12,13 @@ final class BotDictationStore {
         let destination: ShortcutBotDestination
         /// When the microphone opened; nil while the recording prepares.
         var startedAt: Date?
-    }
-
-    /// What the speech becomes once it is transcribed.
-    enum Ending {
-        case draft
-        case send
+        /// Send ended it: the words go to the bot instead of its draft.
+        var sending = false
     }
 
     private(set) var recording: Recording?
-    private(set) var ending: Ending?
     var error: String?
-    let dictation: ComposerDictation
+    let recorder: ComposerDictation
 
     @ObservationIgnored private let connection: ConnectionStore
     @ObservationIgnored private let navigation: NavigationStore
@@ -31,7 +26,7 @@ final class BotDictationStore {
     @ObservationIgnored private let toasts: ToastStore
     @ObservationIgnored private let listeners: IdleTimerGuard
     @ObservationIgnored private let backgroundTasks: ComposerDictationBackgroundTaskHandler
-    @ObservationIgnored private let foregroundNeeded: @MainActor () -> Bool
+    @ObservationIgnored private let microphoneUndecided: @MainActor () -> Bool
     @ObservationIgnored private let activity = DictationActivityController()
     @ObservationIgnored private var watcher: Task<Void, Never>?
     @ObservationIgnored private var opening: CheckedContinuation<Void, any Error>?
@@ -43,19 +38,19 @@ final class BotDictationStore {
         navigation: NavigationStore,
         preferences: AppPreferences,
         toasts: ToastStore,
-        dictation: ComposerDictation? = nil,
+        recorder: ComposerDictation? = nil,
         listeners: IdleTimerGuard? = nil,
         backgroundTasks: ComposerDictationBackgroundTaskHandler? = nil,
-        foregroundNeeded: (@MainActor () -> Bool)? = nil
+        microphoneUndecided: (@MainActor () -> Bool)? = nil
     ) {
         self.connection = connection
         self.navigation = navigation
         self.preferences = preferences
         self.toasts = toasts
-        self.dictation = dictation ?? ComposerDictation()
+        self.recorder = recorder ?? ComposerDictation()
         self.listeners = listeners ?? .shared
         self.backgroundTasks = backgroundTasks ?? .live
-        self.foregroundNeeded = foregroundNeeded ?? {
+        self.microphoneUndecided = microphoneUndecided ?? {
             AVAudioApplication.shared.recordPermission == .undetermined
         }
         ControlDictationIntent.handler = { [weak self] command in
@@ -69,7 +64,7 @@ final class BotDictationStore {
     /// Recording outside Jaz needs a microphone already allowed and a Live
     /// Activity; without either, Start Dictation opens the app first.
     var needsForeground: Bool {
-        foregroundNeeded() || !activity.isEnabled
+        microphoneUndecided() || !activity.isEnabled
     }
 
     /// Whether this chat's composer shows the recording.
@@ -88,12 +83,13 @@ final class BotDictationStore {
         error = nil
         reveal()
         activity.start(botName: destination.name, avatar: connection.shortcutBotImage(for: destination))
-        dictation.start { [weak self] transcript in
+        recorder.start { [weak self] transcript in
             self?.transcribed(transcript)
         }
-        watcher = Task { [weak self, dictation] in
-            for await phase in Observations({ dictation.phase }) {
-                guard !Task.isCancelled, let self, self.follow(phase) else { return }
+        watcher = Task { [weak self, recorder] in
+            for await phase in Observations({ recorder.phase }) {
+                guard !Task.isCancelled, let self else { return }
+                self.follow(phase)
             }
         }
         try await withCheckedThrowingContinuation { opening = $0 }
@@ -118,29 +114,29 @@ final class BotDictationStore {
 
     /// Ends the recording and keeps what was said as the bot's draft.
     func stop() {
-        finish(.draft)
+        finish()
     }
 
     /// Ends the recording and sends what was said. The open chat sends it as
     /// a typed message; anywhere else it goes straight to the bot.
     func send(via chat: ((String) -> Void)? = nil) {
-        finish(.send, chat: chat)
+        finish(sending: true, chat: chat)
     }
 
     func cancel() {
         guard recording != nil, delivery == nil else { return }
-        dictation.cancel()
-        dictation.error = nil
+        recorder.cancel()
+        recorder.error = nil
         close()
     }
 
-    private func finish(_ ending: Ending, chat: ((String) -> Void)? = nil) {
-        guard recording != nil, self.ending == nil else { return }
-        switch dictation.phase {
+    private func finish(sending: Bool = false, chat: ((String) -> Void)? = nil) {
+        guard recording != nil else { return }
+        switch recorder.phase {
         case .recording:
-            self.ending = ending
+            recording?.sending = sending
             self.chat = chat
-            dictation.finish()
+            recorder.finish()
         case .starting, .downloading:
             // Nothing was said yet.
             cancel()
@@ -149,15 +145,12 @@ final class BotDictationStore {
         }
     }
 
-    /// Returns false once the recording is over.
-    private func follow(_ phase: ComposerDictation.Phase?) -> Bool {
-        guard recording != nil else { return false }
+    private func follow(_ phase: ComposerDictation.Phase?) {
         switch phase {
         case .starting:
-            return true
+            break
         case .downloading:
             opened()
-            return true
         case .recording:
             if recording?.startedAt == nil {
                 let now = Date.now
@@ -165,20 +158,17 @@ final class BotDictationStore {
                 activity.microphoneOpened(at: now)
             }
             opened()
-            return true
         case .transcribing:
             activity.end()
-            return true
         case nil:
             // A transcript on its way to the bot ends the recording itself.
-            guard delivery == nil else { return false }
-            let failure = dictation.error
-            dictation.error = nil
+            guard delivery == nil else { return }
+            let failure = recorder.error
+            recorder.error = nil
             if opening == nil {
                 error = failure
             }
             close(openingFailure: ShortcutBotError.dictationFailed(failure ?? "Dictation could not start."))
-            return false
         }
     }
 
@@ -188,8 +178,9 @@ final class BotDictationStore {
     }
 
     private func transcribed(_ transcript: String) {
-        guard let destination = recording?.destination else { return }
-        guard ending == .send else {
+        guard let recording else { return }
+        let destination = recording.destination
+        guard recording.sending else {
             keep(transcript, for: destination)
             close()
             return
@@ -229,7 +220,6 @@ final class BotDictationStore {
         opening?.resume(throwing: openingFailure)
         opening = nil
         recording = nil
-        ending = nil
         chat = nil
         delivery = nil
         activity.end()

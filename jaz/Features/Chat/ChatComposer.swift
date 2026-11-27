@@ -65,17 +65,10 @@ struct ChatComposer: View {
 
     var body: some View {
         VStack(spacing: 8) {
-            if let botDictation, recordsHere {
-                DictationBar(dictation: botDictation) {
-                    botDictation.send { onSend($0, false, []) }
-                }
-                .padding(.horizontal, 12)
-            } else {
-                MentionTokenChips(tokens: visibleMentionTokens, onRemove: removeMention)
-                mentionSuggestions
+            MentionTokenChips(tokens: visibleMentionTokens, onRemove: removeMention)
+            mentionSuggestions
 
-                composerCard
-            }
+            composerCard
         }
         .padding(.horizontal, horizontalPadding)
         .padding(.top, topPadding)
@@ -99,20 +92,8 @@ struct ChatComposer: View {
                 dictation.finish()
             }
         }
-        .onChange(of: recordsHere) { _, recording in
-            if recording {
-                focused = false
-            } else {
-                // A stopped recording leaves its words in the draft.
-                restoreDraft()
-            }
-        }
         .onDisappear {
             dictation.cancel()
-            // A recording nobody can see must not keep listening inside Jaz.
-            if recordsHere {
-                botDictation?.stop()
-            }
         }
         .onAppear {
             restoreDraft()
@@ -328,12 +309,7 @@ struct ChatComposer: View {
         .resolve(running: running, hasContent: hasContent, voiceAvailable: onVoice != nil)
     }
 
-    /// Start Dictation records to this bot; its bar stands in for the composer.
-    private var recordsHere: Bool {
-        messaging != nil && botDictation?.records(inChat: sessionID) == true
-    }
-
-    /// One microphone: another chat's recording keeps this one's closed.
+    /// One microphone: Start Dictation's recording keeps this composer's closed.
     private var listeningElsewhere: Bool {
         botDictation?.recording != nil
     }

@@ -60,11 +60,6 @@ struct ShortcutDictationView: View {
         .onChange(of: text) { _, text in
             preferences.setDraft(text, for: destination.botID)
         }
-        .onDisappear {
-            if recording {
-                dictation.stop()
-            }
-        }
         .alert("Could not dictate", isPresented: Binding(
             get: { dictation.error != nil },
             set: { if !$0 { dictation.error = nil } }
