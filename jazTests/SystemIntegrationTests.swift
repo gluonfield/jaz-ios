@@ -83,6 +83,31 @@ final class SystemIntegrationTests: XCTestCase {
         XCTAssertFalse(navigation.takePendingVoice(for: "primary"))
     }
 
+    func testParameterlessVoiceShortcutAndAssistantLinkOpenPrimaryVoice() async throws {
+        _ = try await StartJazVoiceIntent().perform()
+        await system.openPendingAction()
+        XCTAssertEqual(navigation.route, .bot("primary"))
+        XCTAssertTrue(navigation.takePendingVoice(for: "primary"))
+
+        await system.open(try XCTUnwrap(URL(string: "jaz://assistant?mode=voice")))
+        XCTAssertTrue(navigation.takePendingVoice(for: "primary"))
+    }
+
+    func testIslandEndStopsTheMatchingLiveVoiceSession() async throws {
+        let repository = try XCTUnwrap(connection.repository as? RemoteSessionRepository)
+        let sessionID = UUID().uuidString
+        let voice = repository.makeLiveVoiceSession(sessionID: sessionID)
+        voice.start()
+        defer { voice.dispose() }
+        let activity = try XCTUnwrap(Activity<ConversationActivity>.activities.first {
+            $0.attributes.mode == "voice" && $0.attributes.conversationID == sessionID
+        })
+        _ = try await ControlJazVoiceIntent(activityID: "previous-activity", command: .end).perform()
+        XCTAssertEqual(voice.phase, .connecting)
+        _ = try await ControlJazVoiceIntent(activityID: activity.id, command: .end).perform()
+        XCTAssertEqual(voice.phase, .off)
+    }
+
     func testConversationShortcutAndLiveActivityOpenBotsAndChatsInVoice() async throws {
         for kind in ["bot", "chat"] {
             var intent = TalkToConversationIntent()

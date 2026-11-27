@@ -43,12 +43,23 @@ struct SystemSettingsView: View {
                 } footer: {
                     Text("Briefly show completed work in bots and chats.")
                 }
-                Section("Action Button") {
-                    Text("In iPhone Settings, assign Talk to Jaz to the Action Button. It starts voice with your primary bot, or opens its chat when voice is unavailable.")
-                        .font(.subheadline)
-                    Text("Use Talk to Conversation in Shortcuts to choose another bot or chat.")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                Section {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Label("Live Voice", systemImage: "waveform")
+                        Text("Choose Talk to Jaz to start live voice with your primary bot. Jaz opens its chat when live voice is unavailable.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        Label("Dictate and Send", systemImage: "mic")
+                        Text("In Shortcuts, add Dictate Text and set Stop Listening to After Pause. Add Send Message to Jaz and set Message to Dictated Text. This runs over your current app.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                } header: {
+                    Text("Vocal Shortcuts")
+                } footer: {
+                    Text("In iPhone Settings, go to Accessibility → Vocal Shortcuts to assign “Hey Jaz” to either shortcut. If Talk to Jaz is missing, add it to a one-action shortcut. You can also assign Talk to Jaz to the Action Button.")
                 }
                 if !system.error.isEmpty {
                     Section {

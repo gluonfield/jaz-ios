@@ -1,10 +1,18 @@
+import AppIntents
 import SwiftUI
 
 @main
 struct jazApp: App {
     @UIApplicationDelegateAdaptor(SystemAppDelegate.self) private var appDelegate
-    @State private var services = AppServices()
+    @State private var services: AppServices
     @Environment(\.scenePhase) private var scenePhase
+
+    init() {
+        let services = AppServices()
+        _services = State(initialValue: services)
+        let system = services.system
+        AppDependencyManager.shared.add(dependency: system)
+    }
 
     var body: some Scene {
         WindowGroup {
@@ -33,6 +41,7 @@ struct jazApp: App {
                 }
                 .task(id: services.connection.status == .connected) {
                     guard services.connection.status == .connected else { return }
+                    await services.system.openPendingAction()
                     await services.system.activate()
                 }
                 .task(id: services.system.progress) {
@@ -42,6 +51,7 @@ struct jazApp: App {
                     SystemVisibility.conversationID = phase == .active ? visibleConversationID : nil
                     if phase == .active {
                         Task {
+                            await services.system.openPendingAction()
                             await services.system.activate()
                             services.system.syncProgress()
                         }

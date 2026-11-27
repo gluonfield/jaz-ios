@@ -263,6 +263,10 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         setStatus("running", for: id)
     }
 
+    func sendBackgroundMessage(sessionID: String, text: String) async throws {
+        try await steerThread(id: sessionID, text: text, mode: .queue)
+    }
+
     func streamMessage(sessionID: String, request: SendMessageRequest) -> AsyncThrowingStream<AgentStreamEvent, Error> {
         let (startAfterSeq, currentlyRunning) = state.withLock { state in
             (state.latestSeqByThread[sessionID] ?? 0, state.statusByThread[sessionID] == "running")

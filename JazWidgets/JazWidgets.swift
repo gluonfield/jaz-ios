@@ -39,7 +39,7 @@ struct JazConversationActivity: Widget {
                         .lineLimit(2)
                 }
                 Spacer(minLength: 0)
-                if context.state.status == "working" {
+                if showsProgress(context) {
                     ProgressView()
                         .tint(.primary)
                 }
@@ -61,15 +61,20 @@ struct JazConversationActivity: Widget {
                         .lineLimit(1)
                 }
                 DynamicIslandExpandedRegion(.bottom) {
-                    Text(context.state.detail)
-                        .font(.subheadline)
-                        .lineLimit(2)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    HStack(spacing: 12) {
+                        Text(context.state.detail)
+                            .font(.subheadline)
+                            .lineLimit(2)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        if context.attributes.mode == "voice" {
+                            voiceControls(context)
+                        }
+                    }
                 }
             } compactLeading: {
                 Image(systemName: symbol(context))
             } compactTrailing: {
-                if context.state.status == "working" {
+                if showsProgress(context) {
                     ProgressView()
                         .tint(.white)
                 } else {
@@ -81,6 +86,29 @@ struct JazConversationActivity: Widget {
             .keylineTint(.white)
             .widgetURL(context.attributes.url)
         }
+    }
+
+    private func showsProgress(_ context: ActivityViewContext<ConversationActivity>) -> Bool {
+        context.state.status == "working" || context.state.status == "connecting"
+    }
+
+    private func voiceControls(_ context: ActivityViewContext<ConversationActivity>) -> some View {
+        HStack(spacing: 8) {
+            if context.state.status != "connecting" {
+                let muted = context.state.status == "muted"
+                Button(intent: ControlJazVoiceIntent(activityID: context.activityID, command: .toggleMute)) {
+                    Label(muted ? "Unmute" : "Mute", systemImage: muted ? "mic.slash" : "mic")
+                        .labelStyle(.iconOnly)
+                }
+            }
+            Button(intent: ControlJazVoiceIntent(activityID: context.activityID, command: .end)) {
+                Label("End Voice", systemImage: "phone.down.fill")
+                    .labelStyle(.iconOnly)
+            }
+            .tint(.red)
+        }
+        .buttonStyle(.bordered)
+        .buttonBorderShape(.circle)
     }
 
     private func symbol(_ context: ActivityViewContext<ConversationActivity>) -> String {

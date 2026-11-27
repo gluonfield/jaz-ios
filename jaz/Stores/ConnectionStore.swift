@@ -24,6 +24,7 @@ final class ConnectionStore {
     private(set) var repository: (any SessionRepository)?
     private(set) var pendingConnectOrigin: String?
     private var operationID = UUID()
+    private var savedConnectionVerification: Task<Void, Never>?
 
     var savedEndpoints: [SavedEndpoint] {
         settings.savedEndpoints
@@ -113,15 +114,26 @@ final class ConnectionStore {
             }
             baseURL = saved
             let token = settings.token(for: saved)
-            guard !token.isEmpty else { return }
             let savedMode = settings.endpoint(for: saved)?.mode
             mode = savedMode ?? .local
-            // The saved credential opens the app at once; verification runs
-            // beside the first requests instead of in front of them.
-            repository = makeRepository(baseURL: saved, token: token, mode: mode, resourceTicket: nil)
-            status = .connected
+            if token.isEmpty {
+                guard mode == .local else { return }
+                status = .checking
+            } else {
+                // A saved credential lets the first requests run alongside verification.
+                repository = makeRepository(baseURL: saved, token: token, mode: mode, resourceTicket: nil)
+                status = .connected
+            }
             let operation = operationID
-            Task { await verifyStored(target: saved, token: token, mode: savedMode, operation: operation) }
+            savedConnectionVerification = Task {
+                await verifyStored(target: saved, token: token, mode: savedMode, operation: operation)
+            }
+        }
+    }
+
+    func awaitSavedConnection() async {
+        if repository == nil {
+            await savedConnectionVerification?.value
         }
     }
 
@@ -510,6 +522,9 @@ final class ConnectionStore {
                 } else {
                     cloudRepository?.updateResourceTicket(profile?.resourceTicket)
                 }
+            } else if repository == nil {
+                repository = makeRepository(baseURL: target, token: token, mode: .local, resourceTicket: nil)
+                status = .connected
             }
             let current = settings.endpoint(for: target)
             let orgName = profile?.orgName?.trimmed.nilIfEmpty
@@ -530,8 +545,10 @@ final class ConnectionStore {
                 )
             }
         case let .failure(message, invalidToken):
-            guard invalidToken else { return }
-            settings.setToken(nil, for: target)
+            guard invalidToken || repository == nil else { return }
+            if invalidToken {
+                settings.setToken(nil, for: target)
+            }
             repository = nil
             cloudProfile = nil
             capabilities = nil
@@ -654,6 +671,8 @@ final class ConnectionStore {
 
     private func invalidateOperation() {
         TeleportAuthentication.shared.cancel(for: baseURL)
+        savedConnectionVerification?.cancel()
+        savedConnectionVerification = nil
         operationID = UUID()
     }
 }

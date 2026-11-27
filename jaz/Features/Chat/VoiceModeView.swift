@@ -40,7 +40,6 @@ struct VoiceModeView: View {
     @State private var voice: LiveVoiceSession?
     @State private var history: [LiveVoiceChatLine] = []
     @State private var setupError = ""
-    @State private var closing = false
 
     var sessionID: String
     /// The bot the conversation is with, when the thread is a bot's.
@@ -83,7 +82,7 @@ struct VoiceModeView: View {
             session.start()
         }
         .onChange(of: voice?.phase) { _, phase in
-            if closing && (phase == .off || phase == .error) {
+            if voice?.endRequested == true, phase == .off || phase == .error {
                 onExit()
             }
         }
@@ -93,7 +92,6 @@ struct VoiceModeView: View {
     }
 
     private func close() {
-        closing = true
         guard let voice, voice.phase != .off, voice.phase != .error else {
             onExit()
             return

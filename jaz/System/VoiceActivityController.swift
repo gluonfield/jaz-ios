@@ -9,7 +9,10 @@ final class VoiceActivityController {
     var kind = "chat"
     var installationID = ""
 
-    func update(sessionID: String, phase: LiveVoiceSession.Phase, muted: Bool, working: Bool) {
+    func update(
+        sessionID: String, phase: LiveVoiceSession.Phase, muted: Bool, working: Bool,
+        onCommand: @escaping (VoiceActivityCommand) -> Void
+    ) {
         if phase == .off || phase == .error || phase == .ending {
             end()
             return
@@ -20,7 +23,7 @@ final class VoiceActivityController {
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
             }
         }
-        let status = phase == .connecting ? "working" : muted ? "muted" : working ? "working" : "listening"
+        let status = phase == .connecting ? "connecting" : muted ? "muted" : working ? "working" : "listening"
         let detail = phase == .connecting ? "Connecting voice" : muted ? "Microphone muted" : working ? "Working" : "Listening"
         let content = ActivityContent(
             state: ConversationActivity.ContentState(status: status, detail: detail),
@@ -35,7 +38,10 @@ final class VoiceActivityController {
             }
         } else if ActivityAuthorizationInfo().areActivitiesEnabled {
             let attributes = ConversationActivity(conversationID: sessionID, title: title, kind: kind, mode: "voice", installationID: installationID)
-            activity = try? Activity.request(attributes: attributes, content: content, pushType: nil)
+            if let started = try? Activity.request(attributes: attributes, content: content, pushType: nil) {
+                activity = started
+                ControlJazVoiceIntent.handlers[started.id] = onCommand
+            }
         }
     }
 
@@ -45,6 +51,7 @@ final class VoiceActivityController {
             return
         }
         activity = nil
+        ControlJazVoiceIntent.handlers.removeValue(forKey: current.id)
         Task {
             await current.end(nil, dismissalPolicy: .immediate)
         }

@@ -14,6 +14,7 @@ final class LiveVoiceSession {
         didSet { syncIdleTimer() }
     }
     private(set) var muted = false
+    private(set) var endRequested = false
     private(set) var speakerMuted = false
     private(set) var working = false
     private var connectionError = ""
@@ -55,6 +56,7 @@ final class LiveVoiceSession {
 
     func start() {
         guard !disposed, phase != .connecting, phase != .listening else { return }
+        endRequested = false
         connectionError = ""
         phase = .connecting
         updateActivity()
@@ -94,7 +96,9 @@ final class LiveVoiceSession {
     }
 
     func end() {
-        guard phase == .connecting || phase == .listening else { return }
+        guard phase == .connecting || phase == .listening || phase == .ending else { return }
+        endRequested = true
+        guard phase != .ending else { return }
         wantsStart = false
         startTask?.cancel()
         phase = .ending
@@ -327,7 +331,12 @@ final class LiveVoiceSession {
     }
 
     private func updateActivity() {
-        activity.update(sessionID: sessionID, phase: phase, muted: muted, working: working)
+        activity.update(sessionID: sessionID, phase: phase, muted: muted, working: working) { [weak self] command in
+            switch command {
+            case .toggleMute: self?.toggleMute()
+            case .end: self?.end()
+            }
+        }
     }
 
     private func syncIdleTimer() {

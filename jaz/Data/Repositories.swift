@@ -1,6 +1,6 @@
 import Foundation
 
-protocol SessionRepository {
+protocol SessionRepository: AnyObject {
     var baseURL: String { get }
 
     func health() async throws -> HealthResponse
@@ -55,6 +55,7 @@ protocol SessionRepository {
     /// Emits `accepted` once the backend admits the prompt.
     func streamMessage(sessionID: String, request: SendMessageRequest) -> AsyncThrowingStream<AgentStreamEvent, Error>
     func streamEvents(sessionID: String, afterSeq: Int?) -> AsyncThrowingStream<SessionEvent, Error>
+    func sendBackgroundMessage(sessionID: String, text: String) async throws
     func listBots() async throws -> [Bot]
     func createBot(_ request: CreateBotRequest) async throws -> Bot
     func createBotGroup(_ request: CreateBotGroupRequest) async throws -> Bot
@@ -385,6 +386,13 @@ final class RemoteSessionRepository: SessionRepository {
             ? "/v1/sessions/\(sessionID)/events"
             : Self.queryPath("/v1/sessions/\(sessionID)/events", queryItems: queryItems)
         return client.streamGet(path, as: SessionEvent.self)
+    }
+
+    func sendBackgroundMessage(sessionID: String, text: String) async throws {
+        try await client.send(
+            Self.pathComponentPath(["v1", "sessions", sessionID, "agent", "input"]),
+            method: "POST", body: ["message": text]
+        )
     }
 
     func listBots() async throws -> [Bot] {

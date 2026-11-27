@@ -1,3 +1,4 @@
+import ActivityKit
 import AppIntents
 import Foundation
 
@@ -82,11 +83,24 @@ nonisolated enum JazDestination: String, AppEnum {
 
 struct TalkToJazIntent: OpenIntent {
     static let title: LocalizedStringResource = "Talk to Jaz"
-    static let description = IntentDescription("Talk to your primary bot, or open its chat when voice is unavailable.")
     static let supportedModes: IntentModes = .foreground
+    // Keep the existing Control Center action and saved shortcuts resolvable.
+    static let isDiscoverable = false
 
     @Parameter(title: "Destination", default: .primaryBot)
     var target: JazDestination
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        SystemActionStore.request(conversation: nil, voice: true)
+        return .result()
+    }
+}
+
+struct StartJazVoiceIntent: AppIntent {
+    static let title: LocalizedStringResource = "Talk to Jaz"
+    static let description = IntentDescription("Start live voice with the primary bot, or open its chat when voice is unavailable.")
+    static let supportedModes: IntentModes = .foreground
 
     @MainActor
     func perform() async throws -> some IntentResult {
@@ -120,10 +134,53 @@ struct TalkToConversationIntent: OpenIntent {
     }
 }
 
+nonisolated enum VoiceActivityCommand: String, AppEnum {
+    case toggleMute, end
+
+    static let typeDisplayRepresentation = TypeDisplayRepresentation(name: "Voice Control")
+    static let caseDisplayRepresentations: [Self: DisplayRepresentation] = [
+        .toggleMute: "Toggle Microphone",
+        .end: "End Voice"
+    ]
+}
+
+struct ControlJazVoiceIntent: LiveActivityIntent {
+    static let title: LocalizedStringResource = "Control Jaz Voice"
+    static let isDiscoverable = false
+    static let supportedModes: IntentModes = .background
+
+    @MainActor static var handlers: [String: (VoiceActivityCommand) -> Void] = [:]
+
+    @Parameter(title: "Live Activity")
+    var activityID: String
+
+    @Parameter(title: "Action")
+    var command: VoiceActivityCommand
+
+    init() {}
+
+    init(activityID: String, command: VoiceActivityCommand) {
+        self.activityID = activityID
+        self.command = command
+    }
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        if let handler = Self.handlers[activityID] {
+            handler(command)
+        } else if let orphan = Activity<ConversationActivity>.activities.first(where: {
+            $0.id == activityID && $0.attributes.mode == "voice"
+        }) {
+            await orphan.end(nil, dismissalPolicy: .immediate)
+        }
+        return .result()
+    }
+}
+
 struct JazShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(
-            intent: TalkToJazIntent(),
+            intent: StartJazVoiceIntent(),
             phrases: ["Talk to \(.applicationName)"],
             shortTitle: "Talk to Jaz",
             systemImageName: "waveform"

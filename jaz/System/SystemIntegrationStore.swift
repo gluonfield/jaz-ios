@@ -85,7 +85,6 @@ final class SystemIntegrationStore {
                 serverConfigured = false
                 pushSupported = false
                 replyOutbox.recover(server: baseURL, preferences: preferences)
-                await openPendingAction()
                 return
             }
             pushSupported = true
@@ -153,7 +152,6 @@ final class SystemIntegrationStore {
         for notification in pending {
             await receive(notification)
         }
-        await openPendingAction()
     }
 
     func syncProgress() {
@@ -206,30 +204,57 @@ final class SystemIntegrationStore {
         await open(url)
     }
 
-    func open(_ url: URL) async {
-        let baseURL = connection.baseURL
-        guard !baseURL.isEmpty, let repository = connection.repository else {
-            return
+    func sendToPrimaryBot(_ message: String) async throws -> Bot {
+        let text = message.trimmed
+        guard !text.isEmpty else { throw ShortcutSendError.emptyMessage }
+        let operation = generation
+        await connection.awaitSavedConnection()
+        guard operation == generation, let repository = connection.repository else {
+            throw APIError.missingRepository
         }
+        guard connection.canWriteWorkspace else { throw ConnectionStore.viewerReadOnlyError }
+
+        let bot = try await primaryBot(in: repository)
+        try Task.checkCancellation()
+        guard operation == generation, connection.repository === repository else {
+            throw ShortcutSendError.connectionChanged
+        }
+        guard connection.canWriteWorkspace else { throw ConnectionStore.viewerReadOnlyError }
+        guard let bot else { throw ShortcutSendError.noPrimaryBot }
+        try await repository.sendBackgroundMessage(sessionID: bot.id, text: text)
+        return bot
+    }
+
+    private func primaryBot(in repository: any SessionRepository) async throws -> Bot? {
+        try await repository.listBots().first { $0.isMain && !$0.isGroup }
+    }
+
+    func open(_ url: URL) async {
         let operation = UUID()
         actionID = operation
-        if let installation = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "installation" })?.value,
+        await connection.awaitSavedConnection()
+        let baseURL = connection.baseURL
+        guard actionID == operation, !baseURL.isEmpty, let repository = connection.repository else {
+            return
+        }
+        let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        if let installation = query.first(where: { $0.name == "installation" })?.value,
            installation != installationID(forBaseURL: baseURL) {
             error = "This conversation belongs to a different server."
             return
         }
         if url.scheme?.lowercased() == "jaz", url.host?.lowercased() == "assistant" {
-            let loadedBots = try? await repository.listBots()
-            guard actionID == operation, connection.baseURL == baseURL else {
+            let bot = try? await primaryBot(in: repository)
+            guard actionID == operation, connection.repository === repository else {
                 return
             }
-            guard let bot = loadedBots?.first(where: \.isMain) else {
+            guard let bot else {
                 navigation.showHome(.bots)
                 return
             }
-            let wantsVoice = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.contains { $0.name == "voice" && $0.value == "1" } == true
+            let wantsVoice = query.contains { ($0.name == "voice" && $0.value == "1") || ($0.name == "mode" && $0.value == "voice") }
             let configured = wantsVoice ? await voiceConfigured() : false
-            guard actionID == operation, connection.baseURL == baseURL else {
+            guard actionID == operation, connection.repository === repository else {
                 return
             }
             let voice = wantsVoice && configured
@@ -392,5 +417,19 @@ final class SystemIntegrationStore {
             "installation_id": notification.installationID
         ]
         try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+    }
+}
+
+private enum ShortcutSendError: LocalizedError {
+    case emptyMessage
+    case noPrimaryBot
+    case connectionChanged
+
+    var errorDescription: String? {
+        switch self {
+        case .emptyMessage: "Enter or dictate a message to send."
+        case .noPrimaryBot: "This Jaz workspace has no primary bot."
+        case .connectionChanged: "The Jaz connection changed. Run the shortcut again."
+        }
     }
 }
