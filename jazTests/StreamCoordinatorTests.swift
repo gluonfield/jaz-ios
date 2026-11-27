@@ -20,6 +20,8 @@ final class StreamCoordinatorTests: XCTestCase {
     /// Sends are refused rather than streamed.
     private var refusesSends = false
     private var uploads: [String] = []
+    /// Photos never finish arriving, as over a link too slow for them.
+    private var uploadsTimeOut = false
     private var sentAttachmentIDs: [String] = []
     private var storedAttachmentIDs: [String] = []
     private var storesAcceptedImages = true
@@ -127,6 +129,24 @@ final class StreamCoordinatorTests: XCTestCase {
             return XCTFail("The bot chat must still show the unconfirmed send")
         }
         XCTAssertEqual(attachments.map(\.id), sentAttachmentIDs)
+        XCTAssertFalse(streams.isStreaming(sessionID: "thread-1"))
+    }
+
+    /// Nothing of a photo that times out on its way is stored, so the
+    /// message is never sent; it stays with its photos to say why.
+    func testAnImageMessageWhoseUploadTimesOutStaysVisibleWithItsError() async throws {
+        uploadsTimeOut = true
+        try await sendTwoImages().value
+
+        XCTAssertTrue(sentAttachmentIDs.isEmpty)
+        let live = try XCTUnwrap(streams.liveTurn(for: "thread-1"))
+        XCTAssertEqual(live.error, URLError(.timedOut).localizedDescription)
+        let detail = try XCTUnwrap(sessions.details["thread-1"])
+        let chat = BotChatBuilder.build(messages: detail.messages, events: detail.events, live: live)
+        guard case let .user(_, attachments) = chat.entries.first(where: { $0.localSentAt == live.at })?.content else {
+            return XCTFail("The bot chat must still show the send that failed")
+        }
+        XCTAssertEqual(attachments.count, 2)
         XCTAssertFalse(streams.isStreaming(sessionID: "thread-1"))
     }
 
@@ -363,6 +383,9 @@ final class StreamCoordinatorTests: XCTestCase {
             eventTypes = []
             return (200, Data(body.utf8))
         case ("POST", "attachments"):
+            if uploadsTimeOut {
+                throw URLError(.timedOut)
+            }
             let body = String(decoding: try request.bodyData(), as: UTF8.self)
             let name = try XCTUnwrap(["front.jpeg", "back.jpeg"].first { body.contains("filename=\"\($0)\"") })
             uploads.append(name)

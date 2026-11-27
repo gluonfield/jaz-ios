@@ -45,8 +45,26 @@ final class APIClient {
     private let token: String
     let session: URLSession
     let streamingSession: URLSession
+    private let uploadTimeouts: UploadTimeouts?
     private let decoder: JSONDecoder
     private let encoder: JSONEncoder
+
+    /// Sends file bodies, and is made on the first upload. A file takes as
+    /// long as the link allows: over a slow or lossy connection a photo
+    /// moves in minutes, so the interactive session's cap on a whole request
+    /// ends an upload that is still arriving, and nothing of it is stored.
+    private(set) lazy var uploadSession: URLSession = {
+        guard let uploadTimeouts else { return session }
+        let configuration = URLSessionConfiguration.default
+        configuration.urlCache = nil
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        // The last of a body leaves the phone's send buffer unseen, so a
+        // stall is judged over longer than an interactive request's.
+        configuration.timeoutIntervalForRequest = uploadTimeouts.stalled
+        configuration.timeoutIntervalForResource = uploadTimeouts.whole
+        configuration.waitsForConnectivity = false
+        return URLSession(configuration: configuration, delegate: BackendRedirectDelegate.shared, delegateQueue: nil)
+    }()
 
     init(
         baseURL: String,
@@ -56,6 +74,7 @@ final class APIClient {
     ) {
         self.baseURL = BackendSettings.normalizeBaseURL(baseURL)
         self.token = token
+        uploadTimeouts = session == nil ? UploadTimeouts(interactive: timeoutSeconds) : nil
         if let session {
             self.session = session
             self.streamingSession = session
@@ -189,7 +208,7 @@ final class APIClient {
             mimeType: mimeType,
             data: data
         )
-        let (responseData, response) = try await session.backendUpload(for: request, from: body)
+        let (responseData, response) = try await uploadSession.backendUpload(for: request, from: body)
         guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
         guard (200..<300).contains(http.statusCode) else {
             throw APIError.http(status: http.statusCode, message: errorMessage(from: responseData, response: http))
@@ -465,6 +484,19 @@ nonisolated private func namedError(in data: Data) -> String? {
           !error.isEmpty
     else { return nil }
     return error
+}
+
+/// How long a file may take to send, from the wait an interactive request is
+/// given: four times as long without progress, and forty times as long in
+/// all, which is two and twenty minutes by default.
+private struct UploadTimeouts {
+    var stalled: TimeInterval
+    var whole: TimeInterval
+
+    init(interactive: TimeInterval) {
+        stalled = interactive * 4
+        whole = interactive * 40
+    }
 }
 
 private struct JSONDecodeJob<T: Decodable>: @unchecked Sendable {

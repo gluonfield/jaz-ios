@@ -199,7 +199,7 @@ extension CloudSessionRepository {
             putRequest.setValue(uploadContentType, forHTTPHeaderField: "Content-Type")
         }
 
-        let (putResponseData, putResponse) = try await client.session.upload(
+        let (putResponseData, putResponse) = try await client.uploadSession.upload(
             for: putRequest,
             from: attachment.data,
             delegate: BackendRedirectDelegate.shared
