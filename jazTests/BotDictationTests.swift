@@ -118,9 +118,10 @@ final class BotDictationTests: XCTestCase {
         _ = try await intent().perform()
         services.navigation.showFeed()
 
-        store.reveal()
-
+        XCTAssertTrue(store.open(try XCTUnwrap(DictationActivity.url)))
         XCTAssertEqual(services.navigation.route, .bot("primary"))
+
+        XCTAssertFalse(store.open(try XCTUnwrap(URL(string: "jaz://bots/primary"))), "Other links keep their own routing")
     }
 
     func testStopKeepsTheWordsAsTheBotsDraftAndEndsTheActivity() async throws {

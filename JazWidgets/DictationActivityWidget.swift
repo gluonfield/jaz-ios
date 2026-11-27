@@ -9,14 +9,16 @@ import WidgetKit
 struct JazDictationActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: DictationActivity.self) { context in
-            HStack(spacing: 12) {
-                face(context, size: 36)
-                Text(context.attributes.botName)
-                    .font(.headline)
-                    .lineLimit(1)
-                Spacer(minLength: 0)
-                time(context)
-                    .font(.title3.weight(.semibold))
+            VStack(spacing: 12) {
+                HStack(spacing: 12) {
+                    face(context, size: 36)
+                    Text(context.attributes.botName)
+                        .font(.headline)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                    time(context)
+                        .font(.title3.weight(.semibold))
+                }
                 controls
             }
             .padding(16)

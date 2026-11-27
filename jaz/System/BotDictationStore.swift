@@ -99,6 +99,13 @@ final class BotDictationStore {
         try await withCheckedThrowingContinuation { opening = $0 }
     }
 
+    /// Takes the Live Activity's link, which opens the chat that is recording.
+    func open(_ url: URL) -> Bool {
+        guard url == DictationActivity.url else { return false }
+        reveal()
+        return true
+    }
+
     /// Shows the recording: the bot's chat, or a sheet for a bot in another workspace.
     func reveal() {
         guard let destination = recording?.destination else { return }

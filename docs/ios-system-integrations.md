@@ -64,3 +64,20 @@ Thermo-nuclear review: remove the token-observer/retry/ongoing-progress layer en
 Final correction verification: `native-full-final.xcresult` passes all 206 tests with zero failures/skips. Native completion expiry passes for bots and chats, old/stale work is removed, active voice survives cleanup, and saved API timestamps reach ActivityKit through the production stores. An isolated compiler-overlay control extending the completion timer to sixty seconds fails the automatic-dismissal assertions for both conversation kinds. The production source was never mutated by the control and the final build uses normal compiler flags. The full-run screen monitor recorded 214 samples with no Simulator windows or focus takeover. The updated monochrome settings screen was rendered and inspected. Evidence is ignored under `runs/activity-visibility/`.
 
 Review findings resolved: remove unused progress detail state with the ongoing-token layer; clear legacy work before connecting; send legacy deregistration only through its matching installation; preserve voice ownership and wait for native ended/dismissed state in lifecycle tests. Final review found no remaining structural blockers.
+
+## Background Dictation — 2026-11-28
+
+- [x] Start Dictation records to a bot without opening Jaz (`AudioRecordingIntent`, background mode).
+- [x] A Live Activity shows the bot's face on the left of the Dynamic Island and the running time on the right; the system adds its microphone indicator.
+- [x] Tapping the activity opens the bot's chat on the same recording, where a three-pill bar stops it into the draft or sends it.
+- [ ] Physical iPhone acceptance: Action Button start while locked or in another app, microphone capture and transcription in the background, the island tap, and the expanded and Lock Screen controls.
+
+| Before | After |
+| --- | --- |
+| Start Dictation opened Jaz on a sheet and recorded there | It records in the background; Jaz opens only on the first run, to ask for the microphone, or when Live Activities are off |
+| Recording ended when Jaz left the screen | `BotDictationStore` owns the recording, so it continues across the Dynamic Island and the bot's chat |
+| Cancel, meter and finish in a sheet | Stop keeps the words as the bot's draft; Send sends them; the expanded island and Lock Screen offer the same two actions |
+
+A bot in another saved workspace cannot open its chat here, so it records in the sheet with the same bar. Live voice and the composer's own dictation hold the microphone: Start Dictation refuses while either listens, and the composer's microphone and voice buttons wait while a recording runs.
+
+The Simulator has no on-device speech model (`SpeechTranscriber.isAvailable` is false), so capture and transcription run only on a device. Simulator checks use the real intent, store, views and Live Activity with a stand-in speech engine. `simctl io screenshot` needs `--mask=black` to include the Dynamic Island. Evidence is ignored under `runs/dictation-island/`.

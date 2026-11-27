@@ -38,6 +38,7 @@ struct DictationBar: View {
             .accessibilityLabel("Stop dictation")
 
             progress
+                .fixedSize()
                 .padding(.horizontal, 18)
                 .frame(maxHeight: .infinity)
                 .glassEffect(.regular, in: Capsule())

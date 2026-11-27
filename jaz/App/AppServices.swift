@@ -99,8 +99,7 @@ final class AppServices {
             connection.queueConnectConfirmation(origin: target)
             return
         }
-        if url == DictationActivity.url {
-            dictation.reveal()
+        if dictation.open(url) {
             return
         }
         await system.open(url)
