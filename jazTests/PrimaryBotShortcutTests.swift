@@ -7,6 +7,7 @@ final class PrimaryBotShortcutTests: XCTestCase {
     private var suiteName: String!
     private var session: URLSession!
     private var endpoint = ""
+    private var services: AppServices?
 
     override func setUpWithError() throws {
         let id = UUID().uuidString.lowercased()
@@ -18,7 +19,8 @@ final class PrimaryBotShortcutTests: XCTestCase {
         session = URLSession(configuration: configuration)
     }
 
-    override func tearDownWithError() throws {
+    override func tearDown() async throws {
+        await services?.connection.finishSavedConnectionVerification()
         session.invalidateAndCancel()
         ShortcutURLProtocol.handler = nil
         BackendSettings(defaults: defaults).setToken(nil, for: endpoint)
@@ -171,7 +173,9 @@ final class PrimaryBotShortcutTests: XCTestCase {
         settings.setBaseURL(endpoint)
         settings.setToken(token, for: endpoint)
         settings.upsertEndpoint(url: endpoint, mode: mode, userRole: role)
-        return AppServices(defaults: defaults, session: session)
+        let services = AppServices(defaults: defaults, session: session)
+        self.services = services
+        return services
     }
 
     private func intent(_ text: String, in services: AppServices) -> SendToPrimaryBotIntent {

@@ -131,10 +131,8 @@ final class ConnectionStore {
         }
     }
 
-    func awaitSavedConnection() async {
-        if repository == nil {
-            await savedConnectionVerification?.value
-        }
+    func finishSavedConnectionVerification() async {
+        await savedConnectionVerification?.value
     }
 
     func hasToken(for url: String) -> Bool {

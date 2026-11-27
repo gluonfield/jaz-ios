@@ -208,7 +208,9 @@ final class SystemIntegrationStore {
         let text = message.trimmed
         guard !text.isEmpty else { throw ShortcutSendError.emptyMessage }
         let operation = generation
-        await connection.awaitSavedConnection()
+        if connection.repository == nil {
+            await connection.finishSavedConnectionVerification()
+        }
         guard operation == generation, let repository = connection.repository else {
             throw APIError.missingRepository
         }
@@ -232,7 +234,9 @@ final class SystemIntegrationStore {
     func open(_ url: URL) async {
         let operation = UUID()
         actionID = operation
-        await connection.awaitSavedConnection()
+        if connection.repository == nil {
+            await connection.finishSavedConnectionVerification()
+        }
         let baseURL = connection.baseURL
         guard actionID == operation, !baseURL.isEmpty, let repository = connection.repository else {
             return
