@@ -17,23 +17,53 @@ enum CloudSpaceFilter: Hashable, Sendable {
 @MainActor
 @Observable
 final class CloudWorkspaceStore {
+    enum TileState: Equatable {
+        case loading(Task<CloudBoardTileContent, Error>)
+        case loaded(CloudBoardTileContent)
+        case failed(String)
+    }
+
+    @Observable
+    fileprivate final class BoardContent {
+        let repository: any CloudWorkspaceRepository
+        var details: [String: CloudBoardDetail] = [:]
+        var errors: [String: String] = [:]
+        var loads: [String: Task<CloudBoardDetail, Error>] = [:]
+        var tiles: [CloudBoardItem.ContentSource: TileState] = [:]
+
+        init(repository: any CloudWorkspaceRepository) {
+            self.repository = repository
+        }
+
+        func cancelLoads() {
+            for request in loads.values {
+                request.cancel()
+            }
+            for case let .loading(request) in tiles.values {
+                request.cancel()
+            }
+        }
+    }
+
     private let connection: ConnectionStore
+    private var boardContent: BoardContent?
+
+    private var currentBoardContent: BoardContent? {
+        guard let boardContent, connection.cloudRepository === boardContent.repository else { return nil }
+        return boardContent
+    }
 
     private(set) var spaces: [CloudSpace] = []
     private(set) var boards: [CloudBoard] = []
-    private(set) var boardDetails: [String: CloudBoardDetail] = [:]
-    private(set) var tileContent: [CloudBoardItem.ContentSource: CloudBoardTileContent] = [:]
-    private(set) var loadingTileSources: Set<CloudBoardItem.ContentSource> = []
-    private(set) var tileErrors: [CloudBoardItem.ContentSource: String] = [:]
+    var boardDetails: [String: CloudBoardDetail] { currentBoardContent?.details ?? [:] }
+    var tiles: [CloudBoardItem.ContentSource: TileState] { currentBoardContent?.tiles ?? [:] }
 
     private(set) var isLoadingSpaces = false
     private(set) var isLoadingBoards = false
-    private(set) var loadingBoardIDs: Set<String> = []
     private(set) var runningLoopIDs: Set<String> = []
 
     var spacesError: String?
     var boardsError: String?
-    var boardDetailErrors: [String: String] = [:]
     var selectedSpaceFilter: CloudSpaceFilter = .all
 
     init(connection: ConnectionStore) {
@@ -41,19 +71,15 @@ final class CloudWorkspaceStore {
     }
 
     func reset() {
+        boardContent?.cancelLoads()
+        boardContent = nil
         spaces = []
         boards = []
-        boardDetails = [:]
-        tileContent = [:]
-        loadingTileSources = []
-        tileErrors = [:]
         isLoadingSpaces = false
         isLoadingBoards = false
-        loadingBoardIDs = []
         runningLoopIDs = []
         spacesError = nil
         boardsError = nil
-        boardDetailErrors = [:]
         selectedSpaceFilter = .all
     }
 
@@ -131,50 +157,69 @@ final class CloudWorkspaceStore {
         return created
     }
 
+    func isLoadingBoard(id: String) -> Bool {
+        currentBoardContent?.loads[id] != nil
+    }
+
+    func boardDetailError(id: String) -> String? {
+        guard connection.cloudRepository != nil else { return APIError.missingRepository.localizedDescription }
+        return currentBoardContent?.errors[id]
+    }
+
     func loadBoard(id: String, force: Bool = false) async {
-        guard let repo = connection.cloudRepository else {
-            boardDetailErrors[id] = APIError.missingRepository.localizedDescription
-            return
+        guard let repo = connection.cloudRepository else { return }
+        if currentBoardContent == nil {
+            boardContent?.cancelLoads()
+            boardContent = BoardContent(repository: repo)
         }
-        guard force || !loadingBoardIDs.contains(id) else { return }
-        loadingBoardIDs.insert(id)
-        boardDetailErrors[id] = nil
-        defer { loadingBoardIDs.remove(id) }
+        guard let content = currentBoardContent, force || content.loads[id] == nil else { return }
+        content.loads[id]?.cancel()
+        let request = Task { try await repo.boardDetail(id: id) }
+        content.loads[id] = request
+        content.errors[id] = nil
+        defer {
+            if content.loads[id] == request {
+                content.loads[id] = nil
+            }
+        }
         do {
-            let detail = try await repo.boardDetail(id: id)
-            guard connection.cloudRepository?.baseURL == repo.baseURL else { return }
-            boardDetails[id] = detail
+            let detail = try await request.value
+            guard currentBoardContent === content, content.loads[id] == request else { return }
+            content.details[id] = detail
             if let index = boards.firstIndex(where: { $0.id == detail.board.id }) {
                 boards[index] = detail.board
             }
             await withTaskGroup(of: Void.self) { group in
                 for source in detail.items.compactMap(\.contentSource) {
                     group.addTask { @MainActor in
-                        await self.loadTileContent(source, force: force)
+                        guard self.currentBoardContent === content, content.loads[id] == request else { return }
+                        await self.loadTileContent(source)
                     }
                 }
             }
         } catch {
-            guard connection.cloudRepository?.baseURL == repo.baseURL else { return }
-            boardDetailErrors[id] = error.localizedDescription
+            guard currentBoardContent === content, content.loads[id] == request else { return }
+            content.errors[id] = error.localizedDescription
         }
     }
 
-    func loadTileContent(_ source: CloudBoardItem.ContentSource, force: Bool = false) async {
-        guard let repo = connection.cloudRepository else { return }
-        if !force, tileContent[source] != nil {
+    func loadTileContent(_ source: CloudBoardItem.ContentSource) async {
+        guard let content = currentBoardContent else { return }
+        let request: Task<CloudBoardTileContent, Error>
+        switch content.tiles[source] {
+        case .loaded:
             return
+        case let .loading(pending):
+            request = pending
+        case .failed, nil:
+            request = Task { try await content.repository.boardTileContent(source) }
+            content.tiles[source] = .loading(request)
         }
-        guard loadingTileSources.insert(source).inserted else { return }
-        tileErrors[source] = nil
-        defer { loadingTileSources.remove(source) }
-        do {
-            let content = try await repo.boardTileContent(source)
-            guard connection.cloudRepository?.baseURL == repo.baseURL else { return }
-            tileContent[source] = content
-        } catch {
-            guard connection.cloudRepository?.baseURL == repo.baseURL else { return }
-            tileErrors[source] = error.localizedDescription
+        let result = await request.result
+        guard currentBoardContent === content, case .loading(request) = content.tiles[source] else { return }
+        switch result {
+        case let .success(tile): content.tiles[source] = .loaded(tile)
+        case let .failure(error): content.tiles[source] = .failed(error.localizedDescription)
         }
     }
 

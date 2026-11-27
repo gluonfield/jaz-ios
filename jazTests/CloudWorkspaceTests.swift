@@ -470,6 +470,7 @@ final class CloudWorkspaceTests: XCTestCase {
 
     func testCloudBoardLoadsPublishedRoutineAndStandaloneAppsThroughTheirTickets() async throws {
         let baseURL = freshTarget()
+        var issuedTickets: [String] = []
         CloudWorkspaceURLProtocol.handler = { request in
             let url = try XCTUnwrap(request.url)
             let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
@@ -488,10 +489,12 @@ final class CloudWorkspaceTests: XCTestCase {
                 }
                 """#)
             case ("POST", "/v1/apps/app_1/ticket"):
+                issuedTickets.append(url.path)
                 XCTAssertEqual(query, [URLQueryItem(name: "version", value: "3")])
                 XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer cloud-jwt")
                 return (200, "application/json", #"{"ticket":"routine+ticket","entry_path":"index.html"}"#)
             case ("POST", "/v1/apps/app_2/ticket"):
+                issuedTickets.append(url.path)
                 XCTAssertEqual(query, [URLQueryItem(name: "version", value: "2")])
                 return (200, "application/json", #"{"ticket":"standalone-ticket","entry_path":"Notes.md"}"#)
             case ("GET", "/app-content/app_1"):
@@ -508,22 +511,57 @@ final class CloudWorkspaceTests: XCTestCase {
             }
         }
 
-        settings.setToken("cloud-jwt", for: baseURL)
-        settings.upsertEndpoint(url: baseURL, label: "Cloud", mode: .cloud)
-        let connection = ConnectionStore(settings: settings, session: session)
-        let connectionError = await connection.connect(rawURL: baseURL)
-        XCTAssertNil(connectionError)
-
-        let workspace = CloudWorkspaceStore(connection: connection)
+        let workspace = await connectedWorkspace(at: baseURL)
         await workspace.loadBoard(id: "brd_1")
+        await workspace.loadBoard(id: "brd_1", force: true)
 
         let items = try XCTUnwrap(workspace.boardDetails["brd_1"]?.items)
         XCTAssertEqual(items.map(\.isRoutine), [true, false, true])
-        XCTAssertEqual(workspace.tileContent, [
-            .app(id: "app_1", version: 3): .html("<div>Builds green</div>"),
-            .app(id: "app_2", version: 2): .markdown("# Notes")
+        XCTAssertEqual(workspace.tiles, [
+            .app(id: "app_1", version: 3): .loaded(.html("<div>Builds green</div>")),
+            .app(id: "app_2", version: 2): .loaded(.markdown("# Notes"))
         ])
-        XCTAssertTrue(workspace.tileErrors.isEmpty)
+        XCTAssertEqual(issuedTickets.sorted(), ["/v1/apps/app_1/ticket", "/v1/apps/app_2/ticket"])
+    }
+
+    func testResetWhileBoardAppLoadsDiscardsThePendingContent() async throws {
+        let appRequested = expectation(description: "Board app content requested")
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        let baseURL = freshTarget()
+        CloudWorkspaceURLProtocol.handler = { request in
+            let path = try XCTUnwrap(request.url?.path)
+            switch path {
+            case "/v1/auth/me":
+                return (200, "application/json", #"{"user_id":"usr_1","org_id":"org_1","org_name":"Workspace","email":"member@example.invalid"}"#)
+            case "/v1/boards/brd_1":
+                return (200, "application/json", #"""
+                {
+                  "board":{"id":"brd_1","name":"Builds","visibility":"private"},
+                  "items":[{"widget_id":"wid_1","loop_id":"loop_1","app_id":"app_1","title":"Status","current_version":1}]
+                }
+                """#)
+            case "/v1/apps/app_1/ticket":
+                return (200, "application/json", #"{"ticket":"app-ticket","entry_path":"index.html"}"#)
+            case "/app-content/app_1":
+                appRequested.fulfill()
+                for await _ in gate {}
+                return (200, "text/html", "<div>Old session content</div>")
+            default:
+                throw URLError(.badURL)
+            }
+        }
+
+        let workspace = await connectedWorkspace(at: baseURL)
+        let load = Task { await workspace.loadBoard(id: "brd_1") }
+        await fulfillment(of: [appRequested], timeout: 3)
+        XCTAssertNotNil(workspace.boardDetails["brd_1"])
+        workspace.reset()
+        release.finish()
+        await load.value
+
+        XCTAssertTrue(workspace.boardDetails.isEmpty)
+        XCTAssertTrue(workspace.tiles.isEmpty)
+        XCTAssertFalse(workspace.isLoadingBoard(id: "brd_1"))
     }
 
     func testCloudAppsListSeparatesRoutineOwnedAppsAndAcceptsLegacyApps() async throws {
@@ -666,6 +704,15 @@ final class CloudWorkspaceTests: XCTestCase {
         let target = "https://\(UUID().uuidString.lowercased()).cloudtest.invalid"
         targets.append(target)
         return target
+    }
+
+    private func connectedWorkspace(at baseURL: String) async -> CloudWorkspaceStore {
+        settings.setToken("cloud-jwt", for: baseURL)
+        settings.upsertEndpoint(url: baseURL, label: "Cloud", mode: .cloud)
+        let connection = ConnectionStore(settings: settings, session: session)
+        let connectionError = await connection.connect(rawURL: baseURL)
+        XCTAssertNil(connectionError)
+        return CloudWorkspaceStore(connection: connection)
     }
 }
 

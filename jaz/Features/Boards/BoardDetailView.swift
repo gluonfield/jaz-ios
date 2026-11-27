@@ -19,11 +19,11 @@ struct BoardDetailView: View {
     }
 
     private var isLoading: Bool {
-        cloudWorkspace.loadingBoardIDs.contains(boardID)
+        cloudWorkspace.isLoadingBoard(id: boardID)
     }
 
     private var error: String? {
-        cloudWorkspace.boardDetailErrors[boardID]
+        cloudWorkspace.boardDetailError(id: boardID)
     }
 
     var body: some View {
@@ -156,10 +156,6 @@ private struct BoardWidgetCard: View {
                 .strokeBorder(JazTheme.borderDim, lineWidth: 1)
         }
         .clipShape(RoundedRectangle(cornerRadius: JazTheme.radiusCard, style: .continuous))
-        .task(id: item.contentSource) {
-            guard let source = item.contentSource else { return }
-            await cloudWorkspace.loadTileContent(source)
-        }
     }
 
     private var header: some View {
@@ -240,8 +236,8 @@ private struct BoardWidgetCard: View {
 
     @ViewBuilder
     private func tileContent(_ source: CloudBoardItem.ContentSource) -> some View {
-        switch cloudWorkspace.tileContent[source] {
-        case let .html(html):
+        switch cloudWorkspace.tiles[source] {
+        case let .loaded(.html(html)):
             VStack(alignment: .leading, spacing: 0) {
                 ArtifactWebView(
                     code: html,
@@ -266,28 +262,25 @@ private struct BoardWidgetCard: View {
                         .padding(.bottom, 10)
                 }
             }
-        case let .markdown(markdown):
+        case let .loaded(.markdown(markdown)):
             MarkdownText(text: markdown, fontSize: 13)
                 .padding(14)
-        case nil:
-            if let loadError = cloudWorkspace.tileErrors[source] {
-                VStack(spacing: 8) {
-                    Text(loadError)
-                        .font(JazFont.ui(12))
-                        .foregroundStyle(JazTheme.ink3)
-                        .multilineTextAlignment(.center)
-                    Button("Retry") {
-                        Task { await cloudWorkspace.loadTileContent(source, force: true) }
-                    }
-                    .font(JazFont.ui(12, weight: .semibold))
+        case let .failed(message):
+            VStack(spacing: 8) {
+                Text(message)
+                    .font(JazFont.ui(12))
+                    .foregroundStyle(JazTheme.ink3)
+                    .multilineTextAlignment(.center)
+                Button("Retry") {
+                    Task { await cloudWorkspace.loadTileContent(source) }
                 }
-                .frame(maxWidth: .infinity, minHeight: 110)
-                .padding(14)
-            } else {
-                ProgressView()
-                    .frame(maxWidth: .infinity, minHeight: 110)
-                    .opacity(cloudWorkspace.loadingTileSources.contains(source) ? 1 : 0.6)
+                .font(JazFont.ui(12, weight: .semibold))
             }
+            .frame(maxWidth: .infinity, minHeight: 110)
+            .padding(14)
+        case .loading, nil:
+            ProgressView()
+                .frame(maxWidth: .infinity, minHeight: 110)
         }
     }
 
