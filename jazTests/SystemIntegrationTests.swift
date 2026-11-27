@@ -6,6 +6,7 @@ import XCTest
 
 @MainActor
 final class SystemIntegrationTests: XCTestCase {
+    private var defaults: UserDefaults!
     private var connection: ConnectionStore!
     private var navigation: NavigationStore!
     private var preferences: AppPreferences!
@@ -18,7 +19,7 @@ final class SystemIntegrationTests: XCTestCase {
     private var rejectReplies = false
 
     override func setUp() async throws {
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "SystemIntegrationTests.\(UUID().uuidString)"))
+        defaults = try XCTUnwrap(UserDefaults(suiteName: "SystemIntegrationTests.\(UUID().uuidString)"))
         let settings = BackendSettings(defaults: defaults)
         let url = "https://\(UUID().uuidString.lowercased()).systems.invalid"
         settings.setToken("fixture", for: url)
@@ -70,27 +71,131 @@ final class SystemIntegrationTests: XCTestCase {
         _ = SystemActionStore.takeRequest()
     }
 
-    func testActionButtonOpensPrimaryBotAndFallsBackWhenVoiceIsUnavailable() async throws {
+    func testActionButtonOpensPrimaryVoiceWithoutOpeningChat() async throws {
         _ = try await TalkToJazIntent().perform()
+        let requestCount = requests.count
         await system.openPendingAction()
-        XCTAssertEqual(navigation.route, .bot("primary"))
-        XCTAssertTrue(navigation.takePendingVoice(for: "primary"))
-
-        voiceAvailable = false
-        _ = try await TalkToJazIntent().perform()
-        await system.openPendingAction()
-        XCTAssertEqual(navigation.route, .bot("primary"))
+        XCTAssertNotNil(navigation.primaryVoice)
+        XCTAssertNil(navigation.route)
         XCTAssertFalse(navigation.takePendingVoice(for: "primary"))
+        XCTAssertEqual(requests.count, requestCount)
     }
 
     func testParameterlessVoiceShortcutAndAssistantLinkOpenPrimaryVoice() async throws {
         _ = try await StartJazVoiceIntent().perform()
         await system.openPendingAction()
-        XCTAssertEqual(navigation.route, .bot("primary"))
-        XCTAssertTrue(navigation.takePendingVoice(for: "primary"))
-
+        XCTAssertNil(navigation.route)
+        let first = try XCTUnwrap(navigation.primaryVoice)
+        navigation.closePrimaryVoice(first.id, returnTo: nil)
         await system.open(try XCTUnwrap(URL(string: "jaz://assistant?mode=voice")))
-        XCTAssertTrue(navigation.takePendingVoice(for: "primary"))
+        let second = try XCTUnwrap(navigation.primaryVoice)
+        XCTAssertNotEqual(first.id, second.id)
+        XCTAssertNil(navigation.route)
+    }
+
+    func testColdShortcutShowsCachedBotVoiceWhileSettingsAndHistoryAreBlocked() async throws {
+        await bots.refresh()
+        let cold = AppServices(defaults: defaults, session: transport)
+        await cold.connection.finishSavedConnectionVerification()
+        XCTAssertEqual(cold.connection.cachedPrimaryVoiceBot?.name, "Prime")
+        let previous = try XCTUnwrap(StubBackendURLProtocol.handler)
+        let settingsStarted = expectation(description: "Voice settings start")
+        let historyStarted = expectation(description: "Transcript loads independently")
+        let (settingsGate, settingsRelease) = AsyncStream<Void>.makeStream()
+        let (historyGate, historyRelease) = AsyncStream<Void>.makeStream()
+        defer {
+            settingsRelease.finish()
+            historyRelease.finish()
+        }
+        StubBackendURLProtocol.handler = { request in
+            switch request.url?.path {
+            case "/v1/bots":
+                XCTFail("A cached voice launch should not wait for bot discovery")
+            case "/v1/settings/voice":
+                settingsStarted.fulfill()
+                for await _ in settingsGate {}
+            case "/v1/sessions/primary/messages":
+                historyStarted.fulfill()
+                for await _ in historyGate {}
+            default: break
+            }
+            return try await previous(request)
+        }
+
+        _ = try await StartJazVoiceIntent().perform()
+        cold.system.openPendingPrimaryVoice()
+        XCTAssertEqual(cold.navigation.primaryVoice?.botID, "primary")
+        let hosted = try showInWindow(voiceRoot(cold), size: CGSize(width: 402, height: 874))
+        defer { hosted.window.isHidden = true }
+        await fulfillment(of: [settingsStarted, historyStarted], timeout: 5)
+        XCTAssertNil(cold.navigation.route)
+        let words = try recognizedText(in: hosted.window)
+        XCTAssertTrue(words.contains("Connecting"), words)
+        XCTAssertTrue(words.contains("Prime"), words)
+        attachPicture(of: hosted.window, named: "Direct voice while the network is blocked")
+    }
+
+    func testColdShortcutShowsVoiceBeforeUncachedBotLookupCompletes() async throws {
+        let cold = AppServices(defaults: defaults, session: transport)
+        await cold.connection.finishSavedConnectionVerification()
+        XCTAssertNil(cold.connection.cachedPrimaryVoiceBot)
+        let previous = try XCTUnwrap(StubBackendURLProtocol.handler)
+        let lookupStarted = expectation(description: "Primary bot lookup starts")
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        StubBackendURLProtocol.handler = { request in
+            if request.url?.path == "/v1/bots" {
+                lookupStarted.fulfill()
+                for await _ in gate {}
+            }
+            return try await previous(request)
+        }
+
+        _ = try await StartJazVoiceIntent().perform()
+        cold.system.openPendingPrimaryVoice()
+        let hosted = try showInWindow(voiceRoot(cold), size: CGSize(width: 402, height: 874))
+        defer { hosted.window.isHidden = true }
+        await fulfillment(of: [lookupStarted], timeout: 5)
+        XCTAssertNotNil(cold.navigation.primaryVoice)
+        XCTAssertNil(cold.navigation.route)
+        XCTAssertNil(cold.navigation.primaryVoice?.botID)
+        let words = try recognizedText(in: hosted.window)
+        XCTAssertTrue(words.contains("Connecting"), words)
+        XCTAssertFalse(requests.contains { $0.url?.path == "/v1/settings/voice" })
+    }
+
+    func testPrimaryVoiceFallsBackToTheBotChatWhenVoiceIsUnavailable() async throws {
+        await bots.refresh()
+        voiceAvailable = false
+        let fallback = expectation(description: "Unavailable voice returns to the primary bot chat")
+        let view = VoiceModeView(target: .primaryBot) { botID in
+            XCTAssertEqual(botID, "primary")
+            fallback.fulfill()
+        }
+        .environment(connection)
+        .environment(sessions)
+        .environment(system)
+        let hosted = try showInWindow(view, size: CGSize(width: 402, height: 874))
+        defer { hosted.window.isHidden = true }
+        await fulfillment(of: [fallback], timeout: 5)
+    }
+
+    func testChangingTheSavedCredentialClearsTheCachedVoiceBot() async {
+        await bots.refresh()
+        XCTAssertEqual(connection.cachedPrimaryVoiceBot?.id, "primary")
+        let settings = BackendSettings(defaults: defaults)
+        settings.setToken("replacement", for: connection.baseURL)
+        XCTAssertNil(connection.cachedPrimaryVoiceBot)
+    }
+
+    private func voiceRoot(_ services: AppServices) -> some View {
+        RootView()
+            .environment(services)
+            .environment(services.connection)
+            .environment(services.sessions)
+            .environment(services.system)
+            .environment(services.toasts)
+            .preferredColorScheme(.dark)
     }
 
     func testIslandEndStopsTheMatchingLiveVoiceSession() async throws {

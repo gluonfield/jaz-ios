@@ -8,16 +8,25 @@ struct RootView: View {
     var body: some View {
         ZStack {
             JazTheme.bg.ignoresSafeArea()
-            switch connection.status {
-            case .checking:
-                CheckingView()
-                    .transition(.opacity)
-            case .connected:
-                AppShellView()
-                    .transition(.opacity)
-            case .disconnected, .needsToken, .failed:
-                LaunchView()
-                    .transition(.opacity)
+            if let request = services.navigation.primaryVoice {
+                VoiceModeView(target: .primaryBot, onResolve: { botID in
+                    services.navigation.resolvePrimaryVoice(request.id, botID: botID)
+                }) { botID in
+                    services.navigation.closePrimaryVoice(request.id, returnTo: botID)
+                }
+                .id(request.id)
+            } else {
+                switch connection.status {
+                case .checking:
+                    CheckingView()
+                        .transition(.opacity)
+                case .connected:
+                    AppShellView()
+                        .transition(.opacity)
+                case .disconnected, .needsToken, .failed:
+                    LaunchView()
+                        .transition(.opacity)
+                }
             }
             ToastHost()
                 .zIndex(10)

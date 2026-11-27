@@ -144,6 +144,16 @@ final class ConnectionStore {
         return repository
     }
 
+    var cachedPrimaryVoiceBot: VoiceBot? {
+        guard mode == .local else { return nil }
+        return settings.cachedPrimaryVoiceBot(for: baseURL)
+    }
+
+    func rememberPrimaryVoiceBot(_ bot: VoiceBot?, from repository: any SessionRepository) {
+        guard self.repository === repository, mode == .local else { return }
+        settings.rememberPrimaryVoiceBot(bot, for: baseURL)
+    }
+
     func hasToken(for url: String) -> Bool {
         settings.hasToken(for: url)
     }

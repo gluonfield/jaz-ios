@@ -1,5 +1,17 @@
 import Foundation
 
+nonisolated struct VoiceBot: Codable, Equatable, Sendable {
+    let id: String
+    let name: String
+    let avatar: BotAvatar
+
+    init(_ bot: Bot) {
+        id = bot.id
+        name = bot.name
+        avatar = bot.avatar
+    }
+}
+
 // A bot is a thread with a face; a group is a thread whose members are bots.
 // The id is the backing thread's session id, so a bot's chat reads the
 // ordinary session history and event stream.
@@ -364,6 +376,10 @@ nonisolated struct GroupMessageRequest: Encodable, Sendable {
 // MARK: - The Bots list
 
 nonisolated enum BotDirectory {
+    static func primary(in bots: [Bot]) -> Bot? {
+        bots.first { $0.isMain && !$0.isGroup }
+    }
+
     /// Pinned bots in pin order, ties by name.
     static func pinned(_ bots: [Bot]) -> [Bot] {
         bots

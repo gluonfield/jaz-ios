@@ -71,6 +71,7 @@ final class LiveVoiceSession {
         startTask?.cancel()
         startTask = Task { @MainActor [weak self] in
             guard let self else { return }
+            async let microphonePermission = AVAudioApplication.requestRecordPermission()
             do {
                 let currentSettings = try await fetchSettings()
                 guard !Task.isCancelled, !disposed else { return }
@@ -84,7 +85,7 @@ final class LiveVoiceSession {
                 fail(error.localizedDescription)
                 return
             }
-            let permitted = await AVAudioApplication.requestRecordPermission()
+            let permitted = await microphonePermission
             guard !Task.isCancelled, !disposed else { return }
             guard permitted else {
                 fail("Allow Jaz to use the microphone in iPhone Settings, then try again.")

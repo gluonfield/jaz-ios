@@ -63,12 +63,14 @@ nonisolated enum SystemActionStore {
         NotificationCenter.default.post(name: requested, object: nil)
     }
 
-    static func takeRequest() -> URL? {
+    static func takeRequest(matching predicate: (URL) -> Bool = { _ in true }) -> URL? {
         guard let value = defaults.string(forKey: "pendingAction") else {
             return nil
         }
+        let url = URL(string: value)
+        if let url, !predicate(url) { return nil }
         defaults.removeObject(forKey: "pendingAction")
-        return URL(string: value)
+        return url
     }
 }
 

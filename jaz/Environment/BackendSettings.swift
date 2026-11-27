@@ -23,6 +23,7 @@ final class BackendSettings {
     private let defaults: UserDefaults
     private let baseURLKey = "jaz.backendUrl"
     private let savedEndpointsKey = "jaz.savedEndpoints"
+    private let primaryVoiceBotKey = "jaz.primaryVoiceBot"
     private let keychainService = "jaz.backendAuth"
 
     private(set) var savedEndpoints: [SavedEndpoint] = []
@@ -64,6 +65,7 @@ final class BackendSettings {
 
     func clearBaseURL() {
         defaults.removeObject(forKey: baseURLKey)
+        defaults.removeObject(forKey: primaryVoiceBotKey)
     }
 
     func token(for baseURL: String) -> String {
@@ -77,10 +79,34 @@ final class BackendSettings {
     func setToken(_ token: String?, for baseURL: String) {
         let account = Self.normalizeBaseURL(baseURL)
         let value = token?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if cachedPrimaryVoiceBot(for: account) != nil, value != self.token(for: account) {
+            defaults.removeObject(forKey: primaryVoiceBotKey)
+        }
         if value.isEmpty {
             KeychainStore.delete(service: keychainService, account: account)
         } else {
             KeychainStore.write(value, service: keychainService, account: account)
+        }
+    }
+
+    private struct SavedVoiceBot: Codable {
+        let endpoint: String
+        let bot: VoiceBot
+    }
+
+    func cachedPrimaryVoiceBot(for endpoint: String) -> VoiceBot? {
+        guard let data = defaults.data(forKey: primaryVoiceBotKey),
+              let cached = try? JSONDecoder().decode(SavedVoiceBot.self, from: data),
+              cached.endpoint == endpoint else { return nil }
+        return cached.bot
+    }
+
+    func rememberPrimaryVoiceBot(_ bot: VoiceBot?, for endpoint: String) {
+        guard cachedPrimaryVoiceBot(for: endpoint) != bot else { return }
+        if let bot {
+            defaults.set(try? JSONEncoder().encode(SavedVoiceBot(endpoint: endpoint, bot: bot)), forKey: primaryVoiceBotKey)
+        } else {
+            defaults.removeObject(forKey: primaryVoiceBotKey)
         }
     }
 
@@ -170,6 +196,7 @@ final class BackendSettings {
 
     func removeEndpoint(url: String) {
         let normalized = Self.normalizeBaseURL(url)
+        rememberPrimaryVoiceBot(nil, for: normalized)
         savedEndpoints.removeAll { $0.url == normalized }
         persistEndpoints()
         setToken(nil, for: normalized)

@@ -198,30 +198,52 @@ final class SystemIntegrationStore {
     }
 
     func openPendingAction() async {
+        openPendingPrimaryVoice()
         guard connection.repository != nil, let url = SystemActionStore.takeRequest() else {
             return
         }
         await open(url)
     }
 
+    func openPendingPrimaryVoice() {
+        guard SystemActionStore.takeRequest(matching: { url in
+            guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return false }
+            return Self.isPrimaryVoice(components) && components.queryItems?.contains { $0.name == "installation" } != true
+        }) != nil else { return }
+        actionID = UUID()
+        navigation.openPrimaryVoice(botID: connection.cachedPrimaryVoiceBot?.id)
+    }
+
+    private static func isPrimaryVoice(_ components: URLComponents) -> Bool {
+        components.scheme?.lowercased() == "jaz" && components.host?.lowercased() == "assistant"
+            && components.queryItems?.contains { ($0.name == "voice" && $0.value == "1") || ($0.name == "mode" && $0.value == "voice") } == true
+    }
+
     func open(_ url: URL) async {
         let operation = UUID()
         actionID = operation
+        let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        let isPrimaryVoice = components.map(Self.isPrimaryVoice) ?? false
+        let installation = components?.queryItems?.first(where: { $0.name == "installation" })?.value
+        if isPrimaryVoice, installation == nil {
+            navigation.openPrimaryVoice(botID: connection.cachedPrimaryVoiceBot?.id)
+            return
+        }
         guard let repository = await connection.restoredRepository(), actionID == operation else {
             return
         }
-        let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
-        let query = components?.queryItems ?? []
-        if let installation = query.first(where: { $0.name == "installation" })?.value,
-           installation != installationID(forBaseURL: repository.baseURL) {
+        if let installation, installation != installationID(forBaseURL: repository.baseURL) {
             error = "This conversation belongs to a different server."
+            return
+        }
+        if isPrimaryVoice {
+            navigation.openPrimaryVoice(botID: connection.cachedPrimaryVoiceBot?.id)
             return
         }
         let link: JazDeepLink
         if components?.scheme?.lowercased() == "jaz", components?.host?.lowercased() == "assistant" {
-            let voice = query.contains { ($0.name == "voice" && $0.value == "1") || ($0.name == "mode" && $0.value == "voice") }
             let bot = try? await repository.primaryBot()
-            link = bot.map { .bot(id: $0.id, voice: voice) } ?? .bots
+            link = bot.map { .bot(id: $0.id) } ?? .bots
         } else if let parsed = JazDeepLink.parse(url) {
             link = parsed
         } else {

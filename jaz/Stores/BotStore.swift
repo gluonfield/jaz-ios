@@ -115,11 +115,13 @@ final class BotStore {
         // every view that reads the list.
         do {
             let loaded = try await repository.listBots()
+            guard !Task.isCancelled, connection.repository === repository else { return }
             if startedListGeneration == listMutationGeneration {
                 let merged = mergeLoadedBots(loaded, startedGeneration: startedGeneration)
                 if merged != bots {
                     bots = merged
                 }
+                connection.rememberPrimaryVoiceBot(BotDirectory.primary(in: merged).map(VoiceBot.init), from: repository)
             }
             if error != nil {
                 error = nil

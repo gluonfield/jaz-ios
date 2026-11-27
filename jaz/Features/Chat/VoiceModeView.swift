@@ -19,7 +19,7 @@ private struct VoiceModeCover: ViewModifier {
 
     func body(content: Content) -> some View {
         content.fullScreenCover(isPresented: $isPresented, onDismiss: reload) {
-            VoiceModeView(sessionID: sessionID, bot: bot) {
+            VoiceModeView(target: .conversation(sessionID, bot.map(VoiceBot.init))) { _ in
                 isPresented = false
             }
         }
@@ -34,76 +34,156 @@ private struct VoiceModeCover: ViewModifier {
 }
 
 struct VoiceModeView: View {
+    enum Target {
+        case primaryBot
+        case conversation(String, VoiceBot?)
+    }
+
+    private struct Call {
+        let id: String
+        let bot: VoiceBot?
+        let voice: LiveVoiceSession
+        let repositoryID: ObjectIdentifier
+    }
+
     @Environment(ConnectionStore.self) private var connection
     @Environment(SessionStore.self) private var sessions
     @Environment(SystemIntegrationStore.self) private var system
-    @State private var voice: LiveVoiceSession?
+    @State private var call: Call?
     @State private var history: [LiveVoiceChatLine] = []
-    @State private var setupError = ""
+    @State private var setupError: String?
 
-    var sessionID: String
-    /// The bot the conversation is with, when the thread is a bot's.
-    var bot: Bot?
-    var onExit: () -> Void
+    var target: Target
+    var onResolve: (String) -> Void = { _ in }
+    var onExit: (String?) -> Void
+
+    private var isPrimaryShortcut: Bool {
+        if case .primaryBot = target { return true }
+        return false
+    }
+
+    private var openingBot: VoiceBot? {
+        switch target {
+        case .primaryBot: connection.cachedPrimaryVoiceBot
+        case let .conversation(_, bot): bot
+        }
+    }
 
     var body: some View {
         Group {
-            if let voice {
-                LiveVoiceScreen(voice: voice, bot: bot, history: history, onExit: close)
-            } else {
+            if let setupError {
                 ContentUnavailableView {
                     Label("Voice unavailable", systemImage: "waveform")
                 } description: {
                     Text(setupError)
                 } actions: {
-                    Button("Return to chat", action: onExit)
+                    Button("Close", action: close)
                 }
+            } else {
+                LiveVoiceScreen(voice: call?.voice, bot: call?.bot ?? openingBot, history: history, onExit: close)
             }
         }
+        .background(.black)
         .preferredColorScheme(.dark)
-        .task {
-            guard voice == nil else { return }
-            guard let repository = connection.repository as? RemoteSessionRepository else {
-                setupError = connection.isCloud
-                    ? "Voice mode requires a local Jaz server."
-                    : APIError.missingRepository.localizedDescription
-                return
-            }
-            let session = repository.makeLiveVoiceSession(sessionID: sessionID)
-            let conversation = sessions.details[sessionID]?.session
-            session.activity.title = bot?.name ?? conversation?.title ?? conversation?.slug ?? "Jaz"
-            session.activity.kind = bot == nil ? "chat" : "bot"
-            session.activity.installationID = system.currentInstallationID
-            let detail = sessions.details[sessionID]
-            history = bot == nil
-                ? LiveVoiceChatLine.threadHistory(messages: detail?.messages ?? [])
-                : LiveVoiceChatLine.botHistory(messages: detail?.messages ?? [], events: detail?.events ?? [])
-            voice = session
-            session.start()
+        .task(id: connection.repository.map(ObjectIdentifier.init)) {
+            await startCall()
         }
-        .onChange(of: voice?.phase) { _, phase in
-            if voice?.endRequested == true, phase == .off || phase == .error {
-                onExit()
+        .task(id: call?.id) {
+            guard let call else { return }
+            await loadHistory(for: call)
+        }
+        .onChange(of: call?.voice.phase) { _, phase in
+            guard let call else { return }
+            if call.voice.endRequested, phase == .off || phase == .error {
+                onExit(call.bot?.id)
+            } else if isPrimaryShortcut, phase == .error, call.voice.settings?.unavailableReason != nil {
+                onExit(call.bot?.id)
+            }
+        }
+        .onChange(of: connection.repository.map(ObjectIdentifier.init)) { _, repositoryID in
+            if let call, call.repositoryID != repositoryID {
+                onExit(nil)
             }
         }
         .onDisappear {
-            voice?.dispose()
+            call?.voice.dispose()
         }
     }
 
-    private func close() {
-        guard let voice, voice.phase != .off, voice.phase != .error else {
-            onExit()
+    private func startCall() async {
+        guard call == nil else { return }
+        setupError = nil
+        guard let repository = await connection.restoredRepository() else {
+            if !Task.isCancelled { setupError = APIError.missingRepository.localizedDescription }
             return
         }
-        voice.end()
+        let sessionID: String
+        let bot: VoiceBot?
+        switch target {
+        case let .conversation(id, voiceBot):
+            sessionID = id
+            bot = voiceBot
+        case .primaryBot:
+            do {
+                if let cached = connection.cachedPrimaryVoiceBot {
+                    bot = cached
+                } else {
+                    bot = try await repository.primaryBot().map(VoiceBot.init)
+                }
+            } catch {
+                if !Task.isCancelled { setupError = error.localizedDescription }
+                return
+            }
+            guard !Task.isCancelled, connection.repository === repository else { return }
+            guard let bot else {
+                setupError = "This Jaz workspace has no primary bot."
+                return
+            }
+            sessionID = bot.id
+            connection.rememberPrimaryVoiceBot(bot, from: repository)
+        }
+        guard !Task.isCancelled, call == nil, connection.repository === repository else { return }
+        guard let local = repository as? RemoteSessionRepository else {
+            if isPrimaryShortcut {
+                onExit(bot?.id)
+            } else {
+                setupError = "Voice mode requires a local Jaz server."
+            }
+            return
+        }
+        let voice = local.makeLiveVoiceSession(sessionID: sessionID)
+        let conversation = sessions.details[sessionID]?.session
+        voice.activity.title = bot?.name ?? conversation?.title ?? conversation?.slug ?? "Jaz"
+        voice.activity.kind = bot == nil ? "chat" : "bot"
+        voice.activity.installationID = system.currentInstallationID
+        call = Call(id: sessionID, bot: bot, voice: voice, repositoryID: ObjectIdentifier(repository))
+        onResolve(sessionID)
+        voice.start()
+    }
+
+    private func loadHistory(for call: Call) async {
+        if isPrimaryShortcut, sessions.details[call.id] == nil {
+            await sessions.loadThread(id: call.id)
+        }
+        guard !Task.isCancelled, call.voice.messages.isEmpty, let detail = sessions.details[call.id] else { return }
+        history = call.bot == nil
+            ? LiveVoiceChatLine.threadHistory(messages: detail.messages)
+            : LiveVoiceChatLine.botHistory(messages: detail.messages, events: detail.events)
+    }
+
+    private func close() {
+        guard let call, call.voice.phase != .off, call.voice.phase != .error else {
+            onExit(call?.bot?.id)
+            return
+        }
+        call.voice.end()
     }
 }
 
 struct LiveVoiceScreen: View {
-    @Bindable var voice: LiveVoiceSession
+    var voice: LiveVoiceSession?
     /// A bot speaks with its own face; anything else with Jaz's.
-    var bot: Bot?
+    var bot: VoiceBot?
     var history: [LiveVoiceChatLine] = []
     var onExit: () -> Void
 
@@ -119,6 +199,12 @@ struct LiveVoiceScreen: View {
     @FocusState private var textFocused: Bool
     @ScaledMetric(relativeTo: .body) private var responseTextSize = 18
 
+    private var phase: LiveVoiceSession.Phase { voice?.phase ?? .connecting }
+    private var muted: Bool { voice?.muted ?? false }
+    private var working: Bool { voice?.working ?? false }
+    private var level: Double { voice?.level ?? 0 }
+    private var error: String { voice?.error ?? "" }
+
     var body: some View {
         NavigationStack {
             GeometryReader { geometry in
@@ -132,6 +218,7 @@ struct LiveVoiceScreen: View {
                         Image(systemName: "slider.horizontal.3")
                             .font(.system(size: 21, weight: .medium))
                     }
+                    .disabled(voice == nil)
                     .accessibilityLabel("Voice settings")
                 }
             }
@@ -142,7 +229,7 @@ struct LiveVoiceScreen: View {
                     if chatShown {
                         statusContent
                     }
-                    LiveVoiceCaptureWave(level: voice.microphoneLevel, phase: voice.phase, muted: voice.muted)
+                    LiveVoiceCaptureWave(level: voice?.microphoneLevel ?? 0, phase: phase, muted: muted)
                         .frame(maxWidth: 240)
                         .frame(height: 30)
                     controls
@@ -153,10 +240,13 @@ struct LiveVoiceScreen: View {
                 .background(.black)
             }
             .sheet(isPresented: $settingsPresented) {
-                LiveVoiceSettingsView(voice: voice)
+                if let voice {
+                    LiveVoiceSettingsView(voice: voice)
+                }
             }
         }
         .tint(.white)
+        .accessibilityIdentifier("live-voice-screen")
     }
 
     /// The chat stays mounted beneath one face, so a drag only ever moves things.
@@ -164,12 +254,14 @@ struct LiveVoiceScreen: View {
         let progress = stage.progress(chatShown: chatShown, drag: faceDrag?.translation.height ?? 0)
         return ZStack {
             Color.black.ignoresSafeArea()
-            LiveVoiceTransportView(session: voice)
-                .frame(width: 1, height: 1)
-                .opacity(0.01)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-            LiveVoiceChatLog(lines: LiveVoiceChatLine.conversation(history: history, messages: voice.messages))
+            if let voice {
+                LiveVoiceTransportView(session: voice)
+                    .frame(width: 1, height: 1)
+                    .opacity(0.01)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+            LiveVoiceChatLog(lines: LiveVoiceChatLine.conversation(history: history, messages: voice?.messages ?? []))
                 .padding(.bottom, LiveVoiceStage.chatBandHeight)
                 .opacity(stage.chatOpacity(at: progress))
                 .allowsHitTesting(chatShown)
@@ -186,7 +278,7 @@ struct LiveVoiceScreen: View {
 
     private var captionedResponse: LiveVoiceMessage? {
         guard status == nil,
-              let response = voice.messages.last(where: { $0.role == "assistant" }),
+              let response = voice?.messages.last(where: { $0.role == "assistant" }),
               !response.text.trimmed.isEmpty
         else { return nil }
         return response
@@ -255,7 +347,7 @@ struct LiveVoiceScreen: View {
     }
 
     private var status: String? {
-        switch voice.phase {
+        switch phase {
         case .off:
             "Voice ended"
         case .connecting:
@@ -276,25 +368,25 @@ struct LiveVoiceScreen: View {
                 BotFace(
                     avatar: bot.avatar,
                     size: size * 0.72,
-                    mood: voice.phase == .connecting || voice.working ? .working : .idle,
+                    mood: phase == .connecting || working ? .working : .idle,
                     live: true
                 )
-                .scaleEffect(1 + 0.08 * min(1, voice.level))
-                .animation(.easeOut(duration: 0.12), value: voice.level)
+                .scaleEffect(1 + 0.08 * min(1, level))
+                .animation(.easeOut(duration: 0.12), value: level)
                 .frame(width: size, height: size)
             } else {
                 LiveVoiceCharacter(
-                    level: voice.level,
-                    phase: voice.phase,
-                    muted: voice.muted,
-                    working: voice.working
+                    level: level,
+                    phase: phase,
+                    muted: muted,
+                    working: working
                 )
                 .frame(width: size, height: size)
             }
         }
         .accessibilityElement()
         .accessibilityLabel(bot.map { "\($0.name) voice" } ?? "Jaz voice")
-        .accessibilityValue(status ?? (voice.muted ? "Microphone muted" : voice.working ? "Working" : "Microphone on"))
+        .accessibilityValue(status ?? (muted ? "Microphone muted" : working ? "Working" : "Microphone on"))
     }
 
     private var statusPanel: some View {
@@ -327,15 +419,15 @@ struct LiveVoiceScreen: View {
                 .font(.system(size: 14))
                 .foregroundStyle(.white.opacity(0.5))
                 .liveShimmer(
-                    active: voice.phase == .connecting || voice.phase == .ending,
+                    active: phase == .connecting || phase == .ending,
                     color: .white.opacity(0.5)
                 )
                 .contentTransition(.opacity)
                 .accessibilityAddTraits(.updatesFrequently)
         }
-        if !voice.error.isEmpty {
+        if !error.isEmpty {
             ScrollView {
-                Text(voice.error)
+                Text(error)
                     .font(.system(size: 13))
                     .foregroundStyle(.white.opacity(0.85))
                     .multilineTextAlignment(.center)
@@ -345,7 +437,7 @@ struct LiveVoiceScreen: View {
             .frame(maxHeight: 78)
             .fixedSize(horizontal: false, vertical: true)
         }
-        if voice.phase == .error || voice.phase == .off {
+        if let voice, phase == .error || phase == .off {
             Button(voice.settings?.unavailableReason == nil ? "Reconnect" : "Voice settings") {
                 if voice.settings?.unavailableReason != nil {
                     settingsPresented = true
@@ -357,7 +449,7 @@ struct LiveVoiceScreen: View {
             .tint(.white)
             .foregroundStyle(.black)
         }
-        if voice.error.localizedCaseInsensitiveContains("microphone") {
+        if error.localizedCaseInsensitiveContains("microphone") {
             Button("Open microphone settings") {
                 guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
                 UIApplication.shared.open(url)
@@ -377,7 +469,7 @@ struct LiveVoiceScreen: View {
                         .frame(width: 44, height: 48)
                         .contentShape(Rectangle())
                 }
-                .disabled(voice.phase != .listening)
+                .disabled(phase != .listening)
                 .accessibilityLabel("Type a message")
                 TextField("Ask \(bot?.name ?? "Jaz")", text: $draft, axis: .vertical)
                     .font(.system(size: 17))
@@ -387,14 +479,14 @@ struct LiveVoiceScreen: View {
                     .onSubmit(sendText)
                     .padding(.vertical, 13)
                     .padding(.trailing, draft.trimmed.isEmpty ? 14 : 0)
-                    .disabled(voice.phase != .listening)
+                    .disabled(phase != .listening)
                 if !draft.trimmed.isEmpty {
                     Button(action: sendText) {
                         Image(systemName: "arrow.up.circle.fill")
                             .font(.system(size: 27))
                             .frame(width: 44, height: 48)
                     }
-                    .disabled(voice.phase != .listening || sendingText)
+                    .disabled(phase != .listening || sendingText)
                     .accessibilityLabel("Send message")
                 }
             }
@@ -404,26 +496,26 @@ struct LiveVoiceScreen: View {
                     .strokeBorder(.white.opacity(0.12), lineWidth: 1)
             }
             Button {
-                voice.toggleMute()
+                voice?.toggleMute()
             } label: {
-                Image(systemName: voice.muted ? "mic.slash" : "mic")
+                Image(systemName: muted ? "mic.slash" : "mic")
                     .font(.system(size: 21, weight: .medium))
                     .frame(width: 50, height: 50)
-                    .background(Color(white: voice.muted ? 0.16 : 0.065), in: Circle())
+                    .background(Color(white: muted ? 0.16 : 0.065), in: Circle())
                     .overlay(Circle().strokeBorder(.white.opacity(0.12), lineWidth: 1))
             }
-            .disabled(voice.phase != .listening)
-            .accessibilityLabel(voice.muted ? "Unmute microphone" : "Mute microphone")
-            .accessibilityValue(voice.muted ? "Muted" : "On")
+            .disabled(phase != .listening)
+            .accessibilityLabel(muted ? "Unmute microphone" : "Mute microphone")
+            .accessibilityValue(muted ? "Muted" : (phase == .listening ? "On" : "Unavailable"))
             Button(action: onExit) {
                 Image(systemName: "xmark")
                     .font(.system(size: 22, weight: .medium))
                     .foregroundStyle(.black)
-                    .liveShimmer(active: voice.phase == .ending, color: .black)
+                    .liveShimmer(active: phase == .ending, color: .black)
                     .frame(width: 50, height: 50)
                     .background(.white, in: Circle())
             }
-            .disabled(voice.phase == .ending)
+            .disabled(phase == .ending)
             .accessibilityLabel("End voice conversation")
         }
         .buttonStyle(PressableButtonStyle())
@@ -432,7 +524,7 @@ struct LiveVoiceScreen: View {
 
     private func sendText() {
         let text = draft.trimmed
-        guard !text.isEmpty, voice.phase == .listening, !sendingText else { return }
+        guard let voice, !text.isEmpty, phase == .listening, !sendingText else { return }
         sendingText = true
         Task {
             defer { sendingText = false }

@@ -12,6 +12,7 @@ struct jazApp: App {
         _services = State(initialValue: services)
         let connection = services.connection
         AppDependencyManager.shared.add(dependency: connection)
+        services.system.openPendingPrimaryVoice()
     }
 
     var body: some Scene {
@@ -57,7 +58,7 @@ struct jazApp: App {
                         }
                     }
                 }
-                .onChange(of: services.navigation.route) { _, _ in
+                .onChange(of: visibleConversationID, initial: true) { _, _ in
                     SystemVisibility.conversationID = scenePhase == .active ? visibleConversationID : nil
                 }
                 .onReceive(NotificationCenter.default.publisher(for: SystemActionStore.requested)) { _ in
@@ -72,9 +73,12 @@ struct jazApp: App {
     }
 
     private var visibleConversationID: String? {
+        if let voice = services.navigation.primaryVoice {
+            return voice.botID
+        }
         switch services.navigation.route {
-        case let .session(id), let .bot(id): id
-        default: nil
+        case let .session(id), let .bot(id): return id
+        default: return nil
         }
     }
 }

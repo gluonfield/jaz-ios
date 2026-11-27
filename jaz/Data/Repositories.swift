@@ -77,7 +77,7 @@ protocol SessionRepository: AnyObject {
 
 extension SessionRepository {
     func primaryBot() async throws -> Bot? {
-        try await listBots().first { $0.isMain && !$0.isGroup }
+        try await BotDirectory.primary(in: listBots())
     }
 }
 

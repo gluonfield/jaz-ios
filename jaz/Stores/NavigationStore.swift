@@ -39,6 +39,32 @@ final class NavigationStore {
     private(set) var home: Home
     var route: Route?
 
+    struct PrimaryVoice: Identifiable {
+        let id = UUID()
+        var botID: String?
+    }
+
+    private(set) var primaryVoice: PrimaryVoice?
+
+    func openPrimaryVoice(botID: String?) {
+        if primaryVoice == nil {
+            primaryVoice = PrimaryVoice(botID: botID)
+        }
+    }
+
+    func resolvePrimaryVoice(_ id: UUID, botID: String) {
+        guard primaryVoice?.id == id else { return }
+        primaryVoice?.botID = botID
+    }
+
+    func closePrimaryVoice(_ id: UUID, returnTo botID: String?) {
+        guard primaryVoice?.id == id else { return }
+        primaryVoice = nil
+        if let botID {
+            showBot(botID)
+        }
+    }
+
     /// The session currently shown in the detail pane, if any. Canonical home
     /// for the route-unwrap that the thread lists used to each re-implement.
     var selectedSessionID: String? {
@@ -139,6 +165,7 @@ final class NavigationStore {
     }
 
     func clear() {
+        primaryVoice = nil
         route = nil
         messageFocusRequests = [:]
         newChatDraft = nil
