@@ -135,6 +135,15 @@ final class ConnectionStore {
         await savedConnectionVerification?.value
     }
 
+    func restoredRepository() async -> (any SessionRepository)? {
+        let operation = operationID
+        if repository == nil {
+            await finishSavedConnectionVerification()
+        }
+        guard isCurrent(operation) else { return nil }
+        return repository
+    }
+
     func hasToken(for url: String) -> Bool {
         settings.hasToken(for: url)
     }
@@ -497,6 +506,7 @@ final class ConnectionStore {
     /// unreachable the app stays on what it last showed, and its requests
     /// retry on their own.
     private func verifyStored(target: String, token: String, mode: ServerMode?, operation: UUID) async {
+        guard isCurrent(operation) else { return }
         let outcome = await verify(target: target, token: token, mode: mode)
         guard isCurrent(operation) else { return }
         switch outcome {

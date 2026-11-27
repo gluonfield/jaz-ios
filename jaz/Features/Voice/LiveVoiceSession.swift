@@ -45,7 +45,12 @@ final class LiveVoiceSession {
     @ObservationIgnored private var disposed = false
     @ObservationIgnored private var wantsStart = false
     @ObservationIgnored private var transportStarted = false
-    @ObservationIgnored let activity = VoiceActivityController()
+    @ObservationIgnored private(set) lazy var activity = VoiceActivityController { [weak self] command in
+        switch command {
+        case .toggleMute: self?.toggleMute()
+        case .end: self?.end()
+        }
+    }
 
     init(client: APIClient, sessionID: String, idleTimerGuard: IdleTimerGuard? = nil) {
         self.client = client
@@ -331,12 +336,7 @@ final class LiveVoiceSession {
     }
 
     private func updateActivity() {
-        activity.update(sessionID: sessionID, phase: phase, muted: muted, working: working) { [weak self] command in
-            switch command {
-            case .toggleMute: self?.toggleMute()
-            case .end: self?.end()
-            }
-        }
+        activity.update(sessionID: sessionID, phase: phase, muted: muted, working: working)
     }
 
     private func syncIdleTimer() {

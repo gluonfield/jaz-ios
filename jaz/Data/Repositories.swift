@@ -75,6 +75,12 @@ protocol SessionRepository: AnyObject {
     func saveBotFile(botID: String, name: BotFileName, content: String, version: String) async throws -> BotFile
 }
 
+extension SessionRepository {
+    func primaryBot() async throws -> Bot? {
+        try await listBots().first { $0.isMain && !$0.isGroup }
+    }
+}
+
 final class RemoteSessionRepository: SessionRepository {
     let client: APIClient
 

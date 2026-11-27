@@ -149,7 +149,7 @@ struct ControlJazVoiceIntent: LiveActivityIntent {
     static let isDiscoverable = false
     static let supportedModes: IntentModes = .background
 
-    @MainActor static var handlers: [String: (VoiceActivityCommand) -> Void] = [:]
+    @MainActor private static var handlers: [String: (VoiceActivityCommand) -> Void] = [:]
 
     @Parameter(title: "Live Activity")
     var activityID: String
@@ -162,6 +162,11 @@ struct ControlJazVoiceIntent: LiveActivityIntent {
     init(activityID: String, command: VoiceActivityCommand) {
         self.activityID = activityID
         self.command = command
+    }
+
+    @MainActor
+    static func setHandler(for activityID: String, _ handler: ((VoiceActivityCommand) -> Void)?) {
+        handlers[activityID] = handler
     }
 
     @MainActor

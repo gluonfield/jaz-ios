@@ -108,6 +108,53 @@ final class SystemIntegrationTests: XCTestCase {
         XCTAssertEqual(voice.phase, .off)
     }
 
+    func testIslandKeepsTheLatestMicrophoneState() async throws {
+        let repository = try XCTUnwrap(connection.repository as? RemoteSessionRepository)
+        let sessionID = UUID().uuidString
+        let voice = repository.makeLiveVoiceSession(sessionID: sessionID)
+        defer { voice.dispose() }
+        func update(muted: Bool) {
+            voice.receive(["type": "state", "value": ["phase": "listening", "muted": muted]])
+        }
+
+        update(muted: false)
+        let activity = try XCTUnwrap(Activity<ConversationActivity>.activities.first {
+            $0.attributes.conversationID == sessionID
+        })
+        update(muted: true)
+        update(muted: false)
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(activity.content.state.status, "listening")
+
+        update(muted: true)
+        for _ in 0..<50 where activity.content.state.status != "muted" {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(activity.content.state.status, "muted")
+    }
+
+    func testVoiceLinkCannotOpenAfterReconnectToTheSameServer() async throws {
+        let previous = try XCTUnwrap(StubBackendURLProtocol.handler)
+        let checkingVoice = expectation(description: "Old connection is checking voice availability")
+        let (released, release) = AsyncStream<Void>.makeStream()
+        StubBackendURLProtocol.handler = { request in
+            if request.url?.path == "/v1/settings/voice" {
+                checkingVoice.fulfill()
+                for await _ in released {}
+            }
+            return try await previous(request)
+        }
+        let url = try XCTUnwrap(URL(string: "jaz://sessions/old-chat?voice=1"))
+        let open = Task { await system.open(url) }
+        await fulfillment(of: [checkingVoice], timeout: 3)
+        let error = await connection.connect(rawURL: connection.baseURL)
+        XCTAssertNil(error)
+        release.finish()
+        await open.value
+        XCTAssertNil(navigation.route)
+        XCTAssertFalse(navigation.takePendingVoice(for: "old-chat"))
+    }
+
     func testConversationShortcutAndLiveActivityOpenBotsAndChatsInVoice() async throws {
         for kind in ["bot", "chat"] {
             var intent = TalkToConversationIntent()

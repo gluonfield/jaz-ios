@@ -10,8 +10,8 @@ struct jazApp: App {
     init() {
         let services = AppServices()
         _services = State(initialValue: services)
-        let system = services.system
-        AppDependencyManager.shared.add(dependency: system)
+        let connection = services.connection
+        AppDependencyManager.shared.add(dependency: connection)
     }
 
     var body: some Scene {

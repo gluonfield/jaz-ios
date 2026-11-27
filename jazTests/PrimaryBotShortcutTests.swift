@@ -179,7 +179,7 @@ final class PrimaryBotShortcutTests: XCTestCase {
     }
 
     private func intent(_ text: String, in services: AppServices) -> SendToPrimaryBotIntent {
-        SendToPrimaryBotIntent(message: text, system: services.system)
+        SendToPrimaryBotIntent(message: text, connection: services.connection)
     }
 
     private func assertFailure(_ text: String, in services: AppServices, message: String) async {
