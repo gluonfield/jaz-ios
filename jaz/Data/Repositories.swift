@@ -52,6 +52,7 @@ protocol SessionRepository {
     func cancelSession(id: String) async throws
     func answerInteractive(sessionID: String, request: InteractiveResponseRequest) async throws
     func terminalWebSocket(sessionID: String, cols: Int, rows: Int) async throws -> URLSessionWebSocketTask
+    /// Emits `accepted` once the backend admits the prompt.
     func streamMessage(sessionID: String, request: SendMessageRequest) -> AsyncThrowingStream<AgentStreamEvent, Error>
     func streamEvents(sessionID: String, afterSeq: Int?) -> AsyncThrowingStream<SessionEvent, Error>
     func listBots() async throws -> [Bot]

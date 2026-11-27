@@ -14,6 +14,7 @@ struct LiveTurn: Hashable, Sendable {
     /// later messages can represent this optimistic user turn.
     var persistedThroughSequence: Int = 0
     var attachments: [LiveAttachment] = []
+    var matchesStoredAttachmentIDs = false
     var assistant: String = ""
     var assistantMarkdownChunks: [String] = []
     var assistantMarkdownTail: String = ""
@@ -25,12 +26,15 @@ struct LiveTurn: Hashable, Sendable {
     var sendID = UUID()
 
     /// Where this turn's message is among the thread's stored messages: the
-    /// latest one from the person after the send, with its text.
+    /// latest one from the person after the send, with its text and, when
+    /// the repository stores attachment blocks, its attachment IDs.
     func storedIndex(in messages: [ChatMessage]) -> Int? {
-        messages.lastIndex {
+        let attachmentIDs = attachments.map(\.id)
+        return messages.lastIndex {
             $0.seq > persistedThroughSequence
                 && $0.role == "user"
                 && $0.content.trimmed == user.trimmed
+                && (!matchesStoredAttachmentIDs || $0.blocks.filter { $0.type == "attachment" }.compactMap(\.id) == attachmentIDs)
         }
     }
 

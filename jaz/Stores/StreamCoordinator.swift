@@ -23,15 +23,14 @@ final class StreamCoordinator {
     private let sessionStore: SessionStore
     private let toastStore: ToastStore
 
-    /// The send under way: which thread it is for, and its task.
     private struct ActiveSend {
-        let id: UUID
         let sessionID: String
         let task: Task<Void, Never>
+        let admission: AsyncStream<Void>
     }
 
     private var eventSubscriptions: [String: TrackedTask] = [:]
-    private var activeSend: ActiveSend?
+    private var activeSends: [UUID: ActiveSend] = [:]
     private var liveFlushTasks: [String: Task<Void, Never>] = [:]
     private var pendingAssistantDeltas: [String: String] = [:]
     private var pendingReasoningDeltas: [String: String] = [:]
@@ -80,7 +79,7 @@ final class StreamCoordinator {
     }
 
     func isStreaming(sessionID: String) -> Bool {
-        activeSend?.sessionID == sessionID
+        activeSends.values.contains { $0.sessionID == sessionID }
     }
 
     func isCancelling(sessionID: String) -> Bool {
@@ -159,7 +158,8 @@ final class StreamCoordinator {
             return nil
         }
 
-        activeSend?.task.cancel()
+        let previous = liveTurns[sessionID].flatMap { activeSends[$0.sendID] }
+        let (admission, admitted) = AsyncStream<Void>.makeStream()
         flushPendingLiveText(sessionID: sessionID)
         for attachment in attachments {
             TranscriptImageStore.shared.seedUpload(attachment, as: attachment.id, sessionID: sessionID)
@@ -173,12 +173,25 @@ final class StreamCoordinator {
         )
 
         let task = Task { [weak self] in
+            defer { admitted.finish() }
+            if let previous {
+                // A new prompt may replace the response stream, but the
+                // earlier prompt must finish admission first.
+                var waiting = previous.admission.makeAsyncIterator()
+                _ = await waiting.next()
+                if !Task.isCancelled { previous.task.cancel() }
+            }
+            var submitted = turn
+            var unconfirmed: String? = "The server didn’t confirm this message."
             do {
-                let uploaded = try await self?.uploadAttachments(
+                try Task.checkCancellation()
+                guard let uploaded = try await self?.uploadAttachments(
                     attachments,
-                    sessionID: sessionID,
+                    for: turn,
                     repository: repository
-                ) ?? []
+                ) else { return }
+                submitted.attachments = uploaded
+                try Task.checkCancellation()
                 let request = SendMessageRequest(
                     message: trimmed,
                     attachmentIDs: uploaded.map(\.id),
@@ -187,49 +200,53 @@ final class StreamCoordinator {
                 )
                 for try await event in repository.streamMessage(sessionID: sessionID, request: request) {
                     if Task.isCancelled { break }
-                    await self?.handleAgentStreamEvent(event, sessionID: sessionID)
+                    if event.type == "accepted" {
+                        unconfirmed = nil
+                        admitted.finish()
+                    } else if event.type == "error", unconfirmed != nil {
+                        unconfirmed = event.error?.trimmed.nilIfEmpty ?? "Something went wrong."
+                        break
+                    } else if self?.liveTurns[sessionID]?.sendID == turn.sendID {
+                        await self?.handleAgentStreamEvent(event, sessionID: sessionID)
+                    }
                 }
-            } catch is CancellationError {
-                // Remote cancellation is handled by cancel(sessionID:); do not
-                // surface the local stream abort as a failed assistant turn.
-            } catch is AcceptedStreamInterruption {
-                // The backend owns accepted turns after the requesting client
-                // disconnects. The session-event subscription and finishSend
-                // reconciliation pick up the still-running agent, so this is a
-                // transport handoff rather than a failed assistant turn.
             } catch {
-                if !Task.isCancelled {
-                    await self?.setLiveError(error.localizedDescription, sessionID: sessionID)
+                if unconfirmed != nil {
+                    unconfirmed = error.localizedDescription
                 }
             }
-            await self?.finishSend(turn)
+            // Once admitted, the backend owns the turn even if SSE is interrupted.
+            await self?.finishSend(submitted, unconfirmed: Task.isCancelled ? nil : unconfirmed)
         }
-        activeSend = ActiveSend(id: turn.sendID, sessionID: sessionID, task: task)
+        activeSends[turn.sendID] = ActiveSend(sessionID: sessionID, task: task, admission: admission)
         return task
     }
 
     private func uploadAttachments(
         _ attachments: [AttachmentUpload],
-        sessionID: String,
+        for turn: LiveTurn,
         repository: any SessionRepository
-    ) async throws -> [Attachment] {
-        guard !attachments.isEmpty else { return [] }
-        var uploaded: [Attachment] = []
+    ) async throws -> [LiveAttachment] {
+        let sessionID = turn.sessionID
+        var uploaded: [LiveAttachment] = []
         for attachment in attachments {
+            try Task.checkCancellation()
             let result = try await repository.uploadAttachment(sessionID: sessionID, attachment: attachment)
             TranscriptImageStore.shared.seedUpload(attachment, as: result.id, sessionID: sessionID)
-            uploaded.append(result)
+            let settled = LiveAttachment(
+                id: result.id,
+                name: result.name,
+                uri: result.uri,
+                mimeType: result.mimeType,
+                size: result.size ?? attachment.size,
+                serverPath: result.serverPath,
+                uploading: false
+            )
+            uploaded.append(settled)
             if var live = liveTurns[sessionID],
+               live.sendID == turn.sendID,
                let index = live.attachments.firstIndex(where: { $0.id == attachment.id }) {
-                live.attachments[index] = LiveAttachment(
-                    id: result.id,
-                    name: result.name,
-                    uri: result.uri,
-                    mimeType: result.mimeType,
-                    size: result.size ?? attachment.size,
-                    serverPath: result.serverPath,
-                    uploading: false
-                )
+                live.attachments[index] = settled
                 liveTurns[sessionID] = live
                 liveTurnRevisions[sessionID, default: 0] += 1
             }
@@ -269,9 +286,11 @@ final class StreamCoordinator {
         // A message sent while the stop is under way keeps its own turn.
         let stopped = liveTurns[sessionID]?.sendID
 
-        if activeSend?.sessionID == sessionID {
-            activeSend?.task.cancel()
-            activeSend = nil
+        if isStreaming(sessionID: sessionID) {
+            for (id, send) in activeSends where send.sessionID == sessionID {
+                send.task.cancel()
+                activeSends[id] = nil
+            }
             flushPendingLiveText(sessionID: sessionID)
             markLiveAttachmentsSettled(sessionID: sessionID)
         }
@@ -302,8 +321,10 @@ final class StreamCoordinator {
     }
 
     func clear() {
-        activeSend?.task.cancel()
-        activeSend = nil
+        for send in activeSends.values {
+            send.task.cancel()
+        }
+        activeSends = [:]
         for task in liveFlushTasks.values {
             task.cancel()
         }
@@ -358,7 +379,8 @@ final class StreamCoordinator {
             sessionID: sessionID,
             user: user,
             persistedThroughSequence: persistedThroughSequence,
-            attachments: attachments
+            attachments: attachments,
+            matchesStoredAttachmentIDs: connection.cloudRepository == nil
         )
         liveTurns[sessionID] = turn
         liveTurnRevisions[sessionID, default: 0] += 1
@@ -375,7 +397,7 @@ final class StreamCoordinator {
         }
 
         if event.type == "assistant" {
-            if activeSend?.sessionID != sessionID {
+            if !isStreaming(sessionID: sessionID) {
                 await reconcileSession(sessionID)
                 liveEvents[sessionID] = nil
                 liveEventActivity[sessionID] = nil
@@ -484,31 +506,35 @@ final class StreamCoordinator {
         notifyCriticalError(text, sessionID: sessionID, context: "Stream")
     }
 
-    /// Settles a send. It releases the send only while it is still the active
-    /// one, and clears the thread's live turn only while that is still its
-    /// own: a newer send, a cancel or a sign-out may have taken either over.
-    private func finishSend(_ turn: LiveTurn) async {
+    private func finishSend(_ turn: LiveTurn, unconfirmed: String?) async {
         let sessionID = turn.sessionID
-        if activeSend?.id == turn.sendID {
-            activeSend = nil
-        }
+        guard activeSends.removeValue(forKey: turn.sendID) != nil else { return }
         flushPendingLiveText(sessionID: sessionID)
-        guard !cancellingSessionIDs.contains(sessionID) else {
-            return
-        }
         await reconcileSession(sessionID)
         // A bot chat shows the sent message under the live turn's id, and its
         // stored copy keeps that id only while the turn is here: bot pages
         // carry the person's messages alone, so no stored id can be foreseen.
         // The turn stays until the message's rise from the composer is over.
         try? await Task.sleep(for: SentMessageMotion.remaining(since: turn.at))
-        guard liveTurns[sessionID]?.sendID == turn.sendID else {
+        let failure = unconfirmed.flatMap { message in
+            let messages = sessionStore.details[sessionID]?.messages ?? []
+            return turn.storedIndex(in: messages) == nil ? message : nil
+        }
+        guard let live = liveTurns[sessionID], live.sendID == turn.sendID else {
+            if let failure, !Task.isCancelled {
+                toastStore.show(failure, style: .danger, context: "Earlier message")
+            }
             return
         }
         liveEvents[sessionID] = nil
         liveEventActivity[sessionID] = nil
         liveEventRevisions[sessionID, default: 0] += 1
-        if liveTurns[sessionID]?.error == nil {
+        if live.error == nil {
+            if let failure {
+                markLiveAttachmentsSettled(sessionID: sessionID)
+                await setLiveError(failure, sessionID: sessionID)
+                return
+            }
             liveTurns[sessionID] = nil
             liveTurnRevisions[sessionID, default: 0] += 1
         }

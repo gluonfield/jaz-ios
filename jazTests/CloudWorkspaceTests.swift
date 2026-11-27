@@ -364,8 +364,8 @@ final class CloudWorkspaceTests: XCTestCase {
         ) {
             streamed.append(event)
         }
-        XCTAssertEqual(streamed.map(\.type), ["reasoning", "delta"])
-        XCTAssertEqual(streamed.first?.reasoning, "Planning")
+        XCTAssertEqual(streamed.map(\.type), ["accepted", "reasoning", "delta"])
+        XCTAssertEqual(streamed.first { $0.type == "reasoning" }?.reasoning, "Planning")
         XCTAssertEqual(streamed.last?.delta, "Done!")
 
         try await repo.steerThread(id: "thr_new", text: "Focus on iOS", mode: .steer)

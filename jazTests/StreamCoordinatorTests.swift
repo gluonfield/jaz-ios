@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 @testable import jaz
 
@@ -18,6 +19,11 @@ final class StreamCoordinatorTests: XCTestCase {
     private var holdsReloads = false
     /// Sends are refused rather than streamed.
     private var refusesSends = false
+    private var uploads: [String] = []
+    private var sentAttachmentIDs: [String] = []
+    private var storedAttachmentIDs: [String] = []
+    private var acceptedMessages: [String] = []
+    private var sendFrames = "data: {\"type\":\"accepted\"}\n\ndata: {\"type\":\"done\"}\n\n"
     private var heldReloads: [CheckedContinuation<Void, Never>] = []
     private var heldCancels: [CheckedContinuation<Void, Never>] = []
     private var reloads: [String] = []
@@ -78,7 +84,8 @@ final class StreamCoordinatorTests: XCTestCase {
         try await waitUntil { self.openStreams.count == 1 }
 
         streams.sendMessage(sessionID: "thread-1", text: "And the paint shop", planRequested: false)
-        try await waitUntil { self.openStreams.count == 2 }
+        openStreams.removeFirst().resume()
+        try await waitUntil { self.openStreams.count == 1 }
         await first?.value
 
         XCTAssertEqual(streams.liveTurn(for: "thread-1")?.user, "And the paint shop", "The first send's ending leaves the second message in place")
@@ -98,6 +105,75 @@ final class StreamCoordinatorTests: XCTestCase {
         let policy = ChatRunPolicy.current(sessionID: "thread-1", session: nil, detail: nil, streams: streams)
         XCTAssertFalse(policy.running)
         XCTAssertEqual(policy.messageDisposition, .send)
+    }
+
+    func testTwoImageUploadsStayVisibleWhenTheServerNeverAcknowledgesTheMessage() async throws {
+        sendFrames = ""
+        storedAttachmentIDs = ["unrelated-image"]
+        let send = try sendTwoImages()
+        try await waitUntil { self.openStreams.count == 1 }
+        openStreams.removeFirst().resume()
+        await send.value
+
+        XCTAssertEqual(uploads, ["front.jpeg", "back.jpeg"])
+        XCTAssertEqual(sentAttachmentIDs, ["image-1", "image-2"])
+        let live = try XCTUnwrap(streams.liveTurn(for: "thread-1"))
+        XCTAssertEqual(live.attachments.map(\.id), sentAttachmentIDs)
+        XCTAssertEqual(live.error, "The server didn’t confirm this message.")
+        let detail = try XCTUnwrap(sessions.details["thread-1"])
+        let chat = BotChatBuilder.build(messages: detail.messages, events: detail.events, live: live)
+        guard case let .user(_, attachments) = chat.entries.first(where: { $0.localSentAt == live.at })?.content else {
+            return XCTFail("The bot chat must still show the unconfirmed send")
+        }
+        XCTAssertEqual(attachments.map(\.id), sentAttachmentIDs)
+        XCTAssertFalse(streams.isStreaming(sessionID: "thread-1"))
+    }
+
+    func testTwoImageUploadsReconcileWhenTheStoredMessageBeatsTheAcknowledgement() async throws {
+        sendFrames = ""
+        let send = try sendTwoImages()
+        try await waitUntil { self.openStreams.count == 1 }
+        storedAttachmentIDs = sentAttachmentIDs
+        openStreams.removeFirst().resume()
+        await send.value
+
+        XCTAssertEqual(sentAttachmentIDs, ["image-1", "image-2"])
+        XCTAssertNil(streams.liveTurn(for: "thread-1"))
+        XCTAssertTrue(toasts.toasts.isEmpty)
+        XCTAssertEqual(sessions.details["thread-1"]?.messages.last?.blocks.compactMap(\.id), sentAttachmentIDs)
+    }
+
+    func testFollowUpDoesNotCancelAdmissionForTheImageMessage() async throws {
+        let imageSend = try sendTwoImages()
+        try await waitUntil { self.openStreams.count == 1 }
+        let followUp = streams.sendMessage(sessionID: "thread-1", text: "Look at the back first", planRequested: false)
+        openStreams.removeFirst().resume()
+        try await waitUntil { self.openStreams.count == 1 }
+        await imageSend.value
+        openStreams.removeFirst().resume()
+        await followUp?.value
+
+        XCTAssertEqual(acceptedMessages, ["", "Look at the back first"])
+        XCTAssertEqual(storedAttachmentIDs, ["image-1", "image-2"])
+    }
+
+    func testImageMessageKeepsTheBackendAdmissionError() async throws {
+        sendFrames = "data: {\"type\":\"error\",\"error\":\"The live agent rejected the message\"}\n\n"
+        let send = try sendTwoImages()
+        try await waitUntil { self.openStreams.count == 1 }
+        openStreams.removeFirst().resume()
+        await send.value
+
+        XCTAssertEqual(streams.liveTurn(for: "thread-1")?.error, "The live agent rejected the message")
+        XCTAssertEqual(streams.liveTurn(for: "thread-1")?.attachments.map(\.id), ["image-1", "image-2"])
+    }
+
+    private func sendTwoImages() throws -> Task<Void, Never> {
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1)).jpegData(withCompressionQuality: 0.8) { _ in }
+        let attachments = ["front.jpeg", "back.jpeg"].map {
+            AttachmentUpload(name: $0, mimeType: "image/jpeg", size: image.count, data: image)
+        }
+        return try XCTUnwrap(streams.sendMessage(sessionID: "thread-1", text: "", planRequested: false, attachments: attachments))
     }
 
     /// The open thread draws a failed turn's error in its transcript, so a
@@ -136,6 +212,8 @@ final class StreamCoordinatorTests: XCTestCase {
 
         streams.sendMessage(sessionID: "thread-2", text: "Book the delivery", planRequested: false)
         try await waitUntil { self.openStreams.count == 2 }
+        XCTAssertTrue(streams.isStreaming(sessionID: "thread-1"), "Another thread must not cancel this send")
+        openStreams.removeFirst().resume()
         await first?.value
 
         XCTAssertTrue(streams.isStreaming(sessionID: "thread-2"), "The other thread's send is still under way")
@@ -217,14 +295,27 @@ final class StreamCoordinatorTests: XCTestCase {
             }.joined()
             eventTypes = []
             return (200, Data(body.utf8))
+        case ("POST", "attachments"):
+            let body = String(decoding: try request.bodyData(), as: UTF8.self)
+            let name = try XCTUnwrap(["front.jpeg", "back.jpeg"].first { body.contains("filename=\"\($0)\"") })
+            uploads.append(name)
+            return (200, Data(#"{"id":"image-\#(uploads.count)","name":"\#(name)","mime_type":"image/jpeg"}"#.utf8))
         case ("POST", "messages:stream"):
             if refusesSends {
                 return (503, Data(#"{"error":"Backend unavailable"}"#.utf8))
             }
+            let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: request.bodyData()) as? [String: Any])
+            let attachmentIDs = payload["attachment_ids"] as? [String] ?? []
+            sentAttachmentIDs = attachmentIDs
             await withCheckedContinuation { stream in
                 openStreams.append(stream)
             }
-            return (200, Data())
+            try Task.checkCancellation()
+            if sendFrames.contains("\"accepted\"") {
+                acceptedMessages.append(try XCTUnwrap(payload["message"] as? String))
+                if !attachmentIDs.isEmpty { storedAttachmentIDs = attachmentIDs }
+            }
+            return (200, Data(sendFrames.utf8))
         case ("POST", "cancel"):
             await withCheckedContinuation { cancel in
                 heldCancels.append(cancel)
@@ -237,14 +328,16 @@ final class StreamCoordinatorTests: XCTestCase {
                     heldReloads.append(reload)
                 }
             }
-            return (200, Data(Self.thread(parts[2]).utf8))
+            return (200, Data(Self.thread(parts[2], attachmentIDs: storedAttachmentIDs).utf8))
         default:
             return (200, Data(#"{"sessions":[]}"#.utf8))
         }
     }
 
-    private static func thread(_ id: String) -> String {
-        #"{"session":\#(session(id, totalTokens: 0)),"messages":[],"events":[]}"#
+    private static func thread(_ id: String, attachmentIDs: [String]) -> String {
+        let blocks = attachmentIDs.map { #"{"type":"attachment","id":"\#($0)","mime_type":"image/jpeg"}"# }.joined(separator: ",")
+        let message = attachmentIDs.isEmpty ? "" : #"{"seq":1,"role":"user","content":"","blocks":[\#(blocks)],"created_at":"2026-11-27T12:19:30Z"}"#
+        return #"{"session":\#(session(id, totalTokens: 0)),"messages":[\#(message)],"events":[]}"#
     }
 
     private static func session(_ id: String, totalTokens: Int) -> String {

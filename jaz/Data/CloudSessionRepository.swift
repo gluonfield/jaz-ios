@@ -294,6 +294,7 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
                         targetEpoch = response.turn.turnEpoch
                     }
                     self?.setStatus("running", for: sessionID)
+                    continuation.yield(AgentStreamEvent(type: "accepted"))
 
                     let eventsPath = Self.queryPath(
                         Self.pathComponentPath(["v1", "threads", sessionID, "events"]),
