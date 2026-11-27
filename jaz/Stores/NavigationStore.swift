@@ -45,6 +45,7 @@ final class NavigationStore {
     }
 
     private(set) var primaryVoice: PrimaryVoice?
+    var shortcutDictation: ShortcutBotDestination?
 
     func openPrimaryVoice(botID: String?) {
         if primaryVoice == nil {
@@ -165,6 +166,7 @@ final class NavigationStore {
     }
 
     func clear() {
+        shortcutDictation = nil
         primaryVoice = nil
         route = nil
         messageFocusRequests = [:]

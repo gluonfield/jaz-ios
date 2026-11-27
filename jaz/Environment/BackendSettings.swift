@@ -20,6 +20,7 @@ struct SavedEndpoint: Identifiable, Codable, Hashable, Sendable {
 @MainActor
 @Observable
 final class BackendSettings {
+    let shortcutBotCache: ShortcutBotCache
     private let defaults: UserDefaults
     private let baseURLKey = "jaz.backendUrl"
     private let savedEndpointsKey = "jaz.savedEndpoints"
@@ -39,6 +40,7 @@ final class BackendSettings {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        shortcutBotCache = ShortcutBotCache(defaults: defaults)
         if let data = defaults.data(forKey: Self.primaryVoiceBotKey) {
             savedVoiceBot = try? JSONDecoder().decode(SavedVoiceBot.self, from: data)
         }
@@ -87,7 +89,11 @@ final class BackendSettings {
     func setToken(_ token: String?, for baseURL: String) {
         let account = Self.normalizeBaseURL(baseURL)
         let value = token?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if savedVoiceBot?.endpoint == account, value != self.token(for: account) {
+        let changed = value != self.token(for: account)
+        if value.isEmpty || changed {
+            shortcutBotCache.remove(account)
+        }
+        if changed, savedVoiceBot?.endpoint == account {
             storeVoiceBot(nil)
         }
         if value.isEmpty {
@@ -142,6 +148,10 @@ final class BackendSettings {
         let normalizedEmail = userEmail?.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalizedRole = userRole?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let existing = savedEndpoints.first { $0.url == normalized }
+        if let existing, existing.mode != mode ||
+            (existing.userEmail != nil && normalizedEmail != nil && existing.userEmail != normalizedEmail) {
+            shortcutBotCache.remove(normalized)
+        }
         let resolvedOrg = normalizedOrg?.isEmpty == false ? normalizedOrg : existing?.orgName
         let resolvedEmail = normalizedEmail?.isEmpty == false ? normalizedEmail : existing?.userEmail
         let resolvedRole = normalizedRole?.isEmpty == false ? normalizedRole : existing?.userRole

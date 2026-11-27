@@ -122,6 +122,7 @@ final class BotStore {
                     bots = merged
                 }
                 connection.rememberPrimaryVoiceBot(BotDirectory.primary(in: merged).map(VoiceBot.init), from: repository)
+                connection.rememberShortcutBots(merged, from: repository)
             }
             if error != nil {
                 error = nil

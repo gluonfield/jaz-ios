@@ -11,7 +11,9 @@ struct jazApp: App {
         let services = AppServices()
         _services = State(initialValue: services)
         let connection = services.connection
+        let navigation = services.navigation
         AppDependencyManager.shared.add(dependency: connection)
+        AppDependencyManager.shared.add(dependency: navigation)
         services.system.openPendingPrimaryVoice()
     }
 

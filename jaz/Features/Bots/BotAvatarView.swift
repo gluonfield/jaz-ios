@@ -201,6 +201,27 @@ struct BotFace: View {
     }
 }
 
+struct BotAvatarStack: View {
+    let avatars: [BotAvatar]
+    let size: CGFloat
+    var mood: BotMood = .idle
+    var live = false
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            if avatars.count < 2 {
+                BotFace(avatar: avatars.first ?? .missing, size: size, mood: mood, live: live)
+            } else {
+                let member = (size * 0.72).rounded()
+                BotFace(avatar: avatars[0], size: member, mood: mood, live: live)
+                BotFace(avatar: avatars[1], size: member, mood: mood, live: live)
+                    .offset(x: size - member, y: size - member)
+            }
+        }
+        .frame(width: size, height: size, alignment: .topLeading)
+    }
+}
+
 /// One face for a bot; a group overlaps its first two members. A live icon
 /// moves, as the desktop's sidebar and panel faces do; a small one beside a
 /// title holds still. A dot marks what the face cannot show (a waiting
@@ -215,19 +236,7 @@ struct BotIcon: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let avatars = bots.avatars(for: bot)
-        let mood = bot.mood
-        ZStack(alignment: .topLeading) {
-            if avatars.count < 2 {
-                BotFace(avatar: avatars.first ?? .missing, size: size, mood: mood, live: live)
-            } else {
-                let member = (size * 0.72).rounded()
-                BotFace(avatar: avatars[0], size: member, mood: mood, live: live)
-                BotFace(avatar: avatars[1], size: member, mood: mood, live: live)
-                    .offset(x: size - member, y: size - member)
-            }
-        }
-        .frame(width: size, height: size, alignment: .topLeading)
+        BotAvatarStack(avatars: bots.avatars(for: bot), size: size, mood: bot.mood, live: live)
         .overlay(alignment: .topTrailing) {
             if let indicator = bot.indicator(faceMoves: live && !reduceMotion) {
                 let side = max(7, (size * 0.24).rounded())

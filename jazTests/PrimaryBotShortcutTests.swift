@@ -7,6 +7,7 @@ final class PrimaryBotShortcutTests: XCTestCase {
     private var suiteName: String!
     private var session: URLSession!
     private var endpoint = ""
+    private var cloudEndpoint = ""
     private var services: AppServices?
 
     override func setUpWithError() throws {
@@ -14,6 +15,7 @@ final class PrimaryBotShortcutTests: XCTestCase {
         suiteName = "PrimaryBotShortcutTests.\(id)"
         defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         endpoint = "https://\(id).shortcut.invalid"
+        cloudEndpoint = "https://\(id).cloud.shortcut.invalid"
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [ShortcutURLProtocol.self]
         session = URLSession(configuration: configuration)
@@ -24,6 +26,7 @@ final class PrimaryBotShortcutTests: XCTestCase {
         session.invalidateAndCancel()
         ShortcutURLProtocol.handler = nil
         BackendSettings(defaults: defaults).setToken(nil, for: endpoint)
+        BackendSettings(defaults: defaults).setToken(nil, for: cloudEndpoint)
         defaults.removePersistentDomain(forName: suiteName)
     }
 
@@ -161,12 +164,152 @@ final class PrimaryBotShortcutTests: XCTestCase {
         await send.value
     }
 
+    func testPickerListsLocalAndCloudWithScopedIDsAndPersistedAvatars() async throws {
+        let services = prepareBothWorkspaces()
+        var listRequests = 0
+        ShortcutURLProtocol.handler = { request in
+            switch request.url?.path {
+            case "/health":
+                return (200, Data(#"{"ok":true,"auth_required":false}"#.utf8))
+            case "/v1/bots":
+                listRequests += 1
+                return (200, Self.bots)
+            default:
+                throw URLError(.unsupportedURL)
+            }
+        }
+        let query = BotEntityQuery(connection: services.connection)
+        let choices = try await query.suggestedEntities()
+        XCTAssertEqual(choices.map(\.name), ["Ask Each Time", "Primary fixture", "Other", "Primary fixture", "Other"])
+        XCTAssertEqual(Set(choices.map(\.id)).count, 5)
+        XCTAssertEqual(choices[2].workspace, "Local · Local fixture")
+        XCTAssertEqual(choices[4].workspace, "Cloud · Cloud fixture")
+        let primaryIcon = try XCTUnwrap(choices[1].image)
+        let otherIcon = try XCTUnwrap(choices[2].image)
+        XCTAssertEqual(Array(otherIcon.prefix(8)), [137, 80, 78, 71, 13, 10, 26, 10])
+        XCTAssertNotEqual(primaryIcon, otherIcon)
+        XCTAssertEqual(otherIcon, choices[4].image)
+        let matching = try await query.entities(matching: "cloud")
+        XCTAssertEqual(matching.map(\.id), [choices[3].id, choices[4].id])
+
+        let relaunched = AppServices(defaults: defaults, session: session)
+        let restoredQuery = BotEntityQuery(connection: relaunched.connection)
+        await relaunched.connection.finishSavedConnectionVerification()
+        let restored = try await restoredQuery.entities(for: [choices[4].id, choices[0].id])
+        XCTAssertEqual(restored.map(\.id), [choices[4].id, choices[0].id])
+        XCTAssertEqual(restored.first?.image, otherIcon)
+        XCTAssertEqual(listRequests, 2)
+    }
+
+    func testPinnedCloudBotSendsFromLocalWithoutSwitchingWorkspace() async throws {
+        let services = prepareBothWorkspaces()
+        var sends = 0
+        ShortcutURLProtocol.handler = { request in
+            switch request.url?.path {
+            case "/health":
+                return (200, Data(#"{"ok":true,"auth_required":false}"#.utf8))
+            case "/v1/bots":
+                return (200, Self.bots)
+            case "/v1/threads/other/steer":
+                XCTAssertEqual(request.url?.host, URL(string: self.cloudEndpoint)?.host)
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer cloud-fixture")
+                XCTAssertEqual(request.httpMethod, "POST")
+                let body = try JSONDecoder().decode([String: String].self, from: request.bodyData())
+                XCTAssertEqual(body["text"], "Cloud note")
+                XCTAssertEqual(body["mode"], "queue")
+                sends += 1
+                return (202, Data(#"{"action":"queued","queued":true}"#.utf8))
+            default:
+                XCTFail("Unexpected request: \(request)")
+                throw URLError(.unsupportedURL)
+            }
+        }
+        let choices = try await BotEntityQuery(connection: services.connection).suggestedEntities()
+        let cloudBot = try XCTUnwrap(choices.first { $0.workspace == "Cloud · Cloud fixture" && $0.name == "Other" })
+        _ = try await SendToPrimaryBotIntent(message: " Cloud note ", bot: cloudBot, connection: services.connection).perform()
+        XCTAssertEqual(sends, 1)
+        XCTAssertEqual(services.connection.baseURL, endpoint)
+        XCTAssertNil(services.navigation.route)
+    }
+
+    func testSigningOutOfPinnedWorkspaceDoesNotRedirectToPrimaryBot() async throws {
+        let services = prepareBothWorkspaces()
+        ShortcutURLProtocol.handler = { request in
+            switch request.url?.path {
+            case "/health":
+                return (200, Data(#"{"ok":true,"auth_required":false}"#.utf8))
+            case "/v1/bots":
+                return (200, Self.bots)
+            case "/v1/auth/logout":
+                return (204, Data())
+            default:
+                XCTFail("Unexpected request: \(request)")
+                throw URLError(.unsupportedURL)
+            }
+        }
+        let query = BotEntityQuery(connection: services.connection)
+        let choices = try await query.suggestedEntities()
+        let cloudBot = try XCTUnwrap(choices.first { $0.workspace == "Cloud · Cloud fixture" })
+        await services.connection.signOut(url: cloudEndpoint).value
+        let unavailable = try await query.entities(for: [cloudBot.id])
+        let pinned = try XCTUnwrap(unavailable.first)
+        XCTAssertEqual(pinned.id, cloudBot.id)
+        XCTAssertNil(pinned.image)
+        do {
+            _ = try await SendToPrimaryBotIntent(message: "Do not redirect", bot: pinned, connection: services.connection).perform()
+            XCTFail("A signed-out bot should be unavailable")
+        } catch {
+            XCTAssertEqual(error as? ShortcutBotError, .botUnavailable)
+        }
+    }
+
+    func testStartDictationUsesPrimaryOrPinnedBotAndSendsOnlyAfterConfirmation() async throws {
+        var writes = 0
+        ShortcutURLProtocol.handler = { request in
+            switch request.url?.path {
+            case "/health":
+                return (200, Data(#"{"ok":true,"auth_required":false}"#.utf8))
+            case "/v1/bots":
+                return (200, Self.bots)
+            case "/v1/sessions/other/agent/input":
+                XCTAssertEqual(try JSONDecoder().decode([String: String].self, from: request.bodyData()), ["message": "Reviewed"])
+                writes += 1
+                return (204, Data())
+            default:
+                XCTFail("Unexpected request: \(request)")
+                throw URLError(.unsupportedURL)
+            }
+        }
+        let services = coldLaunch(mode: .local)
+        let connection = services.connection
+        let navigation = services.navigation
+        _ = try await StartDictationIntent(connection: connection, navigation: navigation).perform()
+        XCTAssertEqual(navigation.shortcutDictation?.botID, "primary")
+
+        let choices = try await BotEntityQuery(connection: connection).suggestedEntities()
+        let other = try XCTUnwrap(choices.first { $0.name == "Other" })
+        _ = try await StartDictationIntent(bot: other, connection: connection, navigation: navigation).perform()
+        let destination = try XCTUnwrap(navigation.shortcutDictation)
+        XCTAssertEqual(destination.botID, "other")
+        XCTAssertEqual(writes, 0)
+        try await destination.send("Reviewed", using: connection)
+        XCTAssertEqual(writes, 1)
+    }
+
     private static let bots = Data(#"""
     {"bots":[
-      {"id":"other","name":"Other","kind":"bot","main":false,"avatar":{"shape":"circle","color":"white"},"unread":false,"status":"idle","updated_at":"2026-10-20T10:00:00Z"},
+      {"id":"other","name":"Other","kind":"bot","main":false,"avatar":{"shape":"triangle","color":"teal"},"unread":false,"status":"idle","updated_at":"2026-10-20T10:00:00Z"},
       {"id":"primary","name":"Primary fixture","kind":"bot","main":true,"avatar":{"shape":"circle","color":"white"},"unread":false,"status":"idle","updated_at":"2026-10-20T10:00:00Z"}
     ]}
     """#.utf8)
+
+    private func prepareBothWorkspaces() -> AppServices {
+        let settings = BackendSettings(defaults: defaults)
+        settings.upsertEndpoint(url: endpoint, label: "Local fixture", mode: .local)
+        settings.upsertEndpoint(url: cloudEndpoint, label: "Cloud fixture", mode: .cloud)
+        settings.setToken("cloud-fixture", for: cloudEndpoint)
+        return coldLaunch(mode: .local)
+    }
 
     private func coldLaunch(mode: ServerMode, token: String? = nil, role: String? = nil) -> AppServices {
         let settings = BackendSettings(defaults: defaults)

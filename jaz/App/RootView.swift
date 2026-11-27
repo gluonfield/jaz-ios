@@ -6,6 +6,7 @@ struct RootView: View {
     @State private var teleport = TeleportAuthentication.shared
 
     var body: some View {
+        @Bindable var navigation = services.navigation
         ZStack {
             JazTheme.bg.ignoresSafeArea()
             if let request = services.navigation.primaryVoice {
@@ -32,6 +33,9 @@ struct RootView: View {
                 .zIndex(10)
         }
         .animation(.easeInOut(duration: 0.22), value: statusKey)
+        .sheet(item: $navigation.shortcutDictation) { destination in
+            ShortcutDictationView(destination: destination)
+        }
         .sheet(item: Binding(get: { teleport.challenge }, set: { if $0 == nil { teleport.cancel() } })) { challenge in
             TeleportLoginView(challenge: challenge)
         }

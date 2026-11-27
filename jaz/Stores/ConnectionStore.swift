@@ -149,6 +149,17 @@ final class ConnectionStore {
         return settings.cachedPrimaryVoiceBot(for: baseURL)
     }
 
+    var shortcutBotCache: ShortcutBotCache { settings.shortcutBotCache }
+
+    func shortcutRepository(for endpoint: SavedEndpoint) -> (any SessionRepository)? {
+        if endpoint.url == baseURL, let repository { return repository }
+        let token = settings.token(for: endpoint.url)
+        guard !token.isEmpty, BackendSettings.isSecureConnection(endpoint.url) else { return nil }
+        return makeRepository(
+            baseURL: endpoint.url, token: token, mode: endpoint.mode, resourceTicket: nil, timeoutSeconds: 5
+        )
+    }
+
     func rememberPrimaryVoiceBot(_ bot: VoiceBot?, from repository: any SessionRepository) {
         guard self.repository === repository, mode == .local else { return }
         settings.rememberPrimaryVoiceBot(bot, for: baseURL)
@@ -511,9 +522,10 @@ final class ConnectionStore {
         baseURL: String,
         token: String,
         mode: ServerMode,
-        resourceTicket: AuthResourceTicket?
+        resourceTicket: AuthResourceTicket?,
+        timeoutSeconds: TimeInterval = 30
     ) -> any SessionRepository {
-        let client = APIClient(baseURL: baseURL, token: token, session: session)
+        let client = APIClient(baseURL: baseURL, token: token, session: session, timeoutSeconds: timeoutSeconds)
         switch mode {
         case .cloud:
             return CloudSessionRepository(client: client, initialTicket: resourceTicket)

@@ -52,7 +52,7 @@ struct SystemSettingsView: View {
                     }
                     VStack(alignment: .leading, spacing: 6) {
                         Label("Dictate and Send", systemImage: "mic")
-                        Text("In Shortcuts, add Dictate Text and set Stop Listening to After Pause. Add Send Message to Jaz and set Message to Dictated Text. This runs over your current app.")
+                        Text("Use Start Dictation to record and review a message in Jaz. To stay in your current app, use Dictate Text followed by Send Message to Jaz. Choose a bot, choose Ask Each Time, or leave Bot blank to use your primary bot.")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }
