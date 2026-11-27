@@ -211,6 +211,8 @@ enum SelectableTextRendering {
         if run.swiftUI.strikethroughStyle != nil {
             attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
         }
+        // SwiftUI's line style hides its colour, so the underline comes from
+        // the UIKit copy the text carries.
         if let underline = run.uiKit.underlineStyle {
             attributes[.underlineStyle] = underline.rawValue
         }
@@ -260,13 +262,10 @@ enum SelectableTextRendering {
         gap.bounds = CGRect(x: 0, y: 0, width: size * LinkIconStyle.spacing, height: 0)
         let icon = NSMutableAttributedString(attachment: picture)
         icon.append(NSAttributedString(attachment: gap))
-        var iconAttributes = attributes
-        iconAttributes[.backgroundColor] = nil
-        // The underline belongs to the label, not the picture or its gap.
-        iconAttributes[.underlineStyle] = nil
-        iconAttributes[.underlineColor] = nil
-        // Linked attachments make UIKit throw while lifting a link or text selection.
-        iconAttributes[.link] = nil
+        // The icon keeps only the label's layout: decoration belongs to the
+        // label, and linked attachments make UIKit throw while lifting a link
+        // or text selection.
+        var iconAttributes = attributes.filter { $0.key == .font || $0.key == .paragraphStyle }
         iconAttributes[linkIconKey] = true
         icon.addAttributes(iconAttributes, range: NSRange(location: 0, length: icon.length))
         return icon
