@@ -12,6 +12,12 @@ extension EnvironmentValues {
     @Entry var markdownArtifactMode: MarkdownArtifactMode = .source
 }
 
+/// What a fenced code block draws in place of its source.
+enum MarkdownEmbed {
+    case artifact(ArtifactEvent)
+    case map(PlaceMap)
+}
+
 enum ViewLink: Equatable {
     case file(FileReference)
     case web(URL)
@@ -31,19 +37,37 @@ enum DocumentFileResolver {
     }
 
     static func isArtifactLanguage(_ language: String?) -> Bool {
-        let parts = (language ?? "").trimmed.split(maxSplits: 1, whereSeparator: \.isWhitespace)
-        return parts.first?.lowercased() == "jaz-artifact"
+        fenceInfo(language).language == "jaz-artifact"
+    }
+
+    /// What a fenced code block embeds, or nil when it is ordinary code or
+    /// its body is incomplete, so it stays a code block.
+    static func embed(language: String?, code: String) -> MarkdownEmbed? {
+        switch fenceInfo(language).language {
+        case "jaz-artifact":
+            return artifact(language: language, code: code).map(MarkdownEmbed.artifact)
+        case "jaz-map":
+            return (try? JSONDecoder().decode(PlaceMap.self, from: Data(code.utf8))).map(MarkdownEmbed.map)
+        default:
+            return nil
+        }
     }
 
     static func artifact(language: String?, code: String) -> ArtifactEvent? {
-        let parts = (language ?? "").trimmed.split(maxSplits: 1, whereSeparator: \.isWhitespace)
-        guard parts.first?.lowercased() == "jaz-artifact" else { return nil }
+        let info = fenceInfo(language)
+        guard info.language == "jaz-artifact" else { return nil }
         let trimmedCode = code.trimmed
         guard !trimmedCode.isEmpty else { return nil }
-        let rawTitle = parts.count > 1 ? String(parts[1]).trimmed : ""
-        let title = rawTitle.isEmpty ? "Interactive artifact" : rawTitle
+        let title = info.title.isEmpty ? "Interactive artifact" : info.title
         let artifactType = trimmedCode.lowercased().hasPrefix("<svg") ? "svg" : "html"
         return ArtifactEvent(title: title, widgetCode: code, artifactType: artifactType)
+    }
+
+    /// A fence's info string as its lowercased language word and the title
+    /// after it.
+    private static func fenceInfo(_ infoString: String?) -> (language: String, title: String) {
+        let parts = (infoString ?? "").trimmed.split(maxSplits: 1, whereSeparator: \.isWhitespace)
+        return (parts.first?.lowercased() ?? "", parts.count > 1 ? String(parts[1]).trimmed : "")
     }
 
     static func isMarkdown(_ path: String) -> Bool {

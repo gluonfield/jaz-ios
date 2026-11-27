@@ -1,13 +1,13 @@
 import Foundation
 import os
 
-private let readableElementsLog = Logger(subsystem: "jaz.ios", category: "TranscriptDecoding")
+nonisolated private let readableElementsLog = Logger(subsystem: "jaz.ios", category: "TranscriptDecoding")
 
 /// An array from the backend that keeps the elements this build can read.
 /// The live stream already skips an event it cannot read, so history does
 /// too: a shape newer than the app costs that one row, never the whole thread.
 @propertyWrapper
-struct ReadableElements<Element: Codable>: Codable {
+nonisolated struct ReadableElements<Element: Codable>: Codable {
     var wrappedValue: [Element]?
 
     init(wrappedValue: [Element]?) {
@@ -37,12 +37,15 @@ struct ReadableElements<Element: Codable>: Codable {
 
 extension ReadableElements: Sendable where Element: Sendable {}
 
-private struct UnreadElement: Decodable {}
+/// Consumes one element of any shape, object or not, without reading it.
+nonisolated private struct UnreadElement: Decodable {
+    init(from decoder: Decoder) {}
+}
 
 extension KeyedDecodingContainer {
     /// Synthesized decoding asks for a wrapped property even when its key
     /// is absent; an absent array is nil, as for any optional.
-    func decode<Element>(_ type: ReadableElements<Element>.Type, forKey key: Key) throws -> ReadableElements<Element> {
+    nonisolated func decode<Element>(_ type: ReadableElements<Element>.Type, forKey key: Key) throws -> ReadableElements<Element> {
         try decodeIfPresent(type, forKey: key) ?? ReadableElements(wrappedValue: nil)
     }
 }

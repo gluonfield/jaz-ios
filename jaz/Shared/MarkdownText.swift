@@ -79,27 +79,23 @@ private struct MarkdownBlockView: View, Equatable {
                 )
             }
         case let .code(language, value):
-            if let map = PlaceMap(fenceLanguage: language, code: value) {
-                if artifactMode == .preview {
-                    MarkdownEmbedPreviewRow(title: map.title, kind: "Map")
-                } else {
-                    PlaceMapView(map: map, findHighlight: findHighlight)
-                }
-            } else if let artifact = DocumentFileResolver.artifact(language: language, code: value) {
-                switch artifactMode {
-                case .live:
-                    ArtifactCard(
-                        artifact: artifact,
-                        onOpenFileReference: onOpenFileReference,
-                        onOpenURL: onOpenWebURL,
-                        findHighlight: findHighlight
-                    )
-                case .preview:
-                    MarkdownEmbedPreviewRow(title: artifact.title, kind: "Interactive artifact")
-                case .source:
-                    MarkdownCodeBlock(language: language, code: value, findHighlight: findHighlight)
-                }
-            } else {
+            // A map draws natively wherever it appears; an artifact's web view
+            // runs only where artifacts are live.
+            switch (DocumentFileResolver.embed(language: language, code: value), artifactMode) {
+            case let (.map(map), .preview):
+                MarkdownEmbedPreviewRow(title: map.title, kind: "Map")
+            case let (.map(map), _):
+                PlaceMapView(map: map, findHighlight: findHighlight)
+            case let (.artifact(artifact), .preview):
+                MarkdownEmbedPreviewRow(title: artifact.title, kind: "Interactive artifact")
+            case let (.artifact(artifact), .live):
+                ArtifactCard(
+                    artifact: artifact,
+                    onOpenFileReference: onOpenFileReference,
+                    onOpenURL: onOpenWebURL,
+                    findHighlight: findHighlight
+                )
+            default:
                 MarkdownCodeBlock(language: language, code: value, findHighlight: findHighlight)
             }
         case let .math(value):

@@ -29,21 +29,13 @@ struct PlaceMapView: View {
     }
 
     var body: some View {
-        if !map.places.isEmpty {
-            content
-        }
-    }
-
-    private var content: some View {
         VStack(alignment: .leading, spacing: 8) {
             caption
             canvas
             cards
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .onChange(of: selected) { _, index in
-            if let index { focus(on: index) }
-        }
+        // A reloaded document can put another map in this view.
         .onChange(of: map) { _, map in
             camera = .region(map.fittingRegion)
             selected = nil
@@ -71,7 +63,7 @@ struct PlaceMapView: View {
     }
 
     private var canvas: some View {
-        Map(position: $camera, interactionModes: [.pan, .zoom], selection: $selected) {
+        Map(position: $camera, interactionModes: [.pan, .zoom], selection: pinSelection) {
             ForEach(map.places.indices, id: \.self) { index in
                 let place = map.places[index]
                 Annotation(place.name, coordinate: place.coordinate, anchor: .center) {
@@ -123,14 +115,28 @@ struct PlaceMapView: View {
             active: selected == index,
             findHighlight: findHighlight
         ) {
-            // A card already selected centres its pin again after the map moved.
-            if selected == index { focus(on: index) } else { selected = index }
+            select(index)
         }
         .id(index)
     }
 
-    private func focus(on index: Int) {
-        guard map.places.indices.contains(index) else { return }
+    /// Tapping a pin selects it as a card does; tapping the map clears it.
+    private var pinSelection: Binding<Int?> {
+        Binding {
+            selected
+        } set: { index in
+            if let index {
+                select(index)
+            } else {
+                selected = nil
+            }
+        }
+    }
+
+    /// Centres a place's pin and brings its card into view. Selecting it
+    /// again centres it again after the map moved.
+    private func select(_ index: Int) {
+        selected = index
         withAnimation(reduceMotion ? nil : .smooth(duration: 0.45)) {
             camera = .region(map.focusRegion(on: map.places[index], from: visibleRegion))
             shownCard = index
@@ -143,21 +149,30 @@ private struct PlacePin: View {
     var active: Bool
 
     var body: some View {
-        ZStack {
-            Circle().fill(JazTheme.bg)
-            Circle().fill(JazTheme.primary).padding(2)
-            Text("\(number)")
-                .font(JazFont.ui(11, weight: .semibold))
-                .monospacedDigit()
-                .foregroundStyle(JazTheme.onPrimary)
-        }
-        .frame(width: 28, height: 28)
-        .compositingGroup()
-        .shadow(color: .black.opacity(0.22), radius: 3, y: 1)
-        .scaleEffect(active ? 1.25 : 1)
-        .animation(.easeOut(duration: 0.15), value: active)
-        .padding(8)
-        .contentShape(Circle())
+        PlaceNumber(number: number, diameter: 24)
+            .padding(2)
+            .background(Circle().fill(JazTheme.bg))
+            .compositingGroup()
+            .shadow(color: .black.opacity(0.22), radius: 3, y: 1)
+            .scaleEffect(active ? 1.25 : 1)
+            .animation(.easeOut(duration: 0.15), value: active)
+            .padding(8)
+            .contentShape(Circle())
+    }
+}
+
+/// A place's number as its pin and its card show it.
+private struct PlaceNumber: View {
+    var number: Int
+    var diameter: CGFloat
+
+    var body: some View {
+        Text("\(number)")
+            .font(JazFont.ui(diameter / 2, weight: .semibold))
+            .monospacedDigit()
+            .foregroundStyle(JazTheme.onPrimary)
+            .frame(width: diameter, height: diameter)
+            .background(Circle().fill(JazTheme.primary))
     }
 }
 
@@ -173,30 +188,16 @@ private struct PlaceCard: View {
             HStack(alignment: .top, spacing: 4) {
                 Button(action: onSelect) {
                     HStack(alignment: .top, spacing: 10) {
-                        Text("\(number)")
-                            .font(JazFont.ui(10.5, weight: .semibold))
-                            .monospacedDigit()
-                            .foregroundStyle(JazTheme.onPrimary)
-                            .frame(width: 20, height: 20)
-                            .background(Circle().fill(JazTheme.primary))
+                        PlaceNumber(number: number, diameter: 20)
                             .padding(.top, 1)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(highlightedInlineText(
-                                place.name,
-                                font: JazFont.ui(14, weight: .semibold),
-                                color: JazTheme.ink,
-                                findHighlight: findHighlight
-                            ))
-                            .lineLimit(1)
-                            facts
-                        }
+                        details
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("\(number). \(place.name)")
-                .accessibilityValue(spokenFacts)
+                .accessibilityValue(spokenDetails)
                 .accessibilityHint("Shows this place on the map")
 
                 if let url = place.url {
@@ -216,19 +217,6 @@ private struct PlaceCard: View {
                 }
             }
 
-            VStack(alignment: .leading, spacing: 4) {
-                if let address = place.address {
-                    Text(highlightedInlineText(address, font: JazFont.ui(12), color: JazTheme.ink3, findHighlight: findHighlight))
-                        .lineLimit(2)
-                }
-                if let note = place.note {
-                    Text(highlightedInlineText(note, font: JazFont.ui(12.5), color: JazTheme.ink2, findHighlight: findHighlight))
-                        .lineLimit(2)
-                }
-            }
-            .padding(.leading, 30)
-            .padding(.top, place.address == nil && place.note == nil ? 0 : 6)
-
             Spacer(minLength: 0)
 
             actions
@@ -247,8 +235,6 @@ private struct PlaceCard: View {
                 .animation(.easeOut(duration: 0.15), value: active)
                 .allowsHitTesting(false)
         }
-        .contentShape(RoundedRectangle(cornerRadius: JazTheme.radiusCard, style: .continuous))
-        .onTapGesture(perform: onSelect)
         .accessibilityElement(children: .contain)
     }
 
@@ -260,10 +246,33 @@ private struct PlaceCard: View {
         place.reviews?.formatted(.number.notation(.compactName))
     }
 
-    private var spokenFacts: String {
-        [ratingText.map { "Rated \($0)" }, reviewsText.map { "\($0) reviews" }, place.category, place.price]
+    private var spokenDetails: String {
+        [ratingText.map { "Rated \($0)" }, reviewsText.map { "\($0) reviews" }, place.category, place.price, place.address, place.note]
             .compactMap { $0 }
             .joined(separator: ", ")
+    }
+
+    private var details: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(highlightedInlineText(
+                    place.name,
+                    font: JazFont.ui(14, weight: .semibold),
+                    color: JazTheme.ink,
+                    findHighlight: findHighlight
+                ))
+                .lineLimit(1)
+                facts
+            }
+            if let address = place.address {
+                Text(highlightedInlineText(address, font: JazFont.ui(12), color: JazTheme.ink3, findHighlight: findHighlight))
+                    .lineLimit(2)
+            }
+            if let note = place.note {
+                Text(highlightedInlineText(note, font: JazFont.ui(12.5), color: JazTheme.ink2, findHighlight: findHighlight))
+                    .lineLimit(2)
+            }
+        }
     }
 
     @ViewBuilder
@@ -370,19 +379,16 @@ extension Place {
 extension PlaceMap {
     /// One place at street level; several fitted with room around their pins.
     var fittingRegion: MKCoordinateRegion {
-        guard places.count > 1, let first = places.first else {
-            return Self.region(around: places.first?.coordinate ?? CLLocationCoordinate2D(), meters: placeStreetMeters)
-        }
         let latitudes = places.map(\.latitude)
         var longitudes = places.map(\.longitude)
         // Places either side of the antimeridian fit across it, not around the world.
         if (longitudes.max() ?? 0) - (longitudes.min() ?? 0) > 180 {
             longitudes = longitudes.map { $0 < 0 ? $0 + 360 : $0 }
         }
-        let south = latitudes.min() ?? first.latitude
-        let north = latitudes.max() ?? first.latitude
-        let west = longitudes.min() ?? first.longitude
-        let east = longitudes.max() ?? first.longitude
+        let south = latitudes.min() ?? 0
+        let north = latitudes.max() ?? 0
+        let west = longitudes.min() ?? 0
+        let east = longitudes.max() ?? 0
         var centerLongitude = (west + east) / 2
         if centerLongitude > 180 { centerLongitude -= 360 }
         let center = CLLocationCoordinate2D(latitude: (south + north) / 2, longitude: centerLongitude)

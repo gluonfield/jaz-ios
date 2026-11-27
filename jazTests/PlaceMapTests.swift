@@ -49,7 +49,7 @@ final class PlaceMapTests: XCTestCase {
     }
 
     func testOnlyPinnablePlacesAndSafeLinksAreKept() throws {
-        let map = try XCTUnwrap(PlaceMap(fenceLanguage: "jaz-map", code: #"""
+        let map = try XCTUnwrap(fencedMap("jaz-map", code: #"""
         {"title":"  ","places":[
           {"name":"  ","latitude":1,"longitude":1},
           {"name":"No coordinates","address":"Somewhere"},
@@ -169,12 +169,13 @@ final class PlaceMapTests: XCTestCase {
 
     func testAJazMapFenceReadsOnlyAWholeMap() {
         let body = #"{"title":"Coffee","places":[{"name":"Caravan","latitude":51.5357,"longitude":-0.125}]}"#
-        XCTAssertEqual(PlaceMap(fenceLanguage: "jaz-map", code: body)?.places.map(\.name), ["Caravan"])
-        XCTAssertEqual(PlaceMap(fenceLanguage: " JAZ-MAP  Coffee ", code: body)?.title, "Coffee")
-        XCTAssertNil(PlaceMap(fenceLanguage: "json", code: body))
-        XCTAssertNil(PlaceMap(fenceLanguage: nil, code: body))
-        XCTAssertNil(PlaceMap(fenceLanguage: "jaz-map", code: String(body.dropLast(4))), "Half-streamed JSON stays code")
-        XCTAssertNil(PlaceMap(fenceLanguage: "jaz-map", code: #"{"title":"Nowhere","places":[]}"#))
+        XCTAssertEqual(fencedMap("jaz-map", code: body)?.places.map(\.name), ["Caravan"])
+        XCTAssertEqual(fencedMap(" JAZ-MAP  Coffee ", code: body)?.title, "Coffee")
+        XCTAssertNil(fencedMap("json", code: body))
+        XCTAssertNil(fencedMap(nil, code: body))
+        XCTAssertNil(fencedMap("jaz-map", code: String(body.dropLast(4))), "Half-streamed JSON stays code")
+        XCTAssertNil(fencedMap("jaz-map", code: #"{"title":"Nowhere","places":[]}"#))
+        XCTAssertNil(fencedMap("jaz-artifact Coffee", code: body), "An artifact fence is not read as a map")
     }
 
     func testAFenceDrawsTheMapLiveAndNamesItInACompactPreview() async throws {
@@ -303,6 +304,11 @@ final class PlaceMapTests: XCTestCase {
      ],
      "latest_event_seq":4,"history_revision":1,"has_earlier":false,"before_event_seq":0,"before_message_seq":0}
     """#
+
+    private func fencedMap(_ language: String?, code: String) -> PlaceMap? {
+        guard case let .map(map)? = DocumentFileResolver.embed(language: language, code: code) else { return nil }
+        return map
+    }
 
     private var mapView: MKMapView? {
         window?.descendants(of: MKMapView.self).first
