@@ -30,6 +30,8 @@ final class LiveVoiceSession {
     @ObservationIgnored private let client: APIClient
     @ObservationIgnored private let sessionID: String
     @ObservationIgnored private let outbox: LiveVoiceTranscriptOutbox
+    @ObservationIgnored private let idleTimerGuard: IdleTimerGuard
+    @ObservationIgnored private var idleTimerLease: IdleTimerGuard.Lease?
     @ObservationIgnored private var bridge: LiveVoiceWebBridge?
     @ObservationIgnored private var claudeRelay: LiveVoiceClaudeRelay?
     @ObservationIgnored private var claudeStartRequestID: String?
@@ -42,10 +44,16 @@ final class LiveVoiceSession {
     @ObservationIgnored private var transportStarted = false
     @ObservationIgnored let activity = VoiceActivityController()
 
-    init(client: APIClient, sessionID: String) {
+    init(client: APIClient, sessionID: String, idleTimerGuard: IdleTimerGuard? = nil) {
         self.client = client
         self.sessionID = sessionID
+        self.idleTimerGuard = idleTimerGuard ?? .shared
         outbox = LiveVoiceTranscriptOutbox.shared(client: client, sessionID: sessionID)
+    }
+
+    isolated deinit {
+        idleTimerLease?.invalidate()
+        idleTimerLease = nil
     }
 
     func start() {
@@ -93,6 +101,7 @@ final class LiveVoiceSession {
         wantsStart = false
         startTask?.cancel()
         phase = .ending
+        syncIdleTimer()
         activity.end()
         outbox.flushPending()
         muted = true
@@ -106,6 +115,7 @@ final class LiveVoiceSession {
     func dispose() {
         guard !disposed else { return }
         disposed = true
+        syncIdleTimer()
         activity.end()
         wantsStart = false
         startTask?.cancel()
@@ -270,6 +280,7 @@ final class LiveVoiceSession {
         cancelSubscriptions()
         transportStarted = false
         phase = .error
+        syncIdleTimer()
         activity.end()
         outbox.flushPending()
         connectionError = message
@@ -322,7 +333,19 @@ final class LiveVoiceSession {
     }
 
     private func updateActivity() {
+        syncIdleTimer()
         activity.update(sessionID: sessionID, phase: phase, muted: muted, working: working)
+    }
+
+    private func syncIdleTimer() {
+        if !disposed && (phase == .connecting || phase == .listening) {
+            if idleTimerLease == nil {
+                idleTimerLease = idleTimerGuard.acquire()
+            }
+        } else {
+            idleTimerLease?.invalidate()
+            idleTimerLease = nil
+        }
     }
 
     private func handleRequest(_ message: [String: Any]) {

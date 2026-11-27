@@ -307,7 +307,9 @@ struct ChatComposer: View {
 
     private func startDictation() {
         dictation.start { transcript in
-            text = ComposerDictation.inserting(transcript, into: text)
+            let updated = ComposerDictation.inserting(transcript, into: text)
+            text = updated
+            persistDraft(text: updated)
         }
     }
 
@@ -455,9 +457,9 @@ struct ChatComposer: View {
         text = draft.text
     }
 
-    private func persistDraft() {
+    private func persistDraft(text value: String? = nil) {
         preferences.setDraft(
-            ComposerDraft(text: text, tokens: mentionTokens),
+            ComposerDraft(text: value ?? text, tokens: mentionTokens),
             for: effectiveDraftKey
         )
     }
