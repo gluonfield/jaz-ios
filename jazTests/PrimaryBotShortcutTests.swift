@@ -308,48 +308,6 @@ final class PrimaryBotShortcutTests: XCTestCase {
         XCTAssertFalse(signedOut.contains(where: { $0.id == localBot.id }))
     }
 
-    func testStartDictationUsesPrimaryOrPinnedBotAndSendsOnlyAfterConfirmation() async throws {
-        var writes = 0
-        ShortcutURLProtocol.handler = { request in
-            switch request.url?.path {
-            case "/health":
-                return (200, Data(#"{"ok":true,"auth_required":false}"#.utf8))
-            case "/v1/bots":
-                return (200, Self.bots)
-            case "/v1/sessions/other/agent/input":
-                XCTAssertEqual(try JSONDecoder().decode([String: String].self, from: request.bodyData()), ["message": "Reviewed"])
-                writes += 1
-                return (204, Data())
-            default:
-                XCTFail("Unexpected request: \(request)")
-                throw URLError(.unsupportedURL)
-            }
-        }
-        let services = coldLaunch(mode: .local)
-        let connection = services.connection
-        let navigation = services.navigation
-        _ = try await StartDictationIntent(connection: connection, navigation: navigation).perform()
-        XCTAssertEqual(navigation.shortcutDictation?.botID, "primary")
-
-        let choices = try await BotEntityQuery(connection: connection).suggestedEntities()
-        let other = try XCTUnwrap(choices.first { $0.name == "Other" })
-        let pinned = StartDictationIntent(bot: other, connection: connection, navigation: navigation)
-        do {
-            _ = try await pinned.perform()
-            XCTFail("A second shortcut must preserve the open draft")
-        } catch {
-            XCTAssertEqual(error as? ShortcutBotError, .dictationAlreadyOpen)
-        }
-        XCTAssertEqual(navigation.shortcutDictation?.botID, "primary")
-        navigation.shortcutDictation = nil
-        _ = try await pinned.perform()
-        let destination = try XCTUnwrap(navigation.shortcutDictation)
-        XCTAssertEqual(destination.botID, "other")
-        XCTAssertEqual(writes, 0)
-        try await connection.sendShortcutMessage("Reviewed", to: destination)
-        XCTAssertEqual(writes, 1)
-    }
-
     private static let bots = Data(#"""
     {"bots":[
       {"id":"other","name":"Other","kind":"bot","main":false,"avatar":{"shape":"triangle","color":"teal"},"unread":false,"status":"idle","updated_at":"2026-10-20T10:00:00Z"},

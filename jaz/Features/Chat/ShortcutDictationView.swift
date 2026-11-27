@@ -1,31 +1,38 @@
 import SwiftUI
 
+/// Dictation to a bot outside the open workspace, whose chat cannot open
+/// here: the same recording bar, over the bot's draft.
 struct ShortcutDictationView: View {
     let destination: ShortcutBotDestination
 
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.scenePhase) private var scenePhase
     @Environment(ConnectionStore.self) private var connection
+    @Environment(AppPreferences.self) private var preferences
+    @Environment(BotDictationStore.self) private var dictation
     @Environment(ToastStore.self) private var toasts
-    @State private var dictation = ComposerDictation()
-    @State private var started = false
     @State private var text = ""
     @State private var sending = false
     @State private var sendError: String?
+
+    private var recording: Bool {
+        dictation.recording?.destination.id == destination.id
+    }
 
     var body: some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 16) {
                 TextField("Message to \(destination.name)", text: $text, axis: .vertical)
                     .lineLimit(3...8)
-                    .disabled(dictation.phase != nil || sending)
-                if dictation.phase != nil {
-                    ComposerDictationControls(dictation: dictation)
+                    .disabled(recording || sending)
+                Spacer(minLength: 0)
+                if recording {
+                    DictationBar(dictation: dictation) {
+                        dictation.send()
+                    }
                 } else {
                     Button("Record", systemImage: "mic", action: record)
-                        .disabled(sending)
+                        .disabled(sending || dictation.recording != nil)
                 }
-                Spacer(minLength: 0)
             }
             .padding(20)
             .navigationTitle(destination.name)
@@ -37,21 +44,25 @@ struct ShortcutDictationView: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Send", action: send)
-                        .disabled(sending || dictation.phase != nil || text.trimmed.isEmpty)
+                        .disabled(sending || recording || text.trimmed.isEmpty)
                 }
             }
         }
         .presentationDetents([.medium, .large])
         .interactiveDismissDisabled(sending)
-        .task(id: scenePhase) {
-            guard scenePhase == .active, !started else { return }
-            started = true
-            record()
+        .onAppear(perform: restoreDraft)
+        .onChange(of: recording) { _, recording in
+            if !recording {
+                // A stopped recording leaves its words in the draft.
+                restoreDraft()
+            }
         }
-        .onDisappear { dictation.cancel() }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .background {
-                dictation.finish()
+        .onChange(of: text) { _, text in
+            preferences.setDraft(text, for: destination.botID)
+        }
+        .onDisappear {
+            if recording {
+                dictation.stop()
             }
         }
         .alert("Could not dictate", isPresented: Binding(
@@ -72,9 +83,19 @@ struct ShortcutDictationView: View {
         }
     }
 
+    private func restoreDraft() {
+        text = preferences.draft(for: destination.botID)
+    }
+
     private func record() {
-        dictation.start { transcript in
-            text = ComposerDictation.inserting(transcript, into: text)
+        Task {
+            do {
+                try await dictation.start(destination)
+            } catch is CancellationError {
+                // Stopped before the microphone opened.
+            } catch {
+                dictation.error = error.localizedDescription
+            }
         }
     }
 
@@ -86,6 +107,7 @@ struct ShortcutDictationView: View {
             defer { sending = false }
             do {
                 try await connection.sendShortcutMessage(message, to: destination)
+                text = ""
                 dismiss()
                 toasts.show("Sent to \(destination.name).", style: .success)
             } catch {

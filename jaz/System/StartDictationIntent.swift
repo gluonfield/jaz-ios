@@ -1,16 +1,18 @@
 import AppIntents
 
-struct StartDictationIntent: AppIntent {
+/// Records to a bot without opening Jaz. The recording shows in the Dynamic
+/// Island; tapping it opens the bot's chat to stop or send it.
+struct StartDictationIntent: AudioRecordingIntent {
     static let title: LocalizedStringResource = "Start Dictation"
-    static let description = IntentDescription("Open Jaz and dictate a message to a bot. Leave Bot unset to use your primary bot, or choose Ask Each Time.")
-    static let supportedModes: IntentModes = .foreground
+    static let description = IntentDescription("Record a message to a bot without opening Jaz. Tap the recording in the Dynamic Island to stop or send it in the bot's chat. Leave Bot unset to use your primary bot, or choose Ask Each Time.")
+    static let supportedModes: IntentModes = [.background, .foreground(.dynamic)]
     static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
 
     @Parameter(title: "Bot", requestValueDialog: "Which Jaz bot?")
     var bot: BotEntity?
 
     @Dependency private var connection: ConnectionStore
-    @Dependency private var navigation: NavigationStore
+    @Dependency private var dictation: BotDictationStore
 
     static var parameterSummary: some ParameterSummary {
         Summary("Start dictation to \(\.$bot)")
@@ -18,20 +20,22 @@ struct StartDictationIntent: AppIntent {
 
     init() {}
 
-    init(bot: BotEntity? = nil, connection: ConnectionStore, navigation: NavigationStore) {
+    init(bot: BotEntity? = nil, connection: ConnectionStore, dictation: BotDictationStore) {
         self.bot = bot
         self.connection = connection
-        self.navigation = navigation
+        self.dictation = dictation
     }
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        guard navigation.shortcutDictation == nil else { throw ShortcutBotError.dictationAlreadyOpen }
+        guard dictation.recording == nil else { throw ShortcutBotError.dictationAlreadyOpen }
         let selection = try await $bot.shortcutBot(in: connection)
         let destination = try await connection.resolveShortcutBot(selection)
         try Task.checkCancellation()
-        guard navigation.shortcutDictation == nil else { throw ShortcutBotError.dictationAlreadyOpen }
-        navigation.shortcutDictation = destination
+        if dictation.needsForeground {
+            try await continueInForeground(alwaysConfirm: false)
+        }
+        try await dictation.start(destination)
         return .result()
     }
 }

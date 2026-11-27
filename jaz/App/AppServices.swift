@@ -20,6 +20,7 @@ final class AppServices {
     let streams: StreamCoordinator
     let bots: BotStore
     let system: SystemIntegrationStore
+    let dictation: BotDictationStore
 
     init(
         defaults: UserDefaults = .standard,
@@ -66,6 +67,9 @@ final class AppServices {
         self.streams = streams
         self.bots = bots
         self.system = system
+        dictation = BotDictationStore(
+            connection: connection, navigation: navigation, preferences: preferences, toasts: toasts
+        )
     }
 
     @discardableResult
@@ -93,6 +97,10 @@ final class AppServices {
                 return
             }
             connection.queueConnectConfirmation(origin: target)
+            return
+        }
+        if url == DictationActivity.url {
+            dictation.reveal()
             return
         }
         await system.open(url)
@@ -134,6 +142,7 @@ final class AppServices {
 
     private func resetSessionState() {
         system.reset()
+        dictation.cancel()
         streams.clear()
         toasts.clear()
         feed.reset()

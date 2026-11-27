@@ -11,9 +11,9 @@ struct jazApp: App {
         let services = AppServices()
         _services = State(initialValue: services)
         let connection = services.connection
-        let navigation = services.navigation
+        let dictation = services.dictation
         AppDependencyManager.shared.add(dependency: connection)
-        AppDependencyManager.shared.add(dependency: navigation)
+        AppDependencyManager.shared.add(dependency: dictation)
         services.system.openPendingPrimaryVoice()
     }
 
@@ -37,6 +37,7 @@ struct jazApp: App {
                 .environment(services.bots)
                 .environment(services.preferences)
                 .environment(services.system)
+                .environment(services.dictation)
                 .tint(JazTheme.primary)
                 .font(JazFont.ui(15))
                 .preferredColorScheme(.dark)

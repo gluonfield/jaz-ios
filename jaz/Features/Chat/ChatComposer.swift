@@ -35,6 +35,7 @@ struct ChatComposer: View {
     @Environment(WorkspaceFileStore.self) private var workspaceFiles
     @Environment(SkillCatalogStore.self) private var skillCatalog
     @Environment(AttachmentUploadStore.self) private var uploads
+    @Environment(BotDictationStore.self) private var botDictation: BotDictationStore?
     @Environment(\.scenePhase) private var scenePhase
     var sessionID: String
     var fileRoot: String?
@@ -64,10 +65,17 @@ struct ChatComposer: View {
 
     var body: some View {
         VStack(spacing: 8) {
-            MentionTokenChips(tokens: visibleMentionTokens, onRemove: removeMention)
-            mentionSuggestions
+            if let botDictation, recordsHere {
+                DictationBar(dictation: botDictation) {
+                    botDictation.send { onSend($0, false, []) }
+                }
+                .padding(.horizontal, 12)
+            } else {
+                MentionTokenChips(tokens: visibleMentionTokens, onRemove: removeMention)
+                mentionSuggestions
 
-            composerCard
+                composerCard
+            }
         }
         .padding(.horizontal, horizontalPadding)
         .padding(.top, topPadding)
@@ -91,8 +99,20 @@ struct ChatComposer: View {
                 dictation.finish()
             }
         }
+        .onChange(of: recordsHere) { _, recording in
+            if recording {
+                focused = false
+            } else {
+                // A stopped recording leaves its words in the draft.
+                restoreDraft()
+            }
+        }
         .onDisappear {
             dictation.cancel()
+            // A recording nobody can see must not keep listening inside Jaz.
+            if recordsHere {
+                botDictation?.stop()
+            }
         }
         .onAppear {
             restoreDraft()
@@ -203,6 +223,7 @@ struct ChatComposer: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(PressableButtonStyle())
+                .disabled(listeningElsewhere)
                 .accessibilityLabel("Dictate")
 
                 switch primaryAction {
@@ -232,6 +253,7 @@ struct ChatComposer: View {
                             .contentShape(Circle())
                     }
                     .buttonStyle(PressableButtonStyle())
+                    .disabled(listeningElsewhere)
                     .accessibilityLabel("Voice mode")
                 case .send:
                     Button(action: submitComposer) {
@@ -304,6 +326,16 @@ struct ChatComposer: View {
 
     private var primaryAction: ComposerPrimaryAction {
         .resolve(running: running, hasContent: hasContent, voiceAvailable: onVoice != nil)
+    }
+
+    /// Start Dictation records to this bot; its bar stands in for the composer.
+    private var recordsHere: Bool {
+        messaging != nil && botDictation?.records(inChat: sessionID) == true
+    }
+
+    /// One microphone: another chat's recording keeps this one's closed.
+    private var listeningElsewhere: Bool {
+        botDictation?.recording != nil
     }
 
     private func startDictation() {

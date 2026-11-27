@@ -32,13 +32,14 @@ struct ShortcutBotDestination: Identifiable {
     let isGroup: Bool
 }
 
-enum ShortcutBotError: LocalizedError {
+enum ShortcutBotError: LocalizedError, Equatable {
     case emptyMessage
     case noPrimaryBot
     case noBots
     case botUnavailable
     case connectionChanged
     case dictationAlreadyOpen
+    case dictationFailed(String)
 
     var errorDescription: String? {
         switch self {
@@ -47,7 +48,8 @@ enum ShortcutBotError: LocalizedError {
         case .noBots: "No Jaz bots are available."
         case .botUnavailable: "This bot is unavailable. Choose a bot in the shortcut again."
         case .connectionChanged: "The Jaz connection changed. Run the shortcut again."
-        case .dictationAlreadyOpen: "Finish or close the current dictation first."
+        case .dictationAlreadyOpen: "Finish the current dictation or voice chat first."
+        case let .dictationFailed(message): message
         }
     }
 }

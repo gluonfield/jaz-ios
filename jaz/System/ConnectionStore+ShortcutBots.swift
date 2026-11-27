@@ -27,6 +27,12 @@ extension ConnectionStore {
         }
     }
 
+    /// The bot's face as the Shortcuts picker draws it.
+    func shortcutBotImage(for destination: ShortcutBotDestination) -> Data? {
+        shortcutBotCache.displayDirectory(for: destination.workspace.url)?
+            .entries.first { $0.botID == destination.botID }?.image
+    }
+
     func suggestedShortcutBots() async -> [BotEntity] {
         if repository == nil, status == .checking {
             _ = await restoredRepository()

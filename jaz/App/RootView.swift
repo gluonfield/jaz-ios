@@ -36,6 +36,15 @@ struct RootView: View {
         .sheet(item: $navigation.shortcutDictation) { destination in
             ShortcutDictationView(destination: destination)
         }
+        .alert("Could not dictate", isPresented: Binding(
+            // The sheet for a bot in another workspace reports its own failures.
+            get: { services.dictation.error != nil && navigation.shortcutDictation == nil },
+            set: { if !$0 { services.dictation.error = nil } }
+        )) {
+            Button("OK", role: .cancel) { services.dictation.error = nil }
+        } message: {
+            Text(services.dictation.error ?? "")
+        }
         .sheet(item: Binding(get: { teleport.challenge }, set: { if $0 == nil { teleport.cancel() } })) { challenge in
             TeleportLoginView(challenge: challenge)
         }

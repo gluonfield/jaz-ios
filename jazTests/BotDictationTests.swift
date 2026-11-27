@@ -1,0 +1,259 @@
+import ActivityKit
+import XCTest
+@testable import jaz
+
+/// Start Dictation records outside Jaz; the bot's chat stops or sends the
+/// same recording.
+@MainActor
+final class BotDictationTests: XCTestCase {
+    private var defaults: UserDefaults!
+    private var suiteName: String!
+    private var session: URLSession!
+    private var endpoint = ""
+    private var cloudEndpoint = ""
+    private var services: AppServices!
+    private var store: BotDictationStore!
+    private var engines: [StubDictationEngine] = []
+    private var nextEngine: StubDictationEngine?
+    private var listeners: IdleTimerGuard!
+    private var sent: [String] = []
+    private var sendStatus = 204
+
+    override func setUp() async throws {
+        let id = UUID().uuidString.lowercased()
+        suiteName = "BotDictationTests.\(id)"
+        defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        endpoint = "https://\(id).dictation.invalid"
+        cloudEndpoint = "https://\(id).cloud.dictation.invalid"
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [DictationURLProtocol.self]
+        session = URLSession(configuration: configuration)
+        DictationURLProtocol.handler = { [unowned self] request in
+            switch request.url?.path {
+            case "/health":
+                return (200, Data(#"{"ok":true,"auth_required":false}"#.utf8))
+            case "/v1/auth/me":
+                return (200, Data(#"{"role":"member"}"#.utf8))
+            case "/v1/bots":
+                return (200, Self.bots)
+            case "/v1/sessions/primary/agent/input":
+                let body = try JSONDecoder().decode([String: String].self, from: request.bodyData())
+                sent.append(body["message"] ?? "")
+                return (sendStatus, Data())
+            default:
+                XCTFail("Unexpected request: \(request)")
+                throw URLError(.unsupportedURL)
+            }
+        }
+        let settings = BackendSettings(defaults: defaults)
+        settings.setBaseURL(endpoint)
+        settings.upsertEndpoint(url: endpoint, label: "Local fixture", mode: .local)
+        settings.upsertEndpoint(url: cloudEndpoint, label: "Cloud fixture", mode: .cloud)
+        settings.setToken("cloud-fixture", for: cloudEndpoint)
+        services = AppServices(defaults: defaults, session: session)
+        let listeners = IdleTimerGuard { _ in }
+        self.listeners = listeners
+        let dictation = ComposerDictation(
+            idleTimerGuard: listeners,
+            notificationCenter: NotificationCenter(),
+            backgroundTaskHandler: .init(begin: { _, _ in .invalid }, end: { _ in }),
+            makeEngine: { [unowned self] in
+                let engine = nextEngine ?? StubDictationEngine()
+                nextEngine = nil
+                engines.append(engine)
+                return engine
+            }
+        )
+        store = BotDictationStore(
+            connection: services.connection,
+            navigation: services.navigation,
+            preferences: services.preferences,
+            toasts: services.toasts,
+            dictation: dictation,
+            listeners: listeners,
+            backgroundTasks: .init(begin: { _, _ in .invalid }, end: { _ in }),
+            foregroundNeeded: { false }
+        )
+    }
+
+    override func tearDown() async throws {
+        store.cancel()
+        try await waitUntil { Activity<DictationActivity>.activities.allSatisfy { $0.activityState != .active } }
+        await services.connection.finishSavedConnectionVerification()
+        session.invalidateAndCancel()
+        DictationURLProtocol.handler = nil
+        BackendSettings(defaults: defaults).setToken(nil, for: cloudEndpoint)
+        defaults.removePersistentDomain(forName: suiteName)
+    }
+
+    func testStartDictationRecordsWithoutOpeningASheetAndShowsTheBotInTheIsland() async throws {
+        _ = try await intent().perform()
+
+        XCTAssertEqual(store.recording?.destination.botID, "primary")
+        XCTAssertNotNil(store.recording?.startedAt)
+        XCTAssertEqual(store.dictation.phase, .recording)
+        XCTAssertEqual(services.navigation.route, .bot("primary"))
+        XCTAssertNil(services.navigation.shortcutDictation)
+        XCTAssertTrue(store.records(inChat: "primary"))
+        XCTAssertFalse(store.records(inChat: "other"))
+
+        let activity = try XCTUnwrap(Activity<DictationActivity>.activities.first { $0.activityState == .active })
+        XCTAssertEqual(activity.attributes.botName, "Primary fixture")
+        let avatar = try XCTUnwrap(activity.attributes.avatar)
+        let file = try XCTUnwrap(DictationActivity.avatars).appending(path: avatar)
+        XCTAssertNotNil(UIImage(contentsOfFile: file.path), "The island draws the bot's face from the shared container")
+        try await waitUntil { activity.content.state.startedAt != nil }
+
+        do {
+            _ = try await intent().perform()
+            XCTFail("A second shortcut must not replace the recording")
+        } catch {
+            XCTAssertEqual(error as? ShortcutBotError, .dictationAlreadyOpen)
+        }
+        XCTAssertEqual(engines.count, 1)
+        XCTAssertEqual(sent, [])
+    }
+
+    func testTappingTheIslandReturnsToTheRecordingChat() async throws {
+        _ = try await intent().perform()
+        services.navigation.showFeed()
+
+        store.reveal()
+
+        XCTAssertEqual(services.navigation.route, .bot("primary"))
+    }
+
+    func testStopKeepsTheWordsAsTheBotsDraftAndEndsTheActivity() async throws {
+        services.preferences.setDraft("Note:", for: "primary")
+        _ = try await intent().perform()
+        engines[0].emit("buy milk", isFinal: true)
+
+        store.stop()
+        XCTAssertEqual(store.ending, .draft)
+        try await waitUntil { self.store.recording == nil }
+
+        XCTAssertEqual(services.preferences.draft(for: "primary"), "Note: buy milk")
+        XCTAssertEqual(sent, [])
+        XCTAssertNil(store.error)
+        try await waitUntil { Activity<DictationActivity>.activities.allSatisfy { $0.activityState != .active } }
+    }
+
+    func testSendFromTheIslandDeliversTheWordsWithoutADraft() async throws {
+        _ = try await intent().perform()
+        engines[0].emit("Book the flight", isFinal: true)
+
+        _ = try await ControlDictationIntent(.send).perform()
+        try await waitUntil { self.store.recording == nil }
+
+        XCTAssertEqual(sent, ["Book the flight"])
+        XCTAssertEqual(services.preferences.draft(for: "primary"), "")
+        XCTAssertNil(store.error)
+    }
+
+    func testAFailedSendKeepsTheWordsAsADraft() async throws {
+        sendStatus = 500
+        _ = try await intent().perform()
+        engines[0].emit("Book the flight", isFinal: true)
+
+        store.send()
+        try await waitUntil { self.store.recording == nil }
+
+        XCTAssertEqual(sent, ["Book the flight"])
+        XCTAssertEqual(services.preferences.draft(for: "primary"), "Book the flight")
+        XCTAssertNotNil(store.error)
+    }
+
+    func testTheOpenChatSendsTheWordsAsItsOwnMessage() async throws {
+        _ = try await intent().perform()
+        engines[0].emit("Book the flight", isFinal: true)
+        var typed: [String] = []
+
+        store.send { typed.append($0) }
+        try await waitUntil { self.store.recording == nil }
+
+        XCTAssertEqual(typed, ["Book the flight"])
+        XCTAssertEqual(sent, [], "The chat's own send delivers the message")
+        XCTAssertEqual(services.preferences.draft(for: "primary"), "")
+    }
+
+    func testABotInAnotherWorkspaceRecordsInASheet() async throws {
+        let choices = try await BotEntityQuery(connection: services.connection).suggestedEntities()
+        let cloud = try XCTUnwrap(choices.first { $0.name == "Other" && $0.workspace?.hasPrefix("Cloud") == true })
+
+        _ = try await intent(bot: cloud).perform()
+
+        XCTAssertEqual(services.navigation.shortcutDictation?.botID, "other")
+        XCTAssertNil(services.navigation.route)
+        XCTAssertFalse(store.records(inChat: "other"), "Its chat is not in the open workspace")
+        XCTAssertEqual(store.dictation.phase, .recording)
+    }
+
+    func testAMicrophoneThatCannotOpenFailsTheShortcutAndLeavesNothingRecording() async throws {
+        let engine = StubDictationEngine()
+        engine.prepareError = StubError("Allow microphone access for Jaz in Settings.")
+        nextEngine = engine
+
+        do {
+            _ = try await intent().perform()
+            XCTFail("The shortcut must report why it cannot record")
+        } catch {
+            XCTAssertEqual(error as? ShortcutBotError, .dictationFailed("Allow microphone access for Jaz in Settings."))
+        }
+
+        XCTAssertNil(store.recording)
+        XCTAssertNil(store.error, "The shortcut already reported the failure")
+        try await waitUntil { Activity<DictationActivity>.activities.allSatisfy { $0.activityState != .active } }
+    }
+
+    func testSilenceEndsTheRecordingWithAnErrorInsteadOfADraft() async throws {
+        _ = try await intent().perform()
+
+        store.stop()
+        try await waitUntil { self.store.recording == nil }
+
+        XCTAssertEqual(store.error, "No speech was detected. Try again.")
+        XCTAssertEqual(services.preferences.draft(for: "primary"), "")
+    }
+
+    func testAnotherListenerKeepsTheMicrophone() async throws {
+        let lease = listeners.acquire()
+        defer { lease.invalidate() }
+
+        do {
+            _ = try await intent().perform()
+            XCTFail("Live voice or another dictation holds the microphone")
+        } catch {
+            XCTAssertEqual(error as? ShortcutBotError, .dictationAlreadyOpen)
+        }
+        XCTAssertNil(store.recording)
+        XCTAssertEqual(engines.count, 0)
+    }
+
+    private func intent(bot: BotEntity? = nil) -> StartDictationIntent {
+        StartDictationIntent(bot: bot, connection: services.connection, dictation: store)
+    }
+
+    private func waitUntil(_ condition: @MainActor () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !condition() {
+            guard ContinuousClock.now < deadline else {
+                XCTFail("Timed out waiting for the dictation")
+                throw URLError(.timedOut)
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    private static let bots = Data(#"""
+    {"bots":[
+      {"id":"other","name":"Other","kind":"bot","main":false,"avatar":{"shape":"triangle","color":"teal"},"unread":false,"status":"idle","updated_at":"2026-10-20T10:00:00Z"},
+      {"id":"primary","name":"Primary fixture","kind":"bot","main":true,"avatar":{"shape":"circle","color":"white"},"unread":false,"status":"idle","updated_at":"2026-10-20T10:00:00Z"}
+    ]}
+    """#.utf8)
+}
+
+private final class DictationURLProtocol: StubBackendURLProtocol, @unchecked Sendable {
+    @MainActor override class func response(to request: URLRequest) async throws -> (Int, Data) {
+        try await XCTUnwrap(handler)(request)
+    }
+}
