@@ -26,14 +26,14 @@ struct UploadProgressRing: View {
 /// The progress of a file in a sent message that is still uploading. A
 /// message uploading from elsewhere has none to show, and draws nothing.
 struct SentUploadProgress: View {
-    @Environment(AttachmentUploadStore.self) private var uploads: AttachmentUploadStore?
+    @Environment(AttachmentUploadStore.self) private var uploads
     var uploadID: String
     var diameter: CGFloat = 28
     var lineWidth: CGFloat = 3
     var tint: Color = .white
 
     var body: some View {
-        if case let .uploading(fraction)? = uploads?.transfer(for: uploadID)?.state {
+        if let fraction = uploads.transfer(for: uploadID)?.state.progress {
             UploadProgressRing(fraction: fraction, diameter: diameter, lineWidth: lineWidth, tint: tint)
         }
     }
@@ -47,10 +47,5 @@ extension AttachmentTransferState {
         case .failed: "Failed · Tap to retry"
         case .uploaded: nil
         }
-    }
-
-    var failure: String? {
-        if case let .failed(message) = self { return message }
-        return nil
     }
 }

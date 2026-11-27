@@ -8,6 +8,16 @@ enum AttachmentTransferState: Equatable {
     case uploading(Double)
     case uploaded(Attachment)
     case failed(String)
+
+    var progress: Double? {
+        if case let .uploading(fraction) = self { return fraction }
+        return nil
+    }
+
+    var failure: String? {
+        if case let .failed(message) = self { return message }
+        return nil
+    }
 }
 
 /// One file's upload, observed on its own so its progress redraws its tile
@@ -19,16 +29,16 @@ final class AttachmentTransfer {
     let sessionID: String
     fileprivate(set) var state = AttachmentTransferState.uploading(0)
     @ObservationIgnored fileprivate var task: Task<Attachment, Error>?
-    /// The try whose progress counts; an earlier try's late reports are dropped.
-    @ObservationIgnored fileprivate var attempt = 0
 
     fileprivate init(upload: AttachmentUpload, sessionID: String) {
         self.upload = upload
         self.sessionID = sessionID
     }
 
-    fileprivate func report(_ fraction: Double, from attempt: Int) {
-        guard attempt == self.attempt, case let .uploading(sent) = state, fraction > sent else { return }
+    /// Reports hop from the network's queue, so one can land late or out
+    /// of turn; progress only moves forward, and only while uploading.
+    fileprivate func report(_ fraction: Double) {
+        guard let sent = state.progress, fraction > sent else { return }
         state = .uploading(fraction)
     }
 }
@@ -39,17 +49,12 @@ final class AttachmentTransfer {
 @MainActor
 @Observable
 final class AttachmentUploadStore {
-    /// How many files upload at once. Each holds a second copy of its bytes
-    /// while it is sent, and a weak link shared between more moves none.
-    private static let concurrentUploads = 3
-
     private let connection: ConnectionStore
     /// The waits before a dropped upload is tried again.
     private let retryDelays: [Duration]
     private var drafts: [String: [AttachmentUpload]] = [:]
     private var transfers: [AttachmentUpload.ID: AttachmentTransfer] = [:]
-    @ObservationIgnored private var running = 0
-    @ObservationIgnored private var queued: [CheckedContinuation<Void, Never>] = []
+    @ObservationIgnored private let slots = UploadSlots()
 
     init(connection: ConnectionStore, retryDelays: [Duration] = [.seconds(1), .seconds(4)]) {
         self.connection = connection
@@ -86,14 +91,11 @@ final class AttachmentUploadStore {
     /// Whether a draft holds a file that did not arrive; it is retried or
     /// removed before the draft can be sent.
     func hasFailure(in key: String) -> Bool {
-        draft(key).contains { upload in
-            if case .failed = transfers[upload.id]?.state { return true }
-            return false
-        }
+        draft(key).contains { transfers[$0.id]?.state.failure != nil }
     }
 
     func retry(_ id: AttachmentUpload.ID) {
-        guard let transfer = transfers[id], case .failed = transfer.state else { return }
+        guard let transfer = transfers[id], transfer.state.failure != nil else { return }
         start(transfer)
     }
 
@@ -113,10 +115,8 @@ final class AttachmentUploadStore {
         }
         let tasks = uploads.map { upload -> Task<Attachment, Error> in
             let transfer = transfer(of: upload, to: sessionID)
-            if case .failed = transfer.state {
-                return start(transfer)
-            }
-            return transfer.task ?? start(transfer)
+            guard let task = transfer.task, transfer.state.failure == nil else { return start(transfer) }
+            return task
         }
         var attachments: [Attachment] = []
         for (index, task) in tasks.enumerated() {
@@ -159,10 +159,9 @@ final class AttachmentUploadStore {
     private func start(_ transfer: AttachmentTransfer) -> Task<Attachment, Error> {
         transfer.task?.cancel()
         transfer.state = .uploading(0)
-        let task = Task { [weak self] in
+        let task = Task {
             do {
-                guard let self else { throw CancellationError() }
-                let attachment = try await self.send(transfer)
+                let attachment = try await send(transfer)
                 try Task.checkCancellation()
                 transfer.state = .uploaded(attachment)
                 return attachment
@@ -181,8 +180,8 @@ final class AttachmentUploadStore {
     /// Sends the file, trying again when the link dropped it.
     private func send(_ transfer: AttachmentTransfer) async throws -> Attachment {
         guard let repository = connection.repository else { throw APIError.missingRepository }
-        await takeSlot()
-        defer { returnSlot() }
+        await slots.take()
+        defer { slots.giveBack() }
         // An upload under way when the app leaves the screen is given the
         // time iOS allows to finish.
         let background = BackgroundTime(name: "Upload attachment")
@@ -190,8 +189,6 @@ final class AttachmentUploadStore {
         var failures = 0
         while true {
             try Task.checkCancellation()
-            transfer.attempt += 1
-            let attempt = transfer.attempt
             transfer.state = .uploading(0)
             do {
                 return try await repository.uploadAttachment(
@@ -199,7 +196,7 @@ final class AttachmentUploadStore {
                     attachment: transfer.upload
                 ) { fraction in
                     Task { @MainActor in
-                        transfer.report(fraction, from: attempt)
+                        transfer.report(fraction)
                     }
                 }
             } catch where failures < retryDelays.count && Self.isDropped(error) {
@@ -224,21 +221,29 @@ final class AttachmentUploadStore {
             false
         }
     }
+}
 
-    private func takeSlot() async {
-        if running < Self.concurrentUploads {
-            running += 1
+/// How many files upload at once. Each holds a second copy of its bytes
+/// while it is sent, and a weak link shared between more moves none.
+@MainActor
+private final class UploadSlots {
+    private var free = 3
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    func take() async {
+        if free > 0 {
+            free -= 1
         } else {
-            // The slot is handed over by the upload that returns it.
-            await withCheckedContinuation { queued.append($0) }
+            // The slot is handed over by the upload that gives it back.
+            await withCheckedContinuation { waiting.append($0) }
         }
     }
 
-    private func returnSlot() {
-        if queued.isEmpty {
-            running -= 1
+    func giveBack() {
+        if waiting.isEmpty {
+            free += 1
         } else {
-            queued.removeFirst().resume()
+            waiting.removeFirst().resume()
         }
     }
 }

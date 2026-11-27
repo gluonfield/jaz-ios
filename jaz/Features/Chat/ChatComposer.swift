@@ -134,7 +134,7 @@ struct ChatComposer: View {
 
     private var composerCard: some View {
         VStack(alignment: .leading, spacing: 6) {
-            DraftAttachmentTiles(attachments: attachments, onRemove: removeAttachment)
+            DraftAttachmentTiles(attachments: attachments, uploads: uploads, onRemove: removeAttachment)
                 .padding([.horizontal, .top], 4)
             if planRequested {
                 HStack(spacing: 3) {

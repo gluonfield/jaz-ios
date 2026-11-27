@@ -6,10 +6,10 @@ import UIKit
 /// other files as a tile with their name. Each shows its upload as it goes
 /// and keeps a visible remove button; one that failed is tapped to retry.
 struct DraftAttachmentTiles: View {
-    /// Where the files' uploads are followed. A composer whose thread does
-    /// not exist yet has none, and its tiles show the files alone.
-    @Environment(AttachmentUploadStore.self) private var uploads: AttachmentUploadStore?
     var attachments: [AttachmentUpload]
+    /// Where the files' uploads are followed. Files waiting for a thread
+    /// that does not exist yet have none, and their tiles show them alone.
+    var uploads: AttachmentUploadStore?
     var onRemove: (AttachmentUpload.ID) -> Void
 
     @State private var viewing: AttachmentUpload?
@@ -110,16 +110,8 @@ private struct DraftImageUploadCover: View {
                 EmptyView()
             }
         }
-        .animation(.easeOut(duration: 0.2), value: phase)
-    }
-
-    /// Which of its looks the cover has, whatever the progress within one.
-    private var phase: Int {
-        switch state {
-        case .uploading: 1
-        case .failed: 2
-        case .uploaded, nil: 0
-        }
+        // Every change of look begins or ends an upload.
+        .animation(.easeOut(duration: 0.2), value: state?.progress == nil)
     }
 }
 
