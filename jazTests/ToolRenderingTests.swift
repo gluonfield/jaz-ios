@@ -97,24 +97,54 @@ final class ToolRenderingTests: XCTestCase {
     }
 
     func testDisplayGroupsKeepArtifactsOutsideToolRuns() {
-        let names = ["read", "exec_command", "visualize_show_widget", "edit", "write"]
-        let groups = ToolRendering.displayGroups(names, id: { $0 }, toolName: { $0 })
+        let artifactNames = [
+            "show_artifact", "mcp_jaztools_show_artifact",
+            "visualise_show_widget", "mcp_jaztools_visualise_show_widget",
+            "visualize_show_widget", "mcp_jaztools_visualize_show_widget", "visualize:show_widget"
+        ]
+        for name in artifactNames {
+            let names = ["read", "exec_command", name, "edit", "write"]
+            let groups = ToolRendering.displayGroups(names, id: { $0 }, toolName: { $0 })
 
-        XCTAssertEqual(groups.map(\.id), [
-            "run:read",
-            "artifact:visualize_show_widget",
-            "run:edit"
-        ])
-        guard case let .run(_, leadingRun) = groups[0],
-              case let .artifact(_, artifact) = groups[1],
-              case let .run(_, trailingRun) = groups[2]
-        else {
-            return XCTFail("Expected run, artifact, run segmentation")
+            XCTAssertEqual(groups.map(\.id), ["run:read", "artifact:\(name)", "run:edit"])
+            guard groups.count == 3,
+                  case let .run(_, leadingRun) = groups[0],
+                  case let .artifact(_, artifact) = groups[1],
+                  case let .run(_, trailingRun) = groups[2]
+            else {
+                XCTFail("Expected run, artifact, run segmentation for \(name)")
+                continue
+            }
+            XCTAssertEqual(leadingRun, ["read", "exec_command"])
+            XCTAssertEqual(artifact, name)
+            XCTAssertEqual(trailingRun, ["edit", "write"])
         }
-        XCTAssertEqual(leadingRun, ["read", "exec_command"])
-        XCTAssertEqual(artifact, "visualize_show_widget")
-        XCTAssertEqual(trailingRun, ["edit", "write"])
     }
+
+    func testArtifactArgumentsPreferHTMLAndFallBackForLegacyTranscripts() throws {
+        let html = #"{"title":" Clock ","html":" <svg></svg> ","widget_code":"<p>Old</p>","loading_messages":["Rendering"]}"#
+        let artifact = try XCTUnwrap(ToolRendering.artifact(fromArguments: html))
+        XCTAssertEqual(artifact.title, "Clock")
+        XCTAssertEqual(artifact.widgetCode, " <svg></svg> ")
+        XCTAssertEqual(artifact.loadingMessages, ["Rendering"])
+
+        let legacy = #"{"title":"Clock","widget_code":"<svg></svg>"}"#
+        let nullHTML = #"{"title":"Clock","html":null,"widget_code":"<svg></svg>"}"#
+        XCTAssertEqual(ToolRendering.artifact(fromArguments: legacy)?.widgetCode, "<svg></svg>")
+        XCTAssertEqual(ToolRendering.artifact(fromArguments: nullHTML)?.widgetCode, "<svg></svg>")
+    }
+
+    func testInvalidHTMLIsRejectedEvenWithLegacyCode() {
+        let invalidInputs = [
+            #"{"title":"Clock","html":" ","widget_code":"<svg></svg>"}"#,
+            #"{"title":"Clock","html":123,"widget_code":"<svg></svg>"}"#,
+            #"{"title":"Clock"}"#
+        ]
+        for arguments in invalidInputs {
+            XCTAssertNil(ToolRendering.artifact(fromArguments: arguments), arguments)
+        }
+    }
+
     func testRunSummariesKeepDesktopCategoryOrderAndPluralization() {
         let calls = [
             ACPToolCall(id: "edit", toolName: "apply_patch"),

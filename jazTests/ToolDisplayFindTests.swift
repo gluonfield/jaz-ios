@@ -10,7 +10,6 @@ final class ToolDisplayFindTests: XCTestCase {
         XCTAssertEqual(TimelineItem.message(message).searchableText, expected)
         XCTAssertEqual(live.assistantSearchableText, expected + " Read error")
         XCTAssertEqual(TextFindHighlighter.occurrenceCount(in: expected, query: "Read"), 10)
-        XCTAssertFalse(expected.contains("Read hidden"))
     }
 
     func testRunAndArtifactOffsetsIncludeTheSummaryExactlyOnce() throws {
@@ -56,15 +55,32 @@ final class ToolDisplayFindTests: XCTestCase {
 
     func testInvalidArtifactIndexesItsVisibleErrorInsteadOfHiddenArguments() {
         let groups = ToolRendering.displayGroups(tools: [
-            LiveTool(id: "invalid", name: "visualize_show_widget", arguments: "Read hidden"),
+            LiveTool(id: "invalid", name: "show_artifact", arguments: "Read hidden"),
             LiveTool(id: "next", name: "read")
         ])
 
         XCTAssertEqual(groups.map(\.id), ["artifact:invalid", "run:next"])
         XCTAssertEqual(
             ToolRendering.searchableText(groups: groups),
-            "Could not render artifact: invalid visualize:show_widget input. Read a file Read"
+            "Could not render artifact: invalid show_artifact input. Read a file Read"
         )
+    }
+
+    func testOnlyKnownArtifactGuideNamesAreHidden() {
+        let guideNames = [
+            "artifact_guide", "mcp_jaztools_artifact_guide",
+            "visualise_read_me", "mcp_jaztools_visualise_read_me",
+            "visualize_read_me", "mcp_jaztools_visualize_read_me", "visualize:read_me"
+        ]
+        let names = guideNames + ["mcp_other_artifact_guide", "read"]
+        let tools = names.map { LiveTool(id: $0, name: $0) }
+        let groups = ToolRendering.displayGroups(tools: tools)
+
+        guard case let .run(_, visibleTools)? = groups.first else {
+            return XCTFail("Expected one tool run")
+        }
+        XCTAssertEqual(groups.count, 1)
+        XCTAssertEqual(visibleTools.map(\.toolName), ["mcp_other_artifact_guide", "read"])
     }
 
     private func fixtureMessage() throws -> ChatMessage {
@@ -77,13 +93,14 @@ final class ToolDisplayFindTests: XCTestCase {
           "created_at": "2026-09-14T12:00:00Z",
           "blocks": [
             {"type": "tool", "id": "first", "name": "read"},
-            {"type": "tool", "id": "hidden", "name": "update_plan", "input_json": "Read hidden"},
+            {"type": "tool", "id": "plan", "name": "update_plan", "input_json": "Read hidden"},
+            {"type": "tool", "id": "guide", "name": "artifact_guide", "input_json": "Read hidden"},
             {"type": "tool", "id": "second", "name": "read"},
             {
               "type": "tool",
               "id": "chart",
-              "name": "visualize_show_widget",
-              "input_json": "{\"title\":\"Read chart\",\"widget_code\":\"<div>Read data</div>\",\"artifact_type\":\"html\"}"
+              "name": "show_artifact",
+              "input_json": "{\"title\":\"Read chart\",\"html\":\"<div>Read data</div>\"}"
             },
             {"type": "tool", "id": "last", "name": "read", "result": "Read result"}
           ]

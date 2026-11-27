@@ -127,10 +127,14 @@ enum ToolRendering {
     }()
 
     static func isArtifactToolName(_ name: String?) -> Bool {
-        guard let name else { return false }
-        return name == "visualize_show_widget" ||
-            name == "visualize:show_widget" ||
-            name == "mcp_jaztools_visualize_show_widget"
+        switch name {
+        case "show_artifact", "mcp_jaztools_show_artifact",
+             "visualise_show_widget", "mcp_jaztools_visualise_show_widget",
+             "visualize_show_widget", "mcp_jaztools_visualize_show_widget", "visualize:show_widget":
+            true
+        default:
+            false
+        }
     }
 
     static func displayGroups<Element>(
@@ -160,11 +164,15 @@ enum ToolRendering {
     }
 
     static func isHiddenToolName(_ name: String?) -> Bool {
-        guard let name else { return false }
-        return name == "update_plan" ||
-            name == "visualize_read_me" ||
-            name == "visualize:read_me" ||
-            name == "mcp_jaztools_visualize_read_me"
+        switch name {
+        case "update_plan",
+             "artifact_guide", "mcp_jaztools_artifact_guide",
+             "visualise_read_me", "mcp_jaztools_visualise_read_me",
+             "visualize_read_me", "mcp_jaztools_visualize_read_me", "visualize:read_me":
+            true
+        default:
+            false
+        }
     }
 
     static func artifact(fromArguments raw: String?) -> ArtifactEvent? {
@@ -184,8 +192,9 @@ enum ToolRendering {
         else { return nil }
 
         let title = (input["title"] as? String)?.trimmed ?? ""
-        let code = input["widget_code"] as? String ?? ""
-        guard !title.isEmpty, !code.trimmed.isEmpty else { return nil }
+        let html = input["html"]
+        let source = (html is NSNull ? nil : html) ?? input["widget_code"]
+        guard let code = source as? String, !title.isEmpty, !code.trimmed.isEmpty else { return nil }
 
         let artifact = ArtifactEvent(
             title: title,

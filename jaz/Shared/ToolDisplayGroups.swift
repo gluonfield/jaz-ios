@@ -1,7 +1,7 @@
 import Foundation
 
 extension ToolRendering {
-    static let invalidArtifactMessage = "Could not render artifact: invalid visualize:show_widget input."
+    static let invalidArtifactMessage = "Could not render artifact: invalid show_artifact input."
 
     static func displayGroups(blocks: [MessageBlock]) -> [DisplayGroup<ACPToolCall>] {
         let calls = blocks
