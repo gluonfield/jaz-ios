@@ -113,13 +113,15 @@ final class PluginPageTests: XCTestCase {
     private func openTenders() async throws -> WKWebView {
         await plugins.refresh()
         navigation.showPlugin("tenders")
+        let sessions = SessionStore(connection: connection, cache: InMemoryThreadCache())
         let view = Detail(refreshEvery: .milliseconds(200))
             .environment(connection)
             .environment(CloudWorkspaceStore(connection: connection))
             .environment(plugins)
             .environment(navigation)
             .environment(AppPreferences(defaults: defaults))
-            .environment(SessionStore(connection: connection, cache: InMemoryThreadCache()))
+            .environment(sessions)
+            .environment(sessions.uploads)
             .environment(WorkspaceFileStore(connection: connection))
             .environment(SkillCatalogStore(connection: connection))
         window = try showInWindow(view, size: CGSize(width: 393, height: 852)).window

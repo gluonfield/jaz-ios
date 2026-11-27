@@ -30,6 +30,7 @@ func chatView(
     ChatView(sessionID: sessionID)
         .environment(connection)
         .environment(sessions)
+        .environment(sessions.uploads)
         .environment(streams)
         .environment(toasts)
         .environment(NavigationStore(defaults: defaults))

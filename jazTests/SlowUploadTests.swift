@@ -1,4 +1,5 @@
 import Network
+import Synchronization
 import XCTest
 @testable import jaz
 
@@ -19,11 +20,31 @@ final class SlowUploadTests: XCTestCase {
         let photo = AttachmentUpload(name: "photo.jpeg", mimeType: "image/jpeg", size: size, data: Data(count: size))
 
         let started = Date()
-        let stored = try await repository.uploadAttachment(sessionID: "bot", attachment: photo)
+        let stored = try await repository.uploadAttachment(sessionID: "bot", attachment: photo) { _ in }
 
         XCTAssertEqual(stored.id, "stored")
         // Longer than an upload may stall, so its progress is what kept it.
         XCTAssertGreaterThan(Date().timeIntervalSince(started), interactiveSeconds * 4)
+    }
+
+    /// What a tile's ring draws: the share of the file the network has
+    /// taken, reported while the rest is still on its way.
+    func testAnUploadReportsItsBytesAsTheyLeave() async throws {
+        let size = 32 << 20
+        let server = try await SlowUploadServer.start(.arrives(bytesPerSecond: 12 << 20), in: self)
+        defer { server.stop() }
+        let repository = RemoteSessionRepository(client: makeClient(server))
+        let photo = AttachmentUpload(name: "photo.jpeg", mimeType: "image/jpeg", size: size, data: Data(count: size))
+        let reported = Mutex<[Double]>([])
+
+        _ = try await repository.uploadAttachment(sessionID: "bot", attachment: photo) { fraction in
+            reported.withLock { $0.append(fraction) }
+        }
+
+        let fractions = reported.withLock { $0 }
+        XCTAssertEqual(fractions, fractions.sorted(), "Progress only moves forward")
+        XCTAssertGreaterThan(fractions.filter { $0 > 0 && $0 < 1 }.count, 2, "Progress is reported part way, not only at the end")
+        XCTAssertEqual(fractions.last, 1)
     }
 
     func testAnUploadTheServerNeverAnswersStillEnds() async throws {
@@ -33,7 +54,7 @@ final class SlowUploadTests: XCTestCase {
         let photo = AttachmentUpload(name: "photo.jpeg", mimeType: "image/jpeg", size: 1024, data: Data(count: 1024))
 
         do {
-            _ = try await repository.uploadAttachment(sessionID: "bot", attachment: photo)
+            _ = try await repository.uploadAttachment(sessionID: "bot", attachment: photo) { _ in }
             XCTFail("An unanswered upload must not finish")
         } catch {
             XCTAssertEqual((error as? URLError)?.code, .timedOut)

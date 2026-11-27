@@ -84,10 +84,13 @@ struct AttachmentActionChip: View {
     var detail: String
     var uri: String?
     var serverPath: String?
-    var uploading: Bool
+    /// The upload the file is still arriving by, if it is.
+    var uploadID: String?
     var findHighlight: TextFindHighlight?
     var onOpenFileReference: (FileReference) -> Void
     var onOpenWebURL: (URL) -> Void
+
+    private var uploading: Bool { uploadID != nil }
 
     private var fileReference: FileReference? {
         locationCandidates.compactMap { FileReferenceParser.parse($0) }.first
@@ -179,6 +182,9 @@ struct AttachmentActionChip: View {
                     findHighlight: findHighlight
                 ))
                     .liveShimmer(active: uploading)
+            }
+            if let uploadID {
+                SentUploadProgress(uploadID: uploadID, diameter: 11, lineWidth: 1.5, tint: JazTheme.ink3)
             }
         }
         .padding(.horizontal, 10)

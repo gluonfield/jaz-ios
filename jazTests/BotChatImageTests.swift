@@ -238,6 +238,7 @@ final class BotChatImageTests: XCTestCase {
             NavigationStack { BotChatView(botID: botID) }
                 .environment(connection)
                 .environment(sessions)
+                .environment(sessions.uploads)
                 .environment(streams)
                 .environment(bots)
                 .environment(NavigationStore())

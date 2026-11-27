@@ -24,6 +24,7 @@ struct jazApp: App {
                 .environment(services.connection)
                 .environment(services.cloudWorkspace)
                 .environment(services.sessions)
+                .environment(services.sessions.uploads)
                 .environment(services.feed)
                 .environment(services.threadContext)
                 .environment(services.workspaceFiles)

@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
@@ -6,24 +7,23 @@ import UniformTypeIdentifiers
 enum AttachmentUploadLoader {
     static let droppedFileTypeIdentifiers = [UTType.fileURL.identifier]
 
-    /// Load photo-library selections (from a `PhotosPicker`) into uploads.
-    /// Photos have no filename, so we synthesize one from the content type.
-    static func loadPhotos(_ items: [PhotosPickerItem]) async throws -> [AttachmentUpload] {
-        var attachments: [AttachmentUpload] = []
-        for item in items {
-            if let attachment = try await load(from: item) {
-                attachments.append(attachment)
-            }
-        }
-        return attachments
-    }
-
+    /// Loads one photo-library selection. Photos have no filename, so one
+    /// is made from the content type.
     static func load(from item: PhotosPickerItem) async throws -> AttachmentUpload? {
         guard let data = try await item.loadTransferable(type: Data.self) else { return nil }
-        let type = item.supportedContentTypes.first
-        let ext = type?.preferredFilenameExtension ?? "jpg"
+        return await picture(data, type: item.supportedContentTypes.first, stem: "image")
+    }
+
+    /// A picture from the library or the camera as it is uploaded: at the
+    /// size a model reads, where that is smaller than it was taken.
+    static func picture(_ data: Data, type: UTType?, stem: String) async -> AttachmentUpload {
+        let compact = await Task.detached(priority: .userInitiated) {
+            UploadPicture.compact(data)
+        }.value
+        let type = compact?.type ?? type
+        let data = compact?.data ?? data
         return AttachmentUpload(
-            name: "image-\(UUID().uuidString.prefix(8)).\(ext)",
+            name: "\(stem)-\(UUID().uuidString.prefix(8)).\(type?.preferredFilenameExtension ?? "jpg")",
             mimeType: type?.preferredMIMEType ?? "image/jpeg",
             size: data.count,
             data: data
@@ -108,5 +108,42 @@ enum AttachmentUploadLoader {
             return url
         }
         return URL(dataRepresentation: data, relativeTo: nil)
+    }
+}
+
+/// A camera photo is several megabytes and a model reads it at about two
+/// thousand pixels a side, so a picture leaves the phone at that size. It
+/// is a fraction of the bytes, which is what a weak link gets through.
+nonisolated enum UploadPicture {
+    static let maxPixelSize = 2_048
+    static let quality = 0.8
+
+    /// The picture scaled to fit `maxPixelSize` and encoded again: JPEG, or
+    /// PNG when it has transparency. Nil when that is no smaller, or the
+    /// data is not one still picture.
+    static func compact(_ data: Data) -> (data: Data, type: UTType)? {
+        let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions),
+              CGImageSourceGetCount(source) == 1
+        else { return nil }
+        let options = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+        ] as CFDictionary
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options) else { return nil }
+        // Asked of the file: turning a photo upright redraws it with an
+        // alpha channel it never had.
+        let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        let type: UTType = properties?[kCGImagePropertyHasAlpha] as? Bool == true ? .png : .jpeg
+        let encoded = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(encoded, type.identifier as CFString, 1, nil) else {
+            return nil
+        }
+        CGImageDestinationAddImage(
+            destination, image, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary
+        )
+        guard CGImageDestinationFinalize(destination), encoded.length < data.count else { return nil }
+        return (encoded as Data, type)
     }
 }

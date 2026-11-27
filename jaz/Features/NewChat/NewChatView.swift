@@ -327,7 +327,7 @@ struct NewChatView: View {
         .padding(.horizontal, 12)
         .padding(.top, 4)
         .padding(.bottom, 6)
-        .attachmentSources($attachmentSource, attachments: $attachments, failure: $importError)
+        .attachmentSources($attachmentSource, failure: $importError) { attachments.append($0) }
     }
 
     private var composerCard: some View {

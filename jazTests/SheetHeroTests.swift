@@ -207,6 +207,7 @@ final class SheetHeroTests: XCTestCase {
         .environment(connection)
         .environment(bots)
         .environment(sessions)
+        .environment(sessions.uploads)
         .environment(streams)
         .environment(navigation)
         .environment(AppPreferences(defaults: defaults))

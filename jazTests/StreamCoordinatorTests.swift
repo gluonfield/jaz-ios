@@ -22,6 +22,9 @@ final class StreamCoordinatorTests: XCTestCase {
     private var uploads: [String] = []
     /// Photos never finish arriving, as over a link too slow for them.
     private var uploadsTimeOut = false
+    /// Each upload waits here until the test lets it arrive.
+    private var holdsUploads = false
+    private var heldUploads: [CheckedContinuation<Void, Never>] = []
     private var sentAttachmentIDs: [String] = []
     private var storedAttachmentIDs: [String] = []
     private var storesAcceptedImages = true
@@ -54,9 +57,10 @@ final class StreamCoordinatorTests: XCTestCase {
     }
 
     override func tearDown() async throws {
-        for waiting in openStreams + heldReloads + heldCancels + heldEventStreams {
+        for waiting in openStreams + heldReloads + heldCancels + heldEventStreams + heldUploads {
             waiting.resume()
         }
+        heldUploads = []
         heldEventStreams = []
         openStreams = []
         heldReloads = []
@@ -125,6 +129,61 @@ final class StreamCoordinatorTests: XCTestCase {
         XCTAssertEqual(live.error, "The server didn’t confirm this message.")
         XCTAssertEqual(try attachmentsShownInBotChat(for: live).map(\.id), sentAttachmentIDs)
         XCTAssertFalse(streams.isStreaming(sessionID: "thread-1"))
+    }
+
+    /// A photo goes to the thread when it is attached, so the send that
+    /// follows carries the stored file instead of sending it again.
+    func testASendReusesThePhotoUploadedWhenItWasAttached() async throws {
+        let photo = attachPhoto()
+        try await waitUntil {
+            if case .uploaded? = self.sessions.uploads.transfer(for: photo.id)?.state { return true }
+            return false
+        }
+        XCTAssertEqual(uploads, ["front.jpeg"], "The photo uploads before anything is sent")
+
+        let send = try sendDraft()
+        try await waitUntil { self.openStreams.count == 1 }
+        openStreams.removeFirst().resume()
+        await send.value
+
+        XCTAssertEqual(sentAttachmentIDs, ["image-1"])
+        XCTAssertEqual(uploads, ["front.jpeg"], "The send must not upload the photo a second time")
+        XCTAssertNil(sessions.uploads.transfer(for: photo.id), "A sent photo's upload is let go")
+    }
+
+    /// A message sent while its photo is still on its way shows at once and
+    /// is posted when the photo has arrived, by the upload already under way.
+    func testASendWaitsForThePhotoStillUploading() async throws {
+        holdsUploads = true
+        attachPhoto()
+        try await waitUntil { self.heldUploads.count == 1 }
+
+        let send = try sendDraft()
+        XCTAssertEqual(streams.liveTurn(for: "thread-1")?.attachments.map(\.uploading), [true])
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertTrue(openStreams.isEmpty, "The message is not posted before its photo is stored")
+
+        heldUploads.removeFirst().resume()
+        try await waitUntil { self.openStreams.count == 1 }
+        openStreams.removeFirst().resume()
+        await send.value
+
+        XCTAssertEqual(sentAttachmentIDs, ["image-1"])
+        XCTAssertEqual(heldUploads.count, 0, "The send waits on the one upload instead of starting another")
+    }
+
+    @discardableResult
+    private func attachPhoto() -> AttachmentUpload {
+        let photo = AttachmentUpload(name: "front.jpeg", mimeType: "image/jpeg", size: 3, data: Data([1, 2, 3]))
+        sessions.uploads.attach(photo, to: "thread-1", sessionID: "thread-1")
+        return photo
+    }
+
+    /// Sends what the composer holds, as its send button does.
+    private func sendDraft() throws -> Task<Void, Never> {
+        try XCTUnwrap(streams.sendMessage(
+            sessionID: "thread-1", text: "Look", planRequested: false, attachments: sessions.uploads.take("thread-1")
+        ))
     }
 
     /// Nothing of a photo that times out on its way is stored, so the
@@ -386,6 +445,11 @@ final class StreamCoordinatorTests: XCTestCase {
         case ("POST", "attachments"):
             if uploadsTimeOut {
                 throw URLError(.timedOut)
+            }
+            if holdsUploads {
+                await withCheckedContinuation { upload in
+                    heldUploads.append(upload)
+                }
             }
             let body = String(decoding: try request.bodyData(), as: UTF8.self)
             let name = try XCTUnwrap(["front.jpeg", "back.jpeg"].first { body.contains("filename=\"\($0)\"") })

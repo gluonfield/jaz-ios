@@ -199,7 +199,8 @@ final class APIClient {
         fieldName: String,
         fileName: String,
         mimeType: String,
-        data: Data
+        data: Data,
+        progress: @escaping UploadProgress
     ) async throws -> T {
         let boundary = "Boundary-\(UUID().uuidString)"
         var request = URLRequest(url: try makeURL(path))
@@ -218,7 +219,7 @@ final class APIClient {
             mimeType: mimeType,
             data: data
         )
-        let (responseData, response) = try await uploadSession.backendUpload(for: request, from: body)
+        let (responseData, response) = try await uploadSession.backendUpload(for: request, from: body, progress: progress)
         guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
         guard (200..<300).contains(http.statusCode) else {
             throw APIError.http(status: http.statusCode, message: errorMessage(from: responseData, response: http))

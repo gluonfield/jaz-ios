@@ -17,7 +17,9 @@ protocol SessionRepository: AnyObject {
     func session(id: String) async throws -> JazSession
     func sessionMessages(id: String) async throws -> SessionMessagesPayload
     func sessionMessages(id: String, before cursor: TranscriptHistoryCursor) async throws -> SessionMessagesPayload
-    func uploadAttachment(sessionID: String, attachment: AttachmentUpload) async throws -> Attachment
+    func uploadAttachment(
+        sessionID: String, attachment: AttachmentUpload, progress: @escaping UploadProgress
+    ) async throws -> Attachment
     func mutateQueue(sessionID: String, mutation: QueueMutationRequest) async throws -> JazSession
     func repoInfo(sessionID: String) async throws -> RepoInfo
     func repoChanges(sessionID: String) async throws -> RepoChanges
@@ -182,13 +184,16 @@ final class RemoteSessionRepository: SessionRepository {
         return payload
     }
 
-    func uploadAttachment(sessionID: String, attachment: AttachmentUpload) async throws -> Attachment {
+    func uploadAttachment(
+        sessionID: String, attachment: AttachmentUpload, progress: @escaping UploadProgress
+    ) async throws -> Attachment {
         try await client.uploadMultipart(
             "/v1/sessions/\(sessionID)/attachments",
             fieldName: "file",
             fileName: attachment.name,
             mimeType: attachment.mimeType ?? "application/octet-stream",
-            data: attachment.data
+            data: attachment.data,
+            progress: progress
         )
     }
 
@@ -502,25 +507,6 @@ extension SessionRepository {
         components.percentEncodedQuery = components.percentEncodedQuery?
             .replacingOccurrences(of: "+", with: "%2B")
         return components.string ?? path
-    }
-
-    /// Uploads files to a thread in order and seeds images so they show at once.
-    @MainActor
-    func uploadAttachments(
-        _ attachments: [AttachmentUpload],
-        sessionID: String,
-        didUpload: (Int, Attachment) -> Void = { _, _ in }
-    ) async throws -> [Attachment] {
-        var uploaded: [Attachment] = []
-        for (index, attachment) in attachments.enumerated() {
-            try Task.checkCancellation()
-            let result = try await uploadAttachment(sessionID: sessionID, attachment: attachment)
-            try Task.checkCancellation()
-            TranscriptImageStore.shared.seedUpload(attachment, as: result.id, sessionID: sessionID)
-            uploaded.append(result)
-            didUpload(index, result)
-        }
-        return uploaded
     }
 }
 

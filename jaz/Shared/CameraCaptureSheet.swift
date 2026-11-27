@@ -42,12 +42,7 @@ struct CameraCaptureSheet: View {
         Button {
             Task {
                 guard let data = await camera.capture() else { return }
-                onCapture(AttachmentUpload(
-                    name: "photo-\(UUID().uuidString.prefix(8)).jpg",
-                    mimeType: "image/jpeg",
-                    size: data.count,
-                    data: data
-                ))
+                onCapture(await AttachmentUploadLoader.picture(data, type: .jpeg, stem: "photo"))
                 dismiss()
             }
         } label: {

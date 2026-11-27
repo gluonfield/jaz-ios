@@ -9,6 +9,8 @@ private let sessionStorePerformanceLog = Logger(subsystem: "jaz.ios", category: 
 final class SessionStore {
     private let connection: ConnectionStore
     private let cache: any ThreadCache
+    /// The files composers hold for this connection's threads, and their uploads.
+    let uploads: AttachmentUploadStore
 
     private(set) var sessions: [JazSession] = []
     private(set) var sessionItems: [SessionListItem] = []
@@ -48,6 +50,7 @@ final class SessionStore {
     init(connection: ConnectionStore, cache: any ThreadCache) {
         self.connection = connection
         self.cache = cache
+        uploads = AttachmentUploadStore(connection: connection)
         sessions = cache.sessions()
         sessionItems = SessionGrouping.groupForDisplay(sessions)
     }
@@ -60,6 +63,7 @@ final class SessionStore {
             mutation.task.cancel()
         }
         queueMutations = [:]
+        uploads.reset()
         cache.clear()
         sessions = []
         sessionItems = []
@@ -549,7 +553,7 @@ final class SessionStore {
 
         let generation = queueGeneration
         do {
-            let uploaded = try await repository.uploadAttachments(attachments, sessionID: sessionID)
+            let uploaded = try await uploads.uploaded(attachments, sessionID: sessionID)
             guard queueIsCurrent(generation, repository: repository),
                   let prompt = QueuedMessage(
                       text: trimmed,

@@ -32,30 +32,28 @@ struct AttachmentSourceButtons: View {
 }
 
 extension View {
-    /// Presents the source asked for and adds what it returns to
-    /// `attachments`. A `failure`, the composer's own included, is shown as
-    /// an alert.
+    /// Presents the source asked for and hands each file it returns to
+    /// `attach`, a photo as soon as it has loaded. A `failure`, the
+    /// composer's own included, is shown as an alert.
     func attachmentSources(
         _ source: Binding<AttachmentSource?>,
-        attachments: Binding<[AttachmentUpload]>,
-        failure: Binding<String?>
+        failure: Binding<String?>,
+        attach: @escaping (AttachmentUpload) -> Void
     ) -> some View {
-        modifier(AttachmentSourcePresenter(source: source, attachments: attachments, failure: failure))
+        modifier(AttachmentSourcePresenter(source: source, failure: failure, attach: attach))
     }
 }
 
 private struct AttachmentSourcePresenter: ViewModifier {
     @Binding var source: AttachmentSource?
-    @Binding var attachments: [AttachmentUpload]
     @Binding var failure: String?
+    var attach: (AttachmentUpload) -> Void
     @State private var selectedPhotos: [PhotosPickerItem] = []
 
     func body(content: Content) -> some View {
         content
             .sheet(isPresented: presenting(.camera)) {
-                CameraCaptureSheet { picture in
-                    attachments.append(picture)
-                }
+                CameraCaptureSheet(onCapture: attach)
             }
             .photosPicker(isPresented: presenting(.photos), selection: $selectedPhotos, matching: .images)
             .onChange(of: selectedPhotos) { _, items in
@@ -87,20 +85,23 @@ private struct AttachmentSourcePresenter: ViewModifier {
 
     private func attachPhotos(_ items: [PhotosPickerItem]) {
         guard !items.isEmpty else { return }
+        selectedPhotos = []
         Task {
             do {
-                attachments.append(contentsOf: try await AttachmentUploadLoader.loadPhotos(items))
+                for item in items {
+                    if let photo = try await AttachmentUploadLoader.load(from: item) {
+                        attach(photo)
+                    }
+                }
             } catch {
                 failure = error.localizedDescription
             }
-            selectedPhotos = []
         }
     }
 
     private func attachFiles(_ result: Result<[URL], Error>) {
         do {
-            let files = try result.get().map { try AttachmentUploadLoader.load(from: $0) }
-            attachments.append(contentsOf: files)
+            try result.get().map { try AttachmentUploadLoader.load(from: $0) }.forEach(attach)
         } catch {
             failure = error.localizedDescription
         }

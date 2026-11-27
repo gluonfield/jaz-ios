@@ -671,6 +671,7 @@ final class BotChatScrollTests: XCTestCase {
             root
                 .environment(connection!)
                 .environment(sessions!)
+                .environment(sessions!.uploads)
                 .environment(bots)
                 .environment(streams!)
                 .environment(NavigationStore(defaults: defaults))

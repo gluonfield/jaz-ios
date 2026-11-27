@@ -786,6 +786,7 @@ final class BotPanelTests: XCTestCase {
             .environment(connection)
             .environment(store)
             .environment(sessions)
+            .environment(sessions.uploads)
             .environment(streams)
             .environment(navigation)
             .environment(AppPreferences(defaults: defaults))

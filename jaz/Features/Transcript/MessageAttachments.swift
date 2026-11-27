@@ -117,6 +117,11 @@ private struct MessageAttachmentsView: View {
                                     }
                                 }
                                 .opacity(entry.item.uploading ? 0.55 : 1)
+                                .overlay {
+                                    if entry.item.uploading {
+                                        SentUploadProgress(uploadID: entry.item.id)
+                                    }
+                                }
                         }
                         .buttonStyle(PressableButtonStyle())
                         .accessibilityLabel("Image, \(entry.item.name)")
@@ -144,7 +149,7 @@ private struct MessageAttachmentsView: View {
                             detail: entry.item.detail,
                             uri: entry.item.uri,
                             serverPath: entry.item.serverPath,
-                            uploading: entry.item.uploading,
+                            uploadID: entry.item.uploading ? entry.item.id : nil,
                             findHighlight: entry.findHighlight,
                             onOpenFileReference: onOpenFileReference,
                             onOpenWebURL: onOpenWebURL

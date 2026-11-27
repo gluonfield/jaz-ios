@@ -206,7 +206,7 @@ final class StreamCoordinator {
         var submitted = turn
         var admission: LiveTurn.Admission = .unconfirmed("The server didn’t confirm this message.")
         do {
-            let uploaded = try await repository.uploadAttachments(attachments, sessionID: sessionID) { index, attachment in
+            let uploaded = try await sessionStore.uploads.uploaded(attachments, sessionID: sessionID) { index, attachment in
                 submitted.attachments[index] = LiveAttachment(
                     id: attachment.id, name: attachment.name, uri: attachment.uri,
                     mimeType: attachment.mimeType ?? submitted.attachments[index].mimeType,

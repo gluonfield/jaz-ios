@@ -34,6 +34,7 @@ struct ChatComposer: View {
     @Environment(AppPreferences.self) private var preferences
     @Environment(WorkspaceFileStore.self) private var workspaceFiles
     @Environment(SkillCatalogStore.self) private var skillCatalog
+    @Environment(AttachmentUploadStore.self) private var uploads
     @Environment(\.scenePhase) private var scenePhase
     var sessionID: String
     var fileRoot: String?
@@ -52,7 +53,6 @@ struct ChatComposer: View {
 
     @State private var text = ""
     @State private var planRequested = false
-    @State private var attachments: [AttachmentUpload] = []
     @State private var attachmentSource: AttachmentSource?
     @State private var dropTargeted = false
     @State private var importError: String?
@@ -77,7 +77,7 @@ struct ChatComposer: View {
             isTargeted: $dropTargeted,
             perform: handleDrop
         )
-        .attachmentSources($attachmentSource, attachments: $attachments, failure: $importError)
+        .attachmentSources($attachmentSource, failure: $importError, attach: attach)
         .alert("Could not dictate", isPresented: Binding(
             get: { dictation.error != nil },
             set: { if !$0 { dictation.error = nil } }
@@ -245,6 +245,7 @@ struct ChatComposer: View {
                     }
                     .buttonStyle(PressableButtonStyle())
                     .disabled(sendDisabled)
+                    .accessibilityHint(failedUpload ? "Retry or remove the file that did not upload" : "")
                     .sensoryFeedback(.impact(weight: .light), trigger: submissions)
                     .keyboardShortcut(.return, modifiers: .command)
                     .accessibilityLabel(queues ? "Queue message" : "Send message")
@@ -302,7 +303,7 @@ struct ChatComposer: View {
     }
 
     private var primaryAction: ComposerPrimaryAction {
-        .resolve(running: running, hasContent: !sendDisabled, voiceAvailable: onVoice != nil)
+        .resolve(running: running, hasContent: hasContent, voiceAvailable: onVoice != nil)
     }
 
     private func startDictation() {
@@ -313,8 +314,24 @@ struct ChatComposer: View {
         }
     }
 
+    /// The draft's files. They live with their uploads, outside the view, so
+    /// they are still here, and sent, when the thread is opened again.
+    private var attachments: [AttachmentUpload] {
+        uploads.draft(effectiveDraftKey)
+    }
+
+    private var hasContent: Bool {
+        !text.trimmed.isEmpty || !attachments.isEmpty
+    }
+
+    private var failedUpload: Bool {
+        uploads.hasFailure(in: effectiveDraftKey)
+    }
+
+    /// A draft sends while its files are still uploading, and the message
+    /// waits for them. One that failed is retried or removed first.
     private var sendDisabled: Bool {
-        text.trimmed.isEmpty && attachments.isEmpty
+        !hasContent || failedUpload
     }
 
     private var currentFileIndex: WorkspaceFileIndex? {
@@ -408,8 +425,12 @@ struct ChatComposer: View {
         focused = true
     }
 
+    private func attach(_ upload: AttachmentUpload) {
+        uploads.attach(upload, to: effectiveDraftKey, sessionID: sessionID)
+    }
+
     private func removeAttachment(_ id: AttachmentUpload.ID) {
-        attachments.removeAll { $0.id == id }
+        uploads.remove(id, from: effectiveDraftKey)
     }
 
     private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
@@ -417,8 +438,7 @@ struct ChatComposer: View {
         guard !fileProviders.isEmpty else { return false }
         Task {
             do {
-                let loaded = try await AttachmentUploadLoader.loadDroppedFiles(from: fileProviders)
-                attachments.append(contentsOf: loaded)
+                try await AttachmentUploadLoader.loadDroppedFiles(from: fileProviders).forEach(attach)
             } catch {
                 importError = error.localizedDescription
             }
@@ -438,14 +458,13 @@ struct ChatComposer: View {
             fileIndex: currentFileIndex,
             skills: skillCatalog.skills
         )
-        let outgoingAttachments = attachments
+        let outgoingAttachments = uploads.take(effectiveDraftKey)
         guard !outgoing.isEmpty || !outgoingAttachments.isEmpty else { return }
         submissions += 1
         send(outgoing, offersPlan && planRequested, outgoingAttachments)
         // Sending hands the screen back to the transcript.
         focused = false
         text = ""
-        attachments = []
         mentionTokens = [:]
         planRequested = false
         preferences.setDraft(ComposerDraft(text: "", tokens: [:]), for: effectiveDraftKey)

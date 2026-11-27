@@ -137,7 +137,8 @@ final class CloudRunFilesAndRBACTests: XCTestCase {
 
         let uploaded = try await repo.uploadAttachment(
             sessionID: "thr_up",
-            attachment: AttachmentUpload(name: "notes.txt", mimeType: "text/plain", size: payloadBytes.count, data: payloadBytes)
+            attachment: AttachmentUpload(name: "notes.txt", mimeType: "text/plain", size: payloadBytes.count, data: payloadBytes),
+            progress: { _ in }
         )
         XCTAssertNil(putAuthHeader, "Presigned PUT must strip Authorization header")
         XCTAssertNil(putCookieHeader, "Presigned PUT must strip Cookie header")
@@ -175,7 +176,8 @@ final class CloudRunFilesAndRBACTests: XCTestCase {
         do {
             _ = try await repo.uploadAttachment(
                 sessionID: "thr_sec",
-                attachment: AttachmentUpload(name: "a.txt", mimeType: "text/plain", size: 2, data: Data("hi".utf8))
+                attachment: AttachmentUpload(name: "a.txt", mimeType: "text/plain", size: 2, data: Data("hi".utf8)),
+                progress: { _ in }
             )
             XCTFail("Expected insecure put_url to throw")
         } catch let APIError.http(status, _) {

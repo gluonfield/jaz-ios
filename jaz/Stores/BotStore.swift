@@ -306,7 +306,9 @@ final class BotStore {
         defer {
             pendingPosts[groupID]?.removeAll { $0.id == post.id }
         }
-        guard let uploaded = await request("Couldn't send", { try await $0.uploadAttachments(attachments, sessionID: groupID) }) else {
+        guard let uploaded = await request("Couldn't send", { _ in
+            try await sessions.uploads.uploaded(attachments, sessionID: groupID)
+        }) else {
             return
         }
         if let index = pendingPosts[groupID]?.firstIndex(where: { $0.id == post.id }) {

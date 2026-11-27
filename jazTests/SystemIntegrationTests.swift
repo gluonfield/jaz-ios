@@ -242,6 +242,7 @@ final class SystemIntegrationTests: XCTestCase {
             .environment(services)
             .environment(services.connection)
             .environment(services.sessions)
+            .environment(services.sessions.uploads)
             .environment(services.system)
             .environment(services.toasts)
             .preferredColorScheme(.dark)

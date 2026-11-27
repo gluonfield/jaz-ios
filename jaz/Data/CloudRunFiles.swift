@@ -156,7 +156,9 @@ enum CloudRunFilePath {
 }
 
 extension CloudSessionRepository {
-    func uploadAttachment(sessionID: String, attachment: AttachmentUpload) async throws -> Attachment {
+    func uploadAttachment(
+        sessionID: String, attachment: AttachmentUpload, progress: @escaping UploadProgress
+    ) async throws -> Attachment {
         guard attachment.data.count <= CloudRunFilePath.maxUploadSizeBytes else {
             throw APIError.http(status: 413, message: "Upload exceeds 100 MiB limit.")
         }
@@ -202,7 +204,7 @@ extension CloudSessionRepository {
         let (putResponseData, putResponse) = try await client.uploadSession.upload(
             for: putRequest,
             from: attachment.data,
-            delegate: BackendRedirectDelegate.shared
+            delegate: UploadProgressDelegate(progress)
         )
         guard let putHTTP = putResponse as? HTTPURLResponse else {
             throw APIError.invalidResponse
