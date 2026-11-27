@@ -23,8 +23,8 @@ final class BotChatScrollTests: XCTestCase {
     private var replyTexts: [String]?
     private var paged = false
     private var historyRequests: [Int] = []
-    /// Which of the chat's pages wait for `releaseHistory`, and those waiting.
-    private var heldPages: HeldPages?
+    /// The chat's pages wait for `releaseHistory`.
+    private var holdsHistory = false
     private var heldHistory: [CheckedContinuation<Void, Never>] = []
     private var historyFails = false
     /// The latest page holds only private work, as older backends return.
@@ -48,14 +48,12 @@ final class BotChatScrollTests: XCTestCase {
                 if historyFails {
                     return (503, Data())
                 }
-                if heldPages == (before == nil ? .latest : .earlier) {
+                if holdsHistory {
                     await withCheckedContinuation { heldHistory.append($0) }
                 }
-                if latestPageIsPrivate, before == nil {
-                    return (200, Data(privateBotChatPage.utf8))
-                }
                 let eventCount = replyTexts?.count ?? botChatEvents
-                let history = try botChatHistory(count: eventCount, before: before, pageSize: paged ? 14 : nil, replies: replyTexts)
+                let pageSize = latestPageIsPrivate && before == nil ? 0 : paged ? 14 : nil
+                let history = try botChatHistory(count: eventCount, before: before, pageSize: pageSize, replies: replyTexts)
                 let data = Data(history.utf8)
                 guard let savedUser else {
                     return (200, data)
@@ -505,7 +503,7 @@ final class BotChatScrollTests: XCTestCase {
         let oldY = message.frame(in: window).minY
         model.policy.stopFollowing()
         let revealed = await layoutSettles(host.view) {
-            window.descendants(of: UITextView.self).contains { $0.attributedText.string.hasPrefix("Update 70.") } &&
+            window.showsBotPost("Update 70.") &&
                 abs(message.frame(in: window).minY - oldY) <= 2
         }
         XCTAssertTrue(revealed, "Revealing older loaded messages moved Update 78 from \(oldY) to \(message.frame(in: window).minY)")
@@ -530,17 +528,20 @@ final class BotChatScrollTests: XCTestCase {
 
     func testAChatReadingBackPastPrivateWorkKeepsTheOpeningOutline() async throws {
         latestPageIsPrivate = true
-        heldPages = .earlier
+        holdsHistory = true
         let (window, host) = try await show(NavigationStack {
             BotChatView(botID: botChatID)
         })
+        let requested = await layoutSettles(host.view) { !heldHistory.isEmpty }
+        XCTAssertTrue(requested)
+        releaseHistory()
 
         let outlined = await layoutSettles(host.view) {
             sessions.loadingEarlierMessages.contains(botChatID) && window.showsOpeningOutline
         }
         XCTAssertTrue(outlined, "A first page with nothing to show must keep the outline while earlier pages load")
 
-        heldPages = nil
+        holdsHistory = false
         releaseHistory()
         let opened = await layoutSettles(host.view) {
             !window.showsOpeningOutline && window.showsBotPost("Update 80.")
@@ -566,7 +567,7 @@ final class BotChatScrollTests: XCTestCase {
 
     /// Opens the chat with its first page held back, then lets it arrive.
     private func verifyOpeningOutline() async throws {
-        heldPages = .latest
+        holdsHistory = true
         let (window, host) = try await show(NavigationStack {
             BotChatView(botID: botChatID)
         })
@@ -577,7 +578,7 @@ final class BotChatScrollTests: XCTestCase {
         XCTAssertTrue(outlined, "A chat whose messages have not arrived must show the opening outline")
         XCTAssertNil(sessions.details[botChatID])
 
-        heldPages = nil
+        holdsHistory = false
         releaseHistory()
         let opened = await layoutSettles(host.view) {
             !window.showsOpeningOutline &&
@@ -687,18 +688,6 @@ private let botChatBot = Bot(
 
 private let botChatID = "bot-1"
 
-private enum HeldPages {
-    case latest
-    case earlier
-}
-
-/// A latest page with nothing a person sees, and more before it.
-private let privateBotChatPage = """
-{"session":{"id":"\(botChatID)","slug":"planner","title":"Planner","status":"idle","runtime":"acp","source_type":"bot","created_at":"2026-10-18T08:00:00Z","updated_at":"2026-10-18T10:00:00Z","last_attention_at":"2026-10-18T10:00:00Z"},
- "messages":[],"events":[],"latest_event_seq":80,
- "history_revision":7,"has_earlier":true,"before_event_seq":81,"before_message_seq":0}
-"""
-
 /// Pushes a bot's chat as the app's navigation does.
 @MainActor
 private final class BotChatStack: ObservableObject {
@@ -737,11 +726,12 @@ private struct BotHistoryHarness: View {
 }
 
 /// One bot's history page, its messages ranging from one line to many
-/// paragraphs, as real chats do.
+/// paragraphs, as real chats do. A page of no size holds nothing a person
+/// sees, with everything still before it.
 private func botChatHistory(count: Int, before: Int? = nil, pageSize: Int? = nil, replies: [String]? = nil) throws -> String {
     let end = min(count, (before ?? (count + 1)) - 1)
     let start = max(1, end - (pageSize ?? count) + 1)
-    let events = try (start...end).map { seq in
+    let events = try (start..<end + 1).map { seq in
         let sentence = "The press line ran its second shift and the scrap rate held steady. "
         let text = replies?[seq - 1] ?? "Update \(seq). " + String(repeating: sentence, count: seq.isMultiple(of: 5) ? 40 : 1 + seq % 2)
         let encodedText = String(decoding: try JSONEncoder().encode(text), as: UTF8.self)

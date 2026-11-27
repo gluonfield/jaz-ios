@@ -59,7 +59,7 @@ struct BotChatLogView: View {
         // Render a small recent window on demand. Measured rows keep keyboard
         // and prepend anchoring stable; native lazy estimates did not.
         VStack(alignment: .leading, spacing: 0) {
-            // While it loads, the opening outline the chat draws is all of it.
+            // While it loads, the chat's opening outline stands in for all of it.
             if opening != .loading {
                 if let detail {
                     if hiddenCount > 0 || detail.hasEarlier {

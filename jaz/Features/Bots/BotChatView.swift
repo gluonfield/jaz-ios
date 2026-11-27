@@ -93,8 +93,10 @@ struct BotChatView: View {
             }
             await sessionStore.loadThread(id: botID)
             streams.subscribeEvents(for: botID, afterSeq: sessionStore.details[botID]?.resumeSeq)
-            await bots.markSeen(botID)
+            // Reading back follows the first page at once, so the opening
+            // outline holds through both.
             await loadUntilConversation()
+            await bots.markSeen(botID)
             consumePendingVoice()
         }
         // Live events keep the bot's threads current while the chat is open;
