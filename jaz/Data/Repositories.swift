@@ -491,12 +491,20 @@ extension SessionRepository {
     }
 
     /// Uploads files to a thread in order and seeds images so they show at once.
-    func uploadAttachments(_ attachments: [AttachmentUpload], sessionID: String) async throws -> [Attachment] {
+    @MainActor
+    func uploadAttachments(
+        _ attachments: [AttachmentUpload],
+        sessionID: String,
+        didUpload: (Int, Attachment) -> Void = { _, _ in }
+    ) async throws -> [Attachment] {
         var uploaded: [Attachment] = []
-        for attachment in attachments {
+        for (index, attachment) in attachments.enumerated() {
+            try Task.checkCancellation()
             let result = try await uploadAttachment(sessionID: sessionID, attachment: attachment)
+            try Task.checkCancellation()
             TranscriptImageStore.shared.seedUpload(attachment, as: result.id, sessionID: sessionID)
             uploaded.append(result)
+            didUpload(index, result)
         }
         return uploaded
     }

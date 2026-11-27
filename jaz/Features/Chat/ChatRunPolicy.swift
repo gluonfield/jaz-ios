@@ -90,7 +90,7 @@ extension ChatRunPolicy {
         resolve(
             locallyActive: streams.isStreaming(sessionID: sessionID) ||
                 streams.isCancelling(sessionID: sessionID) ||
-                streams.liveTurn(for: sessionID).map { $0.error == nil } ?? false,
+                streams.liveTurn(for: sessionID)?.isWorking ?? false,
             sessionStatus: session?.status,
             isACP: session?.isACP == true,
             acpState: detail?.acpState,

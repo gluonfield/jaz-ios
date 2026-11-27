@@ -32,6 +32,22 @@ final class TeleportTransportTests: XCTestCase {
         }
     }
 
+    func testCancelledRequestDoesNotReachTheTransport() async throws {
+        let url = try XCTUnwrap(URL(string: "https://jaz.example.com/v1/messages"))
+        let request = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await TeleportTransport.perform(URLRequest(url: url)) { _ -> (Data, URLResponse) in
+                XCTFail("A cancelled task must not start a request")
+                throw URLError(.unknown)
+            }
+        }
+        do {
+            _ = try await request.value
+            XCTFail("Expected a cancellation error")
+        } catch is CancellationError {
+        }
+    }
+
     @MainActor
     func testConcurrentRequestsShareLoginAndLateRedirectDoesNotReopenIt() async throws {
         let authentication = TeleportAuthentication()

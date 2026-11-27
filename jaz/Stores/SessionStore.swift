@@ -262,6 +262,7 @@ final class SessionStore {
             var detail = await Task.detached(priority: .userInitiated) {
                 ThreadDetail(payload: payload)
             }.value
+            guard !Task.isCancelled else { return }
             if let previous = details[id] {
                 detail.preserveHistory(from: previous)
             }
@@ -278,6 +279,7 @@ final class SessionStore {
                 "thread_load id=\(id, privacy: .public) cache_hit=\(cacheHit, privacy: .public) fetch_ms=\(fetchMS, privacy: .public) detail_ms=\(detailMS, privacy: .public) apply_ms=\(applyMS, privacy: .public) total_ms=\(totalMS, privacy: .public) messages=\(detail.messages.count, privacy: .public) events=\(detail.events.count, privacy: .public) activity=\(detail.activity.count, privacy: .public)"
             )
         } catch {
+            guard !Task.isCancelled else { return }
             detailErrors[id] = error.localizedDescription
             let totalMS = elapsedMilliseconds(since: overallStart)
             sessionStorePerformanceLog.error(

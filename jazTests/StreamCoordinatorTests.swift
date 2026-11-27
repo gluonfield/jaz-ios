@@ -22,6 +22,7 @@ final class StreamCoordinatorTests: XCTestCase {
     private var uploads: [String] = []
     private var sentAttachmentIDs: [String] = []
     private var storedAttachmentIDs: [String] = []
+    private var storesAcceptedImages = true
     private var acceptedMessages: [String] = []
     private var sendFrames = "data: {\"type\":\"accepted\"}\n\ndata: {\"type\":\"done\"}\n\n"
     private var heldReloads: [CheckedContinuation<Void, Never>] = []
@@ -166,6 +167,72 @@ final class StreamCoordinatorTests: XCTestCase {
 
         XCTAssertEqual(streams.liveTurn(for: "thread-1")?.error, "The live agent rejected the message")
         XCTAssertEqual(streams.liveTurn(for: "thread-1")?.attachments.map(\.id), ["image-1", "image-2"])
+    }
+
+    func testAcceptedImageMessageStaysVisibleUntilItsTranscriptArrives() async throws {
+        storesAcceptedImages = false
+        let send = try sendTwoImages()
+        try await waitUntil { self.openStreams.count == 1 }
+        openStreams.removeFirst().resume()
+        await send.value
+
+        let live = try XCTUnwrap(streams.liveTurn(for: "thread-1"))
+        XCTAssertEqual(live.attachments.map(\.id), sentAttachmentIDs)
+        XCTAssertNil(live.error)
+        XCTAssertFalse(live.isWorking)
+        XCTAssertFalse(streams.isStreaming(sessionID: "thread-1"))
+
+        storedAttachmentIDs = sentAttachmentIDs
+        await sessions.loadThread(id: "thread-1", force: true)
+        XCTAssertNil(streams.liveTurn(for: "thread-1"))
+    }
+
+    func testAConfirmedTranscriptClearsAnEarlierUnconfirmedError() async throws {
+        sendFrames = ""
+        let send = try sendTwoImages()
+        try await waitUntil { self.openStreams.count == 1 }
+        openStreams.removeFirst().resume()
+        await send.value
+        XCTAssertNotNil(streams.liveTurn(for: "thread-1")?.error)
+
+        storedAttachmentIDs = sentAttachmentIDs
+        await sessions.loadThread(id: "thread-1", force: true)
+        XCTAssertNil(streams.liveTurn(for: "thread-1"))
+    }
+
+    func testClearingWhileAnUnconfirmedSendReloadsSuppressesItsError() async throws {
+        refusesSends = true
+        holdsReloads = true
+        let send = try sendTwoImages()
+        try await waitUntil { self.heldReloads.count == 1 }
+
+        streams.clear()
+        heldReloads.removeFirst().resume()
+        await send.value
+
+        XCTAssertTrue(toasts.toasts.isEmpty)
+        XCTAssertNil(streams.liveTurn(for: "thread-1"))
+        XCTAssertNil(sessions.detailErrors["thread-1"])
+    }
+
+    func testFollowUpDoesNotWaitForTheFailedSendToReload() async throws {
+        sendFrames = ""
+        holdsReloads = true
+        let imageSend = try sendTwoImages()
+        try await waitUntil { self.openStreams.count == 1 }
+        let next = streams.sendMessage(sessionID: "thread-1", text: "Follow-up", planRequested: false)
+        openStreams.removeFirst().resume()
+        try await waitUntil { self.heldReloads.count == 1 && self.openStreams.count == 1 }
+
+        holdsReloads = false
+        heldReloads.removeFirst().resume()
+        await imageSend.value
+        XCTAssertEqual(toasts.toasts.map(\.message), ["The server didn’t confirm this message."])
+
+        sendFrames = "data: {\"type\":\"accepted\"}\n\n"
+        openStreams.removeFirst().resume()
+        await next?.value
+        XCTAssertEqual(acceptedMessages, ["Follow-up"])
     }
 
     private func sendTwoImages() throws -> Task<Void, Never> {
@@ -313,7 +380,7 @@ final class StreamCoordinatorTests: XCTestCase {
             try Task.checkCancellation()
             if sendFrames.contains("\"accepted\"") {
                 acceptedMessages.append(try XCTUnwrap(payload["message"] as? String))
-                if !attachmentIDs.isEmpty { storedAttachmentIDs = attachmentIDs }
+                if storesAcceptedImages, !attachmentIDs.isEmpty { storedAttachmentIDs = attachmentIDs }
             }
             return (200, Data(sendFrames.utf8))
         case ("POST", "cancel"):

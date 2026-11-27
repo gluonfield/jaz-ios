@@ -17,6 +17,7 @@ nonisolated enum TeleportTransport {
     ) async throws -> (Value, URLResponse) {
         guard let origin = request.url else { throw URLError(.badURL) }
         let revision = await TeleportAuthentication.shared.prepare(for: origin)
+        try Task.checkCancellation()
         let result = try await send(request)
         guard let response = result.1 as? HTTPURLResponse,
               loginURL(in: response) != nil

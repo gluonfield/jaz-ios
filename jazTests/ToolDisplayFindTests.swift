@@ -105,7 +105,7 @@ final class ToolDisplayFindTests: XCTestCase {
                     result: block.result
                 )
             },
-            error: "Read error"
+            responseError: "Read error"
         )
     }
 }

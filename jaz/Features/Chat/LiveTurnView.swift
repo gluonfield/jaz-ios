@@ -41,7 +41,7 @@ struct LiveTurnView: View {
                 )
                 .id(userFindID)
             }
-            let streaming = live.error == nil
+            let streaming = live.isWorking
             let answering = !live.assistant.trimmed.isEmpty
             let toolRunning = live.tools.contains { $0.result == nil }
             let reasoningLive = streaming && !answering && live.tools.isEmpty && !live.reasoning.trimmed.isEmpty
