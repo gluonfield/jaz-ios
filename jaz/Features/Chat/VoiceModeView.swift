@@ -40,22 +40,39 @@ struct VoiceModeView: View {
     }
 
     private struct Call {
-        let id: String
         let bot: VoiceBot?
         let voice: LiveVoiceSession
         let repositoryID: ObjectIdentifier
+        let cachedHistory: [LiveVoiceChatLine]?
+
+        var history: [LiveVoiceChatLine] {
+            if let cachedHistory { return cachedHistory }
+            guard let snapshot = voice.initialHistory else { return [] }
+            return bot == nil
+                ? LiveVoiceChatLine.threadHistory(messages: snapshot.messages ?? [])
+                : LiveVoiceChatLine.botHistory(messages: snapshot.messages ?? [], events: snapshot.events ?? [])
+        }
+    }
+
+    private enum Launch {
+        case opening
+        case unavailable(String)
+        case active(Call)
     }
 
     @Environment(ConnectionStore.self) private var connection
     @Environment(SessionStore.self) private var sessions
     @Environment(SystemIntegrationStore.self) private var system
-    @State private var call: Call?
-    @State private var history: [LiveVoiceChatLine] = []
-    @State private var setupError: String?
+    @State private var launch: Launch = .opening
 
     var target: Target
     var onResolve: (String) -> Void = { _ in }
     var onExit: (String?) -> Void
+
+    private var call: Call? {
+        if case let .active(call) = launch { return call }
+        return nil
+    }
 
     private var isPrimaryShortcut: Bool {
         if case .primaryBot = target { return true }
@@ -71,16 +88,16 @@ struct VoiceModeView: View {
 
     var body: some View {
         Group {
-            if let setupError {
+            if case let .unavailable(message) = launch {
                 ContentUnavailableView {
                     Label("Voice unavailable", systemImage: "waveform")
                 } description: {
-                    Text(setupError)
+                    Text(message)
                 } actions: {
                     Button("Close", action: close)
                 }
             } else {
-                LiveVoiceScreen(voice: call?.voice, bot: call?.bot ?? openingBot, history: history, onExit: close)
+                LiveVoiceScreen(voice: call?.voice, bot: call?.bot ?? openingBot, history: call?.history ?? [], onExit: close)
             }
         }
         .background(.black)
@@ -88,14 +105,17 @@ struct VoiceModeView: View {
         .task(id: connection.repository.map(ObjectIdentifier.init)) {
             await startCall()
         }
-        .task(id: call?.id) {
-            guard let call else { return }
-            await loadHistory(for: call)
-        }
         .onChange(of: call?.voice.phase) { _, phase in
             guard let call else { return }
             if call.voice.endRequested, phase == .off || phase == .error {
-                onExit(call.bot?.id)
+                onExit(call.voice.missingConversation ? nil : call.bot?.id)
+            } else if isPrimaryShortcut, phase == .error, call.voice.missingConversation {
+                if let repository = connection.repository, ObjectIdentifier(repository) == call.repositoryID,
+                   connection.cachedPrimaryVoiceBot?.id == call.bot?.id {
+                    connection.rememberPrimaryVoiceBot(nil, from: repository)
+                }
+                launch = .unavailable(call.voice.error)
+                call.voice.dispose()
             } else if isPrimaryShortcut, phase == .error, call.voice.settings?.unavailableReason != nil {
                 onExit(call.bot?.id)
             }
@@ -112,9 +132,9 @@ struct VoiceModeView: View {
 
     private func startCall() async {
         guard call == nil else { return }
-        setupError = nil
+        launch = .opening
         guard let repository = await connection.restoredRepository() else {
-            if !Task.isCancelled { setupError = APIError.missingRepository.localizedDescription }
+            if !Task.isCancelled { launch = .unavailable(APIError.missingRepository.localizedDescription) }
             return
         }
         let sessionID: String
@@ -125,50 +145,42 @@ struct VoiceModeView: View {
             bot = voiceBot
         case .primaryBot:
             do {
-                if let cached = connection.cachedPrimaryVoiceBot {
-                    bot = cached
-                } else {
-                    bot = try await repository.primaryBot().map(VoiceBot.init)
-                }
+                bot = try await connection.primaryBotForVoice(from: repository)
+            } catch is CancellationError {
+                return
             } catch {
-                if !Task.isCancelled { setupError = error.localizedDescription }
+                if !Task.isCancelled { launch = .unavailable(error.localizedDescription) }
                 return
             }
-            guard !Task.isCancelled, connection.repository === repository else { return }
             guard let bot else {
-                setupError = "This Jaz workspace has no primary bot."
+                launch = .unavailable("This Jaz workspace has no primary bot.")
                 return
             }
             sessionID = bot.id
-            connection.rememberPrimaryVoiceBot(bot, from: repository)
         }
         guard !Task.isCancelled, call == nil, connection.repository === repository else { return }
         guard let local = repository as? RemoteSessionRepository else {
             if isPrimaryShortcut {
                 onExit(bot?.id)
             } else {
-                setupError = "Voice mode requires a local Jaz server."
+                launch = .unavailable("Voice mode requires a local Jaz server.")
             }
             return
         }
         let voice = local.makeLiveVoiceSession(sessionID: sessionID)
-        let conversation = sessions.details[sessionID]?.session
+        let detail = sessions.details[sessionID]
+        let conversation = detail?.session
         voice.activity.title = bot?.name ?? conversation?.title ?? conversation?.slug ?? "Jaz"
         voice.activity.kind = bot == nil ? "chat" : "bot"
         voice.activity.installationID = system.currentInstallationID
-        call = Call(id: sessionID, bot: bot, voice: voice, repositoryID: ObjectIdentifier(repository))
+        let cachedHistory = (isPrimaryShortcut ? nil : detail).map { detail in
+            bot == nil
+                ? LiveVoiceChatLine.threadHistory(messages: detail.messages)
+                : LiveVoiceChatLine.botHistory(messages: detail.messages, events: detail.events)
+        }
+        launch = .active(Call(bot: bot, voice: voice, repositoryID: ObjectIdentifier(repository), cachedHistory: cachedHistory))
         onResolve(sessionID)
         voice.start()
-    }
-
-    private func loadHistory(for call: Call) async {
-        if isPrimaryShortcut, sessions.details[call.id] == nil {
-            await sessions.loadThread(id: call.id)
-        }
-        guard !Task.isCancelled, call.voice.messages.isEmpty, let detail = sessions.details[call.id] else { return }
-        history = call.bot == nil
-            ? LiveVoiceChatLine.threadHistory(messages: detail.messages)
-            : LiveVoiceChatLine.botHistory(messages: detail.messages, events: detail.events)
     }
 
     private func close() {

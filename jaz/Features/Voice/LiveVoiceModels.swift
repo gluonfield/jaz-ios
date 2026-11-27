@@ -25,6 +25,21 @@ nonisolated struct LiveVoiceRelayStatus: Decodable, Sendable {
     var reason: String?
 }
 
+nonisolated struct LiveVoiceSnapshot: Decodable, Sendable {
+    struct History: Decodable, Sendable {
+        let messages: [ChatMessage]?
+        @ReadableElements var events: [SessionEvent]?
+    }
+
+    let wire: LiveVoiceJSON
+    let history: History?
+
+    init(from decoder: Decoder) throws {
+        wire = try LiveVoiceJSON(from: decoder)
+        history = try? History(from: decoder)
+    }
+}
+
 nonisolated struct LiveVoiceMessage: Codable, Identifiable, Equatable, Sendable {
     var id: String
     var callID: String

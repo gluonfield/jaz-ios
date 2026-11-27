@@ -154,6 +154,16 @@ final class ConnectionStore {
         settings.rememberPrimaryVoiceBot(bot, for: baseURL)
     }
 
+    func primaryBotForVoice(from repository: any SessionRepository) async throws -> VoiceBot? {
+        guard self.repository === repository else { throw CancellationError() }
+        if let cachedPrimaryVoiceBot { return cachedPrimaryVoiceBot }
+        let bot = try await repository.primaryBot().map(VoiceBot.init)
+        try Task.checkCancellation()
+        guard self.repository === repository else { throw CancellationError() }
+        rememberPrimaryVoiceBot(bot, from: repository)
+        return bot
+    }
+
     func hasToken(for url: String) -> Bool {
         settings.hasToken(for: url)
     }

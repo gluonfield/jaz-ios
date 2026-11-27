@@ -23,10 +23,11 @@ final class BackendSettings {
     private let defaults: UserDefaults
     private let baseURLKey = "jaz.backendUrl"
     private let savedEndpointsKey = "jaz.savedEndpoints"
-    private let primaryVoiceBotKey = "jaz.primaryVoiceBot"
+    private static let primaryVoiceBotKey = "jaz.primaryVoiceBot"
     private let keychainService = "jaz.backendAuth"
 
     private(set) var savedEndpoints: [SavedEndpoint] = []
+    private var savedVoiceBot: SavedVoiceBot?
 
     var cloudEndpoint: SavedEndpoint? {
         savedEndpoints.first { $0.mode == .cloud }
@@ -38,6 +39,9 @@ final class BackendSettings {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        if let data = defaults.data(forKey: Self.primaryVoiceBotKey) {
+            savedVoiceBot = try? JSONDecoder().decode(SavedVoiceBot.self, from: data)
+        }
         savedEndpoints = loadEndpoints()
         pruneExtraCloudEndpoints()
         if let legacy = storedBaseURL(), !legacy.isEmpty {
@@ -60,12 +64,16 @@ final class BackendSettings {
     }
 
     func setBaseURL(_ url: String) {
-        defaults.set(Self.normalizeBaseURL(url), forKey: baseURLKey)
+        let endpoint = Self.normalizeBaseURL(url)
+        if let savedVoiceBot, savedVoiceBot.endpoint != endpoint {
+            storeVoiceBot(nil)
+        }
+        defaults.set(endpoint, forKey: baseURLKey)
     }
 
     func clearBaseURL() {
         defaults.removeObject(forKey: baseURLKey)
-        defaults.removeObject(forKey: primaryVoiceBotKey)
+        storeVoiceBot(nil)
     }
 
     func token(for baseURL: String) -> String {
@@ -79,8 +87,8 @@ final class BackendSettings {
     func setToken(_ token: String?, for baseURL: String) {
         let account = Self.normalizeBaseURL(baseURL)
         let value = token?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if cachedPrimaryVoiceBot(for: account) != nil, value != self.token(for: account) {
-            defaults.removeObject(forKey: primaryVoiceBotKey)
+        if savedVoiceBot?.endpoint == account, value != self.token(for: account) {
+            storeVoiceBot(nil)
         }
         if value.isEmpty {
             KeychainStore.delete(service: keychainService, account: account)
@@ -89,25 +97,28 @@ final class BackendSettings {
         }
     }
 
-    private struct SavedVoiceBot: Codable {
+    private struct SavedVoiceBot: Codable, Equatable {
         let endpoint: String
         let bot: VoiceBot
     }
 
     func cachedPrimaryVoiceBot(for endpoint: String) -> VoiceBot? {
-        guard let data = defaults.data(forKey: primaryVoiceBotKey),
-              let cached = try? JSONDecoder().decode(SavedVoiceBot.self, from: data),
-              cached.endpoint == endpoint else { return nil }
-        return cached.bot
+        guard savedVoiceBot?.endpoint == endpoint else { return nil }
+        return savedVoiceBot?.bot
     }
 
     func rememberPrimaryVoiceBot(_ bot: VoiceBot?, for endpoint: String) {
-        guard cachedPrimaryVoiceBot(for: endpoint) != bot else { return }
         if let bot {
-            defaults.set(try? JSONEncoder().encode(SavedVoiceBot(endpoint: endpoint, bot: bot)), forKey: primaryVoiceBotKey)
-        } else {
-            defaults.removeObject(forKey: primaryVoiceBotKey)
+            storeVoiceBot(SavedVoiceBot(endpoint: endpoint, bot: bot))
+        } else if savedVoiceBot?.endpoint == endpoint {
+            storeVoiceBot(nil)
         }
+    }
+
+    private func storeVoiceBot(_ value: SavedVoiceBot?) {
+        guard savedVoiceBot != value else { return }
+        savedVoiceBot = value
+        defaults.set(value.flatMap { try? JSONEncoder().encode($0) }, forKey: Self.primaryVoiceBotKey)
     }
 
     func endpoint(for url: String) -> SavedEndpoint? {

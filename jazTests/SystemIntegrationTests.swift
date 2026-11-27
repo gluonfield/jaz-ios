@@ -7,6 +7,7 @@ import XCTest
 @MainActor
 final class SystemIntegrationTests: XCTestCase {
     private var defaults: UserDefaults!
+    private var settings: BackendSettings!
     private var connection: ConnectionStore!
     private var navigation: NavigationStore!
     private var preferences: AppPreferences!
@@ -20,7 +21,7 @@ final class SystemIntegrationTests: XCTestCase {
 
     override func setUp() async throws {
         defaults = try XCTUnwrap(UserDefaults(suiteName: "SystemIntegrationTests.\(UUID().uuidString)"))
-        let settings = BackendSettings(defaults: defaults)
+        settings = BackendSettings(defaults: defaults)
         let url = "https://\(UUID().uuidString.lowercased()).systems.invalid"
         settings.setToken("fixture", for: url)
         let configuration = URLSessionConfiguration.ephemeral
@@ -93,20 +94,15 @@ final class SystemIntegrationTests: XCTestCase {
         XCTAssertNil(navigation.route)
     }
 
-    func testColdShortcutShowsCachedBotVoiceWhileSettingsAndHistoryAreBlocked() async throws {
+    func testColdShortcutShowsCachedBotVoiceBeforeSettingsOrHistoryFinish() async throws {
         await bots.refresh()
         let cold = AppServices(defaults: defaults, session: transport)
         await cold.connection.finishSavedConnectionVerification()
         XCTAssertEqual(cold.connection.cachedPrimaryVoiceBot?.name, "Prime")
         let previous = try XCTUnwrap(StubBackendURLProtocol.handler)
         let settingsStarted = expectation(description: "Voice settings start")
-        let historyStarted = expectation(description: "Transcript loads independently")
         let (settingsGate, settingsRelease) = AsyncStream<Void>.makeStream()
-        let (historyGate, historyRelease) = AsyncStream<Void>.makeStream()
-        defer {
-            settingsRelease.finish()
-            historyRelease.finish()
-        }
+        defer { settingsRelease.finish() }
         StubBackendURLProtocol.handler = { request in
             switch request.url?.path {
             case "/v1/bots":
@@ -115,8 +111,7 @@ final class SystemIntegrationTests: XCTestCase {
                 settingsStarted.fulfill()
                 for await _ in settingsGate {}
             case "/v1/sessions/primary/messages":
-                historyStarted.fulfill()
-                for await _ in historyGate {}
+                XCTFail("The voice engine owns the initial history request")
             default: break
             }
             return try await previous(request)
@@ -127,7 +122,7 @@ final class SystemIntegrationTests: XCTestCase {
         XCTAssertEqual(cold.navigation.primaryVoice?.botID, "primary")
         let hosted = try showInWindow(voiceRoot(cold), size: CGSize(width: 402, height: 874))
         defer { hosted.window.isHidden = true }
-        await fulfillment(of: [settingsStarted, historyStarted], timeout: 5)
+        await fulfillment(of: [settingsStarted], timeout: 5)
         XCTAssertNil(cold.navigation.route)
         let words = try recognizedText(in: hosted.window)
         XCTAssertTrue(words.contains("Connecting"), words)
@@ -183,9 +178,63 @@ final class SystemIntegrationTests: XCTestCase {
     func testChangingTheSavedCredentialClearsTheCachedVoiceBot() async {
         await bots.refresh()
         XCTAssertEqual(connection.cachedPrimaryVoiceBot?.id, "primary")
-        let settings = BackendSettings(defaults: defaults)
         settings.setToken("replacement", for: connection.baseURL)
         XCTAssertNil(connection.cachedPrimaryVoiceBot)
+    }
+
+    func testVoiceKeepsItsInitialHistoryWhenTheEngineRefreshesTheSnapshot() async throws {
+        let repository = try XCTUnwrap(connection.repository as? RemoteSessionRepository)
+        let voice = repository.makeLiveVoiceSession(sessionID: "primary")
+        defer { voice.dispose() }
+        let previous = try XCTUnwrap(StubBackendURLProtocol.handler)
+        let initial = expectation(description: "Initial voice snapshot fetched")
+        let refresh = expectation(description: "Voice snapshot refreshed")
+        var reads = 0
+        StubBackendURLProtocol.handler = { request in
+            guard request.url?.path == "/v1/sessions/primary/messages" else { return try await previous(request) }
+            XCTAssertEqual(request.url?.query, "turns=32")
+            reads += 1
+            let message = reads == 1 ? "Prior chat" : "Already in the live transcript"
+            (reads == 1 ? initial : refresh).fulfill()
+            let body = """
+            {"messages":[{"seq":1,"role":"user","content":"\(message)","blocks":[],"created_at":"2026-10-20T10:00:00Z"}],"events":[]}
+            """
+            return (200, Data(body.utf8))
+        }
+
+        voice.receive(["type": "state", "value": ["phase": "connecting"]])
+        voice.receive(["type": "request", "operation": "snapshot", "id": "initial"])
+        await fulfillment(of: [initial], timeout: 3)
+        for _ in 0..<50 where voice.initialHistory == nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(voice.initialHistory?.messages?.first?.content, "Prior chat")
+
+        voice.receive(["type": "state", "value": ["phase": "listening"]])
+        voice.receive(["type": "request", "operation": "snapshot", "id": "refresh"])
+        await fulfillment(of: [refresh], timeout: 3)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(voice.initialHistory?.messages?.first?.content, "Prior chat")
+    }
+
+    func testVoiceStartupDistinguishesAMissingConversationFromAnEmptyHistory() async throws {
+        let repository = try XCTUnwrap(connection.repository as? RemoteSessionRepository)
+        let voice = repository.makeLiveVoiceSession(sessionID: "old-primary")
+        defer { voice.dispose() }
+        let previous = try XCTUnwrap(StubBackendURLProtocol.handler)
+        StubBackendURLProtocol.handler = { request in
+            if request.url?.path == "/v1/sessions/old-primary/messages" {
+                return (404, Data(#"{"error":"Conversation not found"}"#.utf8))
+            }
+            return try await previous(request)
+        }
+        voice.receive(["type": "state", "value": ["phase": "connecting"]])
+        voice.receive(["type": "request", "operation": "snapshot", "id": "initial"])
+        for _ in 0..<50 where !voice.missingConversation {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(voice.missingConversation)
+        XCTAssertNil(voice.initialHistory)
     }
 
     private func voiceRoot(_ services: AppServices) -> some View {

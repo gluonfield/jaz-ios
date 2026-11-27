@@ -22,6 +22,8 @@ final class LiveVoiceSession {
     /// `level` also carries the agent's playback; this is the user's voice alone.
     private(set) var microphoneLevel: Double = 0
     private(set) var messages: [LiveVoiceMessage] = []
+    private(set) var initialHistory: LiveVoiceSnapshot.History?
+    private(set) var missingConversation = false
     private(set) var settings: LiveVoiceSettings?
     private(set) var settingsError = ""
     private(set) var settingsBusy = false
@@ -62,6 +64,8 @@ final class LiveVoiceSession {
     func start() {
         guard !disposed, phase != .connecting, phase != .listening else { return }
         endRequested = false
+        initialHistory = nil
+        missingConversation = false
         connectionError = ""
         phase = .connecting
         updateActivity()
@@ -71,7 +75,7 @@ final class LiveVoiceSession {
         startTask?.cancel()
         startTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            async let microphonePermission = AVAudioApplication.requestRecordPermission()
+            let microphonePermission = AVAudioApplication.shared.recordPermission
             do {
                 let currentSettings = try await fetchSettings()
                 guard !Task.isCancelled, !disposed else { return }
@@ -85,7 +89,9 @@ final class LiveVoiceSession {
                 fail(error.localizedDescription)
                 return
             }
-            let permitted = await microphonePermission
+            let permitted = microphonePermission == .undetermined
+                ? await AVAudioApplication.requestRecordPermission()
+                : microphonePermission == .granted
             guard !Task.isCancelled, !disposed else { return }
             guard permitted else {
                 fail("Allow Jaz to use the microphone in iPhone Settings, then try again.")
@@ -351,6 +357,24 @@ final class LiveVoiceSession {
         }
     }
 
+    private func readSnapshot() async throws -> LiveVoiceJSON {
+        let path = "/v1/sessions/\(sessionID)/messages?turns=32"
+        guard phase == .connecting, initialHistory == nil else { return try await client.get(path) }
+        do {
+            let snapshot: LiveVoiceSnapshot = try await client.get(path)
+            try Task.checkCancellation()
+            if phase == .connecting, initialHistory == nil {
+                initialHistory = snapshot.history
+            }
+            return snapshot.wire
+        } catch let error as APIError {
+            if phase == .connecting, !Task.isCancelled, case .http(status: 404, _) = error {
+                missingConversation = true
+            }
+            throw error
+        }
+    }
+
     private func handleRequest(_ message: [String: Any]) {
         guard let id = message["id"] as? String,
               let operation = message["operation"] as? String,
@@ -402,7 +426,7 @@ final class LiveVoiceSession {
                     payload["session_id"] = sessionID
                     result = try await client.post("/v1/voice/connect", body: LiveVoiceJSON.decode(payload))
                 case "snapshot":
-                    result = try await client.get("/v1/sessions/\(sessionID)/messages?turns=32")
+                    result = try await readSnapshot()
                 case "input":
                     _ = try await client.postData("/v1/sessions/\(sessionID)/agent/input", body: LiveVoiceJSON.decode(body))
                     result = .null
