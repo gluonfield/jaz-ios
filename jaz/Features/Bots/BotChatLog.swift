@@ -6,6 +6,8 @@ private let botChatEntryBatch = 8
 struct BotChatWindow: Equatable {
     var firstID: String?
     var hasEarlier = false
+    /// Nothing shows yet because the chat's messages are still on their way.
+    var isOpening = false
 }
 
 /// The chat log: entries in time order, messages on their way among them,
@@ -48,28 +50,35 @@ struct BotChatLogView: View {
         let start = firstShownID.flatMap { id in log.entries.firstIndex { $0.id == id } } ?? max(0, log.entries.count - botChatInitialEntries)
         let shown = log.entries.dropFirst(start)
         let hiddenCount = start
-        let window = BotChatWindow(firstID: shown.first?.id, hasEarlier: hiddenCount > 0 || detail?.hasEarlier == true)
+        let window = BotChatWindow(
+            firstID: shown.first?.id,
+            hasEarlier: hiddenCount > 0 || detail?.hasEarlier == true,
+            isOpening: opening == .loading
+        )
 
         // Render a small recent window on demand. Measured rows keep keyboard
         // and prepend anchoring stable; native lazy estimates did not.
         VStack(alignment: .leading, spacing: 0) {
-            if let detail {
-                if hiddenCount > 0 || detail.hasEarlier {
-                    earlierButton(entries: log.entries, hiddenCount: hiddenCount)
+            // While it loads, the opening outline the chat draws is all of it.
+            if opening != .loading {
+                if let detail {
+                    if hiddenCount > 0 || detail.hasEarlier {
+                        earlierButton(entries: log.entries, hiddenCount: hiddenCount)
+                    }
+                    if let error = sessionStore.historyErrors[bot.id] {
+                        ErrorNotice(message: error)
+                    }
+                } else if let error = sessionStore.detailErrors[bot.id] {
+                    ErrorNotice(message: "Couldn't load this chat", context: error)
                 }
-                if let error = sessionStore.historyErrors[bot.id] {
-                    ErrorNotice(message: error)
+                ForEach(shown) { entry in
+                    BotChatEntryView(entry: entry, bot: bot, onOpenURL: onOpenURL, onOpenFile: onOpenFile, onOpenRoutines: onOpenRoutines)
+                        .arriving(entry, after: openedAt)
+                        .id(entry.id)
+                        .background(BotChatHistoryMarker(anchor: historyAnchor))
                 }
-            } else if let error = sessionStore.detailErrors[bot.id] {
-                ErrorNotice(message: "Couldn't load this chat", context: error)
+                BotChatTail(bot: bot, doing: log.doing, waiting: log.waiting, opening: opening, onStarter: onStarter)
             }
-            ForEach(shown) { entry in
-                BotChatEntryView(entry: entry, bot: bot, onOpenURL: onOpenURL, onOpenFile: onOpenFile, onOpenRoutines: onOpenRoutines)
-                    .arriving(entry, after: openedAt)
-                    .id(entry.id)
-                    .background(BotChatHistoryMarker(anchor: historyAnchor))
-            }
-            BotChatTail(bot: bot, doing: log.doing, waiting: log.waiting, opening: opening, onStarter: onStarter)
         }
         .onChange(of: window, initial: true) { _, window in
             firstShownID = window.firstID
@@ -83,15 +92,26 @@ struct BotChatLogView: View {
         })
     }
 
-    /// How the chat opens, decided in one place: starters sit under the
-    /// hello until the person speaks, and an empty group invites a first
-    /// post.
+    /// How the chat opens, decided in one place: nothing to show while a
+    /// page is on its way is loading, starters sit under the hello until
+    /// the person speaks, and an empty group invites a first post.
     private func opening(hasDetail: Bool, hello: BotChatEntry?, log: BotChatLog) -> BotChatOpening {
+        if log.entries.isEmpty, pageOnItsWay(hasDetail: hasDetail) {
+            return .loading
+        }
         if bot.isGroup {
             return hasDetail && log.entries.isEmpty ? .groupInvite : .none
         }
         guard hello != nil, !log.entries.contains(where: \.isFromUser) else { return .none }
         return .starters
+    }
+
+    /// The first page is on its way until it or its failure arrives; after
+    /// it, so is an earlier page being read.
+    private func pageOnItsWay(hasDetail: Bool) -> Bool {
+        hasDetail
+            ? sessionStore.loadingEarlierMessages.contains(bot.id)
+            : sessionStore.detailErrors[bot.id] == nil
     }
 
     private func earlierButton(entries: [BotChatEntry], hiddenCount: Int) -> some View {
@@ -192,6 +212,8 @@ private struct BotChatStatus {
 /// How a chat that has not really started yet opens.
 enum BotChatOpening {
     case none
+    /// Its messages are still on their way, and nothing else shows yet.
+    case loading
     /// The hello is said and the person has not spoken.
     case starters
     /// A group with nothing in it.

@@ -156,6 +156,11 @@ struct BotChatView: View {
                 }
             }
 
+            if historyWindow.isOpening {
+                ThreadOpeningPlaceholder()
+                    .transition(.threadOpeningPlaceholder)
+            }
+
             TranscriptScrollToBottomButton(visible: !nearBottom) {
                 scrollPolicy.scrollToBottom(
                     position: &scrollPosition,

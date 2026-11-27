@@ -23,6 +23,12 @@ final class BotChatScrollTests: XCTestCase {
     private var replyTexts: [String]?
     private var paged = false
     private var historyRequests: [Int] = []
+    /// Which of the chat's pages wait for `releaseHistory`, and those waiting.
+    private var heldPages: HeldPages?
+    private var heldHistory: [CheckedContinuation<Void, Never>] = []
+    private var historyFails = false
+    /// The latest page holds only private work, as older backends return.
+    private var latestPageIsPrivate = false
 
     override func setUp() async throws {
         let configuration = URLSessionConfiguration.ephemeral
@@ -38,6 +44,15 @@ final class BotChatScrollTests: XCTestCase {
                 let before = query?.first { $0.name == "before_event_seq" }?.value.flatMap(Int.init)
                 if let before {
                     historyRequests.append(before)
+                }
+                if historyFails {
+                    return (503, Data())
+                }
+                if heldPages == (before == nil ? .latest : .earlier) {
+                    await withCheckedContinuation { heldHistory.append($0) }
+                }
+                if latestPageIsPrivate, before == nil {
+                    return (200, Data(privateBotChatPage.utf8))
                 }
                 let eventCount = replyTexts?.count ?? botChatEvents
                 let history = try botChatHistory(count: eventCount, before: before, pageSize: paged ? 14 : nil, replies: replyTexts)
@@ -85,6 +100,7 @@ final class BotChatScrollTests: XCTestCase {
             held.resume()
         }
         heldSends = []
+        releaseHistory()
         streams?.clear()
         window?.isHidden = true
         window?.rootViewController = nil
@@ -503,6 +519,81 @@ final class BotChatScrollTests: XCTestCase {
         XCTAssertEqual(sessions.details[botChatID]?.events.first?.seq, 53)
     }
 
+    func testABotChatStillLoadingShowsTheOpeningOutlineUntilItsMessagesArrive() async throws {
+        try await verifyOpeningOutline()
+    }
+
+    func testAGroupChatStillLoadingShowsTheOpeningOutlineUntilItsMessagesArrive() async throws {
+        isGroup = true
+        try await verifyOpeningOutline()
+    }
+
+    func testAChatReadingBackPastPrivateWorkKeepsTheOpeningOutline() async throws {
+        latestPageIsPrivate = true
+        heldPages = .earlier
+        let (window, host) = try await show(NavigationStack {
+            BotChatView(botID: botChatID)
+        })
+
+        let outlined = await layoutSettles(host.view) {
+            sessions.loadingEarlierMessages.contains(botChatID) && window.showsOpeningOutline
+        }
+        XCTAssertTrue(outlined, "A first page with nothing to show must keep the outline while earlier pages load")
+
+        heldPages = nil
+        releaseHistory()
+        let opened = await layoutSettles(host.view) {
+            !window.showsOpeningOutline && window.showsBotPost("Update 80.")
+        }
+        XCTAssertTrue(opened, "The earlier page's messages must replace the outline")
+    }
+
+    func testAChatThatFailsToLoadDropsTheOpeningOutline() async throws {
+        historyFails = true
+        let (window, host) = try await show(NavigationStack {
+            BotChatView(botID: botChatID)
+        })
+
+        let failed = await layoutSettles(host.view) {
+            sessions.detailErrors[botChatID] != nil
+        }
+        XCTAssertTrue(failed)
+        // Longer than the outline waits before it shows.
+        try await Task.sleep(for: .milliseconds(500))
+        host.view.layoutIfNeeded()
+        XCTAssertFalse(window.showsOpeningOutline, "Nothing is on its way once the load has failed")
+    }
+
+    /// Opens the chat with its first page held back, then lets it arrive.
+    private func verifyOpeningOutline() async throws {
+        heldPages = .latest
+        let (window, host) = try await show(NavigationStack {
+            BotChatView(botID: botChatID)
+        })
+
+        let outlined = await layoutSettles(host.view) {
+            window.showsOpeningOutline
+        }
+        XCTAssertTrue(outlined, "A chat whose messages have not arrived must show the opening outline")
+        XCTAssertNil(sessions.details[botChatID])
+
+        heldPages = nil
+        releaseHistory()
+        let opened = await layoutSettles(host.view) {
+            !window.showsOpeningOutline &&
+                window.showsBotPost("Update 80.") &&
+                host.view.transcriptScrollView?.isAtBottom == true
+        }
+        XCTAssertTrue(opened, "The messages must replace the outline and settle above the composer")
+    }
+
+    private func releaseHistory() {
+        for held in heldHistory {
+            held.resume()
+        }
+        heldHistory = []
+    }
+
     func testScrollToBottomArrowAppearsPastThresholdAndHidesAtBottom() async throws {
         botChatEvents = 40
         let (window, host) = try await show(NavigationStack {
@@ -596,6 +687,18 @@ private let botChatBot = Bot(
 
 private let botChatID = "bot-1"
 
+private enum HeldPages {
+    case latest
+    case earlier
+}
+
+/// A latest page with nothing a person sees, and more before it.
+private let privateBotChatPage = """
+{"session":{"id":"\(botChatID)","slug":"planner","title":"Planner","status":"idle","runtime":"acp","source_type":"bot","created_at":"2026-10-18T08:00:00Z","updated_at":"2026-10-18T10:00:00Z","last_attention_at":"2026-10-18T10:00:00Z"},
+ "messages":[],"events":[],"latest_event_seq":80,
+ "history_revision":7,"has_earlier":true,"before_event_seq":81,"before_message_seq":0}
+"""
+
 /// Pushes a bot's chat as the app's navigation does.
 @MainActor
 private final class BotChatStack: ObservableObject {
@@ -664,14 +767,25 @@ private extension UIView {
     }
 }
 
+private extension UIWindow {
+    /// The opening outline's first question bubble is drawn and has faded in.
+    var showsOpeningOutline: Bool {
+        layer.hasVisibleLayer(sized: CGSize(width: 210, height: 40), in: layer)
+    }
+
+    func showsBotPost(_ prefix: String) -> Bool {
+        descendants(of: UITextView.self).contains { $0.attributedText.string.hasPrefix(prefix) }
+    }
+}
+
 private extension CALayer {
-    func hasVisibleLayer(sized target: CGSize, centeredNear center: CGPoint, in root: CALayer) -> Bool {
+    func hasVisibleLayer(sized target: CGSize, centeredNear center: CGPoint? = nil, in root: CALayer) -> Bool {
         guard !isHidden, opacity > 0.5 else { return false }
         let frame = convert(bounds, to: root)
+        let centered = center.map { abs(frame.midX - $0.x) <= 4 && abs(frame.midY - $0.y) <= 4 } ?? true
         if abs(frame.width - target.width) <= 2,
            abs(frame.height - target.height) <= 2,
-           abs(frame.midX - center.x) <= 4,
-           abs(frame.midY - center.y) <= 4 {
+           centered {
             return true
         }
         for child in sublayers ?? [] {
