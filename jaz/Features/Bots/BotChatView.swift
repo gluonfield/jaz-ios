@@ -156,6 +156,9 @@ struct BotChatView: View {
                     .padding(.bottom, 16)
                     .frame(minHeight: historyWindow.hasEarlier ? viewport.size.height : nil, alignment: .bottom)
                 }
+                // Messages pass under the title as they do in a thread, with
+                // no system blur drawn over them.
+                .scrollEdgeEffectHidden(true, for: .top)
             }
 
             if historyWindow.isOpening {
