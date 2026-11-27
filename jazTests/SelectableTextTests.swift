@@ -51,4 +51,46 @@ final class SelectableTextTests: XCTestCase {
         XCTAssertNil(rendered.attribute(.underlineStyle, at: name.location - 2, effectiveRange: nil))
         XCTAssertEqual(SelectableTextRendering.plainText(rendered), "Open deck.pdf now")
     }
+
+    /// A web link's favicon alone left its words looking like body text.
+    /// Every link's label is underlined in a softer ink than its words, in
+    /// both appearances; the icon, the words around it and a bot mention,
+    /// which reads as a name, stay plain.
+    func testEveryLinkLabelIsUnderlinedInSoftInk() throws {
+        let source = "Read [the docs](https://example.com/docs), mail [us](mailto:hi@example.com) or ask [@Helper](bot:helper) now"
+        let styled = MentionText.attributed(source, fontSize: 16)
+
+        for style in [UIUserInterfaceStyle.light, .dark] {
+            let traits = UITraitCollection(userInterfaceStyle: style)
+            let rendered = SelectableTextRendering.attributedString(
+                styled,
+                lineSpacing: 4,
+                alignment: .leading,
+                traits: traits
+            ) { _ in }
+            let text = rendered.string as NSString
+            let underline = UIColor(JazTheme.ink3).resolvedColor(with: traits)
+
+            for label in ["the docs", "us"] {
+                let range = text.range(of: label)
+                var underlined = NSRange()
+                let lineStyle = rendered.attribute(.underlineStyle, at: range.location, effectiveRange: &underlined)
+                XCTAssertEqual(lineStyle as? Int, NSUnderlineStyle.single.rawValue, label)
+                XCTAssertEqual(NSIntersectionRange(underlined, range), range, label)
+                XCTAssertEqual(rendered.attribute(.underlineColor, at: range.location, effectiveRange: nil) as? UIColor, underline, label)
+                let ink = rendered.attribute(.foregroundColor, at: range.location, effectiveRange: nil) as? UIColor
+                XCTAssertEqual(ink, UIColor(JazTheme.primary).resolvedColor(with: traits), label)
+                XCTAssertNotEqual(ink, underline, label)
+            }
+
+            let docs = text.range(of: "the docs")
+            XCTAssertNil(rendered.attribute(.underlineStyle, at: docs.location - 1, effectiveRange: nil), "The gap took the underline")
+            XCTAssertNil(rendered.attribute(.underlineStyle, at: docs.location - 2, effectiveRange: nil), "The favicon took the underline")
+            for plain in ["Read", ", mail", "@Helper", " now"] {
+                let range = text.range(of: plain)
+                XCTAssertNotEqual(range.location, NSNotFound, plain)
+                XCTAssertNil(rendered.attribute(.underlineStyle, at: range.location, effectiveRange: nil), plain)
+            }
+        }
+    }
 }

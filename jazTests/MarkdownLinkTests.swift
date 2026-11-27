@@ -18,7 +18,10 @@ final class MarkdownLinkTests: XCTestCase {
         let italic = try XCTUnwrap(label.range(of: "italic"))
         XCTAssertEqual(label[bold].font, JazFont.ui(16, weight: .semibold))
         XCTAssertEqual(label[italic].font, JazFont.ui(16).italic())
-        XCTAssertTrue(label.runs.allSatisfy { $0.underlineStyle == nil })
+        let underline = Text.LineStyle(pattern: .solid, color: JazTheme.ink3)
+        XCTAssertTrue(label.runs.allSatisfy { $0.underlineStyle == underline })
+        let plain = segments.filter { $0.url == nil }
+        XCTAssertTrue(plain.allSatisfy { $0.text.runs.allSatisfy { $0.underlineStyle == nil } })
     }
 
     func testAdjacentLinksToSameURLKeepSeparateFavicons() throws {

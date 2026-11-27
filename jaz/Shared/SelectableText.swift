@@ -185,13 +185,9 @@ enum SelectableTextRendering {
         for segment in MarkdownLinkSegment.parse(text) {
             let linkIcon = segment.url.flatMap(LinkIcon.init)
             for (index, run) in segment.text.runs.enumerated() {
-                var runAttributes = attributes(of: run, paragraph: paragraph, traits: traits)
+                let runAttributes = attributes(of: run, paragraph: paragraph, traits: traits)
                 if index == 0, let url = segment.url, let linkIcon {
                     result.append(icon(linkIcon, for: url, attributes: runAttributes, traits: traits, missingFavicon: missingFavicon))
-                }
-                if linkIcon?.underlinesLabel == true {
-                    runAttributes[.underlineStyle] = NSUnderlineStyle.single.rawValue
-                    runAttributes[.underlineColor] = resolved(LinkIconStyle.fileUnderline, traits)
                 }
                 result.append(NSAttributedString(string: String(segment.text[run.range].characters), attributes: runAttributes))
             }
@@ -215,8 +211,11 @@ enum SelectableTextRendering {
         if run.swiftUI.strikethroughStyle != nil {
             attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
         }
-        if run.swiftUI.underlineStyle != nil {
-            attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue
+        if let underline = run.uiKit.underlineStyle {
+            attributes[.underlineStyle] = underline.rawValue
+        }
+        if let underlineColor = run.uiKit.underlineColor {
+            attributes[.underlineColor] = underlineColor.resolvedColor(with: traits)
         }
         if let link = run.link {
             attributes[.link] = link
@@ -263,6 +262,9 @@ enum SelectableTextRendering {
         icon.append(NSAttributedString(attachment: gap))
         var iconAttributes = attributes
         iconAttributes[.backgroundColor] = nil
+        // The underline belongs to the label, not the picture or its gap.
+        iconAttributes[.underlineStyle] = nil
+        iconAttributes[.underlineColor] = nil
         // Linked attachments make UIKit throw while lifting a link or text selection.
         iconAttributes[.link] = nil
         iconAttributes[linkIconKey] = true

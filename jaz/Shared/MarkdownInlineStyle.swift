@@ -3,6 +3,12 @@ import UIKit
 
 enum MarkdownInlineStyle {
     private static let linkDetector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+    /// The underline, not the colour, marks a link, as on desktop: the
+    /// primary colour is the ink colour. A softer ink keeps it below the label.
+    private static let linkUnderline = JazTheme.ink3
+    /// The same colour for UIKit, kept as one instance so identical text
+    /// compares equal and a selection survives an unchanged redraw.
+    private static let uiLinkUnderline = UIColor(linkUnderline)
 
     static func attributedString(
         _ source: String,
@@ -18,7 +24,6 @@ enum MarkdownInlineStyle {
             let links = attributed.runs.compactMap { run in run.link.map { (run.range, $0) } }
             for (range, url) in links where url.relativeString.hasPrefix("#") {
                 attributed[range].link = URL(string: url.relativeString)
-                attributed[range].underlineStyle = .single
             }
         }
         return attributed
@@ -132,7 +137,14 @@ enum MarkdownInlineStyle {
 
             attributed[run.range].font = font
             attributed[run.range].uiKit.font = uiFont
-            attributed[run.range].foregroundColor = run.link == nil ? foreground : JazTheme.primary
+            if run.link == nil {
+                attributed[run.range].foregroundColor = foreground
+            } else {
+                attributed[run.range].foregroundColor = JazTheme.primary
+                attributed[run.range].underlineStyle = Text.LineStyle(pattern: .solid, color: linkUnderline)
+                attributed[run.range].uiKit.underlineStyle = .single
+                attributed[run.range].uiKit.underlineColor = uiLinkUnderline
+            }
 
             if isCode {
                 attributed[run.range].backgroundColor = JazTheme.surface2

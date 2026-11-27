@@ -41,11 +41,6 @@ enum LinkIcon: Equatable {
             return nil
         }
     }
-
-    /// A file has no favicon to say it is a link, so its name is underlined.
-    var underlinesLabel: Bool {
-        self != .site
-    }
 }
 
 /// The icon before a web link or file reference, drawn alike by the flow
@@ -60,7 +55,6 @@ enum LinkIconStyle {
     static let cornerRadius: CGFloat = 2
     static let borderOpacity: Double = 0.1
     static let fileOpacity: Double = 0.66
-    static let fileUnderline = JazTheme.ink3
 }
 
 /// The red tag reading PDF that marks a link to a PDF, as mail and file
@@ -125,9 +119,6 @@ struct MarkdownLinkText: View {
     private var label: AttributedString {
         var label = text
         label.link = nil
-        if icon?.underlinesLabel == true {
-            label.underlineStyle = Text.LineStyle(pattern: .solid, color: LinkIconStyle.fileUnderline)
-        }
         return label
     }
 }
