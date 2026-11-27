@@ -94,19 +94,9 @@ final class ComposerDictation {
     // Created per recording: SwiftUI re-runs a @State initializer on every parent render.
     @ObservationIgnored private let idleTimerGuard: IdleTimerGuard
     @ObservationIgnored private let notificationCenter: NotificationCenter
-    @ObservationIgnored private let makeEngine: @MainActor () -> any ComposerDictationEngine
     @ObservationIgnored private let backgroundTaskHandler: ComposerDictationBackgroundTaskHandler
-
-    @ObservationIgnored private var idleTimerLease: IdleTimerGuard.Lease?
-    @ObservationIgnored private var interruptionObserver: NSObjectProtocol?
-    @ObservationIgnored private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
-    @ObservationIgnored private var activeEngine: (any ComposerDictationEngine)?
-    @ObservationIgnored private var activeRunID: UUID?
-    @ObservationIgnored private var userCancelled = false
-    @ObservationIgnored private var transcriptBuffer = ComposerDictationTranscriptBuffer()
-    @ObservationIgnored private var captureError: String?
-    @ObservationIgnored private var run: Task<Void, Never>?
-    @ObservationIgnored private var finalizeTask: Task<Void, Never>?
+    @ObservationIgnored private let makeEngine: @MainActor () -> any ComposerDictationEngine
+    @ObservationIgnored private var activeRun: ActiveRun?
 
     init(
         idleTimerGuard: IdleTimerGuard? = nil,
@@ -121,13 +111,7 @@ final class ComposerDictation {
     }
 
     isolated deinit {
-        run?.cancel()
-        finalizeTask?.cancel()
-        removeInterruptionObserver()
-        activeEngine?.stopCapture()
-        endBackgroundTask()
-        idleTimerLease?.invalidate()
-        idleTimerLease = nil
+        activeRun?.tearDown(cancelEngine: true)
     }
 
     static func inserting(_ transcript: String, into text: String) -> String {
@@ -141,26 +125,19 @@ final class ComposerDictation {
 
     func start(onComplete: @escaping @MainActor (String) -> Void) {
         guard phase == nil else { return }
-        let runID = UUID()
-        let engine = makeEngine()
-        activeRunID = runID
-        activeEngine = engine
-        userCancelled = false
-        transcriptBuffer = ComposerDictationTranscriptBuffer()
-        captureError = nil
         phase = .starting
         level = 0
         error = nil
-        idleTimerLease = idleTimerGuard.acquire()
-        installInterruptionObserver(for: runID)
-        run = Task { @MainActor [weak self] in
-            await Self.runSession(
-                owner: { [weak self] in self },
-                runID: runID,
-                engine: engine,
-                onComplete: onComplete
-            )
-        }
+        let run = ActiveRun(
+            owner: self,
+            engine: makeEngine(),
+            idleTimerLease: idleTimerGuard.acquire(),
+            notificationCenter: notificationCenter,
+            backgroundTaskHandler: backgroundTaskHandler,
+            onComplete: onComplete
+        )
+        activeRun = run
+        run.start()
     }
 
     /// Stops listening and transcribes what was said; before recording there is nothing to keep.
@@ -168,7 +145,7 @@ final class ComposerDictation {
     func finish() {
         switch phase {
         case .recording:
-            beginFinalizing()
+            activeRun?.finish()
         case .transcribing, nil:
             return
         case .starting, .downloading:
@@ -178,75 +155,168 @@ final class ComposerDictation {
 
     func cancel() {
         guard phase != nil else { return }
-        userCancelled = true
-        let engineToCancel = activeEngine
-        reset()
-        guard let engineToCancel else { return }
-        Task { @MainActor in
-            await engineToCancel.cancel()
-        }
-    }
-
-    private func beginFinalizing() {
-        guard phase == .recording, let engine = activeEngine, let runID = activeRunID else {
-            cancel()
-            return
-        }
-        phase = .transcribing
+        let cancelled = activeRun
+        activeRun = nil
+        phase = nil
         level = 0
-        beginBackgroundTask(for: runID)
-        engine.stopCapture()
-        finalizeTask?.cancel()
-        finalizeTask = Task { @MainActor [weak self] in
-            do {
-                try await engine.finalize()
-            } catch {
-                guard let self, !Task.isCancelled, self.activeRunID == runID else { return }
-                self.captureError = self.captureError ?? error.localizedDescription
-                await engine.cancel()
-            }
+        cancelled?.tearDown(cancelEngine: true)
+    }
+
+    fileprivate func isCurrent(_ run: ActiveRun) -> Bool {
+        activeRun === run
+    }
+
+    fileprivate func updatePhase(_ next: Phase, from run: ActiveRun) {
+        guard activeRun === run else { return }
+        phase = next
+        if next != .recording {
+            level = 0
         }
     }
 
-    private func enterRecording(for runID: UUID) -> Bool {
-        guard activeRunID == runID else { return false }
+    fileprivate func enterRecording(from run: ActiveRun) -> Bool {
+        guard activeRun === run else { return false }
         phase = .recording
         return true
     }
 
-    private func completeRun(for runID: UUID, error: Error?, onComplete: (String) -> Void) {
-        guard !userCancelled, activeRunID == runID else { return }
-        let preserved = transcriptBuffer.resolvedText
-        let failureMessage = captureError ?? error?.localizedDescription
-        reset()
+    fileprivate func updateLevel(_ value: Double, from run: ActiveRun) {
+        guard activeRun === run, phase == .recording else { return }
+        level = value
+    }
+
+    fileprivate func complete(
+        _ run: ActiveRun,
+        preserved: String,
+        failureMessage: String?,
+        onComplete: @MainActor (String) -> Void
+    ) {
+        guard activeRun === run else { return }
+        activeRun = nil
+        phase = nil
+        level = 0
+        run.tearDown(cancelEngine: false)
         if preserved.trimmed.isEmpty {
-            self.error = failureMessage ?? "No speech was detected. Try again."
+            error = failureMessage ?? "No speech was detected. Try again."
         } else {
-            self.error = nil
+            error = nil
             onComplete(preserved)
         }
     }
+}
 
-    private static func runSession(
-        owner: @escaping @MainActor () -> ComposerDictation?,
-        runID: UUID,
+/// Owns all transient resources for one dictation attempt. Keeping a weak reference
+/// back to `ComposerDictation` ensures dropping the controller cancels and releases
+/// the idle timer immediately instead of retaining across async suspension points.
+@MainActor
+private final class ActiveRun {
+    private weak var owner: ComposerDictation?
+    private let engine: any ComposerDictationEngine
+    private let notificationCenter: NotificationCenter
+    private let backgroundTaskHandler: ComposerDictationBackgroundTaskHandler
+    private let onComplete: @MainActor (String) -> Void
+
+    private var idleTimerLease: IdleTimerGuard.Lease?
+    private var interruptionObserver: NSObjectProtocol?
+    private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
+    private var transcriptBuffer = ComposerDictationTranscriptBuffer()
+    private var captureError: String?
+    private var runTask: Task<Void, Never>?
+    private var finalizeTask: Task<Void, Never>?
+    private var tornDown = false
+
+    init(
+        owner: ComposerDictation,
         engine: any ComposerDictationEngine,
+        idleTimerLease: IdleTimerGuard.Lease,
+        notificationCenter: NotificationCenter,
+        backgroundTaskHandler: ComposerDictationBackgroundTaskHandler,
         onComplete: @escaping @MainActor (String) -> Void
-    ) async {
+    ) {
+        self.owner = owner
+        self.engine = engine
+        self.idleTimerLease = idleTimerLease
+        self.notificationCenter = notificationCenter
+        self.backgroundTaskHandler = backgroundTaskHandler
+        self.onComplete = onComplete
+    }
+
+    isolated deinit {
+        tearDown(cancelEngine: false)
+    }
+
+    func start() {
+        interruptionObserver = notificationCenter.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] notification in
+            let typeRaw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+            dispatchOnMainActor { [weak self] in
+                self?.handleAudioInterruption(typeRawValue: typeRaw)
+            }
+        }
+        runTask = Task { @MainActor [weak self] in
+            await self?.drive()
+        }
+    }
+
+    func finish() {
+        guard !tornDown, let owner, owner.isCurrent(self), owner.phase == .recording else { return }
+        owner.updatePhase(.transcribing, from: self)
+        beginBackgroundTask()
+        engine.stopCapture()
+        finalizeTask?.cancel()
+        finalizeTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                try await engine.finalize()
+            } catch {
+                guard !Task.isCancelled, !tornDown else { return }
+                captureError = captureError ?? error.localizedDescription
+                await engine.cancel()
+            }
+        }
+    }
+
+    func tearDown(cancelEngine: Bool) {
+        guard !tornDown else { return }
+        tornDown = true
+        runTask?.cancel()
+        runTask = nil
+        finalizeTask?.cancel()
+        finalizeTask = nil
+        if let interruptionObserver {
+            notificationCenter.removeObserver(interruptionObserver)
+            self.interruptionObserver = nil
+        }
+        engine.stopCapture()
+        endBackgroundTask()
+        idleTimerLease?.invalidate()
+        idleTimerLease = nil
+        if cancelEngine {
+            let engine = self.engine
+            Task { @MainActor in
+                await engine.cancel()
+            }
+        }
+    }
+
+    private func drive() async {
         do {
-            let stream = try await engine.prepare { nextPhase in
-                guard let dictation = owner(), dictation.activeRunID == runID else { return }
-                dictation.phase = nextPhase
+            let stream = try await engine.prepare { [weak self] nextPhase in
+                guard let self, !tornDown else { return }
+                owner?.updatePhase(nextPhase, from: self)
             }
             try Task.checkCancellation()
-            guard owner()?.activeRunID == runID else {
+            guard !tornDown, owner?.isCurrent(self) == true else {
                 await engine.cancel()
                 return
             }
-            let collector = Task { @MainActor in
+            let collector = Task { @MainActor [weak self] in
                 for try await fragment in stream {
-                    guard let dictation = owner(), dictation.activeRunID == runID else { break }
-                    dictation.transcriptBuffer.append(fragment)
+                    guard let self, !tornDown else { break }
+                    transcriptBuffer.append(fragment)
                 }
             }
             defer {
@@ -254,87 +324,66 @@ final class ComposerDictation {
             }
             do {
                 try await engine.startCapture(
-                    onLevel: { level in
-                        guard let dictation = owner(), dictation.activeRunID == runID, dictation.phase == .recording else { return }
-                        dictation.level = level
+                    onLevel: { [weak self] level in
+                        guard let self, !tornDown else { return }
+                        owner?.updateLevel(level, from: self)
                     },
-                    onCaptureInterrupted: { failure in
-                        guard let dictation = owner(), dictation.activeRunID == runID, dictation.phase == .recording else { return }
+                    onCaptureInterrupted: { [weak self] failure in
+                        guard let self, !tornDown else { return }
                         if let failure {
-                            dictation.captureError = dictation.captureError ?? failure.localizedDescription
+                            captureError = captureError ?? failure.localizedDescription
                         }
-                        dictation.finish()
+                        finish()
                     }
                 )
-                guard !Task.isCancelled, owner()?.enterRecording(for: runID) == true else {
+                guard !Task.isCancelled, !tornDown, owner?.enterRecording(from: self) == true else {
                     throw CancellationError()
                 }
                 try await collector.value
             } catch {
-                if owner()?.activeRunID == runID || owner() == nil {
+                if !tornDown {
                     await engine.cancel()
                 }
                 throw error
             }
-            guard !Task.isCancelled else { return }
-            owner()?.completeRun(for: runID, error: nil, onComplete: onComplete)
+            deliverCompletion(error: nil)
         } catch {
-            guard !Task.isCancelled else { return }
-            owner()?.completeRun(for: runID, error: error, onComplete: onComplete)
+            deliverCompletion(error: error)
         }
     }
 
-    private func installInterruptionObserver(for runID: UUID) {
-        removeInterruptionObserver()
-        interruptionObserver = notificationCenter.addObserver(
-            forName: AVAudioSession.interruptionNotification,
-            object: nil,
-            queue: nil
-        ) { [weak self] notification in
-            let typeRaw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
-            if Thread.isMainThread {
-                MainActor.assumeIsolated {
-                    self?.handleAudioInterruption(typeRawValue: typeRaw, runID: runID)
-                }
-            } else {
-                Task { @MainActor [weak self] in
-                    self?.handleAudioInterruption(typeRawValue: typeRaw, runID: runID)
-                }
-            }
-        }
+    private func deliverCompletion(error: Error?) {
+        guard !Task.isCancelled, !tornDown, let owner else { return }
+        owner.complete(
+            self,
+            preserved: transcriptBuffer.resolvedText,
+            failureMessage: captureError ?? error?.localizedDescription,
+            onComplete: onComplete
+        )
     }
 
-    private func removeInterruptionObserver() {
-        if let interruptionObserver {
-            notificationCenter.removeObserver(interruptionObserver)
-            self.interruptionObserver = nil
-        }
-    }
-
-    private func handleAudioInterruption(typeRawValue: UInt?, runID: UUID) {
-        guard activeRunID == runID,
-              phase == .recording,
+    private func handleAudioInterruption(typeRawValue: UInt?) {
+        guard !tornDown,
+              owner?.phase == .recording,
               let typeRawValue,
               AVAudioSession.InterruptionType(rawValue: typeRawValue) == .began
         else { return }
         finish()
     }
 
-    private func beginBackgroundTask(for runID: UUID) {
+    private func beginBackgroundTask() {
         guard backgroundTaskID == .invalid else { return }
         backgroundTaskID = backgroundTaskHandler.begin("ComposerDictationFinalize") { [weak self] in
-            guard let self, self.activeRunID == runID else { return }
-            self.handleBackgroundTaskExpiration(for: runID)
+            self?.handleBackgroundTaskExpiration()
         }
     }
 
-    private func handleBackgroundTaskExpiration(for runID: UUID) {
-        guard activeRunID == runID else { return }
-        let engine = activeEngine
+    private func handleBackgroundTaskExpiration() {
+        guard !tornDown else { return }
         finalizeTask?.cancel()
         finalizeTask = nil
         endBackgroundTask()
-        guard let engine else { return }
+        let engine = self.engine
         Task { @MainActor in
             await engine.cancel()
         }
@@ -345,24 +394,6 @@ final class ComposerDictation {
         let identifier = backgroundTaskID
         backgroundTaskID = .invalid
         backgroundTaskHandler.end(identifier)
-    }
-
-    private func reset() {
-        activeRunID = nil
-        run?.cancel()
-        run = nil
-        finalizeTask?.cancel()
-        finalizeTask = nil
-        removeInterruptionObserver()
-        activeEngine?.stopCapture()
-        activeEngine = nil
-        endBackgroundTask()
-        idleTimerLease?.invalidate()
-        idleTimerLease = nil
-        transcriptBuffer = ComposerDictationTranscriptBuffer()
-        captureError = nil
-        phase = nil
-        level = 0
     }
 }
 
@@ -441,7 +472,6 @@ private final class SpeechComposerDictationEngine: ComposerDictationEngine {
         try session.setActive(true)
         audioSessionActive = true
         let engine = AVAudioEngine()
-        self.engine = engine
         let node = engine.inputNode
         let source = node.outputFormat(forBus: 0)
         guard source.sampleRate > 0, source.channelCount > 0,
@@ -464,6 +494,7 @@ private final class SpeechComposerDictationEngine: ComposerDictationEngine {
             }
         }
         node.installTap(onBus: 0, bufferSize: 4096, format: source, block: tap)
+        self.engine = engine
         engine.prepare()
         try engine.start()
         configurationObserver = NotificationCenter.default.addObserver(
@@ -471,14 +502,9 @@ private final class SpeechComposerDictationEngine: ComposerDictationEngine {
             object: engine,
             queue: nil
         ) { [weak self] _ in
-            if Thread.isMainThread {
-                MainActor.assumeIsolated {
-                    self?.handleConfigurationChange(onCaptureInterrupted: onCaptureInterrupted)
-                }
-            } else {
-                Task { @MainActor [weak self] in
-                    self?.handleConfigurationChange(onCaptureInterrupted: onCaptureInterrupted)
-                }
+            dispatchOnMainActor { [weak self] in
+                guard let self, let engine = self.engine, !engine.isRunning else { return }
+                onCaptureInterrupted(nil)
             }
         }
     }
@@ -511,10 +537,16 @@ private final class SpeechComposerDictationEngine: ComposerDictationEngine {
         analyzer = nil
         transcriber = nil
     }
+}
 
-    private func handleConfigurationChange(onCaptureInterrupted: @escaping @MainActor (Error?) -> Void) {
-        guard let engine, !engine.isRunning else { return }
-        onCaptureInterrupted(nil)
+/// Runs synchronously on MainActor when already on the main thread, otherwise hops safely.
+private nonisolated func dispatchOnMainActor(_ work: @escaping @MainActor @Sendable () -> Void) {
+    if Thread.isMainThread {
+        MainActor.assumeIsolated(work)
+    } else {
+        Task { @MainActor in
+            work()
+        }
     }
 }
 

@@ -10,7 +10,9 @@ final class LiveVoiceSession {
         case off, connecting, listening, ending, error
     }
 
-    private(set) var phase: Phase = .off
+    private(set) var phase: Phase = .off {
+        didSet { syncIdleTimer() }
+    }
     private(set) var muted = false
     private(set) var speakerMuted = false
     private(set) var working = false
@@ -49,11 +51,6 @@ final class LiveVoiceSession {
         self.sessionID = sessionID
         self.idleTimerGuard = idleTimerGuard ?? .shared
         outbox = LiveVoiceTranscriptOutbox.shared(client: client, sessionID: sessionID)
-    }
-
-    isolated deinit {
-        idleTimerLease?.invalidate()
-        idleTimerLease = nil
     }
 
     func start() {
@@ -101,7 +98,6 @@ final class LiveVoiceSession {
         wantsStart = false
         startTask?.cancel()
         phase = .ending
-        syncIdleTimer()
         activity.end()
         outbox.flushPending()
         muted = true
@@ -115,7 +111,6 @@ final class LiveVoiceSession {
     func dispose() {
         guard !disposed else { return }
         disposed = true
-        syncIdleTimer()
         activity.end()
         wantsStart = false
         startTask?.cancel()
@@ -280,7 +275,6 @@ final class LiveVoiceSession {
         cancelSubscriptions()
         transportStarted = false
         phase = .error
-        syncIdleTimer()
         activity.end()
         outbox.flushPending()
         connectionError = message
@@ -333,7 +327,6 @@ final class LiveVoiceSession {
     }
 
     private func updateActivity() {
-        syncIdleTimer()
         activity.update(sessionID: sessionID, phase: phase, muted: muted, working: working)
     }
 
