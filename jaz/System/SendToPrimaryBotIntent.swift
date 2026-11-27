@@ -33,7 +33,7 @@ struct SendToPrimaryBotIntent: AppIntent {
         guard !text.isEmpty else { throw ShortcutBotError.emptyMessage }
         let selection = try await $bot.shortcutBot(in: connection)
         let destination = try await connection.resolveShortcutBot(selection)
-        try await destination.send(text, using: connection)
+        try await connection.sendShortcutMessage(text, to: destination)
         return .result(dialog: "Sent to \(destination.name).")
     }
 }

@@ -22,16 +22,6 @@ nonisolated struct BotEntity: AppEntity {
             image: icon ?? .init(systemName: "person.crop.circle")
         )
     }
-
-    static func identifier(scope: UUID, botID: String) -> String {
-        "\(scope.uuidString):\(botID)"
-    }
-
-    static func scope(for id: String) -> UUID? {
-        let components = id.split(separator: ":", maxSplits: 1)
-        guard components.count == 2 else { return nil }
-        return UUID(uuidString: String(components[0]))
-    }
 }
 
 struct BotEntityQuery: EntityStringQuery {
@@ -50,7 +40,7 @@ struct BotEntityQuery: EntityStringQuery {
         return identifiers.compactMap { id in
             if let entity = byID[id] { return entity }
             // Keep a saved selection explicit if the bot or its account was removed.
-            guard BotEntity.scope(for: id) != nil else { return nil }
+            guard ShortcutBotID(id) != nil else { return nil }
             return BotEntity(id: id, name: String(localized: "Unavailable Bot"))
         }
     }
@@ -63,9 +53,10 @@ struct BotEntityQuery: EntityStringQuery {
     @MainActor
     func entities(matching string: String) async throws -> [BotEntity] {
         let entities = try await suggestedEntities()
-        guard !string.trimmed.isEmpty else { return entities }
+        let term = string.trimmed
+        guard !term.isEmpty else { return entities }
         return entities.filter {
-            $0.name.localizedStandardContains(string) || $0.workspace?.localizedStandardContains(string) == true
+            $0.name.localizedStandardContains(term) || $0.workspace?.localizedStandardContains(term) == true
         }
     }
 }

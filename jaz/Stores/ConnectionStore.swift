@@ -151,12 +151,22 @@ final class ConnectionStore {
 
     var shortcutBotCache: ShortcutBotCache { settings.shortcutBotCache }
 
-    func shortcutRepository(for endpoint: SavedEndpoint) -> (any SessionRepository)? {
-        if endpoint.url == baseURL, let repository { return repository }
-        let token = settings.token(for: endpoint.url)
-        guard !token.isEmpty, BackendSettings.isSecureConnection(endpoint.url) else { return nil }
+    var connectionRevision: UUID { operationID }
+
+    /// An empty credential denotes a verified anonymous Local connection.
+    func shortcutCredential(for endpoint: SavedEndpoint) -> String? {
+        guard BackendSettings.isSecureConnection(endpoint.url) else { return nil }
+        let credential = settings.token(for: endpoint.url)
+        if !credential.isEmpty { return credential }
+        guard endpoint.mode == .local else { return nil }
+        let active = baseURL == endpoint.url && mode == .local && repository != nil
+        return active || shortcutBotCache[endpoint.url]?.isAnonymous == true ? "" : nil
+    }
+
+    func shortcutRepository(for endpoint: SavedEndpoint, credential: String, forCatalog: Bool) -> any SessionRepository {
+        if !forCatalog, endpoint.url == baseURL, endpoint.mode == mode, let repository { return repository }
         return makeRepository(
-            baseURL: endpoint.url, token: token, mode: endpoint.mode, resourceTicket: nil, timeoutSeconds: 5
+            baseURL: endpoint.url, token: credential, mode: endpoint.mode, resourceTicket: nil, timeoutSeconds: 5
         )
     }
 
@@ -499,7 +509,9 @@ final class ConnectionStore {
         let existingLabel = settings.endpoint(for: target)?.label.trimmed.nilIfEmpty
         let resolvedLabel = label?.trimmed.nilIfEmpty ?? existingLabel ?? orgName
 
-        settings.setToken(token.isEmpty ? nil : token, for: target)
+        if !token.isEmpty || settings.hasToken(for: target) {
+            settings.setToken(token.isEmpty ? nil : token, for: target)
+        }
         settings.setBaseURL(target)
         settings.upsertEndpoint(
             url: target,

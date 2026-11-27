@@ -26,9 +26,11 @@ struct StartDictationIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
+        guard navigation.shortcutDictation == nil else { throw ShortcutBotError.dictationAlreadyOpen }
         let selection = try await $bot.shortcutBot(in: connection)
         let destination = try await connection.resolveShortcutBot(selection)
         try Task.checkCancellation()
+        guard navigation.shortcutDictation == nil else { throw ShortcutBotError.dictationAlreadyOpen }
         navigation.shortcutDictation = destination
         return .result()
     }

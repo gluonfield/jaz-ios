@@ -250,7 +250,14 @@ final class PrimaryBotShortcutTests: XCTestCase {
         let query = BotEntityQuery(connection: services.connection)
         let choices = try await query.suggestedEntities()
         let cloudBot = try XCTUnwrap(choices.first { $0.workspace == "Cloud · Cloud fixture" })
+        let draft = try await services.connection.resolveShortcutBot(cloudBot)
         await services.connection.signOut(url: cloudEndpoint).value
+        do {
+            try await services.connection.sendShortcutMessage("Reviewed note", to: draft)
+            XCTFail("Review must not retain authorization after sign-out")
+        } catch {
+            XCTAssertEqual(error as? ShortcutBotError, .connectionChanged)
+        }
         let unavailable = try await query.entities(for: [cloudBot.id])
         let pinned = try XCTUnwrap(unavailable.first)
         XCTAssertEqual(pinned.id, cloudBot.id)
@@ -261,6 +268,44 @@ final class PrimaryBotShortcutTests: XCTestCase {
         } catch {
             XCTAssertEqual(error as? ShortcutBotError, .botUnavailable)
         }
+    }
+
+    func testSavedAnonymousLocalBotRemainsAvailableAfterSwitchingToCloud() async throws {
+        let services = prepareBothWorkspaces()
+        var sends = 0
+        ShortcutURLProtocol.handler = { request in
+            switch request.url?.path {
+            case "/health":
+                return (200, Data(#"{"ok":true,"auth_required":false}"#.utf8))
+            case "/v1/auth/me":
+                return (200, Data(#"{"role":"member"}"#.utf8))
+            case "/v1/bots":
+                return (200, Self.bots)
+            case "/v1/sessions/other/agent/input":
+                XCTAssertEqual(request.url?.host, URL(string: self.endpoint)?.host)
+                XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+                sends += 1
+                return (204, Data())
+            default:
+                XCTFail("Unexpected request: \(request)")
+                throw URLError(.unsupportedURL)
+            }
+        }
+        let connection = services.connection
+        let query = BotEntityQuery(connection: connection)
+        let choices = try await query.suggestedEntities()
+        let localBot = try XCTUnwrap(choices.first { $0.workspace == "Local · Local fixture" && $0.name == "Other" })
+        let error = await connection.connect(rawURL: cloudEndpoint)
+        XCTAssertNil(error)
+        let switched = try await query.suggestedEntities()
+        XCTAssertTrue(switched.contains(where: { $0.id == localBot.id }))
+        _ = try await SendToPrimaryBotIntent(message: "Local note", bot: localBot, connection: connection).perform()
+        XCTAssertEqual(sends, 1)
+        XCTAssertEqual(connection.baseURL, cloudEndpoint)
+
+        await connection.signOut(url: endpoint).value
+        let signedOut = try await query.suggestedEntities()
+        XCTAssertFalse(signedOut.contains(where: { $0.id == localBot.id }))
     }
 
     func testStartDictationUsesPrimaryOrPinnedBotAndSendsOnlyAfterConfirmation() async throws {
@@ -288,11 +333,20 @@ final class PrimaryBotShortcutTests: XCTestCase {
 
         let choices = try await BotEntityQuery(connection: connection).suggestedEntities()
         let other = try XCTUnwrap(choices.first { $0.name == "Other" })
-        _ = try await StartDictationIntent(bot: other, connection: connection, navigation: navigation).perform()
+        let pinned = StartDictationIntent(bot: other, connection: connection, navigation: navigation)
+        do {
+            _ = try await pinned.perform()
+            XCTFail("A second shortcut must preserve the open draft")
+        } catch {
+            XCTAssertEqual(error as? ShortcutBotError, .dictationAlreadyOpen)
+        }
+        XCTAssertEqual(navigation.shortcutDictation?.botID, "primary")
+        navigation.shortcutDictation = nil
+        _ = try await pinned.perform()
         let destination = try XCTUnwrap(navigation.shortcutDictation)
         XCTAssertEqual(destination.botID, "other")
         XCTAssertEqual(writes, 0)
-        try await destination.send("Reviewed", using: connection)
+        try await connection.sendShortcutMessage("Reviewed", to: destination)
         XCTAssertEqual(writes, 1)
     }
 

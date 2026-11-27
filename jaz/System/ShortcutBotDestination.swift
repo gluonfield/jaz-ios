@@ -1,33 +1,35 @@
 import Foundation
 
+nonisolated struct ShortcutBotID: Hashable, Sendable {
+    let scope: UUID
+    let botID: String
+
+    init(scope: UUID, botID: String) {
+        self.scope = scope
+        self.botID = botID
+    }
+
+    init?(_ identifier: String) {
+        let parts = identifier.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+        guard parts.count == 2, let scope = UUID(uuidString: String(parts[0])), !parts[1].isEmpty else { return nil }
+        self.init(scope: scope, botID: String(parts[1]))
+    }
+
+    var identifier: String { "\(scope.uuidString):\(botID)" }
+}
+
+struct ShortcutBotWorkspace {
+    let url: String
+    let scope: UUID
+    let activeRevision: UUID?
+}
+
 struct ShortcutBotDestination: Identifiable {
     let id = UUID()
     let name: String
     let workspace: ShortcutBotWorkspace
     let botID: String
     let isGroup: Bool
-
-    @MainActor
-    func send(_ text: String, using connection: ConnectionStore) async throws {
-        let message = text.trimmed
-        guard !message.isEmpty else { throw ShortcutBotError.emptyMessage }
-        try Task.checkCancellation()
-        try connection.validateShortcutWorkspace(workspace, forWriting: true)
-        if isGroup {
-            try await workspace.repository.postGroupMessage(
-                groupID: botID, request: GroupMessageRequest(text: message, attachmentIDs: [])
-            )
-        } else {
-            try await workspace.repository.sendBackgroundMessage(sessionID: botID, text: message)
-        }
-    }
-}
-
-struct ShortcutBotWorkspace {
-    let endpoint: SavedEndpoint
-    let scope: UUID
-    let repository: any SessionRepository
-    let requiresActiveConnection: Bool
 }
 
 enum ShortcutBotError: LocalizedError {
@@ -36,6 +38,7 @@ enum ShortcutBotError: LocalizedError {
     case noBots
     case botUnavailable
     case connectionChanged
+    case dictationAlreadyOpen
 
     var errorDescription: String? {
         switch self {
@@ -44,6 +47,7 @@ enum ShortcutBotError: LocalizedError {
         case .noBots: "No Jaz bots are available."
         case .botUnavailable: "This bot is unavailable. Choose a bot in the shortcut again."
         case .connectionChanged: "The Jaz connection changed. Run the shortcut again."
+        case .dictationAlreadyOpen: "Finish or close the current dictation first."
         }
     }
 }

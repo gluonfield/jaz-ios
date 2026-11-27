@@ -8,6 +8,7 @@ struct ShortcutDictationView: View {
     @Environment(ConnectionStore.self) private var connection
     @Environment(ToastStore.self) private var toasts
     @State private var dictation = ComposerDictation()
+    @State private var started = false
     @State private var text = ""
     @State private var sending = false
     @State private var sendError: String?
@@ -42,7 +43,11 @@ struct ShortcutDictationView: View {
         }
         .presentationDetents([.medium, .large])
         .interactiveDismissDisabled(sending)
-        .task { record() }
+        .task(id: scenePhase) {
+            guard scenePhase == .active, !started else { return }
+            started = true
+            record()
+        }
         .onDisappear { dictation.cancel() }
         .onChange(of: scenePhase) { _, phase in
             if phase == .background {
@@ -80,7 +85,7 @@ struct ShortcutDictationView: View {
         Task {
             defer { sending = false }
             do {
-                try await destination.send(message, using: connection)
+                try await connection.sendShortcutMessage(message, to: destination)
                 dismiss()
                 toasts.show("Sent to \(destination.name).", style: .success)
             } catch {
