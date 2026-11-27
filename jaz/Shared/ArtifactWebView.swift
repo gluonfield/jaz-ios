@@ -56,6 +56,7 @@ struct ArtifactWebView: UIViewRepresentable {
         configuration.userContentController = contentController
         configuration.websiteDataStore = .nonPersistent()
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
+        configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
 
         let webView = WKWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = context.coordinator
@@ -111,6 +112,7 @@ struct ArtifactWebView: UIViewRepresentable {
         weak var webView: WKWebView?
         private(set) var loaded: Page?
         private var loadedBaseURL: URL?
+        private var allowInitialNavigation = false
         /// What the running page holds, once it has loaded.
         private var shown: ArtifactLiveState?
         private var built = ArtifactLiveState()
@@ -143,6 +145,7 @@ struct ArtifactWebView: UIViewRepresentable {
             )
             let baseURL = next.sandboxedNavigation ? Self.widgetOrigin : Self.artifactOrigin
             loadedBaseURL = baseURL
+            allowInitialNavigation = true
             webView?.loadHTMLString(document, baseURL: baseURL)
         }
 
@@ -228,10 +231,12 @@ struct ArtifactWebView: UIViewRepresentable {
                 decisionHandler(.allow)
                 return
             }
-            if navigationAction.navigationType == .other,
-               navigationAction.targetFrame?.isMainFrame != false,
+            if allowInitialNavigation,
+               navigationAction.navigationType == .other,
+               navigationAction.targetFrame?.isMainFrame == true,
                let baseURL = loadedBaseURL,
                navigationAction.request.url == baseURL {
+                allowInitialNavigation = false
                 decisionHandler(.allow)
                 return
             }

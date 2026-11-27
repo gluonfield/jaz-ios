@@ -536,8 +536,7 @@ nonisolated enum SessionEventLogic {
             text.hasPrefix("* ") ||
             text.hasPrefix("+ ") ||
             text.hasPrefix("> ") ||
-            text.hasPrefix("```") ||
-            text.hasPrefix("~~~") ||
+            MarkdownCodeFence.opening(from: text) != nil ||
             text.hasPrefix("|") {
             return true
         }

@@ -22,7 +22,10 @@ enum ArtifactDocumentBuilder {
           window.webkit?.messageHandlers?.jazArtifact?.postMessage(message);
         } catch (_) {}
       };
-      const measure = () => post({ type: 'jaz:artifact-height', height: Math.max(document.body?.scrollHeight || 0, document.documentElement.offsetHeight || 0) });
+      const measure = () => {
+        const height = Math.max(document.body?.scrollHeight || 0, document.documentElement.offsetHeight || 0);
+        if (height > 0) post({ type: 'jaz:artifact-height', height });
+      };
       const read = (file) => new Promise((resolve, reject) => {
         const reader = new FileReader();
         reader.onload = () => resolve({ name: String(file.name || 'file'), type: String(file.type || ''), data: String(reader.result).split(',')[1] || '' });
@@ -132,11 +135,7 @@ enum ArtifactDocumentBuilder {
     ) -> String {
         let bridge = bridgeScript + dataScript(built) + viewStateScript(viewState)
         if isFullHTMLDocument(code) {
-            let support = supportMarkup(
-                colorScheme: colorScheme,
-                bridge: bridge,
-                includeViewport: !hasViewportMeta(code)
-            )
+            let support = supportMarkup(colorScheme: colorScheme, bridge: bridge)
             return injectSupport(support, into: code)
         }
         return """
@@ -144,10 +143,8 @@ enum ArtifactDocumentBuilder {
         """
     }
 
-    private static func supportMarkup(colorScheme: ColorScheme, bridge: String, includeViewport: Bool) -> String {
-        let viewportMeta = includeViewport
-            ? #"<meta name="viewport" content="width=device-width, initial-scale=1">"#
-            : ""
+    private static func supportMarkup(colorScheme: ColorScheme, bridge: String) -> String {
+        let viewportMeta = #"<meta name="viewport" content="width=device-width, initial-scale=1">"#
         let cspMeta = #"<meta http-equiv="Content-Security-Policy" content="\#(htmlAttributeEscape(csp))">"#
         return "\(viewportMeta)\(cspMeta)<style>\(themeCSS(colorScheme: colorScheme))</style><script>\(bridge)</script>"
     }
@@ -157,23 +154,22 @@ enum ArtifactDocumentBuilder {
         return head.hasPrefix("<!doctype") || head.hasPrefix("<html")
     }
 
-    private static func hasViewportMeta(_ code: String) -> Bool {
-        code.range(of: #"<meta\b[^>]*\bname\s*=\s*["']?viewport["']?"#, options: [.regularExpression, .caseInsensitive]) != nil
-    }
+    private static let headPrefixPattern =
+        #"^\s*(?:<!doctype\s[^>]*>\s*)?(?:<html(?:\s[^>]*)?>\s*)?<head(?:\s[^>]*)?>"#
+    private static let docPrefixPattern =
+        #"^\s*(?:<!doctype\s[^>]*>\s*)?(?:<html(?:\s[^>]*)?>\s*)?"#
 
+    /// Injects host CSP, viewport, theme, and bridge strictly at the start of `<head>`
+    /// (anchored to the document prefix, matching desktop `artifacts.ts`), so author comments
+    /// or early scripts can never push the host CSP meta into a comment or after untrusted code.
     private static func injectSupport(_ support: String, into code: String) -> String {
-        if let headOpen = code.range(of: #"<head(?:\s[^>]*)?>"#, options: [.regularExpression, .caseInsensitive]),
-           let end = code[headOpen.lowerBound...].firstIndex(of: ">") {
-            return String(code[..<code.index(after: end)]) + support + String(code[code.index(after: end)...])
+        if let head = code.range(of: headPrefixPattern, options: [.regularExpression, .caseInsensitive]) {
+            return String(code[..<head.upperBound]) + support + String(code[head.upperBound...])
         }
-        if let headClose = code.range(of: #"</head\s*>"#, options: [.regularExpression, .caseInsensitive]) {
-            return String(code[..<headClose.lowerBound]) + support + String(code[headClose.lowerBound...])
+        if let prefix = code.range(of: docPrefixPattern, options: [.regularExpression, .caseInsensitive]) {
+            return String(code[..<prefix.upperBound]) + "<head>\(support)</head>" + String(code[prefix.upperBound...])
         }
-        if let bodyOpen = code.range(of: #"<body(?:\s[^>]*)?>"#, options: [.regularExpression, .caseInsensitive]),
-           let end = code[bodyOpen.lowerBound...].firstIndex(of: ">") {
-            return String(code[..<code.index(after: end)]) + support + String(code[code.index(after: end)...])
-        }
-        return support + code
+        return "<head>\(support)</head>" + code
     }
 
     private static func artifactCSS(colorScheme: ColorScheme) -> String {

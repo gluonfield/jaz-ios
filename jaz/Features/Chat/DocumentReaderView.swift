@@ -55,6 +55,7 @@ struct DocumentReaderView: View {
                                 onOpenWebURL: openDocumentURL
                             )
                             .environment(\.markdownFilePath, file.path)
+                            .environment(\.markdownArtifactMode, .live)
                             .environment(\.markdownOpenAnchor, { proxy.scrollTo($0, anchor: .top) })
                             .padding(.horizontal, 22)
                             .padding(.vertical, 24)

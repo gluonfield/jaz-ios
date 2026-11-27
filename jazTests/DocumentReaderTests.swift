@@ -448,6 +448,7 @@ final class DocumentReaderTests: XCTestCase {
         XCTAssertEqual(DocumentFileResolver.documentPreview("Intro\n```jaz-artifact Chart\n<svg/>\n```"), "Intro\n")
         XCTAssertEqual(DocumentFileResolver.documentPreview("Intro\n~~~jaz-artifact Chart\n<svg/>\n~~~"), "Intro\n")
         XCTAssertEqual(DocumentFileResolver.documentPreview("Intro\n~~~~jaz-artifact\n<svg/>\n~~~~"), "Intro\n")
+        XCTAssertEqual(DocumentFileResolver.documentPreview("Intro\r\n~~~jaz-artifact Chart\r\n<svg/>\r\n~~~"), "Intro\r\n")
     }
 
     func testTildeJazArtifactFromDesignDocRendersVisuallyWithThemeAndSizing() async throws {
@@ -615,6 +616,42 @@ final class DocumentReaderTests: XCTestCase {
         let darkText = try await web.evaluateJavaScript("getComputedStyle(document.querySelector('.c-blue .th')).fill") as? String
         XCTAssertEqual(darkText, "rgb(230, 241, 251)")
         attachPicture(of: window, named: "Design doc tilde SVG artifact · dark")
+
+        // Verify responsive scaling on iPad width (820x1080) fills the reading column cleanly.
+        window?.isHidden = true
+        window?.rootViewController = nil
+        try show(reference: FileReference(path: "/workspace/design.md", line: nil), size: CGSize(width: 820, height: 1080))
+        let mountedPad = await layoutSettles(window!, within: .seconds(8)) {
+            self.window?.descendants(of: WKWebView.self).count == 1
+        }
+        XCTAssertTrue(mountedPad)
+        let padWeb = try XCTUnwrap(window?.descendants(of: WKWebView.self).first)
+        let padSized = await layoutSettles(window!, within: .seconds(8)) {
+            !padWeb.isLoading && padWeb.bounds.height > 280 && padWeb.bounds.height < 380
+        }
+        XCTAssertTrue(padSized, "Expected iPad SVG artifact height around 320-340pt, got \(padWeb.bounds.height)")
+        try? await Task.sleep(for: .milliseconds(220))
+        let rawPadMetrics = try await padWeb.evaluateJavaScript("""
+            (() => {
+              const svg = document.querySelector('svg');
+              const rect = svg ? svg.getBoundingClientRect() : null;
+              return {
+                innerWidth: window.innerWidth,
+                scrollWidth: document.documentElement.scrollWidth,
+                svgWidth: rect ? rect.width : 0,
+                svgHeight: rect ? rect.height : 0
+              };
+            })()
+            """)
+        let padMetrics = try XCTUnwrap(rawPadMetrics as? [String: Any])
+        let padSVGWidth = (padMetrics["svgWidth"] as? NSNumber)?.doubleValue ?? 0
+        let padSVGHeight = (padMetrics["svgHeight"] as? NSNumber)?.doubleValue ?? 0
+        let padInnerWidth = (padMetrics["innerWidth"] as? NSNumber)?.doubleValue ?? 0
+        let padScrollWidth = (padMetrics["scrollWidth"] as? NSNumber)?.doubleValue ?? 0
+        XCTAssertGreaterThan(padSVGWidth, 600)
+        XCTAssertLessThanOrEqual(padScrollWidth, padInnerWidth + 1)
+        XCTAssertEqual(padSVGHeight, padSVGWidth * (360.0 / 760.0), accuracy: 3.0)
+        XCTAssertEqual(Double(padWeb.bounds.height), ceil(padSVGHeight), accuracy: 4.0)
     }
 
     func testFenceParsingSupportsTildeBacktickLengthsAndPreservesOrdinaryCodeBlocks() async throws {
@@ -667,13 +704,46 @@ final class DocumentReaderTests: XCTestCase {
         XCTAssertNil(DocumentFileResolver.artifact(language: "svg", code: "<svg/>"))
         XCTAssertNil(DocumentFileResolver.artifact(language: "jaz-artifact Empty", code: "   \n  "))
 
-        // Streaming buffer must not split inside a tilde fence, and splits cleanly once closed.
+        // Streaming buffer must not split inside a tilde fence, and splits cleanly once closed (including CRLF).
         let partial = MarkdownStreamingBuffer.append("~~~jaz-artifact Demo\n<svg>\n\n<rect/>", to: "")
         XCTAssertTrue(partial.chunks.isEmpty)
         let completed = MarkdownStreamingBuffer.append("\n</svg>\n~~~\nNext", to: partial.tail)
         XCTAssertEqual(completed.chunks.count, 1)
         XCTAssertTrue(completed.chunks[0].hasPrefix("~~~jaz-artifact Demo"))
         XCTAssertEqual(completed.tail, "Next")
+        let crlfStream = MarkdownStreamingBuffer.append("~~~jaz-artifact CRLF\r\n<svg/>\r\n~~~\r\nTail", to: "")
+        XCTAssertEqual(crlfStream.chunks.count, 1)
+        XCTAssertEqual(crlfStream.tail, "Tail")
+
+        // Indented fences and CRLF line endings strip opening indent and close cleanly.
+        let indentedBlocks = MarkdownBlockParser.parse("  ~~~jaz-artifact Indented\r\n  <svg viewBox=\"0 0 80 40\"><rect/></svg>\r\n  ~~~\r\nAfter")
+        XCTAssertEqual(indentedBlocks.count, 2)
+        if case let .code(language, body) = indentedBlocks[0].kind {
+            XCTAssertEqual(language, "jaz-artifact Indented")
+            XCTAssertEqual(body, "<svg viewBox=\"0 0 80 40\"><rect/></svg>")
+        } else {
+            XCTFail("Expected indented tilde fence to parse as code block")
+        }
+        XCTAssertEqual(indentedBlocks[1].kind, .prose("After"))
+
+        // Artifact link resolution allows relative files and safe schemes, blocking javascript:/data:.
+        XCTAssertEqual(
+            DocumentFileResolver.artifactLink("chapter.md", relativeTo: "/workspace/docs/design.md"),
+            .file(FileReference(path: "/workspace/docs/chapter.md"))
+        )
+        XCTAssertEqual(
+            DocumentFileResolver.artifactLink("https://jaz.chat/docs", relativeTo: "/workspace/docs/design.md"),
+            .web(try XCTUnwrap(URL(string: "https://jaz.chat/docs")))
+        )
+        XCTAssertNil(DocumentFileResolver.artifactLink("javascript:alert(1)", relativeTo: "/workspace/docs/design.md"))
+        XCTAssertNil(DocumentFileResolver.artifactLink("data:text/html,<script>alert(1)</script>", relativeTo: "/workspace/docs/design.md"))
+
+        // Host CSP must be injected BEFORE any comment decoy or early script in full HTML documents.
+        let hostileHTML = "<!doctype html><html><!-- <head> --><script>window.__early=true</script><body><p id=\"live-html\">Rendered HTML artifact</p></body></html>"
+        let wrappedHostile = ArtifactDocumentBuilder.document(for: hostileHTML, colorScheme: .light)
+        let cspRange = try XCTUnwrap(wrappedHostile.range(of: "Content-Security-Policy"))
+        let commentRange = try XCTUnwrap(wrappedHostile.range(of: "<!-- <head> -->"))
+        XCTAssertLessThan(cspRange.lowerBound, commentRange.lowerBound, "Host CSP must precede comment decoys and early scripts")
 
         // In DocumentReaderView, ordinary html/svg blocks remain source code while jaz-artifact renders in WKWebView.
         content = """
@@ -688,11 +758,7 @@ final class DocumentReaderTests: XCTestCase {
         ~~~
 
         ~~~jaz-artifact Full HTML Widget
-        <!doctype html>
-        <html>
-        <head><!-- content-security-policy decoy --></head>
-        <body><p id="live-html">Rendered HTML artifact</p></body>
-        </html>
+        \(hostileHTML)
         ~~~
         """
 
@@ -711,14 +777,17 @@ final class DocumentReaderTests: XCTestCase {
         let renderedText = try await web.evaluateJavaScript("document.getElementById('live-html')?.textContent") as? String
         XCTAssertEqual(renderedText, "Rendered HTML artifact")
         let csp = try await web.evaluateJavaScript("document.querySelector('meta[http-equiv=\"Content-Security-Policy\"]')?.content") as? String
-        XCTAssertTrue(csp?.contains("default-src 'none'") == true, "Host CSP must always be injected even for full HTML documents")
+        XCTAssertTrue(csp?.contains("default-src 'none'") == true, "Host CSP must always be injected even when author HTML puts <head> inside a comment")
         let viewport = try await web.evaluateJavaScript("document.querySelector('meta[name=\"viewport\"]')?.content") as? String
         XCTAssertTrue(viewport?.contains("width=device-width") == true)
 
-        // Sandboxed navigation must block top-level navigation attempts.
+        // Sandboxed navigation must block both external and self-origin navigation attempts after initial load.
         _ = try? await web.evaluateJavaScript("window.location.href = 'https://example.com/'; 0")
+        _ = try? await web.evaluateJavaScript("window.location.href = window.location.href; 0")
         try? await Task.sleep(for: .milliseconds(250))
         XCTAssertNotEqual(web.url?.host, "example.com")
+        let stillAlive = try await web.evaluateJavaScript("document.getElementById('live-html')?.textContent") as? String
+        XCTAssertEqual(stillAlive, "Rendered HTML artifact")
     }
 
     func testChatMarkdownAndDocumentCardPreviewDoNotRunEmbeddedArtifactWebViews() async throws {

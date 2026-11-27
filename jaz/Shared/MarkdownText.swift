@@ -48,7 +48,6 @@ struct MarkdownText: View {
 /// they draw instead: one that has not changed is not styled, measured or
 /// laid out again. The callbacks must act the same for as long as it does.
 private struct MarkdownBlockView: View, Equatable {
-    @Environment(\.markdownFilePath) private var documentPath
     @Environment(\.markdownArtifactMode) private var artifactMode
     @Environment(\.transcriptSessionID) private var sessionID
     var kind: MarkdownBlock.Kind
@@ -63,16 +62,6 @@ private struct MarkdownBlockView: View, Equatable {
             lhs.fontSize == rhs.fontSize &&
             lhs.findHighlight == rhs.findHighlight &&
             lhs.documentCards == rhs.documentCards
-    }
-
-    private var effectiveArtifactMode: MarkdownArtifactMode {
-        if let artifactMode {
-            return artifactMode
-        }
-        if let documentPath, DocumentFileResolver.isMarkdown(documentPath) {
-            return .live
-        }
-        return .source
     }
 
     var body: some View {
@@ -91,11 +80,10 @@ private struct MarkdownBlockView: View, Equatable {
             }
         case let .code(language, value):
             if let artifact = DocumentFileResolver.artifact(language: language, code: value) {
-                switch effectiveArtifactMode {
+                switch artifactMode {
                 case .live:
                     ArtifactCard(
                         artifact: artifact,
-                        documentPath: documentPath,
                         onOpenFileReference: onOpenFileReference,
                         onOpenURL: onOpenWebURL,
                         findHighlight: findHighlight

@@ -9,7 +9,7 @@ enum MarkdownArtifactMode: Equatable {
 extension EnvironmentValues {
     @Entry var markdownFilePath: String?
     @Entry var markdownOpenAnchor: ((String) -> Void)?
-    @Entry var markdownArtifactMode: MarkdownArtifactMode?
+    @Entry var markdownArtifactMode: MarkdownArtifactMode = .source
 }
 
 enum ViewLink: Equatable {
@@ -68,6 +68,24 @@ enum DocumentFileResolver {
 
     static func isWord(_ path: String) -> Bool {
         (path as NSString).pathExtension.lowercased() == "docx"
+    }
+
+    private static let allowedArtifactWebSchemes: Set<String> = ["http", "https", "mailto", "jaz"]
+
+    /// A link an embedded artifact asked to open: a file beside the document,
+    /// or an allowlisted web/app URL (never `javascript:` or `data:`).
+    static func artifactLink(_ href: String, relativeTo document: String?) -> ViewLink? {
+        switch viewLink(href, relativeTo: document) {
+        case let .file(reference):
+            return .file(reference)
+        case let .web(url):
+            guard let scheme = url.scheme?.lowercased(), allowedArtifactWebSchemes.contains(scheme) else {
+                return nil
+            }
+            return .web(url)
+        case nil:
+            return nil
+        }
     }
 
     /// A link a plugin's view asked to open, as desktop's `resolveFileLink`
@@ -144,20 +162,13 @@ enum DocumentFileResolver {
     static func documentPreview(_ content: String) -> String {
         let preview = String(content.prefix(3000))
         var lineStart = preview.startIndex
-        var openFence: MarkdownCodeFence?
+        var fences = MarkdownFenceTracker()
 
         while lineStart < preview.endIndex {
-            let lineEnd = preview[lineStart...].firstIndex(of: "\n") ?? preview.endIndex
+            let lineEnd = preview[lineStart...].firstIndex(where: \.isNewline) ?? preview.endIndex
             let line = String(preview[lineStart..<lineEnd])
-            if let fence = openFence {
-                if fence.isClosed(by: line) {
-                    openFence = nil
-                }
-            } else if let fence = MarkdownCodeFence.opening(from: line) {
-                if isArtifactLanguage(fence.infoString) {
-                    return String(preview[..<lineStart])
-                }
-                openFence = fence
+            if case let .opened(fence) = fences.advance(line: line), isArtifactLanguage(fence.infoString) {
+                return String(preview[..<lineStart])
             }
             guard lineEnd < preview.endIndex else { break }
             lineStart = preview.index(after: lineEnd)

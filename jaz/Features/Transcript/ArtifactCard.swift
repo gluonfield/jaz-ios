@@ -4,15 +4,16 @@
 
 import SwiftUI
 
-private let artifactPreviewMinHeight: CGFloat = 120
+private let artifactPreviewMinHeight: CGFloat = 80
 private let artifactInlineMaxHeight: CGFloat = 520
 private let artifactInlineInitialHeight: CGFloat = 200
 
 struct ArtifactCard: View {
+    @Environment(\.markdownFilePath) private var documentPath
+
     var artifact: ArtifactEvent
     var pending = false
     var executionError: String?
-    var documentPath: String? = nil
     var onOpenFileReference: (FileReference) -> Void = { _ in }
     var onOpenURL: (URL) -> Void = { _ in }
     var onSendPrompt: (String) -> Void = { _ in }
@@ -93,9 +94,7 @@ struct ArtifactCard: View {
             } else if ArtifactDocumentBuilder.isRenderable(artifact) {
                 ArtifactInlinePreview(
                     artifact: artifact,
-                    documentPath: documentPath,
-                    onOpenFileReference: onOpenFileReference,
-                    onOpenURL: onOpenURL,
+                    onOpenLink: { _ = openLink($0) },
                     onSendPrompt: onSendPrompt
                 )
             }
@@ -131,14 +130,27 @@ struct ArtifactCard: View {
             ArtifactPreviewSheet(
                 artifact: artifact,
                 initialTab: shouldOpenSource ? .source : .preview,
-                documentPath: documentPath,
-                onOpenFileReference: onOpenFileReference,
-                onOpenURL: onOpenURL,
+                onOpenLink: openLink,
                 onSendPrompt: onSendPrompt,
                 findHighlight: findHighlight
             )
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
+        }
+    }
+
+    /// Resolves links relative to the enclosing Markdown document (when present)
+    /// or opens allowlisted external URLs. Returns `true` when navigating to a file.
+    private func openLink(_ href: String) -> Bool {
+        switch DocumentFileResolver.artifactLink(href, relativeTo: documentPath) {
+        case let .file(reference):
+            onOpenFileReference(reference)
+            return true
+        case let .web(url):
+            onOpenURL(url)
+            return false
+        case nil:
+            return false
         }
     }
 
@@ -191,9 +203,7 @@ private struct ArtifactPreviewSheet: View {
     @Environment(ToastStore.self) private var toastStore
 
     var artifact: ArtifactEvent
-    var documentPath: String?
-    var onOpenFileReference: (FileReference) -> Void
-    var onOpenURL: (URL) -> Void
+    var onOpenLink: (String) -> Bool
     var onSendPrompt: (String) -> Void
     var findHighlight: TextFindHighlight?
 
@@ -203,16 +213,12 @@ private struct ArtifactPreviewSheet: View {
     init(
         artifact: ArtifactEvent,
         initialTab: ArtifactPreviewTab = .preview,
-        documentPath: String? = nil,
-        onOpenFileReference: @escaping (FileReference) -> Void = { _ in },
-        onOpenURL: @escaping (URL) -> Void = { _ in },
+        onOpenLink: @escaping (String) -> Bool = { _ in false },
         onSendPrompt: @escaping (String) -> Void = { _ in },
         findHighlight: TextFindHighlight? = nil
     ) {
         self.artifact = artifact
-        self.documentPath = documentPath
-        self.onOpenFileReference = onOpenFileReference
-        self.onOpenURL = onOpenURL
+        self.onOpenLink = onOpenLink
         self.onSendPrompt = onSendPrompt
         self.findHighlight = findHighlight
         self._tab = State(initialValue: initialTab)
@@ -251,12 +257,11 @@ private struct ArtifactPreviewSheet: View {
                         ArtifactPage(
                             artifact: artifact,
                             error: $error,
-                            documentPath: documentPath,
-                            onOpenFileReference: { reference in
-                                dismiss()
-                                onOpenFileReference(reference)
+                            onOpenLink: { href in
+                                if onOpenLink(href) {
+                                    dismiss()
+                                }
                             },
-                            onOpenURL: onOpenURL,
                             onSendPrompt: { text in
                                 onSendPrompt(text)
                                 dismiss()
@@ -312,9 +317,7 @@ private struct ArtifactPreviewSheet: View {
 
 private struct ArtifactInlinePreview: View {
     var artifact: ArtifactEvent
-    var documentPath: String?
-    var onOpenFileReference: (FileReference) -> Void
-    var onOpenURL: (URL) -> Void
+    var onOpenLink: (String) -> Void
     var onSendPrompt: (String) -> Void
 
     @State private var height: CGFloat = artifactInlineInitialHeight
@@ -327,11 +330,10 @@ private struct ArtifactInlinePreview: View {
                 error: $error,
                 scrollEnabled: false,
                 contentInset: 0,
-                documentPath: documentPath,
-                onOpenFileReference: onOpenFileReference,
-                onOpenURL: onOpenURL,
+                onOpenLink: onOpenLink,
                 onSendPrompt: onSendPrompt,
                 onHeightChange: { nextHeight in
+                    guard nextHeight > 0 else { return }
                     let clamped = clampArtifactHeight(nextHeight, maxHeight: artifactInlineMaxHeight)
                     if abs(height - clamped) > 1 {
                         withAnimation(.easeOut(duration: 0.16)) {
@@ -362,15 +364,11 @@ private struct ArtifactInlinePreview: View {
 
 /// An artifact's page: a card's own data never changes once it is shown.
 private struct ArtifactPage: View {
-    private static let allowedExternalSchemes: Set<String> = ["http", "https", "mailto", "jaz"]
-
     var artifact: ArtifactEvent
     @Binding var error: String?
     var scrollEnabled = true
     var contentInset: CGFloat = 14
-    var documentPath: String? = nil
-    var onOpenFileReference: (FileReference) -> Void = { _ in }
-    var onOpenURL: (URL) -> Void
+    var onOpenLink: (String) -> Void
     var onSendPrompt: (String) -> Void
     var onHeightChange: (CGFloat) -> Void = { _ in }
 
@@ -383,24 +381,11 @@ private struct ArtifactPage: View {
             contentInset: contentInset,
             sandboxedNavigation: true,
             actions: ArtifactActions(
-                openLink: openLink,
+                openLink: onOpenLink,
                 sendPrompt: { text, _ in onSendPrompt(text) }
             ),
             onHeightChange: onHeightChange
         )
-    }
-
-    private func openLink(_ href: String) {
-        switch DocumentFileResolver.viewLink(href, relativeTo: documentPath) {
-        case let .file(reference):
-            onOpenFileReference(reference)
-        case let .web(url):
-            if let scheme = url.scheme?.lowercased(), Self.allowedExternalSchemes.contains(scheme) {
-                onOpenURL(url)
-            }
-        case nil:
-            break
-        }
     }
 }
 
