@@ -123,12 +123,7 @@ final class StreamCoordinatorTests: XCTestCase {
         let live = try XCTUnwrap(streams.liveTurn(for: "thread-1"))
         XCTAssertEqual(live.attachments.map(\.id), sentAttachmentIDs)
         XCTAssertEqual(live.error, "The server didn’t confirm this message.")
-        let detail = try XCTUnwrap(sessions.details["thread-1"])
-        let chat = BotChatBuilder.build(messages: detail.messages, events: detail.events, live: live)
-        guard case let .user(_, attachments) = chat.entries.first(where: { $0.localSentAt == live.at })?.content else {
-            return XCTFail("The bot chat must still show the unconfirmed send")
-        }
-        XCTAssertEqual(attachments.map(\.id), sentAttachmentIDs)
+        XCTAssertEqual(try attachmentsShownInBotChat(for: live).map(\.id), sentAttachmentIDs)
         XCTAssertFalse(streams.isStreaming(sessionID: "thread-1"))
     }
 
@@ -141,12 +136,7 @@ final class StreamCoordinatorTests: XCTestCase {
         XCTAssertTrue(sentAttachmentIDs.isEmpty)
         let live = try XCTUnwrap(streams.liveTurn(for: "thread-1"))
         XCTAssertEqual(live.error, URLError(.timedOut).localizedDescription)
-        let detail = try XCTUnwrap(sessions.details["thread-1"])
-        let chat = BotChatBuilder.build(messages: detail.messages, events: detail.events, live: live)
-        guard case let .user(_, attachments) = chat.entries.first(where: { $0.localSentAt == live.at })?.content else {
-            return XCTFail("The bot chat must still show the send that failed")
-        }
-        XCTAssertEqual(attachments.count, 2)
+        XCTAssertEqual(try attachmentsShownInBotChat(for: live).count, 2)
         XCTAssertFalse(streams.isStreaming(sessionID: "thread-1"))
     }
 
@@ -253,6 +243,17 @@ final class StreamCoordinatorTests: XCTestCase {
         openStreams.removeFirst().resume()
         await next?.value
         XCTAssertEqual(acceptedMessages, ["Follow-up"])
+    }
+
+    /// The photos the bot chat draws for a send it has no stored copy of.
+    private func attachmentsShownInBotChat(for live: LiveTurn) throws -> [MessageAttachmentItem] {
+        let detail = try XCTUnwrap(sessions.details["thread-1"])
+        let chat = BotChatBuilder.build(messages: detail.messages, events: detail.events, live: live)
+        guard case let .user(_, attachments) = chat.entries.first(where: { $0.localSentAt == live.at })?.content else {
+            XCTFail("The bot chat must still show a send it has no stored copy of")
+            return []
+        }
+        return attachments
     }
 
     private func sendTwoImages() throws -> Task<Void, Never> {

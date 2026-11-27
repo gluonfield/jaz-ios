@@ -45,7 +45,9 @@ final class APIClient {
     private let token: String
     let session: URLSession
     let streamingSession: URLSession
-    private let uploadTimeouts: UploadTimeouts?
+    /// The wait an interactive request is given, or nil when the session was
+    /// handed in and so carries every request.
+    private let ownTimeout: TimeInterval?
     private let decoder: JSONDecoder
     private let encoder: JSONEncoder
 
@@ -54,16 +56,14 @@ final class APIClient {
     /// moves in minutes, so the interactive session's cap on a whole request
     /// ends an upload that is still arriving, and nothing of it is stored.
     private(set) lazy var uploadSession: URLSession = {
-        guard let uploadTimeouts else { return session }
-        let configuration = URLSessionConfiguration.default
-        configuration.urlCache = nil
-        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-        // The last of a body leaves the phone's send buffer unseen, so a
-        // stall is judged over longer than an interactive request's.
-        configuration.timeoutIntervalForRequest = uploadTimeouts.stalled
-        configuration.timeoutIntervalForResource = uploadTimeouts.whole
-        configuration.waitsForConnectivity = false
-        return URLSession(configuration: configuration, delegate: BackendRedirectDelegate.shared, delegateQueue: nil)
+        guard let ownTimeout else { return session }
+        return Self.makeSession { configuration in
+            // The last of a body leaves the phone's send buffer unseen, so a
+            // stall is judged over longer than an interactive request's:
+            // two minutes by default, and twenty for the whole file.
+            configuration.timeoutIntervalForRequest = ownTimeout * 4
+            configuration.timeoutIntervalForResource = ownTimeout * 40
+        }
     }()
 
     init(
@@ -74,46 +74,52 @@ final class APIClient {
     ) {
         self.baseURL = BackendSettings.normalizeBaseURL(baseURL)
         self.token = token
-        uploadTimeouts = session == nil ? UploadTimeouts(interactive: timeoutSeconds) : nil
         if let session {
             self.session = session
             self.streamingSession = session
+            ownTimeout = nil
         } else {
             // Interactive request/response calls (loading a thread, listing
             // sessions, sending a message) must fail fast when connectivity is
-            // poor so the UI can surface an error and stay usable. We keep
-            // `waitsForConnectivity` OFF on purpose: with it on, a request
-            // started on a dead or slow link silently waits — up to the
-            // resource timeout — and the caller hangs with no way to recover,
-            // which is what made opening a thread freeze the screen.
-            let configuration = URLSessionConfiguration.default
-            configuration.urlCache = nil
-            configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-            // Allow concurrent inline images and interactive API requests to run
-            // in parallel over HTTP/1.1 or proxied hops without queueing behind 4 slots.
-            configuration.httpMaximumConnectionsPerHost = 12
-            // Per-chunk stall detection: fail if no data arrives for this long.
-            configuration.timeoutIntervalForRequest = timeoutSeconds
-            // Bounded hard cap on the whole request so it can never hang, but
-            // generous enough not to kill a steadily-progressing large payload
-            // (e.g. a long thread) on a slow link.
-            configuration.timeoutIntervalForResource = timeoutSeconds * 2
-            configuration.waitsForConnectivity = false
-            self.session = URLSession(configuration: configuration, delegate: BackendRedirectDelegate.shared, delegateQueue: nil)
+            // poor so the UI can surface an error and stay usable.
+            self.session = Self.makeSession { configuration in
+                // Allow concurrent inline images and interactive API requests to run
+                // in parallel over HTTP/1.1 or proxied hops without queueing behind 4 slots.
+                configuration.httpMaximumConnectionsPerHost = 12
+                // Per-chunk stall detection: fail if no data arrives for this long.
+                configuration.timeoutIntervalForRequest = timeoutSeconds
+                // Bounded hard cap on the whole request so it can never hang, but
+                // generous enough not to kill a steadily-progressing large payload
+                // (e.g. a long thread) on a slow link.
+                configuration.timeoutIntervalForResource = timeoutSeconds * 2
+            }
 
             // Streaming endpoints (SSE event/agent streams and websockets) are
             // long-lived and own their reconnect/backoff loops, so they get a
             // generous resource timeout but still fail fast on connect instead
             // of stalling the app-level retry behind URLSession's wait.
-            let streamingConfiguration = URLSessionConfiguration.default
-            streamingConfiguration.urlCache = nil
-            streamingConfiguration.requestCachePolicy = .reloadIgnoringLocalCacheData
-            streamingConfiguration.timeoutIntervalForRequest = timeoutSeconds
-            streamingConfiguration.waitsForConnectivity = false
-            self.streamingSession = URLSession(configuration: streamingConfiguration, delegate: BackendRedirectDelegate.shared, delegateQueue: nil)
+            self.streamingSession = Self.makeSession { configuration in
+                configuration.timeoutIntervalForRequest = timeoutSeconds
+            }
+            ownTimeout = timeoutSeconds
         }
         decoder = JSONDecoder()
         encoder = JSONEncoder()
+    }
+
+    /// A session of the backend's own: nothing cached, no redirect followed,
+    /// and its timeouts as `patience` sets them. `waitsForConnectivity` stays
+    /// off on purpose: with it on, a request started on a dead or slow link
+    /// silently waits — up to the resource timeout — and the caller hangs
+    /// with no way to recover, which is what made opening a thread freeze
+    /// the screen.
+    private static func makeSession(_ patience: (URLSessionConfiguration) -> Void) -> URLSession {
+        let configuration = URLSessionConfiguration.default
+        configuration.urlCache = nil
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.waitsForConnectivity = false
+        patience(configuration)
+        return URLSession(configuration: configuration, delegate: BackendRedirectDelegate.shared, delegateQueue: nil)
     }
 
     func get<T: Decodable>(_ path: String) async throws -> T {
@@ -484,19 +490,6 @@ nonisolated private func namedError(in data: Data) -> String? {
           !error.isEmpty
     else { return nil }
     return error
-}
-
-/// How long a file may take to send, from the wait an interactive request is
-/// given: four times as long without progress, and forty times as long in
-/// all, which is two and twenty minutes by default.
-private struct UploadTimeouts {
-    var stalled: TimeInterval
-    var whole: TimeInterval
-
-    init(interactive: TimeInterval) {
-        stalled = interactive * 4
-        whole = interactive * 40
-    }
 }
 
 private struct JSONDecodeJob<T: Decodable>: @unchecked Sendable {

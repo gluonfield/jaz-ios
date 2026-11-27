@@ -1,5 +1,4 @@
 import Network
-import Synchronization
 import XCTest
 @testable import jaz
 
@@ -11,6 +10,8 @@ final class SlowUploadTests: XCTestCase {
     private let interactiveSeconds = 0.25
 
     func testAnUploadStillArrivingOutlastsAnInteractiveRequest() async throws {
+        // More than the sockets buffer, so the phone is still sending for
+        // most of the few seconds the server takes to read it.
         let size = 32 << 20
         let server = try await SlowUploadServer.start(.arrives(bytesPerSecond: 12 << 20), in: self)
         defer { server.stop() }
@@ -21,7 +22,6 @@ final class SlowUploadTests: XCTestCase {
         let stored = try await repository.uploadAttachment(sessionID: "bot", attachment: photo)
 
         XCTAssertEqual(stored.id, "stored")
-        XCTAssertGreaterThan(server.bodyBytes, size)
         // Longer than an upload may stall, so its progress is what kept it.
         XCTAssertGreaterThan(Date().timeIntervalSince(started), interactiveSeconds * 4)
     }
@@ -78,12 +78,8 @@ private nonisolated final class SlowUploadServer: Sendable {
     private let listener: NWListener
     private let pace: Pace
     private let queue = DispatchQueue(label: "slow-upload-fixture")
-    private let received = Mutex(0)
-    /// Held so an unanswered upload stays open instead of being reset.
-    private let connections = Mutex<[NWConnection]>([])
 
     var baseURL: String { "http://127.0.0.1:\(listener.port?.rawValue ?? 0)" }
-    var bodyBytes: Int { received.withLock { $0 } }
 
     private init(_ pace: Pace) throws {
         let parameters = NWParameters.tcp
@@ -102,7 +98,6 @@ private nonisolated final class SlowUploadServer: Sendable {
             }
         }
         server.listener.newConnectionHandler = { connection in
-            server.connections.withLock { $0.append(connection) }
             connection.start(queue: server.queue)
             server.read(connection, Upload())
         }
@@ -113,9 +108,6 @@ private nonisolated final class SlowUploadServer: Sendable {
 
     func stop() {
         listener.cancel()
-        for connection in connections.withLock({ $0 }) {
-            connection.cancel()
-        }
     }
 
     private func read(_ connection: NWConnection, _ upload: Upload) {
@@ -126,15 +118,17 @@ private nonisolated final class SlowUploadServer: Sendable {
             }
             var upload = upload
             let whole = upload.take(data)
-            received.withLock { $0 = upload.bodyBytes }
-            guard case let .arrives(bytesPerSecond) = pace else { return }
-            if whole {
-                answer(connection)
-                return
-            }
-            let due = upload.started + .milliseconds(upload.bodyBytes * 1000 / bytesPerSecond)
-            queue.asyncAfter(deadline: due) { [self] in
+            switch pace {
+            case .neverAnswers:
+                // Reading on keeps the connection open until the phone gives up.
                 read(connection, upload)
+            case .arrives where whole:
+                answer(connection)
+            case let .arrives(bytesPerSecond):
+                let due = upload.started + .milliseconds(upload.bodyBytes * 1000 / bytesPerSecond)
+                queue.asyncAfter(deadline: due) { [self] in
+                    read(connection, upload)
+                }
             }
         }
     }
