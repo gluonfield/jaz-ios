@@ -16,7 +16,7 @@ enum MarkdownStreamingBuffer {
     private static func latestSafeSplit(in text: String) -> String.Index? {
         var latest: String.Index?
         var lineStart = text.startIndex
-        var inFence = false
+        var openFence: MarkdownCodeFence?
 
         while lineStart < text.endIndex {
             let lineEnd = text[lineStart...].firstIndex(of: "\n") ?? text.endIndex
@@ -25,12 +25,16 @@ enum MarkdownStreamingBuffer {
             let hasNewline = lineEnd < text.endIndex
             let nextLineStart = hasNewline ? text.index(after: lineEnd) : text.endIndex
 
-            if trimmed.hasPrefix("```") {
-                inFence.toggle()
-                if !inFence, hasNewline {
-                    latest = nextLineStart
+            if let fence = openFence {
+                if fence.isClosed(by: trimmed) {
+                    openFence = nil
+                    if hasNewline {
+                        latest = nextLineStart
+                    }
                 }
-            } else if !inFence, trimmed.isEmpty, hasNewline {
+            } else if let fence = MarkdownCodeFence.opening(from: trimmed) {
+                openFence = fence
+            } else if trimmed.isEmpty, hasNewline {
                 latest = nextLineStart
             }
 

@@ -1,8 +1,15 @@
 import SwiftUI
 
+enum MarkdownArtifactMode: Equatable {
+    case source
+    case preview
+    case live
+}
+
 extension EnvironmentValues {
     @Entry var markdownFilePath: String?
     @Entry var markdownOpenAnchor: ((String) -> Void)?
+    @Entry var markdownArtifactMode: MarkdownArtifactMode?
 }
 
 enum ViewLink: Equatable {
@@ -23,11 +30,20 @@ enum DocumentFileResolver {
             .map(String.init).joined().split(whereSeparator: \.isWhitespace).joined(separator: "-")
     }
 
+    static func isArtifactLanguage(_ language: String?) -> Bool {
+        let parts = (language ?? "").trimmed.split(maxSplits: 1, whereSeparator: \.isWhitespace)
+        return parts.first?.lowercased() == "jaz-artifact"
+    }
+
     static func artifact(language: String?, code: String) -> ArtifactEvent? {
-        let parts = (language ?? "").split(maxSplits: 1, whereSeparator: \.isWhitespace)
-        guard parts.first == "jaz-artifact" else { return nil }
-        let title = parts.count > 1 ? String(parts[1]) : "Visualisation"
-        return ArtifactEvent(title: title, widgetCode: code)
+        let parts = (language ?? "").trimmed.split(maxSplits: 1, whereSeparator: \.isWhitespace)
+        guard parts.first?.lowercased() == "jaz-artifact" else { return nil }
+        let trimmedCode = code.trimmed
+        guard !trimmedCode.isEmpty else { return nil }
+        let rawTitle = parts.count > 1 ? String(parts[1]).trimmed : ""
+        let title = rawTitle.isEmpty ? "Interactive artifact" : rawTitle
+        let artifactType = trimmedCode.lowercased().hasPrefix("<svg") ? "svg" : "html"
+        return ArtifactEvent(title: title, widgetCode: code, artifactType: artifactType)
     }
 
     static func isMarkdown(_ path: String) -> Bool {
@@ -126,8 +142,27 @@ enum DocumentFileResolver {
 
     /// Embedded artifacts stay in the reader; a transcript preview must not start web views.
     static func documentPreview(_ content: String) -> String {
-        let preview = content.prefix(3000)
-        guard let artifact = preview.range(of: "```jaz-artifact") else { return String(preview) }
-        return String(preview[..<artifact.lowerBound])
+        let preview = String(content.prefix(3000))
+        var lineStart = preview.startIndex
+        var openFence: MarkdownCodeFence?
+
+        while lineStart < preview.endIndex {
+            let lineEnd = preview[lineStart...].firstIndex(of: "\n") ?? preview.endIndex
+            let line = String(preview[lineStart..<lineEnd])
+            if let fence = openFence {
+                if fence.isClosed(by: line) {
+                    openFence = nil
+                }
+            } else if let fence = MarkdownCodeFence.opening(from: line) {
+                if isArtifactLanguage(fence.infoString) {
+                    return String(preview[..<lineStart])
+                }
+                openFence = fence
+            }
+            guard lineEnd < preview.endIndex else { break }
+            lineStart = preview.index(after: lineEnd)
+        }
+
+        return preview
     }
 }

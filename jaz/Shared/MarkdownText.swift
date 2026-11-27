@@ -49,6 +49,7 @@ struct MarkdownText: View {
 /// laid out again. The callbacks must act the same for as long as it does.
 private struct MarkdownBlockView: View, Equatable {
     @Environment(\.markdownFilePath) private var documentPath
+    @Environment(\.markdownArtifactMode) private var artifactMode
     @Environment(\.transcriptSessionID) private var sessionID
     var kind: MarkdownBlock.Kind
     var fontSize: CGFloat
@@ -62,6 +63,16 @@ private struct MarkdownBlockView: View, Equatable {
             lhs.fontSize == rhs.fontSize &&
             lhs.findHighlight == rhs.findHighlight &&
             lhs.documentCards == rhs.documentCards
+    }
+
+    private var effectiveArtifactMode: MarkdownArtifactMode {
+        if let artifactMode {
+            return artifactMode
+        }
+        if let documentPath, DocumentFileResolver.isMarkdown(documentPath) {
+            return .live
+        }
+        return .source
     }
 
     var body: some View {
@@ -79,8 +90,21 @@ private struct MarkdownBlockView: View, Equatable {
                 )
             }
         case let .code(language, value):
-            if documentPath != nil, let artifact = DocumentFileResolver.artifact(language: language, code: value) {
-                ArtifactCard(artifact: artifact, onOpenURL: onOpenWebURL)
+            if let artifact = DocumentFileResolver.artifact(language: language, code: value) {
+                switch effectiveArtifactMode {
+                case .live:
+                    ArtifactCard(
+                        artifact: artifact,
+                        documentPath: documentPath,
+                        onOpenFileReference: onOpenFileReference,
+                        onOpenURL: onOpenWebURL,
+                        findHighlight: findHighlight
+                    )
+                case .preview:
+                    MarkdownArtifactPreviewRow(title: artifact.title)
+                case .source:
+                    MarkdownCodeBlock(language: language, code: value, findHighlight: findHighlight)
+                }
             } else {
                 MarkdownCodeBlock(language: language, code: value, findHighlight: findHighlight)
             }
@@ -678,6 +702,17 @@ enum MarkdownTableColumns {
             text = text.replacingOccurrences(of: marker, with: "")
         }
         return text
+    }
+}
+
+private struct MarkdownArtifactPreviewRow: View {
+    var title: String
+
+    var body: some View {
+        Text("\(title) · Interactive artifact")
+            .font(JazFont.ui(12))
+            .foregroundStyle(JazTheme.ink3)
+            .lineLimit(2)
     }
 }
 

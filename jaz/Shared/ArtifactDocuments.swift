@@ -5,6 +5,13 @@ enum ArtifactDocumentBuilder {
     private static let csp =
         "default-src 'none'; script-src 'unsafe-inline' https://cdnjs.cloudflare.com https://esm.sh https://cdn.jsdelivr.net https://unpkg.com; style-src 'unsafe-inline' https://fonts.googleapis.com https://cdnjs.cloudflare.com https://cdn.jsdelivr.net https://unpkg.com; font-src data: https://fonts.gstatic.com https://cdnjs.cloudflare.com https://cdn.jsdelivr.net https://unpkg.com; img-src data: blob: https://cdnjs.cloudflare.com https://cdn.jsdelivr.net https://unpkg.com https://fonts.gstatic.com https://fonts.googleapis.com; connect-src https://cdnjs.cloudflare.com https://esm.sh https://cdn.jsdelivr.net https://unpkg.com; media-src data: blob: https://cdnjs.cloudflare.com https://cdn.jsdelivr.net https://unpkg.com; frame-src 'none'; base-uri 'none'; form-action 'none'"
 
+    private static let resizeObserverLayoutWarning =
+        "ResizeObserver loop completed with undelivered notifications."
+
+    static func errorForDisplay(_ message: String) -> String? {
+        message == resizeObserverLayoutWarning ? nil : message
+    }
+
     // Desktop's bridge (`lib/artifacts.ts`), posting to the app where desktop
     // posts to its parent frame. Picked files are read before they cross: a
     // script message carries text, not `File` objects.
@@ -15,7 +22,7 @@ enum ArtifactDocumentBuilder {
           window.webkit?.messageHandlers?.jazArtifact?.postMessage(message);
         } catch (_) {}
       };
-      const measure = () => post({ type: 'jaz:artifact-height', height: Math.max(document.body?.scrollHeight || 0, document.documentElement.scrollHeight || 0) });
+      const measure = () => post({ type: 'jaz:artifact-height', height: Math.max(document.body?.scrollHeight || 0, document.documentElement.offsetHeight || 0) });
       const read = (file) => new Promise((resolve, reject) => {
         const reader = new FileReader();
         reader.onload = () => resolve({ name: String(file.name || 'file'), type: String(file.type || ''), data: String(reader.result).split(',')[1] || '' });
@@ -39,8 +46,19 @@ enum ArtifactDocumentBuilder {
         event.preventDefault();
         window.openLink(link.getAttribute('href'));
       });
-      if ('ResizeObserver' in window) new ResizeObserver(measure).observe(document.documentElement);
+      const observer = 'ResizeObserver' in window ? new ResizeObserver(measure) : null;
+      if (observer) observer.observe(document.documentElement);
+      const observeBody = () => {
+        if (observer && document.body) observer.observe(document.body);
+        measure();
+      };
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', observeBody, { once: true });
+      } else {
+        observeBody();
+      }
       window.addEventListener('load', measure);
+      window.addEventListener('resize', measure);
       requestAnimationFrame(measure);
     })();
     """
@@ -114,7 +132,11 @@ enum ArtifactDocumentBuilder {
     ) -> String {
         let bridge = bridgeScript + dataScript(built) + viewStateScript(viewState)
         if isFullHTMLDocument(code) {
-            let support = supportMarkup(colorScheme: colorScheme, bridge: bridge, includeCSP: !hasContentSecurityPolicy(code))
+            let support = supportMarkup(
+                colorScheme: colorScheme,
+                bridge: bridge,
+                includeViewport: !hasViewportMeta(code)
+            )
             return injectSupport(support, into: code)
         }
         return """
@@ -122,11 +144,12 @@ enum ArtifactDocumentBuilder {
         """
     }
 
-    private static func supportMarkup(colorScheme: ColorScheme, bridge: String, includeCSP: Bool) -> String {
-        let cspMeta = includeCSP
-            ? #"<meta http-equiv="Content-Security-Policy" content="\#(htmlAttributeEscape(csp))">"#
+    private static func supportMarkup(colorScheme: ColorScheme, bridge: String, includeViewport: Bool) -> String {
+        let viewportMeta = includeViewport
+            ? #"<meta name="viewport" content="width=device-width, initial-scale=1">"#
             : ""
-        return "\(cspMeta)<style>\(themeCSS(colorScheme: colorScheme))</style><script>\(bridge)</script>"
+        let cspMeta = #"<meta http-equiv="Content-Security-Policy" content="\#(htmlAttributeEscape(csp))">"#
+        return "\(viewportMeta)\(cspMeta)<style>\(themeCSS(colorScheme: colorScheme))</style><script>\(bridge)</script>"
     }
 
     private static func isFullHTMLDocument(_ code: String) -> Bool {
@@ -134,8 +157,8 @@ enum ArtifactDocumentBuilder {
         return head.hasPrefix("<!doctype") || head.hasPrefix("<html")
     }
 
-    private static func hasContentSecurityPolicy(_ code: String) -> Bool {
-        code.range(of: "content-security-policy", options: [.caseInsensitive]) != nil
+    private static func hasViewportMeta(_ code: String) -> Bool {
+        code.range(of: #"<meta\b[^>]*\bname\s*=\s*["']?viewport["']?"#, options: [.regularExpression, .caseInsensitive]) != nil
     }
 
     private static func injectSupport(_ support: String, into code: String) -> String {

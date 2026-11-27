@@ -154,6 +154,39 @@ enum MarkdownProseAttributedCache {
     }
 }
 
+struct MarkdownCodeFence: Equatable {
+    let marker: Character
+    let length: Int
+    let infoString: String?
+
+    /// Parses a CommonMark fenced code block opener (` ``` ` or `~~~`, 3+ repeated markers).
+    /// Backtick fences reject backticks inside the info string so inline code spans never open a fence.
+    static func opening(from line: String) -> MarkdownCodeFence? {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        guard let marker = trimmed.first, marker == "`" || marker == "~" else { return nil }
+        let length = trimmed.prefix { $0 == marker }.count
+        guard length >= 3 else { return nil }
+        let info = String(trimmed.dropFirst(length)).trimmed
+        if marker == "`", info.contains("`") {
+            return nil
+        }
+        return MarkdownCodeFence(
+            marker: marker,
+            length: length,
+            infoString: info.isEmpty ? nil : info
+        )
+    }
+
+    /// Closes only on a line with at least `length` matching markers and optional whitespace.
+    func isClosed(by line: String) -> Bool {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        guard trimmed.first == marker else { return false }
+        let run = trimmed.prefix { $0 == marker }.count
+        guard run >= length else { return false }
+        return trimmed.dropFirst(run).trimmingCharacters(in: .whitespaces).isEmpty
+    }
+}
+
 enum MarkdownBlockParser {
     private static let cache: NSCache<MarkdownBlockCacheKey, MarkdownBlockCacheEntry> = {
         let cache = NSCache<MarkdownBlockCacheKey, MarkdownBlockCacheEntry>()
@@ -180,8 +213,7 @@ enum MarkdownBlockParser {
         var blocks: [MarkdownBlock] = []
         var proseLines: [String] = []
         var codeLines: [String] = []
-        var codeLanguage: String?
-        var inFence = false
+        var openFence: MarkdownCodeFence?
         // Footnotes always involve a `[^` marker. When the document has none —
         // the common case for chat prose — extractFootnotes is a no-op that just
         // copies every line back, so skip its full-document scan entirely.
@@ -215,30 +247,27 @@ enum MarkdownBlockParser {
 
         func flushCode() {
             let value = codeLines.joined(separator: "\n")
-            append(.code(language: codeLanguage, value))
+            append(.code(language: openFence?.infoString, value))
             codeLines.removeAll()
-            codeLanguage = nil
+            openFence = nil
         }
 
         while index < lines.count {
             let line = lines[index]
             let trimmedLine = line.trimmingCharacters(in: .whitespaces)
-            if trimmedLine.hasPrefix("```") {
-                if inFence {
+            if let fence = openFence {
+                if fence.isClosed(by: trimmedLine) {
                     flushCode()
-                    inFence = false
                 } else {
-                    flushProse()
-                    inFence = true
-                    let language = String(trimmedLine.dropFirst(3)).trimmed
-                    codeLanguage = language.isEmpty ? nil : language
+                    codeLines.append(line)
                 }
                 index += 1
                 continue
             }
 
-            if inFence {
-                codeLines.append(line)
+            if let fence = MarkdownCodeFence.opening(from: trimmedLine) {
+                flushProse()
+                openFence = fence
                 index += 1
                 continue
             }
@@ -310,7 +339,7 @@ enum MarkdownBlockParser {
             index += 1
         }
 
-        if inFence {
+        if openFence != nil {
             flushCode()
         } else {
             flushProse()
@@ -369,19 +398,27 @@ enum MarkdownBlockParser {
         var rawDefinitions: [RawFootnoteDefinition] = []
         var seenDefinitionLabels: Set<String> = []
         var cursor = 0
-        var inFence = false
+        var openFence: MarkdownCodeFence?
 
         while cursor < lines.count {
             let line = lines[cursor]
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed.hasPrefix("```") {
-                inFence.toggle()
+            if let fence = openFence {
+                if fence.isClosed(by: line) {
+                    openFence = nil
+                }
                 contentLines.append(line)
                 cursor += 1
                 continue
             }
 
-            if !inFence, let start = footnoteDefinitionStart(line) {
+            if let fence = MarkdownCodeFence.opening(from: line) {
+                openFence = fence
+                contentLines.append(line)
+                cursor += 1
+                continue
+            }
+
+            if let start = footnoteDefinitionStart(line) {
                 let normalized = normalizedFootnoteLabel(start.label)
                 var body: [String] = []
                 if !start.text.trimmed.isEmpty {
@@ -479,15 +516,19 @@ enum MarkdownBlockParser {
     private static func orderedFootnoteLabels(in lines: [String], knownLabels: Set<String>) -> [String] {
         guard !knownLabels.isEmpty else { return [] }
         var labels: [String] = []
-        var inFence = false
+        var openFence: MarkdownCodeFence?
 
         for line in lines {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed.hasPrefix("```") {
-                inFence.toggle()
+            if let fence = openFence {
+                if fence.isClosed(by: line) {
+                    openFence = nil
+                }
                 continue
             }
-            guard !inFence else { continue }
+            if let fence = MarkdownCodeFence.opening(from: line) {
+                openFence = fence
+                continue
+            }
             for label in footnoteReferenceLabels(in: line) where knownLabels.contains(label) {
                 labels.append(label)
             }

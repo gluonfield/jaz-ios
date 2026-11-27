@@ -537,6 +537,7 @@ nonisolated enum SessionEventLogic {
             text.hasPrefix("+ ") ||
             text.hasPrefix("> ") ||
             text.hasPrefix("```") ||
+            text.hasPrefix("~~~") ||
             text.hasPrefix("|") {
             return true
         }

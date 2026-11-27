@@ -78,6 +78,7 @@ struct ArtifactWebView: UIViewRepresentable {
         coordinator.onHeightChange = onHeightChange
         coordinator.sandboxedNavigation = sandboxedNavigation
         webView.scrollView.isScrollEnabled = scrollEnabled
+        webView.scrollView.pinchGestureRecognizer?.isEnabled = scrollEnabled
         webView.scrollView.contentInset = UIEdgeInsets(
             top: contentInset,
             left: contentInset,
@@ -109,6 +110,7 @@ struct ArtifactWebView: UIViewRepresentable {
         var sandboxedNavigation = false
         weak var webView: WKWebView?
         private(set) var loaded: Page?
+        private var loadedBaseURL: URL?
         /// What the running page holds, once it has loaded.
         private var shown: ArtifactLiveState?
         private var built = ArtifactLiveState()
@@ -140,6 +142,7 @@ struct ArtifactWebView: UIViewRepresentable {
                 viewState: viewState
             )
             let baseURL = next.sandboxedNavigation ? Self.widgetOrigin : Self.artifactOrigin
+            loadedBaseURL = baseURL
             webView?.loadHTMLString(document, baseURL: baseURL)
         }
 
@@ -181,7 +184,10 @@ struct ArtifactWebView: UIViewRepresentable {
                     onHeightChange(CGFloat(height))
                 }
             case "jaz:artifact-error":
-                error = body["message"] as? String ?? "Artifact error"
+                let rawMessage = body["message"] as? String ?? "Artifact error"
+                if let displayError = ArtifactDocumentBuilder.errorForDisplay(rawMessage) {
+                    error = displayError
+                }
             case "jaz:artifact-link":
                 guard let href = (body["href"] as? String)?.trimmed, !href.isEmpty else { return }
                 actions.openLink(href)
@@ -223,8 +229,9 @@ struct ArtifactWebView: UIViewRepresentable {
                 return
             }
             if navigationAction.navigationType == .other,
-               let origin = Self.widgetOrigin,
-               navigationAction.request.url == origin {
+               navigationAction.targetFrame?.isMainFrame != false,
+               let baseURL = loadedBaseURL,
+               navigationAction.request.url == baseURL {
                 decisionHandler(.allow)
                 return
             }

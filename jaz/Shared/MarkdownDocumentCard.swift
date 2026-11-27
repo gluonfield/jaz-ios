@@ -75,6 +75,7 @@ struct MarkdownDocumentCard: View {
         } else {
             MarkdownText(text: previewText, fontSize: 12)
                 .environment(\.markdownFilePath, file?.path ?? link.reference.path)
+                .environment(\.markdownArtifactMode, .preview)
         }
     }
 }

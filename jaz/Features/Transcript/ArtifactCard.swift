@@ -4,14 +4,16 @@
 
 import SwiftUI
 
-private let artifactPreviewMinHeight: CGFloat = 180
+private let artifactPreviewMinHeight: CGFloat = 120
 private let artifactInlineMaxHeight: CGFloat = 520
-private let artifactSheetInitialHeight: CGFloat = 320
+private let artifactInlineInitialHeight: CGFloat = 200
 
 struct ArtifactCard: View {
     var artifact: ArtifactEvent
     var pending = false
     var executionError: String?
+    var documentPath: String? = nil
+    var onOpenFileReference: (FileReference) -> Void = { _ in }
     var onOpenURL: (URL) -> Void = { _ in }
     var onSendPrompt: (String) -> Void = { _ in }
     var findHighlight: TextFindHighlight?
@@ -91,6 +93,8 @@ struct ArtifactCard: View {
             } else if ArtifactDocumentBuilder.isRenderable(artifact) {
                 ArtifactInlinePreview(
                     artifact: artifact,
+                    documentPath: documentPath,
+                    onOpenFileReference: onOpenFileReference,
                     onOpenURL: onOpenURL,
                     onSendPrompt: onSendPrompt
                 )
@@ -127,6 +131,8 @@ struct ArtifactCard: View {
             ArtifactPreviewSheet(
                 artifact: artifact,
                 initialTab: shouldOpenSource ? .source : .preview,
+                documentPath: documentPath,
+                onOpenFileReference: onOpenFileReference,
                 onOpenURL: onOpenURL,
                 onSendPrompt: onSendPrompt,
                 findHighlight: findHighlight
@@ -158,11 +164,11 @@ struct ArtifactCard: View {
     }
 
     private var previewLabel: String {
-        shouldOpenSource ? "Source" : "Preview"
+        shouldOpenSource ? "Source" : "Expand"
     }
 
     private var previewIcon: String {
-        shouldOpenSource ? "doc.text" : "rectangle.on.rectangle"
+        shouldOpenSource ? "doc.text" : "arrow.up.left.and.arrow.down.right"
     }
 }
 
@@ -185,6 +191,8 @@ private struct ArtifactPreviewSheet: View {
     @Environment(ToastStore.self) private var toastStore
 
     var artifact: ArtifactEvent
+    var documentPath: String?
+    var onOpenFileReference: (FileReference) -> Void
     var onOpenURL: (URL) -> Void
     var onSendPrompt: (String) -> Void
     var findHighlight: TextFindHighlight?
@@ -195,11 +203,15 @@ private struct ArtifactPreviewSheet: View {
     init(
         artifact: ArtifactEvent,
         initialTab: ArtifactPreviewTab = .preview,
+        documentPath: String? = nil,
+        onOpenFileReference: @escaping (FileReference) -> Void = { _ in },
         onOpenURL: @escaping (URL) -> Void = { _ in },
         onSendPrompt: @escaping (String) -> Void = { _ in },
         findHighlight: TextFindHighlight? = nil
     ) {
         self.artifact = artifact
+        self.documentPath = documentPath
+        self.onOpenFileReference = onOpenFileReference
         self.onOpenURL = onOpenURL
         self.onSendPrompt = onSendPrompt
         self.findHighlight = findHighlight
@@ -239,6 +251,11 @@ private struct ArtifactPreviewSheet: View {
                         ArtifactPage(
                             artifact: artifact,
                             error: $error,
+                            documentPath: documentPath,
+                            onOpenFileReference: { reference in
+                                dismiss()
+                                onOpenFileReference(reference)
+                            },
                             onOpenURL: onOpenURL,
                             onSendPrompt: { text in
                                 onSendPrompt(text)
@@ -295,10 +312,12 @@ private struct ArtifactPreviewSheet: View {
 
 private struct ArtifactInlinePreview: View {
     var artifact: ArtifactEvent
+    var documentPath: String?
+    var onOpenFileReference: (FileReference) -> Void
     var onOpenURL: (URL) -> Void
     var onSendPrompt: (String) -> Void
 
-    @State private var height: CGFloat = artifactSheetInitialHeight
+    @State private var height: CGFloat = artifactInlineInitialHeight
     @State private var error: String?
 
     var body: some View {
@@ -308,6 +327,8 @@ private struct ArtifactInlinePreview: View {
                 error: $error,
                 scrollEnabled: false,
                 contentInset: 0,
+                documentPath: documentPath,
+                onOpenFileReference: onOpenFileReference,
                 onOpenURL: onOpenURL,
                 onSendPrompt: onSendPrompt,
                 onHeightChange: { nextHeight in
@@ -341,10 +362,14 @@ private struct ArtifactInlinePreview: View {
 
 /// An artifact's page: a card's own data never changes once it is shown.
 private struct ArtifactPage: View {
+    private static let allowedExternalSchemes: Set<String> = ["http", "https", "mailto", "jaz"]
+
     var artifact: ArtifactEvent
     @Binding var error: String?
     var scrollEnabled = true
     var contentInset: CGFloat = 14
+    var documentPath: String? = nil
+    var onOpenFileReference: (FileReference) -> Void = { _ in }
     var onOpenURL: (URL) -> Void
     var onSendPrompt: (String) -> Void
     var onHeightChange: (CGFloat) -> Void = { _ in }
@@ -356,16 +381,26 @@ private struct ArtifactPage: View {
             live: ArtifactLiveState(data: artifact.data?.text),
             scrollEnabled: scrollEnabled,
             contentInset: contentInset,
+            sandboxedNavigation: true,
             actions: ArtifactActions(
-                openLink: { href in
-                    if let url = URL(string: href), url.scheme != nil {
-                        onOpenURL(url)
-                    }
-                },
+                openLink: openLink,
                 sendPrompt: { text, _ in onSendPrompt(text) }
             ),
             onHeightChange: onHeightChange
         )
+    }
+
+    private func openLink(_ href: String) {
+        switch DocumentFileResolver.viewLink(href, relativeTo: documentPath) {
+        case let .file(reference):
+            onOpenFileReference(reference)
+        case let .web(url):
+            if let scheme = url.scheme?.lowercased(), Self.allowedExternalSchemes.contains(scheme) {
+                onOpenURL(url)
+            }
+        case nil:
+            break
+        }
     }
 }
 

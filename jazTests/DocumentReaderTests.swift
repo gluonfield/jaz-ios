@@ -446,6 +446,315 @@ final class DocumentReaderTests: XCTestCase {
         XCTAssertEqual(DocumentFileResolver.reference(from: try XCTUnwrap(URL(string: "reports/a.md")), relativeTo: nil)?.path, "reports/a.md")
         XCTAssertNil(DocumentFileResolver.reference(from: try XCTUnwrap(URL(string: "20261109T180806-d0a0d0a4")), relativeTo: nil))
         XCTAssertEqual(DocumentFileResolver.documentPreview("Intro\n```jaz-artifact Chart\n<svg/>\n```"), "Intro\n")
+        XCTAssertEqual(DocumentFileResolver.documentPreview("Intro\n~~~jaz-artifact Chart\n<svg/>\n~~~"), "Intro\n")
+        XCTAssertEqual(DocumentFileResolver.documentPreview("Intro\n~~~~jaz-artifact\n<svg/>\n~~~~"), "Intro\n")
+    }
+
+    func testTildeJazArtifactFromDesignDocRendersVisuallyWithThemeAndSizing() async throws {
+        content = """
+        ## 3. Target Architecture
+
+        Intro prose before diagram.
+
+        ~~~jaz-artifact Jaz & Jaz Cloud Unified Artifacts and Desktop Apps Architecture
+        <svg viewBox="0 0 760 360" role="img" aria-label="Architecture diagram showing Jaz Desktop/Web/iOS clients, jaz-control API and Postgres/GCS storage, a separate cookieless per-app content origin, and capability bridges for storage, AI, tools, and Desktop OS permissions">
+          <defs>
+            <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+              <path d="M0 0L10 5L0 10z" style="fill:var(--color-ink-3)"/>
+            </marker>
+          </defs>
+
+          <g class="c-blue">
+            <rect x="16" y="20" width="210" height="144" rx="10" stroke-width="1"/>
+            <text class="th" x="121" y="44" text-anchor="middle">Jaz Clients (Desktop / Web / iOS)</text>
+            <text class="ts" x="121" y="68" text-anchor="middle">Thread ArtifactBlock (Publish/Remix)</text>
+            <text class="ts" x="121" y="88" text-anchor="middle">Apps Library (/apps &amp; Space tab)</text>
+            <text class="ts" x="121" y="108" text-anchor="middle">Boards Grid (pinned app tiles)</text>
+            <text class="ts" x="121" y="128" text-anchor="middle">Desktop App Window (windowKind=app)</text>
+            <text class="ts" x="121" y="148" text-anchor="middle">Preflight + Version-Locked Permissions</text>
+          </g>
+
+          <g class="c-purple">
+            <rect x="276" y="20" width="220" height="144" rx="10" stroke-width="1"/>
+            <text class="th" x="386" y="44" text-anchor="middle">Control Origin (api.jaz.chat)</text>
+            <text class="ts" x="386" y="68" text-anchor="middle">OIDC Session &amp; Org/Space RBAC</text>
+            <text class="ts" x="386" y="88" text-anchor="middle">/v1/apps CRUD, Publish, Remix</text>
+            <text class="ts" x="386" y="108" text-anchor="middle">/v1/apps/{id}/kv (Personal/Shared)</text>
+            <text class="ts" x="386" y="128" text-anchor="middle">/v1/apps/{id}/ai (Viewer-Billed LLM)</text>
+            <text class="ts" x="386" y="148" text-anchor="middle">/v1/apps/{id}/tools (Scoped MCP Proxy)</text>
+          </g>
+
+          <g class="c-gray">
+            <rect x="546" y="20" width="198" height="144" rx="10" stroke-width="1"/>
+            <text class="th" x="645" y="44" text-anchor="middle">Durable Cloud State</text>
+            <text class="ts" x="645" y="72" text-anchor="middle">Postgres 16:</text>
+            <text class="ts" x="645" y="90" text-anchor="middle">apps, app_versions, app_acl,</text>
+            <text class="ts" x="645" y="106" text-anchor="middle">app_kv, app_grants</text>
+            <text class="ts" x="645" y="132" text-anchor="middle">Private GCS Bucket:</text>
+            <text class="ts" x="645" y="150" text-anchor="middle">orgs/{org}/apps/{id}/v{n}/*</text>
+          </g>
+
+          <g class="c-teal">
+            <rect x="16" y="216" width="340" height="124" rx="10" stroke-width="1"/>
+            <text class="th" x="186" y="240" text-anchor="middle">Cookieless Content Origin (&lt;app-id&gt;.jaz.site)</text>
+            <text class="ts" x="186" y="264" text-anchor="middle">Separate registrable domain · Zero cookies · noindex</text>
+            <text class="ts" x="186" y="284" text-anchor="middle">HTTP-header CSP · Reject Service-Worker: script</text>
+            <text class="ts" x="186" y="304" text-anchor="middle">HTML direct or Pure Jaz Markdown Viewer (/.jaz/)</text>
+            <text class="ts" x="186" y="324" text-anchor="middle">Short-lived app ticket for org/Space auth (0 sandbox pods)</text>
+          </g>
+
+          <g class="c-amber">
+            <rect x="406" y="216" width="338" height="124" rx="10" stroke-width="1"/>
+            <text class="th" x="575" y="240" text-anchor="middle">Desktop Runtime &amp; Local Bridge (Electron Only)</text>
+            <text class="ts" x="575" y="264" text-anchor="middle">Tier 0: Sandboxed UI + Assets (Web/Desktop/iOS)</text>
+            <text class="ts" x="575" y="284" text-anchor="middle">Tier 1: window.jaz.storage / ai / tools (postMessage proxy)</text>
+            <text class="ts" x="575" y="304" text-anchor="middle">Tier 2: Native window, tray, notifications, shortcuts</text>
+            <text class="ts" x="575" y="324" text-anchor="middle">Tier 3: Scoped folder / MachineBridge (org/self-only)</text>
+          </g>
+
+          <path class="arr" d="M226 92H274" marker-end="url(#arr)"/>
+          <path class="arr" d="M496 92H544" marker-end="url(#arr)"/>
+          <path class="arr" d="M121 164V214" marker-end="url(#arr)"/>
+          <path class="arr" d="M356 278H404" marker-end="url(#arr)"/>
+          <path class="arr" d="M386 164V192H230V214" marker-end="url(#arr)"/>
+          <path class="arr" d="M645 164V192H280V214" marker-end="url(#arr)"/>
+        </svg>
+        ~~~
+
+        Trailing prose after diagram.
+        """
+
+        try show(reference: FileReference(path: "/workspace/design.md", line: nil))
+        let mounted = await layoutSettles(window!, within: .seconds(8)) {
+            self.window?.descendants(of: WKWebView.self).count == 1
+        }
+        XCTAssertTrue(mounted)
+        let web = try XCTUnwrap(window?.descendants(of: WKWebView.self).first)
+        let loaded = await layoutSettles(window!, within: .seconds(8)) {
+            !web.isLoading && web.bounds.height > 120 && web.bounds.height < 165
+        }
+        XCTAssertTrue(loaded, "Expected SVG artifact to auto-size tightly around its 760x360 ratio, got height \(web.bounds.height)")
+        try? await Task.sleep(for: .milliseconds(220))
+
+        // Raw SVG source must never leak into native prose text.
+        XCTAssertTrue(visibleText.contains("Intro prose before diagram."))
+        XCTAssertTrue(visibleText.contains("Trailing prose after diagram."))
+        XCTAssertFalse(visibleText.contains("marker id=\"arr\""))
+        XCTAssertFalse(visibleText.contains("viewBox"))
+        XCTAssertFalse(visibleText.contains("Desktop OS permissions"))
+        XCTAssertFalse(visibleText.contains("~~~jaz-artifact"))
+        let renderedCard = try recognizedText(in: try XCTUnwrap(window))
+        XCTAssertTrue(renderedCard.contains("Unified Artifacts"), renderedCard)
+        XCTAssertTrue(renderedCard.contains("Expand"), renderedCard)
+
+        // Verify CSP, responsive mobile viewport scaling, and Jaz light theme CSS ramps.
+        let rawMetrics = try await web.evaluateJavaScript("""
+            (() => {
+              const svg = document.querySelector('svg');
+              const rect = svg ? svg.getBoundingClientRect() : null;
+              const style = (selector) => {
+                const el = document.querySelector(selector);
+                return el ? getComputedStyle(el) : null;
+              };
+              return {
+                csp: document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.content || '',
+                viewport: document.querySelector('meta[name="viewport"]')?.content || '',
+                innerWidth: window.innerWidth,
+                scrollWidth: document.documentElement.scrollWidth,
+                offsetHeight: document.documentElement.offsetHeight,
+                svgWidth: rect ? rect.width : 0,
+                svgHeight: rect ? rect.height : 0,
+                blueFill: style('.c-blue > rect')?.fill || '',
+                blueStroke: style('.c-blue > rect')?.stroke || '',
+                blueText: style('.c-blue .th')?.fill || '',
+                purpleFill: style('.c-purple > rect')?.fill || '',
+                grayFill: style('.c-gray > rect')?.fill || '',
+                tealFill: style('.c-teal > rect')?.fill || '',
+                amberFill: style('.c-amber > rect')?.fill || '',
+                arrStroke: style('.arr')?.stroke || '',
+                arrFill: style('.arr')?.fill || '',
+                thWeight: style('.th')?.fontWeight || ''
+              };
+            })()
+            """)
+        let metrics = try XCTUnwrap(rawMetrics as? [String: Any])
+
+        XCTAssertTrue((metrics["csp"] as? String)?.contains("default-src 'none'") == true)
+        XCTAssertTrue((metrics["viewport"] as? String)?.contains("width=device-width") == true)
+
+        let innerWidth = (metrics["innerWidth"] as? NSNumber)?.doubleValue ?? 0
+        let scrollWidth = (metrics["scrollWidth"] as? NSNumber)?.doubleValue ?? 0
+        let svgWidth = (metrics["svgWidth"] as? NSNumber)?.doubleValue ?? 0
+        let svgHeight = (metrics["svgHeight"] as? NSNumber)?.doubleValue ?? 0
+        XCTAssertGreaterThan(svgWidth, 250)
+        XCTAssertLessThanOrEqual(scrollWidth, innerWidth + 1)
+        let expectedHeight = svgWidth * (360.0 / 760.0)
+        XCTAssertEqual(svgHeight, expectedHeight, accuracy: 3.0)
+        XCTAssertEqual(Double(web.bounds.height), ceil(expectedHeight), accuracy: 4.0)
+
+        XCTAssertEqual(metrics["blueFill"] as? String, "rgb(230, 241, 251)")
+        XCTAssertEqual(metrics["blueStroke"] as? String, "rgb(24, 95, 165)")
+        XCTAssertEqual(metrics["blueText"] as? String, "rgb(4, 44, 83)")
+        XCTAssertEqual(metrics["purpleFill"] as? String, "rgb(238, 237, 254)")
+        XCTAssertEqual(metrics["grayFill"] as? String, "rgb(241, 239, 232)")
+        XCTAssertEqual(metrics["tealFill"] as? String, "rgb(225, 245, 238)")
+        XCTAssertEqual(metrics["amberFill"] as? String, "rgb(250, 238, 218)")
+        XCTAssertEqual(metrics["arrFill"] as? String, "none")
+        XCTAssertFalse((metrics["arrStroke"] as? String ?? "").isEmpty)
+        XCTAssertEqual(metrics["thWeight"] as? String, "500")
+        attachPicture(of: window, named: "Design doc tilde SVG artifact · light")
+
+        // Switch to dark mode and confirm dark theme ramp tokens apply.
+        window?.overrideUserInterfaceStyle = .dark
+        let darkApplied = await layoutSettles(window!, within: .seconds(8)) {
+            !web.isLoading
+        }
+        XCTAssertTrue(darkApplied)
+        let darkReloaded = await waitForDarkBlueFill(in: web)
+        XCTAssertTrue(darkReloaded, "Expected dark-mode .c-blue fill token to apply inside WKWebView")
+        let darkText = try await web.evaluateJavaScript("getComputedStyle(document.querySelector('.c-blue .th')).fill") as? String
+        XCTAssertEqual(darkText, "rgb(230, 241, 251)")
+        attachPicture(of: window, named: "Design doc tilde SVG artifact · dark")
+    }
+
+    func testFenceParsingSupportsTildeBacktickLengthsAndPreservesOrdinaryCodeBlocks() async throws {
+        let sample = """
+        Inline ```not-a-fence``` stays prose.
+
+        ~~~jaz-artifact Tilde with backticks
+        <div>```keep```</div>
+        ~~~
+
+        ````jaz-artifact
+        <svg viewBox="0 0 120 40"><text>```nested```</text></svg>
+        ````
+
+        ~~~svg
+        <svg viewBox="0 0 10 10"><rect width="10" height="10"/></svg>
+        ~~~
+
+        ```html
+        <p>Plain HTML source</p>
+        ```
+
+        ~~~swift
+        let note = "[^1]"
+        ~~~
+        [^1]: Real footnote
+        """
+
+        let blocks = MarkdownBlockParser.parse(sample)
+        let codeBlocks: [(String?, String)] = blocks.compactMap { block in
+            if case let .code(language, value) = block.kind {
+                return (language, value)
+            }
+            return nil
+        }
+        XCTAssertEqual(codeBlocks.count, 5)
+        XCTAssertEqual(codeBlocks[0].0, "jaz-artifact Tilde with backticks")
+        XCTAssertEqual(codeBlocks[0].1, "<div>```keep```</div>")
+        XCTAssertEqual(codeBlocks[1].0, "jaz-artifact")
+        XCTAssertEqual(codeBlocks[1].1, "<svg viewBox=\"0 0 120 40\"><text>```nested```</text></svg>")
+        XCTAssertEqual(codeBlocks[2].0, "svg")
+        XCTAssertEqual(codeBlocks[3].0, "html")
+        XCTAssertEqual(codeBlocks[4].0, "swift")
+        XCTAssertEqual(codeBlocks[4].1, "let note = \"[^1]\"")
+
+        let untitled = try XCTUnwrap(DocumentFileResolver.artifact(language: "jaz-artifact", code: "<svg/>"))
+        XCTAssertEqual(untitled.title, "Interactive artifact")
+        XCTAssertEqual(untitled.artifactType, "svg")
+        XCTAssertNil(DocumentFileResolver.artifact(language: "html", code: "<p>hi</p>"))
+        XCTAssertNil(DocumentFileResolver.artifact(language: "svg", code: "<svg/>"))
+        XCTAssertNil(DocumentFileResolver.artifact(language: "jaz-artifact Empty", code: "   \n  "))
+
+        // Streaming buffer must not split inside a tilde fence, and splits cleanly once closed.
+        let partial = MarkdownStreamingBuffer.append("~~~jaz-artifact Demo\n<svg>\n\n<rect/>", to: "")
+        XCTAssertTrue(partial.chunks.isEmpty)
+        let completed = MarkdownStreamingBuffer.append("\n</svg>\n~~~\nNext", to: partial.tail)
+        XCTAssertEqual(completed.chunks.count, 1)
+        XCTAssertTrue(completed.chunks[0].hasPrefix("~~~jaz-artifact Demo"))
+        XCTAssertEqual(completed.tail, "Next")
+
+        // In DocumentReaderView, ordinary html/svg blocks remain source code while jaz-artifact renders in WKWebView.
+        content = """
+        # Mixed blocks
+
+        ```html
+        <div id="plain-html">Plain HTML source</div>
+        ```
+
+        ~~~svg
+        <svg viewBox="0 0 40 20"><text>Plain SVG source</text></svg>
+        ~~~
+
+        ~~~jaz-artifact Full HTML Widget
+        <!doctype html>
+        <html>
+        <head><!-- content-security-policy decoy --></head>
+        <body><p id="live-html">Rendered HTML artifact</p></body>
+        </html>
+        ~~~
+        """
+
+        try show(reference: FileReference(path: "/workspace/mixed.md", line: nil))
+        let mounted = await layoutSettles(window!, within: .seconds(8)) {
+            self.window?.descendants(of: WKWebView.self).count == 1
+        }
+        XCTAssertTrue(mounted)
+        let webViews = window!.descendants(of: WKWebView.self)
+        XCTAssertEqual(webViews.count, 1, "Only jaz-artifact blocks should spawn a WKWebView; html and svg fences must stay source code")
+
+        let web = try XCTUnwrap(webViews.first)
+        let ready = await layoutSettles(window!, within: .seconds(8)) { !web.isLoading }
+        XCTAssertTrue(ready)
+
+        let renderedText = try await web.evaluateJavaScript("document.getElementById('live-html')?.textContent") as? String
+        XCTAssertEqual(renderedText, "Rendered HTML artifact")
+        let csp = try await web.evaluateJavaScript("document.querySelector('meta[http-equiv=\"Content-Security-Policy\"]')?.content") as? String
+        XCTAssertTrue(csp?.contains("default-src 'none'") == true, "Host CSP must always be injected even for full HTML documents")
+        let viewport = try await web.evaluateJavaScript("document.querySelector('meta[name=\"viewport\"]')?.content") as? String
+        XCTAssertTrue(viewport?.contains("width=device-width") == true)
+
+        // Sandboxed navigation must block top-level navigation attempts.
+        _ = try? await web.evaluateJavaScript("window.location.href = 'https://example.com/'; 0")
+        try? await Task.sleep(for: .milliseconds(250))
+        XCTAssertNotEqual(web.url?.host, "example.com")
+    }
+
+    func testChatMarkdownAndDocumentCardPreviewDoNotRunEmbeddedArtifactWebViews() async throws {
+        let tildeArtifact = """
+        ~~~jaz-artifact Chat example
+        <svg viewBox="0 0 100 40"><text>Chat source</text></svg>
+        ~~~
+        """
+        try showMessage(tildeArtifact) { _ in }
+        try? await Task.sleep(for: .milliseconds(200))
+        let chatScreen = try recognizedText(in: try XCTUnwrap(window))
+        XCTAssertTrue(chatScreen.contains("Chat source"), chatScreen)
+        XCTAssertFalse(chatScreen.contains("~~~jaz-artifact"), chatScreen)
+        XCTAssertTrue(window!.descendants(of: WKWebView.self).isEmpty)
+
+        // Document card preview in chat must not spawn a WKWebView even for a tilde jaz-artifact document.
+        window?.isHidden = true
+        window?.rootViewController = nil
+        content = "# Architecture\n\n~~~jaz-artifact Diagram\n<svg viewBox=\"0 0 100 40\"><text>Hidden</text></svg>\n~~~"
+        try showMessage("[Architecture](docs/architecture.md)") { _ in }
+        let cardLoaded = await settle { self.visibleText.contains("Architecture") }
+        XCTAssertTrue(cardLoaded)
+        try? await Task.sleep(for: .milliseconds(150))
+        XCTAssertTrue(window!.descendants(of: WKWebView.self).isEmpty)
+    }
+
+    private func waitForDarkBlueFill(in web: WKWebView) async -> Bool {
+        let deadline = ContinuousClock.now + .seconds(8)
+        while ContinuousClock.now < deadline {
+            if let fill = try? await web.evaluateJavaScript("getComputedStyle(document.querySelector('.c-blue > rect')).fill") as? String,
+               fill == "rgb(12, 68, 124)" {
+                return true
+            }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        return false
     }
 
     private func showMessage(_ text: String, opened: @escaping (FileReference) -> Void) throws {
