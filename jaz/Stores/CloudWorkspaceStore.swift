@@ -22,9 +22,9 @@ final class CloudWorkspaceStore {
     private(set) var spaces: [CloudSpace] = []
     private(set) var boards: [CloudBoard] = []
     private(set) var boardDetails: [String: CloudBoardDetail] = [:]
-    private(set) var widgetHTML: [String: String] = [:]
-    private(set) var loadingWidgetKeys: Set<String> = []
-    private(set) var widgetErrors: [String: String] = [:]
+    private(set) var tileContent: [CloudBoardItem.ContentSource: CloudBoardTileContent] = [:]
+    private(set) var loadingTileSources: Set<CloudBoardItem.ContentSource> = []
+    private(set) var tileErrors: [CloudBoardItem.ContentSource: String] = [:]
 
     private(set) var isLoadingSpaces = false
     private(set) var isLoadingBoards = false
@@ -44,9 +44,9 @@ final class CloudWorkspaceStore {
         spaces = []
         boards = []
         boardDetails = [:]
-        widgetHTML = [:]
-        loadingWidgetKeys = []
-        widgetErrors = [:]
+        tileContent = [:]
+        loadingTileSources = []
+        tileErrors = [:]
         isLoadingSpaces = false
         isLoadingBoards = false
         loadingBoardIDs = []
@@ -147,11 +147,10 @@ final class CloudWorkspaceStore {
             if let index = boards.firstIndex(where: { $0.id == detail.board.id }) {
                 boards[index] = detail.board
             }
-            let itemsToLoad = detail.items.filter { $0.currentVersion > 0 }
             await withTaskGroup(of: Void.self) { group in
-                for item in itemsToLoad {
+                for source in detail.items.compactMap(\.contentSource) {
                     group.addTask { @MainActor in
-                        await self.loadWidgetHTML(widgetID: item.widgetID, version: item.currentVersion, force: force)
+                        await self.loadTileContent(source, force: force)
                     }
                 }
             }
@@ -161,23 +160,21 @@ final class CloudWorkspaceStore {
         }
     }
 
-    func loadWidgetHTML(widgetID: String, version: Int, force: Bool = false) async {
+    func loadTileContent(_ source: CloudBoardItem.ContentSource, force: Bool = false) async {
         guard let repo = connection.cloudRepository else { return }
-        let key = widgetCacheKey(id: widgetID, version: version)
-        if !force, widgetHTML[key] != nil {
+        if !force, tileContent[source] != nil {
             return
         }
-        guard !loadingWidgetKeys.contains(key) else { return }
-        loadingWidgetKeys.insert(key)
-        widgetErrors[key] = nil
-        defer { loadingWidgetKeys.remove(key) }
+        guard loadingTileSources.insert(source).inserted else { return }
+        tileErrors[source] = nil
+        defer { loadingTileSources.remove(source) }
         do {
-            let html = try await repo.widgetContentHTML(id: widgetID, version: version > 0 ? version : nil)
+            let content = try await repo.boardTileContent(source)
             guard connection.cloudRepository?.baseURL == repo.baseURL else { return }
-            widgetHTML[key] = html
+            tileContent[source] = content
         } catch {
             guard connection.cloudRepository?.baseURL == repo.baseURL else { return }
-            widgetErrors[key] = error.localizedDescription
+            tileErrors[source] = error.localizedDescription
         }
     }
 
@@ -199,10 +196,6 @@ final class CloudWorkspaceStore {
         } catch {
             return error.localizedDescription
         }
-    }
-
-    func widgetCacheKey(id: String, version: Int) -> String {
-        "\(id)@\(version)"
     }
 
     func spaceName(for id: String?) -> String? {

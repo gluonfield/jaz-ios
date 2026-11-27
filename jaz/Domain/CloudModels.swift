@@ -494,6 +494,11 @@ nonisolated struct CloudCreateBoardRequest: Encodable, Sendable {
 }
 
 nonisolated struct CloudBoardItem: Codable, Identifiable, Hashable, Sendable {
+    enum ContentSource: Hashable, Sendable {
+        case app(id: String, version: Int)
+        case legacyWidget(id: String, version: Int)
+    }
+
     var boardID: String
     var widgetID: String
     var x: Int
@@ -502,6 +507,7 @@ nonisolated struct CloudBoardItem: Codable, Identifiable, Hashable, Sendable {
     var h: Int
     var placedBy: String?
     var loopID: String
+    var appID: String?
     var loopName: String
     var loopStatus: String
     var loopLastRunStatus: String?
@@ -513,6 +519,15 @@ nonisolated struct CloudBoardItem: Codable, Identifiable, Hashable, Sendable {
     var widgetUpdatedAt: String?
 
     var id: String { widgetID }
+    var isRoutine: Bool { !loopID.isEmpty }
+
+    var contentSource: ContentSource? {
+        guard currentVersion > 0 else { return nil }
+        if let appID, !appID.isEmpty {
+            return .app(id: appID, version: currentVersion)
+        }
+        return .legacyWidget(id: widgetID, version: currentVersion)
+    }
 
     enum CodingKeys: String, CodingKey {
         case boardID = "board_id"
@@ -523,6 +538,7 @@ nonisolated struct CloudBoardItem: Codable, Identifiable, Hashable, Sendable {
         case h
         case placedBy = "placed_by"
         case loopID = "loop_id"
+        case appID = "app_id"
         case loopName = "loop_name"
         case loopStatus = "loop_status"
         case loopLastRunStatus = "loop_last_run_status"
@@ -543,6 +559,7 @@ nonisolated struct CloudBoardItem: Codable, Identifiable, Hashable, Sendable {
         h: Int = 4,
         placedBy: String? = nil,
         loopID: String = "",
+        appID: String? = nil,
         loopName: String = "",
         loopStatus: String = "active",
         loopLastRunStatus: String? = nil,
@@ -561,6 +578,7 @@ nonisolated struct CloudBoardItem: Codable, Identifiable, Hashable, Sendable {
         self.h = h
         self.placedBy = placedBy
         self.loopID = loopID
+        self.appID = appID
         self.loopName = loopName
         self.loopStatus = loopStatus
         self.loopLastRunStatus = loopLastRunStatus
@@ -582,6 +600,7 @@ nonisolated struct CloudBoardItem: Codable, Identifiable, Hashable, Sendable {
         h = try container.decodeIfPresent(Int.self, forKey: .h) ?? 4
         placedBy = try container.decodeIfPresent(String.self, forKey: .placedBy)
         loopID = try container.decodeIfPresent(String.self, forKey: .loopID) ?? ""
+        appID = try container.decodeIfPresent(String.self, forKey: .appID)
         loopName = try container.decodeIfPresent(String.self, forKey: .loopName) ?? ""
         loopStatus = try container.decodeIfPresent(String.self, forKey: .loopStatus) ?? "active"
         loopLastRunStatus = try container.decodeIfPresent(String.self, forKey: .loopLastRunStatus)
@@ -627,6 +646,42 @@ nonisolated struct CloudBoardDetail: Decodable, Hashable, Sendable {
         } else {
             items = []
         }
+    }
+}
+
+nonisolated enum CloudBoardTileContent: Sendable, Equatable {
+    case html(String)
+    case markdown(String)
+}
+
+nonisolated struct CloudApp: Decodable, Identifiable, Sendable {
+    var id: String
+    var title: String
+    var loopID: String?
+
+    var isRoutineOwned: Bool { loopID?.isEmpty == false }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case title
+        case loopID = "loop_id"
+    }
+}
+
+nonisolated struct CloudAppList: Decodable, Sendable {
+    private var apps: [CloudApp]?
+
+    var standaloneApps: [CloudApp] { (apps ?? []).filter { !$0.isRoutineOwned } }
+    var routineApps: [CloudApp] { (apps ?? []).filter(\.isRoutineOwned) }
+}
+
+nonisolated struct CloudAppContentTicket: Decodable, Sendable {
+    var ticket: String
+    var entryPath: String
+
+    enum CodingKeys: String, CodingKey {
+        case ticket
+        case entryPath = "entry_path"
     }
 }
 

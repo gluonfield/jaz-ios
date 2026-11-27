@@ -10,7 +10,8 @@ protocol CloudWorkspaceRepository: SessionRepository {
     func boardDetail(id: String) async throws -> CloudBoardDetail
     func createBoard(name: String, visibility: String) async throws -> CloudBoard
     func listWidgets() async throws -> [CloudWidget]
-    func widgetContentHTML(id: String, version: Int?) async throws -> String
+    func listApps() async throws -> CloudAppList
+    func boardTileContent(_ source: CloudBoardItem.ContentSource) async throws -> CloudBoardTileContent
     func steerThread(id: String, text: String, mode: CloudSteerMode) async throws
     func rotateLoopWebhookSecret(id: String) async throws -> CloudLoopWebhookSecret
     func updateResourceTicket(_ ticket: AuthResourceTicket?)
@@ -411,7 +412,36 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         return response.widgets ?? []
     }
 
-    func widgetContentHTML(id: String, version: Int? = nil) async throws -> String {
+    func listApps() async throws -> CloudAppList {
+        try await client.get("/v1/apps")
+    }
+
+    func boardTileContent(_ source: CloudBoardItem.ContentSource) async throws -> CloudBoardTileContent {
+        switch source {
+        case let .app(id, version):
+            return try await appContent(id: id, version: version)
+        case let .legacyWidget(id, version):
+            return .html(try await widgetContentHTML(id: id, version: version))
+        }
+    }
+
+    private func appContent(id: String, version: Int) async throws -> CloudBoardTileContent {
+        let ticketPath = Self.pathComponentPath(["v1", "apps", id, "ticket"])
+        let ticket: CloudAppContentTicket = try await client.post(Self.queryPath(
+            ticketPath,
+            queryItems: [URLQueryItem(name: "version", value: String(version))]
+        ))
+        let entryPath = Self.pathComponentPath(["app-content", id])
+        let data = try await client.getData(
+            Self.queryPath(entryPath, queryItems: [URLQueryItem(name: "ticket", value: ticket.ticket)]),
+            includeCredentials: false
+        )
+        let content = String(decoding: data, as: UTF8.self)
+        let fileExtension = (ticket.entryPath as NSString).pathExtension.lowercased()
+        return ["md", "markdown"].contains(fileExtension) ? .markdown(content) : .html(content)
+    }
+
+    private func widgetContentHTML(id: String, version: Int) async throws -> String {
         let ticket = await ensureFreshResourceTicket()
         do {
             return try await fetchWidgetHTML(id: id, version: version, ticket: ticket)
@@ -424,16 +454,13 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         }
     }
 
-    private func fetchWidgetHTML(id: String, version: Int?, ticket: String?) async throws -> String {
-        var queryItems: [URLQueryItem] = []
+    private func fetchWidgetHTML(id: String, version: Int, ticket: String?) async throws -> String {
+        var queryItems = [URLQueryItem(name: "version", value: String(version))]
         if let ticket, !ticket.isEmpty {
             queryItems.append(URLQueryItem(name: "ticket", value: ticket))
         }
-        if let version, version > 0 {
-            queryItems.append(URLQueryItem(name: "version", value: String(version)))
-        }
         let basePath = Self.pathComponentPath(["v1", "widgets", id, "content"])
-        let path = queryItems.isEmpty ? basePath : Self.queryPath(basePath, queryItems: queryItems)
+        let path = Self.queryPath(basePath, queryItems: queryItems)
         let data = try await client.getData(path, accept: "text/html")
         return String(decoding: data, as: UTF8.self)
     }

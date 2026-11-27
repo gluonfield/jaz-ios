@@ -400,7 +400,7 @@ final class CloudWorkspaceTests: XCTestCase {
                 return (200, "application/json", #"""
                 {
                   "board": {"id":"brd_1","name":"My Focus","visibility":"private"},
-                  "items": [
+                  "widgets": [
                     {
                       "id": "item_1",
                       "board_id": "brd_1",
@@ -408,6 +408,7 @@ final class CloudWorkspaceTests: XCTestCase {
                       "title": "Build Status",
                       "current_version": 3,
                       "loop_id": "loop_1",
+                      "widget_kind": "loop",
                       "updated_at": "2026-11-23T10:09:00Z"
                     }
                   ]
@@ -415,6 +416,7 @@ final class CloudWorkspaceTests: XCTestCase {
                 """#)
             case ("GET", "/v1/widgets/wid_1/content"):
                 let components = URLComponents(url: try XCTUnwrap(request.url), resolvingAgainstBaseURL: false)
+                XCTAssertEqual(components?.queryItems?.first(where: { $0.name == "version" })?.value, "3")
                 let ticket = components?.queryItems?.first(where: { $0.name == "ticket" })?.value
                 widgetTicketsSeen.append(ticket)
                 if ticket == "stale-ticket" {
@@ -458,9 +460,92 @@ final class CloudWorkspaceTests: XCTestCase {
         XCTAssertEqual(detail.items.count, 1)
         XCTAssertEqual(detail.items.first?.widgetID, "wid_1")
 
-        let html = try await repo.widgetContentHTML(id: "wid_1", version: 3)
-        XCTAssertEqual(html, "<div>All checks green</div>")
+        let item = try XCTUnwrap(detail.items.first)
+        XCTAssertTrue(item.isRoutine)
+        let source = try XCTUnwrap(item.contentSource)
+        let content = try await repo.boardTileContent(source)
+        XCTAssertEqual(content, .html("<div>All checks green</div>"))
         XCTAssertEqual(widgetTicketsSeen, ["stale-ticket", "fresh-ticket"])
+    }
+
+    func testCloudBoardLoadsPublishedRoutineAndStandaloneAppsThroughTheirTickets() async throws {
+        let baseURL = freshTarget()
+        CloudWorkspaceURLProtocol.handler = { request in
+            let url = try XCTUnwrap(request.url)
+            let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+            switch (request.httpMethod ?? "GET", url.path) {
+            case ("GET", "/v1/auth/me"):
+                return (200, "application/json", #"{"user_id":"usr_1","org_id":"org_1","org_name":"Workspace","email":"member@example.invalid"}"#)
+            case ("GET", "/v1/boards/brd_1"):
+                return (200, "application/json", #"""
+                {
+                  "board":{"id":"brd_1","name":"Builds","visibility":"private"},
+                  "items":[
+                    {"widget_id":"wid_1","loop_id":"loop_1","app_id":"app_1","title":"Build Status","current_version":3},
+                    {"widget_id":"wid_2","app_id":"app_2","widget_kind":"loop","title":"Notes","current_version":2},
+                    {"widget_id":"wid_3","loop_id":"loop_3","app_id":null,"title":"Pending","current_version":0}
+                  ]
+                }
+                """#)
+            case ("POST", "/v1/apps/app_1/ticket"):
+                XCTAssertEqual(query, [URLQueryItem(name: "version", value: "3")])
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer cloud-jwt")
+                return (200, "application/json", #"{"ticket":"routine+ticket","entry_path":"index.html"}"#)
+            case ("POST", "/v1/apps/app_2/ticket"):
+                XCTAssertEqual(query, [URLQueryItem(name: "version", value: "2")])
+                return (200, "application/json", #"{"ticket":"standalone-ticket","entry_path":"Notes.md"}"#)
+            case ("GET", "/app-content/app_1"):
+                XCTAssertEqual(query, [URLQueryItem(name: "ticket", value: "routine+ticket")])
+                XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+                XCTAssertFalse(request.httpShouldHandleCookies)
+                return (200, "text/html", "<div>Builds green</div>")
+            case ("GET", "/app-content/app_2"):
+                XCTAssertEqual(query, [URLQueryItem(name: "ticket", value: "standalone-ticket")])
+                return (200, "text/markdown", "# Notes")
+            default:
+                XCTFail("Unexpected request \(request.httpMethod ?? "") \(url.path)")
+                throw URLError(.badURL)
+            }
+        }
+
+        settings.setToken("cloud-jwt", for: baseURL)
+        settings.upsertEndpoint(url: baseURL, label: "Cloud", mode: .cloud)
+        let connection = ConnectionStore(settings: settings, session: session)
+        let connectionError = await connection.connect(rawURL: baseURL)
+        XCTAssertNil(connectionError)
+
+        let workspace = CloudWorkspaceStore(connection: connection)
+        await workspace.loadBoard(id: "brd_1")
+
+        let items = try XCTUnwrap(workspace.boardDetails["brd_1"]?.items)
+        XCTAssertEqual(items.map(\.isRoutine), [true, false, true])
+        XCTAssertEqual(workspace.tileContent, [
+            .app(id: "app_1", version: 3): .html("<div>Builds green</div>"),
+            .app(id: "app_2", version: 2): .markdown("# Notes")
+        ])
+        XCTAssertTrue(workspace.tileErrors.isEmpty)
+    }
+
+    func testCloudAppsListSeparatesRoutineOwnedAppsAndAcceptsLegacyApps() async throws {
+        let baseURL = freshTarget()
+        CloudWorkspaceURLProtocol.handler = { request in
+            XCTAssertEqual(request.url?.path, "/v1/apps")
+            return (200, "application/json", #"""
+            {"apps":[
+              {"id":"app_1","title":"Legacy"},
+              {"id":"app_2","title":"Routine","loop_id":"loop_2"},
+              {"id":"app_3","title":"Standalone","loop_id":""},
+              {"id":"app_4","title":"Former routine","loop_id":null}
+            ]}
+            """#)
+        }
+        let repo = CloudSessionRepository(client: APIClient(baseURL: baseURL, token: "cloud-jwt", session: session))
+
+        let list = try await repo.listApps()
+
+        XCTAssertEqual(list.standaloneApps.map(\.id), ["app_1", "app_3", "app_4"])
+        XCTAssertEqual(list.routineApps.map(\.id), ["app_2"])
+        XCTAssertEqual(list.routineApps.first?.loopID, "loop_2")
     }
 
     func testCloudBotsFilesAndIntervalLoopsDecodeResiliently() async throws {

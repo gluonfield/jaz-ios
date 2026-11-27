@@ -128,24 +128,8 @@ private struct BoardWidgetCard: View {
     @State private var widgetHeight: CGFloat = 220
     @State private var renderError: String?
 
-    private var cacheKey: String {
-        cloudWorkspace.widgetCacheKey(id: item.widgetID, version: item.currentVersion)
-    }
-
-    private var html: String? {
-        cloudWorkspace.widgetHTML[cacheKey]
-    }
-
-    private var loadError: String? {
-        cloudWorkspace.widgetErrors[cacheKey]
-    }
-
-    private var isLoadingHTML: Bool {
-        cloudWorkspace.loadingWidgetKeys.contains(cacheKey)
-    }
-
     private var isRunningLoop: Bool {
-        guard !item.loopID.isEmpty else { return false }
+        guard item.isRoutine else { return false }
         return item.isRunning || cloudWorkspace.runningLoopIDs.contains(item.loopID)
     }
 
@@ -172,9 +156,9 @@ private struct BoardWidgetCard: View {
                 .strokeBorder(JazTheme.borderDim, lineWidth: 1)
         }
         .clipShape(RoundedRectangle(cornerRadius: JazTheme.radiusCard, style: .continuous))
-        .task(id: cacheKey) {
-            guard item.currentVersion > 0, html == nil else { return }
-            await cloudWorkspace.loadWidgetHTML(widgetID: item.widgetID, version: item.currentVersion)
+        .task(id: item.contentSource) {
+            guard let source = item.contentSource else { return }
+            await cloudWorkspace.loadTileContent(source)
         }
     }
 
@@ -197,7 +181,7 @@ private struct BoardWidgetCard: View {
 
             Spacer(minLength: 8)
 
-            if canRunLoop, !item.loopID.isEmpty {
+            if canRunLoop, item.isRoutine {
                 Button {
                     Task {
                         if let error = await cloudWorkspace.runWidgetLoop(loopID: item.loopID, boardID: boardID) {
@@ -242,13 +226,23 @@ private struct BoardWidgetCard: View {
                 .background(JazTheme.dangerSoft)
             }
 
-            if item.currentVersion <= 0 {
-                Text("Waiting for first run.")
+            if let source = item.contentSource {
+                tileContent(source)
+            } else {
+                Text(item.isRoutine ? "Waiting for first run." : "Not published yet.")
                     .font(JazFont.ui(13))
                     .foregroundStyle(JazTheme.ink3)
                     .frame(maxWidth: .infinity, minHeight: 96)
                     .padding(14)
-            } else if let html {
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func tileContent(_ source: CloudBoardItem.ContentSource) -> some View {
+        switch cloudWorkspace.tileContent[source] {
+        case let .html(html):
+            VStack(alignment: .leading, spacing: 0) {
                 ArtifactWebView(
                     code: html,
                     error: $renderError,
@@ -271,20 +265,19 @@ private struct BoardWidgetCard: View {
                         .padding(.horizontal, 14)
                         .padding(.bottom, 10)
                 }
-            } else if let loadError {
+            }
+        case let .markdown(markdown):
+            MarkdownText(text: markdown, fontSize: 13)
+                .padding(14)
+        case nil:
+            if let loadError = cloudWorkspace.tileErrors[source] {
                 VStack(spacing: 8) {
                     Text(loadError)
                         .font(JazFont.ui(12))
                         .foregroundStyle(JazTheme.ink3)
                         .multilineTextAlignment(.center)
                     Button("Retry") {
-                        Task {
-                            await cloudWorkspace.loadWidgetHTML(
-                                widgetID: item.widgetID,
-                                version: item.currentVersion,
-                                force: true
-                            )
-                        }
+                        Task { await cloudWorkspace.loadTileContent(source, force: true) }
                     }
                     .font(JazFont.ui(12, weight: .semibold))
                 }
@@ -293,7 +286,7 @@ private struct BoardWidgetCard: View {
             } else {
                 ProgressView()
                     .frame(maxWidth: .infinity, minHeight: 110)
-                    .opacity(isLoadingHTML ? 1 : 0.6)
+                    .opacity(cloudWorkspace.loadingTileSources.contains(source) ? 1 : 0.6)
             }
         }
     }

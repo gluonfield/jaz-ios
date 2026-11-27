@@ -159,8 +159,12 @@ final class APIClient {
         return responseData
     }
 
-    func getData(_ path: String, accept: String = "*/*") async throws -> Data {
-        let request = try makeRequest(path: path, method: "GET", body: nil, accept: accept)
+    func getData(_ path: String, accept: String = "*/*", includeCredentials: Bool = true) async throws -> Data {
+        var request = try makeRequest(path: path, method: "GET", body: nil, accept: accept)
+        if !includeCredentials {
+            request.setValue(nil, forHTTPHeaderField: "Authorization")
+            request.httpShouldHandleCookies = false
+        }
         let (responseData, response) = try await session.backendData(for: request)
         guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
         guard (200..<300).contains(http.statusCode) else {
