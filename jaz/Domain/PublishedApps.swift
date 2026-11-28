@@ -74,11 +74,9 @@ nonisolated struct PublishedApp: Decodable, Identifiable, Hashable, Sendable {
 
 /// A tab of the Apps home: the apps that run or read, or the boards that
 /// gather them.
-nonisolated enum AppLibraryTab: String, CaseIterable, Identifiable, Sendable {
+nonisolated enum AppLibraryTab: CaseIterable, Sendable {
     case apps
     case boards
-
-    var id: Self { self }
 
     var title: String {
         switch self {

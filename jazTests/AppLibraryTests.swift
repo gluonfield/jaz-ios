@@ -210,7 +210,7 @@ final class AppLibraryTests: XCTestCase {
         XCTAssertTrue(storage.isEmpty, "A preview stores nothing")
         try await picture("apps-library")
 
-        try chooseTab("Boards")
+        try chooseTab(.boards)
         words = try await screenWords(showing: "Ops board")
         XCTAssertTrue(words.contains("Ops board"), words)
         for hidden in ["Habit tracker", "Quarterly brief", "Interactive", "Documents"] {
@@ -228,7 +228,7 @@ final class AppLibraryTests: XCTestCase {
         var words = try await screenWords(showing: "Quarterly brief")
         XCTAssertFalse(words.contains("New board"), words)
 
-        try chooseTab("Boards")
+        try chooseTab(.boards)
         words = try await screenWords(showing: "New board")
         for shown in ["No boards yet", "New board"] {
             XCTAssertTrue(words.contains(shown), "\(shown) is missing from: \(words)")
@@ -332,12 +332,13 @@ final class AppLibraryTests: XCTestCase {
         let stem = parts.dropLast().joined(separator: "/")
         switch (method, stem, parts.last ?? "") {
         case ("GET", "v1", "apps"):
+            let board = #",{"id":"brd_ops","title":"Ops board","kind":"board","visibility":"private","is_owner":true,"can_edit":true}"#
             return (200, Data(#"""
             {"apps":[
               {"id":"app_tracker","title":"Habit tracker","kind":"artifact","visibility":"private","current_version":3,
                "is_owner":true,"can_edit":true,"capabilities":["storage:personal"],"updated_at":"2026-11-27T09:00:00Z"},
               {"id":"app_brief","title":"Quarterly brief","kind":"document","visibility":"private","current_version":1,"is_owner":true}
-              \#(hasBoards ? #",{"id":"brd_ops","title":"Ops board","kind":"board","visibility":"private","is_owner":true,"can_edit":true}"# : "")
+              \#(hasBoards ? board : "")
             ]}
             """#.utf8))
         case ("GET", "v1/apps", "brd_ops"):
@@ -434,10 +435,10 @@ final class AppLibraryTests: XCTestCase {
     }
 
     /// Picks a tab of the Apps home as a tap on it does.
-    private func chooseTab(_ title: String) throws {
+    private func chooseTab(_ tab: AppLibraryTab) throws {
         let tabs = try XCTUnwrap(window?.descendants(of: UISegmentedControl.self).first)
         let titles = (0..<tabs.numberOfSegments).map { tabs.titleForSegment(at: $0) }
-        tabs.selectedSegmentIndex = try XCTUnwrap(titles.firstIndex(of: title), "\(titles)")
+        tabs.selectedSegmentIndex = try XCTUnwrap(titles.firstIndex(of: tab.title), "\(titles)")
         tabs.sendActions(for: .valueChanged)
     }
 

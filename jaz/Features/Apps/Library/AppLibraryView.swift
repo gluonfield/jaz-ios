@@ -23,11 +23,16 @@ struct AppLibraryView: View {
         AppShelf.shelves(of: listed, kind: tab == .apps ? kind : nil, query: query)
     }
 
+    /// What the tab lists, as its search and notices name it.
+    private var listing: String {
+        tab.title.lowercased()
+    }
+
     var body: some View {
         content
             .safeAreaBar(edge: .top, spacing: 0) {
                 Picker("Section", selection: $tab) {
-                    ForEach(AppLibraryTab.allCases) { tab in
+                    ForEach(AppLibraryTab.allCases, id: \.self) { tab in
                         Text(tab.title).tag(tab)
                     }
                 }
@@ -106,16 +111,12 @@ struct AppLibraryView: View {
             }
             // Each tab starts at its own top.
             .id(tab)
-            .searchable(text: $query, prompt: tab == .apps ? "Search apps" : "Search boards")
+            .searchable(text: $query, prompt: "Search \(listing)")
             .shimmerRefreshable {
                 await library.refresh()
             }
         } else if let error = library.error {
-            AppLibraryNotice(
-                systemImage: "wifi.exclamationmark",
-                title: tab == .apps ? "Couldn’t load apps" : "Couldn’t load boards",
-                detail: error
-            ) {
+            AppLibraryNotice(systemImage: "wifi.exclamationmark", title: "Couldn’t load \(listing)", detail: error) {
                 Button("Try again") {
                     Task { await library.refresh() }
                 }
@@ -136,7 +137,7 @@ struct AppLibraryView: View {
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
             }
-            .accessibilityLabel(tab == .apps ? "Loading apps" : "Loading boards")
+            .accessibilityLabel("Loading \(listing)")
         }
     }
 
