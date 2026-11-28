@@ -312,8 +312,7 @@ private struct FeedThreadRow: View {
                     draftKey: "feed:\(item.id)",
                     horizontalPadding: 0,
                     topPadding: 0,
-                    onSend: onSend,
-                    onCancel: {}
+                    onSend: onSend
                 )
                 .id("feed:\(item.id)")
                 .padding(.top, 2)

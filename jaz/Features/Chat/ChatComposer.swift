@@ -18,11 +18,12 @@ enum ComposerPrimaryAction: Equatable {
     case voice
     case send
 
-    static func resolve(running: Bool, hasContent: Bool, voiceAvailable: Bool) -> ComposerPrimaryAction {
+    /// `stoppable` is a running turn this composer can stop.
+    static func resolve(stoppable: Bool, hasContent: Bool, voiceAvailable: Bool) -> ComposerPrimaryAction {
         if hasContent {
             return .send
         }
-        if running {
+        if stoppable {
             return .stop
         }
         return voiceAvailable ? .voice : .send
@@ -50,7 +51,8 @@ struct ChatComposer: View {
     /// Delivers into the running turn instead of queueing; nil when it can't be steered.
     var onSendNow: ((String, Bool, [AttachmentUpload]) -> Void)? = nil
     var onVoice: (() -> Void)? = nil
-    var onCancel: () -> Void
+    /// Stops the running turn; nil where the chat has none to stop, as with a bot.
+    var onCancel: (() -> Void)? = nil
 
     @State private var text = ""
     @State private var planRequested = false
@@ -209,7 +211,9 @@ struct ChatComposer: View {
 
                 switch primaryAction {
                 case .stop:
-                    Button(action: onCancel) {
+                    Button {
+                        onCancel?()
+                    } label: {
                         Image(systemName: stopping ? "ellipsis" : "square.fill")
                             .font(.jazSystem(12, weight: .bold))
                             .foregroundStyle(JazTheme.bg)
@@ -306,7 +310,7 @@ struct ChatComposer: View {
     }
 
     private var primaryAction: ComposerPrimaryAction {
-        .resolve(running: running, hasContent: hasContent, voiceAvailable: onVoice != nil)
+        .resolve(stoppable: running && onCancel != nil, hasContent: hasContent, voiceAvailable: onVoice != nil)
     }
 
     /// One microphone: Start Dictation's recording keeps this composer's closed.
