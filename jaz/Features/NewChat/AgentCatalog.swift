@@ -18,18 +18,51 @@ enum AgentCatalog {
         )
     }
 
-    static func canonical(_ agent: String) -> String {
-        var key = agent.trimmed.lowercased()
-        if key.hasPrefix("acp:") {
-            key = String(key.dropFirst(4))
+    nonisolated static func canonical(_ agent: String) -> String {
+        let trimmed = agent.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let key = trimmed.hasPrefix("acp:") ? String(trimmed.dropFirst(4)) : trimmed
+        return canonicalHint(key) ?? key
+    }
+
+    /// Infers a canonical agent identifier from an ordered list of hints
+    /// (runtime agent, profile ID, provider, model), defaulting to `"codex"`.
+    nonisolated static func infer(hints: [String?], fallback: String = "codex") -> String {
+        for hint in hints {
+            if let resolved = canonicalHint(hint) {
+                return resolved
+            }
         }
-        switch key {
-        case "claude-code", "anthropic", "claude_oauth", "bedrock": return "claude"
-        case "openai", "codex_oauth", "azure_openai", "openai_compatible": return "codex"
-        case "xai": return "grok"
-        case "gemini", "vertex", "vertex_gemini", "vertex_interactions", "antigravity_oauth", "google": return "antigravity"
-        default: return key
+        return fallback
+    }
+
+    nonisolated static func canonicalHint(_ raw: String?) -> String? {
+        guard var value = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !value.isEmpty
+        else { return nil }
+        if value.hasPrefix("acp:") {
+            value = String(value.dropFirst(4))
         }
+        if value.contains("claude") || value.contains("anthropic") || value.contains("bedrock") {
+            return "claude"
+        }
+        if value.contains("antigravity") || value.contains("gemini") || value.contains("vertex") || value.contains("google") {
+            return "antigravity"
+        }
+        if value.contains("grok") || value.contains("xai") {
+            return "grok"
+        }
+        if value.contains("opencode") {
+            return "opencode"
+        }
+        if value.contains("codex")
+            || value.contains("openai")
+            || value.contains("gpt")
+            || value.hasPrefix("o1")
+            || value.hasPrefix("o3")
+            || value.hasPrefix("o4") {
+            return "codex"
+        }
+        return nil
     }
 
     private static func displayName(for key: String, raw: String) -> String {

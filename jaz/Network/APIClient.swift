@@ -411,12 +411,8 @@ final class APIClient {
                     guard (200..<300).contains(http.statusCode) else {
                         var detail = "\(http.statusCode) \(HTTPURLResponse.localizedString(forStatusCode: http.statusCode))"
                         for try await line in bytes.lines {
-                            if line.hasPrefix("data:") {
-                                var raw = String(line.dropFirst(5))
-                                if raw.hasPrefix(" ") {
-                                    raw.removeFirst()
-                                }
-                                detail = raw
+                            if let payload = sseDataPayload(from: line) {
+                                detail = payload
                                 break
                             }
                             if !line.isEmpty {
@@ -429,12 +425,9 @@ final class APIClient {
 
                     for try await line in bytes.lines {
                         if Task.isCancelled { break }
-                        guard line.hasPrefix("data:") else { continue }
-                        var payload = String(line.dropFirst(5))
-                        if payload.hasPrefix(" ") {
-                            payload.removeFirst()
-                        }
-                        guard let event = try? decoder.decode(T.self, from: Data(payload.utf8)) else { continue }
+                        guard let payload = sseDataPayload(from: line),
+                              let event = try? decoder.decode(T.self, from: Data(payload.utf8))
+                        else { continue }
                         continuation.yield(event)
                     }
                     continuation.finish()
@@ -505,6 +498,17 @@ final class APIClient {
     private func errorMessage(from data: Data, response: HTTPURLResponse) -> String {
         namedError(in: data) ?? "\(response.statusCode) \(HTTPURLResponse.localizedString(forStatusCode: response.statusCode))"
     }
+}
+
+/// Extracts the payload from an SSE `data:` line, accepting both `data: ...`
+/// and `data:...` per the WHATWG EventSource specification.
+nonisolated func sseDataPayload(from line: String) -> String? {
+    guard line.hasPrefix("data:") else { return nil }
+    var payload = String(line.dropFirst(5))
+    if payload.hasPrefix(" ") {
+        payload.removeFirst()
+    }
+    return payload
 }
 
 /// The message a JSON error body names, as desktop reads it.

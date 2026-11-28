@@ -19,9 +19,7 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
 
     private struct MutableState: Sendable {
         var resourceTicket: AuthResourceTicket?
-        var profileByModel: [String: String] = [:]
-        var profileIDs: Set<String> = []
-        var profileByAgent: [String: String] = [:]
+        var modelCatalog = CloudModelCatalogIndex()
         var latestSeqByThread: [String: Int] = [:]
         var statusByThread: [String: String] = [:]
         var runIDByThread: [String: String] = [:]
@@ -62,11 +60,7 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
     func agentSettings() async throws -> AgentSettings {
         let response: CloudModelsResponse = try await client.get("/v1/models")
         let mapped = CloudEventMapper.agentSettings(from: response.models ?? [])
-        state.withLock { state in
-            state.profileByModel = mapped.profileByModel
-            state.profileIDs = mapped.profileIDs
-            state.profileByAgent = mapped.profileByAgent
-        }
+        state.withLock { $0.modelCatalog = mapped.index }
         return mapped.settings
     }
 
@@ -145,25 +139,12 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
 
     func createSession(_ request: CreateSessionRequest) async throws -> JazSession {
         let resolvedModel = request.model?.trimmed.nilIfEmpty
-        let requestedAgent = request.agent?.trimmed.nilIfEmpty
-        let requestedProvider = request.modelProvider?.trimmed.nilIfEmpty
-        let profileID: String? = state.withLock { state in
-            if let requestedAgent, state.profileIDs.contains(requestedAgent) {
-                return requestedAgent
-            }
-            if let requestedProvider {
-                return requestedProvider
-            }
-            if let resolvedModel, let mapped = state.profileByModel[resolvedModel] {
-                return mapped
-            }
-            if let requestedAgent {
-                let canonical = CloudEventMapper.inferAgent(runtimeAgent: requestedAgent)
-                if let mapped = state.profileByAgent[canonical] {
-                    return mapped
-                }
-            }
-            return nil
+        let profileID = state.withLock {
+            $0.modelCatalog.resolveProfileID(
+                agent: request.agent,
+                modelProvider: request.modelProvider,
+                model: resolvedModel
+            )
         }
         let spaceID = request.spaceID?.trimmed.nilIfEmpty
         let body = CloudCreateThreadRequest(
@@ -672,25 +653,22 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         }
     }
 
+    private var mcpApps: MCPAppsAPI { MCPAppsAPI(client: client) }
+
     func mcpEntrypoints() async throws -> [MCPEntrypoint] {
         do {
-            let response: MCPEntrypointsResponse = try await client.get("/v1/mcp/apps")
-            return response.entrypoints ?? []
+            return try await mcpApps.entrypoints()
         } catch let error as APIError where Self.isMissingRoute(error) {
             return []
         }
     }
 
     func mcpAppHTML(serverID: String, tool: String) async throws -> String {
-        let unreserved = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
-        let encodedTool = tool.addingPercentEncoding(withAllowedCharacters: unreserved) ?? tool
-        let path = Self.pathComponentPath(["v1", "mcp", "apps", serverID, "resource"]) + "?tool=" + encodedTool
-        let response: MCPAppResourceResponse = try await client.get(path)
-        return response.html
+        try await mcpApps.appHTML(serverID: serverID, tool: tool)
     }
 
     func callMCPAppTool(serverID: String, request: Data) async throws -> Data {
-        try await client.postJSON(Self.pathComponentPath(["v1", "mcp", "apps", serverID, "tools", "call"]), json: request)
+        try await mcpApps.callTool(serverID: serverID, request: request)
     }
 
     func plugins() async throws -> [Plugin] {

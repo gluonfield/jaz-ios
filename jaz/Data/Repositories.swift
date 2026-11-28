@@ -305,23 +305,20 @@ final class RemoteSessionRepository: SessionRepository {
         }
     }
 
+    private var mcpApps: MCPAppsAPI { MCPAppsAPI(client: client) }
+
     func mcpEntrypoints() async throws -> [MCPEntrypoint] {
-        let response: MCPEntrypointsResponse = try await client.get("/v1/mcp/apps")
-        return response.entrypoints ?? []
+        try await mcpApps.entrypoints()
     }
 
     func mcpAppHTML(serverID: String, tool: String) async throws -> String {
-        let unreserved = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
-        let encodedTool = tool.addingPercentEncoding(withAllowedCharacters: unreserved) ?? tool
-        let path = Self.pathComponentPath(["v1", "mcp", "apps", serverID, "resource"]) + "?tool=" + encodedTool
-        let response: MCPAppResourceResponse = try await client.get(path)
-        return response.html
+        try await mcpApps.appHTML(serverID: serverID, tool: tool)
     }
 
     /// Calls a tool on an app's own server through Jaz, which holds the
     /// authenticated MCP session; request and result stay in the wire format.
     func callMCPAppTool(serverID: String, request: Data) async throws -> Data {
-        try await client.postJSON(Self.pathComponentPath(["v1", "mcp", "apps", serverID, "tools", "call"]), json: request)
+        try await mcpApps.callTool(serverID: serverID, request: request)
     }
 
     func plugins() async throws -> [Plugin] {

@@ -235,24 +235,12 @@ struct JazSession: Codable, Identifiable, Hashable, Sendable {
     }
 
     var displayTitle: String {
-        if let title, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return title
-        }
-        let trimmedSlug = slug.trimmingCharacters(in: .whitespacesAndNewlines)
-        let isAutoSlug = trimmedSlug.isEmpty
-            || trimmedSlug == id
-            || trimmedSlug.hasPrefix("chat-")
-            || UUID(uuidString: trimmedSlug) != nil
-        if !isAutoSlug {
-            return trimmedSlug.replacingOccurrences(of: "-", with: " ")
-        }
-        if let date = ISODate.time(createdAt) ?? ISODate.time(updatedAt) {
-            if Calendar.current.isDateInToday(date) {
-                return "Chat \(date.formatted(date: .omitted, time: .shortened))"
-            }
-            return "Chat \(date.formatted(.dateTime.month(.abbreviated).day()))"
-        }
-        return "New chat"
+        SessionTitleFormatter.displayTitle(
+            title: title,
+            slug: slug,
+            id: id,
+            fallbackDates: [createdAt, updatedAt]
+        )
     }
 
     var attentionDate: Date? {
@@ -265,6 +253,34 @@ struct JazSession: Codable, Identifiable, Hashable, Sendable {
     /// truth rather than re-deriving the check inline.
     var isACP: Bool {
         runtime.lowercased() == "acp" || runtimeRef?.type.lowercased() == "acp"
+    }
+}
+
+nonisolated enum SessionTitleFormatter {
+    static func displayTitle(
+        title: String?,
+        slug: String,
+        id: String,
+        fallbackDates: [String]
+    ) -> String {
+        if let title, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return title
+        }
+        let trimmedSlug = slug.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isAutoSlug = trimmedSlug.isEmpty
+            || trimmedSlug == id
+            || trimmedSlug.hasPrefix("chat-")
+            || UUID(uuidString: trimmedSlug) != nil
+        if !isAutoSlug {
+            return trimmedSlug.replacingOccurrences(of: "-", with: " ")
+        }
+        if let date = fallbackDates.compactMap({ ISODate.time($0) }).first {
+            if Calendar.current.isDateInToday(date) {
+                return "Chat \(date.formatted(date: .omitted, time: .shortened))"
+            }
+            return "Chat \(date.formatted(.dateTime.month(.abbreviated).day()))"
+        }
+        return "New chat"
     }
 }
 

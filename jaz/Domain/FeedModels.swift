@@ -20,24 +20,12 @@ struct FeedItem: Decodable, Identifiable, Hashable, Sendable {
     }
 
     var displayTitle: String {
-        if let title, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return title
-        }
-        let trimmedSlug = slug.trimmingCharacters(in: .whitespacesAndNewlines)
-        let isAutoSlug = trimmedSlug.isEmpty
-            || trimmedSlug == id
-            || trimmedSlug.hasPrefix("chat-")
-            || UUID(uuidString: trimmedSlug) != nil
-        if !isAutoSlug {
-            return trimmedSlug.replacingOccurrences(of: "-", with: " ")
-        }
-        if let date = ISODate.time(lastMessage.createdAt) {
-            if Calendar.current.isDateInToday(date) {
-                return "Chat \(date.formatted(date: .omitted, time: .shortened))"
-            }
-            return "Chat \(date.formatted(.dateTime.month(.abbreviated).day()))"
-        }
-        return "New chat"
+        SessionTitleFormatter.displayTitle(
+            title: title,
+            slug: slug,
+            id: id,
+            fallbackDates: [lastMessage.createdAt]
+        )
     }
 }
 
