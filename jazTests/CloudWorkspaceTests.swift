@@ -376,6 +376,7 @@ final class CloudWorkspaceTests: XCTestCase {
     func testCloudSpacesBoardsSandboxedWidgetsAndTicketRefresh() async throws {
         let baseURL = freshTarget()
         var widgetTicketsSeen: [String?] = []
+        var upgraded = false
 
         CloudWorkspaceURLProtocol.handler = { request in
             let method = request.httpMethod ?? "GET"
@@ -391,9 +392,26 @@ final class CloudWorkspaceTests: XCTestCase {
                 """#)
             case ("GET", "/v1/apps"):
                 XCTAssertEqual(request.url?.query, "kind=board")
+                if upgraded {
+                    return (200, "application/json", #"{"apps":[]}"#)
+                }
                 return (400, "application/json", #"{"error":"kind must be artifact or document"}"#)
+            case ("POST", "/v1/apps"):
+                XCTAssertTrue(upgraded)
+                return (201, "application/json", #"{"app":{"id":"brd_new","title":"After upgrade","kind":"board"}}"#)
             case ("POST", "/v1/boards"):
+                XCTAssertFalse(upgraded)
                 return (201, "application/json", #"{"id":"brd_3","name":"Iterations","visibility":"private"}"#)
+            case ("GET", "/v1/apps/brd_1/board"):
+                if upgraded {
+                    return (200, "application/json", #"{"tiles":[]}"#)
+                }
+                return (404, "text/plain", "404 page not found")
+            case ("GET", "/v1/apps/brd_1"):
+                if upgraded {
+                    return (200, "application/json", #"{"app":{"id":"brd_1","title":"Migrated board","kind":"board"}}"#)
+                }
+                return (404, "application/json", #"{"error":"app not found"}"#)
             case ("GET", "/v1/boards"):
                 return (200, "application/json", #"""
                 {"boards":[
@@ -402,6 +420,7 @@ final class CloudWorkspaceTests: XCTestCase {
                 ]}
                 """#)
             case ("GET", "/v1/boards/brd_1"):
+                XCTAssertFalse(upgraded)
                 return (200, "application/json", #"""
                 {
                   "board": {"id":"brd_1","name":"My Focus","visibility":"private"},
@@ -480,6 +499,12 @@ final class CloudWorkspaceTests: XCTestCase {
         let content = try await repo.boardTileContent(source)
         XCTAssertEqual(content, .html("<div>All checks green</div>"))
         XCTAssertEqual(widgetTicketsSeen, ["stale-ticket", "fresh-ticket"])
+
+        upgraded = true
+        let migrated = try await repo.boardDetail(id: "brd_1")
+        XCTAssertEqual(migrated.app.title, "Migrated board")
+        let composite = try await repo.createBoard(name: "After upgrade")
+        XCTAssertEqual(composite.id, "brd_new")
     }
 
     func testCompositeBoardListCreateAndPublishedTilesUseApps() async throws {
@@ -643,6 +668,10 @@ final class CloudWorkspaceTests: XCTestCase {
                 return (503, "application/json", #"{"error":"Backend unavailable"}"#)
             case ("GET", "/v1/apps/brd_1"), ("GET", "/v1/apps/brd_1/board"):
                 return (403, "application/json", #"{"error":"forbidden"}"#)
+            case ("GET", "/v1/apps/brd_2/board"):
+                return (200, "application/json", #"{"tiles":[]}"#)
+            case ("GET", "/v1/apps/brd_2"):
+                return (404, "application/json", #"{"error":"app not found"}"#)
             default:
                 XCTFail("Unexpected fallback to \(request.url?.path ?? "unknown")")
                 throw URLError(.badURL)
@@ -663,6 +692,49 @@ final class CloudWorkspaceTests: XCTestCase {
         } catch let error as APIError {
             XCTAssertEqual(error, .http(status: 403, message: "forbidden"))
         }
+
+        do {
+            _ = try await repo.boardDetail(id: "brd_2")
+            XCTFail("Expected the App metadata error")
+        } catch let error as APIError {
+            XCTAssertEqual(error, .http(status: 404, message: "app not found"))
+        }
+    }
+
+    func testBoardCreatedDuringAListRefreshSurvivesTheOlderResponse() async throws {
+        let listStarted = expectation(description: "Initial board list requested")
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        let baseURL = freshTarget()
+        var listRequests = 0
+        CloudWorkspaceURLProtocol.handler = { request in
+            switch (request.httpMethod ?? "GET", request.url?.path) {
+            case ("GET", "/v1/auth/me"):
+                return (200, "application/json", #"{"user_id":"usr_1","org_id":"org_1","org_name":"Workspace","email":"member@example.invalid"}"#)
+            case ("GET", "/v1/apps"):
+                listRequests += 1
+                if listRequests == 1 {
+                    listStarted.fulfill()
+                    for await _ in gate {}
+                }
+                return (200, "application/json", #"{"apps":[{"id":"brd_old","title":"Existing","kind":"board"}]}"#)
+            case ("POST", "/v1/apps"):
+                return (201, "application/json", #"{"app":{"id":"brd_new","title":"Created","kind":"board"}}"#)
+            default:
+                throw URLError(.badURL)
+            }
+        }
+        let workspace = await connectedWorkspace(at: baseURL)
+        let refresh = Task { await workspace.refreshBoards() }
+        defer { release.finish() }
+        await fulfillment(of: [listStarted], timeout: 3)
+
+        _ = try await workspace.createBoard(name: "Created")
+        XCTAssertEqual(workspace.boards.map(\.id), ["brd_new"])
+        release.finish()
+        await refresh.value
+
+        XCTAssertEqual(workspace.boards.map(\.id), ["brd_new", "brd_old"])
+        XCTAssertFalse(workspace.isLoadingBoards)
     }
 
     func testCloudBotsFilesAndIntervalLoopsDecodeResiliently() async throws {

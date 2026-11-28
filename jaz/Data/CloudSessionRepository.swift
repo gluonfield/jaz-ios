@@ -17,18 +17,12 @@ protocol CloudWorkspaceRepository: SessionRepository {
 }
 
 final class CloudSessionRepository: CloudWorkspaceRepository {
-    private enum BoardAPI: Sendable {
-        case apps
-        case legacy
-    }
-
     private struct InFlightTask<Value: Sendable>: Sendable {
         var token: UUID
         var task: Task<Value, Never>
     }
 
     private struct MutableState: Sendable {
-        var boardAPI: BoardAPI?
         var resourceTicket: AuthResourceTicket?
         var profileByModel: [String: String] = [:]
         var latestSeqByThread: [String: Int] = [:]
@@ -400,31 +394,36 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
     }
 
     func listBoards() async throws -> [CloudApp] {
+        if let boards = try await compositeBoards() {
+            return boards
+        }
+        let response: LegacyCloudBoardsResponse = try await client.get("/v1/boards")
+        return (response.boards ?? []).map(\.app)
+    }
+
+    private func compositeBoards() async throws -> [CloudApp]? {
         do {
             let response: CloudAppList = try await client.get("/v1/apps?kind=board")
-            state.withLock { $0.boardAPI = .apps }
             return response.boards
-        } catch let error as APIError where Self.isLegacyBoardAPI(error) {
-            let response: LegacyCloudBoardsResponse = try await client.get("/v1/boards")
-            state.withLock { $0.boardAPI = .legacy }
-            return (response.boards ?? []).map(\.app)
+        } catch APIError.http(status: 400, message: "kind must be artifact or document") {
+            return nil
+        } catch let error as APIError where Self.isMissingBoardRoute(error) {
+            return nil
         }
     }
 
     func boardDetail(id: String) async throws -> CloudBoardView {
-        if state.withLock({ $0.boardAPI }) != .legacy {
-            do {
-                async let metadata: CloudAppResponse = client.get(Self.pathComponentPath(["v1", "apps", id]))
-                let layout: CloudBoardLayout = try await client.get(Self.pathComponentPath(["v1", "apps", id, "board"]))
-                let app = try await metadata.app
-                guard app.isBoard else { throw APIError.invalidResponse }
-                return CloudBoardView(app: app, layout: layout)
-            } catch let error as APIError where Self.isLegacyBoardAPI(error) {
-                // Older backends and legacy links use the same fallback here.
-            }
+        async let metadata: CloudAppResponse = client.get(Self.pathComponentPath(["v1", "apps", id]))
+        let layout: CloudBoardLayout
+        do {
+            layout = try await client.get(Self.pathComponentPath(["v1", "apps", id, "board"]))
+        } catch let error as APIError where Self.isMissingBoardRoute(error) {
+            let legacy: LegacyCloudBoardDetail = try await client.get(Self.pathComponentPath(["v1", "boards", id]))
+            return legacy.view
         }
-        let legacy: LegacyCloudBoardDetail = try await client.get(Self.pathComponentPath(["v1", "boards", id]))
-        return legacy.view
+        let app = try await metadata.app
+        guard app.isBoard, app.id == id else { throw APIError.invalidResponse }
+        return CloudBoardView(app: app, layout: layout)
     }
 
     func createBoard(name: String, visibility: String = "private") async throws -> CloudApp {
@@ -440,10 +439,7 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         }
 
         // Resolve compatibility with a read before choosing a write route.
-        if state.withLock({ $0.boardAPI }) == nil {
-            _ = try await listBoards()
-        }
-        if state.withLock({ $0.boardAPI }) == .legacy {
+        if try await compositeBoards() == nil {
             let board: LegacyCloudBoard = try await client.post("/v1/boards", body: LegacyRequest(name: name, visibility: visibility))
             return board.app
         }
@@ -452,13 +448,9 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         return response.app
     }
 
-    private static func isLegacyBoardAPI(_ error: APIError) -> Bool {
-        guard case let .http(status, message) = error else { return false }
-        switch status {
-        case 404, 405, 501: return true
-        case 400: return message == "kind must be artifact or document"
-        default: return false
-        }
+    private static func isMissingBoardRoute(_ error: APIError) -> Bool {
+        guard case let .http(status, _) = error else { return false }
+        return [404, 405, 501].contains(status)
     }
 
     func listApps() async throws -> CloudAppList {

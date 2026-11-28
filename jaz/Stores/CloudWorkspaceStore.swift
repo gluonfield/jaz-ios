@@ -25,22 +25,40 @@ final class CloudWorkspaceStore {
 
     @Observable
     fileprivate final class BoardContent {
+        struct ListLoad {
+            let task: Task<[CloudApp], Error>
+            var created: [CloudApp] = []
+        }
+
         let repository: any CloudWorkspaceRepository
+        var apps: [CloudApp] = []
+        var listLoad: ListLoad?
+        var listError: String?
         var details: [String: CloudBoardView] = [:]
         var errors: [String: String] = [:]
         var loads: [String: Task<CloudBoardView, Error>] = [:]
         var tiles: [CloudBoardTile.ContentSource: TileState] = [:]
+        var runningLoopIDs: Set<String> = []
 
         init(repository: any CloudWorkspaceRepository) {
             self.repository = repository
         }
 
         func cancelLoads() {
+            listLoad?.task.cancel()
             for request in loads.values {
                 request.cancel()
             }
             for case let .loading(request) in tiles.values {
                 request.cancel()
+            }
+        }
+
+        func upsert(_ app: CloudApp) {
+            if let index = apps.firstIndex(where: { $0.id == app.id }) {
+                apps[index] = app
+            } else {
+                apps.insert(app, at: 0)
             }
         }
     }
@@ -53,17 +71,25 @@ final class CloudWorkspaceStore {
         return boardContent
     }
 
+    private func boardContent(for repository: any CloudWorkspaceRepository) -> BoardContent {
+        if let content = currentBoardContent { return content }
+        boardContent?.cancelLoads()
+        let content = BoardContent(repository: repository)
+        boardContent = content
+        return content
+    }
+
     private(set) var spaces: [CloudSpace] = []
-    private(set) var boards: [CloudApp] = []
+    var boards: [CloudApp] { currentBoardContent?.apps ?? [] }
     var boardDetails: [String: CloudBoardView] { currentBoardContent?.details ?? [:] }
     var tiles: [CloudBoardTile.ContentSource: TileState] { currentBoardContent?.tiles ?? [:] }
+    var isLoadingBoards: Bool { currentBoardContent?.listLoad != nil }
+    var boardsError: String? { currentBoardContent?.listError }
+    var runningLoopIDs: Set<String> { currentBoardContent?.runningLoopIDs ?? [] }
 
     private(set) var isLoadingSpaces = false
-    private(set) var isLoadingBoards = false
-    private(set) var runningLoopIDs: Set<String> = []
 
     var spacesError: String?
-    var boardsError: String?
     var selectedSpaceFilter: CloudSpaceFilter = .all
 
     init(connection: ConnectionStore) {
@@ -74,12 +100,8 @@ final class CloudWorkspaceStore {
         boardContent?.cancelLoads()
         boardContent = nil
         spaces = []
-        boards = []
         isLoadingSpaces = false
-        isLoadingBoards = false
-        runningLoopIDs = []
         spacesError = nil
-        boardsError = nil
         selectedSpaceFilter = .all
     }
 
@@ -127,17 +149,22 @@ final class CloudWorkspaceStore {
 
     func refreshBoards() async {
         guard let repo = connection.cloudRepository else { return }
-        guard !isLoadingBoards else { return }
-        isLoadingBoards = true
-        boardsError = nil
-        defer { isLoadingBoards = false }
+        let content = boardContent(for: repo)
+        guard content.listLoad == nil else { return }
+        let request = Task { try await repo.listBoards() }
+        content.listLoad = .init(task: request)
+        content.listError = nil
+        defer { content.listLoad = nil }
         do {
-            let loaded = try await repo.listBoards()
-            guard connection.cloudRepository === repo else { return }
-            boards = loaded
+            let loaded = try await request.value
+            guard currentBoardContent === content else { return }
+            content.apps = loaded
+            for app in (content.listLoad?.created ?? []).reversed() {
+                content.upsert(app)
+            }
         } catch {
-            guard connection.cloudRepository === repo else { return }
-            boardsError = error.localizedDescription
+            guard currentBoardContent === content else { return }
+            content.listError = error.localizedDescription
         }
     }
 
@@ -147,14 +174,12 @@ final class CloudWorkspaceStore {
             throw ConnectionStore.viewerReadOnlyError
         }
         guard let repo = connection.cloudRepository else { throw APIError.missingRepository }
+        let content = boardContent(for: repo)
         let trimmed = name.trimmed
         let created = try await repo.createBoard(name: trimmed, visibility: visibility)
-        guard connection.cloudRepository === repo else { throw CancellationError() }
-        if let index = boards.firstIndex(where: { $0.id == created.id }) {
-            boards[index] = created
-        } else {
-            boards.insert(created, at: 0)
-        }
+        guard currentBoardContent === content else { throw CancellationError() }
+        content.upsert(created)
+        content.listLoad?.created.append(created)
         return created
     }
 
@@ -169,11 +194,8 @@ final class CloudWorkspaceStore {
 
     func loadBoard(id: String, force: Bool = false) async {
         guard let repo = connection.cloudRepository else { return }
-        if currentBoardContent == nil {
-            boardContent?.cancelLoads()
-            boardContent = BoardContent(repository: repo)
-        }
-        guard let content = currentBoardContent, force || content.loads[id] == nil else { return }
+        let content = boardContent(for: repo)
+        guard force || content.loads[id] == nil else { return }
         content.loads[id]?.cancel()
         let request = Task { try await repo.boardDetail(id: id) }
         content.loads[id] = request
@@ -187,8 +209,8 @@ final class CloudWorkspaceStore {
             let detail = try await request.value
             guard currentBoardContent === content, content.loads[id] == request else { return }
             content.details[id] = detail
-            if let index = boards.firstIndex(where: { $0.id == detail.app.id }) {
-                boards[index] = detail.app
+            if let index = content.apps.firstIndex(where: { $0.id == detail.app.id }) {
+                content.apps[index] = detail.app
             }
             await withTaskGroup(of: Void.self) { group in
                 for source in detail.layout.tiles.compactMap(\.contentSource) {
@@ -232,14 +254,16 @@ final class CloudWorkspaceStore {
         guard let repo = connection.cloudRepository else {
             return APIError.missingRepository.localizedDescription
         }
-        guard !runningLoopIDs.contains(loopID) else { return nil }
-        runningLoopIDs.insert(loopID)
-        defer { runningLoopIDs.remove(loopID) }
+        let content = boardContent(for: repo)
+        guard content.runningLoopIDs.insert(loopID).inserted else { return nil }
+        defer { content.runningLoopIDs.remove(loopID) }
         do {
             try await repo.runRoutine(id: loopID)
+            guard currentBoardContent === content else { return nil }
             await loadBoard(id: boardID, force: true)
             return nil
         } catch {
+            guard currentBoardContent === content else { return nil }
             return error.localizedDescription
         }
     }
