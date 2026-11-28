@@ -37,7 +37,12 @@ This is the iOS client for jaz (sibling backend + Electron frontend live at `../
   `mcp-app-host.html`; regenerate it with `bun jaz/Features/Apps/Web/build.mjs`
   (see `docs/ios-mcp-sidebar-apps-2026-10-10.md`).
   `Apps` also shows a plugin's own page (`PluginPageView`); a plugin's views in
-  a thread open through `Chat/PluginViewPanel`. `Chat` draws spreadsheets and
+  a thread open through `Chat/PluginViewPanel`. `Apps/Library` is the Apps home
+  for published apps on a local server or Jaz Cloud (`AppLibraryView`) and their
+  viewer (`PublishedAppView`): a page runs in `ArtifactWebView` with
+  `AppBridgeHost` answering its `window.jaz`, a document reads natively, and a
+  board opens `Boards/BoardDetailView`. `AppLibraryStore` holds all three.
+  `Chat` draws spreadsheets and
   Word documents with desktop's views through `document-viewer.html`;
   regenerate it with `bun jaz/Features/Chat/Web/build.mjs` after desktop
   changes them (`--check` verifies; set `JAZ_FRONTEND_DIR` if the desktop
