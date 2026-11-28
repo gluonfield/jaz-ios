@@ -496,7 +496,7 @@ final class CloudRunFilesAndRBACTests: XCTestCase {
         await panel.delete(routine)
 
         let draft = BotFileDraft(
-            file: BotFile(filename: .bots, content: "original", version: "v1"),
+            file: BotFile(filename: .bots, content: "original", version: "v1", updatedAt: nil),
             botID: "bot_1",
             connection: connection,
             onFile: { _ in }

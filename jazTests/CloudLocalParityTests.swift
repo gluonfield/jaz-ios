@@ -55,6 +55,7 @@ final class CloudLocalParityTests: XCTestCase {
                 return (200, "application/json", #"""
                 {"files":[
                     {"name":"\#(instructionsFilename)","content":"Original instructions","version":"v1"},
+                    {"name":"NOTES.md","content":"Extra file","version":"n1"},
                     {"name":"MEMORY.md","content":"A memory","version":"m1"}
                 ]}
                 """#)

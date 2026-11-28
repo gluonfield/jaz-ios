@@ -93,46 +93,28 @@ nonisolated enum BotFileName: CaseIterable, Identifiable, Sendable {
 }
 
 /// One identity file; `version` is empty before it is first written.
-nonisolated struct BotFile: Codable, Hashable, Sendable {
-    enum Filename: String, Codable, Sendable {
+nonisolated struct BotFile: Hashable, Sendable {
+    enum Filename: String, Sendable {
         case bots = "BOTS.md"
         case agents = "AGENTS.md"
         case memory = "MEMORY.md"
+    }
 
-        var name: BotFileName {
-            switch self {
-            case .bots, .agents: .agents
-            case .memory: .memory
-            }
+    let filename: Filename
+    let content: String
+    let version: String
+    let updatedAt: String?
+
+    var name: BotFileName {
+        switch filename {
+        case .bots, .agents: .agents
+        case .memory: .memory
         }
     }
-
-    var filename: Filename
-    var content: String
-    var version: String
-    var updatedAt: String?
-
-    enum CodingKeys: String, CodingKey {
-        case filename = "name"
-        case content
-        case version
-        case updatedAt = "updated_at"
-    }
-
-    var name: BotFileName { filename.name }
 
     var updatedDate: Date? {
         ISODate.time(updatedAt)
     }
-}
-
-nonisolated struct BotFilesResponse: Decodable, Sendable {
-    var files: [BotFile]?
-}
-
-nonisolated struct SaveBotFileRequest: Encodable, Sendable {
-    var content: String
-    var version: String
 }
 
 /// How an activity item reads as a row and what it opens, as the desktop's

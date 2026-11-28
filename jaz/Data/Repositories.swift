@@ -72,9 +72,7 @@ protocol SessionRepository: AnyObject {
     func routineRuns(id: String) async throws -> [RoutineRun]
     func botActivity(botID: String) async throws -> BotActivityResponse
     func botSideChats(botID: String) async throws -> [JazSession]
-    func botFiles(botID: String) async throws -> [BotFile]
-    /// Saves over the version read; a file changed since answers 409.
-    func saveBotFile(botID: String, file: BotFile, content: String) async throws -> BotFile
+    var botFiles: BotFilesAPI { get }
 }
 
 extension SessionRepository {
@@ -475,17 +473,7 @@ final class RemoteSessionRepository: SessionRepository {
         return response.sessions ?? []
     }
 
-    func botFiles(botID: String) async throws -> [BotFile] {
-        let response: BotFilesResponse = try await client.get(Self.pathComponentPath(["v1", "bots", botID, "files"]))
-        return response.files ?? []
-    }
-
-    func saveBotFile(botID: String, file: BotFile, content: String) async throws -> BotFile {
-        try await client.put(
-            Self.pathComponentPath(["v1", "bots", botID, "files", file.filename.rawValue]),
-            body: SaveBotFileRequest(content: content, version: file.version)
-        )
-    }
+    var botFiles: BotFilesAPI { BotFilesAPI(client: client) }
 }
 
 struct EmptyBody: Encodable, Sendable {}

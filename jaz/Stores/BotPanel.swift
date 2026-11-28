@@ -122,7 +122,7 @@ final class BotPanel {
     }
 
     private func fetchFiles() async throws {
-        let loaded = try await attempt { try await $0.botFiles(botID: self.botID) }.get()
+        let loaded = try await attempt { try await $0.botFiles.list(botID: self.botID) }.get()
         let byName = Dictionary(loaded.map { ($0.name, $0) }, uniquingKeysWith: { _, last in last })
         if files != byName {
             files = byName
@@ -350,7 +350,7 @@ final class BotFileDraft {
         state = .saving
         let content = text
         do {
-            let saved = try await repository().saveBotFile(botID: botID, file: savedFile, content: content)
+            let saved = try await repository().botFiles.save(botID: botID, file: savedFile, content: content)
             savedFile = saved
             state = edited ? .saving : .saved
             onFile(saved)
@@ -366,7 +366,7 @@ final class BotFileDraft {
     /// The file as it is now; a failed read keeps the edit and says why.
     private func latest() async -> BotFile? {
         do {
-            let files = try await repository().botFiles(botID: botID)
+            let files = try await repository().botFiles.list(botID: botID)
             guard let current = files.first(where: { $0.name == savedFile.name }) else {
                 throw APIError.invalidResponse
             }

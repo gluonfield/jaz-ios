@@ -630,17 +630,7 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         []
     }
 
-    func botFiles(botID: String) async throws -> [BotFile] {
-        let response: BotFilesResponse = try await client.get(Self.pathComponentPath(["v1", "bots", botID, "files"]))
-        return response.files ?? []
-    }
-
-    func saveBotFile(botID: String, file: BotFile, content: String) async throws -> BotFile {
-        try await client.put(
-            Self.pathComponentPath(["v1", "bots", botID, "files", file.filename.rawValue]),
-            body: SaveBotFileRequest(content: content, version: file.version)
-        )
-    }
+    var botFiles: BotFilesAPI { BotFilesAPI(client: client) }
 
     // MARK: - Skills, Plugins, MCP & Unsupported Local Endpoints
 
