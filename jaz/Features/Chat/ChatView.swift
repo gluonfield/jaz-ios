@@ -15,8 +15,13 @@ private let visibleTurnSectionBatch = 120
 /// Threads up to this size build their timeline within a frame, so they open
 /// at once instead of behind the opening outline while the background build runs.
 private let immediateTimelineItemLimit = 24
-private let liveUserFindID = "live-turn:user"
-private let liveAssistantFindID = "live-turn:assistant"
+private func liveUserFindID(_ turn: LiveTurn) -> String {
+    "live-turn:user:\(turn.sendID.uuidString)"
+}
+
+private func liveAssistantFindID(_ turn: LiveTurn) -> String {
+    "live-turn:assistant:\(turn.sendID.uuidString)"
+}
 
 private struct TranscriptContentVersion: Equatable {
     var timeline: ChatTimelineSignature
@@ -90,11 +95,13 @@ struct ChatView: View {
         streams.liveTurn(for: sessionID)
     }
 
-    /// The user turn being sent: streamed from this device, or the first
-    /// message of a thread started from New Chat that the backend has not
-    /// recorded yet.
-    private var sendingTurn: LiveTurn? {
-        liveTurn ?? sessionStore.initialTurn(for: sessionID)
+    /// The messages sent from this device that the thread has not stored
+    /// yet: those sent here, or the first message of a thread started from
+    /// New Chat that the backend has not recorded.
+    private var sendingTurns: [LiveTurn] {
+        let sends = streams.sends(for: sessionID)
+        guard sends.isEmpty, let initial = sessionStore.initialTurn(for: sessionID) else { return sends }
+        return [initial]
     }
 
     private var timelineTaskKey: ChatTimelineSignature? {
@@ -393,12 +400,16 @@ struct ChatView: View {
             return
         }
         if runPolicy.messageDisposition == .queue {
-            let deliver = now ? sessionStore.sendPromptNow : sessionStore.queuePrompt
-            Task {
-                await applyQueueMutation {
-                    await deliver(sessionID, text, planRequested, attachments)
-                }
-            }
+            // A prompt the server does not take stays in the chat, marked not
+            // sent, so it needs no notice of its own.
+            queueError = nil
+            streams.queueMessage(
+                sessionID: sessionID,
+                text: text,
+                planRequested: planRequested,
+                attachments: attachments,
+                now: now
+            )
         } else {
             queueError = nil
             // The optimistic message is laid out at once so the native bottom
@@ -588,18 +599,10 @@ struct ChatView: View {
     private var currentFindMatches: [FindMatch] {
         let query = findQuery.trimmed
         guard findOpen, !query.isEmpty, detail != nil else { return [] }
-        let renderSeparateLive = shouldRenderSeparateLiveTurn
         guard let request = timelineRequest(for: detail),
               let entry = timelineEntryToDisplay(for: request)
         else { return [] }
-        return cachedFindMatches(in: entry, query: query) +
-            (renderSeparateLive
-                ? liveFindMatches(
-                    liveTurn: liveTurn,
-                    query: query,
-                    includeUser: request.showsSeparateLiveUser
-                )
-                : [])
+        return cachedFindMatches(in: entry, query: query) + liveFindMatches(in: request.separate, query: query)
     }
 
     /// What the thread's body shows. Opening is one phase however it is
@@ -640,12 +643,7 @@ struct ChatView: View {
                 await sessionStore.loadThread(id: sessionID, force: true)
             }
         case let .ready(detail, request, entry):
-            transcript(
-                detail,
-                entry: entry,
-                showsSeparateLiveUser: request.showsSeparateLiveUser,
-                optimisticUser: request.optimisticUser
-            )
+            transcript(detail, entry: entry, request: request)
                 .id(sessionID)
                 .transition(.threadTranscript)
         case .empty:
@@ -657,11 +655,11 @@ struct ChatView: View {
     private func transcript(
         _ detail: ThreadDetail,
         entry: ChatTimelineEntry,
-        showsSeparateLiveUser: Bool,
-        optimisticUser: ChatMessage?
+        request: ChatTimelineRequest
     ) -> some View {
         let grouped = groupTurns
-        let renderSeparateLiveTurn = shouldRenderSeparateLiveTurn
+        let separateTurns = request.separate
+        let renderSeparateLiveTurn = !separateTurns.isEmpty
         let liveTurnRevision = streams.liveTurnRevision(for: sessionID)
         let timeline = entry.timeline
         let trimmedFindQuery = findQuery.trimmed
@@ -682,23 +680,17 @@ struct ChatView: View {
         let visibleTurns = timeline.turns.dropFirst(historyStart)
         // A sent message shows before the background timeline rebuild includes
         // it. It is the active turn, so the previous turn stays folded.
-        let optimisticTurn = grouped ? entry.optimisticTurn(for: optimisticUser) : nil
-        let displayedTurns = Array(visibleTurns) + (optimisticTurn.map { [$0] } ?? [])
+        let optimisticTurns = grouped ? entry.optimisticTurns(for: request.optimisticUsers) : []
+        let optimisticTurnIDs = Set(optimisticTurns.map(\.id))
+        let displayedTurns = Array(visibleTurns) + optimisticTurns
         let runningTurn = RunningTurn(turns: displayedTurns, policy: runPolicy)
         let findMatches = findActive
-            ? cachedFindMatches(in: entry, query: trimmedFindQuery) +
-                (renderSeparateLiveTurn
-                    ? liveFindMatches(
-                        liveTurn: liveTurn,
-                        query: trimmedFindQuery,
-                        includeUser: showsSeparateLiveUser
-                    )
-                    : [])
+            ? cachedFindMatches(in: entry, query: trimmedFindQuery) + liveFindMatches(in: separateTurns, query: trimmedFindQuery)
             : []
         let findMatchIDs = findActive ? Set(findMatches.map(\.id)) : []
         let activeFindMatch = findActive ? normalizedMatch(findMatches) : nil
         let activeMatchID = activeFindMatch?.id
-        let timelineEmpty = timeline.items.isEmpty && timeline.anchored.isEmpty && (liveTurn == nil || !renderSeparateLiveTurn)
+        let timelineEmpty = timeline.items.isEmpty && timeline.anchored.isEmpty && !renderSeparateLiveTurn
         let contentVersion = TranscriptContentVersion(
             timeline: entry.signature,
             liveTurnRevision: liveTurnRevision,
@@ -710,9 +702,10 @@ struct ChatView: View {
         let storedError = detail.session.status == "error"
             ? detail.session.error?.trimmed.nilIfEmpty ?? "Unknown error."
             : nil
-        // Desktop's visible error: the thread's own, else a failed send's,
-        // which a separately drawn live turn shows itself.
-        let sessionError = storedError ?? (renderSeparateLiveTurn ? nil : liveTurn?.error?.trimmed.nilIfEmpty)
+        // Desktop's visible error: the thread's own, else a failed reply's,
+        // which a separately drawn live turn shows itself. A message the
+        // server never took says so beside itself.
+        let sessionError = storedError ?? (renderSeparateLiveTurn ? nil : liveTurn?.responseError?.trimmed.nilIfEmpty)
         let continueErrorAction = continueFromErrorAction(timeline: timeline)
         let timelineItemActions = TimelineItemActions(
             errorItemID: sessionError == nil ? trailingErrorItemID(in: timeline) : nil,
@@ -806,7 +799,7 @@ struct ChatView: View {
                                     itemActions: timelineItemActions
                                 )
                                 .id(turn.id)
-                                .transition(turnTransition(isOptimistic: turn.id == optimisticTurn?.id))
+                                .transition(turnTransition(isOptimistic: optimisticTurnIDs.contains(turn.id)))
                             }
                         } else {
                             let items = Array(visibleItems)
@@ -827,26 +820,30 @@ struct ChatView: View {
                             }
                         }
 
-                        if let liveTurn, renderSeparateLiveTurn {
-                            LiveTurnView(
-                                live: liveTurn,
-                                showsUser: showsSeparateLiveUser,
-                                userFindID: liveUserFindID,
-                                assistantFindID: liveAssistantFindID,
-                                userFindHighlight: textFindHighlight(
-                                    for: findState(for: liveUserFindID, matches: findMatchIDs, activeID: activeMatchID),
-                                    itemID: liveUserFindID,
-                                    activeMatch: activeFindMatch
-                                ),
-                                assistantFindHighlight: textFindHighlight(
-                                    for: findState(for: liveAssistantFindID, matches: findMatchIDs, activeID: activeMatchID),
-                                    itemID: liveAssistantFindID,
-                                    activeMatch: activeFindMatch
-                                ),
-                                onOpenFileReference: openFileReference,
-                                onOpenWebURL: openPreviewURL,
-                                onArtifactPrompt: sendArtifactPrompt
-                            )
+                        if renderSeparateLiveTurn {
+                            ForEach(separateTurns, id: \.turn.sendID) { separate in
+                                let userFindID = liveUserFindID(separate.turn)
+                                let assistantFindID = liveAssistantFindID(separate.turn)
+                                LiveTurnView(
+                                    live: separate.turn,
+                                    showsUser: separate.showsUser,
+                                    userFindID: userFindID,
+                                    assistantFindID: assistantFindID,
+                                    userFindHighlight: textFindHighlight(
+                                        for: findState(for: userFindID, matches: findMatchIDs, activeID: activeMatchID),
+                                        itemID: userFindID,
+                                        activeMatch: activeFindMatch
+                                    ),
+                                    assistantFindHighlight: textFindHighlight(
+                                        for: findState(for: assistantFindID, matches: findMatchIDs, activeID: activeMatchID),
+                                        itemID: assistantFindID,
+                                        activeMatch: activeFindMatch
+                                    ),
+                                    onOpenFileReference: openFileReference,
+                                    onOpenWebURL: openPreviewURL,
+                                    onArtifactPrompt: sendArtifactPrompt
+                                )
+                            }
                         } else if grouped {
                             if let steer = detail.session.pendingSteerMessage {
                                 PendingSteerBubble(prompt: steer)
@@ -891,6 +888,8 @@ struct ChatView: View {
                     .scrollTargetLayout()
                     .transcriptColumn()
                     .environment(\.transcriptSessionID, sessionID)
+                    .environment(\.sentMessageDeliveries, request.deliveries)
+                    .environment(\.sentMessageChat, .thread(sessionID))
                     .environment(\.transcriptImageRefreshGeneration, imageRefreshGeneration)
                     .environment(\.arrivedToolIDs, arrivedToolIDs)
                     .onChange(of: shownToolIDs, initial: true) { _, shown in
@@ -959,24 +958,20 @@ struct ChatView: View {
         }
     }
 
-    private var shouldRenderSeparateLiveTurn: Bool {
-        liveTurn != nil && !groupTurns
-    }
-
     private func timelineRequest(for detail: ThreadDetail?) -> ChatTimelineRequest? {
         guard let detail else { return nil }
         let includeLiveEvents = preparedTimelineEntry?.signature.sessionID == sessionID && runPolicy.showsCurrentWork
         let liveEvents = includeLiveEvents ? streams.events(for: sessionID) : []
         let liveInput = LiveTurnReconciler.reconcile(
             messages: detail.messages,
-            liveTurn: sendingTurn,
+            sends: sendingTurns,
             grouped: groupTurns
         )
         let signature = ChatTimelineSignature(
             sessionID: sessionID,
             detailRevision: detailRevision,
             liveEventRevision: includeLiveEvents ? streams.liveEventRevision(for: sessionID) : 0,
-            syntheticUserSignature: liveInput.syntheticUserSignature
+            syntheticUserSignatures: liveInput.syntheticUserSignatures
         )
         return ChatTimelineRequest(
             signature: signature,
@@ -984,8 +979,9 @@ struct ChatView: View {
             detail: detail,
             liveEvents: liveEvents,
             sessionID: sessionID,
-            showsSeparateLiveUser: liveInput.showsSeparateUser,
-            optimisticUser: liveInput.optimisticUser
+            separate: liveInput.separate,
+            optimisticUsers: liveInput.optimisticUsers,
+            deliveries: liveInput.deliveries
         )
     }
 
@@ -1076,18 +1072,17 @@ struct ChatView: View {
         timelineCache.findMatches(entry: entry, query: query, groupTurns: groupTurns)
     }
 
-    private func liveFindMatches(
-        liveTurn: LiveTurn?,
-        query: String,
-        includeUser: Bool
-    ) -> [FindMatch] {
+    /// The matches in the sends an ungrouped thread draws below its transcript.
+    private func liveFindMatches(in separate: [LiveTurnTimelineInput.SeparateTurn], query: String) -> [FindMatch] {
         let needle = query.trimmed
-        guard !needle.isEmpty, let liveTurn else { return [] }
-        let userMatches = includeUser
-            ? FindMatcher.matches(id: liveUserFindID, text: liveTurn.userSearchableText, needle: needle)
-            : []
-        return userMatches +
-            FindMatcher.matches(id: liveAssistantFindID, text: liveTurn.assistantSearchableText, needle: needle)
+        guard !needle.isEmpty else { return [] }
+        return separate.flatMap { separate -> [FindMatch] in
+            let userMatches = separate.showsUser
+                ? FindMatcher.matches(id: liveUserFindID(separate.turn), text: separate.turn.userSearchableText, needle: needle)
+                : []
+            return userMatches +
+                FindMatcher.matches(id: liveAssistantFindID(separate.turn), text: separate.turn.assistantSearchableText, needle: needle)
+        }
     }
 
     private func normalizedMatch(_ matches: [FindMatch]) -> FindMatch? {

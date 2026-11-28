@@ -95,11 +95,20 @@ struct BotChatEntry: Identifiable, Hashable, Sendable {
     /// The local send time drives the entrance, independently of the saved
     /// message's date and the position of a post whose files still upload.
     var localSentAt: Date?
+    /// Where the person's message stands on its way to the server; nil once
+    /// the thread has it.
+    var delivery: SentMessageDelivery?
 
     /// A message the person sent, shown as the chat will show it once its
     /// thread has it.
-    static func sent(id: String, at date: Date, text: String, attachments: [MessageAttachmentItem]) -> BotChatEntry {
-        BotChatEntry(id: id, date: date, content: .user(text: text, attachments: attachments), localSentAt: date)
+    static func sent(
+        id: String,
+        at date: Date,
+        text: String,
+        attachments: [MessageAttachmentItem],
+        delivery: SentMessageDelivery?
+    ) -> BotChatEntry {
+        BotChatEntry(id: id, date: date, content: .user(text: text, attachments: attachments), localSentAt: date, delivery: delivery)
     }
 
     var isFromUser: Bool {
@@ -112,12 +121,13 @@ struct BotChatEntry: Identifiable, Hashable, Sendable {
 
 /// A group post on its way. It is in the chat from the moment it is sent,
 /// and its copy from the room takes over its entry, so the post neither
-/// jumps nor shows twice.
+/// jumps nor shows twice. One the room never took stays, not sent.
 struct PendingGroupPost: Hashable {
     var id = UUID()
     var text: String
     var attachments: [AttachmentUpload]
     var sentAt: Date
+    var delivery = LiveTurn.Delivery.sending
     /// The files as uploaded; nil until then. The post shows them, and the
     /// room's copy carries the same ids, which tells one photo from another.
     var uploaded: [Attachment]?
@@ -128,11 +138,21 @@ struct PendingGroupPost: Hashable {
     var entryID: String {
         "pending:\(id.uuidString)"
     }
+
+    /// The mark the post carries: on its way until the room takes it, or
+    /// not sent.
+    var sentDelivery: SentMessageDelivery? {
+        switch delivery {
+        case .sending: SentMessageDelivery(id: id, state: .sending)
+        case .accepted: nil
+        case let .failed(reason): SentMessageDelivery(id: id, state: .failed(reason))
+        }
+    }
 }
 
 private extension LiveTurn {
     var entryID: String {
-        "live:\(sendID.uuidString)"
+        BotChatBuilder.sentEntryID(sendID)
     }
 }
 
@@ -197,14 +217,23 @@ enum BotChatBuilder {
             .sorted()
     }
 
-    /// `live` is a message being sent to the bot and `pending` are posts on
-    /// their way to a group. Each is an entry like any other until its copy
-    /// reaches the thread, and the copy then takes over that entry, so the
-    /// message neither moves nor shows twice.
+    /// The entry of a message sent from this device, before and after its
+    /// stored copy arrives.
+    static func sentEntryID(_ sendID: UUID) -> String {
+        "live:\(sendID.uuidString)"
+    }
+
+    /// `sends` are the messages sent to the bot that its thread has not
+    /// stored yet and `pending` are posts on their way to a group. Each is
+    /// an entry like any other until its copy reaches the thread, and the
+    /// copy then takes over that entry, so the message neither moves nor
+    /// shows twice. `sentIdentities` names the send each stored message
+    /// came from, so the entry stays the same row after the send is over.
     static func build(
         messages: [ChatMessage],
         events: [SessionEvent],
-        live: LiveTurn? = nil,
+        sends: [LiveTurn] = [],
+        sentIdentities: [Int: UUID] = [:],
         pending: [PendingGroupPost] = [],
         hello: BotChatEntry? = nil
     ) -> BotChatLog {
@@ -213,7 +242,7 @@ enum BotChatBuilder {
             case event(SessionEvent)
             case sent(BotChatEntry)
         }
-        let takenOver = copies(of: live, pending: pending, messages: messages, events: events)
+        let takenOver = copies(of: sends, pending: pending, messages: messages, events: events)
         var items: [(date: Date?, index: Int, item: Item)] = []
         for message in messages where message.role == "user" {
             items.append((ISODate.parse(message.createdAt), items.count, .message(message)))
@@ -222,7 +251,7 @@ enum BotChatBuilder {
             items.append((ISODate.parse(event.at), items.count, .event(event)))
         }
         let latest = items.compactMap(\.date).max()
-        let sent = sentEntries(live: live, pending: pending, after: latest)
+        let sent = sentEntries(sends: sends, pending: pending, after: latest)
         let sentByID = Dictionary(uniqueKeysWithValues: sent.map { ($0.id, $0) })
         for entry in sent where !takenOver.values.contains(entry.id) {
             items.append((entry.date, items.count, .sent(entry)))
@@ -245,7 +274,7 @@ enum BotChatBuilder {
                 let id = entryID(message)
                 let sent = takenOver[id].flatMap { sentByID[$0] }
                 entries.append(BotChatEntry(
-                    id: sent?.id ?? id,
+                    id: sent?.id ?? sentIdentities[message.seq].map { sentEntryID($0) } ?? id,
                     date: date,
                     content: .user(
                         text: userText(message),
@@ -324,17 +353,35 @@ enum BotChatBuilder {
     /// The messages on their way, as entries. A send is dated when it was
     /// sent; a post sorts after all the chat has (`latest`), as the room dates
     /// its copy when the post arrives there, after its files.
-    private static func sentEntries(live: LiveTurn?, pending: [PendingGroupPost], after latest: Date?) -> [BotChatEntry] {
+    private static func sentEntries(sends: [LiveTurn], pending: [PendingGroupPost], after latest: Date?) -> [BotChatEntry] {
         var entries: [BotChatEntry] = []
-        if let live {
-            let attachments = live.attachments.map(MessageAttachmentItem.init(live:))
-            entries.append(.sent(id: live.entryID, at: live.at, text: live.user, attachments: attachments))
+        for send in sends {
+            let attachments = send.attachments.map(MessageAttachmentItem.init(live:))
+            entries.append(.sent(
+                id: send.entryID,
+                at: send.at,
+                text: send.user,
+                attachments: attachments,
+                delivery: SentMessageDelivery(send)
+            ))
         }
         for post in pending {
             let attachments = post.uploaded?.map(MessageAttachmentItem.init(attachment:)) ?? post.attachments.map { upload in
-                MessageAttachmentItem(live: LiveAttachment(id: upload.id, name: upload.name, mimeType: upload.mimeType, size: upload.size, uploading: true))
+                MessageAttachmentItem(live: LiveAttachment(
+                    id: upload.id,
+                    name: upload.name,
+                    mimeType: upload.mimeType,
+                    size: upload.size,
+                    uploading: post.delivery == .sending
+                ))
             }
-            var entry = BotChatEntry.sent(id: post.entryID, at: post.sentAt, text: post.text, attachments: attachments)
+            var entry = BotChatEntry.sent(
+                id: post.entryID,
+                at: post.sentAt,
+                text: post.text,
+                attachments: attachments,
+                delivery: post.sentDelivery
+            )
             entry.date = max(post.sentAt, latest ?? post.sentAt)
             entries.append(entry)
         }
@@ -342,13 +389,17 @@ enum BotChatBuilder {
     }
 
     /// Which entry each message on its way hands to its copy, keyed by the
-    /// copy's own entry id: the send's stored message, and for each post the
-    /// person's latest room message after it with its text and uploaded
-    /// files, newest post first.
-    private static func copies(of live: LiveTurn?, pending: [PendingGroupPost], messages: [ChatMessage], events: [SessionEvent]) -> [String: String] {
+    /// copy's own entry id: each send's stored message, and for each post the
+    /// person's latest message in the room after it with its words and
+    /// uploaded files, newest post first. A local room records a post as a
+    /// room message and Jaz Cloud as a stored one.
+    private static func copies(of sends: [LiveTurn], pending: [PendingGroupPost], messages: [ChatMessage], events: [SessionEvent]) -> [String: String] {
         var copies: [String: String] = [:]
-        if let live, let index = live.storedIndex(in: messages) {
-            copies[entryID(messages[index])] = live.entryID
+        let stored = sends.storedCopies(in: messages)
+        for send in sends {
+            if let index = stored[send.sendID] {
+                copies[entryID(messages[index])] = send.entryID
+            }
         }
         for post in pending.reversed() {
             let copy = events.last { event in
@@ -358,14 +409,37 @@ enum BotChatBuilder {
                 let files = (room.attachments ?? []).map(\.id)
                 return seq > post.afterSeq &&
                     copies[entryID(event)] == nil &&
-                    room.text.trimmed == post.text.trimmed &&
+                    sameWords(room.text, post.text) &&
                     files == post.uploaded?.map(\.id)
             }
             if let copy {
                 copies[entryID(copy)] = post.entryID
+                continue
+            }
+            let message = messages.last { message in
+                message.seq > post.afterSeq &&
+                    message.role == "user" &&
+                    copies[entryID(message)] == nil &&
+                    sameWords(userText(message), post.text)
+            }
+            if let message {
+                copies[entryID(message)] = post.entryID
             }
         }
         return copies
+    }
+
+    /// Whether the room recorded the words the person posted. It points
+    /// each `[@Name]` at its bot, so a mention comes back as a link.
+    private static func sameWords(_ recorded: String, _ posted: String) -> Bool {
+        if recorded.trimmed == posted.trimmed {
+            return true
+        }
+        return unlinkedMentions(recorded) == unlinkedMentions(posted)
+    }
+
+    private static func unlinkedMentions(_ text: String) -> String {
+        text.trimmed.replacingOccurrences(of: #"\]\(bot:[^)]*\)"#, with: "]", options: .regularExpression)
     }
 
     private static func entryID(_ message: ChatMessage) -> String {

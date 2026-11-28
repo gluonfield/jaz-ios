@@ -14,6 +14,8 @@ struct MessageBubble: View {
     var onOpenWebURL: (URL) -> Void = { _ in }
     var onArtifactPrompt: (String) -> Void = { _ in }
 
+    @Environment(\.sentMessageDeliveries) private var deliveries
+
     private var text: String {
         message.displayText
     }
@@ -37,6 +39,7 @@ struct MessageBubble: View {
                     .map(MessageAttachmentItem.init(block:)),
                 sessionID: sessionID,
                 findHighlight: findHighlight,
+                delivery: deliveries[message.seq],
                 onOpenFileReference: onOpenFileReference,
                 onOpenWebURL: onOpenWebURL
             )

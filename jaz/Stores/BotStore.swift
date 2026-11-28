@@ -303,27 +303,74 @@ final class BotStore {
             TranscriptImageStore.shared.seedUpload(attachment, as: attachment.id, sessionID: groupID)
         }
         pendingPosts[groupID, default: []].append(post)
-        defer {
-            pendingPosts[groupID]?.removeAll { $0.id == post.id }
-        }
-        guard let uploaded = await request("Couldn't send", { _ in
-            try await sessions.uploads.uploaded(attachments, sessionID: groupID)
-        }) else {
+        await deliver(post.id, to: groupID)
+    }
+
+    /// Posts again a post the room never took. It goes to the end of the
+    /// chat, as a post made now would.
+    func retryPost(_ id: UUID, in groupID: String) async {
+        guard connection.canWriteWorkspace,
+              let index = pendingPosts[groupID]?.firstIndex(where: { $0.id == id }),
+              var post = pendingPosts[groupID]?[index],
+              case .failed = post.delivery
+        else { return }
+        post.delivery = .sending
+        post.sentAt = .now
+        pendingPosts[groupID]?.remove(at: index)
+        pendingPosts[groupID]?.append(post)
+        await deliver(id, to: groupID)
+    }
+
+    /// Deletes a post the room never took.
+    func discardPost(_ id: UUID, in groupID: String) {
+        guard case .failed = pendingPosts[groupID]?.first(where: { $0.id == id })?.delivery else { return }
+        pendingPosts[groupID]?.removeAll { $0.id == id }
+    }
+
+    /// Takes a post to its room. The post stays in the chat throughout: not
+    /// sent if the room never takes it, and otherwise until the chat has
+    /// loaded the room's copy of it.
+    private func deliver(_ id: UUID, to groupID: String) async {
+        guard let post = pendingPosts[groupID]?.first(where: { $0.id == id }) else { return }
+        do {
+            guard let repository = connection.repository else { throw APIError.missingRepository }
+            let uploaded: [Attachment]
+            if let arrived = post.uploaded {
+                uploaded = arrived
+            } else {
+                uploaded = try await sessions.uploads.uploaded(post.attachments, sessionID: groupID)
+                updatePost(id, in: groupID) { $0.uploaded = uploaded }
+            }
+            try await repository.postGroupMessage(
+                groupID: groupID,
+                request: GroupMessageRequest(text: post.text, attachmentIDs: uploaded.map(\.id))
+            )
+        } catch {
+            updatePost(id, in: groupID) { $0.delivery = .failed(error.localizedDescription) }
             return
         }
-        if let index = pendingPosts[groupID]?.firstIndex(where: { $0.id == post.id }) {
-            pendingPosts[groupID]?[index].uploaded = uploaded
-        }
-        guard await request("Couldn't send", {
-            try await $0.postGroupMessage(groupID: groupID, request: GroupMessageRequest(text: text, attachmentIDs: uploaded.map(\.id)))
-        }) != nil else {
-            return
-        }
+        updatePost(id, in: groupID) { $0.delivery = .accepted }
         // The post goes once its rise from the composer is over, so its entry
         // keeps one identity all the way in; meanwhile its copy, from the
         // event stream or the reload, takes the entry over.
         try? await Task.sleep(for: SentMessageMotion.remaining(since: post.sentAt))
-        await sessions.loadThread(id: groupID, force: true)
+        // The room recorded the post before it answered, so any load from
+        // here on holds its copy. Until one succeeds the post stays.
+        var wait = Duration.seconds(1)
+        while pendingPosts[groupID]?.contains(where: { $0.id == id }) == true {
+            if await sessions.loadThread(id: groupID, force: true) {
+                pendingPosts[groupID]?.removeAll { $0.id == id }
+                return
+            }
+            try? await Task.sleep(for: wait)
+            wait = min(wait * 2, .seconds(15))
+        }
+    }
+
+    private func updatePost(_ id: UUID, in groupID: String, _ change: (inout PendingGroupPost) -> Void) {
+        guard var posts = pendingPosts[groupID], let index = posts.firstIndex(where: { $0.id == id }) else { return }
+        change(&posts[index])
+        pendingPosts[groupID] = posts
     }
 
     func reset() {

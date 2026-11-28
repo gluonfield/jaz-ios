@@ -41,7 +41,8 @@ struct BotChatLogView: View {
         let log = BotChatBuilder.build(
             messages: detail?.messages ?? [],
             events: mergedEvents(detail?.events ?? []),
-            live: streams.liveTurn(for: bot.id),
+            sends: streams.sends(for: bot.id),
+            sentIdentities: streams.sentIdentities[bot.id] ?? [:],
             pending: bots.pendingPosts[bot.id] ?? [],
             hello: hello
         )
@@ -86,6 +87,7 @@ struct BotChatLogView: View {
         }
         // Mentions and links in every bubble open here: a bot opens its chat.
         .environment(\.transcriptSessionID, bot.id)
+        .environment(\.sentMessageChat, bot.isGroup ? .group(bot.id) : .thread(bot.id))
         .environment(\.openURL, OpenURLAction { url in
             onOpenURL(url)
             return .handled
@@ -167,8 +169,8 @@ struct BotChatLogView: View {
     }
 }
 
-/// Who is working, and a send that failed, below the log. Messages on their
-/// way are entries in the log itself.
+/// Who is working, and a reply that failed, below the log. Messages on their
+/// way, and those never taken, are entries in the log itself.
 private struct BotChatStatus {
     struct Worker: Identifiable {
         var id: String
@@ -188,11 +190,12 @@ private struct BotChatStatus {
             return
         }
         let detail = sessions.details[bot.id]
-        error = streams.liveTurn(for: bot.id)?.error
+        let live = streams.liveTurn(for: bot.id)
+        error = live?.responseError
         let policy = ChatRunPolicy.current(sessionID: bot.id, session: detail?.session, detail: detail, streams: streams)
         // A failed send is not work, and a bot held on a question waits. A
         // bot at rest may still be working through its side chats.
-        guard error == nil, !waiting else { return }
+        guard live?.error == nil, !waiting else { return }
         if policy.showsCurrentWork {
             workers = [Worker(id: bot.id, avatar: bot.avatar, text: "\(bot.name) is \(doing ?? "working")…")]
             return
@@ -415,6 +418,7 @@ private struct BotChatEntryView: View {
                 attachments: attachments,
                 sessionID: bot.id,
                 look: .sent,
+                delivery: entry.delivery,
                 onOpenFileReference: onOpenFile,
                 onOpenWebURL: onOpenURL
             )

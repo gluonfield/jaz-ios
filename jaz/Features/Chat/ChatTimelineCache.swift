@@ -53,12 +53,17 @@ nonisolated struct ChatTimelineEntry: Sendable {
         grouped ? groupedVisibleCountsByMessage[seq] : ungroupedVisibleCountsByMessage[seq]
     }
 
-    /// The turn for a just-sent message this entry does not contain yet. It
-    /// carries the identity the rebuilt timeline gives the same message, so
-    /// the bubble appears at once and the rebuild adopts it in place.
-    func optimisticTurn(for user: ChatMessage?) -> TimelineTurn? {
-        guard let user, messageItemIDs[user.seq] == nil else { return nil }
-        return TimelineTurn(index: timeline.turns.count, opener: .message(user), items: [])
+    /// The turns for just-sent messages this entry does not contain yet.
+    /// Each carries the identity the rebuilt timeline gives the same
+    /// message, so the bubble appears at once and the rebuild adopts it in
+    /// place.
+    func optimisticTurns(for users: [ChatMessage]) -> [TimelineTurn] {
+        users
+            .filter { messageItemIDs[$0.seq] == nil }
+            .enumerated()
+            .map { offset, user in
+                TimelineTurn(index: timeline.turns.count + offset, opener: .message(user), items: [])
+            }
     }
 
     func sections(for turn: TimelineTurn, active: Bool) -> [TurnSection] {
@@ -210,7 +215,7 @@ nonisolated struct ChatTimelineSignature: Equatable, Sendable {
     var sessionID: String
     var detailRevision: Int
     var liveEventRevision: Int
-    var syntheticUserSignature: LiveUserSignature?
+    var syntheticUserSignatures: [LiveUserSignature] = []
 
     /// Whether this describes a later state of the same thread.
     func supersedes(_ other: ChatTimelineSignature) -> Bool {
@@ -227,6 +232,8 @@ nonisolated struct ChatTimelineRequest: Sendable {
     var detail: ThreadDetail
     var liveEvents: [SessionEvent]
     var sessionID: String
-    var showsSeparateLiveUser: Bool
-    var optimisticUser: ChatMessage?
+    /// The sends an ungrouped thread draws below its transcript.
+    var separate: [LiveTurnTimelineInput.SeparateTurn] = []
+    var optimisticUsers: [ChatMessage] = []
+    var deliveries: [Int: SentMessageDelivery] = [:]
 }

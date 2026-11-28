@@ -47,6 +47,8 @@ struct UserMessageView: View, Equatable {
     var sessionID: String?
     var findHighlight: TextFindHighlight?
     var look = MessageBubbleLook.prompt
+    /// Where the message stands on its way to the server; nil once stored.
+    var delivery: SentMessageDelivery?
     var onOpenFileReference: (FileReference) -> Void = { _ in }
     var onOpenWebURL: (URL) -> Void = { _ in }
 
@@ -57,7 +59,8 @@ struct UserMessageView: View, Equatable {
             lhs.attachments == rhs.attachments &&
             lhs.sessionID == rhs.sessionID &&
             lhs.findHighlight == rhs.findHighlight &&
-            lhs.look == rhs.look
+            lhs.look == rhs.look &&
+            lhs.delivery == rhs.delivery
     }
 
     var body: some View {
@@ -80,7 +83,26 @@ struct UserMessageView: View, Equatable {
                         .messageBubble(look)
                         .environment(\.messageText, text)
                 }
+                if let delivery, case let .failed(reason) = delivery.state {
+                    SentMessageFailure(sendID: delivery.id, reason: reason)
+                }
             }
+            // The mark sits in the room beside the message, so its coming
+            // and going moves nothing.
+            .overlay(alignment: .bottomLeading) {
+                if delivery?.state == .sending {
+                    // Hung from the message's corner, level with its last line.
+                    Color.clear
+                        .frame(width: 0, height: 0)
+                        .overlay(alignment: .bottomTrailing) {
+                            SendingMark()
+                                .fixedSize()
+                                .padding(.trailing, 6)
+                                .padding(.bottom, 13)
+                        }
+                }
+            }
+            .animation(.easeOut(duration: 0.2), value: delivery?.state)
         }
     }
 }

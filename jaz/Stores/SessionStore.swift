@@ -19,6 +19,14 @@ final class SessionStore {
     private(set) var details: [String: ThreadDetail] = [:]
     private(set) var detailRevisions: [String: Int] = [:]
     private var initialTurns: [String: LiveTurn] = [:]
+    /// Told whenever a thread's stored messages may have changed, so a sent
+    /// message can hand over to its stored copy.
+    @ObservationIgnored var onTranscriptChange: ((String) -> Void)?
+    /// How many loads of each thread have begun, and the latest of them to
+    /// have been shown. An answer to an earlier request that arrives after a
+    /// later one's would put back a transcript the thread has moved past.
+    @ObservationIgnored private var threadLoadsBegun: [String: Int] = [:]
+    @ObservationIgnored private var threadLoadShown: [String: Int] = [:]
     private(set) var agentSettings: AgentSettings?
     private(set) var projects: [Project] = []
     private(set) var hasLoadedProjects = false
@@ -72,6 +80,8 @@ final class SessionStore {
         details = [:]
         detailRevisions = [:]
         initialTurns = [:]
+        threadLoadsBegun = [:]
+        threadLoadShown = [:]
         agentSettings = nil
         projects = []
         hasLoadedProjects = false
@@ -248,16 +258,21 @@ final class SessionStore {
         return project
     }
 
-    func loadThread(id: String, force: Bool = false) async {
+    /// Loads the thread's latest page. False when it could not be read, and
+    /// the thread still shows what it had.
+    @discardableResult
+    func loadThread(id: String, force: Bool = false) async -> Bool {
         let overallStart = Date()
         guard let repository = connection.repository else {
             detailErrors[id] = APIError.missingRepository.localizedDescription
-            return
+            return false
         }
         let cacheHit = !force && cache.detail(for: id) != nil
         if !force, let cached = cache.detail(for: id) {
             setDetail(cached, for: id)
         }
+        threadLoadsBegun[id, default: 0] += 1
+        let load = threadLoadsBegun[id, default: 0]
         do {
             let fetchStart = Date()
             let payload = try await repository.sessionMessages(id: id)
@@ -266,7 +281,10 @@ final class SessionStore {
             var detail = await Task.detached(priority: .userInitiated) {
                 ThreadDetail(payload: payload)
             }.value
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled else { return false }
+            // A later load already answered: the thread shows newer messages.
+            guard load > threadLoadShown[id, default: 0] else { return true }
+            threadLoadShown[id] = load
             if let previous = details[id] {
                 detail.preserveHistory(from: previous)
             }
@@ -282,13 +300,15 @@ final class SessionStore {
             sessionStorePerformanceLog.info(
                 "thread_load id=\(id, privacy: .public) cache_hit=\(cacheHit, privacy: .public) fetch_ms=\(fetchMS, privacy: .public) detail_ms=\(detailMS, privacy: .public) apply_ms=\(applyMS, privacy: .public) total_ms=\(totalMS, privacy: .public) messages=\(detail.messages.count, privacy: .public) events=\(detail.events.count, privacy: .public) activity=\(detail.activity.count, privacy: .public)"
             )
+            return true
         } catch {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled else { return false }
             detailErrors[id] = error.localizedDescription
             let totalMS = elapsedMilliseconds(since: overallStart)
             sessionStorePerformanceLog.error(
                 "thread_load_error id=\(id, privacy: .public) cache_hit=\(cacheHit, privacy: .public) total_ms=\(totalMS, privacy: .public) error=\(error.localizedDescription, privacy: .public)"
             )
+            return false
         }
     }
 
@@ -509,6 +529,8 @@ final class SessionStore {
                         uploading: false
                     )
                 },
+                delivery: .accepted,
+                ended: true,
                 at: at
             )
             await loadThread(id: sessionID)
@@ -632,9 +654,13 @@ final class SessionStore {
     }
 
     func setDetail(_ detail: ThreadDetail, for id: String) {
+        let messagesChanged = details[id]?.messages != detail.messages
         details[id] = detail
         detailRevisions[id, default: 0] += 1
         cache.setDetail(detail, for: id)
+        if messagesChanged {
+            onTranscriptChange?(id)
+        }
     }
 
     func mergeLiveEvent(_ event: SessionEvent, for sessionID: String) {

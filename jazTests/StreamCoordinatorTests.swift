@@ -1,3 +1,4 @@
+import SwiftUI
 import UIKit
 import XCTest
 @testable import jaz
@@ -28,6 +29,15 @@ final class StreamCoordinatorTests: XCTestCase {
     private var sentAttachmentIDs: [String] = []
     private var storedAttachmentIDs: [String] = []
     private var storesAcceptedImages = true
+    /// The words each thread has stored, in the order it took them.
+    private var storedTexts: [String: [String]] = [:]
+    /// The thread records a message as it takes it; off, its copy arrives late.
+    private var storesAcceptedTexts = true
+    /// Reloads fail, as over a dropped connection.
+    private var failsReloads = false
+    /// The queue takes no prompt.
+    private var refusesQueue = false
+    private var queuedPrompts: [String] = []
     private var acceptedMessages: [String] = []
     private var sendFrames = "data: {\"type\":\"accepted\"}\n\ndata: {\"type\":\"done\"}\n\n"
     private var heldReloads: [CheckedContinuation<Void, Never>] = []
@@ -95,7 +105,7 @@ final class StreamCoordinatorTests: XCTestCase {
         try await waitUntil { self.openStreams.count == 1 }
         await first?.value
 
-        XCTAssertEqual(streams.liveTurn(for: "thread-1")?.user, "And the paint shop", "The first send's ending leaves the second message in place")
+        XCTAssertEqual(streams.sends(for: "thread-1").map(\.user), ["And the paint shop"], "The first send's ending leaves the second message in place, and the first shows as stored")
         XCTAssertTrue(streams.isStreaming(sessionID: "thread-1"), "The second send is still under way")
         XCTAssertEqual(reloads, ["thread-1"], "The thread reloads, so the first message shows as stored")
     }
@@ -304,10 +314,251 @@ final class StreamCoordinatorTests: XCTestCase {
         XCTAssertEqual(acceptedMessages, ["Follow-up"])
     }
 
+    // MARK: A sent message never leaves the screen unaccounted for
+
+    /// Whether the person can see the message: on its way, or stored.
+    private func shows(_ text: String, in sessionID: String = "thread-1") -> Bool {
+        streams.sends(for: sessionID).contains { $0.user == text } ||
+            sessions.details[sessionID]?.messages.contains { $0.content == text } == true
+    }
+
+    /// The reported race: the thread was already being read when the message
+    /// was sent, and that read came back without it. The send used to wait
+    /// on that same read and then let the message go, so it vanished until a
+    /// later read brought its stored copy.
+    func testAReadOfTheThreadBegunBeforeTheMessageWasStoredCannotTakeItOffScreen() async throws {
+        eventTypes = ["agent_switch"]
+        holdsReloads = true
+        streams.subscribeEvents(for: "thread-1", afterSeq: nil)
+        try await waitUntil { self.heldReloads.count == 1 }
+
+        let send = streams.sendMessage(sessionID: "thread-1", text: "Check the press line", planRequested: false)
+        try await waitUntil { self.openStreams.count == 1 }
+        openStreams.removeFirst().resume()
+        // The send is over and waits on the thread, which is still being read.
+        try await waitUntil { !self.streams.isStreaming(sessionID: "thread-1") }
+        XCTAssertEqual(acceptedMessages, ["Check the press line"])
+        XCTAssertEqual(heldReloads.count, 1)
+
+        // The read that began before the message was stored answers, and a
+        // read begun after the send follows it.
+        heldReloads.removeFirst().resume()
+        try await waitUntil { self.heldReloads.count == 1 }
+        XCTAssertEqual(sessions.details["thread-1"]?.messages.map(\.content), [], "The stale read holds no copy")
+        XCTAssertEqual(streams.sends(for: "thread-1").map(\.user), ["Check the press line"], "So the message stays as sent")
+
+        holdsReloads = false
+        heldReloads.removeFirst().resume()
+        await send?.value
+        XCTAssertEqual(sessions.details["thread-1"]?.messages.map(\.content), ["Check the press line"])
+        XCTAssertTrue(streams.sends(for: "thread-1").isEmpty, "Its stored copy has taken its place")
+        XCTAssertEqual(streams.sentIdentities["thread-1"]?.count, 1, "As the same row")
+    }
+
+    /// A message the server took stays until the thread's stored messages
+    /// hold it, however long that takes: a bot busy with another turn
+    /// records it only when that turn is over.
+    func testAnAcceptedMessageStaysUntilItsStoredCopyLoads() async throws {
+        storesAcceptedTexts = false
+        let send = streams.sendMessage(sessionID: "thread-1", text: "Check the press line", planRequested: false)
+        try await waitUntil { self.openStreams.count == 1 }
+        XCTAssertEqual(streams.sends(for: "thread-1").map(\.delivery), [.sending], "On its way until the server takes it")
+        openStreams.removeFirst().resume()
+        await send?.value
+
+        let waiting = try XCTUnwrap(streams.sends(for: "thread-1").first)
+        XCTAssertEqual(waiting.user, "Check the press line", "The send is over and the thread has no copy, so the message stays")
+        XCTAssertEqual(waiting.delivery, .accepted)
+        XCTAssertNil(SentMessageDelivery(waiting), "A message the server took carries no mark")
+        XCTAssertFalse(streams.isStreaming(sessionID: "thread-1"))
+
+        storedTexts["thread-1"] = ["Check the press line"]
+        await sessions.loadThread(id: "thread-1", force: true)
+        XCTAssertTrue(streams.sends(for: "thread-1").isEmpty)
+        XCTAssertEqual(streams.sentIdentities["thread-1"], [2: waiting.sendID], "The stored message stays the row that was sent")
+    }
+
+    /// The connection drops after the server took the message: the send is
+    /// over and the thread cannot be read. The message stays.
+    func testAMessageStaysWhenTheThreadCannotBeReadAfterItsSend() async throws {
+        failsReloads = true
+        let send = streams.sendMessage(sessionID: "thread-1", text: "Check the press line", planRequested: false)
+        try await waitUntil { self.openStreams.count == 1 }
+        openStreams.removeFirst().resume()
+        await send?.value
+
+        XCTAssertEqual(streams.sends(for: "thread-1").map(\.user), ["Check the press line"])
+        XCTAssertEqual(streams.sends(for: "thread-1").map(\.delivery), [.accepted])
+
+        failsReloads = false
+        await sessions.loadThread(id: "thread-1", force: true)
+        XCTAssertTrue(streams.sends(for: "thread-1").isEmpty)
+        XCTAssertTrue(shows("Check the press line"))
+    }
+
+    /// A second message used to take the first one's place on screen, so
+    /// the first was gone until the thread reloaded.
+    func testASecondMessageLeavesTheFirstOnScreen() async throws {
+        streams.sendMessage(sessionID: "thread-1", text: "Check the press line", planRequested: false)
+        try await waitUntil { self.openStreams.count == 1 }
+        streams.sendMessage(sessionID: "thread-1", text: "And the paint shop", planRequested: false)
+
+        XCTAssertEqual(streams.sends(for: "thread-1").map(\.user), ["Check the press line", "And the paint shop"])
+        XCTAssertEqual(streams.liveTurn(for: "thread-1")?.user, "And the paint shop")
+    }
+
+    /// Two sends of the same words: the one stored copy is the first's, and
+    /// the second stays until its own arrives.
+    func testTheSameWordsSentTwiceEachWaitForTheirOwnCopy() async throws {
+        storesAcceptedTexts = false
+        let first = streams.sendMessage(sessionID: "thread-1", text: "Again", planRequested: false)
+        try await waitUntil { self.openStreams.count == 1 }
+        openStreams.removeFirst().resume()
+        await first?.value
+        let second = streams.sendMessage(sessionID: "thread-1", text: "Again", planRequested: false)
+        try await waitUntil { self.openStreams.count == 1 }
+        openStreams.removeFirst().resume()
+        await second?.value
+        XCTAssertEqual(streams.sends(for: "thread-1").count, 2)
+
+        storedTexts["thread-1"] = ["Again"]
+        await sessions.loadThread(id: "thread-1", force: true)
+        XCTAssertEqual(streams.sends(for: "thread-1").count, 1, "One copy accounts for one message")
+
+        storedTexts["thread-1"] = ["Again", "Again"]
+        await sessions.loadThread(id: "thread-1", force: true)
+        XCTAssertTrue(streams.sends(for: "thread-1").isEmpty)
+    }
+
+    /// Stop used to drop the message outright. One the server had not taken
+    /// stays, marked not sent, and Retry sends it.
+    func testAMessageStoppedBeforeTheServerTookItStaysToBeSentAgain() async throws {
+        streams.sendMessage(sessionID: "thread-1", text: "Check the press line", planRequested: false)
+        try await waitUntil { self.openStreams.count == 1 }
+        let stopping = Task {
+            await streams.cancel(sessionID: "thread-1")
+        }
+        try await waitUntil { self.heldCancels.count == 1 }
+        heldCancels.removeFirst().resume()
+        await stopping.value
+
+        let stopped = try XCTUnwrap(streams.sends(for: "thread-1").first)
+        XCTAssertEqual(stopped.delivery, .failed("Stopped before it was sent."))
+        XCTAssertEqual(SentMessageDelivery(stopped)?.state, .failed("Stopped before it was sent."))
+        XCTAssertFalse(streams.isStreaming(sessionID: "thread-1"))
+
+        streams.retry(sessionID: "thread-1", sendID: stopped.sendID)
+        XCTAssertEqual(streams.sends(for: "thread-1").map(\.delivery), [.sending])
+        try await waitUntil { self.openStreams.count == 2 }
+        openStreams.removeLast().resume()
+        try await waitUntil { self.streams.sends(for: "thread-1").isEmpty }
+        XCTAssertEqual(acceptedMessages, ["Check the press line"])
+        XCTAssertTrue(shows("Check the press line"))
+    }
+
+    func testAMessageTheServerRefusesCanBeSentAgainOrDeleted() async throws {
+        refusesSends = true
+        streams.subscribeEvents(for: "thread-1", afterSeq: nil)
+        await streams.sendMessage(sessionID: "thread-1", text: "Check the press line", planRequested: false)?.value
+        await streams.sendMessage(sessionID: "thread-1", text: "And the paint shop", planRequested: false)?.value
+        let refused = streams.sends(for: "thread-1")
+        XCTAssertEqual(refused.map(\.delivery), [.failed("Backend unavailable"), .failed("Backend unavailable")], "Both stay, each saying why")
+
+        streams.discard(sessionID: "thread-1", sendID: refused[1].sendID)
+        XCTAssertEqual(streams.sends(for: "thread-1").map(\.user), ["Check the press line"])
+
+        refusesSends = false
+        streams.retry(sessionID: "thread-1", sendID: refused[0].sendID)
+        try await waitUntil { self.openStreams.count == 1 }
+        openStreams.removeFirst().resume()
+        try await waitUntil { self.streams.sends(for: "thread-1").isEmpty }
+        XCTAssertEqual(acceptedMessages, ["Check the press line"])
+    }
+
+    /// A prompt sent while a turn runs waits in the thread's queue. One the
+    /// queue never took used to be gone, with only a notice left.
+    func testAPromptTheQueueRefusesStaysInTheChatToBeSentAgain() async throws {
+        await sessions.loadThread(id: "thread-1")
+        refusesQueue = true
+        let error = await streams.queueMessage(sessionID: "thread-1", text: "Then the paint shop", planRequested: false, attachments: []).value
+
+        XCTAssertEqual(error, "Backend unavailable")
+        let kept = try XCTUnwrap(streams.sends(for: "thread-1").first)
+        XCTAssertEqual(kept.user, "Then the paint shop")
+        XCTAssertEqual(kept.delivery, .failed("Backend unavailable"))
+
+        refusesQueue = false
+        streams.retry(sessionID: "thread-1", sendID: kept.sendID)
+        try await waitUntil { self.streams.sends(for: "thread-1").isEmpty }
+        XCTAssertEqual(sessions.queuedMessages(for: "thread-1").map(\.text), ["Then the paint shop"], "The queue shows it from here")
+    }
+
+    /// The thread draws every message sent: one on its way with a small
+    /// clock beside it, one the server refused with why, Retry and Delete.
+    func testTheThreadMarksAMessageOnItsWayAndOneNotSent() async throws {
+        storedTexts["thread-1"] = ["Morning"]
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "StreamCoordinatorTests.view.\(UUID().uuidString)"))
+        let (window, host) = try showInWindow(
+            NavigationStack {
+                chatView(sessionID: "thread-1", connection: connection, sessions: sessions, streams: streams, toasts: toasts, defaults: defaults)
+            },
+            size: CGSize(width: 402, height: 874)
+        )
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        window.overrideUserInterfaceStyle = .light
+        let ready = await layoutSettles(host.view) {
+            self.sessions.details["thread-1"] != nil
+        }
+        XCTAssertTrue(ready)
+
+        refusesSends = true
+        await streams.sendMessage(sessionID: "thread-1", text: "Check the press line", planRequested: false)?.value
+        refusesSends = false
+        streams.sendMessage(sessionID: "thread-1", text: "And the paint shop", planRequested: false)
+        try await waitUntil { self.openStreams.count == 1 }
+        // The clock waits 400 ms, so a send the server takes at once shows none.
+        try await Task.sleep(for: .milliseconds(1_000))
+
+        let words = try recognizedText(in: window)
+        for expected in ["Morning", "Check the press line", "And the paint shop", "Not sent", "Backend unavailable", "Retry", "Delete"] {
+            XCTAssertTrue(words.contains(expected), "\(expected) is missing from: \(words)")
+        }
+        attachPicture(of: window, named: "Thread sending and not sent, light")
+        window.overrideUserInterfaceStyle = .dark
+        try await Task.sleep(for: .milliseconds(400))
+        attachPicture(of: window, named: "Thread sending and not sent, dark")
+    }
+
+    /// Two reads of a thread can answer out of order. The older one used to
+    /// be shown last, rolling the thread back to before the message.
+    func testAnOlderReadOfTheThreadCannotReplaceANewerOne() async throws {
+        holdsReloads = true
+        let older = Task {
+            await sessions.loadThread(id: "thread-1", force: true)
+        }
+        try await waitUntil { self.heldReloads.count == 1 }
+        storedTexts["thread-1"] = ["Check the press line"]
+        let newer = Task {
+            await sessions.loadThread(id: "thread-1", force: true)
+        }
+        try await waitUntil { self.heldReloads.count == 2 }
+
+        heldReloads.removeLast().resume()
+        _ = await newer.value
+        XCTAssertEqual(sessions.details["thread-1"]?.messages.map(\.content), ["Check the press line"])
+
+        heldReloads.removeLast().resume()
+        _ = await older.value
+        XCTAssertEqual(sessions.details["thread-1"]?.messages.map(\.content), ["Check the press line"], "The read from before the message answered last and is not shown")
+    }
+
     /// The photos the bot chat draws for a send it has no stored copy of.
     private func attachmentsShownInBotChat(for live: LiveTurn) throws -> [MessageAttachmentItem] {
         let detail = try XCTUnwrap(sessions.details["thread-1"])
-        let chat = BotChatBuilder.build(messages: detail.messages, events: detail.events, live: live)
+        let chat = BotChatBuilder.build(messages: detail.messages, events: detail.events, sends: [live])
         guard case let .user(_, attachments) = chat.entries.first(where: { $0.localSentAt == live.at })?.content else {
             XCTFail("The bot chat must still show a send it has no stored copy of")
             return []
@@ -467,10 +718,20 @@ final class StreamCoordinatorTests: XCTestCase {
             }
             try Task.checkCancellation()
             if sendFrames.contains("\"accepted\"") {
-                acceptedMessages.append(try XCTUnwrap(payload["message"] as? String))
+                let message = try XCTUnwrap(payload["message"] as? String)
+                acceptedMessages.append(message)
                 if storesAcceptedImages, !attachmentIDs.isEmpty { storedAttachmentIDs = attachmentIDs }
+                if storesAcceptedTexts, !message.isEmpty { storedTexts[parts[2], default: []].append(message) }
             }
             return (200, Data(sendFrames.utf8))
+        case ("POST", "queue"):
+            if refusesQueue {
+                return (503, Data(#"{"error":"Backend unavailable"}"#.utf8))
+            }
+            let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: request.bodyData()) as? [String: Any])
+            let prompt = try XCTUnwrap(payload["message"] as? [String: Any])
+            queuedPrompts.append(try XCTUnwrap(prompt["text"] as? String))
+            return (200, Data(Self.session(parts[2], totalTokens: 0, queued: queuedPrompts).utf8))
         case ("POST", "cancel"):
             await withCheckedContinuation { cancel in
                 heldCancels.append(cancel)
@@ -478,24 +739,34 @@ final class StreamCoordinatorTests: XCTestCase {
             return (200, Data(#"{"ok":true}"#.utf8))
         case ("GET", "messages"):
             reloads.append(parts[2])
+            // The thread is read when the request arrives, so a held reload
+            // answers with what was stored before whatever came after it.
+            let thread = Self.thread(parts[2], attachmentIDs: storedAttachmentIDs, texts: storedTexts[parts[2]] ?? [])
             if holdsReloads {
                 await withCheckedContinuation { reload in
                     heldReloads.append(reload)
                 }
             }
-            return (200, Data(Self.thread(parts[2], attachmentIDs: storedAttachmentIDs).utf8))
+            if failsReloads {
+                throw URLError(.networkConnectionLost)
+            }
+            return (200, Data(thread.utf8))
         default:
             return (200, Data(#"{"sessions":[]}"#.utf8))
         }
     }
 
-    private static func thread(_ id: String, attachmentIDs: [String]) -> String {
+    private static func thread(_ id: String, attachmentIDs: [String], texts: [String]) -> String {
         let blocks = attachmentIDs.map { #"{"type":"attachment","id":"\#($0)","mime_type":"image/jpeg"}"# }.joined(separator: ",")
-        let message = attachmentIDs.isEmpty ? "" : #"{"seq":1,"role":"user","content":"","blocks":[\#(blocks)],"created_at":"2026-11-27T12:19:30Z"}"#
-        return #"{"session":\#(session(id, totalTokens: 0)),"messages":[\#(message)],"events":[]}"#
+        var messages = attachmentIDs.isEmpty ? [] : [#"{"seq":1,"role":"user","content":"","blocks":[\#(blocks)],"created_at":"2026-11-27T12:19:30Z"}"#]
+        for (index, text) in texts.enumerated() {
+            messages.append(#"{"seq":\#(index + 2),"role":"user","content":"\#(text)","blocks":[],"created_at":"2026-11-27T12:20:00Z"}"#)
+        }
+        return #"{"session":\#(session(id, totalTokens: 0)),"messages":[\#(messages.joined(separator: ","))],"events":[]}"#
     }
 
-    private static func session(_ id: String, totalTokens: Int) -> String {
-        #"{"id":"\#(id)","slug":"\#(id)","title":"Press line","status":"running","runtime":"acp","usage":{"total_tokens":\#(totalTokens)},"created_at":"2026-10-19T09:00:00Z","updated_at":"2026-10-19T09:00:00Z","last_attention_at":"2026-10-19T09:00:00Z"}"#
+    private static func session(_ id: String, totalTokens: Int, queued: [String] = []) -> String {
+        let queue = queued.enumerated().map { #"{"id":"queue-\#($0.offset)","text":"\#($0.element)"}"# }.joined(separator: ",")
+        return #"{"id":"\#(id)","slug":"\#(id)","title":"Press line","status":"running","runtime":"acp","usage":{"total_tokens":\#(totalTokens)},"queued_messages":[\#(queue)],"created_at":"2026-10-19T09:00:00Z","updated_at":"2026-10-19T09:00:00Z","last_attention_at":"2026-10-19T09:00:00Z"}"#
     }
 }

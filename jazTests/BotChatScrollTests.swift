@@ -15,6 +15,8 @@ final class BotChatScrollTests: XCTestCase {
     private var bots: BotStore!
     private var isGroup = false
     private var heldSends: [CheckedContinuation<Void, Never>] = []
+    /// The server takes no message.
+    private var refusesSends = false
     private var savedUser: String?
     private var defaults: UserDefaults!
     private var window: UIWindow?
@@ -85,6 +87,9 @@ final class BotChatScrollTests: XCTestCase {
                 let file = SessionFileRead(path: try XCTUnwrap(path), content: content, size: content.utf8.count)
                 return (200, try JSONEncoder().encode(file))
             case "/v1/sessions/\(botChatID)/messages:stream", "/v1/bots/\(botChatID)/messages":
+                if refusesSends {
+                    return (503, Data(#"{"error":"Backend unavailable"}"#.utf8))
+                }
                 await withCheckedContinuation { heldSends.append($0) }
                 return (200, Data())
             case "/v1/bots":
@@ -122,6 +127,70 @@ final class BotChatScrollTests: XCTestCase {
 
     func testSentBubbleAnimatesThroughFastPersistence() async throws {
         try await verifySendEntrance()
+    }
+
+    /// The chat keeps every message sent. One on its way carries a small
+    /// clock; one the server refused says so, with Retry and Delete; and a
+    /// read of the chat that holds neither takes neither away.
+    func testTheChatKeepsAMessageOnItsWayAndOneNotSentThroughAReload() async throws {
+        try await verifyUnsentMessagesStay()
+    }
+
+    func testTheGroupKeepsAPostOnItsWayAndOneNotSentThroughAReload() async throws {
+        isGroup = true
+        try await verifyUnsentMessagesStay()
+    }
+
+    private func verifyUnsentMessagesStay() async throws {
+        botChatEvents = 2
+        let (window, host) = try await show(NavigationStack {
+            BotChatView(botID: botChatID)
+        })
+        window.overrideUserInterfaceStyle = .light
+        let ready = await layoutSettles(host.view) {
+            self.sessions.details[botChatID] != nil && host.view.transcriptScrollView != nil
+        }
+        XCTAssertTrue(ready)
+
+        refusesSends = true
+        await send("Check the press schedule")?.value
+        refusesSends = false
+        let waiting = send("And the paint shop")
+        // The clock waits 400 ms, so a send the server takes at once shows none.
+        try await Task.sleep(for: .milliseconds(1_000))
+
+        let shown = ["Check the press schedule", "And the paint shop", "Not sent", "Backend unavailable", "Retry", "Delete"]
+        let words = try recognizedText(in: window)
+        for expected in shown {
+            XCTAssertTrue(words.contains(expected), "\(expected) is missing from: \(words)")
+        }
+        attachPicture(of: window, named: "\(isGroup ? "Group" : "Bot chat") sending and not sent, light")
+
+        await sessions.loadThread(id: botChatID, force: true)
+        try await Task.sleep(for: .milliseconds(300))
+        let reloaded = try recognizedText(in: window)
+        for expected in shown {
+            XCTAssertTrue(reloaded.contains(expected), "\(expected) left the chat when it reloaded: \(reloaded)")
+        }
+
+        window.overrideUserInterfaceStyle = .dark
+        try await Task.sleep(for: .milliseconds(400))
+        attachPicture(of: window, named: "\(isGroup ? "Group" : "Bot chat") sending and not sent, dark")
+
+        for held in heldSends {
+            held.resume()
+        }
+        heldSends = []
+        await waiting?.value
+    }
+
+    private func send(_ text: String) -> Task<Void, Never>? {
+        guard isGroup else {
+            return streams.sendMessage(sessionID: botChatID, text: text, planRequested: false)
+        }
+        return Task {
+            await bots.postToGroup(botChatID, text: text, attachments: [])
+        }
     }
 
     func testGroupBubbleAnimatesThroughFastPersistence() async throws {

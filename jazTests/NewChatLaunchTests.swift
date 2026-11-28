@@ -338,9 +338,9 @@ final class NewChatLaunchTests: XCTestCase {
         XCTAssertTrue(store.queuedMessages(for: "created-1").isEmpty, "The claimed prompt must not show as queued")
         let shown = try XCTUnwrap(LiveTurnReconciler.reconcile(
             messages: detail.messages,
-            liveTurn: turn,
+            sends: [turn],
             grouped: true
-        ).optimisticUser)
+        ).optimisticUsers.first)
 
         // The agent has started and the backend recorded its own copy.
         server.messagesState = .recorded

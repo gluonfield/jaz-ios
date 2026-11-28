@@ -8,14 +8,23 @@ struct LiveTool: Identifiable, Hashable, Sendable {
 }
 
 struct LiveTurn: Hashable, Sendable {
-    enum Admission: Hashable, Sendable {
+    /// Where the person's message stands with the server.
+    enum Delivery: Hashable, Sendable {
+        /// On its way; the server has not taken it.
+        case sending
+        /// The server took it. It shows from here until the thread's stored
+        /// messages hold its copy.
         case accepted
-        case unconfirmed(String)
+        /// The server never took it, and why. It stays to be sent again.
+        case failed(String)
     }
 
     enum TranscriptMatch: Hashable, Sendable {
         case text
         case textAndAttachments
+        /// Files sent without text, which Jaz Cloud stores as a note naming
+        /// them.
+        case attachmentNote
     }
 
     var sessionID: String
@@ -30,34 +39,40 @@ struct LiveTurn: Hashable, Sendable {
     var assistantMarkdownTail: String = ""
     var reasoning: String = ""
     var tools: [LiveTool] = []
-    var admission: Admission?
+    var delivery = Delivery.sending
+    /// The send's request is over, however it ended: its reply finished, its
+    /// stream dropped, or it was stopped.
+    var ended = false
+    /// Not drawn yet: a prompt on its way to the queue, which shows there
+    /// once it arrives.
+    var hidden = false
     var responseError: String?
     var at: Date = .now
     /// The send this turn belongs to.
     var sendID = UUID()
 
     var error: String? {
-        if case let .unconfirmed(message) = admission { return message }
+        if case let .failed(message) = delivery { return message }
         return responseError
     }
 
-    var isWorking: Bool { admission == nil && responseError == nil }
+    var isWorking: Bool { !ended && error == nil }
 
-    func hasStoredCopy(in messages: [ChatMessage]) -> Bool {
-        admission != nil && responseError == nil && storedIndex(in: messages) != nil
-    }
+    /// The message is drawn from this send: it is not hidden on its way to
+    /// the queue.
+    var isShown: Bool { !hidden }
 
-    /// Where this turn's message is among the thread's stored messages: the
-    /// latest one from the person after the send, with its text and, when
-    /// the repository stores attachment blocks, its attachment IDs.
-    func storedIndex(in messages: [ChatMessage]) -> Int? {
-        let attachmentIDs = transcriptMatch == .textAndAttachments ? attachments.map(\.id) : nil
-        return messages.lastIndex { message in
-            guard message.seq > persistedThroughSequence, message.role == "user", message.content.trimmed == user.trimmed else {
-                return false
-            }
-            guard let attachmentIDs else { return true }
-            return message.blocks.filter { $0.type == "attachment" }.compactMap(\.id) == attachmentIDs
+    /// Whether `message`, stored after this send began, is its copy.
+    func isCopy(_ message: ChatMessage) -> Bool {
+        guard message.seq > persistedThroughSequence, message.role == "user" else { return false }
+        switch transcriptMatch {
+        case .text:
+            return message.content.trimmed == user.trimmed
+        case .textAndAttachments:
+            return message.content.trimmed == user.trimmed &&
+                message.blocks.filter { $0.type == "attachment" }.compactMap(\.id) == attachments.map(\.id)
+        case .attachmentNote:
+            return message.content.hasPrefix("Attached ")
         }
     }
 
@@ -89,4 +104,23 @@ struct LiveAttachment: Identifiable, Hashable, Sendable {
     var size: Int?
     var serverPath: String?
     var uploading: Bool
+}
+
+extension Array where Element == LiveTurn {
+    /// The stored message that is each send's copy, as its index in
+    /// `messages`, by send. Sends take their copies in the order they were
+    /// sent, one message each, so two sends of the same words never share a
+    /// copy and the later one stays until its own arrives.
+    func storedCopies(in messages: [ChatMessage]) -> [UUID: Int] {
+        var copies: [UUID: Int] = [:]
+        var taken: Set<Int> = []
+        for send in self {
+            guard let index = messages.indices.first(where: { !taken.contains($0) && send.isCopy(messages[$0]) }) else {
+                continue
+            }
+            taken.insert(index)
+            copies[send.sendID] = index
+        }
+        return copies
+    }
 }

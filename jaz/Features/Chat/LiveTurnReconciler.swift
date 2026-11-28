@@ -16,63 +16,104 @@ nonisolated struct LiveUserSignature: Equatable, Sendable {
     var attachments: [Attachment]
 }
 
+/// Where a message the person sent stands, for the mark beside it. A
+/// message the thread has stored carries none.
+struct SentMessageDelivery: Hashable, Sendable {
+    enum State: Hashable, Sendable {
+        /// On its way to the server.
+        case sending
+        /// The server never took it, and why.
+        case failed(String)
+    }
+
+    /// The send, to try it again or delete it.
+    var id: UUID
+    var state: State
+
+    init?(_ turn: LiveTurn) {
+        switch turn.delivery {
+        case .sending:
+            state = .sending
+        case .accepted:
+            return nil
+        case let .failed(reason):
+            state = .failed(reason)
+        }
+        id = turn.sendID
+    }
+
+    init(id: UUID, state: State) {
+        self.id = id
+        self.state = state
+    }
+}
+
 struct LiveTurnTimelineInput: Sendable {
+    /// A send an ungrouped thread draws below its transcript.
+    struct SeparateTurn: Sendable {
+        var turn: LiveTurn
+        /// Its message is not among the stored ones, so the turn draws it.
+        var showsUser: Bool
+    }
+
     var messages: [ChatMessage]
-    var showsSeparateUser: Bool
-    var syntheticUserSignature: LiveUserSignature?
-    /// The grouped transcript's user message for the live turn, under the
+    var separate: [SeparateTurn] = []
+    var syntheticUserSignatures: [LiveUserSignature] = []
+    /// The grouped transcript's user messages for the sends, each under the
     /// sequence its persisted copy takes, so both share one timeline identity.
-    var optimisticUser: ChatMessage?
+    var optimisticUsers: [ChatMessage] = []
+    /// Each sent message still on its way or not sent, by the sequence it
+    /// is drawn under.
+    var deliveries: [Int: SentMessageDelivery] = [:]
 }
 
 enum LiveTurnReconciler {
+    /// The thread's stored messages with every message sent from this
+    /// device and not stored yet. A send's message is in the result from
+    /// the tap until its stored copy stands in the same place.
     static func reconcile(
         messages: [ChatMessage],
-        liveTurn: LiveTurn?,
+        sends: [LiveTurn],
         grouped: Bool
     ) -> LiveTurnTimelineInput {
-        guard let liveTurn else {
-            return LiveTurnTimelineInput(
-                messages: messages,
-                showsSeparateUser: false,
-                syntheticUserSignature: nil,
-                optimisticUser: nil
-            )
+        guard !sends.isEmpty else {
+            return LiveTurnTimelineInput(messages: messages)
         }
+        let copies = sends.storedCopies(in: messages)
 
         guard grouped else {
             return LiveTurnTimelineInput(
                 messages: messages,
-                showsSeparateUser: liveTurn.storedIndex(in: messages) == nil,
-                syntheticUserSignature: nil,
-                optimisticUser: nil
+                separate: sends.map { .init(turn: $0, showsUser: copies[$0.sendID] == nil) }
             )
         }
 
-        if let index = liveTurn.storedIndex(in: messages) {
-            var reconciled = messages
-            let synthetic = syntheticUserMessage(liveTurn, sequence: messages[index].seq)
-            reconciled[index] = synthetic
-            return LiveTurnTimelineInput(
-                messages: reconciled,
-                showsSeparateUser: false,
-                syntheticUserSignature: synthetic == messages[index]
-                    ? nil
-                    : signature(for: liveTurn, sequence: synthetic.seq),
-                optimisticUser: synthetic
-            )
+        var input = LiveTurnTimelineInput(messages: messages)
+        // The backend numbers messages per thread, so the next sequences are
+        // the ones the persisted copies will take.
+        var nextSequence = (messages.map(\.seq).max() ?? 0) + 1
+        for send in sends {
+            let synthetic: ChatMessage
+            if let index = copies[send.sendID] {
+                synthetic = syntheticUserMessage(send, sequence: messages[index].seq)
+                if synthetic != messages[index] {
+                    input.syntheticUserSignatures.append(signature(for: send, sequence: synthetic.seq))
+                }
+                input.messages[index] = synthetic
+            } else {
+                synthetic = syntheticUserMessage(send, sequence: nextSequence)
+                nextSequence += 1
+                input.syntheticUserSignatures.append(signature(for: send, sequence: synthetic.seq))
+                input.messages.append(synthetic)
+            }
+            input.optimisticUsers.append(synthetic)
+            // A message the thread has stored was delivered, whatever the
+            // send itself heard back.
+            if copies[send.sendID] == nil {
+                input.deliveries[synthetic.seq] = SentMessageDelivery(send)
+            }
         }
-
-        // The backend numbers messages per thread, so the next sequence is the
-        // one the persisted copy will take.
-        let sequence = (messages.map(\.seq).max() ?? 0) + 1
-        let synthetic = syntheticUserMessage(liveTurn, sequence: sequence)
-        return LiveTurnTimelineInput(
-            messages: messages + [synthetic],
-            showsSeparateUser: false,
-            syntheticUserSignature: signature(for: liveTurn, sequence: synthetic.seq),
-            optimisticUser: synthetic
-        )
+        return input
     }
 
     /// The user message a live turn shows, under the given sequence.

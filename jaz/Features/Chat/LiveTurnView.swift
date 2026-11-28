@@ -36,6 +36,7 @@ struct LiveTurnView: View {
                     attachments: live.attachments.map(MessageAttachmentItem.init(live:)),
                     sessionID: live.sessionID,
                     findHighlight: userFindHighlight,
+                    delivery: SentMessageDelivery(live),
                     onOpenFileReference: onOpenFileReference,
                     onOpenWebURL: onOpenWebURL
                 )
@@ -74,7 +75,8 @@ struct LiveTurnView: View {
                 if streaming && !reasoningLive && (!answering || toolRunning) {
                     TranscriptStatusLabel(text: toolRunning ? "Working" : "Thinking")
                 }
-                if let error = live.error {
+                // A message the server never took says so beside itself.
+                if let error = showsUser ? live.responseError : live.error {
                     ErrorNotice(message: error, findHighlight: liveErrorFindHighlight)
                 }
             }

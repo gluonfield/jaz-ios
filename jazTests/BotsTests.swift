@@ -226,8 +226,8 @@ final class BotChatTests: XCTestCase {
             ChatMessage(seq: 4, role: "user", content: "Anything new?", blocks: [], createdAt: "2026-10-11T09:00:00Z"),
         ]
 
-        let sending = BotChatBuilder.build(messages: messages, events: [], live: live).entries
-        let takenOver = BotChatBuilder.build(messages: kept, events: [], live: live).entries
+        let sending = BotChatBuilder.build(messages: messages, events: [], sends: [live]).entries
+        let takenOver = BotChatBuilder.build(messages: kept, events: [], sends: [live]).entries
         let stored = BotChatBuilder.build(messages: kept, events: []).entries
 
         XCTAssertEqual(sending.map(\.localSentAt), [nil, sentAt], "The message rises in from the composer")
@@ -282,6 +282,67 @@ final class BotChatTests: XCTestCase {
 
         XCTAssertEqual(pending.map(\.date), stored.map(\.date), "Animation metadata must preserve the room's saved timestamps")
         XCTAssertEqual(pending.map(\.time), stored.map(\.time), "A later message must keep its time mark while a post's request is still pending")
+    }
+
+    /// The send is over and gone, and its stored copy is the same row: an
+    /// entry that changed id here would be drawn as one message leaving
+    /// and another arriving.
+    func testAStoredMessageStaysTheRowThatWasSentAfterItsSendIsOver() throws {
+        let sentAt = try XCTUnwrap(ISODate.parse("2026-10-11T09:00:00.750Z"))
+        let live = LiveTurn(sessionID: "bot-a", user: "Anything new?", persistedThroughSequence: 3, at: sentAt)
+        let stored = [
+            ChatMessage(seq: 4, role: "user", content: "Anything new?", blocks: [], createdAt: "2026-10-11T09:00:00Z"),
+        ]
+
+        let sending = BotChatBuilder.build(messages: [], events: [], sends: [live]).entries
+        let takenOver = BotChatBuilder.build(messages: stored, events: [], sends: [live]).entries
+        let settled = BotChatBuilder.build(messages: stored, events: [], sentIdentities: [4: live.sendID]).entries
+
+        XCTAssertEqual(sending.map(\.id), [BotChatBuilder.sentEntryID(live.sendID)])
+        XCTAssertEqual(takenOver.map(\.id), sending.map(\.id))
+        XCTAssertEqual(settled.map(\.id), sending.map(\.id), "One row from the tap on Send to the stored message")
+    }
+
+    func testEveryMessageOnItsWayShowsWithItsOwnMark() throws {
+        let sentAt = try XCTUnwrap(ISODate.parse("2026-10-11T09:00:00Z"))
+        let stored = [
+            ChatMessage(seq: 4, role: "user", content: "First", blocks: [], createdAt: "2026-10-11T09:00:00Z"),
+        ]
+        var first = LiveTurn(sessionID: "bot-a", user: "First", persistedThroughSequence: 3, at: sentAt)
+        first.delivery = .accepted
+        var second = LiveTurn(sessionID: "bot-a", user: "Second", persistedThroughSequence: 3, at: sentAt.addingTimeInterval(1))
+        second.delivery = .failed("Backend unavailable")
+        second.ended = true
+        let third = LiveTurn(sessionID: "bot-a", user: "Third", persistedThroughSequence: 3, at: sentAt.addingTimeInterval(2))
+
+        let entries = BotChatBuilder.build(messages: stored, events: [], sends: [first, second, third]).entries
+
+        XCTAssertEqual(entries.map(\.content), [
+            .user(text: "First", attachments: []),
+            .user(text: "Second", attachments: []),
+            .user(text: "Third", attachments: []),
+        ])
+        XCTAssertEqual(entries.map(\.delivery?.state), [nil, .failed("Backend unavailable"), .sending])
+        XCTAssertEqual(entries[1].delivery?.id, second.sendID, "Retry and Delete act on this send")
+    }
+
+    /// The room writes a mention as a link to its bot, and Jaz Cloud keeps
+    /// a group's posts as the thread's own messages.
+    func testAGroupPostIsItsCopyWhenTheRoomLinksItsMentionsOrStoresItAsAMessage() throws {
+        let events = try decodeEvents(#"""
+        [
+         {"seq":8,"session_id":"g","type":"room_message","at":"2026-10-11T09:05:00Z","room_message":{"speaker":"user","name":"You","text":"[@Planner](bot:bot-a) look"}}
+        ]
+        """#)
+        let sentAt = try XCTUnwrap(ISODate.parse("2026-10-11T09:04:59Z"))
+        let post = PendingGroupPost(text: "[@Planner] look", attachments: [], sentAt: sentAt, delivery: .accepted, uploaded: [], afterSeq: 6)
+
+        let local = BotChatBuilder.build(messages: [], events: events, pending: [post]).entries
+        XCTAssertEqual(local.map(\.id), [post.entryID], "The linked copy is the post, not a second message")
+
+        let message = ChatMessage(seq: 8, role: "user", content: "[@Planner] look", blocks: [], createdAt: "2026-10-11T09:05:00Z")
+        let cloud = BotChatBuilder.build(messages: [message], events: [], pending: [post]).entries
+        XCTAssertEqual(cloud.map(\.id), [post.entryID])
     }
 
     private func decodeEvents(_ json: String) throws -> [SessionEvent] {
@@ -659,6 +720,56 @@ final class BotStoreTests: XCTestCase {
         XCTAssertEqual(attachments.map(\.id), ["att-1"])
         XCTAssertFalse(sessions.sessions.contains { $0.id == "group-1" }, "A bot's thread stays out of Chats")
     }
+
+    /// A post the room refused used to leave the chat with only a notice.
+    func testAGroupPostTheRoomRefusesStaysToBePostedAgainOrDeleted() async throws {
+        server.postStatus = 503
+        await store.postToGroup("group-1", text: "Ship it", attachments: [])
+        await store.postToGroup("group-1", text: "And the docs", attachments: [])
+
+        let refused = try XCTUnwrap(store.pendingPosts["group-1"])
+        XCTAssertEqual(refused.map(\.text), ["Ship it", "And the docs"])
+        XCTAssertEqual(refused.map(\.sentDelivery?.state), [.failed("post refused"), .failed("post refused")])
+        XCTAssertEqual(toasts.toasts.map(\.message), [], "The post says so itself")
+
+        store.discardPost(refused[1].id, in: "group-1")
+        XCTAssertEqual(store.pendingPosts["group-1"]?.map(\.text), ["Ship it"])
+
+        server.postStatus = 202
+        await store.retryPost(refused[0].id, in: "group-1")
+        XCTAssertEqual(store.pendingPosts["group-1"] ?? [], [], "The room's copy has taken its place")
+        XCTAssertEqual(sessions.details["group-1"]?.events.count, 1)
+    }
+
+    /// The room took the post and the chat could not be read: the post
+    /// used to go regardless, leaving nothing until a later load.
+    func testAGroupPostStaysUntilTheChatLoadsTheRoomsCopy() async throws {
+        server.messagesStatus = 503
+        let posting = Task {
+            await store.postToGroup("group-1", text: "Ship it", attachments: [])
+        }
+        try await waitUntil { self.server.requests.map(\.line).contains("GET /v1/sessions/group-1/messages") }
+        try await Task.sleep(for: .milliseconds(50))
+
+        let waiting = try XCTUnwrap(store.pendingPosts["group-1"]?.first)
+        XCTAssertEqual(waiting.delivery, .accepted)
+        XCTAssertNil(waiting.sentDelivery, "The room has it, so it carries no mark")
+        XCTAssertNil(sessions.details["group-1"])
+
+        server.messagesStatus = 200
+        await posting.value
+        XCTAssertEqual(store.pendingPosts["group-1"] ?? [], [])
+        XCTAssertEqual(sessions.details["group-1"]?.events.count, 1)
+        XCTAssertEqual(server.requests.map(\.line).filter { $0 == "POST /v1/bots/group-1/messages" }.count, 1, "Posted once")
+    }
+
+    private func waitUntil(_ condition: @escaping @MainActor () -> Bool) async throws {
+        for _ in 0..<400 {
+            if condition() { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTFail("Timed out waiting")
+    }
 }
 
 private struct RecordedRequest {
@@ -675,6 +786,8 @@ private final class BotTestServer {
     var requests: [RecordedRequest] = []
     var patchStatus = 200
     var pinsStatus = 204
+    var postStatus = 202
+    var messagesStatus = 200
     var botBStatus = "running"
     var onPatch: ((URLRequest) async -> Void)?
     var onListBots: (() async -> Void)?
@@ -750,8 +863,14 @@ private final class BotTestServer {
             XCTAssertTrue(String(decoding: body, as: UTF8.self).contains(#"filename="plan.png""#))
             return (200, Data(#"{"id":"att-1","name":"plan.png","mime_type":"image/png","size":4}"#.utf8))
         case ("POST", "/v1/bots/group-1/messages"):
+            if postStatus != 202 {
+                return (postStatus, Data(#"{"error":"post refused"}"#.utf8))
+            }
             return (202, Data())
         case ("GET", "/v1/sessions/group-1/messages"):
+            if messagesStatus != 200 {
+                return (messagesStatus, Data(#"{"error":"unavailable"}"#.utf8))
+            }
             return (200, Data(#"""
             {"session":{"id":"group-1","slug":"discovery","title":"Discovery","status":"idle","runtime":"acp","source_type":"bot","created_at":"2026-10-11T08:00:00Z","updated_at":"2026-10-11T10:06:00Z","last_attention_at":"2026-10-11T10:06:00Z"},
              "messages":[],

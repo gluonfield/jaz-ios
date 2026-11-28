@@ -3,6 +3,7 @@ import SwiftUI
 struct FeedView: View {
     @Environment(FeedStore.self) private var feedStore
     @Environment(SessionStore.self) private var sessionStore
+    @Environment(StreamCoordinator.self) private var streams
     @Environment(NavigationStore.self) private var navigation
 
     @State private var expandedID: String?
@@ -153,12 +154,14 @@ struct FeedView: View {
                 return
             }
 
-            actionError = await sessionStore.queuePrompt(
+            // A reply the server does not take stays in its thread, not
+            // sent, to be sent again from there.
+            actionError = await streams.queueMessage(
                 sessionID: sessionID,
                 text: text,
                 planRequested: planRequested,
                 attachments: attachments
-            )
+            ).value
 
             if expandedID == sessionID {
                 expandedID = nil
