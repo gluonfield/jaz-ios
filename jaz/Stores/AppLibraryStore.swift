@@ -107,31 +107,34 @@ final class AppLibraryStore {
     }
 
     func refresh() async {
-        guard let repo = connection.appLibraryRepository, connection.declaresAppLibrary != false else { return }
+        let declared = connection.declaresAppLibrary
+        guard let repo = connection.appLibraryRepository, declared != false else { return }
         let library = library(for: repo)
         guard library.listLoad == nil else { return }
         let request = Task { try await repo.listApps() }
         library.listLoad = .init(task: request)
         library.listError = nil
         defer { library.listLoad = nil }
-        do {
-            let loaded = try await request.value
-            guard currentLibrary === library else { return }
-            library.apps = loaded
-            for app in (library.listLoad?.created ?? []).reversed() {
-                library.upsert(app)
-            }
-            library.hasLoaded = true
-            rememberLocalLibrary(true, at: repo.baseURL)
-        } catch {
-            guard currentLibrary === library else { return }
-            if connection.declaresAppLibrary == nil, Self.isMissingRoute(error) {
-                // A local server from before the library has none to show.
-                library.apps = []
-                rememberLocalLibrary(false, at: repo.baseURL)
-            } else {
-                library.listError = error.localizedDescription
-            }
+        let answer = await request.result
+        guard currentLibrary === library else { return }
+        // nil: a local server from before the library, which has none to show.
+        let found: [PublishedApp]?
+        switch answer {
+        case let .success(apps):
+            found = apps
+        case let .failure(error) where declared == nil && Self.isMissingRoute(error):
+            found = nil
+        case let .failure(error):
+            library.listError = error.localizedDescription
+            return
+        }
+        library.apps = found ?? []
+        for app in (library.listLoad?.created ?? []).reversed() {
+            library.upsert(app)
+        }
+        library.hasLoaded = true
+        if declared == nil {
+            rememberLocalLibrary(found != nil, at: repo.baseURL)
         }
     }
 
@@ -141,7 +144,7 @@ final class AppLibraryStore {
     }
 
     private func rememberLocalLibrary(_ available: Bool, at baseURL: String) {
-        guard connection.declaresAppLibrary == nil, localLibraries.contains(baseURL) != available else { return }
+        guard localLibraries.contains(baseURL) != available else { return }
         if available {
             localLibraries.insert(baseURL)
         } else {

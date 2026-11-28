@@ -574,34 +574,34 @@ final class CloudWorkspaceTests: XCTestCase {
             }
         }
 
-        let workspace = await connectedLibrary(at: baseURL)
-        XCTAssertTrue(workspace.isAvailable, "Cloud has a library before it is read")
-        await workspace.refresh()
-        XCTAssertEqual(workspace.apps.map(\.title), ["Builds", "Notes"])
-        XCTAssertEqual(workspace.apps.map(\.appKind), [.board, .document])
-        XCTAssertEqual(workspace.apps.map(\.isOwn), [true, false], "Only an app someone else shared is not the person's own")
-        XCTAssertTrue(workspace.apps.first?.canEditBoard == true)
-        XCTAssertNil(workspace.apps[0].contentSource, "A board shows tiles, not an entry file")
-        XCTAssertEqual(workspace.apps[1].contentSource, .app(id: "app_2", version: 2))
+        let library = await connectedLibrary(at: baseURL)
+        XCTAssertTrue(library.isAvailable, "Cloud has a library before it is read")
+        await library.refresh()
+        XCTAssertEqual(library.apps.map(\.title), ["Builds", "Notes"])
+        XCTAssertEqual(library.apps.map(\.appKind), [.board, .document])
+        XCTAssertEqual(library.apps.map(\.isOwn), [true, false], "Only an app someone else shared is not the person's own")
+        XCTAssertTrue(library.apps.first?.canEditBoard == true)
+        XCTAssertNil(library.apps[0].contentSource, "A board shows tiles, not an entry file")
+        XCTAssertEqual(library.apps[1].contentSource, .app(id: "app_2", version: 2))
 
-        let created = try await workspace.createBoard(name: "Releases", visibility: "team")
+        let created = try await library.createBoard(name: "Releases", visibility: "team")
         XCTAssertEqual(created.id, "brd_2")
         XCTAssertTrue(created.canEditBoard)
 
-        await workspace.loadBoard(id: "brd_1")
-        await workspace.loadBoard(id: "brd_1", force: true)
+        await library.loadBoard(id: "brd_1")
+        await library.loadBoard(id: "brd_1", force: true)
 
-        let detail = try XCTUnwrap(workspace.boards["brd_1"])
+        let detail = try XCTUnwrap(library.boards["brd_1"])
         XCTAssertEqual(detail.app.title, "Builds and checks")
         XCTAssertFalse(detail.app.canEditBoard)
-        XCTAssertEqual(workspace.apps.map(\.title), ["Releases", "Builds and checks", "Notes"])
+        XCTAssertEqual(library.apps.map(\.title), ["Releases", "Builds and checks", "Notes"])
         XCTAssertEqual(detail.layout.fontScale, 1.2)
         XCTAssertEqual(detail.layout.tiles.map(\.id), ["app_1", "app_2", "app_3"])
         XCTAssertEqual(detail.layout.tiles.map(\.loopID), ["loop_1", nil, "loop_3"])
         XCTAssertEqual(detail.layout.tiles.first?.x, 1)
         XCTAssertTrue(detail.layout.tiles[0].isRunning)
         XCTAssertTrue(detail.layout.tiles[2].hasFailed)
-        XCTAssertEqual(workspace.contents, [
+        XCTAssertEqual(library.contents, [
             .app(id: "app_1", version: 3): .loaded(.html("<div>Builds green</div>")),
             .app(id: "app_2", version: 2): .loaded(.markdown("# Notes"))
         ])
@@ -637,17 +637,17 @@ final class CloudWorkspaceTests: XCTestCase {
             }
         }
 
-        let workspace = await connectedLibrary(at: baseURL)
-        let load = Task { await workspace.loadBoard(id: "brd_1") }
+        let library = await connectedLibrary(at: baseURL)
+        let load = Task { await library.loadBoard(id: "brd_1") }
         await fulfillment(of: [appRequested], timeout: 3)
-        XCTAssertNotNil(workspace.boards["brd_1"])
-        workspace.reset()
+        XCTAssertNotNil(library.boards["brd_1"])
+        library.reset()
         release.finish()
         await load.value
 
-        XCTAssertTrue(workspace.boards.isEmpty)
-        XCTAssertTrue(workspace.contents.isEmpty)
-        XCTAssertFalse(workspace.isLoadingBoard(id: "brd_1"))
+        XCTAssertTrue(library.boards.isEmpty)
+        XCTAssertTrue(library.contents.isEmpty)
+        XCTAssertFalse(library.isLoadingBoard(id: "brd_1"))
     }
 
     func testAppsListKeepsEveryKindAndReadsAnAppWithoutAKindAsInteractive() async throws {
@@ -739,18 +739,18 @@ final class CloudWorkspaceTests: XCTestCase {
                 throw URLError(.badURL)
             }
         }
-        let workspace = await connectedLibrary(at: baseURL)
-        let refresh = Task { await workspace.refresh() }
+        let library = await connectedLibrary(at: baseURL)
+        let refresh = Task { await library.refresh() }
         defer { release.finish() }
         await fulfillment(of: [listStarted], timeout: 3)
 
-        _ = try await workspace.createBoard(name: "Created")
-        XCTAssertEqual(workspace.apps.map(\.id), ["brd_new"])
+        _ = try await library.createBoard(name: "Created")
+        XCTAssertEqual(library.apps.map(\.id), ["brd_new"])
         release.finish()
         await refresh.value
 
-        XCTAssertEqual(workspace.apps.map(\.id), ["brd_new", "brd_old"])
-        XCTAssertFalse(workspace.isLoading)
+        XCTAssertEqual(library.apps.map(\.id), ["brd_new", "brd_old"])
+        XCTAssertFalse(library.isLoading)
     }
 
     func testCloudBotsFilesAndIntervalLoopsDecodeResiliently() async throws {

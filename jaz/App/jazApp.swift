@@ -20,25 +20,7 @@ struct jazApp: App {
     var body: some Scene {
         WindowGroup {
             RootView()
-                .environment(services)
-                .environment(services.connection)
-                .environment(services.cloudWorkspace)
-                .environment(services.appLibrary)
-                .environment(services.sessions)
-                .environment(services.sessions.uploads)
-                .environment(services.feed)
-                .environment(services.threadContext)
-                .environment(services.workspaceFiles)
-                .environment(services.skills)
-                .environment(services.apps)
-                .environment(services.plugins)
-                .environment(services.navigation)
-                .environment(services.toasts)
-                .environment(services.streams)
-                .environment(services.bots)
-                .environment(services.preferences)
-                .environment(services.system)
-                .environment(services.dictation)
+                .environment(services: services)
                 .tint(JazTheme.primary)
                 .font(JazFont.ui(15))
                 .preferredColorScheme(.dark)
@@ -85,5 +67,31 @@ struct jazApp: App {
         case let .session(id), let .bot(id): return id
         default: return nil
         }
+    }
+}
+
+extension View {
+    /// Gives a view every store the app's screens read.
+    func environment(services: AppServices) -> some View {
+        self
+            .environment(services)
+            .environment(services.connection)
+            .environment(services.cloudWorkspace)
+            .environment(services.appLibrary)
+            .environment(services.sessions)
+            .environment(services.sessions.uploads)
+            .environment(services.feed)
+            .environment(services.threadContext)
+            .environment(services.workspaceFiles)
+            .environment(services.skills)
+            .environment(services.apps)
+            .environment(services.plugins)
+            .environment(services.navigation)
+            .environment(services.toasts)
+            .environment(services.streams)
+            .environment(services.bots)
+            .environment(services.preferences)
+            .environment(services.system)
+            .environment(services.dictation)
     }
 }

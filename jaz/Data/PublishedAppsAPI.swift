@@ -31,11 +31,6 @@ extension AppLibraryRepository {
             throw APIError.invalidResponse
         }
     }
-
-    /// The JSON a page's `window.jaz` call answers with.
-    func callAppBridge(appID: String, _ call: AppBridgeCall) async throws -> Data {
-        try await publishedApps.bridge(appID: appID, call)
-    }
 }
 
 extension RemoteSessionRepository: AppLibraryRepository {

@@ -12,8 +12,11 @@ final class AppBridgeHost: NSObject, WKScriptMessageHandlerWithReply {
     static let handlerName = "jazAppBridge"
 
     let app: PublishedApp
-    /// The script that gives the page `window.jaz`.
-    let script: String
+    /// The script that gives the page `window.jaz`, built when a page first needs it.
+    @ObservationIgnored private(set) lazy var script = Self.script(
+        capabilities: app.capabilities ?? [],
+        allowedTools: app.allowedTools ?? []
+    )
     /// Whether a shared write waits for the person's answer.
     var asksSharedWrite: Bool { !sharedWriteWaiters.isEmpty }
 
@@ -27,7 +30,6 @@ final class AppBridgeHost: NSObject, WKScriptMessageHandlerWithReply {
         self.app = app
         self.repository = repository
         self.defaults = defaults
-        script = Self.script(capabilities: app.capabilities ?? [], allowedTools: app.allowedTools ?? [])
     }
 
     func userContentController(
@@ -53,7 +55,7 @@ final class AppBridgeHost: NSObject, WKScriptMessageHandlerWithReply {
             throw AppBridgeError.sharedWriteDeclined
         }
         guard let repository else { throw APIError.missingRepository }
-        return String(decoding: try await repository.callAppBridge(appID: app.id, call), as: UTF8.self)
+        return String(decoding: try await repository.publishedApps.bridge(appID: app.id, call), as: UTF8.self)
     }
 
     /// One yes covers the app from then on, as on desktop.

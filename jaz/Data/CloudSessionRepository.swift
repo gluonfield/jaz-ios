@@ -397,7 +397,7 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         if apps.contains(where: \.isBoard) {
             return apps
         }
-        guard try await compositeBoards() == nil else { return apps }
+        guard try await !keepsBoardsAsApps() else { return apps }
         do {
             let response: LegacyCloudBoardsResponse = try await client.get("/v1/boards")
             return apps + (response.boards ?? []).map(\.app)
@@ -406,14 +406,16 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         }
     }
 
-    /// The boards a Cloud keeps as apps, or nil when it predates them.
-    private func compositeBoards() async throws -> [PublishedApp]? {
+    /// Whether this Cloud keeps boards as apps. One from before answers
+    /// that it knows no such kind.
+    private func keepsBoardsAsApps() async throws -> Bool {
         do {
-            return try await publishedApps.list(kind: .board)
+            _ = try await publishedApps.list(kind: .board)
+            return true
         } catch APIError.http(status: 400, message: "kind must be artifact or document") {
-            return nil
+            return false
         } catch let error as APIError where Self.isMissingBoardRoute(error) {
-            return nil
+            return false
         }
     }
 
@@ -438,7 +440,7 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         }
 
         // Resolve compatibility with a read before choosing a write route.
-        if try await compositeBoards() == nil {
+        if try await !keepsBoardsAsApps() {
             let board: LegacyCloudBoard = try await client.post("/v1/boards", body: LegacyRequest(name: name, visibility: visibility))
             return board.app
         }
