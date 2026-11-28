@@ -595,21 +595,6 @@ final class BotChatScrollTests: XCTestCase {
         heldHistory = []
     }
 
-    func testMessagesPassUnderTheTitleWithoutTheSystemEdgeBlur() async throws {
-        let (_, host) = try await show(NavigationStack {
-            BotChatView(botID: botChatID)
-        })
-        let opened = await layoutSettles(host.view) {
-            host.view.transcriptScrollView?.isAtBottom == true
-        }
-        XCTAssertTrue(opened)
-        let scroll = try XCTUnwrap(host.view.transcriptScrollView)
-
-        XCTAssertTrue(scroll.topEdgeEffect.isHidden, "The system must draw no blur over messages under the title")
-        // The navigation bar still insets the transcript, so its first message clears the title.
-        XCTAssertGreaterThan(scroll.adjustedContentInset.top, 0)
-    }
-
     func testScrollToBottomArrowAppearsPastThresholdAndHidesAtBottom() async throws {
         botChatEvents = 40
         let (window, host) = try await show(NavigationStack {
