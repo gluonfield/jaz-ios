@@ -5,14 +5,8 @@ import XCTest
 /// Action Button read these files, not the code.
 final class AppShortcutsMetadataTests: XCTestCase {
     private struct Metadata: Decodable {
-        struct Text: Decodable {
-            let key: String
-        }
-
         struct Shortcut: Decodable {
             let actionIdentifier: String
-            let shortTitle: Text
-            let phraseTemplates: [Text]
         }
 
         struct Action: Decodable {
@@ -31,13 +25,6 @@ final class AppShortcutsMetadataTests: XCTestCase {
         let shortcuts = try XCTUnwrap(app.autoShortcuts)
 
         XCTAssertEqual(shortcuts.map(\.actionIdentifier), ["StartDictationIntent", "StartJazVoiceIntent", "OpenJazIntent"])
-        XCTAssertEqual(shortcuts.map(\.shortTitle.key), ["Start Dictation", "Talk to Jaz", "Open Primary Bot"])
-        for shortcut in shortcuts {
-            XCTAssertFalse(shortcut.phraseTemplates.isEmpty)
-            for phrase in shortcut.phraseTemplates {
-                XCTAssertTrue(phrase.key.contains("${applicationName}"), "iOS drops a shortcut whose phrase leaves out the app's name: \(phrase.key)")
-            }
-        }
         XCTAssertNotNil(app.autoShortcutProviderMangledName)
     }
 

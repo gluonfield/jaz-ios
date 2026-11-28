@@ -82,11 +82,7 @@ final class BotDictationStore {
     /// Opens the microphone and returns once it listens, or throws why it cannot.
     /// A shortcut passes `foreground`, which opens Jaz: when iOS refuses the
     /// microphone outside the app, the recording starts again inside it.
-    func start(_ destination: ShortcutBotDestination, foreground: (() async throws -> Void)? = nil) async throws {
-        guard let foreground else {
-            try await record(destination)
-            return
-        }
+    func start(_ destination: ShortcutBotDestination, foreground: () async throws -> Void = {}) async throws {
         if needsForeground {
             try await foreground()
         }
