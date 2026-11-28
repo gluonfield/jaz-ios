@@ -116,3 +116,13 @@ enum SessionLiveness {
         return thinking ? "Thinking" : "Working"
     }
 }
+
+extension JazSession {
+    /// Running, by a signal recent enough to count as work under way.
+    @MainActor
+    var isFreshlyRunning: Bool {
+        guard status.trimmed.lowercased() == "running" else { return false }
+        let signal = SessionLiveness.signal(running: true, updatedAt: updatedAt, lastActivityAt: lastAttentionAt)
+        return signal.countsAsCurrentWork
+    }
+}

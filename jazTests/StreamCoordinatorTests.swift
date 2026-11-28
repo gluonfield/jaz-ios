@@ -352,7 +352,7 @@ final class StreamCoordinatorTests: XCTestCase {
         await send?.value
         XCTAssertEqual(sessions.details["thread-1"]?.messages.map(\.content), ["Check the press line"])
         XCTAssertTrue(streams.sends(for: "thread-1").isEmpty, "Its stored copy has taken its place")
-        XCTAssertEqual(streams.sentIdentities["thread-1"]?.count, 1, "As the same row")
+        XCTAssertEqual(streams.sentIdentities(for: "thread-1").count, 1, "As the same row")
     }
 
     /// A message the server took stays until the thread's stored messages
@@ -369,13 +369,13 @@ final class StreamCoordinatorTests: XCTestCase {
         let waiting = try XCTUnwrap(streams.sends(for: "thread-1").first)
         XCTAssertEqual(waiting.user, "Check the press line", "The send is over and the thread has no copy, so the message stays")
         XCTAssertEqual(waiting.delivery, .accepted)
-        XCTAssertNil(SentMessageDelivery(waiting), "A message the server took carries no mark")
+        XCTAssertNil(SentMessageDelivery(id: waiting.sendID, waiting.delivery), "A message the server took carries no mark")
         XCTAssertFalse(streams.isStreaming(sessionID: "thread-1"))
 
         storedTexts["thread-1"] = ["Check the press line"]
         await sessions.loadThread(id: "thread-1", force: true)
         XCTAssertTrue(streams.sends(for: "thread-1").isEmpty)
-        XCTAssertEqual(streams.sentIdentities["thread-1"], [2: waiting.sendID], "The stored message stays the row that was sent")
+        XCTAssertEqual(streams.sentIdentities(for: "thread-1"), [2: waiting.sendID], "The stored message stays the row that was sent")
     }
 
     /// The connection drops after the server took the message: the send is
@@ -444,7 +444,7 @@ final class StreamCoordinatorTests: XCTestCase {
 
         let stopped = try XCTUnwrap(streams.sends(for: "thread-1").first)
         XCTAssertEqual(stopped.delivery, .failed("Stopped before it was sent."))
-        XCTAssertEqual(SentMessageDelivery(stopped)?.state, .failed("Stopped before it was sent."))
+        XCTAssertEqual(SentMessageDelivery(id: stopped.sendID, stopped.delivery)?.state, .failed("Stopped before it was sent."))
         XCTAssertFalse(streams.isStreaming(sessionID: "thread-1"))
 
         streams.retry(sessionID: "thread-1", sendID: stopped.sendID)

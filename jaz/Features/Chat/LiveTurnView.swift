@@ -36,7 +36,7 @@ struct LiveTurnView: View {
                     attachments: live.attachments.map(MessageAttachmentItem.init(live:)),
                     sessionID: live.sessionID,
                     findHighlight: userFindHighlight,
-                    delivery: SentMessageDelivery(live),
+                    delivery: SentMessageDelivery(id: live.sendID, live.delivery),
                     onOpenFileReference: onOpenFileReference,
                     onOpenWebURL: onOpenWebURL
                 )

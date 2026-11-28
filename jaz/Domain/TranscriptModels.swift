@@ -755,6 +755,15 @@ nonisolated enum ISODate {
     static func format(_ date: Date) -> String {
         plain.string(from: date)
     }
+
+    /// The later of two timestamps: `candidate` unless `current` is known
+    /// to come after it.
+    static func later(_ current: String, _ candidate: String) -> String {
+        guard let currentDate = parse(current),
+              let candidateDate = parse(candidate)
+        else { return candidate }
+        return candidateDate >= currentDate ? candidate : current
+    }
 }
 
 extension ChatMessage {

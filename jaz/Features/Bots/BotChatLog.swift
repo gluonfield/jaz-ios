@@ -42,7 +42,7 @@ struct BotChatLogView: View {
             messages: detail?.messages ?? [],
             events: mergedEvents(detail?.events ?? []),
             sends: streams.sends(for: bot.id),
-            sentIdentities: streams.sentIdentities[bot.id] ?? [:],
+            sentIdentities: streams.sentIdentities(for: bot.id),
             pending: bots.pendingPosts[bot.id] ?? [],
             hello: hello
         )

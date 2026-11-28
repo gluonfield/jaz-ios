@@ -147,13 +147,7 @@ struct ThreadRow: View {
         if status == "error" || status == "failed" {
             return true
         }
-        guard status == "running" else { return false }
-        let signal = SessionLiveness.signal(
-            running: true,
-            updatedAt: item.session.updatedAt,
-            lastActivityAt: item.session.lastAttentionAt
-        )
-        return signal.countsAsCurrentWork
+        return item.session.isFreshlyRunning
     }
 
     private func setPinned(_ pinned: Bool) async {

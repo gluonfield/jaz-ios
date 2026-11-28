@@ -789,3 +789,20 @@ nonisolated struct CloudReplyWindow: Sendable {
         return recorded.trimmingCharacters(in: .whitespacesAndNewlines) == text
     }
 }
+
+/// The words Jaz Cloud is sent for a message of files alone, which its
+/// thread then stores as the message's text.
+nonisolated enum CloudAttachmentNote {
+    private static let opening = "Attached "
+
+    static func text(fileCount: Int, paths: [String]) -> String {
+        if paths.isEmpty {
+            return opening + (fileCount == 1 ? "a file" : "\(fileCount) files") + "."
+        }
+        return opening + "files: " + paths.map { "/workspace/\($0)" }.joined(separator: ", ")
+    }
+
+    static func isNote(_ text: String) -> Bool {
+        text.hasPrefix(opening)
+    }
+}

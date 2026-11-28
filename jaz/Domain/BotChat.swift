@@ -138,16 +138,6 @@ struct PendingGroupPost: Hashable {
     var entryID: String {
         "pending:\(id.uuidString)"
     }
-
-    /// The mark the post carries: on its way until the room takes it, or
-    /// not sent.
-    var sentDelivery: SentMessageDelivery? {
-        switch delivery {
-        case .sending: SentMessageDelivery(id: id, state: .sending)
-        case .accepted: nil
-        case let .failed(reason): SentMessageDelivery(id: id, state: .failed(reason))
-        }
-    }
 }
 
 private extension LiveTurn {
@@ -362,7 +352,7 @@ enum BotChatBuilder {
                 at: send.at,
                 text: send.user,
                 attachments: attachments,
-                delivery: SentMessageDelivery(send)
+                delivery: SentMessageDelivery(id: send.sendID, send.delivery)
             ))
         }
         for post in pending {
@@ -380,7 +370,7 @@ enum BotChatBuilder {
                 at: post.sentAt,
                 text: post.text,
                 attachments: attachments,
-                delivery: post.sentDelivery
+                delivery: SentMessageDelivery(id: post.id, post.delivery)
             )
             entry.date = max(post.sentAt, latest ?? post.sentAt)
             entries.append(entry)
@@ -432,10 +422,7 @@ enum BotChatBuilder {
     /// Whether the room recorded the words the person posted. It points
     /// each `[@Name]` at its bot, so a mention comes back as a link.
     private static func sameWords(_ recorded: String, _ posted: String) -> Bool {
-        if recorded.trimmed == posted.trimmed {
-            return true
-        }
-        return unlinkedMentions(recorded) == unlinkedMentions(posted)
+        unlinkedMentions(recorded) == unlinkedMentions(posted)
     }
 
     private static func unlinkedMentions(_ text: String) -> String {

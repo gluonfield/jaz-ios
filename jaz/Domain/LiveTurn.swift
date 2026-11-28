@@ -39,13 +39,13 @@ struct LiveTurn: Hashable, Sendable {
     var assistantMarkdownTail: String = ""
     var reasoning: String = ""
     var tools: [LiveTool] = []
-    var delivery = Delivery.sending
+    private(set) var delivery = Delivery.sending
     /// The send's request is over, however it ended: its reply finished, its
     /// stream dropped, or it was stopped.
-    var ended = false
-    /// Not drawn yet: a prompt on its way to the queue, which shows there
-    /// once it arrives.
-    var hidden = false
+    private(set) var ended = false
+    /// Drawn in the chat. A prompt on its way to the queue is not at first:
+    /// it shows there once it arrives.
+    var isShown = true
     var responseError: String?
     var at: Date = .now
     /// The send this turn belongs to.
@@ -58,9 +58,33 @@ struct LiveTurn: Hashable, Sendable {
 
     var isWorking: Bool { !ended && error == nil }
 
-    /// The message is drawn from this send: it is not hidden on its way to
-    /// the queue.
-    var isShown: Bool { !hidden }
+    /// The server took the message; its request may still be open for the
+    /// reply.
+    mutating func accept() {
+        delivery = .accepted
+    }
+
+    /// The send's request is over. `failure` is why, for a message the
+    /// server had not taken; one it had taken stays taken.
+    mutating func end(failure: String? = nil) {
+        ended = true
+        isShown = true
+        for index in attachments.indices {
+            attachments[index].uploading = false
+        }
+        if delivery == .sending {
+            delivery = failure.map(Delivery.failed) ?? .accepted
+        }
+    }
+
+    /// Readies a message the server never took to be sent again, as one
+    /// sent now.
+    mutating func restart() {
+        delivery = .sending
+        ended = false
+        responseError = nil
+        at = .now
+    }
 
     /// Whether `message`, stored after this send began, is its copy.
     func isCopy(_ message: ChatMessage) -> Bool {
@@ -72,13 +96,7 @@ struct LiveTurn: Hashable, Sendable {
             return message.content.trimmed == user.trimmed &&
                 message.blocks.filter { $0.type == "attachment" }.compactMap(\.id) == attachments.map(\.id)
         case .attachmentNote:
-            return message.content.hasPrefix("Attached ")
-        }
-    }
-
-    mutating func settleAttachments() {
-        for index in attachments.indices {
-            attachments[index].uploading = false
+            return CloudAttachmentNote.isNote(message.content)
         }
     }
 

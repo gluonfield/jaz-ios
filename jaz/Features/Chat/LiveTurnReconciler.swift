@@ -29,22 +29,20 @@ struct SentMessageDelivery: Hashable, Sendable {
     /// The send, to try it again or delete it.
     var id: UUID
     var state: State
+}
 
-    init?(_ turn: LiveTurn) {
-        switch turn.delivery {
+extension SentMessageDelivery {
+    /// The mark for a send or post standing at `delivery`: none once the
+    /// server has taken it.
+    init?(id: UUID, _ delivery: LiveTurn.Delivery) {
+        switch delivery {
         case .sending:
-            state = .sending
+            self.init(id: id, state: .sending)
         case .accepted:
             return nil
         case let .failed(reason):
-            state = .failed(reason)
+            self.init(id: id, state: .failed(reason))
         }
-        id = turn.sendID
-    }
-
-    init(id: UUID, state: State) {
-        self.id = id
-        self.state = state
     }
 }
 
@@ -110,7 +108,7 @@ enum LiveTurnReconciler {
             // A message the thread has stored was delivered, whatever the
             // send itself heard back.
             if copies[send.sendID] == nil {
-                input.deliveries[synthetic.seq] = SentMessageDelivery(send)
+                input.deliveries[synthetic.seq] = SentMessageDelivery(id: send.sendID, send.delivery)
             }
         }
         return input

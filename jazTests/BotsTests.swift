@@ -309,10 +309,9 @@ final class BotChatTests: XCTestCase {
             ChatMessage(seq: 4, role: "user", content: "First", blocks: [], createdAt: "2026-10-11T09:00:00Z"),
         ]
         var first = LiveTurn(sessionID: "bot-a", user: "First", persistedThroughSequence: 3, at: sentAt)
-        first.delivery = .accepted
+        first.accept()
         var second = LiveTurn(sessionID: "bot-a", user: "Second", persistedThroughSequence: 3, at: sentAt.addingTimeInterval(1))
-        second.delivery = .failed("Backend unavailable")
-        second.ended = true
+        second.end(failure: "Backend unavailable")
         let third = LiveTurn(sessionID: "bot-a", user: "Third", persistedThroughSequence: 3, at: sentAt.addingTimeInterval(2))
 
         let entries = BotChatBuilder.build(messages: stored, events: [], sends: [first, second, third]).entries
@@ -729,7 +728,7 @@ final class BotStoreTests: XCTestCase {
 
         let refused = try XCTUnwrap(store.pendingPosts["group-1"])
         XCTAssertEqual(refused.map(\.text), ["Ship it", "And the docs"])
-        XCTAssertEqual(refused.map(\.sentDelivery?.state), [.failed("post refused"), .failed("post refused")])
+        XCTAssertEqual(refused.map(\.delivery), [.failed("post refused"), .failed("post refused")])
         XCTAssertEqual(toasts.toasts.map(\.message), [], "The post says so itself")
 
         store.discardPost(refused[1].id, in: "group-1")
@@ -753,7 +752,7 @@ final class BotStoreTests: XCTestCase {
 
         let waiting = try XCTUnwrap(store.pendingPosts["group-1"]?.first)
         XCTAssertEqual(waiting.delivery, .accepted)
-        XCTAssertNil(waiting.sentDelivery, "The room has it, so it carries no mark")
+        XCTAssertNil(SentMessageDelivery(id: waiting.id, waiting.delivery), "The room has it, so it carries no mark")
         XCTAssertNil(sessions.details["group-1"])
 
         server.messagesStatus = 200

@@ -126,12 +126,12 @@ final class LiveTurnReconcilerTests: XCTestCase {
         let stored = userMessage(seq: 5, text: "First", date: turnDate)
         var first = LiveTurn(sessionID: "thread", user: "First", persistedThroughSequence: 4, at: turnDate)
         // The connection dropped after the server took it.
-        first.delivery = .failed("The network connection was lost.")
+        first.end(failure: "The network connection was lost.")
         var second = LiveTurn(sessionID: "thread", user: "Second", persistedThroughSequence: 4, at: turnDate.addingTimeInterval(1))
-        second.delivery = .failed("Backend unavailable")
+        second.end(failure: "Backend unavailable")
         let third = LiveTurn(sessionID: "thread", user: "Third", persistedThroughSequence: 4, at: turnDate.addingTimeInterval(2))
         var fourth = LiveTurn(sessionID: "thread", user: "Fourth", persistedThroughSequence: 4, at: turnDate.addingTimeInterval(3))
-        fourth.delivery = .accepted
+        fourth.accept()
 
         let grouped = LiveTurnReconciler.reconcile(messages: [stored], sends: [first, second, third, fourth], grouped: true)
 

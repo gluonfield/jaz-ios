@@ -779,10 +779,7 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         let paths = state.withLock { state in
             ids.compactMap { state.attachmentRelpathByID[Self.attachmentKey(sessionID: sessionID, attachmentID: $0)] }
         }
-        if paths.isEmpty {
-            return "Attached \(ids.count == 1 ? "a file" : "\(ids.count) files")."
-        }
-        return "Attached files: " + paths.map { "/workspace/\($0)" }.joined(separator: ", ")
+        return CloudAttachmentNote.text(fileCount: ids.count, paths: paths)
     }
 
     private static func attachmentKey(sessionID: String, attachmentID: String) -> String {

@@ -19,14 +19,10 @@ final class SessionStore {
     private(set) var details: [String: ThreadDetail] = [:]
     private(set) var detailRevisions: [String: Int] = [:]
     private var initialTurns: [String: LiveTurn] = [:]
-    /// Told whenever a thread's stored messages may have changed, so a sent
-    /// message can hand over to its stored copy.
+    /// Told when a thread's stored messages change, so a sent message can
+    /// hand over to its stored copy.
     @ObservationIgnored var onTranscriptChange: ((String) -> Void)?
-    /// How many loads of each thread have begun, and the latest of them to
-    /// have been shown. An answer to an earlier request that arrives after a
-    /// later one's would put back a transcript the thread has moved past.
-    @ObservationIgnored private var threadLoadsBegun: [String: Int] = [:]
-    @ObservationIgnored private var threadLoadShown: [String: Int] = [:]
+    @ObservationIgnored private var threadLoads = ThreadLoadOrder()
     private(set) var agentSettings: AgentSettings?
     private(set) var projects: [Project] = []
     private(set) var hasLoadedProjects = false
@@ -80,8 +76,7 @@ final class SessionStore {
         details = [:]
         detailRevisions = [:]
         initialTurns = [:]
-        threadLoadsBegun = [:]
-        threadLoadShown = [:]
+        threadLoads = ThreadLoadOrder()
         agentSettings = nil
         projects = []
         hasLoadedProjects = false
@@ -124,7 +119,7 @@ final class SessionStore {
 
     func pollSessionsUntilCancelled() async {
         while !Task.isCancelled {
-            let delay = sessions.contains(where: isFreshlyRunning) ? 3.0 : 15.0
+            let delay = sessions.contains(where: \.isFreshlyRunning) ? 3.0 : 15.0
             do {
                 try await Task.sleep(for: .seconds(delay))
             } catch {
@@ -271,8 +266,7 @@ final class SessionStore {
         if !force, let cached = cache.detail(for: id) {
             setDetail(cached, for: id)
         }
-        threadLoadsBegun[id, default: 0] += 1
-        let load = threadLoadsBegun[id, default: 0]
+        let load = threadLoads.begin(id)
         do {
             let fetchStart = Date()
             let payload = try await repository.sessionMessages(id: id)
@@ -283,8 +277,7 @@ final class SessionStore {
             }.value
             guard !Task.isCancelled else { return false }
             // A later load already answered: the thread shows newer messages.
-            guard load > threadLoadShown[id, default: 0] else { return true }
-            threadLoadShown[id] = load
+            guard threadLoads.isNewest(load, of: id) else { return true }
             if let previous = details[id] {
                 detail.preserveHistory(from: previous)
             }
@@ -515,7 +508,7 @@ final class SessionStore {
         case .skipped:
             return nil
         case let .queued(uploaded):
-            initialTurns[sessionID] = LiveTurn(
+            var turn = LiveTurn(
                 sessionID: sessionID,
                 user: text.trimmed,
                 attachments: uploaded.map {
@@ -529,10 +522,11 @@ final class SessionStore {
                         uploading: false
                     )
                 },
-                delivery: .accepted,
-                ended: true,
                 at: at
             )
+            // The queue took it; the thread shows it until it is recorded.
+            turn.end()
+            initialTurns[sessionID] = turn
             await loadThread(id: sessionID)
             return nil
         }
@@ -674,20 +668,14 @@ final class SessionStore {
         if let index = sessions.firstIndex(where: { $0.id == sessionID }) {
             sessions[index].status = status
             sessions[index].error = error
-            sessions[index].lastAttentionAt = newestTimestamp(
-                sessions[index].lastAttentionAt,
-                candidateAttentionAt
-            )
+            sessions[index].lastAttentionAt = ISODate.later(sessions[index].lastAttentionAt, candidateAttentionAt)
             sessionItems = SessionGrouping.groupForDisplay(sessions)
             cache.setSessions(sessions)
         }
         if var detail = details[sessionID] {
             detail.session.status = status
             detail.session.error = error
-            detail.session.lastAttentionAt = newestTimestamp(
-                detail.session.lastAttentionAt,
-                candidateAttentionAt
-            )
+            detail.session.lastAttentionAt = ISODate.later(detail.session.lastAttentionAt, candidateAttentionAt)
             setDetail(detail, for: sessionID)
         }
     }
@@ -977,7 +965,7 @@ final class SessionStore {
         if let index = sessions.firstIndex(where: { $0.id == sessionID }) {
             sessions[index].queuedMessages = stored
             if let updatedAt {
-                sessions[index].updatedAt = newestTimestamp(sessions[index].updatedAt, updatedAt)
+                sessions[index].updatedAt = ISODate.later(sessions[index].updatedAt, updatedAt)
             }
             sessionItems = SessionGrouping.groupForDisplay(sessions)
             cache.setSessions(sessions)
@@ -985,7 +973,7 @@ final class SessionStore {
         if var detail = details[sessionID] {
             detail.session.queuedMessages = stored
             if let updatedAt {
-                detail.session.updatedAt = newestTimestamp(detail.session.updatedAt, updatedAt)
+                detail.session.updatedAt = ISODate.later(detail.session.updatedAt, updatedAt)
             }
             setDetail(detail, for: sessionID)
         }
@@ -1000,23 +988,6 @@ final class SessionStore {
     private func removeArchivedSession(id: String) {
         archivedSessions.removeAll { $0.id == id || $0.parentID == id }
         archivedSessionItems = SessionGrouping.groupForDisplay(archivedSessions)
-    }
-
-    private func isFreshlyRunning(_ session: JazSession) -> Bool {
-        guard session.status.trimmed.lowercased() == "running" else { return false }
-        let signal = SessionLiveness.signal(
-            running: true,
-            updatedAt: session.updatedAt,
-            lastActivityAt: session.lastAttentionAt
-        )
-        return signal.countsAsCurrentWork
-    }
-
-    private func newestTimestamp(_ current: String, _ candidate: String) -> String {
-        guard let currentDate = ISODate.parse(current),
-              let candidateDate = ISODate.parse(candidate)
-        else { return candidate }
-        return candidateDate >= currentDate ? candidate : current
     }
 }
 
