@@ -210,6 +210,60 @@ final class CloudWorkspaceTests: XCTestCase {
 
     // MARK: - CloudSessionRepository End-to-End API Contracts
 
+    /// A message sent while the bot answers another waits its turn, and the
+    /// server records it only when that turn is over. Its reply used to be
+    /// taken as finished at the earlier turn's ending, before its own
+    /// message existed, so the message left the screen until a later load.
+    func testAMessageQueuedBehindARunningTurnFollowsItsOwnReply() async throws {
+        let baseURL = freshTarget()
+        var turnRequest: [String: Any] = [:]
+        CloudWorkspaceURLProtocol.handler = { request in
+            switch (request.httpMethod ?? "GET", request.url?.path ?? "") {
+            case ("POST", "/v1/threads/bot_main/turns"):
+                turnRequest = try XCTUnwrap(JSONSerialization.jsonObject(with: try request.bodyData()) as? [String: Any])
+                return (202, "application/json", #"""
+                {"turn": {"id": "turn_9", "thread_id": "bot_main", "turn_epoch": 0, "status": "queued"}, "queued": true, "replayed": false}
+                """#)
+            case ("GET", "/v1/threads/bot_main/events"):
+                return (200, "text/event-stream", """
+                data: {"seq":11,"thread_id":"bot_main","turn_epoch":3,"type":"assistant_delta","payload":{"delta":"Earlier reply"},"created_at":"2026-11-23T11:06:01Z"}
+
+                data: {"seq":12,"thread_id":"bot_main","turn_epoch":0,"type":"turn_queued","payload":{"turn_id":"turn_9"},"created_at":"2026-11-23T11:06:02Z"}
+
+                data: {"seq":13,"thread_id":"bot_main","turn_epoch":3,"type":"turn_completed","payload":{},"created_at":"2026-11-23T11:06:03Z"}
+
+                data: {"seq":14,"thread_id":"bot_main","turn_epoch":4,"type":"user_message","payload":{"text":"And the paint shop","turn_id":"turn_9"},"created_at":"2026-11-23T11:06:04Z"}
+
+                data: {"seq":15,"thread_id":"bot_main","turn_epoch":4,"type":"assistant_delta","payload":{"delta":"Its own reply"},"created_at":"2026-11-23T11:06:05Z"}
+
+                data: {"seq":16,"thread_id":"bot_main","turn_epoch":4,"type":"turn_completed","payload":{},"created_at":"2026-11-23T11:06:06Z"}
+
+                """)
+            default:
+                throw URLError(.badURL)
+            }
+        }
+        let repo = CloudSessionRepository(client: APIClient(baseURL: baseURL, token: "cloud-jwt", session: session))
+
+        var streamed: [AgentStreamEvent] = []
+        for try await event in repo.streamMessage(
+            sessionID: "bot_main",
+            request: SendMessageRequest(message: "And the paint shop", attachmentIDs: nil, planRequested: nil, voice: nil, clientRequestID: "send-1")
+        ) {
+            streamed.append(event)
+        }
+
+        XCTAssertEqual(streamed.map(\.type), ["accepted", "delta"], "The earlier turn's ending is not this message's")
+        XCTAssertEqual(streamed.last?.delta, "Its own reply")
+        XCTAssertEqual(turnRequest["client_request_id"] as? String, "send-1", "A send tried again names itself the same way, so the server records it once")
+    }
+
+    func testASendTheServerAlreadyAnsweredHasNoReplyToFollow() throws {
+        let finished = try JSONDecoder().decode(CloudTurn.self, from: Data(#"{"id":"turn_9","thread_id":"bot_main","turn_epoch":4,"status":"completed"}"#.utf8))
+        XCTAssertTrue(CloudReplyWindow(turn: finished, replayed: true, text: "And the paint shop").isOver)
+        XCTAssertFalse(CloudReplyWindow(turn: finished, replayed: false, text: "And the paint shop").isOver)
+    }
+
     func testCloudSessionRepositoryThreadsTurnsCancelSteerAndUserState() async throws {
         let baseURL = freshTarget()
         var capturedRequests: [(method: String, path: String, query: String?, body: String?)] = []

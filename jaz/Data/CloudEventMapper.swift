@@ -747,3 +747,45 @@ struct CloudToolTracker: Sendable {
         }
     }
 }
+
+/// The part of a thread's events that answers one sent message. The stream
+/// replays what the thread did before, and a message sent to a busy thread
+/// waits its turn, so the reply begins only at the message's own record.
+/// Ending on an earlier turn's close would call the send finished before
+/// the thread had recorded its message.
+nonisolated struct CloudReplyWindow: Sendable {
+    /// The turn the message started, once known.
+    private var epoch: Int
+    /// The turn waiting to start, as the server named it.
+    private let turnID: String?
+    private let text: String
+    /// The send repeated one already answered, which has no reply to follow.
+    let isOver: Bool
+
+    init(turn: CloudTurn?, replayed: Bool, text: String) {
+        epoch = turn?.turnEpoch ?? 0
+        turnID = turn?.id
+        self.text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        isOver = replayed && ["completed", "failed", "interrupted", "canceled", "cancelled"].contains(turn?.status ?? "")
+    }
+
+    /// Whether `event` belongs to the reply. The message's own record opens
+    /// a reply whose turn was not known when it was sent.
+    mutating func includes(_ event: CloudSessionEvent) -> Bool {
+        guard epoch == 0 else {
+            return event.turnEpoch == 0 || event.turnEpoch >= epoch
+        }
+        guard event.type == "user_message", isOwnMessage(event) else { return false }
+        epoch = event.turnEpoch
+        return true
+    }
+
+    private func isOwnMessage(_ event: CloudSessionEvent) -> Bool {
+        guard case let .object(payload) = event.payload else { return false }
+        if let turnID, case let .string(recorded) = payload["turn_id"] {
+            return recorded == turnID
+        }
+        guard case let .string(recorded) = payload["text"] else { return false }
+        return recorded.trimmingCharacters(in: .whitespacesAndNewlines) == text
+    }
+}

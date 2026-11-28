@@ -267,33 +267,33 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
             (state.latestSeqByThread[sessionID] ?? 0, state.statusByThread[sessionID] == "running")
         }
         let messageText = effectivePromptText(request.message, attachmentIDs: request.attachmentIDs, sessionID: sessionID)
+        // The same send tried again names itself the same way, so a message
+        // whose answer was lost is not recorded twice.
+        let requestID = request.clientRequestID ?? UUID().uuidString
         let client = self.client
         return AsyncThrowingStream { continuation in
             let task = Task { [weak self] in
                 do {
-                    let targetEpoch: Int
+                    var reply: CloudReplyWindow
                     if currentlyRunning {
                         let response: CloudSteerResponse = try await client.post(
                             Self.pathComponentPath(["v1", "threads", sessionID, "steer"]),
-                            body: CloudSteerRequest(
-                                text: messageText,
-                                mode: .steer,
-                                clientRequestID: UUID().uuidString
-                            )
+                            body: CloudSteerRequest(text: messageText, mode: .steer, clientRequestID: requestID)
                         )
-                        targetEpoch = response.turn?.turnEpoch ?? 0
+                        reply = CloudReplyWindow(turn: response.turn, replayed: response.replayed == true, text: messageText)
                     } else {
                         let response: CloudCreateTurnResponse = try await client.post(
                             Self.pathComponentPath(["v1", "threads", sessionID, "turns"]),
-                            body: CloudCreateTurnRequest(
-                                text: messageText,
-                                clientRequestID: UUID().uuidString
-                            )
+                            body: CloudCreateTurnRequest(text: messageText, clientRequestID: requestID)
                         )
-                        targetEpoch = response.turn.turnEpoch
+                        reply = CloudReplyWindow(turn: response.turn, replayed: response.replayed == true, text: messageText)
                     }
                     self?.setStatus("running", for: sessionID)
                     continuation.yield(AgentStreamEvent(type: "accepted"))
+                    guard !reply.isOver else {
+                        continuation.finish()
+                        return
+                    }
 
                     let eventsPath = Self.queryPath(
                         Self.pathComponentPath(["v1", "threads", sessionID, "events"]),
@@ -303,9 +303,7 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
                     for try await cloudEvent in client.streamGet(eventsPath, as: CloudSessionEvent.self) {
                         if Task.isCancelled { break }
                         self?.recordSeq(cloudEvent.seq, for: sessionID)
-                        if targetEpoch > 0 && cloudEvent.turnEpoch > 0 && cloudEvent.turnEpoch < targetEpoch {
-                            continue
-                        }
+                        guard reply.includes(cloudEvent) else { continue }
                         switch CloudEventMapper.projectAgentStreamEvent(cloudEvent, tracker: &tracker) {
                         case let .emit(mapped):
                             continuation.yield(mapped)

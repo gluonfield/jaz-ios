@@ -657,6 +657,10 @@ struct SendMessageRequest: Encodable, Sendable {
     var attachmentIDs: [String]?
     var planRequested: Bool?
     var voice: Bool?
+    /// Names this send to a server that can tell a repeat from a new
+    /// message, so sending it again after a lost answer stores it once.
+    /// Jaz Cloud does; a local server is not sent it.
+    var clientRequestID: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case message
