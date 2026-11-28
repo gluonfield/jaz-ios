@@ -307,7 +307,6 @@ private struct FeedThreadRow: View {
                 ChatComposer(
                     sessionID: item.id,
                     fileRoot: fileRoot,
-                    running: false,
                     planAvailable: true,
                     draftKey: "feed:\(item.id)",
                     horizontalPadding: 0,

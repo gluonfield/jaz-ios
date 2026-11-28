@@ -191,12 +191,11 @@ struct BotChatView: View {
                 .padding(.top, 4)
                 .padding(.bottom, 8)
             } else if canWrite {
-                let detail = sessionStore.details[bot.id]
-                // A working bot is messaged, not stopped, so its composer gets no way to cancel.
+                // A message to a working bot steers it, so the composer is given no
+                // running turn to queue behind or stop.
                 ChatComposer(
                     sessionID: bot.id,
                     fileRoot: nil,
-                    running: ChatRunPolicy.current(sessionID: bot.id, session: detail?.session, detail: detail, streams: streams).showsCurrentWork,
                     messaging: ComposerMessaging(name: bot.name, bots: BotDirectory.mentionCandidates(for: bot, in: bots.bots)),
                     onSend: { text, _, attachments in
                         send(bot, text: text, attachments: attachments)

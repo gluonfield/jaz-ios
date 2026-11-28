@@ -18,12 +18,11 @@ enum ComposerPrimaryAction: Equatable {
     case voice
     case send
 
-    /// `stoppable` is a running turn this composer can stop.
-    static func resolve(stoppable: Bool, hasContent: Bool, voiceAvailable: Bool) -> ComposerPrimaryAction {
+    static func resolve(running: Bool, hasContent: Bool, voiceAvailable: Bool) -> ComposerPrimaryAction {
         if hasContent {
             return .send
         }
-        if stoppable {
+        if running {
             return .stop
         }
         return voiceAvailable ? .voice : .send
@@ -40,7 +39,9 @@ struct ChatComposer: View {
     @Environment(\.scenePhase) private var scenePhase
     var sessionID: String
     var fileRoot: String?
-    var running: Bool
+    /// A turn is running: the draft queues behind it and the empty composer stops it.
+    /// A bot's chat has none, since a message to a working bot steers it.
+    var running: Bool = false
     var stopping: Bool = false
     var planAvailable: Bool = true
     var draftKey: String? = nil
@@ -51,8 +52,8 @@ struct ChatComposer: View {
     /// Delivers into the running turn instead of queueing; nil when it can't be steered.
     var onSendNow: ((String, Bool, [AttachmentUpload]) -> Void)? = nil
     var onVoice: (() -> Void)? = nil
-    /// Stops the running turn; nil where the chat has none to stop, as with a bot.
-    var onCancel: (() -> Void)? = nil
+    /// Stops the running turn.
+    var onCancel: () -> Void = {}
 
     @State private var text = ""
     @State private var planRequested = false
@@ -180,7 +181,7 @@ struct ChatComposer: View {
                 )
                 .font(.jazSystem(16))
                 .foregroundStyle(JazTheme.ink)
-                .accessibilityLabel(queues ? "Queue a message" : placeholder)
+                .accessibilityLabel(running ? "Queue a message" : placeholder)
                 // Prose composer: keep native iOS text behaviour (autocorrect,
                 // predictive/inline suggestions, smart punctuation, sentence
                 // capitalisation). Identifier fields like search/URL still opt out.
@@ -211,9 +212,7 @@ struct ChatComposer: View {
 
                 switch primaryAction {
                 case .stop:
-                    Button {
-                        onCancel?()
-                    } label: {
+                    Button(action: onCancel) {
                         Image(systemName: stopping ? "ellipsis" : "square.fill")
                             .font(.jazSystem(12, weight: .bold))
                             .foregroundStyle(JazTheme.bg)
@@ -242,8 +241,8 @@ struct ChatComposer: View {
                     .accessibilityLabel("Voice mode")
                 case .send:
                     Button(action: submitComposer) {
-                        Image(systemName: queues ? "text.badge.plus" : "arrow.up")
-                            .font(.jazSystem(queues ? 17 : 21, weight: .bold))
+                        Image(systemName: running ? "text.badge.plus" : "arrow.up")
+                            .font(.jazSystem(running ? 17 : 21, weight: .bold))
                             .foregroundStyle(JazTheme.bg)
                             .frame(width: 36, height: 36)
                             .background(Circle().fill(JazTheme.ink.opacity(sendDisabled ? 0.5 : 1)))
@@ -255,9 +254,9 @@ struct ChatComposer: View {
                     .accessibilityHint(failedUpload ? "Retry or remove the file that did not upload" : "")
                     .sensoryFeedback(.impact(weight: .light), trigger: submissions)
                     .keyboardShortcut(.return, modifiers: .command)
-                    .accessibilityLabel(queues ? "Queue message" : "Send message")
+                    .accessibilityLabel(running ? "Queue message" : "Send message")
                     .contextMenu {
-                        if queues, let onSendNow {
+                        if running, let onSendNow {
                             Button("Send now", systemImage: "arrow.up") {
                                 submit(via: onSendNow)
                             }
@@ -288,11 +287,6 @@ struct ChatComposer: View {
         return running ? "Queue a message…" : "Reply to jaz"
     }
 
-    /// A message to a running bot steers it, so only a thread's composer queues.
-    private var queues: Bool {
-        running && messaging == nil
-    }
-
     /// Plan mode belongs to agent threads; a bot or group is messaged.
     private var offersPlan: Bool {
         planAvailable && messaging == nil
@@ -310,7 +304,7 @@ struct ChatComposer: View {
     }
 
     private var primaryAction: ComposerPrimaryAction {
-        .resolve(stoppable: running && onCancel != nil, hasContent: hasContent, voiceAvailable: onVoice != nil)
+        .resolve(running: running, hasContent: hasContent, voiceAvailable: onVoice != nil)
     }
 
     /// One microphone: Start Dictation's recording keeps this composer's closed.

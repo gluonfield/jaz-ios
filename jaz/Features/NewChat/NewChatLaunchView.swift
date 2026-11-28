@@ -61,8 +61,7 @@ struct NewChatLaunchView: View {
                 sessionID: Self.placeholderSessionID,
                 running: true,
                 onSend: { _, _, _ in },
-                onVoice: {},
-                onCancel: {}
+                onVoice: {}
             )
             .allowsHitTesting(false)
         }
