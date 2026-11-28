@@ -175,10 +175,12 @@ nonisolated struct Bot: Codable, Identifiable, Hashable, Sendable {
     }
 
     func indicator(faceMoves: Bool) -> Indicator? {
-        switch mood {
-        case .waiting: return .waiting
-        case .working where !faceMoves, .thinking where !faceMoves: return .working
-        default: break
+        let mood = mood
+        if mood == .waiting {
+            return .waiting
+        }
+        if mood.isBusy && !faceMoves {
+            return .working
         }
         if status == "error" {
             return .failed

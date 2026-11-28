@@ -54,10 +54,10 @@ final class BotFaceDepthTests: XCTestCase {
         let timing = FaceMotion.Timing(seed: 0, moodSince: 100, clip: nil)
 
         let thinking = FaceMotion.pose(timing, mood: .thinking, at: 101)
-        XCTAssertEqual(try XCTUnwrap(thinking.orbit), 2.4, accuracy: 1e-9, "The dots turn 2.4 radians a second, as the desktop's")
+        XCTAssertEqual(thinking.dots.map(\.center), FaceMotion.orbitDots(at: 2.4).map(\.center), "The dots turn 2.4 radians a second, as the desktop's")
         XCTAssertEqual(thinking.tilt, sin(1.3) * 5, accuracy: 1e-9)
         for mood in [BotMood.idle, .working, .waiting, .failed, .away] {
-            XCTAssertNil(FaceMotion.pose(timing, mood: mood, at: 101).orbit)
+            XCTAssertTrue(FaceMotion.pose(timing, mood: mood, at: 101).dots.isEmpty)
         }
 
         let near = FaceMotion.orbitDots(at: .pi / 2)[0]
@@ -73,6 +73,19 @@ final class BotFaceDepthTests: XCTestCase {
         XCTAssertLessThan(side[0].center.x + side[0].radius, 100 + FaceMotion.orbitBleed, "and stays inside a moving face's canvas")
         XCTAssertEqual(side[0].radius, 4.5, accuracy: 1e-9, "The desktop's larger dot")
         XCTAssertEqual(side.count, 2)
+    }
+
+    func testALeantPhoneMovesEachLayerByItsOwnAmountAndTheFarDotAgainstTheNear() {
+        var pose = FaceMotion.Pose.still(.open)
+        pose.dots = FaceMotion.orbitDots(at: .pi / 2) + FaceMotion.orbitDots(at: -.pi / 2)
+        let leant = pose.leant(SIMD2(1, -0.5))
+
+        XCTAssertEqual(leant.light, CGSize(width: 10, height: -4))
+        XCTAssertEqual(leant.lookX, 3, accuracy: 1e-9)
+        XCTAssertEqual(leant.lookY, -1.2, accuracy: 1e-9)
+        XCTAssertEqual(leant.dots[0].center.x - pose.dots[0].center.x, 5, accuracy: 1e-9, "The nearest dot goes with the lean")
+        XCTAssertEqual(leant.dots[2].center.x - pose.dots[2].center.x, -5, accuracy: 1e-9, "and the farthest against it")
+        XCTAssertEqual(pose.leant(.zero).dots.map(\.center), pose.dots.map(\.center))
     }
 
     func testStartingToThinkNodsAndFinishingCheers() {

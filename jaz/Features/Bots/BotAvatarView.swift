@@ -49,14 +49,10 @@ struct BotFace: View {
                 // Its slowest moves take seconds and its quickest over half
                 // a second, which 30 frames a second draw smoothly.
                 TimelineView(.animation(minimumInterval: 1.0 / 30)) { context in
-                    face(
-                        FaceMotion.pose(timing, mood: mood, at: context.date.timeIntervalSinceReferenceDate),
-                        lean: lean,
-                        bleed: FaceMotion.orbitBleed
-                    )
+                    face(FaceMotion.pose(timing, mood: mood, at: context.date.timeIntervalSinceReferenceDate).leant(lean))
                 }
             } else {
-                face(.still(FaceMotion.restingEyes(mood)), lean: lean, bleed: 0)
+                face(FaceMotion.Pose.still(FaceMotion.restingEyes(mood)).leant(lean))
             }
         }
         .frame(width: size, height: size)
@@ -71,13 +67,13 @@ struct BotFace: View {
         }
     }
 
-    /// The canvas reaches `bleed` face units past the face on each side.
-    private func face(_ pose: FaceMotion.Pose, lean: SIMD2<Double>, bleed: CGFloat) -> some View {
-        Canvas { context, _ in
+    private func face(_ pose: FaceMotion.Pose) -> some View {
+        // The canvas of a circled face reaches past the face for its orbit.
+        let bleed = pose.dots.isEmpty ? 0 : FaceMotion.orbitBleed
+        return Canvas { context, _ in
             context.scaleBy(x: size / 100, y: size / 100)
             context.translateBy(x: bleed, y: bleed)
-            let dots = pose.orbit.map { FaceMotion.orbitDots(at: $0) } ?? []
-            Self.draw(dots.filter(\.isBehind), lean: lean, in: context)
+            Self.draw(pose.dots.filter(\.isBehind), in: context)
 
             var figure = context
             let bottom = Self.bottom(for: avatar.shape)
@@ -92,31 +88,25 @@ struct BotFace: View {
                 figure.stroke(body, with: .color(fill), style: StrokeStyle(lineWidth: width, lineJoin: .round))
             }
             if lit {
-                let leant = Self.shift(lean, by: FaceMotion.leanLight)
-                let light = CGSize(width: pose.light.width + leant.width, height: pose.light.height + leant.height)
                 var lighting = figure
                 lighting.clip(to: Self.outline(for: avatar.shape))
                 lighting.fill(
                     Path(ellipseIn: FaceMotion.shade.offsetBy(
-                        dx: light.width * FaceMotion.shadeFollow,
-                        dy: light.height * FaceMotion.shadeFollow
+                        dx: pose.light.width * FaceMotion.shadeFollow,
+                        dy: pose.light.height * FaceMotion.shadeFollow
                     )),
                     with: .color(.black.opacity(0.16))
                 )
                 lighting.fill(
-                    Path(ellipseIn: FaceMotion.highlight.offsetBy(dx: light.width, dy: light.height)),
+                    Path(ellipseIn: FaceMotion.highlight.offsetBy(dx: pose.light.width, dy: pose.light.height)),
                     with: .color(.white.opacity(0.42))
                 )
             }
-            let look = Self.shift(lean, by: FaceMotion.leanLook)
             let eyeLine = Self.eyeLine(for: avatar.shape)
             for (index, center) in FaceMotion.eyeCenters.enumerated() {
                 var eye = figure
                 let placement = FaceMotion.eyePlacement(center: center, pose: pose)
-                eye.translateBy(
-                    x: center + placement.slide + pose.lookX + look.width,
-                    y: eyeLine + pose.lookY + look.height
-                )
+                eye.translateBy(x: center + placement.slide + pose.lookX, y: eyeLine + pose.lookY)
                 eye.scaleBy(x: placement.narrow, y: pose.open)
                 eye.stroke(
                     FaceMotion.eyePath(pose.eyes, left: index == 0),
@@ -125,24 +115,16 @@ struct BotFace: View {
                 )
             }
 
-            Self.draw(dots.filter { !$0.isBehind }, lean: lean, in: context)
+            Self.draw(pose.dots.filter { !$0.isBehind }, in: context)
         }
         .frame(width: size * (1 + bleed / 50), height: size * (1 + bleed / 50))
     }
 
-    /// The dots circling a thinking face; a near one leans with the phone and
-    /// a far one against it.
-    private static func draw(_ dots: [FaceMotion.OrbitDot], lean: SIMD2<Double>, in context: GraphicsContext) {
-        let reach = shift(lean, by: FaceMotion.leanOrbit)
+    private static func draw(_ dots: [FaceMotion.OrbitDot], in context: GraphicsContext) {
         for dot in dots {
-            let center = CGPoint(x: dot.center.x + reach.width * dot.depth, y: dot.center.y + reach.height * dot.depth)
-            let box = CGRect(x: center.x - dot.radius, y: center.y - dot.radius, width: dot.radius * 2, height: dot.radius * 2)
+            let box = CGRect(x: dot.center.x - dot.radius, y: dot.center.y - dot.radius, width: dot.radius * 2, height: dot.radius * 2)
             context.fill(Path(ellipseIn: box), with: .color(JazTheme.ink3))
         }
-    }
-
-    private static func shift(_ lean: SIMD2<Double>, by reach: CGSize) -> CGSize {
-        CGSize(width: lean.x * reach.width, height: lean.y * reach.height)
     }
 
     /// The shape's body; built once per shape, since a live face draws every

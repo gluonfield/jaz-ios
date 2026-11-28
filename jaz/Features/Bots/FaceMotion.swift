@@ -14,7 +14,7 @@ enum FaceMotion {
     /// A pose in face units. `yaw` turns the head (-1 to 1): the eyes slide
     /// across a sphere and narrow toward its edge, and the light moves
     /// against it. `tilt` leans the head in degrees about its base, and
-    /// `orbit` is the angle of the first of the dots circling a thinking face.
+    /// `dots` circle a thinking face.
     struct Pose {
         var x: CGFloat = 0
         var y: CGFloat = 0
@@ -26,11 +26,29 @@ enum FaceMotion {
         var open: CGFloat = 1
         var yaw: CGFloat = 0
         var light: CGSize = .zero
-        var orbit: Double?
+        var dots: [OrbitDot] = []
         var eyes: Eyes
 
         static func still(_ eyes: Eyes) -> Pose {
             Pose(eyes: eyes)
+        }
+
+        /// The pose as seen with the phone leant (-1 to 1 on each axis). The
+        /// light, the eyes and the dots each move by their own amount, a
+        /// near dot with the lean and a far one against it, which reads as
+        /// depth.
+        func leant(_ lean: SIMD2<Double>) -> Pose {
+            var pose = self
+            pose.light.width += lean.x * FaceMotion.leanLight.width
+            pose.light.height += lean.y * FaceMotion.leanLight.height
+            pose.lookX += lean.x * FaceMotion.leanLook.width
+            pose.lookY += lean.y * FaceMotion.leanLook.height
+            for index in pose.dots.indices {
+                let depth = pose.dots[index].depth
+                pose.dots[index].center.x += lean.x * FaceMotion.leanOrbit.width * depth
+                pose.dots[index].center.y += lean.y * FaceMotion.leanOrbit.height * depth
+            }
+            return pose
         }
     }
 
@@ -137,8 +155,7 @@ enum FaceMotion {
     static let shadeFollow: CGFloat = -0.7
 
     /// How far a phone leant all the way moves the light, the eyes, and the
-    /// orbiting dots nearest and farthest from the eye. Each layer moves by
-    /// its own amount, which reads as depth.
+    /// orbiting dots nearest and farthest from the eye.
     static let leanLight = CGSize(width: 10, height: 8)
     static let leanLook = CGSize(width: 3, height: 2.4)
     static let leanOrbit = CGSize(width: 5, height: 4)
@@ -156,7 +173,7 @@ enum FaceMotion {
         }
     }
 
-    /// How far the canvas of a moving face reaches past the face on each
+    /// How far the canvas of a circled face reaches past the face on each
     /// side, in face units, so its orbit is not cut off.
     static let orbitBleed: CGFloat = 20
 
@@ -198,7 +215,7 @@ enum FaceMotion {
             pose.lookY = -5
             pose.tilt = sin(local * 1.3) * 5
             pose.yaw = 0
-            pose.orbit = local * 2.4
+            pose.dots = orbitDots(at: local * 2.4)
         case .working:
             pose.y = -2.5 * abs(sin(local * .pi / 1.6))
             pose.lookX = track(glance, local)
