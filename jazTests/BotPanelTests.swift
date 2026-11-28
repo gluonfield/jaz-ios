@@ -105,10 +105,11 @@ final class BotActivityTests: XCTestCase {
         ],"started":{}}
         """#.utf8))
 
-        let sections = BotTaskSection.sections(response.tasks)
-
-        XCTAssertEqual(sections.map(\.group.title), ["Waiting for you", "In progress", "Queued", "Done", "Stopped"])
-        XCTAssertEqual(sections.map { $0.tasks.map(\.id) }, [[3], [1, 6, 7, 8], [2, 4], [99], [5, 100]])
+        XCTAssertEqual(BotTaskGroup.allCases.map(\.title), ["Waiting for you", "In progress", "Queued", "Done", "Stopped"])
+        XCTAssertEqual(
+            BotTaskGroup.allCases.map { group in response.tasks.filter { $0.task.state.group == group }.map(\.id) },
+            [[3], [1, 6, 7, 8], [2, 4], [99], [5, 100]]
+        )
         XCTAssertEqual(
             response.tasks.map(\.task.state.label),
             ["Working", "Not started", "Waiting for you", "Waiting on another task", "Stopped", "Not delivered yet", "Needs follow-up", "In progress", "Done", "Dropped"]
@@ -118,14 +119,9 @@ final class BotActivityTests: XCTestCase {
             [4, 6, 7, 100],
             "A row names its state only when its group does not already say it"
         )
-        XCTAssertEqual(sections[3].tasks.first?.closedAt, ISODate.parse("2026-11-22T10:00:00Z"))
-        XCTAssertNil(sections[1].tasks.first?.closedAt)
+        XCTAssertEqual(response.task(id: 99)?.closedAt, ISODate.parse("2026-11-22T10:00:00Z"))
+        XCTAssertNil(try XCTUnwrap(response.task(id: 1)).closedAt)
         XCTAssertEqual(response.events.map(\.title), ["Inbox sweep"], "Tasks show under their states alone")
-
-        let open = try JSONDecoder().decode(BotActivityResponse.self, from: Data(#"""
-        {"items":[],"owed":[{"id":1,"request":"Ship the build","status":"in_progress","opened_at":"2026-11-22T09:00:00Z"}],"started":{}}
-        """#.utf8))
-        XCTAssertEqual(BotTaskSection.sections(open.tasks).map(\.group), [.inProgress], "A state with no task is left out")
     }
 
     func testConnectedThreadsDeduplicatesNestsChildrenAndIncludesFallbackSessions() throws {

@@ -552,4 +552,12 @@ enum BotChatTime {
         }
         return date.formatted(.dateTime.month(.abbreviated).day().hour().minute())
     }
+
+    /// The time today, otherwise the day alone.
+    static func day(_ date: Date) -> String {
+        if Calendar.current.isDateInToday(date) {
+            return date.formatted(date: .omitted, time: .shortened)
+        }
+        return date.formatted(.dateTime.month(.abbreviated).day())
+    }
 }

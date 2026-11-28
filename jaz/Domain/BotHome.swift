@@ -49,15 +49,18 @@ nonisolated struct BotActivityResponse: Decodable, Equatable, Sendable {
     var owed: [BotTask]?
     var started: [String: [BotActivityItem]]?
 
-    /// Every task once: the open ones as the server orders them, then the
-    /// closed ones, latest first, each with when it closed.
+    /// Every task: the open ones as the server orders them, then the closed
+    /// ones, latest first, each with when it closed.
     var tasks: [BotTaskListing] {
         let open = (owed ?? []).map { BotTaskListing(task: $0) }
         let closed = (items ?? []).compactMap { item in
             item.task.map { BotTaskListing(task: $0, closedAt: item.date) }
         }
-        var seen: Set<Int> = []
-        return (open + closed).filter { seen.insert($0.id).inserted }
+        return open + closed
+    }
+
+    func task(id: Int) -> BotTaskListing? {
+        tasks.first { $0.id == id }
     }
 
     /// What the bot did besides its tasks: side chats, routine runs,

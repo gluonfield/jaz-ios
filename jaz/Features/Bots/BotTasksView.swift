@@ -4,34 +4,36 @@ import SwiftUI
 /// you, In progress, Queued, Done, Stopped. A state with no task is left out.
 struct BotTaskSections: View {
     let tasks: [BotTaskListing]
-    /// How many tasks a state that is over shows before it leads to all of
-    /// them; nil shows every one.
-    var overLimit: Int?
+    /// How many tasks a finished state shows before it leads to all of them.
+    var finishedLimit = Int.max
 
     var body: some View {
-        ForEach(BotTaskSection.sections(tasks)) { section in
-            let shown = section.group.isOver ? overLimit ?? section.tasks.count : section.tasks.count
-            Section {
-                ForEach(section.tasks.prefix(shown)) { listing in
-                    NavigationLink(value: BotPanelDestination.task(listing.id)) {
-                        BotTaskRow(listing: listing)
+        ForEach(BotTaskGroup.allCases, id: \.self) { group in
+            let listed = tasks.filter { $0.task.state.group == group }
+            if !listed.isEmpty {
+                let shown = group.isFinished ? finishedLimit : listed.count
+                Section {
+                    ForEach(listed.prefix(shown)) { listing in
+                        NavigationLink(value: BotPanelDestination.task(listing.id)) {
+                            BotTaskRow(listing: listing)
+                        }
                     }
-                }
-                if section.tasks.count > shown {
-                    NavigationLink(value: BotPanelDestination.activity) {
-                        Text("Show all")
-                            .font(JazFont.ui(15))
-                            .foregroundStyle(JazTheme.ink2)
+                    if listed.count > shown {
+                        NavigationLink(value: BotPanelDestination.activity) {
+                            Text("Show all")
+                                .font(JazFont.ui(15))
+                                .foregroundStyle(JazTheme.ink2)
+                        }
                     }
+                } header: {
+                    BotPanelCountHeader(
+                        title: group.title,
+                        count: listed.count,
+                        tint: group == .waitingForYou ? JazTheme.accentStrong : nil
+                    )
                 }
-            } header: {
-                BotPanelCountHeader(
-                    title: section.group.title,
-                    count: section.tasks.count,
-                    tint: section.group == .waitingForYou ? JazTheme.accentStrong : nil
-                )
+                .listRowBackground(JazTheme.surface)
             }
-            .listRowBackground(JazTheme.surface)
         }
     }
 }
@@ -50,7 +52,7 @@ private struct BotTaskRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(listing.task.displayTitle)
                     .font(JazFont.ui(15))
-                    .foregroundStyle(state.group.isOver ? JazTheme.ink2 : JazTheme.ink)
+                    .foregroundStyle(state.group.isFinished ? JazTheme.ink2 : JazTheme.ink)
                     .lineLimit(Self.titleLines)
                     .multilineTextAlignment(.leading)
                 if state.saysMoreThanGroup {
@@ -61,7 +63,7 @@ private struct BotTaskRow: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if let closedAt = listing.closedAt {
-                Text(BotTaskTime.closed(closedAt))
+                Text(BotChatTime.day(closedAt))
                     .font(JazFont.ui(13))
                     .monospacedDigit()
                     .foregroundStyle(JazTheme.ink3)
@@ -70,15 +72,6 @@ private struct BotTaskRow: View {
         }
         .padding(.vertical, 2)
         .accessibilityElement(children: .combine)
-    }
-}
-
-/// When a task closed: the time today, otherwise the day.
-private enum BotTaskTime {
-    static func closed(_ date: Date) -> String {
-        Calendar.current.isDateInToday(date)
-            ? date.formatted(date: .omitted, time: .shortened)
-            : date.formatted(.dateTime.month(.abbreviated).day())
     }
 }
 
@@ -95,7 +88,7 @@ struct BotTaskPage: View {
 
     var body: some View {
         List {
-            if let listing = panel.activity?.tasks.first(where: { $0.id == taskID }) {
+            if let listing = panel.activity?.task(id: taskID) {
                 let task = listing.task
                 summary(listing)
                 let threads = task.connectedThreads(
@@ -116,7 +109,7 @@ struct BotTaskPage: View {
                 if let prerequisites = task.dependsOn, !prerequisites.isEmpty {
                     Section {
                         ForEach(prerequisites, id: \.self) { id in
-                            if let prerequisite = panel.activity?.tasks.first(where: { $0.id == id }) {
+                            if let prerequisite = panel.activity?.task(id: id) {
                                 NavigationLink(prerequisite.task.displayTitle, value: BotPanelDestination.task(id))
                             } else {
                                 Text("Task #\(id)")
@@ -134,6 +127,7 @@ struct BotTaskPage: View {
             }
         }
         .font(JazFont.ui(15))
+        // Rows and their chevrons read in ink; the headers stay quiet.
         .foregroundStyle(JazTheme.ink)
         .listSectionSpacing(.compact)
         .scrollContentBackground(.hidden)

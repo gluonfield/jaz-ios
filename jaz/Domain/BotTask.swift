@@ -113,7 +113,7 @@ nonisolated struct BotTask: Decodable, Identifiable, Hashable, Sendable {
     /// The task in a couple of lines: its latest note, else what was asked.
     /// Nothing when that only repeats its title.
     var brief: String? {
-        let text = Self.brief(note.isEmpty ? request : note)
+        let text = Self.shortened(note.isEmpty ? request : note)
         return text.isEmpty || text == displayTitle ? nil : text
     }
 
@@ -129,17 +129,20 @@ nonisolated struct BotTask: Decodable, Identifiable, Hashable, Sendable {
         .filter { !$0.text.isEmpty && !said.contains($0.text) }
     }
 
+    /// How long a brief runs, as the desktop's.
+    private static let briefLength = 180
+
     /// A text in a couple of lines, as the desktop's `taskBrief`: its whole
     /// sentences while they fit, else its whole words.
-    static func brief(_ text: String, limit: Int = 180) -> String {
+    private static func shortened(_ text: String) -> String {
         let line = collapseWhitespace(text)
-        guard line.count > limit else { return line }
-        let cut = line.prefix(limit + 1)
+        guard line.count > briefLength else { return line }
+        let cut = line.prefix(briefLength + 1)
         if let sentences = cut.firstMatch(of: /^.{60,}[.!?](?= )/) {
             return String(sentences.output)
         }
         let words = cut.split(separator: " ").dropLast()
-        return words.isEmpty ? "\(line.prefix(limit))…" : "\(words.joined(separator: " "))…"
+        return words.isEmpty ? "\(line.prefix(briefLength))…" : "\(words.joined(separator: " "))…"
     }
 
     /// Every thread connected to this task in display order: directly linked
@@ -286,20 +289,18 @@ nonisolated struct BotTaskConnectedThread: Identifiable, Hashable, Sendable {
 
 /// The groups a bot's tasks are listed under, in the order they show, as the
 /// desktop's `TASK_GROUPS`.
-nonisolated enum BotTaskGroup: String, CaseIterable, Identifiable, Sendable {
+nonisolated enum BotTaskGroup: String, CaseIterable, Sendable {
     case waitingForYou = "Waiting for you"
     case inProgress = "In progress"
     case queued = "Queued"
     case done = "Done"
     case stopped = "Stopped"
 
-    var id: String { rawValue }
-
     var title: String { rawValue }
 
-    /// Its tasks are over, so they read quieter and a long list of them
-    /// shortens.
-    var isOver: Bool {
+    /// Its tasks have finished, so they read quieter and a long list of
+    /// them shortens.
+    var isFinished: Bool {
         self == .done || self == .stopped
     }
 }
@@ -325,23 +326,6 @@ nonisolated struct BotTaskListing: Identifiable, Hashable, Sendable {
     var closedAt: Date?
 
     var id: Int { task.id }
-}
-
-/// The tasks listed under one state.
-nonisolated struct BotTaskSection: Identifiable, Hashable, Sendable {
-    var group: BotTaskGroup
-    var tasks: [BotTaskListing]
-
-    var id: BotTaskGroup { group }
-
-    /// The tasks under their states, in the order the states show. A state
-    /// with no task is left out.
-    static func sections(_ tasks: [BotTaskListing]) -> [BotTaskSection] {
-        let grouped = Dictionary(grouping: tasks, by: \.task.state.group)
-        return BotTaskGroup.allCases.compactMap { group in
-            grouped[group].map { BotTaskSection(group: group, tasks: $0) }
-        }
-    }
 }
 
 nonisolated struct BotTaskThread: Decodable, Identifiable, Hashable, Sendable {

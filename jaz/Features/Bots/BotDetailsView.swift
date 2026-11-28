@@ -146,7 +146,7 @@ struct BotDetailsView: View {
 
     /// How many done or stopped tasks the panel lists before its Activity
     /// page takes over.
-    private static let overTasksShown = 3
+    private static let finishedTasksShown = 3
 
     private func form(_ bot: Bot) -> some View {
         List {
@@ -158,7 +158,7 @@ struct BotDetailsView: View {
                 }
             } else {
                 if let activity = panel.activity {
-                    BotTaskSections(tasks: activity.tasks, overLimit: Self.overTasksShown)
+                    BotTaskSections(tasks: activity.tasks, finishedLimit: Self.finishedTasksShown)
                     BotNowSection(items: activity.events, onOpenThread: openThread)
                 } else {
                     BotPanelLoading(panel: panel)
