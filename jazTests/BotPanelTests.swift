@@ -82,26 +82,50 @@ final class BotActivityTests: XCTestCase {
         XCTAssertTrue(items[0].isRunning)
     }
 
-    func testClosedTaskActivityDecodesAndOpensItsTask() throws {
+    func testTasksListUnderTheirStatesOpenThenClosedAndStayOutOfActivity() throws {
         let response = try JSONDecoder().decode(BotActivityResponse.self, from: Data(#"""
         {"items":[
           {"kind":"task","at":"2026-11-22T10:00:00Z","title":"Release audit","status":"completed","task":{
             "id":99,"name":"Release audit","request":"Audit the release checklist","status":"completed","opened_at":"2026-11-22T09:00:00Z",
             "threads":[{"id":"t-a","title":"Build check","state":"finished"},{"id":"t-b","title":"Sign-off","state":"finished"}]
           }},
+          {"kind":"side_chat","at":"2026-11-22T09:30:00Z","title":"Inbox sweep","thread_id":"t1"},
           {"kind":"task","at":"2026-11-21T10:00:00Z","title":"Old idea","status":"cancelled","task":{
             "id":100,"request":"Old idea","status":"cancelled","opened_at":"2026-11-21T09:00:00Z"
           }}
-        ],"owed":[],"started":{}}
+        ],"owed":[
+          {"id":1,"request":"Ship the build","status":"in_progress","moving":true,"opened_at":"2026-11-22T09:00:00Z"},
+          {"id":2,"request":"Write the notes","status":"pending","opened_at":"2026-11-22T09:00:00Z"},
+          {"id":3,"request":"Pick a date","status":"waiting_for_user","opened_at":"2026-11-22T09:00:00Z"},
+          {"id":4,"request":"Announce it","status":"pending","blocked":true,"depends_on":[1],"opened_at":"2026-11-22T09:00:00Z"},
+          {"id":5,"request":"Find a route","status":"stopped","opened_at":"2026-11-22T09:00:00Z"},
+          {"id":6,"request":"Deliver the report","status":"in_progress","opened_at":"2026-11-22T09:00:00Z","threads":[{"id":"w","title":"Report","state":"finished"}]},
+          {"id":7,"request":"Chase the supplier","status":"in_progress","stalled":true,"opened_at":"2026-11-22T09:00:00Z"},
+          {"id":8,"request":"Plan the week","status":"in_progress","opened_at":"2026-11-22T09:00:00Z"}
+        ],"started":{}}
         """#.utf8))
-        let items = try XCTUnwrap(response.items)
-        let entries = items.map(BotActivityEntry.init)
 
-        XCTAssertEqual(entries.map(\.title), ["Release audit", "Old idea"])
-        XCTAssertEqual(entries.map(\.detail), ["Done", "Dropped"])
-        XCTAssertEqual(entries.map(\.target), [.task(99), .task(100)])
-        XCTAssertEqual(response.task(id: 99)?.threads?.map(\.id), ["t-a", "t-b"])
-        XCTAssertEqual(response.task(id: 100)?.standing, "Dropped")
+        let sections = BotTaskSection.sections(response.tasks)
+
+        XCTAssertEqual(sections.map(\.group.title), ["Waiting for you", "In progress", "Queued", "Done", "Stopped"])
+        XCTAssertEqual(sections.map { $0.tasks.map(\.id) }, [[3], [1, 6, 7, 8], [2, 4], [99], [5, 100]])
+        XCTAssertEqual(
+            response.tasks.map(\.task.state.label),
+            ["Working", "Not started", "Waiting for you", "Waiting on another task", "Stopped", "Not delivered yet", "Needs follow-up", "In progress", "Done", "Dropped"]
+        )
+        XCTAssertEqual(
+            response.tasks.filter(\.task.state.saysMoreThanGroup).map(\.id),
+            [4, 6, 7, 100],
+            "A row names its state only when its group does not already say it"
+        )
+        XCTAssertEqual(sections[3].tasks.first?.closedAt, ISODate.parse("2026-11-22T10:00:00Z"))
+        XCTAssertNil(sections[1].tasks.first?.closedAt)
+        XCTAssertEqual(response.events.map(\.title), ["Inbox sweep"], "Tasks show under their states alone")
+
+        let open = try JSONDecoder().decode(BotActivityResponse.self, from: Data(#"""
+        {"items":[],"owed":[{"id":1,"request":"Ship the build","status":"in_progress","opened_at":"2026-11-22T09:00:00Z"}],"started":{}}
+        """#.utf8))
+        XCTAssertEqual(BotTaskSection.sections(open.tasks).map(\.group), [.inProgress], "A state with no task is left out")
     }
 
     func testConnectedThreadsDeduplicatesNestsChildrenAndIncludesFallbackSessions() throws {
@@ -182,36 +206,52 @@ final class BotActivityTests: XCTestCase {
         XCTAssertEqual(connected.map(\.depth), [0, 1])
     }
 
-    func testTaskDisplayTitleAndCompactRowSummaryNormalizeLegacyRequestsAndCountConnectedThreads() throws {
+    func testTaskTitleNormalizesLegacyRequests() throws {
         let named = try JSONDecoder().decode(BotTask.self, from: Data(#"""
-        {"id":1,"name":"  Release checklist  ","request":"Long detailed request\nwith extra lines","status":"waiting_for_user","opened_at":"2026-11-22T09:00:00Z","threads":[{"id":"t1","title":"Check build","state":"finished"}]}
+        {"id":1,"name":"  Release checklist  ","request":"Long detailed request\nwith extra lines","status":"waiting_for_user","opened_at":"2026-11-22T09:00:00Z"}
         """#.utf8))
         let legacyMultiline = try JSONDecoder().decode(BotTask.self, from: Data(#"""
-        {"id":2,"request":"\n  Audit   staging errors; done when all 500s are explained  \nInclude pod logs and traces","status":"in_progress","moving":true,"opened_at":"2026-11-22T09:00:00Z","threads":[{"id":"w1","title":"Logs","state":"working"}]}
-        """#.utf8))
-        let started = try JSONDecoder().decode([String: [BotActivityItem]].self, from: Data(#"""
-        {"w1":[{"kind":"side_chat","at":"2026-11-22T09:05:00Z","title":"Pod trace","thread_id":"c1"}]}
+        {"id":2,"request":"\n  Audit   staging errors; done when all 500s are explained  \nInclude pod logs and traces","status":"in_progress","moving":true,"opened_at":"2026-11-22T09:00:00Z"}
         """#.utf8))
 
         XCTAssertTrue(named.hasExplicitName)
         XCTAssertEqual(named.displayTitle, "Release checklist")
         XCTAssertFalse(legacyMultiline.hasExplicitName)
         XCTAssertEqual(legacyMultiline.displayTitle, "Audit staging errors")
+    }
 
-        let namedSummary = BotTaskRowSummary(task: named)
-        XCTAssertEqual(namedSummary.title, "Release checklist")
-        XCTAssertEqual(namedSummary.titleLineLimit, 1)
-        XCTAssertEqual(namedSummary.status, "Blocked by Human")
-        XCTAssertEqual(namedSummary.connectedThreadCount, 1)
-        XCTAssertEqual(namedSummary.accessibilityLabel, "Release checklist, Blocked by Human, 1 thread")
+    func testTaskBriefKeepsACoupleOfLinesAndFullDetailsHoldTheRest() throws {
+        func task(request: String, next: String? = nil, name: String? = "Ship it", status: String = "in_progress") -> BotTask {
+            BotTask(id: 1, name: name, request: request, next: next, status: status, openedAt: "2026-11-22T09:00:00Z")
+        }
+        let longRequest = "In the iOS app, redesign the task list so it is calm. Group the tasks by state and leave empty groups out. Keep titles whole and wrapping. Then verify with screenshots, tests and a Release build before reporting a checkpoint to the coordinator."
+        let longNote = "Spawn a worker in a fresh worktree to bring the grouped list to the phone; verify with screenshots and tests and a Release build and a strict review and then push the reviewed result upstream once every check has passed"
 
-        let legacySummary = BotTaskRowSummary(task: legacyMultiline, started: started)
-        XCTAssertEqual(legacySummary.title, "Audit staging errors")
-        XCTAssertEqual(legacySummary.titleLineLimit, 1)
-        XCTAssertNil(legacySummary.status)
-        XCTAssertTrue(legacySummary.isRunning)
-        XCTAssertEqual(legacySummary.connectedThreadCount, 2)
-        XCTAssertEqual(legacySummary.accessibilityLabel, "Audit staging errors, Working, 2 threads")
+        let asked = task(request: longRequest)
+        XCTAssertEqual(
+            asked.brief,
+            "In the iOS app, redesign the task list so it is calm. Group the tasks by state and leave empty groups out. Keep titles whole and wrapping.",
+            "A long text keeps its whole sentences while they fit"
+        )
+        XCTAssertEqual(asked.fullDetails, [BotTaskDetail(heading: "Request", text: longRequest)])
+
+        let noted = task(request: longRequest, next: "  Check the\n report  ")
+        XCTAssertEqual(noted.brief, "Check the report", "The latest note comes before what was asked")
+        XCTAssertEqual(noted.fullDetails.map(\.heading), ["Request", "Next step"], "A note on several lines keeps its lines in the details")
+
+        let wordy = task(request: "Ship it", next: longNote)
+        let brief = try XCTUnwrap(wordy.brief)
+        XCTAssertTrue(brief.hasSuffix(" the reviewed…"), brief)
+        XCTAssertLessThanOrEqual(brief.count, 181)
+        XCTAssertTrue(longNote.hasPrefix(brief.dropLast()), "A text with no sentence to stop at keeps its whole words")
+        XCTAssertEqual(wordy.fullDetails, [BotTaskDetail(heading: "Next step", text: longNote)], "A request that only repeats the name stays out")
+
+        let stopped = task(request: "Find a usable route", next: "Neither route supports this input.", name: nil, status: "stopped")
+        XCTAssertEqual(stopped.brief, "Neither route supports this input.")
+        XCTAssertEqual(stopped.fullDetails, [], "Nothing is left to disclose when the brief says it all")
+        XCTAssertEqual(task(request: longRequest, next: longNote, status: "cancelled").fullDetails.map(\.heading), ["Request", "Reason"])
+
+        XCTAssertNil(task(request: "Ship it").brief, "A request that only repeats the name is not said twice")
     }
 }
 
@@ -322,14 +362,13 @@ final class BotPanelTests: XCTestCase {
         }
     }
 
-    func testTasksStayCompactInTheBotPanelAndActivityWhenRoutinesCannotLoad() async throws {
+    func testTasksShowUnderTheirStatesInTheBotPanelAndActivityWhenRoutinesCannotLoad() async throws {
         activityJSON = taskActivity
         routinesFail = true
         await store.refresh()
         let panel = store.panel("bot-1")
         await panel.reload()
         let navigation = NavigationStore(defaults: try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString)))
-        let request = try XCTUnwrap(panel.activity?.owed?.first?.request)
         let surfaces = [
             AnyView(BotDetailsView(botID: "bot-1", hero: SheetHero()).environment(store).environment(sessions).environment(navigation)),
             AnyView(NavigationStack { BotActivityPage(panel: panel, onOpenThread: { _ in }) }),
@@ -340,32 +379,66 @@ final class BotPanelTests: XCTestCase {
                 window.isHidden = true
                 window.rootViewController = nil
             }
-            let rendered = try await renderedText(window, containing: "Compare supplier")
-            capture(window, name: "Compact Tasks \(index) — Phone")
-            XCTAssertTrue(rendered.contains("Compare supplier"), rendered)
-            XCTAssertFalse(rendered.contains(request), "The full request stays in the task details")
+            let rendered = try await renderedText(window, containing: "Queued")
+            capture(window, name: "Grouped Tasks \(index) — Phone")
+            let headings = ["Waiting for you", "In progress", "Queued"].compactMap { rendered.range(of: $0)?.lowerBound }
+            XCTAssertEqual(headings.count, 3, rendered)
+            XCTAssertEqual(headings, headings.sorted(), "The states show in their order: \(rendered)")
+            XCTAssertTrue(rendered.contains("customer discussion"), "A task's whole name shows, wrapping: \(rendered)")
+            XCTAssertTrue(rendered.contains("Waiting on another task"), rendered)
             XCTAssertFalse(rendered.contains("Check the report"), "The task body stays out of the list")
-            XCTAssertFalse(rendered.contains("Active"), rendered)
-            XCTAssertTrue(rendered.contains("Blocked by Human"), rendered)
-            XCTAssertTrue(rendered.localizedCaseInsensitiveContains("Tasks"))
+            XCTAssertFalse(rendered.contains("Stopped"), "A state with no task is left out: \(rendered)")
             let list = try XCTUnwrap(window.descendants(of: UICollectionView.self).first)
-            let section = index == 0 ? 1 : 0
-            XCTAssertEqual(list.numberOfItems(inSection: section), 3)
-            let row = try XCTUnwrap(list.cellForItem(at: IndexPath(item: 0, section: section)))
-            XCTAssertLessThanOrEqual(row.bounds.height, 52, "Tasks remain single-line native rows")
+            let first = index == 0 ? 1 : 0
+            XCTAssertEqual((first..<first + 3).map(list.numberOfItems(inSection:)), [1, 1, 1])
             let sections = list.numberOfSections
             activityJSON = #"{"items":[],"owed":[],"started":{}}"#
             await panel.reload()
             let deadline = ContinuousClock.now.advanced(by: .seconds(3))
-            while list.numberOfSections != sections - 1 && ContinuousClock.now < deadline {
+            while list.numberOfSections != sections - 3 && ContinuousClock.now < deadline {
                 try await Task.sleep(for: .milliseconds(50))
             }
             let empty = try await renderedText(window, containing: "Activity")
-            XCTAssertFalse(empty.localizedCaseInsensitiveContains("Tasks"), empty)
+            XCTAssertFalse(empty.contains("In progress"), empty)
             XCTAssertFalse(empty.contains("No open tasks"), empty)
-            XCTAssertEqual(list.numberOfSections, sections - 1)
+            XCTAssertEqual(list.numberOfSections, sections - 3)
             activityJSON = taskActivity
             await panel.reload()
+        }
+    }
+
+    func testThePanelShortensALongListOfDoneTasksAndActivityShowsThemAll() async throws {
+        let done = (1...5).map { id in
+            #"{"kind":"task","at":"2026-11-2\#(id)T10:00:00Z","title":"Audit \#(id)","status":"completed","task":{"id":\#(id),"name":"Audit \#(id)","request":"Audit","status":"completed","opened_at":"2026-11-20T09:00:00Z"}}"#
+        }
+        activityJSON = #"{"items":[\#(done.joined(separator: ","))],"owed":[{"id":9,"name":"Ship the build","request":"Ship","status":"in_progress","opened_at":"2026-11-22T09:00:00Z"}],"started":{}}"#
+        await store.refresh()
+        let panel = store.panel("bot-1")
+        await panel.reload()
+        let navigation = NavigationStore(defaults: try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString)))
+        let surfaces = [
+            AnyView(BotDetailsView(botID: "bot-1", hero: SheetHero()).environment(store).environment(sessions).environment(navigation)),
+            AnyView(NavigationStack { BotActivityPage(panel: panel, onOpenThread: { _ in }) }),
+        ]
+        for (index, surface) in surfaces.enumerated() {
+            let (window, _) = try showInWindow(surface, size: CGSize(width: 390, height: 844))
+            defer {
+                window.isHidden = true
+                window.rootViewController = nil
+            }
+            let rendered = try await renderedText(window, containing: "Audit 1")
+            capture(window, name: "Done Tasks \(index) — Phone")
+            XCTAssertTrue(rendered.contains("Ship the build"), rendered)
+            let list = try XCTUnwrap(window.descendants(of: UICollectionView.self).first)
+            if index == 0 {
+                XCTAssertEqual(list.numberOfItems(inSection: 2), 4, "Three done tasks and the way to all of them")
+                XCTAssertTrue(rendered.contains("Show all"), rendered)
+                XCTAssertFalse(rendered.contains("Audit 4"), rendered)
+            } else {
+                XCTAssertEqual(list.numberOfItems(inSection: 1), 5)
+                XCTAssertFalse(rendered.contains("Show all"), rendered)
+                XCTAssertTrue(rendered.contains("Audit 5"), rendered)
+            }
         }
     }
 
@@ -387,18 +460,18 @@ final class BotPanelTests: XCTestCase {
         var rendered = try await renderedText(window, containing: "Check the report")
         capture(window, name: "Task Details — Phone")
         XCTAssertTrue(rendered.contains("Check the report"), rendered)
-        XCTAssertFalse(rendered.contains("Active"), rendered)
-        XCTAssertFalse(rendered.contains("Status"), rendered)
+        XCTAssertTrue(rendered.contains("Working"), rendered)
+        XCTAssertFalse(rendered.contains("Opened"), "Dates stay behind Full details: \(rendered)")
         XCTAssertTrue(rendered.contains("Quote comparison"))
         XCTAssertTrue(rendered.contains("Review supplier terms"))
         let list = try XCTUnwrap(window.descendants(of: UICollectionView.self).first)
-        list.delegate?.collectionView?(list, performPrimaryActionForItemAt: IndexPath(item: 0, section: 2))
+        list.delegate?.collectionView?(list, performPrimaryActionForItemAt: IndexPath(item: 0, section: 1))
         XCTAssertEqual(opened, ["worker"], "Opening a parent must not activate its descendants")
-        XCTAssertEqual(list.numberOfItems(inSection: 2), 3, "Every worker needs its own native list action")
-        if list.numberOfItems(inSection: 2) == 3 {
-            list.delegate?.collectionView?(list, performPrimaryActionForItemAt: IndexPath(item: 1, section: 2))
+        XCTAssertEqual(list.numberOfItems(inSection: 1), 3, "Every worker needs its own native list action")
+        if list.numberOfItems(inSection: 1) == 3 {
+            list.delegate?.collectionView?(list, performPrimaryActionForItemAt: IndexPath(item: 1, section: 1))
             XCTAssertEqual(opened, ["worker", "child"], "Opening a descendant must open only its thread")
-            list.delegate?.collectionView?(list, performPrimaryActionForItemAt: IndexPath(item: 2, section: 2))
+            list.delegate?.collectionView?(list, performPrimaryActionForItemAt: IndexPath(item: 2, section: 1))
             XCTAssertEqual(opened, ["worker", "child", "grandchild"])
         }
         activityJSON = activityJSON.replacingOccurrences(of: "Check the report", with: "Deliver the verified result")
@@ -408,8 +481,9 @@ final class BotPanelTests: XCTestCase {
         XCTAssertFalse(rendered.contains("Check the report"))
         activityJSON = activityJSON.replacingOccurrences(of: "in_progress", with: "waiting_for_user")
         await panel.reload()
-        rendered = try await renderedText(window, containing: "Blocked by Human")
-        XCTAssertTrue(rendered.contains("Blocked by Human"), rendered)
+        rendered = try await renderedText(window, containing: "Waiting for you")
+        capture(window, name: "Task Waiting — Phone")
+        XCTAssertTrue(rendered.contains("Waiting for you"), rendered)
         XCTAssertTrue(rendered.contains("Deliver the verified result"), rendered)
         activityJSON = #"{"items":[],"owed":[],"started":{}}"#
         await panel.reload()
@@ -466,9 +540,9 @@ final class BotPanelTests: XCTestCase {
         XCTAssertTrue(rendered.contains("Smoke test run"), rendered)
 
         let list = try XCTUnwrap(window.descendants(of: UICollectionView.self).first)
-        XCTAssertEqual(list.numberOfItems(inSection: 2), 5, "All five unique connected threads must appear without duplicates")
+        XCTAssertEqual(list.numberOfItems(inSection: 1), 5, "All five unique connected threads must appear without duplicates")
         for item in 0..<5 {
-            list.delegate?.collectionView?(list, performPrimaryActionForItemAt: IndexPath(item: item, section: 2))
+            list.delegate?.collectionView?(list, performPrimaryActionForItemAt: IndexPath(item: item, section: 1))
         }
         XCTAssertEqual(opened, ["w1", "c1", "g1", "w2", "s2"])
     }
@@ -531,11 +605,11 @@ final class BotPanelTests: XCTestCase {
             capture(window, name: "Stopped Task \(index) — Phone")
             XCTAssertTrue(rendered.contains("Stopped"), rendered)
             XCTAssertFalse(rendered.contains("Active"), rendered)
-            if index == 1 {
-                XCTAssertTrue(rendered.localizedCaseInsensitiveContains("Reason"), rendered)
+            if index == 0 {
+                XCTAssertFalse(rendered.contains("Checked both routes"), "The reason stays out of the list: \(rendered)")
+            } else {
                 XCTAssertTrue(rendered.contains("Checked both routes"), rendered)
                 XCTAssertTrue(rendered.contains("Route analysis"), rendered)
-                XCTAssertFalse(rendered.contains("Next Step"), rendered)
             }
         }
     }
@@ -717,16 +791,12 @@ final class BotPanelTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(panel.routine("r1")?.isPaused))
     }
 
-    func testLegacyTaskShowsConciseRowWithThreadCountAndKeepsFullRequestInDetails() async throws {
+    func testTaskDetailsKeepTheFullRequestAndNoteBehindFullDetails() async throws {
+        let request = "Fix the iOS bot header transition so the zoom respects Reduce Motion and the name lands where the bar draws it. Include regression tests for BotDetailsView and attach screenshots of both appearances."
+        let note = "Run simulator verification on the rebased branch.\\nThen send the checkpoint with the screenshots."
         activityJSON = #"""
-        {"items":[
-          {"kind":"task","at":"2026-11-22T12:00:00Z","title":"Release audit","status":"completed","task":{
-            "id":99,"name":"Release audit","request":"Audit the release checklist","status":"completed","opened_at":"2026-11-22T09:00:00Z",
-            "threads":[{"id":"t-a","title":"Build check","state":"finished"},{"id":"t-b","title":"Sign-off","state":"finished"}]
-          }}
-        ],"owed":[
-          {"id":61,"request":"Fix iOS bot header transition; done when zoom respects reduce motion\nInclude regression tests for BotDetailsView","next":"Run simulator verification","status":"in_progress","moving":true,"opened_at":"2026-11-22T10:00:00Z","threads":[{"id":"w1","title":"Header transition","state":"working"}]},
-          {"id":62,"name":"Approve release","request":"Approve TestFlight build","status":"waiting_for_user","opened_at":"2026-11-22T10:05:00Z"}
+        {"items":[],"owed":[
+          {"id":61,"name":"Fix bot header transition","request":"\#(request)","next":"\#(note)","status":"in_progress","moving":true,"check_at":"2026-11-22T12:00:00Z","opened_at":"2026-11-22T10:00:00Z","threads":[{"id":"w1","title":"Header transition","state":"working"}]}
         ],"started":{
           "w1":[{"kind":"side_chat","at":"2026-11-22T10:06:00Z","title":"Reduce motion check","thread_id":"c1"}]
         }}
@@ -735,43 +805,41 @@ final class BotPanelTests: XCTestCase {
         let panel = store.panel("bot-1")
         await panel.reload()
 
-        let (listWindow, _) = try showInWindow(
-            NavigationStack { BotActivityPage(panel: panel, onOpenThread: { _ in }) },
-            size: CGSize(width: 390, height: 844)
-        )
-        defer {
-            listWindow.isHidden = true
-            listWindow.rootViewController = nil
-        }
-        let listRendered = try await renderedText(listWindow, containing: "Fix iOS bot header")
-        XCTAssertTrue(listRendered.contains("Fix iOS bot header"), listRendered)
-        XCTAssertFalse(listRendered.contains("done when zoom"), "Legacy acceptance criteria stays out of the compact list row")
-        XCTAssertFalse(listRendered.contains("Include regression tests"), "Multi-line details stay out of the compact list row")
-        XCTAssertFalse(listRendered.contains("Run simulator verification"), "Next step stays inside task details")
-        let list = try XCTUnwrap(listWindow.descendants(of: UICollectionView.self).first)
-        let firstTaskRow = try XCTUnwrap(list.cellForItem(at: IndexPath(item: 0, section: 0)))
-        XCTAssertLessThanOrEqual(firstTaskRow.bounds.height, 52, "Legacy unnamed task row must stay compact")
-
         var opened: [String] = []
-        let (detailWindow, _) = try showInWindow(
+        let (window, _) = try showInWindow(
             NavigationStack { BotTaskPage(panel: panel, taskID: 61, onOpenThread: { opened.append($0) }) },
             size: CGSize(width: 390, height: 844)
         )
         defer {
-            detailWindow.isHidden = true
-            detailWindow.rootViewController = nil
+            window.isHidden = true
+            window.rootViewController = nil
         }
-        let detailRendered = try await renderedText(detailWindow, containing: "Include regression tests")
-        XCTAssertTrue(detailRendered.contains("Fix iOS bot header transition"), detailRendered)
-        XCTAssertTrue(detailRendered.contains("Include regression tests"), "Full request must remain visible in task details")
-        XCTAssertTrue(detailRendered.contains("Run simulator verification"), "Next step must remain visible in task details")
-        XCTAssertTrue(detailRendered.contains("Header transition"), detailRendered)
-        XCTAssertTrue(detailRendered.contains("Reduce motion check"), detailRendered)
-        let detailList = try XCTUnwrap(detailWindow.descendants(of: UICollectionView.self).first)
-        XCTAssertEqual(detailList.numberOfItems(inSection: 2), 2)
-        detailList.delegate?.collectionView?(detailList, performPrimaryActionForItemAt: IndexPath(item: 0, section: 2))
-        detailList.delegate?.collectionView?(detailList, performPrimaryActionForItemAt: IndexPath(item: 1, section: 2))
+        var rendered = try await renderedText(window, containing: "Full details")
+        capture(window, name: "Task Brief — Phone")
+        XCTAssertTrue(rendered.contains("Fix bot header transition"), rendered)
+        XCTAssertTrue(rendered.contains("Run simulator verification"), "The latest note shows in brief: \(rendered)")
+        XCTAssertFalse(rendered.contains("Include regression tests"), "The full request waits behind Full details: \(rendered)")
+        XCTAssertFalse(rendered.contains("Next step"), rendered)
+        XCTAssertFalse(rendered.contains("Opened"), rendered)
+        XCTAssertTrue(rendered.contains("Header transition"), rendered)
+        XCTAssertTrue(rendered.contains("Reduce motion check"), rendered)
+        let list = try XCTUnwrap(window.descendants(of: UICollectionView.self).first)
+        XCTAssertEqual(list.numberOfItems(inSection: 1), 2)
+        list.delegate?.collectionView?(list, performPrimaryActionForItemAt: IndexPath(item: 0, section: 1))
+        list.delegate?.collectionView?(list, performPrimaryActionForItemAt: IndexPath(item: 1, section: 1))
         XCTAssertEqual(opened, ["w1", "c1"])
+
+        XCTAssertEqual(list.numberOfItems(inSection: 2), 1, "Full details start closed")
+        list.delegate?.collectionView?(list, performPrimaryActionForItemAt: IndexPath(item: 0, section: 2))
+        rendered = try await renderedText(window, containing: "Include regression tests")
+        capture(window, name: "Task Full Details — Phone")
+        XCTAssertTrue(rendered.contains("Include regression tests"), "Full details hold the whole request: \(rendered)")
+        XCTAssertTrue(rendered.contains("Request"), rendered)
+        XCTAssertTrue(rendered.contains("Next step"), rendered)
+        list.scrollToItem(at: IndexPath(item: list.numberOfItems(inSection: 2) - 1, section: 2), at: .bottom, animated: false)
+        rendered = try await renderedText(window, containing: "Next check")
+        XCTAssertTrue(rendered.contains("Opened"), rendered)
+        XCTAssertTrue(rendered.contains("Next check"), rendered)
     }
 
     func testBotChatHeaderTransitionSourceRendersInNavigationStack() async throws {

@@ -69,29 +69,77 @@ nonisolated struct BotTask: Decodable, Identifiable, Hashable, Sendable {
             .joined(separator: " ")
     }
 
-    func connectedThreadCount(
-        started: [String: [BotActivityItem]],
-        sessions: [JazSession] = []
-    ) -> Int {
-        BotTaskThreadGraph(started: started, sessions: sessions).connectedThreadCount(for: self)
-    }
-
     var isRunning: Bool {
         moving == true || threads?.contains { $0.state == "working" || $0.state == "background" } == true
     }
 
-    var standing: String? {
-        Self.standing(for: status)
+    /// The task's state in a few words and the group it is listed under, as
+    /// the desktop's `taskState`.
+    var state: BotTaskState {
+        switch status {
+        case "completed":
+            return BotTaskState(label: "Done", group: .done)
+        case "cancelled":
+            return BotTaskState(label: "Dropped", group: .stopped, saysMoreThanGroup: true)
+        case "stopped":
+            return BotTaskState(label: "Stopped", group: .stopped)
+        case "waiting_for_user":
+            return BotTaskState(label: "Waiting for you", group: .waitingForYou)
+        default:
+            break
+        }
+        if blocked == true {
+            return BotTaskState(label: "Waiting on another task", group: .queued, saysMoreThanGroup: true)
+        }
+        if moving == true {
+            return BotTaskState(label: "Working", group: .inProgress)
+        }
+        if threads?.contains(where: { $0.state == "finished" || $0.state == "failed" }) == true {
+            return BotTaskState(label: "Not delivered yet", group: .inProgress, saysMoreThanGroup: true)
+        }
+        if stalled == true {
+            return BotTaskState(label: "Needs follow-up", group: .inProgress, saysMoreThanGroup: true)
+        }
+        return status == "pending"
+            ? BotTaskState(label: "Not started", group: .queued)
+            : BotTaskState(label: "In progress", group: .inProgress)
     }
 
-    static func standing(for status: String) -> String? {
-        switch status {
-        case "stopped": "Stopped"
-        case "waiting_for_user": "Blocked by Human"
-        case "completed": "Done"
-        case "cancelled": "Dropped"
-        default: nil
+    /// The bot's latest note on the task: its next step, or why it stopped.
+    private var note: String {
+        next?.trimmed ?? ""
+    }
+
+    /// The task in a couple of lines: its latest note, else what was asked.
+    /// Nothing when that only repeats its title.
+    var brief: String? {
+        let text = Self.brief(note.isEmpty ? request : note)
+        return text.isEmpty || text == displayTitle ? nil : text
+    }
+
+    /// What was asked and the latest note in full, each only when it says
+    /// more than the title and the brief do.
+    var fullDetails: [BotTaskDetail] {
+        let noteHeading = status == "stopped" || status == "cancelled" ? "Reason" : "Next step"
+        let said = [displayTitle, brief]
+        return [
+            BotTaskDetail(heading: "Request", text: request.trimmed),
+            BotTaskDetail(heading: noteHeading, text: note),
+        ]
+        .filter { !$0.text.isEmpty && !said.contains($0.text) }
+    }
+
+    /// A text in a couple of lines, as the desktop's `taskBrief`: its whole
+    /// sentences while they fit, else its whole words.
+    static func brief(_ text: String, limit: Int = 180) -> String {
+        let line = collapseWhitespace(text)
+        guard line.count > limit else { return line }
+        let cut = line.prefix(limit + 1)
+        if let sentences = cut.firstMatch(of: /^.{60,}[.!?](?= )/) {
+            return String(sentences.output)
         }
+        let words = cut.split(separator: " ").dropLast()
+        return words.isEmpty ? "\(line.prefix(limit))…" : "\(words.joined(separator: " "))…"
     }
 
     /// Every thread connected to this task in display order: directly linked
@@ -106,10 +154,9 @@ nonisolated struct BotTask: Decodable, Identifiable, Hashable, Sendable {
     }
 }
 
-/// Pre-indexed parent->child thread graph built once per bot activity list so
-/// rendering many task rows does not repeatedly filter, parse dates, and sort
-/// all sessions for every task.
-nonisolated struct BotTaskThreadGraph: Sendable {
+/// Which thread started which, from the bot's activity and the sessions
+/// known here, for laying a task's threads out under their parents.
+private nonisolated struct BotTaskThreadGraph: Sendable {
     private enum RawEdge: Sendable {
         case started(id: String, item: BotActivityItem)
         case session(id: String, session: JazSession)
@@ -160,10 +207,6 @@ nonisolated struct BotTaskThreadGraph: Sendable {
             record(.session(id: entry.session.id, session: entry.session), under: entry.parentID)
         }
         rawChildrenByParent = children
-    }
-
-    func connectedThreadCount(for task: BotTask) -> Int {
-        connectedThreads(for: task).count
     }
 
     func connectedThreads(for task: BotTask) -> [BotTaskConnectedThread] {
@@ -241,46 +284,63 @@ nonisolated struct BotTaskConnectedThread: Identifiable, Hashable, Sendable {
     var presentation: Presentation
 }
 
-nonisolated struct BotTaskRowSummary: Equatable, Sendable {
-    var title: String
-    var titleLineLimit: Int
-    var status: String?
-    var isRunning: Bool
-    var connectedThreadCount: Int
+/// The groups a bot's tasks are listed under, in the order they show, as the
+/// desktop's `TASK_GROUPS`.
+nonisolated enum BotTaskGroup: String, CaseIterable, Identifiable, Sendable {
+    case waitingForYou = "Waiting for you"
+    case inProgress = "In progress"
+    case queued = "Queued"
+    case done = "Done"
+    case stopped = "Stopped"
 
-    init(
-        task: BotTask,
-        graph: BotTaskThreadGraph
-    ) {
-        title = task.displayTitle
-        titleLineLimit = 1
-        status = task.standing
-        isRunning = task.isRunning
-        connectedThreadCount = graph.connectedThreadCount(for: task)
+    var id: String { rawValue }
+
+    var title: String { rawValue }
+
+    /// Its tasks are over, so they read quieter and a long list of them
+    /// shortens.
+    var isOver: Bool {
+        self == .done || self == .stopped
     }
+}
 
-    init(
-        task: BotTask,
-        started: [String: [BotActivityItem]] = [:],
-        sessions: [JazSession] = []
-    ) {
-        self.init(
-            task: task,
-            graph: BotTaskThreadGraph(started: started, sessions: sessions)
-        )
-    }
+nonisolated struct BotTaskState: Equatable, Sendable {
+    var label: String
+    var group: BotTaskGroup
+    /// The label tells what the group's name does not, so a list shows it.
+    var saysMoreThanGroup = false
+}
 
-    var accessibilityLabel: String {
-        var parts = [title]
-        if let status {
-            parts.append(status)
-        } else if isRunning {
-            parts.append("Working")
+/// One of a task's texts in full, under its heading.
+nonisolated struct BotTaskDetail: Identifiable, Hashable, Sendable {
+    var heading: String
+    var text: String
+
+    var id: String { heading }
+}
+
+/// A task in a bot's list of them and, once it has closed, when.
+nonisolated struct BotTaskListing: Identifiable, Hashable, Sendable {
+    var task: BotTask
+    var closedAt: Date?
+
+    var id: Int { task.id }
+}
+
+/// The tasks listed under one state.
+nonisolated struct BotTaskSection: Identifiable, Hashable, Sendable {
+    var group: BotTaskGroup
+    var tasks: [BotTaskListing]
+
+    var id: BotTaskGroup { group }
+
+    /// The tasks under their states, in the order the states show. A state
+    /// with no task is left out.
+    static func sections(_ tasks: [BotTaskListing]) -> [BotTaskSection] {
+        let grouped = Dictionary(grouping: tasks, by: \.task.state.group)
+        return BotTaskGroup.allCases.compactMap { group in
+            grouped[group].map { BotTaskSection(group: group, tasks: $0) }
         }
-        if connectedThreadCount > 0 {
-            parts.append("\(connectedThreadCount) \(connectedThreadCount == 1 ? "thread" : "threads")")
-        }
-        return parts.joined(separator: ", ")
     }
 }
 

@@ -89,11 +89,7 @@ struct BotDetailsView: View {
                             onOpenThread: openThread
                         )
                     case .activity:
-                        BotActivityPage(
-                            panel: panel,
-                            sessions: connectedThreadSessions,
-                            onOpenThread: openThread
-                        )
+                        BotActivityPage(panel: panel, onOpenThread: openThread)
                     case let .routine(id):
                         BotRoutineDetailView(bot: bot, panel: panel, routineID: id, onOpenThread: openThread)
                     case let .file(name):
@@ -148,11 +144,12 @@ struct BotDetailsView: View {
         navigation.selectSession(id)
     }
 
+    /// How many done or stopped tasks the panel lists before its Activity
+    /// page takes over.
+    private static let overTasksShown = 3
+
     private func form(_ bot: Bot) -> some View {
-        let threadGraph = panel.activity.map {
-            BotTaskThreadGraph(started: $0.started ?? [:], sessions: connectedThreadSessions)
-        }
-        return List {
+        List {
             header(bot)
             if bot.isGroup {
                 membersSection(bot)
@@ -161,11 +158,8 @@ struct BotDetailsView: View {
                 }
             } else {
                 if let activity = panel.activity {
-                    BotTasksSection(
-                        tasks: activity.owed ?? [],
-                        threadGraph: threadGraph
-                    )
-                    BotNowSection(items: activity.items ?? [], onOpenThread: openThread)
+                    BotTaskSections(tasks: activity.tasks, overLimit: Self.overTasksShown)
+                    BotNowSection(items: activity.events, onOpenThread: openThread)
                 } else {
                     BotPanelLoading(panel: panel)
                 }
@@ -175,11 +169,7 @@ struct BotDetailsView: View {
                     BotPanelLoading(panel: panel)
                 }
                 if let activity = panel.activity {
-                    BotRecentActivitySection(
-                        items: activity.items ?? [],
-                        threadGraph: threadGraph,
-                        onOpenThread: openThread
-                    )
+                    BotRecentActivitySection(items: activity.events, onOpenThread: openThread)
                 }
                 BotIdentitySection(panel: panel)
                 agentSection(bot)
@@ -505,6 +495,29 @@ struct BotPanelNote: View {
             .font(JazFont.ui(14))
             .foregroundStyle(JazTheme.ink3)
             .listRowBackground(JazTheme.surface)
+    }
+}
+
+/// A section's name with how many it holds beside it, quieter.
+struct BotPanelCountHeader: View {
+    let title: String
+    let count: Int
+    var tint: Color?
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if let tint {
+                Text(title)
+                    .foregroundStyle(tint)
+            } else {
+                Text(title)
+            }
+            Text(count, format: .number)
+                .monospacedDigit()
+                .fontWeight(.regular)
+                .opacity(0.7)
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 

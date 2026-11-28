@@ -49,10 +49,21 @@ nonisolated struct BotActivityResponse: Decodable, Equatable, Sendable {
     var owed: [BotTask]?
     var started: [String: [BotActivityItem]]?
 
-    /// Finds a task by id across open tasks (`owed`) and closed tasks in `items`.
-    func task(id: Int) -> BotTask? {
-        owed?.first { $0.id == id } ??
-            items?.compactMap(\.task).first { $0.id == id }
+    /// Every task once: the open ones as the server orders them, then the
+    /// closed ones, latest first, each with when it closed.
+    var tasks: [BotTaskListing] {
+        let open = (owed ?? []).map { BotTaskListing(task: $0) }
+        let closed = (items ?? []).compactMap { item in
+            item.task.map { BotTaskListing(task: $0, closedAt: item.date) }
+        }
+        var seen: Set<Int> = []
+        return (open + closed).filter { seen.insert($0.id).inserted }
+    }
+
+    /// What the bot did besides its tasks: side chats, routine runs,
+    /// messages and changes to its files.
+    var events: [BotActivityItem] {
+        (items ?? []).filter { $0.kind != .task }
     }
 }
 
@@ -112,7 +123,6 @@ nonisolated struct SaveBotFileRequest: Encodable, Sendable {
 nonisolated struct BotActivityEntry: Hashable, Sendable {
     enum Target: Hashable, Sendable {
         case thread(String)
-        case task(Int)
         case routine(String)
         case file(BotFileName)
         case message
@@ -130,11 +140,6 @@ nonisolated struct BotActivityEntry: Hashable, Sendable {
             title = item.title.isEmpty ? "Side chat" : item.title
             detail = failed ? "Side chat · failed" : "Side chat"
             target = item.threadID.map(Target.thread)
-        case .task:
-            let status = item.task?.status ?? item.status ?? ""
-            title = item.task?.displayTitle ?? BotTask.conciseRequestTitle(item.title)
-            detail = BotTask.standing(for: status) ?? "Task"
-            target = item.task.map { .task($0.id) }
         case .routine:
             let run = item.status.flatMap(RunStatus.init(rawValue:))
             failed = run == .error
@@ -156,7 +161,8 @@ nonisolated struct BotActivityEntry: Hashable, Sendable {
         case .fileEdited:
             title = "You edited Memory"
             target = .file(.memory)
-        case .commitment, .unreachable, .other:
+        // A task shows in the task list, under its state.
+        case .task, .commitment, .unreachable, .other:
             title = item.title
         }
     }
