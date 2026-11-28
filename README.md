@@ -7,6 +7,7 @@
 The native iPhone and iPad client for [Jaz](https://github.com/gluonfield/jaz).
 It connects to a Jaz server you run or to a Jaz Cloud workspace.
 
+[![License](https://img.shields.io/badge/License-Apache_2.0-D22128?logo=apache&logoColor=white)](LICENSE)
 ![iOS](https://img.shields.io/badge/iOS-26.5%2B-000000?logo=apple&logoColor=white)
 ![Xcode](https://img.shields.io/badge/Xcode-26.5%2B-147EFB?logo=xcode&logoColor=white)
 ![SwiftUI](https://img.shields.io/badge/SwiftUI-native-F05138?logo=swift&logoColor=white)
@@ -31,6 +32,8 @@ payloads, so the server needs no iOS-specific paths.
 - [Tests](#tests)
 - [Generated web bundles](#generated-web-bundles)
 - [Releases](#releases)
+- [Third-party](#third-party)
+- [License](#license)
 
 ## Features
 
@@ -284,3 +287,7 @@ review. Both gates and the release notes are described in
 - [Lucide](https://lucide.dev) icons, ISC: [`Lucide-LICENSE.txt`](jaz/DesignSystem/Lucide-LICENSE.txt).
 - Live voice character, MIT: [`LiveVoiceCharacter-LICENSE.txt`](jaz/Features/Chat/LiveVoiceCharacter-LICENSE.txt).
 - [iosMath](https://github.com/kostub/iosMath), MIT: the only Swift package, used for LaTeX.
+
+## License
+
+[Apache 2.0](LICENSE).
