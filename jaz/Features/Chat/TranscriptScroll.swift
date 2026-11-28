@@ -144,7 +144,8 @@ struct TranscriptViewport: Equatable {
 /// Messages dissolve into the background as they pass up under the title, so
 /// the title, the clock and the status icons stay clear of them. It is the
 /// background drawn over the top safe area, easing out to nothing where the
-/// transcript's own area begins: a fade, never a blur.
+/// transcript's own area begins: a fade, never a blur. A mask would also cut
+/// off the transcript where it draws on behind the dock.
 private struct TranscriptTopFade: View {
     /// How far above the transcript's own area a message is gone: the height
     /// of the title, so the status bar above it stays clean.
@@ -153,11 +154,9 @@ private struct TranscriptTopFade: View {
     var body: some View {
         GeometryReader { transcript in
             let height = transcript.safeAreaInsets.top
-            if height > 0 {
-                LinearGradient(stops: Self.stops(over: height), startPoint: .top, endPoint: .bottom)
-                    .frame(height: height)
-                    .offset(y: -height)
-            }
+            LinearGradient(stops: Self.stops(over: height), startPoint: .top, endPoint: .bottom)
+                .frame(height: height)
+                .offset(y: -height)
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
@@ -166,7 +165,8 @@ private struct TranscriptTopFade: View {
     /// Solid down to the fade, which dims a message quickly as it passes
     /// under the title and settles gently into the background.
     private static func stops(over height: CGFloat) -> [Gradient.Stop] {
-        let start = max(0, 1 - reach / height)
+        // A safe area shorter than the fade is all fade.
+        let start = height > reach ? 1 - reach / height : 0
         let fade = stride(from: 0.0, through: 1.0, by: 0.125).map { fraction in
             Gradient.Stop(color: JazTheme.bg.opacity(1 - fraction * fraction), location: start + fraction * (1 - start))
         }
@@ -224,11 +224,6 @@ struct TranscriptScrollContainer<Content: View>: View {
         // The transcript scrolls on behind the composer dock below it, so it
         // shows around and through the dock instead of ending at a blank strip.
         .scrollClipDisabled()
-        // Above it, its own fade takes the place of the system's blur.
-        .scrollEdgeEffectHidden(true, for: .top)
-        .overlay {
-            TranscriptTopFade()
-        }
         .scrollPosition($position)
         .defaultScrollAnchor(.bottom, for: .initialOffset)
         .defaultScrollAnchor(sizeChangeAnchor, for: .sizeChanges)
@@ -287,6 +282,11 @@ struct TranscriptScrollContainer<Content: View>: View {
             } else if newPhase == .idle, oldPhase == .interacting || oldPhase == .decelerating {
                 onUserScrollSettled(atBottom)
             }
+        }
+        // Above the transcript, its own fade takes the place of the system's blur.
+        .scrollEdgeEffectHidden(true, for: .top)
+        .overlay {
+            TranscriptTopFade()
         }
     }
 

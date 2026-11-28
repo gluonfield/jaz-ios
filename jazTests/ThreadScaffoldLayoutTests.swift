@@ -4,7 +4,7 @@ import XCTest
 @testable import jaz
 
 /// How a thread page shares its height and its view between the transcript
-/// and the dock.
+/// and the dock, and where the transcript shows beyond its own area.
 @MainActor
 final class ThreadScaffoldLayoutTests: XCTestCase {
     /// Above the keyboard there is little height. A long message with an
@@ -21,16 +21,7 @@ final class ThreadScaffoldLayoutTests: XCTestCase {
     func testTranscriptScrolledUpShowsBehindTheDock() async throws {
         let shown = try showInWindow(
             ThreadScaffold {
-                TranscriptScrollContainer(
-                    position: .constant(ScrollPosition(idType: String.self)),
-                    isNearBottom: .constant(true),
-                    sizeChangeAnchor: .bottom,
-                    onUserInteraction: {},
-                    onTap: {}
-                ) {
-                    Color.red
-                        .frame(height: 3000)
-                }
+                redTranscript
             } dock: {
                 Color.clear
                     .frame(height: 160)
@@ -39,13 +30,7 @@ final class ThreadScaffoldLayoutTests: XCTestCase {
         )
         defer { shown.window.isHidden = true }
         shown.window.backgroundColor = .white
-        var scroll: UIScrollView?
-        let settled = await layoutSettles(shown.window) {
-            scroll = shown.window.descendants(of: UIScrollView.self).first
-            return (scroll?.contentSize.height ?? 0) >= 3000
-        }
-        XCTAssertTrue(settled)
-        let transcript = try XCTUnwrap(scroll)
+        let transcript = try await laidOutTranscript(in: shown.window)
         transcript.setContentOffset(CGPoint(x: 0, y: transcript.contentSize.height - transcript.bounds.height - 400), animated: false)
         let transcriptBottom = transcript.convert(transcript.bounds, to: shown.window).maxY
         XCTAssertLessThan(transcriptBottom, 874 - 150, "The dock should sit below the transcript")
@@ -58,36 +43,21 @@ final class ThreadScaffoldLayoutTests: XCTestCase {
     func testTranscriptScrolledUpFadesOutUnderTheTitle() async throws {
         let shown = try showInWindow(
             NavigationStack {
-                TranscriptScrollContainer(
-                    position: .constant(ScrollPosition(idType: String.self)),
-                    isNearBottom: .constant(true),
-                    sizeChangeAnchor: .bottom,
-                    onUserInteraction: {},
-                    onTap: {}
-                ) {
-                    Color.red
-                        .frame(height: 3000)
-                }
-                .background(JazTheme.bg)
-                .navigationTitle("Planner")
-                .navigationBarTitleDisplayMode(.inline)
+                redTranscript
+                    .background(JazTheme.bg)
+                    .navigationTitle("Planner")
+                    .navigationBarTitleDisplayMode(.inline)
             },
             size: CGSize(width: 402, height: 874)
         )
         defer { shown.window.isHidden = true }
-        var scroll: UIScrollView?
-        let settled = await layoutSettles(shown.window) {
-            scroll = shown.window.descendants(of: UIScrollView.self).first
-            return (scroll?.contentSize.height ?? 0) >= 3000
-        }
-        XCTAssertTrue(settled)
-        let transcript = try XCTUnwrap(scroll)
+        let transcript = try await laidOutTranscript(in: shown.window)
         transcript.setContentOffset(CGPoint(x: 0, y: 1000), animated: false)
         let chrome = transcript.adjustedContentInset.top
         XCTAssertGreaterThan(chrome, 40, "The title must inset the transcript")
         XCTAssertTrue(transcript.topEdgeEffect.isHidden, "The system must draw no blur over the transcript")
 
-        // Clear of the centred title.
+        // Sampled to the left of the centred title.
         let image = picture(of: shown.window)
         let atTheTop = try redness(of: image, at: CGPoint(x: 40, y: 2))
         let midFade = try redness(of: image, at: CGPoint(x: 40, y: chrome - 20))
@@ -98,8 +68,34 @@ final class ThreadScaffoldLayoutTests: XCTestCase {
         XCTAssertGreaterThan(below, wholeRed, "The fade reached into the transcript's own area")
     }
 
+    /// A long transcript of one red fill, so a picture shows where it draws.
+    private var redTranscript: some View {
+        TranscriptScrollContainer(
+            position: .constant(ScrollPosition(idType: String.self)),
+            isNearBottom: .constant(true),
+            sizeChangeAnchor: .bottom,
+            onUserInteraction: {},
+            onTap: {}
+        ) {
+            Color.red
+                .frame(height: redTranscriptHeight)
+        }
+    }
+
+    private let redTranscriptHeight: CGFloat = 3000
+
     /// The least redness of the transcript's fill drawn whole.
     private let wholeRed = 150
+
+    private func laidOutTranscript(in window: UIWindow) async throws -> UIScrollView {
+        var scroll: UIScrollView?
+        let settled = await layoutSettles(window) {
+            scroll = window.descendants(of: UIScrollView.self).first
+            return (scroll?.contentSize.height ?? 0) >= redTranscriptHeight
+        }
+        XCTAssertTrue(settled)
+        return try XCTUnwrap(scroll)
+    }
 
     private func picture(of window: UIWindow) -> UIImage {
         UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
