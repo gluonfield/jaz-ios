@@ -81,3 +81,19 @@ Review findings resolved: remove unused progress detail state with the ongoing-t
 A bot in another saved workspace cannot open its chat here, so it records in the sheet with the same bar. Live voice and the composer's own dictation hold the microphone: Start Dictation refuses while either listens, and the composer's microphone and voice buttons wait while a recording runs.
 
 The Simulator has no on-device speech model (`SpeechTranscriber.isAvailable` is false), so capture and transcription run only on a device. Simulator checks use the real intent, store, views and Live Activity with a stand-in speech engine. `simctl io screenshot` needs `--mask=black` to include the Dynamic Island. Evidence is ignored under `runs/dictation-island/`.
+
+## Action Button Shortcuts and Background Microphone — 2026-11-28
+
+- [x] Jaz offers Start Dictation, Talk to Jaz and Open Primary Bot as App Shortcuts, so they appear under Jaz in Settings → Action Button → Shortcut and in Shortcuts search.
+- [x] Start Dictation may start its Live Activity outside Jaz, which iOS requires before it opens the microphone there.
+- [x] A microphone refused outside Jaz opens the app and records there instead of failing.
+- [ ] Physical iPhone acceptance: Jaz listed in the Action Button picker, "dictation" found in Shortcuts, and a background start from the Action Button and from a saved shortcut.
+
+| Fault | Cause | Fix |
+| --- | --- | --- |
+| Jaz missing from the Action Button picker | `JazShortcuts` sat in a file shared with the widget extension, so both bundles declared a provider and iOS registered every shortcut twice | The provider and its app-only intents live in `JazShortcuts.swift`, in the app target alone |
+| "dictation" found Grok but not Jaz | Start Dictation was an action, not an App Shortcut | It is the first App Shortcut, with phrases naming the app |
+| "Session Activation Failed" | `AudioRecordingIntent` alone may not start a Live Activity in the background, and without one iOS refuses the microphone | The intent is also a `LiveActivityIntent`; a refusal outside Jaz retries in the foreground |
+
+`AppShortcutsMetadataTests` reads the built app's `Metadata.appintents` and fails if the widget extension declares shortcuts again or Start Dictation loses either system protocol. The Simulator keeps what it registered in `linkd.metadatastore.sqlite3` under the device's system data containers; its `appShortcuts` table shows one row per shortcut and the bundle each came from.
+

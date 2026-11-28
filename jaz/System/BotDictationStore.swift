@@ -1,6 +1,7 @@
 import AVFAudio
 import Foundation
 import Observation
+import UIKit
 
 /// One dictation to a bot that belongs to no screen: Start Dictation opens the
 /// microphone outside Jaz, a Live Activity shows it, and the bot's chat picks
@@ -27,6 +28,7 @@ final class BotDictationStore {
     @ObservationIgnored private let listeners: IdleTimerGuard
     @ObservationIgnored private let backgroundTasks: ComposerDictationBackgroundTaskHandler
     @ObservationIgnored private let microphoneUndecided: @MainActor () -> Bool
+    @ObservationIgnored private let appActive: @MainActor () -> Bool
     @ObservationIgnored private let activity = DictationActivityController()
     @ObservationIgnored private var watcher: Task<Void, Never>?
     @ObservationIgnored private var opening: CheckedContinuation<Void, any Error>?
@@ -41,7 +43,8 @@ final class BotDictationStore {
         recorder: ComposerDictation? = nil,
         listeners: IdleTimerGuard? = nil,
         backgroundTasks: ComposerDictationBackgroundTaskHandler? = nil,
-        microphoneUndecided: (@MainActor () -> Bool)? = nil
+        microphoneUndecided: (@MainActor () -> Bool)? = nil,
+        appActive: (@MainActor () -> Bool)? = nil
     ) {
         self.connection = connection
         self.navigation = navigation
@@ -53,6 +56,9 @@ final class BotDictationStore {
         self.microphoneUndecided = microphoneUndecided ?? {
             AVAudioApplication.shared.recordPermission == .undetermined
         }
+        self.appActive = appActive ?? {
+            UIApplication.shared.applicationState == .active
+        }
         ControlDictationIntent.handler = { [weak self] command in
             switch command {
             case .stop: self?.stop()
@@ -62,8 +68,8 @@ final class BotDictationStore {
     }
 
     /// Recording outside Jaz needs a microphone already allowed and a Live
-    /// Activity; without either, Start Dictation opens the app first.
-    var needsForeground: Bool {
+    /// Activity; without either, a shortcut opens the app first.
+    private var needsForeground: Bool {
         microphoneUndecided() || !activity.isEnabled
     }
 
@@ -74,7 +80,25 @@ final class BotDictationStore {
     }
 
     /// Opens the microphone and returns once it listens, or throws why it cannot.
-    func start(_ destination: ShortcutBotDestination) async throws {
+    /// A shortcut passes `foreground`, which opens Jaz: when iOS refuses the
+    /// microphone outside the app, the recording starts again inside it.
+    func start(_ destination: ShortcutBotDestination, foreground: (() async throws -> Void)? = nil) async throws {
+        guard let foreground else {
+            try await record(destination)
+            return
+        }
+        if needsForeground {
+            try await foreground()
+        }
+        do {
+            try await record(destination)
+        } catch ShortcutBotError.dictationFailed where !appActive() {
+            try await foreground()
+            try await record(destination)
+        }
+    }
+
+    private func record(_ destination: ShortcutBotDestination) async throws {
         // Dictation and live voice each hold a lease while the microphone is theirs.
         guard recording == nil, !listeners.isIdleTimerDisabled else {
             throw ShortcutBotError.dictationAlreadyOpen

@@ -18,6 +18,7 @@ final class BotDictationTests: XCTestCase {
     private var nextEngine: StubDictationEngine?
     private var listeners: IdleTimerGuard!
     private var sent: [String] = []
+    private var appActive = true
     private var sendStatus = 204
 
     override func setUp() async throws {
@@ -73,7 +74,8 @@ final class BotDictationTests: XCTestCase {
             recorder: dictation,
             listeners: listeners,
             backgroundTasks: .init(begin: { _, _ in .invalid }, end: { _ in }),
-            microphoneUndecided: { false }
+            microphoneUndecided: { false },
+            appActive: { [unowned self] in appActive }
         )
     }
 
@@ -218,6 +220,44 @@ final class BotDictationTests: XCTestCase {
         XCTAssertNil(store.recording)
         XCTAssertNil(store.error, "The shortcut already reported the failure")
         try await waitUntil { Activity<DictationActivity>.activities.allSatisfy { $0.activityState != .active } }
+    }
+
+    func testAMicrophoneRefusedOutsideJazRecordsInsideIt() async throws {
+        appActive = false
+        let refused = StubDictationEngine()
+        refused.startCaptureError = StubError("Session activation failed")
+        nextEngine = refused
+        let destination = try await services.connection.resolveShortcutBot(nil)
+        var opened = 0
+
+        try await store.start(destination) {
+            opened += 1
+            self.appActive = true
+        }
+
+        XCTAssertEqual(opened, 1, "The shortcut opens Jaz once the microphone is refused in the background")
+        XCTAssertEqual(engines.count, 2)
+        XCTAssertEqual(store.recorder.phase, .recording)
+        XCTAssertTrue(store.records(inChat: "primary"))
+        XCTAssertNil(store.error)
+    }
+
+    func testAMicrophoneRefusedInsideJazFailsWithoutOpeningItAgain() async throws {
+        let refused = StubDictationEngine()
+        refused.startCaptureError = StubError("Session activation failed")
+        nextEngine = refused
+        let destination = try await services.connection.resolveShortcutBot(nil)
+
+        do {
+            try await store.start(destination) {
+                XCTFail("Jaz is already open")
+            }
+            XCTFail("The shortcut must report why it cannot record")
+        } catch {
+            XCTAssertEqual(error as? ShortcutBotError, .dictationFailed("Session activation failed"))
+        }
+        XCTAssertEqual(engines.count, 1)
+        XCTAssertNil(store.recording)
     }
 
     func testSilenceEndsTheRecordingWithAnErrorInsteadOfADraft() async throws {
