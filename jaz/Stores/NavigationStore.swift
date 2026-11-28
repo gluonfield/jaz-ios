@@ -38,24 +38,13 @@ final class NavigationStore {
     /// The root the person chose last; it stays across launches.
     private(set) var home: Home
 
-    /// The pages open above the root, the top one last. An app opened from
-    /// the Apps library leaves the library beneath it to go back to.
+    /// The pages open above the root, the top one last.
     private(set) var path: [Route] = []
 
-    /// The page on top, which the person sees.
+    /// The page on top, which the person sees. Setting one closes the rest.
     var route: Route? {
         get { path.last }
-        set {
-            guard let newValue else {
-                path = []
-                return
-            }
-            if case .publishedApp = newValue, path.first == .appLibrary {
-                path = [.appLibrary, newValue]
-            } else {
-                path = [newValue]
-            }
-        }
+        set { path = newValue.map { [$0] } ?? [] }
     }
 
     struct PrimaryVoice: Identifiable {
@@ -146,9 +135,11 @@ final class NavigationStore {
         route = .appLibrary
     }
 
-    /// Opens a published app: a page, a document or a board.
+    /// Opens a published app: a page, a document or a board. The Apps
+    /// library, when open, stays beneath it to go back to.
     func showPublishedApp(_ id: String) {
-        route = .publishedApp(id)
+        let library: [Route] = path.first == .appLibrary ? [.appLibrary] : []
+        path = library + [.publishedApp(id)]
     }
 
     func showFeed() {

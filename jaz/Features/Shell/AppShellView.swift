@@ -14,7 +14,6 @@ struct AppShellView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     @State private var columnVisibility: NavigationSplitViewVisibility = .automatic
-    @State private var compactPath: [NavigationStore.Route] = []
 
     var body: some View {
         Group {
@@ -62,26 +61,36 @@ struct AppShellView: View {
         }
     }
 
+    /// A regular width lists in the sidebar and opens beside it. The Apps
+    /// library is a list too, so it alone stacks above the sidebar's root.
     private var splitShell: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
-            // The Apps library lists in the sidebar, beside the app it opens.
-            NavigationStack(path: sidebarPath) {
-                home
-                    .background(JazTheme.bg)
-                    .navigationDestination(for: NavigationStore.Route.self) { _ in
-                        AppLibraryView()
-                            .background(JazTheme.bg)
-                    }
-            }
-            .navigationSplitViewColumnWidth(min: 280, ideal: 320, max: 380)
+            stack(above: sidebarPages)
+                .navigationSplitViewColumnWidth(min: 280, ideal: 320, max: 380)
         } detail: {
-            detail(for: navigation.route)
-                .background(JazTheme.bg)
+            Group {
+                if navigation.route == .appLibrary {
+                    SelectionNotice(icon: Image(systemName: "square.grid.2x2"), title: "Select an app")
+                } else {
+                    detail(for: navigation.route)
+                }
+            }
+            .background(JazTheme.bg)
         }
     }
 
+    /// A compact width stacks every open page above the root.
     private var compactShell: some View {
-        NavigationStack(path: $compactPath) {
+        stack(above: Binding {
+            navigation.path
+        } set: { pages in
+            navigation.route = pages.last
+        })
+    }
+
+    /// The root with the pages open above it; going back sets what is left.
+    private func stack(above pages: Binding<[NavigationStore.Route]>) -> some View {
+        NavigationStack(path: pages) {
             home
                 .background(JazTheme.bg)
                 .navigationDestination(for: NavigationStore.Route.self) { route in
@@ -89,27 +98,14 @@ struct AppShellView: View {
                         .background(JazTheme.bg)
                 }
         }
-        .onAppear {
-            compactPath = navigation.path
-        }
-        .onChange(of: navigation.path) { _, path in
-            if compactPath != path {
-                compactPath = path
-            }
-        }
-        .onChange(of: compactPath) { _, path in
-            if navigation.path != path {
-                navigation.route = path.last
-            }
-        }
     }
 
-    /// The sidebar's pages above the root: the Apps library while it is open.
-    private var sidebarPath: Binding<[NavigationStore.Route]> {
+    /// The Apps library, while open, as the one page above the sidebar's root.
+    private var sidebarPages: Binding<[NavigationStore.Route]> {
         Binding {
             navigation.path.first == .appLibrary ? [.appLibrary] : []
-        } set: { path in
-            if path.isEmpty, navigation.path.first == .appLibrary {
+        } set: { pages in
+            if pages.isEmpty, navigation.path.first == .appLibrary {
                 navigation.route = nil
             }
         }
@@ -138,11 +134,7 @@ struct AppShellView: View {
         case let .session(id):
             ChatView(sessionID: id)
         case .appLibrary:
-            if horizontalSizeClass == .compact {
-                AppLibraryView()
-            } else {
-                AppSelectionPlaceholder()
-            }
+            AppLibraryView()
         case let .publishedApp(id):
             PublishedAppView(appID: id)
         case let .app(serverID, tool):
@@ -161,18 +153,30 @@ struct AppShellView: View {
     }
 }
 
-/// The detail pane beside the Apps library with no app open yet.
-private struct AppSelectionPlaceholder: View {
+/// A detail pane with nothing open, naming what the sidebar offers.
+private struct SelectionNotice<Extra: View>: View {
+    var icon: Image
+    var title: String
+    @ViewBuilder var extra: Extra
+
     var body: some View {
         VStack(spacing: 14) {
-            Image(systemName: "square.grid.2x2")
+            icon
                 .font(.jazSystem(28, weight: .medium))
                 .foregroundStyle(JazTheme.ink3)
-            Text("Select an app")
+            Text(title)
                 .font(JazFont.ui(16, weight: .semibold))
                 .foregroundStyle(JazTheme.ink)
+            extra
         }
+        .padding(28)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+extension SelectionNotice where Extra == EmptyView {
+    init(icon: Image, title: String) {
+        self.init(icon: icon, title: title) { EmptyView() }
     }
 }
 
@@ -187,27 +191,14 @@ private struct EmptySelectionView: View {
     var body: some View {
         switch home {
         case .bots:
-            VStack(spacing: 14) {
-                Image(uiImage: BotsGlyph.image)
-                    .foregroundStyle(JazTheme.ink3)
-                Text("Select a bot")
-                    .font(JazFont.ui(16, weight: .semibold))
-                    .foregroundStyle(JazTheme.ink)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            SelectionNotice(icon: Image(uiImage: BotsGlyph.image), title: "Select a bot")
         case .chats:
             threads
         }
     }
 
     private var threads: some View {
-        VStack(spacing: 14) {
-            Image(systemName: "bubble.left.and.text.bubble.right")
-                .font(.jazSystem(28, weight: .medium))
-                .foregroundStyle(JazTheme.ink3)
-            Text("Select a thread")
-                .font(JazFont.ui(16, weight: .semibold))
-                .foregroundStyle(JazTheme.ink)
+        SelectionNotice(icon: Image(systemName: "bubble.left.and.text.bubble.right"), title: "Select a thread") {
             Text(connection.canWriteWorkspace
                  ? "Open an existing conversation or start a new one."
                  : "Open an existing conversation.")
@@ -228,7 +219,5 @@ private struct EmptySelectionView: View {
                 .padding(.top, 4)
             }
         }
-        .padding(28)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
