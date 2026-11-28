@@ -193,7 +193,7 @@ struct TranscriptScrollContainer<Content: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var phase: ScrollPhase = .idle
     @State private var atBottom = true
-    @State private var settleGlide = TranscriptSettleGlide()
+    @State private var surface = TranscriptScrollSurface()
     @State private var settledLeadingID: String?
 
     init(
@@ -219,7 +219,21 @@ struct TranscriptScrollContainer<Content: View>: View {
     var body: some View {
         ScrollView {
             content
-                .background(TranscriptSettleAnchor(glide: settleGlide))
+                .background(TranscriptAppearance(
+                    surface: surface,
+                    appearing: {
+                        if sizeChangeAnchor == .bottom {
+                            position.scrollTo(edge: .bottom)
+                        }
+                    },
+                    appeared: {
+                        // The navigation transition can reapply an offset from
+                        // before the final safe area reached the scroll view.
+                        if sizeChangeAnchor == .bottom, phase == .idle {
+                            surface.pinToBottom()
+                        }
+                    }
+                ))
         }
         // The transcript scrolls on behind the composer dock below it, so it
         // shows around and through the dock instead of ending at a blank strip.
@@ -228,11 +242,6 @@ struct TranscriptScrollContainer<Content: View>: View {
         .defaultScrollAnchor(.bottom, for: .initialOffset)
         .defaultScrollAnchor(sizeChangeAnchor, for: .sizeChanges)
         .defaultScrollAnchor(.top, for: .alignment)
-        .background(TranscriptAppearance {
-            if sizeChangeAnchor != nil {
-                position.scrollTo(edge: .bottom)
-            }
-        })
         .scrollDismissesKeyboard(.interactively)
         .contentShape(Rectangle())
         .simultaneousGesture(
@@ -294,7 +303,7 @@ struct TranscriptScrollContainer<Content: View>: View {
     /// its previous place for that frame, then let it glide into position.
     private func settle(_ shift: CGFloat?) {
         guard let shift, !reduceMotion else { return }
-        settleGlide.start(from: shift)
+        surface.glide(from: shift)
     }
 }
 
@@ -331,18 +340,30 @@ struct TranscriptScrollToBottomButton: View {
 /// Glides the transcript into place on the render server. A streamed answer
 /// grows several times a second; offsetting the content in SwiftUI moved
 /// every text view in the transcript on every frame of each glide.
-final class TranscriptSettleGlide {
+private final class TranscriptScrollSurface {
     /// A view inside the transcript's scroll view.
     fileprivate weak var anchor: UIView?
 
-    /// Draws the content `shift` points lower than it now sits and lets it
-    /// rise into place. Glides still under way carry on beneath a new one.
-    func start(from shift: CGFloat) {
+    private var scrollView: UIScrollView? {
         var ancestor = anchor?.superview
         while let view = ancestor, !(view is UIScrollView) {
             ancestor = view.superview
         }
-        guard let scrollView = ancestor else { return }
+        return ancestor as? UIScrollView
+    }
+
+    func pinToBottom() {
+        guard let scrollView else { return }
+        let insets = scrollView.adjustedContentInset
+        let bottom = max(-insets.top, scrollView.contentSize.height + insets.bottom - scrollView.bounds.height)
+        guard abs(scrollView.contentOffset.y - bottom) > transcriptBottomEdgeTolerance else { return }
+        scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: bottom), animated: false)
+    }
+
+    /// Draws the content `shift` points lower than it now sits and lets it
+    /// rise into place. Glides still under way carry on beneath a new one.
+    func glide(from shift: CGFloat) {
+        guard let scrollView else { return }
         let glide = CASpringAnimation(perceptualDuration: settleDuration, bounce: settleBounce)
         glide.keyPath = "bounds.origin.y"
         glide.isAdditive = true
@@ -353,47 +374,44 @@ final class TranscriptSettleGlide {
     }
 }
 
-/// Marks the transcript's scroll view for its glide.
-private struct TranscriptSettleAnchor: UIViewRepresentable {
-    var glide: TranscriptSettleGlide
-
-    func makeUIView(context: Context) -> UIView {
-        let view = UIView()
-        view.isUserInteractionEnabled = false
-        glide.anchor = view
-        return view
-    }
-
-    func updateUIView(_ view: UIView, context: Context) {}
-}
-
+/// Reports the first presentation and locates the native scroll view.
 private struct TranscriptAppearance: UIViewControllerRepresentable {
-    var onFirstAppearance: () -> Void
+    let surface: TranscriptScrollSurface
+    let appearing: () -> Void
+    let appeared: () -> Void
 
     func makeUIViewController(context: Context) -> Controller {
         let controller = Controller()
         controller.view.isUserInteractionEnabled = false
-        controller.onFirstAppearance = onFirstAppearance
+        surface.anchor = controller.view
+        controller.appearing = appearing
+        controller.appeared = appeared
         return controller
     }
 
     func updateUIViewController(_ controller: Controller, context: Context) {
-        controller.onFirstAppearance = onFirstAppearance
+        controller.appearing = appearing
+        controller.appeared = appeared
     }
 
     final class Controller: UIViewController {
-        var onFirstAppearance: () -> Void = {}
-        private var hasAppeared = false
+        var appearing: () -> Void = {}
+        var appeared: () -> Void = {}
+        private var hasPresented = false
 
         // The safe area is available during this callback, before the push
         // displays the transcript at its initial offset.
         override func viewIsAppearing(_ animated: Bool) {
             super.viewIsAppearing(animated)
-            guard !hasAppeared else {
-                return
-            }
-            hasAppeared = true
-            onFirstAppearance()
+            guard !hasPresented else { return }
+            appearing()
+        }
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            guard !hasPresented else { return }
+            hasPresented = true
+            appeared()
         }
     }
 }

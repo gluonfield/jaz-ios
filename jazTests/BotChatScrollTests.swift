@@ -29,6 +29,7 @@ final class BotChatScrollTests: XCTestCase {
     private var historyFails = false
     /// The latest page holds only private work, as older backends return.
     private var latestPageIsPrivate = false
+    private var heldImage: CheckedContinuation<Void, Never>?
 
     override func setUp() async throws {
         let configuration = URLSessionConfiguration.ephemeral
@@ -71,6 +72,14 @@ final class BotChatScrollTests: XCTestCase {
             case "/v1/sessions/\(botChatID)/file":
                 let path = URLComponents(url: try XCTUnwrap(request.url), resolvingAgainstBaseURL: false)?
                     .queryItems?.first { $0.name == "path" }?.value
+                if path == "/workspace/late-inline.png" {
+                    await withCheckedContinuation { heldImage = $0 }
+                    let image = UIGraphicsImageRenderer(size: CGSize(width: 180, height: 300)).pngData { context in
+                        UIColor.orange.setFill()
+                        context.fill(CGRect(x: 0, y: 0, width: 180, height: 300))
+                    }
+                    return (200, image)
+                }
                 XCTAssertEqual(path, "/workspace/inspection.md")
                 let content = "## Details\n\nThe inspection record is ready."
                 let file = SessionFileRead(path: try XCTUnwrap(path), content: content, size: content.utf8.count)
@@ -99,6 +108,9 @@ final class BotChatScrollTests: XCTestCase {
         }
         heldSends = []
         releaseHistory()
+        heldImage?.resume()
+        heldImage = nil
+        TranscriptImageStore.shared.forgetSessionFiles(sessionID: botChatID)
         streams?.clear()
         window?.isHidden = true
         window?.rootViewController = nil
@@ -414,6 +426,86 @@ final class BotChatScrollTests: XCTestCase {
         XCTAssertTrue(historyRequests.isEmpty, "A visible bot post is already a conversation")
     }
 
+    func testColdChatFollowsTheBottomWhenAnInlineImageMakesTheHistoryOverflow() async throws {
+        isGroup = true
+        replyTexts = [
+            String(repeating: "The history is ready.\n\n", count: 10),
+            "![Late image](/workspace/late-inline.png)\n\nEnd of the latest reply.",
+        ]
+        holdsHistory = true
+        let (window, host) = try await show(NavigationStack {
+            BotChatView(botID: botChatID)
+        })
+        let loading = await layoutSettles(host.view) { window.showsOpeningOutline }
+        XCTAssertTrue(loading)
+        holdsHistory = false
+        releaseHistory()
+
+        let waitingForImage = await layoutSettles(host.view) {
+            self.heldImage != nil && window.showsBotPost("End of the latest reply.")
+        }
+        XCTAssertTrue(waitingForImage)
+        let scroll = try XCTUnwrap(host.view.transcriptScrollView)
+        let placeholderHeight = scroll.contentSize.height
+        XCTAssertLessThan(placeholderHeight, scroll.visibleHeight, scroll.geometryDescription)
+        let image = try XCTUnwrap(heldImage)
+        heldImage = nil
+        image.resume()
+
+        let resized = await layoutSettles(host.view) {
+            scroll.contentSize.height > scroll.visibleHeight && scroll.contentSize.height > placeholderHeight + 80
+        }
+        XCTAssertTrue(resized, scroll.geometryDescription)
+        XCTAssertGreaterThan(scroll.contentSize.height, placeholderHeight + 80)
+        XCTAssertTrue(scroll.isAtBottom, scroll.geometryDescription)
+        let latest = try XCTUnwrap(window.descendants(of: UITextView.self).first {
+            $0.attributedText.string == "End of the latest reply."
+        })
+        let gap = scroll.visibleBottom(in: window) - latest.frame(in: window).maxY
+        XCTAssertTrue((0...48).contains(gap), "The end of the reply should be above the composer: \(gap)")
+        XCTAssertTrue(historyRequests.isEmpty)
+    }
+
+    func testWarmChatRecoversFromAReplayedOffsetDuringThePush() async throws {
+        try await verifyWarmChatRecoversFromAReplayedOffset()
+    }
+
+    func testWarmGroupChatRecoversFromAReplayedOffsetDuringThePush() async throws {
+        isGroup = true
+        try await verifyWarmChatRecoversFromAReplayedOffset()
+    }
+
+    private func verifyWarmChatRecoversFromAReplayedOffset() async throws {
+        paged = true
+        await sessions.loadThread(id: botChatID)
+        let stack = BotChatStack()
+        let (_, host) = try await show(BotChatStackView(stack: stack))
+        _ = await layoutSettles(host.view) { true }
+        stack.path = [botChatID]
+        let start = ContinuousClock.now
+        var replayed = false
+        while start.duration(to: .now) < .seconds(2) {
+            try await Task.sleep(for: .milliseconds(8))
+            guard let scroll = host.view.transcriptScrollView,
+                  let duration = scroll.animatedTransitionDuration,
+                  scroll.isAtBottom,
+                  scroll.bottomOffset > 150,
+                  start.duration(to: .now) >= .seconds(duration * 0.75)
+            else { continue }
+            // Simulate the offset from the layout before the navigation and
+            // home-indicator insets being replayed during the transition.
+            scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: scroll.bottomOffset - 150), animated: false)
+            replayed = true
+            break
+        }
+        XCTAssertTrue(replayed, "Cached history should reach the bottom during the push")
+        let opened = await layoutSettles(host.view) {
+            host.view.transcriptScrollView?.isAtBottom == true
+        }
+        XCTAssertTrue(opened, host.view.transcriptScrollView?.geometryDescription ?? "no transcript")
+        XCTAssertTrue(historyRequests.isEmpty)
+    }
+
     func testShortRecentWindowSitsAboveTheComposerWhenOlderHistoryExists() async throws {
         paged = true
         botChatEvents = 79
@@ -544,9 +636,10 @@ final class BotChatScrollTests: XCTestCase {
         holdsHistory = false
         releaseHistory()
         let opened = await layoutSettles(host.view) {
-            !window.showsOpeningOutline && window.showsBotPost("Update 80.")
+            !window.showsOpeningOutline && window.showsBotPost("Update 80.") &&
+                host.view.transcriptScrollView?.isAtBottom == true
         }
-        XCTAssertTrue(opened, "The earlier page's messages must replace the outline")
+        XCTAssertTrue(opened, "The earlier page's messages must replace the outline at the bottom")
     }
 
     func testAChatThatFailsToLoadDropsTheOpeningOutline() async throws {
@@ -747,6 +840,14 @@ private func botChatHistory(count: Int, before: Int? = nil, pageSize: Int? = nil
 }
 
 private extension UIView {
+    var animatedTransitionDuration: TimeInterval? {
+        sequence(first: self as UIResponder, next: \.next)
+            .lazy
+            .compactMap { ($0 as? UIViewController)?.transitionCoordinator }
+            .first(where: \.isAnimated)?
+            .transitionDuration
+    }
+
     var transcriptScrollView: UIScrollView? {
         descendants(of: UIScrollView.self).first { !($0 is UITextView) }
     }

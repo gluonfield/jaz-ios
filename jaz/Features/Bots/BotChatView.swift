@@ -86,9 +86,6 @@ struct BotChatView: View {
         .task(id: botID) {
             showingDetails = false
             detailsFocusesName = false
-            nearBottom = true
-            scrollPosition = ScrollPosition(idType: String.self)
-            scrollPolicy.reset()
             if navigation.takePendingNaming(for: botID) {
                 openDetails(focusingName: true)
             }
