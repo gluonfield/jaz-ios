@@ -389,6 +389,11 @@ final class CloudWorkspaceTests: XCTestCase {
                 return (201, "application/json", #"""
                 {"id":"spc_2","name":"Product","visibility":"private","created_at":"2026-11-23T10:05:00Z"}
                 """#)
+            case ("GET", "/v1/apps"):
+                XCTAssertEqual(request.url?.query, "kind=board")
+                return (400, "application/json", #"{"error":"kind must be artifact or document"}"#)
+            case ("POST", "/v1/boards"):
+                return (201, "application/json", #"{"id":"brd_3","name":"Iterations","visibility":"private"}"#)
             case ("GET", "/v1/boards"):
                 return (200, "application/json", #"""
                 {"boards":[
@@ -410,6 +415,10 @@ final class CloudWorkspaceTests: XCTestCase {
                       "loop_id": "loop_1",
                       "widget_kind": "loop",
                       "updated_at": "2026-11-23T10:09:00Z"
+                    },
+                    {
+                      "widget_id":"wid_2","app_id":"app_2","loop_id":"loop_2",
+                      "title":"Published legacy tile","current_version":2
                     }
                   ]
                 }
@@ -450,25 +459,30 @@ final class CloudWorkspaceTests: XCTestCase {
         let createdSpace = try await repo.createSpace(name: "Product", visibility: "private")
         XCTAssertEqual(createdSpace.id, "spc_2")
 
+        let createdBoard = try await repo.createBoard(name: "Iterations")
+        XCTAssertEqual(createdBoard.title, "Iterations")
+        XCTAssertTrue(createdBoard.isBoard)
+
         let boards = try await repo.listBoards()
         XCTAssertEqual(boards.count, 2)
         XCTAssertTrue(boards[0].isPersonal)
         XCTAssertFalse(boards[1].isPersonal)
 
         let detail = try await repo.boardDetail(id: "brd_1")
-        XCTAssertEqual(detail.board.name, "My Focus")
-        XCTAssertEqual(detail.items.count, 1)
-        XCTAssertEqual(detail.items.first?.widgetID, "wid_1")
+        XCTAssertEqual(detail.app.title, "My Focus")
+        XCTAssertEqual(detail.layout.tiles.map(\.contentSource), [
+            .legacyWidget(id: "wid_1", version: 3), .app(id: "app_2", version: 2)
+        ])
 
-        let item = try XCTUnwrap(detail.items.first)
-        XCTAssertTrue(item.isRoutine)
+        let item = try XCTUnwrap(detail.layout.tiles.first)
+        XCTAssertEqual(item.loopID, "loop_1")
         let source = try XCTUnwrap(item.contentSource)
         let content = try await repo.boardTileContent(source)
         XCTAssertEqual(content, .html("<div>All checks green</div>"))
         XCTAssertEqual(widgetTicketsSeen, ["stale-ticket", "fresh-ticket"])
     }
 
-    func testCloudBoardLoadsPublishedRoutineAndStandaloneAppsThroughTheirTickets() async throws {
+    func testCompositeBoardListCreateAndPublishedTilesUseApps() async throws {
         let baseURL = freshTarget()
         var issuedTickets: [String] = []
         CloudWorkspaceURLProtocol.handler = { request in
@@ -477,14 +491,27 @@ final class CloudWorkspaceTests: XCTestCase {
             switch (request.httpMethod ?? "GET", url.path) {
             case ("GET", "/v1/auth/me"):
                 return (200, "application/json", #"{"user_id":"usr_1","org_id":"org_1","org_name":"Workspace","email":"member@example.invalid"}"#)
-            case ("GET", "/v1/boards/brd_1"):
+            case ("GET", "/v1/apps"):
+                XCTAssertEqual(query, [URLQueryItem(name: "kind", value: "board")])
+                return (200, "application/json", #"{"apps":[{"id":"brd_1","title":"Builds","kind":"board","visibility":"private","is_owner":true}]}"#)
+            case ("POST", "/v1/apps"):
+                let input = try JSONDecoder().decode([String: String].self, from: request.bodyData())
+                XCTAssertEqual(input, ["kind":"board", "title":"Releases", "visibility":"team"])
+                return (201, "application/json", #"{"app":{"id":"brd_2","title":"Releases","kind":"board","visibility":"team","can_edit":true}}"#)
+            case ("GET", "/v1/apps/brd_1"):
+                return (200, "application/json", #"{"app":{"id":"brd_1","title":"Builds and checks","kind":"board","visibility":"private"}}"#)
+            case ("GET", "/v1/apps/brd_1/board"):
                 return (200, "application/json", #"""
                 {
-                  "board":{"id":"brd_1","name":"Builds","visibility":"private"},
-                  "items":[
-                    {"widget_id":"wid_1","loop_id":"loop_1","app_id":"app_1","title":"Build Status","current_version":3},
-                    {"widget_id":"wid_2","app_id":"app_2","widget_kind":"loop","title":"Notes","current_version":2},
-                    {"widget_id":"wid_3","loop_id":"loop_3","app_id":null,"title":"Pending","current_version":0}
+                  "font_scale":1.2,"grid_cols":6,"row_height":120,
+                  "tiles":[
+                    {"app":{"id":"app_1","kind":"artifact","loop_id":"loop_1","title":"Build Status","current_version":3},
+                     "widget_id":"wid_old",
+                     "loop":{"id":"loop_1","name":"Build loop","status":"active","last_run_status":"running"},
+                     "x":1,"y":2,"w":3,"h":4},
+                    {"app":{"id":"app_2","kind":"document","title":"Notes","current_version":2}},
+                    {"app":{"id":"app_3","kind":"artifact","loop_id":"loop_3","title":"Pending","current_version":0},
+                     "last_error":"Previous run failed"}
                   ]
                 }
                 """#)
@@ -512,11 +539,27 @@ final class CloudWorkspaceTests: XCTestCase {
         }
 
         let workspace = await connectedWorkspace(at: baseURL)
+        await workspace.refreshBoards()
+        XCTAssertEqual(workspace.boards.map(\.title), ["Builds"])
+        XCTAssertTrue(workspace.boards.first?.canEditBoard == true)
+
+        let created = try await workspace.createBoard(name: "Releases", visibility: "team")
+        XCTAssertEqual(created.id, "brd_2")
+        XCTAssertTrue(created.canEditBoard)
+
         await workspace.loadBoard(id: "brd_1")
         await workspace.loadBoard(id: "brd_1", force: true)
 
-        let items = try XCTUnwrap(workspace.boardDetails["brd_1"]?.items)
-        XCTAssertEqual(items.map(\.isRoutine), [true, false, true])
+        let detail = try XCTUnwrap(workspace.boardDetails["brd_1"])
+        XCTAssertEqual(detail.app.title, "Builds and checks")
+        XCTAssertFalse(detail.app.canEditBoard)
+        XCTAssertEqual(workspace.boards.map(\.title), ["Releases", "Builds and checks"])
+        XCTAssertEqual(detail.layout.fontScale, 1.2)
+        XCTAssertEqual(detail.layout.tiles.map(\.id), ["app_1", "app_2", "app_3"])
+        XCTAssertEqual(detail.layout.tiles.map(\.loopID), ["loop_1", nil, "loop_3"])
+        XCTAssertEqual(detail.layout.tiles.first?.x, 1)
+        XCTAssertTrue(detail.layout.tiles[0].isRunning)
+        XCTAssertTrue(detail.layout.tiles[2].hasFailed)
         XCTAssertEqual(workspace.tiles, [
             .app(id: "app_1", version: 3): .loaded(.html("<div>Builds green</div>")),
             .app(id: "app_2", version: 2): .loaded(.markdown("# Notes"))
@@ -533,6 +576,8 @@ final class CloudWorkspaceTests: XCTestCase {
             switch path {
             case "/v1/auth/me":
                 return (200, "application/json", #"{"user_id":"usr_1","org_id":"org_1","org_name":"Workspace","email":"member@example.invalid"}"#)
+            case "/v1/apps/brd_1", "/v1/apps/brd_1/board":
+                return (404, "application/json", #"{"error":"not found"}"#)
             case "/v1/boards/brd_1":
                 return (200, "application/json", #"""
                 {
@@ -573,7 +618,8 @@ final class CloudWorkspaceTests: XCTestCase {
               {"id":"app_1","title":"Legacy"},
               {"id":"app_2","title":"Routine","loop_id":"loop_2"},
               {"id":"app_3","title":"Standalone","loop_id":""},
-              {"id":"app_4","title":"Former routine","loop_id":null}
+              {"id":"app_4","title":"Former routine","loop_id":null},
+              {"id":"board_1","title":"Board","kind":"board"}
             ]}
             """#)
         }
@@ -584,6 +630,39 @@ final class CloudWorkspaceTests: XCTestCase {
         XCTAssertEqual(list.standaloneApps.map(\.id), ["app_1", "app_3", "app_4"])
         XCTAssertEqual(list.routineApps.map(\.id), ["app_2"])
         XCTAssertEqual(list.routineApps.first?.loopID, "loop_2")
+        XCTAssertEqual(list.boards.map(\.id), ["board_1"])
+    }
+
+    func testCompositeBoardErrorsDoNotSwitchToLegacyWrites() async throws {
+        let baseURL = freshTarget()
+        CloudWorkspaceURLProtocol.handler = { request in
+            switch (request.httpMethod ?? "GET", request.url?.path) {
+            case ("GET", "/v1/apps"):
+                return (200, "application/json", #"{"apps":[]}"#)
+            case ("POST", "/v1/apps"):
+                return (503, "application/json", #"{"error":"Backend unavailable"}"#)
+            case ("GET", "/v1/apps/brd_1"), ("GET", "/v1/apps/brd_1/board"):
+                return (403, "application/json", #"{"error":"forbidden"}"#)
+            default:
+                XCTFail("Unexpected fallback to \(request.url?.path ?? "unknown")")
+                throw URLError(.badURL)
+            }
+        }
+        let repo = CloudSessionRepository(client: APIClient(baseURL: baseURL, token: "cloud-jwt", session: session))
+
+        do {
+            _ = try await repo.createBoard(name: "Releases")
+            XCTFail("Expected the create error")
+        } catch let error as APIError {
+            XCTAssertEqual(error, .http(status: 503, message: "Backend unavailable"))
+        }
+
+        do {
+            _ = try await repo.boardDetail(id: "brd_1")
+            XCTFail("Expected the forbidden response")
+        } catch let error as APIError {
+            XCTAssertEqual(error, .http(status: 403, message: "forbidden"))
+        }
     }
 
     func testCloudBotsFilesAndIntervalLoopsDecodeResiliently() async throws {

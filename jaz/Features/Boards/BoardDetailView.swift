@@ -6,15 +6,15 @@ struct BoardDetailView: View {
 
     let boardID: String
 
-    private var detail: CloudBoardDetail? {
+    private var detail: CloudBoardView? {
         cloudWorkspace.boardDetails[boardID]
     }
 
     private var canEditBoard: Bool {
-        connection.canWriteWorkspace && (detail?.board.canEdit ?? true)
+        connection.canWriteWorkspace && detail?.app.canEditBoard == true
     }
 
-    private var fallbackBoard: CloudBoard? {
+    private var fallbackBoard: CloudApp? {
         cloudWorkspace.boards.first { $0.id == boardID }
     }
 
@@ -29,7 +29,7 @@ struct BoardDetailView: View {
     var body: some View {
         content
             .background(JazTheme.bg.ignoresSafeArea())
-            .navigationTitle(detail?.board.name ?? fallbackBoard?.name ?? "Board")
+            .navigationTitle(detail?.app.title ?? fallbackBoard?.title ?? "Board")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -74,16 +74,16 @@ struct BoardDetailView: View {
             .padding(24)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if let detail {
-            if detail.items.isEmpty {
+            if detail.layout.tiles.isEmpty {
                 ScrollView {
                     VStack(spacing: 10) {
                         Image(systemName: "square.grid.2x2")
                             .font(.jazSystem(26, weight: .medium))
                             .foregroundStyle(JazTheme.ink3)
-                        Text("No widgets yet")
+                        Text("No tiles yet")
                             .font(JazFont.ui(15, weight: .semibold))
                             .foregroundStyle(JazTheme.ink)
-                        Text("Widgets pinned from Cloud loops and agents appear here.")
+                        Text("Apps and routine tiles pinned to this board appear here.")
                             .font(JazFont.ui(13))
                             .foregroundStyle(JazTheme.ink3)
                             .multilineTextAlignment(.center)
@@ -98,8 +98,8 @@ struct BoardDetailView: View {
             } else {
                 ScrollView {
                     LazyVStack(spacing: 14) {
-                        ForEach(detail.items) { item in
-                            BoardWidgetCard(boardID: boardID, item: item, canRunLoop: canEditBoard)
+                        ForEach(detail.layout.tiles) { item in
+                            BoardTileCard(boardID: boardID, item: item, canRunLoop: canEditBoard)
                         }
                     }
                     .padding(.horizontal, 14)
@@ -117,20 +117,20 @@ struct BoardDetailView: View {
     }
 }
 
-private struct BoardWidgetCard: View {
+private struct BoardTileCard: View {
     @Environment(CloudWorkspaceStore.self) private var cloudWorkspace
     @Environment(ToastStore.self) private var toasts
 
     let boardID: String
-    let item: CloudBoardItem
+    let item: CloudBoardTile
     var canRunLoop = true
 
     @State private var widgetHeight: CGFloat = 220
     @State private var renderError: String?
 
     private var isRunningLoop: Bool {
-        guard item.isRoutine else { return false }
-        return item.isRunning || cloudWorkspace.runningLoopIDs.contains(item.loopID)
+        guard let loopID = item.loopID else { return false }
+        return item.isRunning || cloudWorkspace.runningLoopIDs.contains(loopID)
     }
 
     private var statusColor: Color {
@@ -165,7 +165,7 @@ private struct BoardWidgetCard: View {
                 .frame(width: 8, height: 8)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(item.title)
+                Text(item.app.title)
                     .font(JazFont.ui(14, weight: .semibold))
                     .foregroundStyle(JazTheme.ink)
                     .lineLimit(1)
@@ -177,10 +177,10 @@ private struct BoardWidgetCard: View {
 
             Spacer(minLength: 8)
 
-            if canRunLoop, item.isRoutine {
+            if canRunLoop, let loopID = item.loopID {
                 Button {
                     Task {
-                        if let error = await cloudWorkspace.runWidgetLoop(loopID: item.loopID, boardID: boardID) {
+                        if let error = await cloudWorkspace.runWidgetLoop(loopID: loopID, boardID: boardID) {
                             toasts.show(error, style: .danger)
                         } else {
                             toasts.show("Widget run queued")
@@ -196,7 +196,7 @@ private struct BoardWidgetCard: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(isRunningLoop)
-                .accessibilityLabel("Run \(item.title)")
+                .accessibilityLabel("Run \(item.app.title)")
             }
         }
         .padding(.horizontal, 14)
@@ -225,7 +225,7 @@ private struct BoardWidgetCard: View {
             if let source = item.contentSource {
                 tileContent(source)
             } else {
-                Text(item.isRoutine ? "Waiting for first run." : "Not published yet.")
+                Text(item.loopID != nil ? "Waiting for first run." : "Not published yet.")
                     .font(JazFont.ui(13))
                     .foregroundStyle(JazTheme.ink3)
                     .frame(maxWidth: .infinity, minHeight: 96)
@@ -235,7 +235,7 @@ private struct BoardWidgetCard: View {
     }
 
     @ViewBuilder
-    private func tileContent(_ source: CloudBoardItem.ContentSource) -> some View {
+    private func tileContent(_ source: CloudBoardTile.ContentSource) -> some View {
         switch cloudWorkspace.tiles[source] {
         case let .loaded(.html(html)):
             VStack(alignment: .leading, spacing: 0) {
@@ -289,7 +289,7 @@ private struct BoardWidgetCard: View {
             return "Not rendered yet"
         }
         var parts = ["v\(item.currentVersion)"]
-        let relative = RelativeTime.string(from: item.widgetUpdatedAt ?? item.loopLastRunAt)
+        let relative = RelativeTime.string(from: item.app.updatedAt ?? item.loop?.lastRunAt)
         if !relative.isEmpty {
             parts.append(relative)
         }

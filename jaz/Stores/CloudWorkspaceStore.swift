@@ -26,10 +26,10 @@ final class CloudWorkspaceStore {
     @Observable
     fileprivate final class BoardContent {
         let repository: any CloudWorkspaceRepository
-        var details: [String: CloudBoardDetail] = [:]
+        var details: [String: CloudBoardView] = [:]
         var errors: [String: String] = [:]
-        var loads: [String: Task<CloudBoardDetail, Error>] = [:]
-        var tiles: [CloudBoardItem.ContentSource: TileState] = [:]
+        var loads: [String: Task<CloudBoardView, Error>] = [:]
+        var tiles: [CloudBoardTile.ContentSource: TileState] = [:]
 
         init(repository: any CloudWorkspaceRepository) {
             self.repository = repository
@@ -54,9 +54,9 @@ final class CloudWorkspaceStore {
     }
 
     private(set) var spaces: [CloudSpace] = []
-    private(set) var boards: [CloudBoard] = []
-    var boardDetails: [String: CloudBoardDetail] { currentBoardContent?.details ?? [:] }
-    var tiles: [CloudBoardItem.ContentSource: TileState] { currentBoardContent?.tiles ?? [:] }
+    private(set) var boards: [CloudApp] = []
+    var boardDetails: [String: CloudBoardView] { currentBoardContent?.details ?? [:] }
+    var tiles: [CloudBoardTile.ContentSource: TileState] { currentBoardContent?.tiles ?? [:] }
 
     private(set) var isLoadingSpaces = false
     private(set) var isLoadingBoards = false
@@ -133,22 +133,23 @@ final class CloudWorkspaceStore {
         defer { isLoadingBoards = false }
         do {
             let loaded = try await repo.listBoards()
-            guard connection.cloudRepository?.baseURL == repo.baseURL else { return }
+            guard connection.cloudRepository === repo else { return }
             boards = loaded
         } catch {
-            guard connection.cloudRepository?.baseURL == repo.baseURL else { return }
+            guard connection.cloudRepository === repo else { return }
             boardsError = error.localizedDescription
         }
     }
 
     @discardableResult
-    func createBoard(name: String, visibility: String = "private") async throws -> CloudBoard {
+    func createBoard(name: String, visibility: String = "private") async throws -> CloudApp {
         guard connection.canWriteWorkspace else {
             throw ConnectionStore.viewerReadOnlyError
         }
         guard let repo = connection.cloudRepository else { throw APIError.missingRepository }
         let trimmed = name.trimmed
         let created = try await repo.createBoard(name: trimmed, visibility: visibility)
+        guard connection.cloudRepository === repo else { throw CancellationError() }
         if let index = boards.firstIndex(where: { $0.id == created.id }) {
             boards[index] = created
         } else {
@@ -186,11 +187,11 @@ final class CloudWorkspaceStore {
             let detail = try await request.value
             guard currentBoardContent === content, content.loads[id] == request else { return }
             content.details[id] = detail
-            if let index = boards.firstIndex(where: { $0.id == detail.board.id }) {
-                boards[index] = detail.board
+            if let index = boards.firstIndex(where: { $0.id == detail.app.id }) {
+                boards[index] = detail.app
             }
             await withTaskGroup(of: Void.self) { group in
-                for source in detail.items.compactMap(\.contentSource) {
+                for source in detail.layout.tiles.compactMap(\.contentSource) {
                     group.addTask { @MainActor in
                         guard self.currentBoardContent === content, content.loads[id] == request else { return }
                         await self.loadTileContent(source)
@@ -203,7 +204,7 @@ final class CloudWorkspaceStore {
         }
     }
 
-    func loadTileContent(_ source: CloudBoardItem.ContentSource) async {
+    func loadTileContent(_ source: CloudBoardTile.ContentSource) async {
         guard let content = currentBoardContent else { return }
         let request: Task<CloudBoardTileContent, Error>
         switch content.tiles[source] {

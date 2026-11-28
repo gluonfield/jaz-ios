@@ -69,7 +69,7 @@ final class ConnectionStore {
     }
 
     var supportsBoards: Bool {
-        isCloud && (capabilities?.boards ?? true)
+        isCloud && (capabilities?.apps == true || capabilities?.boards != false)
     }
 
     var supportsSpaces: Bool {

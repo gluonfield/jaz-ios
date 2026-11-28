@@ -755,6 +755,9 @@ final class ConnectionStoreTests: XCTestCase {
                 if host == URL(string: localMac)?.host {
                     return (200, #"{"ok":true,"mode":"local","auth":"bearer"}"#)
                 }
+                if host == URL(string: casCloud)?.host {
+                    return (200, #"{"ok":true,"mode":"cloud","auth":"oidc","capabilities":{"apps":true,"boards":false}}"#)
+                }
                 return (200, #"{"ok":true,"mode":"cloud","auth":"oidc","capabilities":{"spaces":true,"boards":true}}"#)
             case "/v1/auth/me":
                 if host == URL(string: casCloud)?.host {
@@ -792,6 +795,7 @@ final class ConnectionStoreTests: XCTestCase {
         let stagingError = await store.connect(rawURL: staging, label: "Staging Cloud")
         XCTAssertNil(stagingError)
         XCTAssertTrue(store.isCloud)
+        XCTAssertTrue(store.supportsBoards)
         XCTAssertTrue(store.repository is CloudSessionRepository)
         XCTAssertEqual(store.workspaceDisplayName, "Staging Org")
         XCTAssertEqual(settings.token(for: staging), "staging-jwt")
@@ -805,6 +809,7 @@ final class ConnectionStoreTests: XCTestCase {
         XCTAssertEqual(settings.token(for: staging), "")
         XCTAssertEqual(settings.token(for: casCloud), "cas-jwt")
         XCTAssertEqual(store.workspaceDisplayName, "CAS Cloud Org")
+        XCTAssertTrue(store.supportsBoards)
         XCTAssertEqual(store.cloudProfile?.email, "user@cas.invalid")
 
         // Connecting a Local Mac server preserves the single Cloud workspace alongside it.

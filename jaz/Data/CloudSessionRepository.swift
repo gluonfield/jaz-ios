@@ -6,24 +6,29 @@ import os
 protocol CloudWorkspaceRepository: SessionRepository {
     func listSpaces() async throws -> [CloudSpace]
     func createSpace(name: String, visibility: String) async throws -> CloudSpace
-    func listBoards() async throws -> [CloudBoard]
-    func boardDetail(id: String) async throws -> CloudBoardDetail
-    func createBoard(name: String, visibility: String) async throws -> CloudBoard
-    func listWidgets() async throws -> [CloudWidget]
+    func listBoards() async throws -> [CloudApp]
+    func boardDetail(id: String) async throws -> CloudBoardView
+    func createBoard(name: String, visibility: String) async throws -> CloudApp
     func listApps() async throws -> CloudAppList
-    func boardTileContent(_ source: CloudBoardItem.ContentSource) async throws -> CloudBoardTileContent
+    func boardTileContent(_ source: CloudBoardTile.ContentSource) async throws -> CloudBoardTileContent
     func steerThread(id: String, text: String, mode: CloudSteerMode) async throws
     func rotateLoopWebhookSecret(id: String) async throws -> CloudLoopWebhookSecret
     func updateResourceTicket(_ ticket: AuthResourceTicket?)
 }
 
 final class CloudSessionRepository: CloudWorkspaceRepository {
+    private enum BoardAPI: Sendable {
+        case apps
+        case legacy
+    }
+
     private struct InFlightTask<Value: Sendable>: Sendable {
         var token: UUID
         var task: Task<Value, Never>
     }
 
     private struct MutableState: Sendable {
+        var boardAPI: BoardAPI?
         var resourceTicket: AuthResourceTicket?
         var profileByModel: [String: String] = [:]
         var latestSeqByThread: [String: Int] = [:]
@@ -394,29 +399,73 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         try await client.post("/v1/spaces", body: CloudCreateSpaceRequest(name: name, visibility: visibility))
     }
 
-    func listBoards() async throws -> [CloudBoard] {
-        let response: CloudBoardsResponse = try await client.get("/v1/boards")
-        return response.boards ?? []
+    func listBoards() async throws -> [CloudApp] {
+        do {
+            let response: CloudAppList = try await client.get("/v1/apps?kind=board")
+            state.withLock { $0.boardAPI = .apps }
+            return response.boards
+        } catch let error as APIError where Self.isLegacyBoardAPI(error) {
+            let response: LegacyCloudBoardsResponse = try await client.get("/v1/boards")
+            state.withLock { $0.boardAPI = .legacy }
+            return (response.boards ?? []).map(\.app)
+        }
     }
 
-    func boardDetail(id: String) async throws -> CloudBoardDetail {
-        try await client.get(Self.pathComponentPath(["v1", "boards", id]))
+    func boardDetail(id: String) async throws -> CloudBoardView {
+        if state.withLock({ $0.boardAPI }) != .legacy {
+            do {
+                async let metadata: CloudAppResponse = client.get(Self.pathComponentPath(["v1", "apps", id]))
+                let layout: CloudBoardLayout = try await client.get(Self.pathComponentPath(["v1", "apps", id, "board"]))
+                let app = try await metadata.app
+                guard app.isBoard else { throw APIError.invalidResponse }
+                return CloudBoardView(app: app, layout: layout)
+            } catch let error as APIError where Self.isLegacyBoardAPI(error) {
+                // Older backends and legacy links use the same fallback here.
+            }
+        }
+        let legacy: LegacyCloudBoardDetail = try await client.get(Self.pathComponentPath(["v1", "boards", id]))
+        return legacy.view
     }
 
-    func createBoard(name: String, visibility: String = "private") async throws -> CloudBoard {
-        try await client.post("/v1/boards", body: CloudCreateBoardRequest(name: name, visibility: visibility))
+    func createBoard(name: String, visibility: String = "private") async throws -> CloudApp {
+        struct AppRequest: Encodable {
+            let kind = "board"
+            var title: String
+            var visibility: String
+        }
+
+        struct LegacyRequest: Encodable {
+            var name: String
+            var visibility: String
+        }
+
+        // Resolve compatibility with a read before choosing a write route.
+        if state.withLock({ $0.boardAPI }) == nil {
+            _ = try await listBoards()
+        }
+        if state.withLock({ $0.boardAPI }) == .legacy {
+            let board: LegacyCloudBoard = try await client.post("/v1/boards", body: LegacyRequest(name: name, visibility: visibility))
+            return board.app
+        }
+        let response: CloudAppResponse = try await client.post("/v1/apps", body: AppRequest(title: name, visibility: visibility))
+        guard response.app.isBoard else { throw APIError.invalidResponse }
+        return response.app
     }
 
-    func listWidgets() async throws -> [CloudWidget] {
-        let response: CloudWidgetsResponse = try await client.get("/v1/widgets")
-        return response.widgets ?? []
+    private static func isLegacyBoardAPI(_ error: APIError) -> Bool {
+        guard case let .http(status, message) = error else { return false }
+        switch status {
+        case 404, 405, 501: return true
+        case 400: return message == "kind must be artifact or document"
+        default: return false
+        }
     }
 
     func listApps() async throws -> CloudAppList {
         try await client.get("/v1/apps")
     }
 
-    func boardTileContent(_ source: CloudBoardItem.ContentSource) async throws -> CloudBoardTileContent {
+    func boardTileContent(_ source: CloudBoardTile.ContentSource) async throws -> CloudBoardTileContent {
         switch source {
         case let .app(id, version):
             return try await appContent(id: id, version: version)

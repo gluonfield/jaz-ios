@@ -7,11 +7,11 @@ struct BoardsView: View {
 
     @State private var showCreateSheet = false
 
-    private var personalBoards: [CloudBoard] {
+    private var personalBoards: [CloudApp] {
         cloudWorkspace.boards.filter(\.isPersonal)
     }
 
-    private var sharedBoards: [CloudBoard] {
+    private var sharedBoards: [CloudApp] {
         cloudWorkspace.boards.filter { !$0.isPersonal }
     }
 
@@ -89,7 +89,7 @@ struct BoardsView: View {
                 Text("No boards yet")
                     .font(JazFont.ui(15, weight: .semibold))
                     .foregroundStyle(JazTheme.ink)
-                Text("Live widgets from your Cloud routines appear on boards.")
+                Text("Pin Apps and routine tiles to a board.")
                     .font(JazFont.ui(13))
                     .foregroundStyle(JazTheme.ink3)
                     .multilineTextAlignment(.center)
@@ -123,7 +123,7 @@ struct BoardsView: View {
         }
     }
 
-    private func boardSection(title: String, boards: [CloudBoard]) -> some View {
+    private func boardSection(title: String, boards: [CloudApp]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(title)
                 .font(.jazSystem(13, weight: .semibold))
@@ -138,7 +138,7 @@ struct BoardsView: View {
         }
     }
 
-    private func boardRow(_ board: CloudBoard) -> some View {
+    private func boardRow(_ board: CloudApp) -> some View {
         let isSelected: Bool = if case let .board(id) = navigation.route { id == board.id } else { false }
         return Button {
             navigation.showBoard(board.id)
@@ -154,7 +154,7 @@ struct BoardsView: View {
                     )
 
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(board.name)
+                    Text(board.title)
                         .font(JazFont.ui(15, weight: .semibold))
                         .foregroundStyle(JazTheme.ink)
                         .lineLimit(1)
@@ -185,15 +185,15 @@ struct BoardsView: View {
         .buttonStyle(PressableButtonStyle())
     }
 
-    private func visibilityIcon(for board: CloudBoard) -> String {
-        switch board.visibility.lowercased() {
+    private func visibilityIcon(for board: CloudApp) -> String {
+        switch board.visibility {
         case "team": "person.2"
-        case "selected": "person.crop.circle.badge.checkmark"
+        case "selected", "space": "person.crop.circle.badge.checkmark"
         default: "lock"
         }
     }
 
-    private func subtitle(for board: CloudBoard) -> String {
+    private func subtitle(for board: CloudApp) -> String {
         var parts = [board.visibilityLabel]
         if !board.isPersonal, let owner = board.ownerDisplayName?.trimmed.nilIfEmpty {
             parts.append(owner)

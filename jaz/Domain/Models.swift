@@ -350,6 +350,7 @@ struct HealthResponse: Decodable, Sendable {
         var sessionFileRead: Bool?
         var spaces: Bool?
         var boards: Bool?
+        var apps: Bool?
         var bots: Bool?
         var loops: Bool?
         var widgets: Bool?
@@ -359,6 +360,7 @@ struct HealthResponse: Decodable, Sendable {
             case sessionFileRead = "session_file_read"
             case spaces
             case boards
+            case apps
             case bots
             case loops
             case widgets
