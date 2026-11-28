@@ -219,7 +219,7 @@ private struct PlaceCard: View {
 
             Spacer(minLength: 0)
 
-            actions
+            openInMaps
                 .padding(.leading, 26)
                 .padding(.top, 4)
         }
@@ -309,7 +309,7 @@ private struct PlaceCard: View {
     }
 
     /// One action, since both apps show the place and offer directions to it.
-    private var actions: some View {
+    private var openInMaps: some View {
         Menu {
             Button("Apple Maps") {
                 place.mapItem.openInMaps()
