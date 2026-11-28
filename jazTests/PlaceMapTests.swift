@@ -119,13 +119,12 @@ final class PlaceMapTests: XCTestCase {
 
     // MARK: Links
 
-    func testDirectionsAndListingLinksMatchDesktop() throws {
+    func testTheGoogleMapsListingLinkMatchesDesktop() throws {
         let caravan = Place(name: "Caravan", latitude: 51.5357, longitude: -0.1253, address: "1 Granary Square, London")
-        XCTAssertEqual(caravan.googleDirectionsURL?.absoluteString, "https://www.google.com/maps/dir/?api=1&destination=Caravan%2C+1+Granary+Square%2C+London")
         XCTAssertEqual(caravan.googleMapsURL?.absoluteString, "https://www.google.com/maps/search/?api=1&query=Caravan%2C+1+Granary+Square%2C+London")
 
         let pinned = Place(name: "Trailhead", latitude: 51, longitude: -0.125)
-        XCTAssertEqual(pinned.googleDirectionsURL?.absoluteString, "https://www.google.com/maps/dir/?api=1&destination=51%2C-0.125", "Without an address the coordinates are the destination")
+        XCTAssertEqual(pinned.googleMapsURL?.absoluteString, "https://www.google.com/maps/search/?api=1&query=51%2C-0.125", "Without an address the coordinates are the place")
 
         let accented = Place(name: "Café & Bar", latitude: 0, longitude: 0, address: "Rue d'Été #2")
         XCTAssertEqual(accented.googleMapsURL?.absoluteString, "https://www.google.com/maps/search/?api=1&query=Caf%C3%A9+%26+Bar%2C+Rue+d%27%C3%89t%C3%A9+%232")
@@ -224,9 +223,9 @@ final class PlaceMapTests: XCTestCase {
 
     // MARK: Transcript
 
-    /// As on desktop, the map stays with the answer and the tool that
-    /// located the places folds into "Worked for".
-    func testAChatShowsTheMapWithTheAnswerOutsideTheWorkFold() async throws {
+    /// The map stays with the answer and the tool that located the places
+    /// folds into "Worked for", along with a map the agent went on to redraw.
+    func testAChatShowsOneMapWithTheAnswerOutsideTheWorkFold() async throws {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [StubBackendURLProtocol.self]
         let transport = URLSession(configuration: configuration)
@@ -254,13 +253,16 @@ final class PlaceMapTests: XCTestCase {
         let sections = TranscriptTurnSections.inactiveSections(for: turn, timeline: timeline)
         let shapes = sections.map { section -> String in
             switch section {
-            case .work: return "work"
+            case let .work(items, _, _): return "work \(items.compactMap(Self.mapTitle))"
             case let .item(.message(message)): return "message \(message.role)"
-            case let .item(.event(event, _)): return event.presentation?.surface.map { _ in "presentation" } ?? "text"
-            case .item: return "other"
+            case let .item(item): return Self.mapTitle(item).map { "map \($0)" } ?? "text"
             }
         }
-        XCTAssertEqual(shapes, ["message user", "work", "presentation", "text"], "One fold for the work, then the map and the answer")
+        XCTAssertEqual(
+            shapes,
+            ["message user", #"work ["Coffee"]"#, "map Coffee near King's Cross", "text"],
+            "One fold for the work and the map it corrected, then the map and the answer"
+        )
 
         for style in [UIUserInterfaceStyle.light, .dark] {
             let shown = try showInWindow(
@@ -270,17 +272,41 @@ final class PlaceMapTests: XCTestCase {
             window = shown.window
             shown.window.overrideUserInterfaceStyle = style
             let drawn = await layoutSettles(shown.window, within: .seconds(8)) {
-                (self.mapView?.bounds.height ?? 0) > 200 && ((try? recognizedText(in: shown.window)) ?? "").contains("Directions")
+                (self.mapView?.bounds.height ?? 0) > 200 && ((try? recognizedText(in: shown.window)) ?? "").contains("Open in Maps")
             }
             XCTAssertTrue(drawn, "The map and its card draw in the thread")
             try await Task.sleep(for: .seconds(3))
+            XCTAssertEqual(shown.window.descendants(of: MKMapView.self).count, 1, "The corrected map alone is drawn")
             let words = try recognizedText(in: shown.window)
+            XCTAssertFalse(words.contains("Directions"), "Each card has one action: \(words)")
             XCTAssertTrue(words.contains("Worked for"), words)
             XCTAssertFalse(words.contains("Locating"), "The tool folds away: \(words)")
             XCTAssertTrue(words.contains("Caravan is the pick"), words)
             attachPicture(of: shown.window, named: "Thread with a map · \(style == .dark ? "dark" : "light")")
             shown.window.isHidden = true
         }
+    }
+
+    /// Only a map the agent redrew in the same turn gives way to the later one.
+    func testEachTurnKeepsItsOwnMap() throws {
+        let page = try JSONDecoder().decode(SessionMessagesPayload.self, from: Data(#"""
+        {"session":{"id":"thread","slug":"thread","status":"idle","runtime":"acp","created_at":"2026-11-27T12:00:00Z","updated_at":"2026-11-27T12:00:00Z","last_attention_at":"2026-11-27T12:00:00Z"},
+         "messages":[
+          {"seq":1,"role":"user","content":"Lunch?","blocks":[],"created_at":"2026-11-27T12:00:01Z"},
+          {"seq":2,"role":"user","content":"And dinner?","blocks":[],"created_at":"2026-11-27T12:00:03Z"}],
+         "events":[
+          {"seq":1,"session_id":"thread","type":"artifact","at":"2026-11-27T12:00:02Z","artifact":{"kind":"map","map":{"title":"Lunch","places":[{"name":"Caravan","latitude":51.5357,"longitude":-0.1253}]}}},
+          {"seq":2,"session_id":"thread","type":"artifact","at":"2026-11-27T12:00:04Z","artifact":{"kind":"map","map":{"title":"Dinner","places":[{"name":"Dishoom","latitude":51.5362,"longitude":-0.1259}]}}}
+         ]}
+        """#.utf8))
+        let timeline = TimelineBuilder.build(messages: try XCTUnwrap(page.messages), events: try XCTUnwrap(page.events), sessionID: "thread")
+        let shown = timeline.turns.map { turn in
+            TranscriptTurnSections.inactiveSections(for: turn, timeline: timeline).compactMap { section -> String? in
+                guard case let .item(item) = section else { return nil }
+                return Self.mapTitle(item)
+            }
+        }
+        XCTAssertEqual(shown, [["Lunch"], ["Dinner"]])
     }
 
     // MARK: Support
@@ -295,15 +321,23 @@ final class PlaceMapTests: XCTestCase {
     {"session":{"id":"thread","slug":"coffee","title":"Coffee near King's Cross","status":"idle","runtime":"acp","agent":"claude","created_at":"2026-11-27T12:00:00Z","updated_at":"2026-11-27T12:00:10Z","last_attention_at":"2026-11-27T12:00:10Z"},
      "messages":[{"seq":1,"role":"user","content":"Coffee near King's Cross?","blocks":[],"created_at":"2026-11-27T12:00:01Z"}],
      "events":[
-      {"seq":2,"session_id":"thread","type":"acp_tool","at":"2026-11-27T12:00:02Z","acp":{"id":"thread","slug":"coffee","agent":"claude","session_id":"native","state":"running","tool_calls":[{"id":"map","tool_name":"mcp__jaztools__show_map","title":"Locating cafés","status":"completed"}]}},
-      {"seq":3,"session_id":"thread","type":"artifact","at":"2026-11-27T12:00:03Z","artifact":{"kind":"map","presented":true,"map":{"title":"Coffee near King's Cross","places":[
+      {"seq":2,"session_id":"thread","type":"artifact","at":"2026-11-27T12:00:02Z","artifact":{"kind":"map","presented":true,"map":{"title":"Coffee","places":[
+       {"name":"Caravan","latitude":51.5101,"longitude":-0.1340,"address":"Granary Square, London"}]}}},
+      {"seq":3,"session_id":"thread","type":"acp_tool","at":"2026-11-27T12:00:02Z","acp":{"id":"thread","slug":"coffee","agent":"claude","session_id":"native","state":"running","tool_calls":[{"id":"map","tool_name":"mcp__jaztools__show_map","title":"Locating cafés","status":"completed"}]}},
+      {"seq":4,"session_id":"thread","type":"artifact","at":"2026-11-27T12:00:03Z","artifact":{"kind":"map","presented":true,"map":{"title":"Coffee near King's Cross","places":[
        {"name":"Caravan King's Cross","latitude":51.5357,"longitude":-0.1253,"address":"1 Granary Square, London N1C 4AA","category":"Café","note":"Roastery in the old granary, with a terrace on the square.","rating":4.4,"reviews":3100,"price":"££","url":"https://caravanandco.com"},
        {"name":"Dishoom King's Cross","latitude":51.5362,"longitude":-0.1259,"address":"5 Stable Street, London N1C 4AB","category":"Breakfast","rating":4.7,"reviews":18400,"price":"££"},
        {"name":"Coal Drops Yard","latitude":51.5355,"longitude":-0.1262,"address":"Stable Street, London N1C 4DQ","category":"Shops"}]}}},
-      {"seq":4,"session_id":"thread","type":"acp_message","content":"Caravan is the pick: good coffee and room to sit.","at":"2026-11-27T12:00:04Z","acp":{"id":"thread","slug":"coffee","agent":"claude","session_id":"native","state":"completed"}}
+      {"seq":5,"session_id":"thread","type":"acp_tool","at":"2026-11-27T12:00:03Z","acp":{"id":"thread","slug":"coffee","agent":"claude","session_id":"native","state":"running","tool_calls":[{"id":"corrected","tool_name":"mcp__jaztools__show_map","title":"Locating cafés","status":"completed"}]}},
+      {"seq":6,"session_id":"thread","type":"acp_message","content":"Caravan is the pick: good coffee and room to sit.","at":"2026-11-27T12:00:04Z","acp":{"id":"thread","slug":"coffee","agent":"claude","session_id":"native","state":"completed"}}
      ],
-     "latest_event_seq":4,"history_revision":1,"has_earlier":false,"before_event_seq":0,"before_message_seq":0}
+     "latest_event_seq":6,"history_revision":1,"has_earlier":false,"before_event_seq":0,"before_message_seq":0}
     """#
+
+    private static func mapTitle(_ item: TimelineItem) -> String? {
+        guard case let .event(event, _) = item, case let .map(map) = event.presentation?.surface else { return nil }
+        return map.title
+    }
 
     private func fencedMap(_ language: String?, code: String) -> PlaceMap? {
         guard case let .map(map)? = DocumentFileResolver.embed(language: language, code: code) else { return nil }

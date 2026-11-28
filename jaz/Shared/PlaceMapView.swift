@@ -308,54 +308,34 @@ private struct PlaceCard: View {
         }
     }
 
+    /// One action, since both apps show the place and offer directions to it.
     private var actions: some View {
-        HStack(spacing: 2) {
-            Menu {
-                Button("Apple Maps", systemImage: "map") {
-                    place.mapItem.openInMaps(launchOptions: [
-                        MKLaunchOptionsDirectionsModeKey: MKLaunchOptionsDirectionsModeDefault,
-                    ])
-                }
-                if let url = place.googleDirectionsURL {
-                    Button("Google Maps", systemImage: "globe") {
-                        UIApplication.shared.open(url)
-                    }
-                }
-            } label: {
-                PlaceActionLabel(title: "Directions", systemImage: "arrow.triangle.turn.up.right.diamond", prominent: true)
+        Menu {
+            Button("Apple Maps") {
+                place.mapItem.openInMaps()
             }
-            .accessibilityHint("Opens directions in Apple Maps or Google Maps")
-
             if let url = place.googleMapsURL {
-                Button {
+                Button("Google Maps") {
                     UIApplication.shared.open(url)
-                } label: {
-                    PlaceActionLabel(title: "Google Maps", systemImage: "arrow.up.right", prominent: false)
                 }
-                .buttonStyle(PressableButtonStyle())
             }
+        } label: {
+            HStack(spacing: 5) {
+                Text("Open in Maps")
+                    .font(JazFont.ui(12.5, weight: .medium))
+                Image(systemName: "arrow.up.right")
+                    .font(.jazSystem(10, weight: .semibold))
+                    .foregroundStyle(JazTheme.ink3)
+            }
+            .foregroundStyle(JazTheme.ink)
+            .padding(.horizontal, 11)
+            .frame(height: 30)
+            .background(Capsule().fill(JazTheme.surface2))
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
         }
-    }
-}
-
-private struct PlaceActionLabel: View {
-    var title: String
-    var systemImage: String
-    var prominent: Bool
-
-    var body: some View {
-        HStack(spacing: 5) {
-            Image(systemName: systemImage)
-                .font(.jazSystem(11.5, weight: .medium))
-            Text(title)
-                .font(JazFont.ui(12.5, weight: .medium))
-        }
-        .foregroundStyle(prominent ? JazTheme.ink : JazTheme.ink2)
-        .padding(.horizontal, 11)
-        .frame(height: 30)
-        .background(Capsule().fill(prominent ? JazTheme.surface2 : Color.clear))
-        .frame(minHeight: 44)
-        .contentShape(Rectangle())
+        .menuOrder(.fixed)
+        .accessibilityLabel("Open \(place.name) in Maps")
     }
 }
 

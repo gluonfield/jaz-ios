@@ -21,20 +21,16 @@ nonisolated struct Place: Codable, Hashable, Sendable {
     var price: String?
     var url: URL?
 
-    /// Google Maps directions to the place, as desktop opens them. On iPhone
-    /// the universal link opens the Google Maps app when it is installed.
-    var googleDirectionsURL: URL? {
-        Self.google("dir", key: "destination", value: destination)
-    }
-
-    /// The place's Google Maps listing.
+    /// The place's Google Maps listing, as desktop opens it. On iPhone the
+    /// universal link opens the Google Maps app when it is installed.
     var googleMapsURL: URL? {
-        Self.google("search", key: "query", value: destination)
+        guard let encoded = query.addingPercentEncoding(withAllowedCharacters: Self.formAllowed) else { return nil }
+        return URL(string: "https://www.google.com/maps/search/?api=1&query=\(encoded.replacingOccurrences(of: " ", with: "+"))")
     }
 
     /// Google resolves "name, address" to the business listing; without an
-    /// address the coordinates are the only unambiguous destination.
-    private var destination: String {
+    /// address the coordinates are the only unambiguous place.
+    private var query: String {
         address.map { "\(name), \($0)" } ?? "\(Self.coordinate(latitude)),\(Self.coordinate(longitude))"
     }
 
@@ -46,12 +42,6 @@ nonisolated struct Place: Codable, Hashable, Sendable {
     /// `URLSearchParams` encoding: a space is `+` and only ASCII letters,
     /// digits and `*-._` stay as they are.
     private static let formAllowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789*-._ ")
-
-    private static func google(_ path: String, key: String, value: String) -> URL? {
-        guard let encoded = value.addingPercentEncoding(withAllowedCharacters: formAllowed) else { return nil }
-        let query = encoded.replacingOccurrences(of: " ", with: "+")
-        return URL(string: "https://www.google.com/maps/\(path)/?api=1&\(key)=\(query)")
-    }
 }
 
 // Reading lives in extensions so both types keep their memberwise

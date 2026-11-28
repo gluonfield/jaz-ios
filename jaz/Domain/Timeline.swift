@@ -520,6 +520,14 @@ nonisolated enum TimelineBuilder {
         var artifactSincePrevText = false
         var hasAnchor = false
         var hasWork = false
+        // A turn's last map is the one its answer stands on. `show_map` asks
+        // the agent to call it again when a place was located wrongly, so an
+        // earlier map is a pin it went on to correct, and folds with the work
+        // as a superseded plan does.
+        let answerMap = flow.lastIndex(where: isMap)
+        func isWork(_ index: Int) -> Bool {
+            isCollapsibleWork(flow[index], timeline: timeline) || (index != answerMap && isMap(flow[index]))
+        }
         for (index, item) in flow.enumerated() {
             if let text = itemTextContent(item) {
                 textIndices.append(index)
@@ -534,11 +542,11 @@ nonisolated enum TimelineBuilder {
                 prevTextIndex = index
                 lastTextIndex = index
                 artifactSincePrevText = false
+            } else if isWork(index) {
+                hasWork = true
             } else if isOutcomeAnchor(item) {
                 hasAnchor = true
                 artifactSincePrevText = true
-            } else if isCollapsibleWork(item, timeline: timeline) {
-                hasWork = true
             }
         }
         if lastTextIndex >= 0,
@@ -556,14 +564,15 @@ nonisolated enum TimelineBuilder {
                 hasAnswerWeight(itemTextContent(flow[index]) ?? "")
         }
 
-        // Pass 2: partition in place. Artifacts are not collapsible work, so they
-        // fall through to results alongside pending questions/task surfaces.
+        // Pass 2: partition in place. Artifacts other than a superseded map are
+        // not work, so they fall through to results alongside pending
+        // questions/task surfaces.
         var workItems: [TimelineItem] = []
         var resultItems: [TimelineItem] = []
         for (index, item) in flow.enumerated() {
             if itemTextContent(item) != nil {
                 if showsText(index) { resultItems.append(item) } else { workItems.append(item) }
-            } else if isCollapsibleWork(item, timeline: timeline) {
+            } else if isWork(index) {
                 workItems.append(item)
             } else {
                 resultItems.append(item)
@@ -584,6 +593,13 @@ nonisolated enum TimelineBuilder {
     private static func isOutcomeAnchor(_ item: TimelineItem) -> Bool {
         if case let .event(event, _) = item { return event.type == "artifact" }
         return false
+    }
+
+    private static func isMap(_ item: TimelineItem) -> Bool {
+        guard case let .event(event, _) = item, event.type == "artifact", case .map = event.presentation?.surface else {
+            return false
+        }
+        return true
     }
 
     // Substance markers that separate an answer from a one-line preamble: a
