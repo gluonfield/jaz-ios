@@ -115,7 +115,7 @@ The Simulator has no on-device speech model (`SpeechTranscriber.isAvailable` is 
 | A background dictation failure opened Jaz without a reason | The reason is shown: "The microphone could not open: … (NSOSStatusErrorDomain 561015905 '!pla')" |
 | The Live Activity's failure was dropped, so the microphone was refused later | It is the reported failure |
 
-`ActivityViews.swift` holds the shared parts; `activityIsland` lays out the expanded island for both widgets. iOS offers an expanded island's leading region only the width beside the camera housing, so the face and lines take a set width (`ActivityMetrics.islandLines`) and the row drops `islandDrop` points so a state runs under the housing. The Simulator draws no housing, so that clearance needs a device.
+`sessionActivity` in `ActivityViews.swift` lays out both activities; each widget states only its subject, status and controls. iOS offers an expanded island's leading region only the width beside the camera housing, so the face and lines take a set width (`ActivityMetrics.islandLines`) and the row drops `islandDrop` points so a state runs under the housing. The Simulator draws no housing, so that clearance needs a device.
 
 Each face is drawn by the app into the group container's caches (`ActivityAvatar`) and named by its content, so one face is one file. Chats have no face and show a glyph.
 
