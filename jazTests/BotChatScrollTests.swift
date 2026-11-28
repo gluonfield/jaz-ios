@@ -478,6 +478,12 @@ final class BotChatScrollTests: XCTestCase {
     private func verifyWarmChatRecoversFromAReplayedOffset() async throws {
         paged = true
         await sessions.loadThread(id: botChatID)
+        // Keep the cached page on screen for the whole transition.
+        holdsHistory = true
+        defer {
+            holdsHistory = false
+            releaseHistory()
+        }
         let stack = BotChatStack()
         let (_, host) = try await show(BotChatStackView(stack: stack))
         _ = await layoutSettles(host.view) { true }
@@ -495,8 +501,10 @@ final class BotChatScrollTests: XCTestCase {
             // Simulate the offset from the layout before the navigation and
             // home-indicator insets being replayed during the transition.
             scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: scroll.bottomOffset - 150), animated: false)
-            replayed = true
-            break
+            if !scroll.isAtBottom {
+                replayed = true
+                break
+            }
         }
         XCTAssertTrue(replayed, "Cached history should reach the bottom during the push")
         let opened = await layoutSettles(host.view) {
