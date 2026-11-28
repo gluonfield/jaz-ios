@@ -16,6 +16,7 @@ final class AppLibraryTests: XCTestCase {
     private var window: UIWindow?
     /// Whether the server has the `/v1/apps` routes at all.
     private var hasLibrary = true
+    private var hasBoards = true
     private var storage: [String: String] = [:]
     private var requests: [String] = []
 
@@ -104,6 +105,17 @@ final class AppLibraryTests: XCTestCase {
         XCTAssertEqual(AppShelf.shelves(of: [own, team, shared], kind: .artifact, query: "plan"), [])
     }
 
+    func testBoardsListUnderTheirOwnTabAndEveryOtherAppUnderApps() {
+        let page = PublishedApp(id: "a", title: "Habit tracker", kind: "artifact")
+        let unkinded = PublishedApp(id: "b", title: "Saved before kinds")
+        let document = PublishedApp(id: "c", title: "Launch plan", kind: "document")
+        let board = PublishedApp(id: "d", title: "Ops board", kind: "board")
+        let library = [page, board, unkinded, document]
+
+        XCTAssertEqual(library.filter(AppLibraryTab.apps.holds), [page, unkinded, document])
+        XCTAssertEqual(library.filter(AppLibraryTab.boards.holds), [board])
+    }
+
     func testALinkAndTheOldBoardsHomeBothLeadToApps() throws {
         navigation.open(try XCTUnwrap(JazDeepLink.parse(try XCTUnwrap(URL(string: "jaz://apps/app_tracker")))))
         XCTAssertEqual(navigation.route, .publishedApp("app_tracker"))
@@ -178,17 +190,16 @@ final class AppLibraryTests: XCTestCase {
         XCTAssertEqual(JSONValue(text: listed), .object(["items": .array([.object(["key": .string("count"), "value": .string("4")])])]))
     }
 
-    func testTheAppsHomeShowsEveryKindAndPreviewsWhatHasAPage() async throws {
+    func testTheAppsHomeKeepsBoardsUnderTheirOwnTabAndPreviewsWhatHasAPage() async throws {
         await library.refresh()
         show(NavigationStack { AppLibraryView() })
-        var words = ""
-        for _ in 0..<40 where !words.contains("Ops board") {
-            try await Task.sleep(for: .milliseconds(250))
-            words = try recognizedText(in: try XCTUnwrap(window))
-        }
-        for shown in ["Apps", "Habit tracker", "Quarterly brief", "Ops board", "Interactive", "Documents", "Boards"] {
+        var words = try await screenWords(showing: "Quarterly brief")
+        for shown in ["Apps", "Boards", "Habit tracker", "Quarterly brief", "Interactive", "Documents"] {
             XCTAssertTrue(words.contains(shown), "\(shown) is missing from: \(words)")
         }
+        XCTAssertFalse(words.contains("Ops board"), "A board lists under Boards alone: \(words)")
+        let shown = try XCTUnwrap(window)
+        XCTAssertFalse(shown.trailingBarSymbols.contains("plus"), "Apps has nothing to create")
 
         let page = AppPagePreviewRenderer.Key(source: .app(id: "app_tracker", version: 3), colorScheme: .dark)
         let previewed = await settle {
@@ -196,9 +207,34 @@ final class AppLibraryTests: XCTestCase {
                 && self.library.contents[.app(id: "app_brief", version: 1)] == .loaded(.markdown(self.brief))
         }
         XCTAssertTrue(previewed, "A card previews the page or document its app opens with")
-        XCTAssertFalse(requests.contains { $0.hasPrefix("POST /v1/apps/brd_ops/ticket") }, "A board has no entry file to preview")
         XCTAssertTrue(storage.isEmpty, "A preview stores nothing")
         try await picture("apps-library")
+
+        try chooseTab("Boards")
+        words = try await screenWords(showing: "Ops board")
+        XCTAssertTrue(words.contains("Ops board"), words)
+        for hidden in ["Habit tracker", "Quarterly brief", "Interactive", "Documents"] {
+            XCTAssertFalse(words.contains(hidden), "\(hidden) belongs to Apps: \(words)")
+        }
+        XCTAssertTrue(shown.trailingBarSymbols.contains("plus"), "A board is created from Boards")
+        XCTAssertFalse(requests.contains { $0.hasPrefix("POST /v1/apps/brd_ops/ticket") }, "A board has no entry file to preview")
+        try await picture("apps-boards")
+    }
+
+    func testALibraryWithoutBoardsOffersTheFirstOneUnderBoardsAlone() async throws {
+        hasBoards = false
+        await library.refresh()
+        show(NavigationStack { AppLibraryView() })
+        var words = try await screenWords(showing: "Quarterly brief")
+        XCTAssertFalse(words.contains("New board"), words)
+
+        try chooseTab("Boards")
+        words = try await screenWords(showing: "New board")
+        for shown in ["No boards yet", "New board"] {
+            XCTAssertTrue(words.contains(shown), "\(shown) is missing from: \(words)")
+        }
+        XCTAssertFalse(words.contains("Habit tracker"), words)
+        try await picture("apps-boards-empty")
     }
 
     func testAPageRunsEdgeToEdgeAndKeepsWhatItStores() async throws {
@@ -232,11 +268,7 @@ final class AppLibraryTests: XCTestCase {
         await library.refresh()
         navigation.showPublishedApp("app_brief")
         show(Detail())
-        var words = ""
-        for _ in 0..<40 where !words.contains("Revenue grew") {
-            try await Task.sleep(for: .milliseconds(250))
-            words = try recognizedText(in: try XCTUnwrap(window))
-        }
+        let words = try await screenWords(showing: "Revenue grew")
         XCTAssertTrue(words.contains("Quarterly brief"), words)
         XCTAssertTrue(words.contains("Revenue grew in every region."), words)
         XCTAssertEqual(navigationTitle, "Quarterly brief")
@@ -280,11 +312,7 @@ final class AppLibraryTests: XCTestCase {
         await library.refresh()
         navigation.showPublishedApp("app_deleted")
         show(Detail())
-        var words = ""
-        for _ in 0..<40 where !words.contains("App unavailable") {
-            try await Task.sleep(for: .milliseconds(250))
-            words = try recognizedText(in: try XCTUnwrap(window))
-        }
+        let words = try await screenWords(showing: "App unavailable")
         XCTAssertTrue(words.contains("App unavailable"), words)
     }
 
@@ -308,8 +336,8 @@ final class AppLibraryTests: XCTestCase {
             {"apps":[
               {"id":"app_tracker","title":"Habit tracker","kind":"artifact","visibility":"private","current_version":3,
                "is_owner":true,"can_edit":true,"capabilities":["storage:personal"],"updated_at":"2026-11-27T09:00:00Z"},
-              {"id":"app_brief","title":"Quarterly brief","kind":"document","visibility":"private","current_version":1,"is_owner":true},
-              {"id":"brd_ops","title":"Ops board","kind":"board","visibility":"private","is_owner":true,"can_edit":true}
+              {"id":"app_brief","title":"Quarterly brief","kind":"document","visibility":"private","current_version":1,"is_owner":true}
+              \#(hasBoards ? #",{"id":"brd_ops","title":"Ops board","kind":"board","visibility":"private","is_owner":true,"can_edit":true}"# : "")
             ]}
             """#.utf8))
         case ("GET", "v1/apps", "brd_ops"):
@@ -403,6 +431,24 @@ final class AppLibraryTests: XCTestCase {
             try? await Task.sleep(for: .milliseconds(50))
         }
         return nil
+    }
+
+    /// Picks a tab of the Apps home as a tap on it does.
+    private func chooseTab(_ title: String) throws {
+        let tabs = try XCTUnwrap(window?.descendants(of: UISegmentedControl.self).first)
+        let titles = (0..<tabs.numberOfSegments).map { tabs.titleForSegment(at: $0) }
+        tabs.selectedSegmentIndex = try XCTUnwrap(titles.firstIndex(of: title), "\(titles)")
+        tabs.sendActions(for: .valueChanged)
+    }
+
+    /// What the screen reads, once it shows the words waited for or the wait is over.
+    private func screenWords(showing expected: String) async throws -> String {
+        var words = ""
+        for _ in 0..<40 where !words.contains(expected) {
+            try await Task.sleep(for: .milliseconds(250))
+            words = try recognizedText(in: try XCTUnwrap(window))
+        }
+        return words
     }
 
     /// Keeps a picture of the screen once fades and WebKit's drawing have settled.

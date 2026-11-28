@@ -1,30 +1,46 @@
 import SwiftUI
 
 /// The Apps home: every published app of the connected server, local or
-/// Cloud. Pages, documents and boards share one grid and open the same way.
+/// Cloud. Pages and documents list under Apps and boards under Boards; all
+/// of them open the same way.
 struct AppLibraryView: View {
     @Environment(ConnectionStore.self) private var connection
     @Environment(AppLibraryStore.self) private var library
     @Environment(NavigationStore.self) private var navigation
 
+    @State private var tab = AppLibraryTab.apps
     @State private var query = ""
     @State private var kind: AppKind?
     @State private var creatingBoard = false
 
     private static let columns = [GridItem(.adaptive(minimum: 156, maximum: 280), spacing: 12, alignment: .top)]
 
+    private var listed: [PublishedApp] {
+        library.apps.filter(tab.holds)
+    }
+
     private var shelves: [AppShelf] {
-        AppShelf.shelves(of: library.apps, kind: kind, query: query)
+        AppShelf.shelves(of: listed, kind: tab == .apps ? kind : nil, query: query)
     }
 
     var body: some View {
         content
+            .safeAreaBar(edge: .top, spacing: 0) {
+                Picker("Section", selection: $tab) {
+                    ForEach(AppLibraryTab.allCases) { tab in
+                        Text(tab.title).tag(tab)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+            }
             .background(JazTheme.bg.ignoresSafeArea())
             .navigationTitle("Apps")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 HomeLeadingToolbar()
-                if connection.canWriteWorkspace {
+                if tab == .boards, connection.canWriteWorkspace {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button {
                             creatingBoard = true
@@ -49,15 +65,17 @@ struct AppLibraryView: View {
 
     @ViewBuilder
     private var content: some View {
-        if !library.apps.isEmpty {
+        if !listed.isEmpty {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 22) {
-                    kindFilter
+                    if tab == .apps {
+                        kindFilter
+                    }
                     if shelves.isEmpty {
                         AppLibraryNotice(
                             systemImage: "magnifyingglass",
                             title: "No matches",
-                            detail: "Try a different search or filter."
+                            detail: tab == .apps ? "Try a different search or filter." : "Try a different search."
                         )
                         .padding(.top, 56)
                     }
@@ -86,12 +104,18 @@ struct AppLibraryView: View {
                 .padding(.top, 8)
                 .padding(.bottom, 24)
             }
-            .searchable(text: $query, prompt: "Search apps")
+            // Each tab starts at its own top.
+            .id(tab)
+            .searchable(text: $query, prompt: tab == .apps ? "Search apps" : "Search boards")
             .shimmerRefreshable {
                 await library.refresh()
             }
         } else if let error = library.error {
-            AppLibraryNotice(systemImage: "wifi.exclamationmark", title: "Couldn’t load apps", detail: error) {
+            AppLibraryNotice(
+                systemImage: "wifi.exclamationmark",
+                title: tab == .apps ? "Couldn’t load apps" : "Couldn’t load boards",
+                detail: error
+            ) {
                 Button("Try again") {
                     Task { await library.refresh() }
                 }
@@ -99,20 +123,8 @@ struct AppLibraryView: View {
             }
             .frame(maxHeight: .infinity)
         } else if library.hasLoaded {
-            AppLibraryNotice(
-                systemImage: "square.grid.2x2",
-                title: "No apps yet",
-                detail: "Publish an artifact or document from a chat, or gather apps on a board."
-            ) {
-                if connection.canWriteWorkspace {
-                    Button("New board") {
-                        creatingBoard = true
-                    }
-                    .font(JazFont.ui(13, weight: .semibold))
-                    .foregroundStyle(JazTheme.ink)
-                }
-            }
-            .frame(maxHeight: .infinity)
+            emptyNotice
+                .frame(maxHeight: .infinity)
         } else {
             ScrollView {
                 LazyVGrid(columns: Self.columns, spacing: 12) {
@@ -124,18 +136,44 @@ struct AppLibraryView: View {
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
             }
-            .accessibilityLabel("Loading apps")
+            .accessibilityLabel(tab == .apps ? "Loading apps" : "Loading boards")
         }
     }
 
-    /// All kinds, or one of them.
+    /// The tab with nothing in it yet, and how its first entry gets there.
+    @ViewBuilder
+    private var emptyNotice: some View {
+        switch tab {
+        case .apps:
+            AppLibraryNotice(
+                systemImage: "square.grid.2x2",
+                title: "No apps yet",
+                detail: "Publish an artifact or document from a chat."
+            )
+        case .boards:
+            AppLibraryNotice(
+                systemImage: "rectangle.3.group",
+                title: "No boards yet",
+                detail: "Gather apps on a board to see them side by side."
+            ) {
+                if connection.canWriteWorkspace {
+                    Button("New board") {
+                        creatingBoard = true
+                    }
+                    .font(JazFont.ui(13, weight: .semibold))
+                    .foregroundStyle(JazTheme.ink)
+                }
+            }
+        }
+    }
+
+    /// Every app that runs or reads, or one kind of them.
     private var kindFilter: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
                 kindChip(nil, title: "All")
                 kindChip(.artifact, title: "Interactive")
                 kindChip(.document, title: "Documents")
-                kindChip(.board, title: "Boards")
             }
             .padding(.horizontal, 16)
         }

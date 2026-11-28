@@ -72,6 +72,26 @@ nonisolated struct PublishedApp: Decodable, Identifiable, Hashable, Sendable {
     }
 }
 
+/// A tab of the Apps home: the apps that run or read, or the boards that
+/// gather them.
+nonisolated enum AppLibraryTab: String, CaseIterable, Identifiable, Sendable {
+    case apps
+    case boards
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .apps: "Apps"
+        case .boards: "Boards"
+        }
+    }
+
+    func holds(_ app: PublishedApp) -> Bool {
+        app.isBoard == (self == .boards)
+    }
+}
+
 /// A named run of apps in the library.
 nonisolated struct AppShelf: Identifiable, Equatable, Sendable {
     var title: String?
