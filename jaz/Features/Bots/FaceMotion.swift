@@ -12,17 +12,21 @@ enum FaceMotion {
     }
 
     /// A pose in face units. `yaw` turns the head (-1 to 1): the eyes slide
-    /// across a sphere and narrow toward its edge while the light stays put,
-    /// which reads as depth.
+    /// across a sphere and narrow toward its edge, and the light moves
+    /// against it. `tilt` leans the head in degrees about its base, and
+    /// `orbit` is the angle of the first of the dots circling a thinking face.
     struct Pose {
         var x: CGFloat = 0
         var y: CGFloat = 0
+        var tilt: CGFloat = 0
         var sx: CGFloat = 1
         var sy: CGFloat = 1
         var lookX: CGFloat = 0
         var lookY: CGFloat = 0
         var open: CGFloat = 1
         var yaw: CGFloat = 0
+        var light: CGSize = .zero
+        var orbit: Double?
         var eyes: Eyes
 
         static func still(_ eyes: Eyes) -> Pose {
@@ -70,10 +74,10 @@ enum FaceMotion {
         if next == .failed {
             return .shake
         }
-        if next == .working && previous != .working {
+        if next.isBusy && !previous.isBusy {
             return .nod
         }
-        if previous == .working && next == .idle {
+        if previous.isBusy && next == .idle {
             return .cheer
         }
         return nil
@@ -123,6 +127,52 @@ enum FaceMotion {
         return (slide, narrow)
     }
 
+    // MARK: - Light and orbit
+
+    /// The gloss near the crown and the shade under the far side, as the
+    /// desktop's ellipses; both are cut to the body. The shade moves against
+    /// the light, by less.
+    static let highlight = CGRect(x: 14, y: 15, width: 38, height: 24)
+    static let shade = CGRect(x: 24, y: 38, width: 96, height: 84)
+    static let shadeFollow: CGFloat = -0.7
+
+    /// How far a phone leant all the way moves the light, the eyes, and the
+    /// orbiting dots nearest and farthest from the eye. Each layer moves by
+    /// its own amount, which reads as depth.
+    static let leanLight = CGSize(width: 10, height: 8)
+    static let leanLook = CGSize(width: 3, height: 2.4)
+    static let leanOrbit = CGSize(width: 5, height: 4)
+
+    /// A dot circling a thinking face. One past the far side of its orbit is
+    /// drawn behind the body, and `depth` runs from -1 there to 1 nearest
+    /// the eye.
+    struct OrbitDot {
+        var center: CGPoint
+        var radius: CGFloat
+        var depth: CGFloat
+
+        var isBehind: Bool {
+            depth < 0
+        }
+    }
+
+    /// How far the canvas of a moving face reaches past the face on each
+    /// side, in face units, so its orbit is not cut off.
+    static let orbitBleed: CGFloat = 20
+
+    /// The desktop's two dots on a flat ellipse about the face, the second
+    /// trailing the first; a near dot draws a little larger than a far one.
+    static func orbitDots(at angle: Double) -> [OrbitDot] {
+        zip([0, 2.6], [4.5, 3]).map { phase, radius in
+            let depth = sin(angle + phase)
+            return OrbitDot(
+                center: CGPoint(x: 50 + 62 * cos(angle + phase), y: 52 + 18 * depth),
+                radius: radius * (1 + 0.15 * depth),
+                depth: depth
+            )
+        }
+    }
+
     // MARK: - Poses
 
     // A working face's eyes move between what it works on: a look one way,
@@ -143,6 +193,12 @@ enum FaceMotion {
         pose.yaw = track(wander, time + timing.seed * 11)
         pose.lookY = sin(time * 0.4 + timing.seed * 5) * 0.8
         switch mood {
+        case .thinking:
+            pose.lookX = 4
+            pose.lookY = -5
+            pose.tilt = sin(local * 1.3) * 5
+            pose.yaw = 0
+            pose.orbit = local * 2.4
         case .working:
             pose.y = -2.5 * abs(sin(local * .pi / 1.6))
             pose.lookX = track(glance, local)
@@ -164,6 +220,7 @@ enum FaceMotion {
         case .idle, .failed:
             break
         }
+        pose.light.width = -pose.yaw * 11
         return pose
     }
 

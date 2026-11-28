@@ -37,7 +37,7 @@ final class ShortcutBotCache {
         guard var directory = directories[endpoint] else { return nil }
         var rendered = false
         for index in directory.entries.indices where directory.entries[index].image == nil {
-            let renderer = ImageRenderer(content: BotAvatarStack(avatars: directory.entries[index].avatars, size: 32))
+            let renderer = ImageRenderer(content: BotAvatarStack(avatars: directory.entries[index].avatars, size: 32).environment(\.deviceTilt, .level))
             renderer.scale = 2
             if let image = renderer.uiImage?.pngData() {
                 directory.entries[index].image = image

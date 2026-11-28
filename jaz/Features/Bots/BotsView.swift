@@ -234,7 +234,7 @@ struct BotsView: View {
         }
         switch bot.mood {
         case .waiting: parts.append("waiting for your answer")
-        case .working: parts.append("working")
+        case .working, .thinking: parts.append("working")
         case .failed: parts.append("failed")
         case .away: parts.append("away")
         case .idle: break

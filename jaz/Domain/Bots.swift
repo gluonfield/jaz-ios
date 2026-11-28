@@ -39,6 +39,8 @@ nonisolated struct Bot: Codable, Identifiable, Hashable, Sendable {
     var working: [String]?
     /// The bot's thread holds a question or plan decision for the person.
     var waiting: Bool?
+    /// The bot's turn is under way and has called no tool yet.
+    var thinking: Bool?
     /// The bot's routines wait for the person to come back.
     var away: Bool?
 
@@ -61,6 +63,7 @@ nonisolated struct Bot: Codable, Identifiable, Hashable, Sendable {
         case members
         case working
         case waiting
+        case thinking
         case away
     }
 
@@ -83,6 +86,7 @@ nonisolated struct Bot: Codable, Identifiable, Hashable, Sendable {
         members: [String]? = nil,
         working: [String]? = nil,
         waiting: Bool? = nil,
+        thinking: Bool? = nil,
         away: Bool? = nil
     ) {
         self.id = id
@@ -103,6 +107,7 @@ nonisolated struct Bot: Codable, Identifiable, Hashable, Sendable {
         self.members = members
         self.working = working
         self.waiting = waiting
+        self.thinking = thinking
         self.away = away
     }
 
@@ -127,6 +132,7 @@ nonisolated struct Bot: Codable, Identifiable, Hashable, Sendable {
         members = try container.decodeIfPresent([String].self, forKey: .members)
         working = try container.decodeIfPresent([String].self, forKey: .working)
         waiting = try container.decodeIfPresent(Bool.self, forKey: .waiting)
+        thinking = try container.decodeIfPresent(Bool.self, forKey: .thinking)
         away = try container.decodeIfPresent(Bool.self, forKey: .away)
     }
 
@@ -150,7 +156,7 @@ nonisolated struct Bot: Codable, Identifiable, Hashable, Sendable {
             return .waiting
         }
         if isWorking {
-            return .working
+            return thinking == true ? .thinking : .working
         }
         if status == "error" {
             return .failed
@@ -171,7 +177,7 @@ nonisolated struct Bot: Codable, Identifiable, Hashable, Sendable {
     func indicator(faceMoves: Bool) -> Indicator? {
         switch mood {
         case .waiting: return .waiting
-        case .working where !faceMoves: return .working
+        case .working where !faceMoves, .thinking where !faceMoves: return .working
         default: break
         }
         if status == "error" {
@@ -229,10 +235,16 @@ nonisolated struct Bot: Codable, Identifiable, Hashable, Sendable {
 
 nonisolated enum BotMood: Hashable, Sendable {
     case idle
+    /// Working, with no tool called yet.
+    case thinking
     case working
     case waiting
     case failed
     case away
+
+    var isBusy: Bool {
+        self == .working || self == .thinking
+    }
 }
 
 nonisolated struct BotAvatar: Codable, Hashable, Sendable {

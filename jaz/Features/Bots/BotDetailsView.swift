@@ -228,7 +228,7 @@ struct BotDetailsView: View {
         Section {
             VStack(spacing: 6) {
                 if bot.isGroup || !canWrite {
-                    BotIcon(bot: bot, size: 72)
+                    BotIcon(bot: bot, size: 72, live: true)
                         .sheetHero(BotDetailsHero.avatar, .destination, in: hero)
                 } else {
                     faceButton(bot)
