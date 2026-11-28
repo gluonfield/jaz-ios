@@ -20,6 +20,8 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
     private struct MutableState: Sendable {
         var resourceTicket: AuthResourceTicket?
         var profileByModel: [String: String] = [:]
+        var profileIDs: Set<String> = []
+        var profileByAgent: [String: String] = [:]
         var latestSeqByThread: [String: Int] = [:]
         var statusByThread: [String: String] = [:]
         var runIDByThread: [String: String] = [:]
@@ -60,7 +62,11 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
     func agentSettings() async throws -> AgentSettings {
         let response: CloudModelsResponse = try await client.get("/v1/models")
         let mapped = CloudEventMapper.agentSettings(from: response.models ?? [])
-        state.withLock { $0.profileByModel = mapped.profileByModel }
+        state.withLock { state in
+            state.profileByModel = mapped.profileByModel
+            state.profileIDs = mapped.profileIDs
+            state.profileByAgent = mapped.profileByAgent
+        }
         return mapped.settings
     }
 
@@ -85,7 +91,7 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         let threads = response.threads ?? []
         recordThreadStates(threads)
         return threads
-            .filter { !$0.effectiveArchived && !$0.isBotThread }
+            .filter { !$0.effectiveArchived && !$0.isSourced }
             .map(CloudEventMapper.session(from:))
     }
 
@@ -94,7 +100,7 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         let threads = response.threads ?? []
         recordThreadStates(threads)
         return threads
-            .filter { $0.effectiveArchived && !$0.isBotThread }
+            .filter { $0.effectiveArchived && !$0.isSourced }
             .map(CloudEventMapper.session(from:))
     }
 
@@ -107,19 +113,25 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         guard !needle.isEmpty else { return [] }
         let response: CloudThreadsResponse = try await client.get("/v1/threads")
         let threads = (response.threads ?? []).filter { thread in
-            guard !thread.isBotThread else { return false }
+            guard !thread.isSourced else { return false }
             if !includeArchived && thread.effectiveArchived { return false }
             return thread.title.lowercased().contains(needle) || thread.id.lowercased().contains(needle)
         }
         let limited = limit > 0 ? Array(threads.prefix(limit)) : threads
         return limited.map { thread in
-            ThreadSearchResult(
+            let inferredAgent = CloudEventMapper.inferAgent(
+                runtimeAgent: thread.parsedRuntimeRef?.agent,
+                modelProfileID: thread.modelProfileID,
+                provider: nil,
+                model: thread.model
+            )
+            return ThreadSearchResult(
                 threadID: thread.id,
                 threadSlug: thread.id,
                 threadTitle: thread.title.isEmpty ? nil : thread.title,
                 threadStatus: CloudEventMapper.normalizeThreadStatus(thread.status),
                 threadRuntime: "acp",
-                threadAgent: "codex",
+                threadAgent: inferredAgent,
                 parentID: nil,
                 archived: thread.effectiveArchived,
                 messageSeq: nil,
@@ -132,19 +144,34 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
     }
 
     func createSession(_ request: CreateSessionRequest) async throws -> JazSession {
-        let model = request.model?.trimmed
-        let resolvedModel = model?.isEmpty == false ? model : nil
-        let mappedProfile = resolvedModel.flatMap { modelID in
-            state.withLock { $0.profileByModel[modelID] }
+        let resolvedModel = request.model?.trimmed.nilIfEmpty
+        let requestedAgent = request.agent?.trimmed.nilIfEmpty
+        let requestedProvider = request.modelProvider?.trimmed.nilIfEmpty
+        let profileID: String? = state.withLock { state in
+            if let requestedAgent, state.profileIDs.contains(requestedAgent) {
+                return requestedAgent
+            }
+            if let requestedProvider {
+                return requestedProvider
+            }
+            if let resolvedModel, let mapped = state.profileByModel[resolvedModel] {
+                return mapped
+            }
+            if let requestedAgent {
+                let canonical = CloudEventMapper.inferAgent(runtimeAgent: requestedAgent)
+                if let mapped = state.profileByAgent[canonical] {
+                    return mapped
+                }
+            }
+            return nil
         }
-        let profileID = mappedProfile ?? request.modelProvider?.trimmed
-        let spaceID = request.spaceID?.trimmed
+        let spaceID = request.spaceID?.trimmed.nilIfEmpty
         let body = CloudCreateThreadRequest(
             title: request.title,
-            spaceID: spaceID?.isEmpty == false ? spaceID : nil,
-            modelProfileID: profileID?.isEmpty == false ? profileID : nil,
+            spaceID: spaceID,
+            modelProfileID: profileID,
             model: resolvedModel,
-            reasoningEffort: request.reasoningEffort?.trimmed.isEmpty == false ? request.reasoningEffort?.trimmed : nil
+            reasoningEffort: request.reasoningEffort?.trimmed.nilIfEmpty
         )
         let created: CloudThread = try await client.post("/v1/threads", body: body)
         recordThreadState(created)
@@ -158,6 +185,18 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
     }
 
     func sessionMessages(id: String) async throws -> SessionMessagesPayload {
+        let messagesPath = Self.pathComponentPath(["v1", "threads", id, "messages"])
+        do {
+            let payload: SessionMessagesPayload = try await client.get(messagesPath)
+            let normalized = CloudEventMapper.normalizeMessagesPayload(payload)
+            recordPayloadState(normalized, threadID: id)
+            return normalized
+        } catch let error as APIError where Self.isMissingRoute(error) {
+            return try await legacySessionMessages(id: id)
+        }
+    }
+
+    private func legacySessionMessages(id: String) async throws -> SessionMessagesPayload {
         let threadPath = Self.pathComponentPath(["v1", "threads", id])
         let detail: CloudThreadDetailResponse = try await client.get(threadPath)
         let events: [CloudSessionEvent]
@@ -234,9 +273,10 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
             if threadStatus(for: sessionID) == "running" {
                 try await steerThread(id: sessionID, text: text, mode: .queue)
             } else {
+                let uploads = Self.turnUploads(from: message.attachmentIDs)
                 let _: CloudCreateTurnResponse = try await client.post(
                     Self.pathComponentPath(["v1", "threads", sessionID, "turns"]),
-                    body: CloudCreateTurnRequest(text: text, clientRequestID: UUID().uuidString)
+                    body: CloudCreateTurnRequest(text: text, clientRequestID: UUID().uuidString, uploads: uploads)
                 )
                 setStatus("running", for: sessionID)
             }
@@ -282,9 +322,10 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
                         )
                         reply = CloudReplyWindow(turn: response.turn, replayed: response.replayed == true, text: messageText)
                     } else {
+                        let uploads = Self.turnUploads(from: request.attachmentIDs)
                         let response: CloudCreateTurnResponse = try await client.post(
                             Self.pathComponentPath(["v1", "threads", sessionID, "turns"]),
-                            body: CloudCreateTurnRequest(text: messageText, clientRequestID: requestID)
+                            body: CloudCreateTurnRequest(text: messageText, clientRequestID: requestID, uploads: uploads)
                         )
                         reply = CloudReplyWindow(turn: response.turn, replayed: response.replayed == true, text: messageText)
                     }
@@ -334,31 +375,27 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
     }
 
     func streamEvents(sessionID: String, afterSeq: Int?) -> AsyncThrowingStream<SessionEvent, Error> {
-        let queryItems = afterSeq.map { [URLQueryItem(name: "after_seq", value: String($0))] } ?? []
+        var queryItems = [URLQueryItem(name: "format", value: "session")]
+        if let afterSeq {
+            queryItems.append(URLQueryItem(name: "after_seq", value: String(afterSeq)))
+        }
         let basePath = Self.pathComponentPath(["v1", "threads", sessionID, "events"])
-        let path = queryItems.isEmpty ? basePath : Self.queryPath(basePath, queryItems: queryItems)
+        let path = Self.queryPath(basePath, queryItems: queryItems)
         let client = self.client
         return AsyncThrowingStream { continuation in
             let task = Task { [weak self] in
-                var tracker = CloudToolTracker()
                 do {
-                    for try await cloudEvent in client.streamGet(path, as: CloudSessionEvent.self) {
+                    for try await rawEvent in client.streamGet(path, as: SessionEvent.self) {
                         if Task.isCancelled { break }
-                        self?.recordSeq(cloudEvent.seq, for: sessionID)
-                        if cloudEvent.type == "turn_completed" {
-                            self?.setStatus("idle", for: sessionID)
-                        } else if cloudEvent.type == "turn_interrupted" {
-                            self?.setStatus("interrupted", for: sessionID)
-                        } else if cloudEvent.type == "turn_failed" {
-                            self?.setStatus("error", for: sessionID)
-                        } else if cloudEvent.type == "user_message" || cloudEvent.type == "assistant_delta" || cloudEvent.type == "thinking_delta" {
-                            self?.setStatus("running", for: sessionID)
+                        if let seq = rawEvent.seq {
+                            self?.recordSeq(seq, for: sessionID)
                         }
-                        if let mapped = CloudEventMapper.projectLiveEvent(
-                            cloudEvent,
-                            threadID: sessionID,
-                            tracker: &tracker
-                        ) {
+                        if rawEvent.type == "user_message" {
+                            self?.setStatus("running", for: sessionID)
+                        } else if let state = rawEvent.acp?.state.trimmed, !state.isEmpty {
+                            self?.setStatus(CloudEventMapper.normalizeThreadStatus(state), for: sessionID)
+                        }
+                        if let mapped = CloudEventMapper.normalizeStreamedSessionEvent(rawEvent, threadID: sessionID) {
                             continuation.yield(mapped)
                         }
                     }
@@ -446,6 +483,10 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
     }
 
     private static func isMissingBoardRoute(_ error: APIError) -> Bool {
+        isMissingRoute(error)
+    }
+
+    private static func isMissingRoute(_ error: APIError) -> Bool {
         guard case let .http(status, _) = error else { return false }
         return [404, 405, 501].contains(status)
     }
@@ -632,15 +673,24 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
     }
 
     func mcpEntrypoints() async throws -> [MCPEntrypoint] {
-        []
+        do {
+            let response: MCPEntrypointsResponse = try await client.get("/v1/mcp/apps")
+            return response.entrypoints ?? []
+        } catch let error as APIError where Self.isMissingRoute(error) {
+            return []
+        }
     }
 
     func mcpAppHTML(serverID: String, tool: String) async throws -> String {
-        throw APIError.http(status: 501, message: "Sidebar MCP apps are only available on local Jaz servers.")
+        let unreserved = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+        let encodedTool = tool.addingPercentEncoding(withAllowedCharacters: unreserved) ?? tool
+        let path = Self.pathComponentPath(["v1", "mcp", "apps", serverID, "resource"]) + "?tool=" + encodedTool
+        let response: MCPAppResourceResponse = try await client.get(path)
+        return response.html
     }
 
     func callMCPAppTool(serverID: String, request: Data) async throws -> Data {
-        throw APIError.http(status: 501, message: "Sidebar MCP apps are only available on local Jaz servers.")
+        try await client.postJSON(Self.pathComponentPath(["v1", "mcp", "apps", serverID, "tools", "call"]), json: request)
     }
 
     func plugins() async throws -> [Plugin] {
@@ -786,12 +836,46 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         "\(sessionID)|\(attachmentID)"
     }
 
+    private static func turnUploads(from attachmentIDs: [String]?) -> [CloudTurnUploadInput]? {
+        let items = (attachmentIDs ?? [])
+            .map(\.trimmed)
+            .filter { !$0.isEmpty }
+            .map(CloudTurnUploadInput.init(id:))
+        return items.isEmpty ? nil : items
+    }
+
+    private func recordPayloadState(_ payload: SessionMessagesPayload, threadID: String) {
+        let resolvedRunID = payload.session.runID?.trimmed.nilIfEmpty
+        state.withLock { state in
+            state.statusByThread[threadID] = CloudEventMapper.normalizeThreadStatus(payload.session.status)
+            if let resolvedRunID {
+                state.runIDByThread[threadID] = resolvedRunID
+            } else if state.runIDByThread[threadID] == nil {
+                state.runIDByThread[threadID] = threadID
+            }
+            if let seq = payload.latestEventSeq, seq > (state.latestSeqByThread[threadID] ?? 0) {
+                state.latestSeqByThread[threadID] = seq
+            }
+            let effectiveRunID = resolvedRunID ?? state.runIDByThread[threadID]
+            for message in payload.messages ?? [] {
+                for block in message.blocks where block.type == "attachment" {
+                    guard let attachmentID = block.id?.trimmed.nilIfEmpty else { continue }
+                    let candidate = block.uri?.trimmed.nilIfEmpty ?? block.serverPath?.trimmed.nilIfEmpty
+                    guard let candidate,
+                          let relpath = try? CloudRunFilePath.normalizeRelpath(candidate, runID: effectiveRunID)
+                    else { continue }
+                    state.attachmentRelpathByID[Self.attachmentKey(sessionID: threadID, attachmentID: attachmentID)] = relpath
+                }
+            }
+        }
+    }
+
     private func recordThreadStates(_ threads: [CloudThread]) {
         state.withLock { state in
             for thread in threads {
                 state.statusByThread[thread.id] = CloudEventMapper.normalizeThreadStatus(thread.status)
                 state.runIDByThread[thread.id] = thread.runID?.trimmed.nilIfEmpty ?? thread.id
-                if let seq = thread.lastSeq, seq > (state.latestSeqByThread[thread.id] ?? 0) {
+                if let seq = thread.effectiveLastSeq, seq > (state.latestSeqByThread[thread.id] ?? 0) {
                     state.latestSeqByThread[thread.id] = seq
                 }
             }

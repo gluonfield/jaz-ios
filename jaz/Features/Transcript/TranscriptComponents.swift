@@ -37,6 +37,9 @@ struct MessageBubble: View {
                 attachments: message.blocks
                     .filter { $0.type == "attachment" }
                     .map(MessageAttachmentItem.init(block:)),
+                projectedImages: message.blocks
+                    .filter { $0.type == "image" }
+                    .compactMap(\.image),
                 sessionID: sessionID,
                 findHighlight: findHighlight,
                 delivery: deliveries[message.seq],
@@ -48,6 +51,11 @@ struct MessageBubble: View {
             let bodyFindHighlight = findHighlight?.offset(by: TextFindHighlighter.occurrenceCount(in: reasoning, highlight: findHighlight))
             let toolFindHighlight = bodyFindHighlight?.offset(by: TextFindHighlighter.occurrenceCount(in: text, highlight: bodyFindHighlight))
             let toolRows = ToolRendering.displayGroups(blocks: message.blocks)
+            let projectedImages = message.blocks
+                .filter { $0.type == "image" }
+                .compactMap(\.image)
+            let citations = message.blocks
+                .flatMap { $0.citations ?? [] }
             VStack(alignment: .leading, spacing: 8) {
                 ThinkingDisclosure(
                     text: reasoning,
@@ -64,6 +72,19 @@ struct MessageBubble: View {
                         onOpenWebURL: onOpenWebURL
                     )
                     .environment(\.messageText, text)
+                }
+                if !projectedImages.isEmpty {
+                    ProjectedImagesView(
+                        images: projectedImages,
+                        sessionID: sessionID,
+                        alignment: .leading
+                    )
+                }
+                if !citations.isEmpty {
+                    ProjectedCitationsView(
+                        citations: citations,
+                        onOpenWebURL: onOpenWebURL
+                    )
                 }
                 ToolDisplayRows(
                     groups: toolRows,

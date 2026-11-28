@@ -19,11 +19,16 @@ enum AgentCatalog {
     }
 
     static func canonical(_ agent: String) -> String {
-        switch agent.trimmed.lowercased() {
-        case "claude-code", "anthropic": return "claude"
-        case "openai": return "codex"
+        var key = agent.trimmed.lowercased()
+        if key.hasPrefix("acp:") {
+            key = String(key.dropFirst(4))
+        }
+        switch key {
+        case "claude-code", "anthropic", "claude_oauth", "bedrock": return "claude"
+        case "openai", "codex_oauth", "azure_openai", "openai_compatible": return "codex"
         case "xai": return "grok"
-        default: return agent.trimmed.lowercased()
+        case "gemini", "vertex", "vertex_gemini", "vertex_interactions", "antigravity_oauth", "google": return "antigravity"
+        default: return key
         }
     }
 

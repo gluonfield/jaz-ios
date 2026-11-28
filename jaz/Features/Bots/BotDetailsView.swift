@@ -208,7 +208,10 @@ struct BotDetailsView: View {
         ) {
             Button("Move") {
                 guard let agent = pendingAgent else { return }
-                save(BotPatch(agent: agent))
+                let targetAgent = connection?.isCloud == true
+                    ? (sessionStore.agentSettings?.canonicalAgent(for: agent) ?? AgentCatalog.canonical(agent))
+                    : agent
+                save(BotPatch(agent: targetAgent))
             }
             Button("Cancel", role: .cancel) {}
         } message: {
@@ -320,8 +323,9 @@ struct BotDetailsView: View {
 
     @ViewBuilder
     private func agentSection(_ bot: Bot) -> some View {
-        let agent = bot.agent ?? ""
+        let rawAgent = bot.agent ?? ""
         let settings = sessionStore.agentSettings
+        let agent = settings?.matchingAgentKey(for: rawAgent) ?? rawAgent
         let models = settings?.models(for: agent) ?? []
         let chosenModel = bot.model?.trimmed ?? ""
         let model = chosenModel.isEmpty ? settings?.defaultModel(for: agent) ?? "" : chosenModel
@@ -377,7 +381,8 @@ struct BotDetailsView: View {
     }
 
     private func agentName(_ agent: String) -> String {
-        AgentCatalog.visual(for: agent).displayName
+        sessionStore.agentSettings?.agentDisplayName(for: agent)
+            ?? AgentCatalog.visual(for: agent).displayName
     }
 
     // MARK: Members

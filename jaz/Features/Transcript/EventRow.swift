@@ -94,6 +94,12 @@ struct EventRow: View {
                 onOpenFileReference: onOpenFileReference,
                 onOpenWebURL: onOpenWebURL
             )
+        } else if event.type == "acp_image", let images = event.acp?.images, !images.isEmpty {
+            ProjectedImagesView(
+                images: images,
+                sessionID: currentSessionID,
+                alignment: .leading
+            )
         } else if event.type == "acp_message", let content = event.content {
             text(content)
         } else if let acp = event.acp,
@@ -109,6 +115,8 @@ struct EventRow: View {
             ErrorNotice(message: acp.error ?? "Agent failed.", findHighlight: findHighlight, action: errorAction)
         } else if let content = event.content, !content.trimmed.isEmpty {
             text(content)
+        } else if let assistant = event.acp?.assistant, !assistant.trimmed.isEmpty {
+            text(assistant)
         } else if let acp = event.acp,
                   SessionEventLogic.isACPStateRunning(acp.state),
                   acp.id != currentSessionID {

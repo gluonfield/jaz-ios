@@ -3,6 +3,7 @@ import SwiftUI
 struct AgentPickerSheet: View {
     let agents: [String]
     @Binding var selection: String
+    var settings: AgentSettings? = nil
     @Environment(\.dismiss) private var dismiss
     @ScaledMetric(relativeTo: .body) private var labelSize = 18
 
@@ -19,10 +20,13 @@ struct AgentPickerSheet: View {
                                 dismiss()
                             } label: {
                                 HStack(spacing: 16) {
-                                    AgentLogoView(agent: agent, size: 28)
+                                    AgentLogoView(
+                                        agent: settings?.agentLogoKey(for: agent) ?? agent,
+                                        size: 28
+                                    )
                                         .frame(width: 32, height: 32)
                                         .accessibilityHidden(true)
-                                    Text(AgentCatalog.visual(for: agent).displayName)
+                                    Text(settings?.agentDisplayName(for: agent) ?? AgentCatalog.visual(for: agent).displayName)
                                         .font(.system(size: labelSize, weight: .medium))
                                         .multilineTextAlignment(.leading)
                                     Spacer(minLength: 8)

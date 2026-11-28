@@ -25,23 +25,11 @@ struct ThreadListView: View {
 
     private var trimmedQuery: String { searchQuery.trimmed }
     private var searching: Bool { !trimmedQuery.isEmpty }
-    private var visibleItems: [SessionListItem] {
-        connection.supportsSpaces
-            ? cloudWorkspace.filteredItems(sessionStore.sessionItems)
-            : sessionStore.sessionItems
-    }
-    private var activeSpaceID: String? {
-        connection.supportsSpaces ? cloudWorkspace.selectedSpaceFilter.spaceID : nil
-    }
+    private var visibleItems: [SessionListItem] { sessionStore.sessionItems }
 
     var body: some View {
-        VStack(spacing: 0) {
-            if connection.supportsSpaces && !searching {
-                spaceFilterBar
-            }
-            ZStack {
-                content
-            }
+        ZStack {
+            content
         }
             .shimmerRefreshable {
                 await sessionStore.refreshSessions()
@@ -59,13 +47,13 @@ struct ThreadListView: View {
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 ThreadSearchDock(
                     query: $searchQuery,
-                    onNewChat: connection.canWriteWorkspace ? { navigation.showNewChat(spaceID: activeSpaceID) } : nil
+                    onNewChat: connection.canWriteWorkspace ? { navigation.showNewChat() } : nil
                 )
             }
             .sheet(isPresented: $showCreateSpace) {
                 CreateSpaceSheet { name, visibility in
                     let created = try await cloudWorkspace.createSpace(name: name, visibility: visibility)
-                    cloudWorkspace.selectedSpaceFilter = .space(created.id)
+                    navigation.showNewChat(spaceID: created.id)
                 }
             }
             .task(id: searchQuery) {
@@ -85,91 +73,26 @@ struct ThreadListView: View {
     @ToolbarContentBuilder
     private var threadListToolbar: some ToolbarContent {
         HomeLeadingToolbar()
-        if !connection.isCloud {
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    Picker("Sort threads", selection: $sortByProject) {
-                        Text("Sort by Project").tag(true)
-                        Text("Sort by Date").tag(false)
-                    }
-                } label: {
-                    Image(systemName: "arrow.up.arrow.down")
+        ToolbarItem(placement: .topBarTrailing) {
+            Menu {
+                Picker("Sort threads", selection: $sortByProject) {
+                    Text(connection.isCloud ? "Sort by Space" : "Sort by Project").tag(true)
+                    Text("Sort by Date").tag(false)
                 }
-                .accessibilityLabel("Sort threads")
-            }
-        }
-        HomeSwitchToolbarItem()
-    }
-
-    private var spaceFilterBar: some View {
-        ScrollView(.horizontal) {
-            HStack(spacing: 8) {
-                spaceChip(title: "All", systemImage: nil, filter: .all)
-                spaceChip(title: "Personal", systemImage: "person", filter: .personal)
-                ForEach(cloudWorkspace.spaces) { space in
-                    spaceChip(title: space.name, systemImage: "square.stack.3d.up", filter: .space(space.id))
-                }
-                if connection.canWriteWorkspace {
+                if connection.supportsSpaces && connection.canWriteWorkspace {
+                    Divider()
                     Button {
                         showCreateSpace = true
                     } label: {
-                        Image(systemName: "plus")
-                            .font(.jazSystem(12, weight: .semibold))
-                            .foregroundStyle(JazTheme.ink2)
-                            .frame(width: 30, height: 30)
-                            .background(Capsule().fill(JazTheme.surface))
-                            .overlay(Capsule().strokeBorder(JazTheme.borderDim, lineWidth: 1))
+                        Label("New space", systemImage: "plus")
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Create space")
                 }
+            } label: {
+                Image(systemName: "arrow.up.arrow.down")
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
+            .accessibilityLabel("Sort threads")
         }
-        .scrollIndicators(.hidden)
-    }
-
-    private func spaceChip(title: String, systemImage: String?, filter: CloudSpaceFilter) -> some View {
-        let selected = cloudWorkspace.selectedSpaceFilter == filter
-        return Button {
-            cloudWorkspace.selectedSpaceFilter = filter
-        } label: {
-            HStack(spacing: 5) {
-                if let systemImage {
-                    Image(systemName: systemImage)
-                        .font(.jazSystem(11, weight: .medium))
-                }
-                Text(title)
-                    .font(JazFont.ui(13, weight: selected ? .semibold : .medium))
-                    .lineLimit(1)
-            }
-            .foregroundStyle(selected ? JazTheme.onPrimary : JazTheme.ink2)
-            .padding(.horizontal, 12)
-            .frame(height: 30)
-            .background(Capsule().fill(selected ? JazTheme.primary : JazTheme.surface))
-            .overlay {
-                if !selected {
-                    Capsule().strokeBorder(JazTheme.borderDim, lineWidth: 1)
-                }
-            }
-        }
-        .buttonStyle(.plain)
-    }
-
-    private var emptySpaceFilterLabel: String {
-        switch cloudWorkspace.selectedSpaceFilter {
-        case .all:
-            "No threads yet"
-        case .personal:
-            "No personal threads yet"
-        case let .space(id):
-            if let name = cloudWorkspace.spaceName(for: id) {
-                "No threads in \(name)"
-            } else {
-                "No threads in this space"
-            }
-        }
+        HomeSwitchToolbarItem()
     }
 
     @ViewBuilder
@@ -207,12 +130,12 @@ struct ThreadListView: View {
                 Image(systemName: "bubble.left")
                     .font(.jazSystem(24, weight: .medium))
                     .foregroundStyle(JazTheme.ink3)
-                Text(emptySpaceFilterLabel)
+                Text("No threads yet")
                     .font(JazFont.ui(14, weight: .semibold))
                     .foregroundStyle(JazTheme.ink)
                 if connection.canWriteWorkspace {
                     Button {
-                        navigation.showNewChat(spaceID: activeSpaceID)
+                        navigation.showNewChat()
                     } label: {
                         Text("Start new chat")
                             .font(JazFont.ui(13, weight: .semibold))
@@ -226,7 +149,7 @@ struct ThreadListView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if sortByProject && !connection.isCloud {
+        } else if sortByProject {
             ScrollView {
                 let sections = displaySections
                 let shortcutByID = threadShortcutMap(for: sections.flatMap { section in
@@ -238,6 +161,7 @@ struct ThreadListView: View {
                             section: section,
                             collapsed: isCollapsed(section),
                             title: title(for: section),
+                            groupNoun: connection.isCloud ? "space" : "project",
                             selectedID: navigation.selectedSessionID,
                             shortcutByID: shortcutByID,
                             onSelect: { navigation.selectSession($0) },
@@ -251,9 +175,13 @@ struct ThreadListView: View {
                             onToggleCollapse: {
                                 toggleProjectCollapse(section.key)
                             },
-                            onNewThread: {
-                                navigation.showNewChat(projectPath: section.key)
-                            }
+                            onNewThread: connection.canWriteWorkspace ? {
+                                if connection.isCloud {
+                                    navigation.showNewChat(spaceID: section.key)
+                                } else {
+                                    navigation.showNewChat(projectPath: section.key)
+                                }
+                            } : nil
                         )
                     }
                 }
@@ -337,7 +265,8 @@ struct ThreadListView: View {
     private var displaySections: [SessionDisplaySection] {
         SessionGrouping.displaySections(
             from: sessionStore.sessionItems,
-            projects: sessionStore.projects,
+            projects: connection.isCloud ? [] : sessionStore.projects,
+            spaces: connection.supportsSpaces ? cloudWorkspace.spaces : [],
             expandedProjectKeys: expandedSections
         )
     }
@@ -523,12 +452,13 @@ private struct ThreadSectionView: View {
     var section: SessionDisplaySection
     var collapsed: Bool
     var title: String?
+    var groupNoun = "project"
     var selectedID: String?
     var shortcutByID: [String: Int] = [:]
     var onSelect: (String) -> Void
     var onShowMore: () -> Void
     var onToggleCollapse: () -> Void
-    var onNewThread: () -> Void
+    var onNewThread: (() -> Void)?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -617,17 +547,19 @@ private struct ThreadSectionView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(PressableButtonStyle())
-            .accessibilityLabel("\(collapsed ? "Expand" : "Collapse") \(title) project")
+            .accessibilityLabel("\(collapsed ? "Expand" : "Collapse") \(title) \(groupNoun)")
 
-            Button(action: onNewThread) {
-                Image(systemName: "square.and.pencil")
-                    .font(.jazSystem(14, weight: .semibold))
-                    .foregroundStyle(JazTheme.ink2)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
+            if let onNewThread {
+                Button(action: onNewThread) {
+                    Image(systemName: "square.and.pencil")
+                        .font(.jazSystem(14, weight: .semibold))
+                        .foregroundStyle(JazTheme.ink2)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PressableButtonStyle())
+                .accessibilityLabel("Start new chat in \(title)")
             }
-            .buttonStyle(PressableButtonStyle())
-            .accessibilityLabel("Start new chat in \(title)")
         }
         .padding(.leading, 16)
         .padding(.trailing, 4)

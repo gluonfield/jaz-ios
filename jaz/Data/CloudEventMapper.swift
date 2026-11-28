@@ -8,10 +8,66 @@ enum CloudEventMapper {
 
     // MARK: - Threads & Models
 
+    struct MappedCloudAgentSettings: Sendable {
+        var settings: AgentSettings
+        var profileByModel: [String: String]
+        var profileIDs: Set<String>
+        var profileByAgent: [String: String]
+    }
+
+    static func inferAgent(
+        runtimeAgent: String? = nil,
+        modelProfileID: String? = nil,
+        provider: String? = nil,
+        model: String? = nil
+    ) -> String {
+        for candidate in [runtimeAgent, modelProfileID, provider] {
+            if let resolved = canonicalAgentHint(candidate) {
+                return resolved
+            }
+        }
+        if let resolved = canonicalAgentHint(model) {
+            return resolved
+        }
+        return "codex"
+    }
+
+    private static func canonicalAgentHint(_ raw: String?) -> String? {
+        guard var value = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !value.isEmpty
+        else { return nil }
+        if value.hasPrefix("acp:") {
+            value = String(value.dropFirst(4))
+        }
+        if value.contains("claude") || value.contains("anthropic") || value.contains("bedrock") {
+            return "claude"
+        }
+        if value.contains("antigravity") || value.contains("gemini") || value.contains("vertex") || value.contains("google") {
+            return "antigravity"
+        }
+        if value.contains("grok") || value.contains("xai") {
+            return "grok"
+        }
+        if value.contains("opencode") {
+            return "opencode"
+        }
+        if value.contains("codex") || value.contains("openai") || value.contains("gpt") || value.hasPrefix("o1") || value.hasPrefix("o3") || value.hasPrefix("o4") {
+            return "codex"
+        }
+        return nil
+    }
+
     static func session(from thread: CloudThread) -> JazSession {
         let normalizedStatus = normalizeThreadStatus(thread.status)
         let title = thread.title.trimmingCharacters(in: .whitespacesAndNewlines)
         let createdAt = (thread.createdAt?.isEmpty == false ? thread.createdAt : nil) ?? thread.updatedAt
+        let parsedRef = thread.parsedRuntimeRef
+        let inferredAgent = inferAgent(
+            runtimeAgent: parsedRef?.agent,
+            modelProfileID: thread.modelProfileID,
+            provider: nil,
+            model: thread.model
+        )
         return JazSession(
             id: thread.id,
             slug: thread.id,
@@ -24,11 +80,11 @@ enum CloudEventMapper {
             unread: thread.effectiveUnread,
             runtime: "acp",
             runtimeRef: RuntimeRef(
-                type: "acp",
-                agent: "codex",
-                sessionID: thread.id,
-                cwd: nil,
-                projectPath: nil
+                type: parsedRef?.type.trimmed.nilIfEmpty ?? "acp",
+                agent: inferredAgent,
+                sessionID: parsedRef?.sessionID?.trimmed.nilIfEmpty ?? thread.id,
+                cwd: parsedRef?.cwd?.trimmed.nilIfEmpty,
+                projectPath: parsedRef?.projectPath?.trimmed.nilIfEmpty
             ),
             modelProvider: thread.modelProfileID?.isEmpty == false ? thread.modelProfileID : nil,
             model: thread.model?.isEmpty == false ? thread.model : nil,
@@ -38,77 +94,213 @@ enum CloudEventMapper {
             createdAt: createdAt,
             completedAt: nil,
             updatedAt: thread.updatedAt,
-            lastAttentionAt: thread.updatedAt,
+            lastAttentionAt: thread.lastAttentionAt?.trimmed.nilIfEmpty ?? thread.updatedAt,
             sourceType: thread.sourceType?.isEmpty == false ? thread.sourceType : nil,
             spaceID: thread.spaceID,
-            visibility: thread.visibility
+            visibility: thread.visibility,
+            runID: thread.runID?.trimmed.nilIfEmpty
         )
     }
 
-    static func agentSettings(from profiles: [CloudModelProfile]) -> (settings: AgentSettings, profileByModel: [String: String]) {
-        var entries: [ModelCatalogEntry] = []
+    static func agentSettings(from profiles: [CloudModelProfile]) -> MappedCloudAgentSettings {
+        var acpMap: [String: ACPAgentSettings] = [:]
+        var acpOptionsMap: [String: ACPOptions] = [:]
+        var orderedAgents: [String] = []
         var profileByModel: [String: String] = [:]
-        var defaultModel = ""
-        var defaultEffort = "high"
+        var profileIDs: Set<String> = []
+        var profileByAgent: [String: String] = [:]
 
         for profile in profiles {
-            let effort = (profile.defaultEffort?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? "high"
-            let rawModels = profile.models ?? []
-            let candidates = rawModels.isEmpty
-                ? (profile.defaultModel.map { $0.isEmpty ? [] : [$0] } ?? [])
-                : rawModels
-            for modelID in candidates {
-                let trimmed = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !trimmed.isEmpty, profileByModel[trimmed] == nil else { continue }
-                profileByModel[trimmed] = profile.profileID
-                if defaultModel.isEmpty {
-                    defaultModel = (profile.defaultModel?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? trimmed
-                    defaultEffort = effort
+            let profileID = profile.profileID.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !profileID.isEmpty, acpMap[profileID] == nil else { continue }
+            profileIDs.insert(profileID)
+            orderedAgents.append(profileID)
+
+            let logoAgent = inferAgent(
+                runtimeAgent: profile.agent,
+                modelProfileID: profileID,
+                provider: profile.provider,
+                model: profile.defaultModel
+            )
+            if profileByAgent[logoAgent] == nil {
+                profileByAgent[logoAgent] = profileID
+            }
+
+            let trimmedDisplayName = profile.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let displayName = trimmedDisplayName.isEmpty
+                ? AgentCatalog.visual(for: logoAgent).displayName
+                : trimmedDisplayName
+
+            let profileExplicitNoReasoning = profile.defaultEffort != nil
+                && (profile.defaultEffort?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true)
+            let profileDefaultEffort = profile.defaultEffort?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+            let profileDefaultModel = profile.defaultModel?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+
+            let rawEntries = profile.models ?? []
+            let candidates: [CloudModelEntry] = rawEntries.isEmpty
+                ? (profileDefaultModel.map { [CloudModelEntry(value: $0)] } ?? [])
+                : rawEntries
+
+            var entries: [ModelCatalogEntry] = []
+            var seenModels: Set<String> = []
+            var profileEfforts: [String] = []
+            var seenEfforts: Set<String> = []
+            var hadExplicitReasoning = false
+
+            for candidate in candidates {
+                let modelValue = candidate.value.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !modelValue.isEmpty, seenModels.insert(modelValue).inserted else { continue }
+                if profileByModel[modelValue] == nil {
+                    profileByModel[modelValue] = profileID
                 }
-                let label = profiles.count > 1 && !profile.displayName.isEmpty
-                    ? "\(trimmed) · \(profile.displayName)"
-                    : trimmed
-                entries.append(ModelCatalogEntry(
-                    value: trimmed,
-                    label: label,
-                    aliases: nil,
-                    contextLength: nil,
-                    openRouterID: nil,
-                    reasoning: ModelReasoningCapabilities(
+                let reasoning: ModelReasoningCapabilities
+                if let serverReasoning = candidate.reasoning {
+                    hadExplicitReasoning = true
+                    reasoning = serverReasoning
+                    for effort in serverReasoning.efforts ?? [] where seenEfforts.insert(effort).inserted {
+                        profileEfforts.append(effort)
+                    }
+                } else if profileExplicitNoReasoning {
+                    hadExplicitReasoning = true
+                    reasoning = ModelReasoningCapabilities(
                         status: .ready,
                         scope: .agent,
-                        efforts: defaultEfforts,
-                        defaultEffort: effort,
+                        efforts: [],
+                        defaultEffort: nil,
                         mandatory: nil,
                         automatic: nil
                     )
+                } else {
+                    reasoning = ModelReasoningCapabilities(
+                        status: .ready,
+                        scope: .agent,
+                        efforts: defaultEfforts,
+                        defaultEffort: profileDefaultEffort ?? "high",
+                        mandatory: nil,
+                        automatic: nil
+                    )
+                }
+                entries.append(ModelCatalogEntry(
+                    value: modelValue,
+                    label: candidate.label,
+                    aliases: candidate.aliases,
+                    contextLength: candidate.contextLength,
+                    openRouterID: candidate.openRouterID,
+                    reasoning: reasoning
                 ))
             }
+
+            let resolvedDefaultModel = profileDefaultModel ?? entries.first?.value
+            let resolvedDefaultEffort = profileDefaultEffort
+                ?? entries.first(where: { $0.value == resolvedDefaultModel })?.reasoning.defaultEffort?.trimmed.nilIfEmpty
+                ?? (hadExplicitReasoning ? nil : "high")
+
+            let optionEffortValues = hadExplicitReasoning ? profileEfforts : defaultEfforts
+            let effortOptions = optionEffortValues.map {
+                ReasoningEffortOption(value: $0, label: NewChatModelCatalog.reasoningLabel(for: $0))
+            }
+
+            acpMap[profileID] = ACPAgentSettings(
+                enabled: true,
+                command: nil,
+                model: resolvedDefaultModel,
+                reasoningEffort: resolvedDefaultEffort,
+                displayName: displayName,
+                logoAgent: logoAgent
+            )
+            acpOptionsMap[profileID] = ACPOptions(
+                reasoningEfforts: effortOptions.isEmpty ? nil : effortOptions,
+                models: entries
+            )
         }
 
-        let effortOptions = defaultEfforts.map {
-            ReasoningEffortOption(value: $0, label: NewChatModelCatalog.reasoningLabel(for: $0))
-        }
         let settings = AgentSettings(
             native: nil,
             providers: nil,
-            acp: [
-                "codex": ACPAgentSettings(
-                    enabled: true,
-                    command: nil,
-                    model: defaultModel.isEmpty ? nil : defaultModel,
-                    reasoningEffort: defaultEffort
-                )
-            ],
-            agents: ["codex"],
-            acpOptions: [
-                "codex": ACPOptions(
-                    reasoningEfforts: effortOptions,
-                    models: entries
-                )
-            ]
+            acp: acpMap,
+            agents: orderedAgents,
+            acpOptions: acpOptionsMap
         )
-        return (settings, profileByModel)
+        return MappedCloudAgentSettings(
+            settings: settings,
+            profileByModel: profileByModel,
+            profileIDs: profileIDs,
+            profileByAgent: profileByAgent
+        )
+    }
+
+    /// Normalizes a canonical `GET /v1/threads/{id}/messages` payload from Jaz Cloud
+    /// so bot threads (which Cloud stores as `assistant` messages without `room_message`
+    /// events) render identically in `BotChatBuilder` to Local bot chats.
+    static func normalizeMessagesPayload(_ payload: SessionMessagesPayload) -> SessionMessagesPayload {
+        var normalized = payload
+        normalized.session.status = normalizeThreadStatus(payload.session.status)
+
+        guard payload.session.sourceType == "bot" else {
+            return normalized
+        }
+        let existingEvents = payload.events ?? []
+        if existingEvents.contains(where: { $0.roomMessage != nil }) {
+            return normalized
+        }
+        let botName = payload.session.title?.trimmed.nilIfEmpty ?? "Bot"
+        let botID = payload.session.id
+        var projectedEvents = existingEvents
+        for message in payload.messages ?? [] where message.role == "assistant" {
+            let text = message.displayText.trimmed
+            guard !text.isEmpty else { continue }
+            projectedEvents.append(SessionEvent(
+                seq: message.seq,
+                sessionID: payload.session.id,
+                type: "room_message",
+                content: nil,
+                acp: nil,
+                plan: nil,
+                permission: nil,
+                presentation: nil,
+                at: message.createdAt,
+                roomMessage: RoomMessageEvent(
+                    speaker: "bot",
+                    botID: botID,
+                    name: botName,
+                    text: text,
+                    attachments: nil
+                )
+            ))
+        }
+        normalized.events = projectedEvents
+        return normalized
+    }
+
+    /// Normalizes a `SessionEvent` emitted by Jaz Cloud's `GET /v1/threads/{id}/events?format=session`
+    /// so live assistant streaming text and user-message outbox settlement match Local SSE behavior.
+    static func normalizeStreamedSessionEvent(_ event: SessionEvent, threadID: String) -> SessionEvent? {
+        if event.type == "user_message" {
+            return SessionEvent(
+                seq: event.seq,
+                sessionID: threadID,
+                type: "session",
+                content: nil,
+                acp: nil,
+                plan: nil,
+                permission: nil,
+                presentation: nil,
+                at: event.at
+            )
+        }
+        if event.type == "acp",
+           event.content?.isEmpty != false,
+           let assistant = event.acp?.assistant,
+           !assistant.isEmpty {
+            var normalized = event
+            normalized.content = assistant
+            if normalized.projectionKey == nil {
+                normalized.projectionKey = "acp_text:\(threadID):live"
+                normalized.projectionOp = "replace"
+            }
+            return normalized
+        }
+        return event
     }
 
     static func normalizeThreadStatus(_ raw: String) -> String {

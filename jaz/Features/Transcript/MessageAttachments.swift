@@ -44,6 +44,7 @@ nonisolated struct MessageAttachmentItem: Identifiable, Hashable, Sendable {
 struct UserMessageView: View, Equatable {
     var text: String
     var attachments: [MessageAttachmentItem]
+    var projectedImages: [ProjectedImage] = []
     var sessionID: String?
     var findHighlight: TextFindHighlight?
     var look = MessageBubbleLook.prompt
@@ -57,6 +58,7 @@ struct UserMessageView: View, Equatable {
     static func == (lhs: UserMessageView, rhs: UserMessageView) -> Bool {
         lhs.text == rhs.text &&
             lhs.attachments == rhs.attachments &&
+            lhs.projectedImages == rhs.projectedImages &&
             lhs.sessionID == rhs.sessionID &&
             lhs.findHighlight == rhs.findHighlight &&
             lhs.look == rhs.look &&
@@ -76,6 +78,13 @@ struct UserMessageView: View, Equatable {
                         findHighlight: attachmentFindHighlight,
                         onOpenFileReference: onOpenFileReference,
                         onOpenWebURL: onOpenWebURL
+                    )
+                }
+                if !projectedImages.isEmpty {
+                    ProjectedImagesView(
+                        images: projectedImages,
+                        sessionID: sessionID,
+                        alignment: .trailing
                     )
                 }
                 if !text.trimmed.isEmpty {
@@ -204,6 +213,93 @@ private struct AttachmentFindEntry {
 
 private struct ImageViewerSelection: Identifiable {
     var id: String
+}
+
+/// Renders projected multimodal images (inline base64, web URLs, or session files)
+/// from Cloud/Local messages and `acp_image` events with tap-to-zoom parity.
+struct ProjectedImagesView: View {
+    var images: [ProjectedImage]
+    var sessionID: String?
+    var alignment: FlowLayoutHorizontalAlignment = .leading
+
+    @State private var viewerSelection: ImageViewerSelection?
+
+    private var resolved: [(source: TranscriptImageSource, name: String)] {
+        images.compactMap { image in
+            guard let source = image.transcriptImageSource(sessionID: sessionID) else { return nil }
+            return (source, image.displayName)
+        }
+    }
+
+    var body: some View {
+        let items = resolved
+        if !items.isEmpty {
+            let side: CGFloat = items.count == 1 ? 200 : 112
+            FlowLayout(spacing: 6, horizontalAlignment: alignment) {
+                ForEach(items, id: \.source.key) { item in
+                    Button {
+                        viewerSelection = ImageViewerSelection(id: item.source.key)
+                    } label: {
+                        TranscriptImageTile(source: item.source, side: side)
+                    }
+                    .buttonStyle(PressableButtonStyle())
+                    .accessibilityLabel("Image, \(item.name)")
+                    .accessibilityHint("Opens the image")
+                }
+            }
+            .fullScreenCover(item: $viewerSelection) { selection in
+                TranscriptImageViewer(
+                    images: items.map {
+                        TranscriptViewerImage(source: $0.source, name: $0.name, size: nil)
+                    },
+                    selection: selection.id
+                )
+            }
+        }
+    }
+}
+
+/// Renders web/source citations attached to projected assistant replies.
+struct ProjectedCitationsView: View {
+    var citations: [ProjectedCitation]
+    var onOpenWebURL: (URL) -> Void
+
+    private var linkable: [(label: String, url: URL)] {
+        var seen: Set<String> = []
+        return citations.compactMap { citation in
+            guard let url = citation.webURL, seen.insert(url.absoluteString).inserted else { return nil }
+            return (citation.displayLabel, url)
+        }
+    }
+
+    var body: some View {
+        let items = linkable
+        if !items.isEmpty {
+            FlowLayout(spacing: 6, horizontalAlignment: .leading) {
+                ForEach(items, id: \.url.absoluteString) { item in
+                    Button {
+                        onOpenWebURL(item.url)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "link")
+                                .font(.jazSystem(10, weight: .semibold))
+                                .foregroundStyle(JazTheme.ink3)
+                            Text(item.label)
+                                .font(JazFont.ui(11, weight: .medium))
+                                .foregroundStyle(JazTheme.ink2)
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: 28)
+                        .background(Capsule().fill(JazTheme.surface))
+                        .overlay(Capsule().strokeBorder(JazTheme.borderDim, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Source: \(item.label)")
+                }
+            }
+        }
+    }
 }
 
 /// Full-screen, zoomable pager over one message's images.

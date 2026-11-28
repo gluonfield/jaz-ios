@@ -95,6 +95,7 @@ enum SessionGrouping {
     static func displaySections(
         from items: [SessionListItem],
         projects: [Project],
+        spaces: [CloudSpace] = [],
         expandedProjectKeys: Set<String>
     ) -> [SessionDisplaySection] {
         var sections: [SessionDisplaySection] = []
@@ -110,12 +111,15 @@ enum SessionGrouping {
             ))
         }
 
-        let savedProjectSections = sessionsBySavedProject(
-            items: items.filter { $0.session.pinned != true },
-            projects: projects
-        )
+        let unpinned = items.filter { $0.session.pinned != true }
+        let groupedResult: (groups: [SessionProjectGroup], ungrouped: [SessionListItem]) =
+            if projects.isEmpty, !spaces.isEmpty {
+                sessionsBySpace(items: unpinned, spaces: spaces)
+            } else {
+                sessionsBySavedProject(items: unpinned, projects: projects)
+            }
 
-        var projectSections = savedProjectSections.groups.map { group in
+        var projectSections = groupedResult.groups.map { group in
             let expanded = expandedProjectKeys.contains(group.key)
             return SessionDisplaySection(
                 kind: .project,
@@ -126,17 +130,17 @@ enum SessionGrouping {
             )
         }
 
-        if !savedProjectSections.ungrouped.isEmpty {
+        if !groupedResult.ungrouped.isEmpty {
             let recentSection = SessionDisplaySection(
                 kind: .ungrouped,
                 key: "ungrouped",
                 label: nil,
-                items: Array(savedProjectSections.ungrouped.prefix(defaultSessionLimit)),
-                total: savedProjectSections.ungrouped.count
+                items: Array(groupedResult.ungrouped.prefix(defaultSessionLimit)),
+                total: groupedResult.ungrouped.count
             )
 
-            let recentTime = latestSessionTime(in: savedProjectSections.ungrouped)
-            let insertionIndex = savedProjectSections.groups.firstIndex { group in
+            let recentTime = latestSessionTime(in: groupedResult.ungrouped)
+            let insertionIndex = groupedResult.groups.firstIndex { group in
                 recentTime > latestSessionTime(in: group.items)
             } ?? projectSections.endIndex
             projectSections.insert(recentSection, at: insertionIndex)
@@ -145,6 +149,34 @@ enum SessionGrouping {
         sections.append(contentsOf: projectSections)
 
         return sections
+    }
+
+    private static func sessionsBySpace(
+        items: [SessionListItem],
+        spaces: [CloudSpace]
+    ) -> (groups: [SessionProjectGroup], ungrouped: [SessionListItem]) {
+        let spaceIDs = Set(spaces.map(\.id))
+        var groupedItems: [String: [SessionListItem]] = [:]
+        var ungrouped: [SessionListItem] = []
+
+        for item in items {
+            if let spaceID = item.session.spaceID, spaceIDs.contains(spaceID) {
+                groupedItems[spaceID, default: []].append(item)
+            } else {
+                ungrouped.append(item)
+            }
+        }
+
+        let groups = spaces.compactMap { space -> SessionProjectGroup? in
+            guard let spaceItems = groupedItems[space.id], !spaceItems.isEmpty else { return nil }
+            return SessionProjectGroup(
+                key: space.id,
+                label: space.name,
+                items: withLocalChildState(spaceItems)
+            )
+        }
+
+        return (groups, withLocalChildState(ungrouped))
     }
 
     private static func compareSessions(_ lhs: JazSession, _ rhs: JazSession) -> Bool {

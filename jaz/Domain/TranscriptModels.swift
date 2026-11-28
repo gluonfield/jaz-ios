@@ -76,7 +76,127 @@ struct ChatMessage: Codable, Identifiable, Hashable, Sendable {
         case createdAt = "created_at"
     }
 
+    nonisolated init(
+        seq: Int,
+        role: String,
+        content: String,
+        reasoning: String? = nil,
+        blocks: [MessageBlock] = [],
+        createdAt: String
+    ) {
+        self.seq = seq
+        self.role = role
+        self.content = content
+        self.reasoning = reasoning
+        self.blocks = blocks
+        self.createdAt = createdAt
+    }
+
+    nonisolated init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        seq = try container.decode(Int.self, forKey: .seq)
+        role = try container.decode(String.self, forKey: .role)
+        content = try container.decodeIfPresent(String.self, forKey: .content) ?? ""
+        reasoning = try container.decodeIfPresent(String.self, forKey: .reasoning)
+        blocks = try container.decodeIfPresent([MessageBlock].self, forKey: .blocks) ?? []
+        createdAt = try container.decode(String.self, forKey: .createdAt)
+    }
+
     var id: Int { seq }
+}
+
+struct ProjectedImage: Codable, Hashable, Sendable {
+    var url: String?
+    var mediaType: String?
+    var base64: String?
+    var detail: String?
+    var path: String?
+    var omittedBase64: Bool?
+    var base64Bytes: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case url
+        case mediaType = "media_type"
+        case base64
+        case detail
+        case path
+        case omittedBase64 = "omitted_base64"
+        case base64Bytes = "base64_bytes"
+    }
+
+    var displayName: String {
+        if let path = path?.trimmingCharacters(in: .whitespacesAndNewlines), !path.isEmpty {
+            return (path as NSString).lastPathComponent
+        }
+        if let url = url?.trimmingCharacters(in: .whitespacesAndNewlines),
+           let parsed = URL(string: url),
+           !parsed.lastPathComponent.isEmpty,
+           parsed.lastPathComponent != "/" {
+            return parsed.lastPathComponent
+        }
+        return "Image"
+    }
+
+    func transcriptImageSource(sessionID: String?) -> TranscriptImageSource? {
+        if let base64 = base64?.trimmingCharacters(in: .whitespacesAndNewlines), !base64.isEmpty {
+            let mime = mediaType?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolvedMime = (mime?.isEmpty == false ? mime : nil) ?? "image/png"
+            return .dataURI("data:\(resolvedMime);base64,\(base64)")
+        }
+        if let rawURL = url?.trimmingCharacters(in: .whitespacesAndNewlines), !rawURL.isEmpty {
+            if rawURL.lowercased().hasPrefix("data:") {
+                return .dataURI(rawURL)
+            }
+            if let parsed = URL(string: rawURL),
+               let scheme = parsed.scheme?.lowercased(),
+               scheme == "http" || scheme == "https" {
+                return .webImage(parsed)
+            }
+        }
+        if let path = path?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !path.isEmpty,
+           let sessionID,
+           !sessionID.isEmpty {
+            return .sessionFile(sessionID: sessionID, path: path)
+        }
+        return nil
+    }
+}
+
+struct ProjectedCitation: Codable, Hashable, Sendable {
+    var type: String?
+    var url: String?
+    var title: String?
+    var citedText: String?
+
+    enum CodingKeys: String, CodingKey {
+        case type
+        case url
+        case title
+        case citedText = "cited_text"
+    }
+
+    var displayLabel: String {
+        if let title = title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
+            return title
+        }
+        if let rawURL = url?.trimmingCharacters(in: .whitespacesAndNewlines),
+           let parsed = URL(string: rawURL),
+           let host = parsed.host,
+           !host.isEmpty {
+            return host
+        }
+        return url ?? "Source"
+    }
+
+    var webURL: URL? {
+        guard let rawURL = url?.trimmingCharacters(in: .whitespacesAndNewlines),
+              let parsed = URL(string: rawURL),
+              let scheme = parsed.scheme?.lowercased(),
+              scheme == "http" || scheme == "https"
+        else { return nil }
+        return parsed
+    }
 }
 
 struct MessageBlock: Codable, Identifiable, Hashable, Sendable {
@@ -90,6 +210,8 @@ struct MessageBlock: Codable, Identifiable, Hashable, Sendable {
     var serverPath: String?
     var inputJSON: String?
     var result: String?
+    var image: ProjectedImage? = nil
+    var citations: [ProjectedCitation]? = nil
 
     enum CodingKeys: String, CodingKey {
         case type
@@ -102,10 +224,12 @@ struct MessageBlock: Codable, Identifiable, Hashable, Sendable {
         case serverPath = "server_path"
         case inputJSON = "input_json"
         case result
+        case image
+        case citations
     }
 
     var stableID: String {
-        id ?? [type, name, text, uri].compactMap { $0 }.joined(separator: ":")
+        id ?? [type, name, text, uri, image?.url, image?.path].compactMap { $0 }.joined(separator: ":")
     }
 }
 
@@ -194,6 +318,8 @@ struct ACPEvent: Codable, Hashable, Sendable {
     var plan: [PlanEntry]?
     var toolCalls: [ACPToolCall]?
     var permissions: [ACPPermission]?
+    var images: [ProjectedImage]? = nil
+    var citations: [ProjectedCitation]? = nil
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -211,6 +337,67 @@ struct ACPEvent: Codable, Hashable, Sendable {
         case plan
         case toolCalls = "tool_calls"
         case permissions
+        case images
+        case citations
+    }
+
+    nonisolated init(
+        id: String,
+        slug: String,
+        title: String? = nil,
+        parentID: String? = nil,
+        agent: String = "",
+        sessionID: String,
+        state: String = "",
+        stopReason: String? = nil,
+        assistant: String? = nil,
+        thought: String? = nil,
+        error: String? = nil,
+        modes: ACPModeState? = nil,
+        plan: [PlanEntry]? = nil,
+        toolCalls: [ACPToolCall]? = nil,
+        permissions: [ACPPermission]? = nil,
+        images: [ProjectedImage]? = nil,
+        citations: [ProjectedCitation]? = nil
+    ) {
+        self.id = id
+        self.slug = slug
+        self.title = title
+        self.parentID = parentID
+        self.agent = agent
+        self.sessionID = sessionID
+        self.state = state
+        self.stopReason = stopReason
+        self.assistant = assistant
+        self.thought = thought
+        self.error = error
+        self.modes = modes
+        self.plan = plan
+        self.toolCalls = toolCalls
+        self.permissions = permissions
+        self.images = images
+        self.citations = citations
+    }
+
+    nonisolated init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        slug = try container.decode(String.self, forKey: .slug)
+        title = try container.decodeIfPresent(String.self, forKey: .title)
+        parentID = try container.decodeIfPresent(String.self, forKey: .parentID)
+        agent = try container.decodeIfPresent(String.self, forKey: .agent) ?? ""
+        sessionID = try container.decode(String.self, forKey: .sessionID)
+        state = try container.decodeIfPresent(String.self, forKey: .state) ?? ""
+        stopReason = try container.decodeIfPresent(String.self, forKey: .stopReason)
+        assistant = try container.decodeIfPresent(String.self, forKey: .assistant)
+        thought = try container.decodeIfPresent(String.self, forKey: .thought)
+        error = try container.decodeIfPresent(String.self, forKey: .error)
+        modes = try container.decodeIfPresent(ACPModeState.self, forKey: .modes)
+        plan = try container.decodeIfPresent([PlanEntry].self, forKey: .plan)
+        toolCalls = try container.decodeIfPresent([ACPToolCall].self, forKey: .toolCalls)
+        permissions = try container.decodeIfPresent([ACPPermission].self, forKey: .permissions)
+        images = try container.decodeIfPresent([ProjectedImage].self, forKey: .images)
+        citations = try container.decodeIfPresent([ProjectedCitation].self, forKey: .citations)
     }
 }
 
@@ -397,6 +584,7 @@ struct ACPToolRuntime: Codable, Hashable, Sendable {
     var terminalCWD: String?
     var parentToolUseID: String?
     var elapsedTimeSeconds: Double?
+    var terminalOutput: String? = nil
     var terminalOutputAt: String?
     var terminalExitCode: Int?
     var terminalExitSignal: String?
@@ -406,6 +594,7 @@ struct ACPToolRuntime: Codable, Hashable, Sendable {
         case terminalCWD = "terminal_cwd"
         case parentToolUseID = "parent_tool_use_id"
         case elapsedTimeSeconds = "elapsed_time_seconds"
+        case terminalOutput = "terminal_output"
         case terminalOutputAt = "terminal_output_at"
         case terminalExitCode = "terminal_exit_code"
         case terminalExitSignal = "terminal_exit_signal"

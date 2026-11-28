@@ -384,8 +384,10 @@ final class CloudWorkspaceTests: XCTestCase {
         let repo = CloudSessionRepository(client: APIClient(baseURL: baseURL, token: "cloud-jwt", session: session))
 
         let settings = try await repo.agentSettings()
-        XCTAssertEqual(settings.enabledAgents, ["codex"])
-        XCTAssertEqual(settings.models(for: "codex").map(\.value), ["gpt-6.1-sol", "gpt-5.4"])
+        XCTAssertEqual(settings.enabledAgents, ["prof_sol"])
+        XCTAssertEqual(settings.agentDisplayName(for: "prof_sol"), "OpenAI")
+        XCTAssertEqual(settings.agentLogoKey(for: "prof_sol"), "codex")
+        XCTAssertEqual(settings.models(for: "prof_sol").map(\.value), ["gpt-6.1-sol", "gpt-5.4"])
 
         let active = try await repo.listSessions()
         XCTAssertEqual(active.map(\.id), ["thr_personal"])

@@ -14,6 +14,29 @@ struct RuntimeRef: Codable, Hashable, Sendable {
         case cwd
         case projectPath = "project_path"
     }
+
+    nonisolated init(
+        type: String = "acp",
+        agent: String? = nil,
+        sessionID: String? = nil,
+        cwd: String? = nil,
+        projectPath: String? = nil
+    ) {
+        self.type = type
+        self.agent = agent
+        self.sessionID = sessionID
+        self.cwd = cwd
+        self.projectPath = projectPath
+    }
+
+    nonisolated init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        type = try container.decodeIfPresent(String.self, forKey: .type) ?? "acp"
+        agent = try container.decodeIfPresent(String.self, forKey: .agent)
+        sessionID = try container.decodeIfPresent(String.self, forKey: .sessionID)
+        cwd = try container.decodeIfPresent(String.self, forKey: .cwd)
+        projectPath = try container.decodeIfPresent(String.self, forKey: .projectPath)
+    }
 }
 
 struct Usage: Codable, Hashable, Sendable {
@@ -169,6 +192,8 @@ struct JazSession: Codable, Identifiable, Hashable, Sendable {
     var spaceID: String? = nil
     /// Cloud thread visibility (`private` or `space`), absent on local servers.
     var visibility: String? = nil
+    /// Cloud sandbox run identifier, when present on projected Cloud threads.
+    var runID: String? = nil
     /// A prompt sent into the running turn that its agent has not taken yet.
     var pendingSteerMessage: QueuedMessage? = nil
     /// The goal the thread's agent keeps working towards, as last recorded.
@@ -198,6 +223,7 @@ struct JazSession: Codable, Identifiable, Hashable, Sendable {
         case sourceType = "source_type"
         case spaceID = "space_id"
         case visibility
+        case runID = "run_id"
         case pendingSteerMessage = "pending_steer_message"
         case goal
     }
@@ -212,16 +238,21 @@ struct JazSession: Codable, Identifiable, Hashable, Sendable {
         if let title, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return title
         }
-        if !slug.hasPrefix("chat-") {
-            return slug.replacingOccurrences(of: "-", with: " ")
+        let trimmedSlug = slug.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isAutoSlug = trimmedSlug.isEmpty
+            || trimmedSlug == id
+            || trimmedSlug.hasPrefix("chat-")
+            || UUID(uuidString: trimmedSlug) != nil
+        if !isAutoSlug {
+            return trimmedSlug.replacingOccurrences(of: "-", with: " ")
         }
-        if let date = ISODate.parse(createdAt) {
+        if let date = ISODate.time(createdAt) ?? ISODate.time(updatedAt) {
             if Calendar.current.isDateInToday(date) {
                 return "Chat \(date.formatted(date: .omitted, time: .shortened))"
             }
             return "Chat \(date.formatted(.dateTime.month(.abbreviated).day()))"
         }
-        return slug.isEmpty ? id : slug
+        return "New chat"
     }
 
     var attentionDate: Date? {
@@ -682,12 +713,18 @@ struct ACPAgentSettings: Codable, Hashable, Sendable {
     var command: String?
     var model: String?
     var reasoningEffort: String?
+    /// Optional human-readable label for a Cloud model profile (e.g. "OpenAI", "Vertex AI").
+    var displayName: String? = nil
+    /// Canonical agent logo key for a Cloud model profile (e.g. "codex", "claude", "antigravity", "grok").
+    var logoAgent: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case enabled
         case command
         case model
         case reasoningEffort = "reasoning_effort"
+        case displayName = "display_name"
+        case logoAgent = "logo_agent"
     }
 }
 

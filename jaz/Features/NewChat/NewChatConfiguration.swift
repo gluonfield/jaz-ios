@@ -32,6 +32,17 @@ final class NewChatConfiguration {
         !selectedAgent.isEmpty
     }
 
+    var selectedAgentDisplayName: String {
+        guard hasAgent else { return "Choose an agent" }
+        return settings?.agentDisplayName(for: selectedAgent)
+            ?? AgentCatalog.visual(for: selectedAgent).displayName
+    }
+
+    var selectedAgentLogoKey: String {
+        guard hasAgent else { return "" }
+        return settings?.agentLogoKey(for: selectedAgent) ?? selectedAgent
+    }
+
     var selectedProject: Project? {
         projects.first { $0.path == selectedProjectPath }
     }
@@ -218,8 +229,8 @@ final class NewChatConfiguration {
     private func reconcileAgent(preferences: AppPreferences) {
         if !runtimeInitialized {
             let explicit = preferences.explicitAgent
-            if enabledAgents.contains(explicit) {
-                selectAgent(explicit, explicit: false, preferences: preferences)
+            if let matched = settings?.matchingAgentKey(for: explicit) {
+                selectAgent(matched, explicit: false, preferences: preferences)
             } else if let first = enabledAgents.first {
                 preferences.explicitAgent = ""
                 selectAgent(first, explicit: false, preferences: preferences)
@@ -229,8 +240,12 @@ final class NewChatConfiguration {
             }
             runtimeInitialized = true
         } else if !selectedAgent.isEmpty, !enabledAgents.contains(selectedAgent) {
-            preferences.explicitAgent = ""
-            selectAgent(enabledAgents.first ?? "", explicit: false, preferences: preferences)
+            if let matched = settings?.matchingAgentKey(for: selectedAgent) {
+                selectAgent(matched, explicit: false, preferences: preferences)
+            } else {
+                preferences.explicitAgent = ""
+                selectAgent(enabledAgents.first ?? "", explicit: false, preferences: preferences)
+            }
         } else if selectedAgent.isEmpty, let first = enabledAgents.first {
             selectAgent(first, explicit: false, preferences: preferences)
         }

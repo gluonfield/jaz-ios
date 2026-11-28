@@ -60,7 +60,11 @@ struct NewChatView: View {
             ProjectBrowserSheet(selectedPath: selectedProjectBinding)
         }
         .sheet(isPresented: $agentPickerPresented) {
-            AgentPickerSheet(agents: configuration.enabledAgents, selection: selectedAgentBinding)
+            AgentPickerSheet(
+                agents: configuration.enabledAgents,
+                selection: selectedAgentBinding,
+                settings: configuration.settings
+            )
         }
         .sheet(isPresented: $modelPickerPresented) {
             ModelPickerSheet(configuration: configuration)
@@ -157,17 +161,13 @@ struct NewChatView: View {
             if connection.isCloud {
                 if verticalSizeClass == .compact {
                     HStack(spacing: 16) {
-                        if configuration.enabledAgents.count > 1 {
-                            agentSelectionButton
-                                .frame(maxWidth: 180)
-                        }
+                        agentSelectionButton
+                            .frame(maxWidth: 180)
                         spaceSelectionButton
                     }
                 } else {
                     VStack(alignment: .leading, spacing: 2) {
-                        if configuration.enabledAgents.count > 1 {
-                            agentSelectionButton
-                        }
+                        agentSelectionButton
                         spaceSelectionButton
                     }
                 }
@@ -252,14 +252,14 @@ struct NewChatView: View {
             HStack(spacing: 12) {
                 Group {
                     if configuration.hasAgent {
-                        AgentLogoView(agent: configuration.selectedAgent, size: 24)
+                        AgentLogoView(agent: configuration.selectedAgentLogoKey, size: 24)
                     } else {
                         Image(systemName: "cpu")
                             .font(.jazSystem(21))
                     }
                 }
                 .frame(width: 28, height: 28)
-                Text(configuration.hasAgent ? AgentCatalog.visual(for: configuration.selectedAgent).displayName : "Choose an agent")
+                Text(configuration.selectedAgentDisplayName)
                     .lineLimit(1)
                 Image(systemName: "chevron.down")
                     .font(.jazSystem(10, weight: .semibold))
@@ -270,7 +270,7 @@ struct NewChatView: View {
             .contentShape(Rectangle())
         }
         .accessibilityLabel("Choose agent")
-        .accessibilityValue(configuration.selectedAgent)
+        .accessibilityValue(configuration.selectedAgentDisplayName)
     }
 
     private var projectSelectionButton: some View {
@@ -312,7 +312,15 @@ struct NewChatView: View {
                     .foregroundStyle(JazTheme.ink3)
             }
             if let metadataError = sessionStore.metadataError {
-                ErrorNotice(message: metadataError)
+                ErrorNotice(
+                    message: metadataError,
+                    action: ErrorNoticeAction(label: "Retry", icon: .rotateCw) {
+                        Task {
+                            await sessionStore.loadMetadata()
+                            reconcileConfiguration()
+                        }
+                    }
+                )
             }
             selectionRows
             MentionTokenChips(tokens: visibleMentionTokens, onRemove: removeMention)

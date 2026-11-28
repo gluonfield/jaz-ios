@@ -59,7 +59,7 @@ struct ModelPickerSheet: View {
                             .font(.headline)
                             .foregroundStyle(JazTheme.ink)
                         if !configuration.selectedAgent.isEmpty {
-                            Text(AgentCatalog.visual(for: configuration.selectedAgent).displayName)
+                            Text(configuration.selectedAgentDisplayName)
                                 .font(.caption)
                                 .foregroundStyle(JazTheme.ink2)
                         }

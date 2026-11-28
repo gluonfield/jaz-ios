@@ -128,6 +128,30 @@ enum NewChatModelCatalog {
 }
 
 extension AgentSettings {
+    func agentDisplayName(for agent: String) -> String {
+        acp[agent]?.displayName?.trimmed.nilIfEmpty ?? AgentCatalog.visual(for: agent).displayName
+    }
+
+    func agentLogoKey(for agent: String) -> String {
+        acp[agent]?.logoAgent?.trimmed.nilIfEmpty ?? agent
+    }
+
+    func canonicalAgent(for selection: String) -> String {
+        AgentCatalog.canonical(agentLogoKey(for: selection))
+    }
+
+    /// Resolves an agent key or canonical agent name (e.g. `"claude"` vs Cloud `"acp:claude"`)
+    /// to an enabled agent entry in this settings snapshot.
+    func matchingAgentKey(for agent: String) -> String? {
+        let trimmed = agent.trimmed
+        guard !trimmed.isEmpty else { return nil }
+        if enabledAgents.contains(trimmed) {
+            return trimmed
+        }
+        let target = AgentCatalog.canonical(trimmed)
+        return enabledAgents.first { canonicalAgent(for: $0) == target }
+    }
+
     func defaultModel(for agent: String) -> String {
         acp[agent]?.model?.trimmed ?? ""
     }

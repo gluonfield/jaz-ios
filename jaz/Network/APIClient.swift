@@ -411,8 +411,12 @@ final class APIClient {
                     guard (200..<300).contains(http.statusCode) else {
                         var detail = "\(http.statusCode) \(HTTPURLResponse.localizedString(forStatusCode: http.statusCode))"
                         for try await line in bytes.lines {
-                            if line.hasPrefix("data: ") {
-                                detail = String(line.dropFirst(6))
+                            if line.hasPrefix("data:") {
+                                var raw = String(line.dropFirst(5))
+                                if raw.hasPrefix(" ") {
+                                    raw.removeFirst()
+                                }
+                                detail = raw
                                 break
                             }
                             if !line.isEmpty {
@@ -425,8 +429,12 @@ final class APIClient {
 
                     for try await line in bytes.lines {
                         if Task.isCancelled { break }
-                        guard line.hasPrefix("data: "),
-                              let event = try? decoder.decode(T.self, from: Data(line.dropFirst(6).utf8)) else { continue }
+                        guard line.hasPrefix("data:") else { continue }
+                        var payload = String(line.dropFirst(5))
+                        if payload.hasPrefix(" ") {
+                            payload.removeFirst()
+                        }
+                        guard let event = try? decoder.decode(T.self, from: Data(payload.utf8)) else { continue }
                         continuation.yield(event)
                     }
                     continuation.finish()

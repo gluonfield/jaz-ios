@@ -293,6 +293,7 @@ nonisolated enum TimelineBuilder {
                 let hasSurface = (event.content?.isEmpty == false) ||
                     (acp.thought?.isEmpty == false) ||
                     (acp.toolCalls?.isEmpty == false) ||
+                    (acp.images?.isEmpty == false) ||
                     hasPlan ||
                     SessionEventLogic.isACPStateRunning(acp.state) ||
                     (acp.error?.isEmpty == false)
@@ -729,6 +730,7 @@ nonisolated enum TimelineBuilder {
             event.content?.trimmed.isEmpty != false &&
             acp.thought?.trimmed.isEmpty != false &&
             acp.error?.trimmed.isEmpty != false &&
-            acp.toolCalls?.isEmpty != false
+            acp.toolCalls?.isEmpty != false &&
+            acp.images?.isEmpty != false
     }
 }
