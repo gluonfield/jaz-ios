@@ -532,24 +532,6 @@ nonisolated struct CloudCreateSpaceRequest: Encodable, Sendable {
     var visibility: String
 }
 
-nonisolated struct CloudBotFile: Decodable, Sendable {
-    var name: String
-    var content: String
-    var version: String
-    var updatedAt: String?
-
-    enum CodingKeys: String, CodingKey {
-        case name
-        case content
-        case version
-        case updatedAt = "updated_at"
-    }
-}
-
-nonisolated struct CloudBotFilesResponse: Decodable, Sendable {
-    var files: [CloudBotFile]?
-}
-
 nonisolated struct CloudPresignUploadRequest: Encodable, Sendable {
     var relpath: String
     var contentType: String

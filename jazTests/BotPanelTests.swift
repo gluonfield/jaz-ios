@@ -259,7 +259,7 @@ final class BotPanelTests: XCTestCase {
     private var connection: ConnectionStore!
     private var store: BotStore!
     private var sessions: SessionStore!
-    private var file = BotFile(name: .memory, content: "Likes short answers", version: "v1")
+    private var file = BotFile(filename: .memory, content: "Likes short answers", version: "v1")
     private var saves: [SaveBotFileRequest] = []
     private var savesFail = false
     private var toggleFails = false
@@ -873,7 +873,7 @@ final class BotPanelTests: XCTestCase {
     }
 
     private func botWrites(_ content: String) {
-        file = BotFile(name: .memory, content: content, version: "v\(Int(file.version.dropFirst())! + 1)")
+        file = BotFile(filename: .memory, content: content, version: "v\(Int(file.version.dropFirst())! + 1)")
     }
 
     private func respond(to request: URLRequest) throws -> (Int, Data) {
@@ -905,7 +905,7 @@ final class BotPanelTests: XCTestCase {
             let queued = ran ? #"{"id":"run-2","status":"starting"},"# : ""
             return (200, Data(#"{"runs":[\#(queued){"id":"run-1","status":"ok"}]}"#.utf8))
         case ("GET", "/v1/bots/bot-1/files"):
-            return (200, try encoder.encode(["files": [file, BotFile(name: .agents, content: "", version: "")]]))
+            return (200, try encoder.encode(["files": [file, BotFile(filename: .agents, content: "", version: "")]]))
         case ("PUT", "/v1/bots/bot-1/files/MEMORY.md"):
             let body = try request.bodyData()
             let save = try JSONDecoder().decode(SaveRequest.self, from: body)

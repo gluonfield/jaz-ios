@@ -2,7 +2,7 @@ import Foundation
 import Observation
 
 /// One bot's panel: what it does, its routines and their runs, and its
-/// AGENTS.md and MEMORY.md. It is kept between openings, as are edits to
+/// instructions and memory. It is kept between openings, as are edits to
 /// the files not saved yet, so leaving the editor loses nothing.
 @MainActor
 @Observable
@@ -215,7 +215,7 @@ final class BotPanel {
             return draft
         }
         try await fetchFiles()
-        let file = files?[name] ?? BotFile(name: name, content: "", version: "")
+        guard let file = files?[name] else { throw APIError.invalidResponse }
         let draft = BotFileDraft(file: file, botID: botID, connection: connection) { [weak self] file in
             self?.files?[file.name] = file
         }
@@ -253,12 +253,10 @@ final class BotFileDraft {
     private(set) var text: String
     private(set) var state = State.saved
     /// The file as last read or written, which discarding returns to.
-    private var savedText: String
-    private var version: String
+    private var savedFile: BotFile
     private var edited = false
     private var pending: Task<Void, Never>?
     private var chain: Task<Void, Never>?
-    private let name: BotFileName
     private let botID: String
     private let connection: ConnectionStore
     /// The file as read or written, for those that show it.
@@ -266,9 +264,7 @@ final class BotFileDraft {
 
     init(file: BotFile, botID: String, connection: ConnectionStore, onFile: @escaping (BotFile) -> Void) {
         text = file.content
-        savedText = file.content
-        version = file.version
-        name = file.name
+        savedFile = file
         self.botID = botID
         self.connection = connection
         self.onFile = onFile
@@ -319,7 +315,7 @@ final class BotFileDraft {
     /// Drops the person's edit for the text last read or written.
     func discard() {
         pending?.cancel()
-        text = savedText
+        text = savedFile.content
         edited = false
         state = .saved
     }
@@ -327,8 +323,7 @@ final class BotFileDraft {
     /// Drops the person's edit for the file as the bot left it.
     func takeTheirs() async {
         guard let current = await latest() else { return }
-        version = current.version
-        savedText = current.content
+        savedFile = current
         discard()
     }
 
@@ -339,7 +334,7 @@ final class BotFileDraft {
             return
         }
         guard let current = await latest() else { return }
-        version = current.version
+        savedFile = current
         edited = true
         await save()
     }
@@ -355,9 +350,8 @@ final class BotFileDraft {
         state = .saving
         let content = text
         do {
-            let saved = try await repository().saveBotFile(botID: botID, name: name, content: content, version: version)
-            version = saved.version
-            savedText = content
+            let saved = try await repository().saveBotFile(botID: botID, file: savedFile, content: content)
+            savedFile = saved
             state = edited ? .saving : .saved
             onFile(saved)
         } catch let APIError.http(status, _) where status == 409 {
@@ -373,7 +367,9 @@ final class BotFileDraft {
     private func latest() async -> BotFile? {
         do {
             let files = try await repository().botFiles(botID: botID)
-            let current = files.first { $0.name == name } ?? BotFile(name: name, content: "", version: "")
+            guard let current = files.first(where: { $0.name == savedFile.name }) else {
+                throw APIError.invalidResponse
+            }
             onFile(current)
             return current
         } catch {

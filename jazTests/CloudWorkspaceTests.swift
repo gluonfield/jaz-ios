@@ -892,7 +892,8 @@ final class CloudWorkspaceTests: XCTestCase {
 
         let files = try await repo.botFiles(botID: "bot_1")
         XCTAssertEqual(files.map(\.name), [.agents, .memory])
-        let saved = try await repo.saveBotFile(botID: "bot_1", name: .agents, content: "# Updated", version: "v1")
+        let instructions = try XCTUnwrap(files.first)
+        let saved = try await repo.saveBotFile(botID: "bot_1", file: instructions, content: "# Updated")
         XCTAssertEqual(saved.name, .agents)
         XCTAssertEqual(saved.version, "v2")
 

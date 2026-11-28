@@ -74,7 +74,7 @@ protocol SessionRepository: AnyObject {
     func botSideChats(botID: String) async throws -> [JazSession]
     func botFiles(botID: String) async throws -> [BotFile]
     /// Saves over the version read; a file changed since answers 409.
-    func saveBotFile(botID: String, name: BotFileName, content: String, version: String) async throws -> BotFile
+    func saveBotFile(botID: String, file: BotFile, content: String) async throws -> BotFile
 }
 
 extension SessionRepository {
@@ -480,10 +480,10 @@ final class RemoteSessionRepository: SessionRepository {
         return response.files ?? []
     }
 
-    func saveBotFile(botID: String, name: BotFileName, content: String, version: String) async throws -> BotFile {
+    func saveBotFile(botID: String, file: BotFile, content: String) async throws -> BotFile {
         try await client.put(
-            Self.pathComponentPath(["v1", "bots", botID, "files", name.rawValue]),
-            body: SaveBotFileRequest(content: content, version: version)
+            Self.pathComponentPath(["v1", "bots", botID, "files", file.filename.rawValue]),
+            body: SaveBotFileRequest(content: content, version: file.version)
         )
     }
 }

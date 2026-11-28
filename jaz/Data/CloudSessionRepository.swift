@@ -631,17 +631,15 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
     }
 
     func botFiles(botID: String) async throws -> [BotFile] {
-        let response: CloudBotFilesResponse = try await client.get(Self.pathComponentPath(["v1", "bots", botID, "files"]))
-        return (response.files ?? []).compactMap(Self.mapBotFile)
+        let response: BotFilesResponse = try await client.get(Self.pathComponentPath(["v1", "bots", botID, "files"]))
+        return response.files ?? []
     }
 
-    func saveBotFile(botID: String, name: BotFileName, content: String, version: String) async throws -> BotFile {
-        let cloudName = name == .agents ? "BOTS.md" : name.rawValue
-        let saved: CloudBotFile = try await client.put(
-            Self.pathComponentPath(["v1", "bots", botID, "files", cloudName]),
-            body: SaveBotFileRequest(content: content, version: version)
+    func saveBotFile(botID: String, file: BotFile, content: String) async throws -> BotFile {
+        try await client.put(
+            Self.pathComponentPath(["v1", "bots", botID, "files", file.filename.rawValue]),
+            body: SaveBotFileRequest(content: content, version: file.version)
         )
-        return Self.mapBotFile(saved) ?? BotFile(name: name, content: saved.content, version: saved.version, updatedAt: saved.updatedAt)
     }
 
     // MARK: - Skills, Plugins, MCP & Unsupported Local Endpoints
@@ -878,15 +876,5 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
 
     private func threadStatus(for threadID: String) -> String? {
         state.withLock { $0.statusByThread[threadID] }
-    }
-
-    private static func mapBotFile(_ file: CloudBotFile) -> BotFile? {
-        let mappedName: BotFileName? = switch file.name.trimmed {
-        case "BOTS.md", "AGENTS.md": .agents
-        case "MEMORY.md": .memory
-        default: nil
-        }
-        guard let mappedName else { return nil }
-        return BotFile(name: mappedName, content: file.content, version: file.version, updatedAt: file.updatedAt)
     }
 }

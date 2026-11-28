@@ -71,11 +71,11 @@ nonisolated struct BotActivityResponse: Decodable, Equatable, Sendable {
 }
 
 /// A bot's identity files: who it is, and what it knows.
-nonisolated enum BotFileName: String, CaseIterable, Codable, Identifiable, Sendable {
-    case agents = "AGENTS.md"
-    case memory = "MEMORY.md"
+nonisolated enum BotFileName: CaseIterable, Identifiable, Sendable {
+    case agents
+    case memory
 
-    var id: String { rawValue }
+    var id: Self { self }
 
     var label: String {
         switch self {
@@ -94,17 +94,32 @@ nonisolated enum BotFileName: String, CaseIterable, Codable, Identifiable, Senda
 
 /// One identity file; `version` is empty before it is first written.
 nonisolated struct BotFile: Codable, Hashable, Sendable {
-    var name: BotFileName
+    enum Filename: String, Codable, Sendable {
+        case bots = "BOTS.md"
+        case agents = "AGENTS.md"
+        case memory = "MEMORY.md"
+
+        var name: BotFileName {
+            switch self {
+            case .bots, .agents: .agents
+            case .memory: .memory
+            }
+        }
+    }
+
+    var filename: Filename
     var content: String
     var version: String
     var updatedAt: String?
 
     enum CodingKeys: String, CodingKey {
-        case name
+        case filename = "name"
         case content
         case version
         case updatedAt = "updated_at"
     }
+
+    var name: BotFileName { filename.name }
 
     var updatedDate: Date? {
         ISODate.time(updatedAt)

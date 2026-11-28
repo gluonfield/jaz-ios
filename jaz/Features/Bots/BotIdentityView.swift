@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Who a bot is and what it knows: its AGENTS.md and MEMORY.md, each opening
+/// Who a bot is and what it knows: its instructions and memory, each opening
 /// its editor.
 struct BotIdentitySection: View {
     let panel: BotPanel
@@ -45,7 +45,7 @@ struct BotIdentitySection: View {
     }
 }
 
-/// A bot's AGENTS.md or MEMORY.md, edited as markdown. Leaving saves; an
+/// A bot's instructions or memory, edited as markdown. Leaving saves; an
 /// edit that cannot be saved waits in the panel for the next visit.
 struct BotFileEditorView: View {
     let bot: Bot

@@ -29,6 +29,71 @@ final class CloudLocalParityTests: XCTestCase {
         defaults.removePersistentDomain(forName: suiteName)
     }
 
+    func testLocalBotFilesOpenAndSaveWithBOTSFilename() async throws {
+        try await assertBotFilesRoundTrip(mode: .local, instructionsFilename: "BOTS.md")
+    }
+
+    func testLocalBotFilesOpenAndSaveWithLegacyAGENTSFilename() async throws {
+        try await assertBotFilesRoundTrip(mode: .local, instructionsFilename: "AGENTS.md")
+    }
+
+    func testCloudBotFilesOpenAndSaveWithBOTSFilename() async throws {
+        try await assertBotFilesRoundTrip(mode: .cloud, instructionsFilename: "BOTS.md")
+    }
+
+    func testCloudBotFilesOpenAndSaveWithLegacyAGENTSFilename() async throws {
+        try await assertBotFilesRoundTrip(mode: .cloud, instructionsFilename: "AGENTS.md")
+    }
+
+    private func assertBotFilesRoundTrip(mode: ServerMode, instructionsFilename: String) async throws {
+        let baseURL = freshTarget()
+        CloudParityURLProtocol.handler = { request in
+            switch (request.httpMethod, request.url?.path) {
+            case ("GET", "/.well-known/jaz-server"):
+                return (200, "application/json", #"{"ok":true,"mode":"\#(mode.rawValue)","auth":"none"}"#)
+            case ("GET", "/v1/bots/bot_1/files"):
+                return (200, "application/json", #"""
+                {"files":[
+                    {"name":"\#(instructionsFilename)","content":"Original instructions","version":"v1"},
+                    {"name":"MEMORY.md","content":"A memory","version":"m1"}
+                ]}
+                """#)
+            case ("PUT", "/v1/bots/bot_1/files/\(instructionsFilename)"):
+                let body = try JSONDecoder().decode([String: String].self, from: request.bodyData())
+                XCTAssertEqual(body, ["content": "Updated instructions", "version": "v1"])
+                return (200, "application/json", #"{"name":"\#(instructionsFilename)","content":"Updated instructions","version":"v2"}"#)
+            case ("PUT", "/v1/bots/bot_1/files/MEMORY.md"):
+                let body = try JSONDecoder().decode([String: String].self, from: request.bodyData())
+                XCTAssertEqual(body, ["content": "Updated memory", "version": "m1"])
+                return (200, "application/json", #"{"name":"MEMORY.md","content":"Updated memory","version":"m2"}"#)
+            default:
+                throw URLError(.badURL)
+            }
+        }
+
+        let connection = ConnectionStore(settings: settings, session: session)
+        let connectionError = await connection.connect(rawURL: baseURL)
+        XCTAssertNil(connectionError)
+        XCTAssertEqual(connection.mode, mode)
+
+        let panel = BotPanel(botID: "bot_1", connection: connection, toasts: ToastStore()) {}
+        let memory = try await panel.draft(.memory)
+        let instructions = try await panel.draft(.agents)
+        XCTAssertEqual(memory.text, "A memory")
+        XCTAssertEqual(instructions.text, "Original instructions")
+
+        instructions.edit("Updated instructions")
+        await instructions.save()
+        XCTAssertEqual(instructions.state, .saved)
+        XCTAssertEqual(panel.files?[.agents]?.version, "v2")
+        XCTAssertEqual(panel.files?[.agents]?.filename.rawValue, instructionsFilename)
+
+        memory.edit("Updated memory")
+        await memory.save()
+        XCTAssertEqual(memory.state, .saved)
+        XCTAssertEqual(panel.files?[.memory]?.version, "m2")
+    }
+
     // MARK: - 1. /v1/models Object-Array & Legacy String-Array Contract
 
     func testCloudModelsObjectArrayDecodesRealJazCloudCatalogAndPreservesPerModelReasoning() async throws {
