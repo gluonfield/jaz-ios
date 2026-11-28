@@ -84,83 +84,49 @@ final class LiveVoiceRelayTransportTests: XCTestCase {
         await fulfillment(of: [closed], timeout: 3)
     }
 
-    func testEndingDuringPreflightCannotOpenALateRelay() async throws {
-        let entered = expectation(description: "Health preflight is suspended")
-        let connected = expectation(description: "Disposed call must never open a socket")
-        connected.isInverted = true
-        let closed = expectation(description: "No connection to close")
-        closed.isInverted = true
+    func testClaudeSignalingSkipsRedundantConnectAndHealthPreflightAndHandlesCancellation() async throws {
+        let connected = expectation(description: "Claude relay opened directly without /health or /v1/voice/connect")
+        let closed = expectation(description: "Claude relay closed cleanly on end")
         let listener = try await makeListener(onConnect: { connected.fulfill() }, closed: closed)
         defer { listener.cancel() }
-        var resume: CheckedContinuation<Void, Never>?
+        let port = try XCTUnwrap(listener.port).rawValue
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [VoiceHealthURLProtocol.self]
         VoiceHealthURLProtocol.beforeHealth = {
-            entered.fulfill()
-            await withCheckedContinuation { resume = $0 }
+            XCTFail("Claude signaling should skip the redundant /health preflight")
         }
-        defer {
-            VoiceHealthURLProtocol.beforeHealth = nil
-            resume?.resume()
-        }
-        let session = makeSession(port: try XCTUnwrap(listener.port).rawValue)
-        session.receive(startRequest(id: "ending"))
-        await fulfillment(of: [entered], timeout: 3)
-        session.dispose()
-        resume?.resume()
-        resume = nil
-        await fulfillment(of: [connected, closed], timeout: 0.25)
-    }
+        defer { VoiceHealthURLProtocol.beforeHealth = nil }
+        let client = APIClient(baseURL: "http://127.0.0.1:\(port)", token: "fixture-device-token", session: URLSession(configuration: configuration))
+        let peer = StubVoicePeerTransport()
+        peer.autoStartOnAnswer = false
+        var events: [LiveVoiceEvent] = []
+        let signaling = ClaudeVoiceSignaling(peer: peer, client: client, onEvent: { events.append($0) }, trace: { _, _ in })
 
-    func testReplacementDuringPreflightKeepsOnlyTheCurrentRelay() async throws {
-        let entered = expectation(description: "First health preflight is suspended")
-        let connected = expectation(description: "Only the replacement opens a socket")
-        let closed = expectation(description: "Current relay closes on disposal")
-        closed.assertForOverFulfill = false
-        let connections = Mutex(0)
-        let listener = try await makeListener(onConnect: {
-            let count = connections.withLock { value in
-                value += 1
-                return value
-            }
-            if count == 1 {
-                connected.fulfill()
-            }
-        }, closed: closed)
-        defer { listener.cancel() }
-        var resume: CheckedContinuation<Void, Never>?
-        VoiceHealthURLProtocol.beforeHealth = {
-            VoiceHealthURLProtocol.beforeHealth = nil
-            entered.fulfill()
-            await withCheckedContinuation { resume = $0 }
-        }
-        defer {
-            VoiceHealthURLProtocol.beforeHealth = nil
-            resume?.resume()
-        }
-        let session = makeSession(port: try XCTUnwrap(listener.port).rawValue)
-        defer { session.dispose() }
-        session.receive(startRequest(id: "superseded"))
-        await fulfillment(of: [entered], timeout: 3)
-        session.receive(startRequest(id: "current"))
+        try await signaling.start(sessionID: "native-relay", sdp: "v=0\r\noffer", context: "Thread: Native")
         await fulfillment(of: [connected], timeout: 3)
-        resume?.resume()
-        resume = nil
-        try await Task.sleep(for: .milliseconds(250))
-        XCTAssertEqual(connections.withLock { $0 }, 1, "An older preflight result must not start or replace a socket")
-        session.dispose()
+        XCTAssertEqual(peer.receivedAnswers, ["v=0\r\nanswer"])
+        XCTAssertTrue(events.contains(.ready))
+        for _ in 0..<50 where !events.contains(where: { if case .transcript = $0 { return true }; return false }) {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(events.contains(.transcript(role: "user", text: "Hello", at: nil, turnBased: false, replace: true, userTurnID: nil)))
+
+        signaling.end()
         await fulfillment(of: [closed], timeout: 3)
     }
 
-    private func makeSession(port: UInt16) -> LiveVoiceSession {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [VoiceHealthURLProtocol.self]
-        let client = APIClient(baseURL: "http://127.0.0.1:\(port)", token: "fixture-device-token", session: URLSession(configuration: configuration))
-        return LiveVoiceSession(client: client, sessionID: "native-relay")
-    }
-
-    private func startRequest(id: String) -> [String: Any] {
-        ["type": "request", "id": id, "operation": "claude", "body": [
-            "id": id, "type": "start", "options": ["sdp": "v=0\r\noffer", "context": "Thread: Native"],
-        ]]
+    func testDisposingClaudeSignalingDuringStartCancelsPromptly() async throws {
+        let closed = expectation(description: "Disposed Claude signaling releases its socket")
+        let listener = try await makeListener(closed: closed)
+        defer { listener.cancel() }
+        let port = try XCTUnwrap(listener.port).rawValue
+        let client = APIClient(baseURL: "http://127.0.0.1:\(port)", token: "fixture-device-token")
+        let peer = StubVoicePeerTransport()
+        peer.autoStartOnAnswer = false
+        let signaling = ClaudeVoiceSignaling(peer: peer, client: client, onEvent: { _ in }, trace: { _, _ in })
+        try await signaling.start(sessionID: "native-relay", sdp: "v=0\r\noffer", context: "Thread: Native")
+        signaling.dispose()
+        await fulfillment(of: [closed], timeout: 3)
     }
 
     private func makeListener(pending: XCTestExpectation? = nil, onConnect: (@Sendable () -> Void)? = nil, closed: XCTestExpectation) async throws -> NWListener {

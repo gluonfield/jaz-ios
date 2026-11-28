@@ -45,6 +45,14 @@ struct RootView: View {
         } message: {
             Text(services.dictation.error ?? "")
         }
+        .alert("Could not start voice in background", isPresented: Binding(
+            get: { services.liveVoice.error != nil },
+            set: { if !$0 { services.liveVoice.error = nil } }
+        )) {
+            Button("OK", role: .cancel) { services.liveVoice.error = nil }
+        } message: {
+            Text(services.liveVoice.error ?? "")
+        }
         .sheet(item: Binding(get: { teleport.challenge }, set: { if $0 == nil { teleport.cancel() } })) { challenge in
             TeleportLoginView(challenge: challenge)
         }

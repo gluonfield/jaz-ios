@@ -47,6 +47,21 @@ final class AppShortcutsMetadataTests: XCTestCase {
         XCTAssertTrue(dictation.systemProtocols.contains("com.apple.link.systemProtocol.SessionStarting"), "Without it iOS refuses the Live Activity, and with it the microphone")
     }
 
+    func testTalkToJazMayRecordAndStartItsLiveActivityOutsideJaz() throws {
+        let app = try metadata(in: Bundle.main.bundleURL)
+        let startVoice = try XCTUnwrap(app.actions["StartJazVoiceIntent"])
+        XCTAssertFalse(startVoice.openAppWhenRun)
+        XCTAssertTrue(startVoice.isDiscoverable)
+        XCTAssertTrue(startVoice.systemProtocols.contains("com.apple.link.systemProtocol.AudioRecording"))
+        XCTAssertTrue(startVoice.systemProtocols.contains("com.apple.link.systemProtocol.SessionStarting"))
+
+        let talkToJaz = try XCTUnwrap(app.actions["TalkToJazIntent"])
+        XCTAssertFalse(talkToJaz.openAppWhenRun)
+        XCTAssertFalse(talkToJaz.isDiscoverable)
+        XCTAssertTrue(talkToJaz.systemProtocols.contains("com.apple.link.systemProtocol.AudioRecording"))
+        XCTAssertTrue(talkToJaz.systemProtocols.contains("com.apple.link.systemProtocol.SessionStarting"))
+    }
+
     private func metadata(in bundle: URL) throws -> Metadata {
         let file = bundle.appending(path: "Metadata.appintents/extract.actionsdata")
         return try JSONDecoder().decode(Metadata.self, from: Data(contentsOf: file))

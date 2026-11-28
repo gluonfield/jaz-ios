@@ -61,6 +61,7 @@ final class SystemIntegrationTests: XCTestCase {
     }
 
     override func tearDown() async throws {
+        TalkToJazIntent.handler = nil
         system.notificationsEnabled = false
         system.reset()
         await system.activate()
@@ -73,6 +74,7 @@ final class SystemIntegrationTests: XCTestCase {
     }
 
     func testActionButtonOpensPrimaryVoiceWithoutOpeningChat() async throws {
+        TalkToJazIntent.handler = nil
         _ = try await TalkToJazIntent().perform()
         let requestCount = requests.count
         await system.openPendingAction()
@@ -82,13 +84,11 @@ final class SystemIntegrationTests: XCTestCase {
         XCTAssertEqual(requests.count, requestCount)
     }
 
-    func testParameterlessVoiceShortcutAndAssistantLinkOpenPrimaryVoice() async throws {
-        _ = try await StartJazVoiceIntent().perform()
-        await system.openPendingAction()
-        XCTAssertNil(navigation.route)
+    func testAssistantVoiceLinkOpensPrimaryVoice() async throws {
+        await system.open(try XCTUnwrap(URL(string: "jaz://assistant?mode=voice")))
         let first = try XCTUnwrap(navigation.primaryVoice)
         navigation.closePrimaryVoice(first.id, returnTo: nil)
-        await system.open(try XCTUnwrap(URL(string: "jaz://assistant?mode=voice")))
+        await system.open(try XCTUnwrap(URL(string: "jaz://assistant?voice=1")))
         let second = try XCTUnwrap(navigation.primaryVoice)
         XCTAssertNotEqual(first.id, second.id)
         XCTAssertNil(navigation.route)
@@ -111,13 +111,13 @@ final class SystemIntegrationTests: XCTestCase {
                 settingsStarted.fulfill()
                 for await _ in settingsGate {}
             case "/v1/sessions/primary/messages":
-                XCTFail("The voice engine owns the initial history request")
+                for await _ in settingsGate {}
             default: break
             }
             return try await previous(request)
         }
 
-        _ = try await StartJazVoiceIntent().perform()
+        SystemActionStore.request(conversation: nil, voice: true)
         cold.system.openPendingPrimaryVoice()
         XCTAssertEqual(cold.navigation.primaryVoice?.botID, "primary")
         let hosted = try showInWindow(voiceRoot(cold), size: CGSize(width: 402, height: 874))
@@ -146,7 +146,7 @@ final class SystemIntegrationTests: XCTestCase {
             return try await previous(request)
         }
 
-        _ = try await StartJazVoiceIntent().perform()
+        SystemActionStore.request(conversation: nil, voice: true)
         cold.system.openPendingPrimaryVoice()
         let hosted = try showInWindow(voiceRoot(cold), size: CGSize(width: 402, height: 874))
         defer { hosted.window.isHidden = true }
@@ -184,52 +184,69 @@ final class SystemIntegrationTests: XCTestCase {
 
     func testVoiceKeepsItsInitialHistoryWhenTheEngineRefreshesTheSnapshot() async throws {
         let repository = try XCTUnwrap(connection.repository as? RemoteSessionRepository)
-        let voice = repository.makeLiveVoiceSession(sessionID: "primary")
+        let peer = StubVoicePeerTransport()
+        let voice = LiveVoiceSession(
+            client: repository.client,
+            sessionID: "primary",
+            makeTransport: { peer },
+            requestRecordPermission: { true }
+        )
         defer { voice.dispose() }
         let previous = try XCTUnwrap(StubBackendURLProtocol.handler)
         let initial = expectation(description: "Initial voice snapshot fetched")
         let refresh = expectation(description: "Voice snapshot refreshed")
         var reads = 0
         StubBackendURLProtocol.handler = { request in
-            guard request.url?.path == "/v1/sessions/primary/messages" else { return try await previous(request) }
-            XCTAssertEqual(request.url?.query, "turns=32")
-            reads += 1
-            let message = reads == 1 ? "Prior chat" : "Already in the live transcript"
-            (reads == 1 ? initial : refresh).fulfill()
-            let body = """
-            {"messages":[{"seq":1,"role":"user","content":"\(message)","blocks":[],"created_at":"2026-10-20T10:00:00Z"}],"events":[]}
-            """
-            return (200, Data(body.utf8))
+            switch request.url?.path {
+            case "/v1/settings/voice":
+                return (200, Data(#"{"agent":"openai","provider":"openai","voice":"cove","voices":["cove"],"providers":[{"id":"openai","label":"OpenAI Account","available":true}]}"#.utf8))
+            case "/v1/voice/connect":
+                return (201, Data(#"{"provider":"openai","sdp":"v=0\r\nanswer"}"#.utf8))
+            case "/v1/sessions/primary/messages":
+                XCTAssertEqual(request.url?.query, "turns=14")
+                reads += 1
+                let message = reads == 1 ? "Prior chat" : "Already in the live transcript"
+                if reads == 1 { initial.fulfill() } else if reads == 2 { refresh.fulfill() }
+                let body = """
+                {"session":{"id":"primary","title":"Prime","status":"idle"},"messages":[{"seq":1,"role":"user","content":"\(message)","blocks":[],"created_at":"2026-10-20T10:00:00Z"}],"events":[],"latest_event_seq":0}
+                """
+                return (200, Data(body.utf8))
+            case "/v1/sessions/primary/events":
+                return (200, Data())
+            default:
+                return try await previous(request)
+            }
         }
 
-        voice.receive(["type": "state", "value": ["phase": "connecting"]])
-        voice.receive(["type": "request", "operation": "snapshot", "id": "initial"])
-        await fulfillment(of: [initial], timeout: 3)
-        for _ in 0..<50 where voice.initialHistory == nil {
+        voice.start()
+        await fulfillment(of: [initial, refresh], timeout: 5)
+        for _ in 0..<50 where voice.phase != .listening {
             try await Task.sleep(for: .milliseconds(20))
         }
-        XCTAssertEqual(voice.initialHistory?.messages?.first?.content, "Prior chat")
-
-        voice.receive(["type": "state", "value": ["phase": "listening"]])
-        voice.receive(["type": "request", "operation": "snapshot", "id": "refresh"])
-        await fulfillment(of: [refresh], timeout: 3)
-        try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(voice.initialHistory?.messages?.first?.content, "Prior chat")
     }
 
     func testVoiceStartupDistinguishesAMissingConversationFromAnEmptyHistory() async throws {
         let repository = try XCTUnwrap(connection.repository as? RemoteSessionRepository)
-        let voice = repository.makeLiveVoiceSession(sessionID: "old-primary")
+        let peer = StubVoicePeerTransport()
+        let voice = LiveVoiceSession(
+            client: repository.client,
+            sessionID: "old-primary",
+            makeTransport: { peer },
+            requestRecordPermission: { true }
+        )
         defer { voice.dispose() }
         let previous = try XCTUnwrap(StubBackendURLProtocol.handler)
         StubBackendURLProtocol.handler = { request in
+            if request.url?.path == "/v1/settings/voice" {
+                return (200, Data(#"{"agent":"openai","provider":"openai","voice":"cove","voices":["cove"],"providers":[{"id":"openai","label":"OpenAI Account","available":true}]}"#.utf8))
+            }
             if request.url?.path == "/v1/sessions/old-primary/messages" {
                 return (404, Data(#"{"error":"Conversation not found"}"#.utf8))
             }
             return try await previous(request)
         }
-        voice.receive(["type": "state", "value": ["phase": "connecting"]])
-        voice.receive(["type": "request", "operation": "snapshot", "id": "initial"])
+        voice.start()
         for _ in 0..<50 where !voice.missingConversation {
             try await Task.sleep(for: .milliseconds(20))
         }
@@ -245,13 +262,19 @@ final class SystemIntegrationTests: XCTestCase {
             .environment(services.sessions.uploads)
             .environment(services.system)
             .environment(services.toasts)
+            .environment(services.liveVoice)
             .preferredColorScheme(.dark)
     }
 
     func testIslandEndStopsTheMatchingLiveVoiceSession() async throws {
         let repository = try XCTUnwrap(connection.repository as? RemoteSessionRepository)
         let sessionID = UUID().uuidString
-        let voice = repository.makeLiveVoiceSession(sessionID: sessionID)
+        let voice = LiveVoiceSession(
+            client: repository.client,
+            sessionID: sessionID,
+            makeTransport: { StubVoicePeerTransport() },
+            requestRecordPermission: { true }
+        )
         voice.start()
         defer { voice.dispose() }
         let activity = try XCTUnwrap(Activity<ConversationActivity>.activities.first {
@@ -266,26 +289,50 @@ final class SystemIntegrationTests: XCTestCase {
     func testIslandShowsTheBotsFaceAndKeepsTheTimerAndLatestMicrophoneState() async throws {
         let repository = try XCTUnwrap(connection.repository as? RemoteSessionRepository)
         let sessionID = UUID().uuidString
-        let voice = repository.makeLiveVoiceSession(sessionID: sessionID)
+        let previous = try XCTUnwrap(StubBackendURLProtocol.handler)
+        StubBackendURLProtocol.handler = { request in
+            switch request.url?.path {
+            case "/v1/settings/voice":
+                return (200, Data(#"{"agent":"openai","provider":"openai","voice":"cove","voices":["cove"],"providers":[{"id":"openai","label":"OpenAI Account","available":true}]}"#.utf8))
+            case "/v1/voice/connect":
+                return (201, Data(#"{"provider":"openai","sdp":"v=0\r\nanswer"}"#.utf8))
+            case "/v1/sessions/\(sessionID)/messages":
+                return (200, Data(#"{"session":{"id":"\#(sessionID)","title":"Prime","status":"idle"},"messages":[],"events":[],"latest_event_seq":0}"#.utf8))
+            case "/v1/sessions/\(sessionID)/events":
+                return (200, Data())
+            default:
+                return try await previous(request)
+            }
+        }
+        let voice = LiveVoiceSession(
+            client: repository.client,
+            sessionID: sessionID,
+            makeTransport: { StubVoicePeerTransport() },
+            requestRecordPermission: { true }
+        )
         defer { voice.dispose() }
         voice.activity.avatars = [try JSONDecoder().decode(BotAvatar.self, from: Data(#"{"shape":"circle","color":"white"}"#.utf8))]
-        func update(muted: Bool) {
-            voice.receive(["type": "state", "value": ["phase": "listening", "muted": muted]])
+        voice.start()
+        for _ in 0..<50 where voice.phase != .listening {
+            try await Task.sleep(for: .milliseconds(20))
         }
+        XCTAssertEqual(voice.phase, .listening)
 
-        update(muted: false)
         let activity = try XCTUnwrap(Activity<ConversationActivity>.activities.first {
             $0.attributes.conversationID == sessionID
         })
         let face = try XCTUnwrap(activity.attributes.avatar.flatMap(ActivityAvatar.file))
         XCTAssertNotNil(UIImage(contentsOfFile: face.path), "The island draws the bot's face from the shared container")
+        for _ in 0..<50 where activity.content.state.startedAt == nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
         let since = try XCTUnwrap(activity.content.state.startedAt)
-        update(muted: true)
-        update(muted: false)
+        voice.toggleMute()
+        voice.toggleMute()
         try await Task.sleep(for: .milliseconds(300))
         XCTAssertEqual(activity.content.state.status, "listening")
 
-        update(muted: true)
+        voice.toggleMute()
         for _ in 0..<50 where activity.content.state.status != "muted" {
             try await Task.sleep(for: .milliseconds(20))
         }

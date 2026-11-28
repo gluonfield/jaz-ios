@@ -13,6 +13,7 @@
 		A10000000000000000000005 /* jaz/System/ActivityAvatar.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000015 /* jaz/System/ActivityAvatar.swift */; };
 		A10000000000000000000003 /* JazWidgets.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = A10000000000000000000013 /* JazWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		D8A000000000000000000003 /* iosMath in Frameworks */ = {isa = PBXBuildFile; productRef = D8A000000000000000000002 /* iosMath */; };
+		D8A000000000000000000006 /* WebRTC in Frameworks */ = {isa = PBXBuildFile; productRef = D8A000000000000000000005 /* WebRTC */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -107,6 +108,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				D8A000000000000000000003 /* iosMath in Frameworks */,
+				D8A000000000000000000006 /* WebRTC in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -158,7 +160,6 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = 2AF5016F2FDEB9A200617E8A /* Build configuration list for PBXNativeTarget "jaz" */;
 			buildPhases = (
-				E70900000000000000000001 /* Verify voice bundle */,
 				2AF501602FDEB9A100617E8A /* Sources */,
 				2AF501612FDEB9A100617E8A /* Frameworks */,
 				2AF501622FDEB9A100617E8A /* Resources */,
@@ -175,6 +176,7 @@
 			name = jaz;
 			packageProductDependencies = (
 				D8A000000000000000000002 /* iosMath */,
+				D8A000000000000000000005 /* WebRTC */,
 			);
 			productName = jaz;
 			productReference = 2AF501642FDEB9A100617E8A /* jaz.app */;
@@ -204,7 +206,6 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = D9B00000000000000000000B /* Build configuration list for PBXNativeTarget "jazTests" */;
 			buildPhases = (
-				E70900000000000000000002 /* Verify pinned voice source */,
 				D9B000000000000000000006 /* Sources */,
 				D9B000000000000000000003 /* Frameworks */,
 				D9B000000000000000000007 /* Resources */,
@@ -254,6 +255,7 @@
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
 				D8A000000000000000000001 /* XCRemoteSwiftPackageReference "iosMath" */,
+				D8A000000000000000000004 /* XCRemoteSwiftPackageReference "WebRTC" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 2AF501652FDEB9A100617E8A /* Products */;
@@ -290,42 +292,6 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
-
-/* Begin PBXShellScriptBuildPhase section */
-		E70900000000000000000001 /* Verify voice bundle */ = {
-			isa = PBXShellScriptBuildPhase;
-			alwaysOutOfDate = 1;
-			buildActionMask = 2147483647;
-			files = ();
-			inputPaths = (
-				"$(SRCROOT)/scripts/check-live-voice.py",
-				"$(SRCROOT)/jaz/Features/Voice/Web/source.lock.json",
-				"$(SRCROOT)/jaz/Features/Voice/Web/main.js",
-				"$(SRCROOT)/jaz/Features/Voice/Web/bridge.js",
-				"$(SRCROOT)/jaz/Features/Voice/Web/build.mjs",
-				"$(SRCROOT)/jaz/Features/Voice/live-voice.html",
-			);
-			name = "Verify voice bundle";
-			outputPaths = ();
-			runOnlyForDeploymentPostprocessing = 0;
-			shellPath = /bin/sh;
-			shellScript = "/usr/bin/python3 \"$SRCROOT/scripts/check-live-voice.py\"\n";
-			showEnvVarsInLog = 0;
-		};
-		E70900000000000000000002 /* Verify pinned voice source */ = {
-			isa = PBXShellScriptBuildPhase;
-			alwaysOutOfDate = 1;
-			buildActionMask = 2147483647;
-			files = ();
-			inputPaths = ();
-			name = "Verify pinned voice source";
-			outputPaths = ();
-			runOnlyForDeploymentPostprocessing = 0;
-			shellPath = /bin/sh;
-			shellScript = "/bin/sh \"$SRCROOT/scripts/check-live-voice-source.sh\"\n";
-			showEnvVarsInLog = 0;
-		};
-/* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		2AF501602FDEB9A100617E8A /* Sources */ = {
@@ -720,6 +686,14 @@
 				version = 2.3.1;
 			};
 		};
+		D8A000000000000000000004 /* XCRemoteSwiftPackageReference "WebRTC" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/stasel/WebRTC.git";
+			requirement = {
+				kind = exactVersion;
+				version = 158.0.0;
+			};
+		};
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
@@ -727,6 +701,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = D8A000000000000000000001 /* XCRemoteSwiftPackageReference "iosMath" */;
 			productName = iosMath;
+		};
+		D8A000000000000000000005 /* WebRTC */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = D8A000000000000000000004 /* XCRemoteSwiftPackageReference "WebRTC" */;
+			productName = WebRTC;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

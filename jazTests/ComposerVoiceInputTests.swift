@@ -108,11 +108,35 @@ final class ComposerVoiceInputTests: XCTestCase {
             backgroundTaskHandler: makeStubBackgroundTasks().handler,
             makeEngine: { engine }
         )
-        let client = APIClient(baseURL: "https://voice.invalid", token: "")
-        let voice = LiveVoiceSession(client: client, sessionID: UUID().uuidString, idleTimerGuard: guardRef)
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [StubBackendURLProtocol.self]
+        let transportSession = URLSession(configuration: configuration)
+        let client = APIClient(baseURL: "https://voice.invalid", token: "", session: transportSession)
+        StubBackendURLProtocol.handler = { request in
+            if request.url?.path == "/v1/settings/voice" {
+                return (200, Data(#"{"agent":"openai","provider":"openai","voice":"cove","voices":["cove"],"providers":[{"id":"openai","label":"OpenAI Account","available":true}]}"#.utf8))
+            }
+            if request.url?.path == "/v1/voice/connect" {
+                return (201, Data(#"{"provider":"openai","sdp":"v=0\r\nanswer"}"#.utf8))
+            }
+            if request.url?.path.hasSuffix("/messages") == true {
+                return (200, Data(#"{"session":{"id":"v","title":"V","status":"idle"},"messages":[],"events":[],"latest_event_seq":0}"#.utf8))
+            }
+            return (204, Data())
+        }
+        let peer = StubVoicePeerTransport()
+        let voice = LiveVoiceSession(
+            client: client,
+            sessionID: UUID().uuidString,
+            idleTimerGuard: guardRef,
+            makeTransport: { peer },
+            requestRecordPermission: { true }
+        )
         defer {
             dictation.cancel()
             voice.dispose()
+            transportSession.invalidateAndCancel()
+            StubBackendURLProtocol.handler = nil
         }
 
         dictation.start { _ in }
@@ -120,7 +144,8 @@ final class ComposerVoiceInputTests: XCTestCase {
         XCTAssertEqual(guardRef.activeCount, 1)
         XCTAssertTrue(guardRef.isIdleTimerDisabled)
 
-        voice.receive(["type": "state", "value": ["phase": "listening"]])
+        voice.start()
+        try await waitUntil { voice.phase == .listening }
         XCTAssertEqual(guardRef.activeCount, 2)
         XCTAssertTrue(guardRef.isIdleTimerDisabled)
 
@@ -129,27 +154,60 @@ final class ComposerVoiceInputTests: XCTestCase {
         XCTAssertTrue(guardRef.isIdleTimerDisabled, "Ending dictation must not re-enable auto-lock while live voice is active")
 
         voice.end()
+        try await waitUntil { voice.phase == .off }
         XCTAssertEqual(guardRef.activeCount, 0)
         XCTAssertFalse(guardRef.isIdleTimerDisabled)
         XCTAssertEqual(transitions, [true, false])
     }
 
-    func testLiveVoiceSessionReleasesIdleTimerOnFailDisposeAndDeinit() {
+    func testLiveVoiceSessionReleasesIdleTimerOnFailDisposeAndDeinit() async throws {
         var transitions: [Bool] = []
         let guardRef = IdleTimerGuard { transitions.append($0) }
-        let client = APIClient(baseURL: "https://voice.invalid", token: "")
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [StubBackendURLProtocol.self]
+        let transportSession = URLSession(configuration: configuration)
+        let client = APIClient(baseURL: "https://voice.invalid", token: "", session: transportSession)
+        StubBackendURLProtocol.handler = { request in
+            if request.url?.path == "/v1/settings/voice" {
+                return (200, Data(#"{"agent":"openai","provider":"openai","voice":"cove","voices":["cove"],"providers":[{"id":"openai","label":"OpenAI Account","available":true}]}"#.utf8))
+            }
+            if request.url?.path == "/v1/voice/connect" {
+                return (201, Data(#"{"provider":"openai","sdp":"v=0\r\nanswer"}"#.utf8))
+            }
+            if request.url?.path.hasSuffix("/messages") == true {
+                return (200, Data(#"{"session":{"id":"v","title":"V","status":"idle"},"messages":[],"events":[],"latest_event_seq":0}"#.utf8))
+            }
+            return (204, Data())
+        }
+        defer {
+            transportSession.invalidateAndCancel()
+            StubBackendURLProtocol.handler = nil
+        }
 
-        let sessionA = LiveVoiceSession(client: client, sessionID: UUID().uuidString, idleTimerGuard: guardRef)
-        sessionA.receive(["type": "state", "value": ["phase": "connecting"]])
+        let sessionA = LiveVoiceSession(
+            client: client,
+            sessionID: UUID().uuidString,
+            idleTimerGuard: guardRef,
+            makeTransport: { StubVoicePeerTransport() },
+            requestRecordPermission: { true }
+        )
+        sessionA.start()
         XCTAssertTrue(guardRef.isIdleTimerDisabled)
-        sessionA.receive(["type": "state", "value": ["phase": "listening"]])
+        try await waitUntil { sessionA.phase == .listening }
         XCTAssertEqual(guardRef.activeCount, 1)
         sessionA.fail("Disconnected")
         XCTAssertFalse(guardRef.isIdleTimerDisabled)
         sessionA.dispose()
 
-        var sessionB: LiveVoiceSession? = LiveVoiceSession(client: client, sessionID: UUID().uuidString, idleTimerGuard: guardRef)
-        sessionB?.receive(["type": "state", "value": ["phase": "listening"]])
+        var sessionB: LiveVoiceSession? = LiveVoiceSession(
+            client: client,
+            sessionID: UUID().uuidString,
+            idleTimerGuard: guardRef,
+            makeTransport: { StubVoicePeerTransport() },
+            requestRecordPermission: { true }
+        )
+        sessionB?.start()
+        try await waitUntil { sessionB?.phase == .listening }
         XCTAssertTrue(guardRef.isIdleTimerDisabled)
         sessionB = nil
         XCTAssertFalse(guardRef.isIdleTimerDisabled)

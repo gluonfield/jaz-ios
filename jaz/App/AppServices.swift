@@ -22,6 +22,7 @@ final class AppServices {
     let bots: BotStore
     let system: SystemIntegrationStore
     let dictation: BotDictationStore
+    let liveVoice: LiveVoiceStore
 
     init(
         defaults: UserDefaults = .standard,
@@ -73,6 +74,14 @@ final class AppServices {
         dictation = BotDictationStore(
             connection: connection, navigation: navigation, preferences: preferences, toasts: toasts
         )
+        let liveVoice = LiveVoiceStore(
+            connection: connection, navigation: navigation, sessions: sessions, system: system
+        )
+        self.liveVoice = liveVoice
+        TalkToJazIntent.handler = { [weak liveVoice] foreground in
+            guard let liveVoice else { return }
+            try await liveVoice.startPrimaryBot(foreground: foreground)
+        }
     }
 
     @discardableResult
@@ -103,6 +112,9 @@ final class AppServices {
             return
         }
         if dictation.open(url) {
+            return
+        }
+        if liveVoice.open(url) {
             return
         }
         await system.open(url)
@@ -145,6 +157,7 @@ final class AppServices {
     private func resetSessionState() {
         system.reset()
         dictation.cancel()
+        liveVoice.endActiveCall()
         streams.clear()
         toasts.clear()
         feed.reset()

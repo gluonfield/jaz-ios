@@ -18,6 +18,24 @@ final class VoiceActivityController {
         self.onCommand = onCommand
     }
 
+    /// Starts the Live Activity upfront and throws the system's refusal when
+    /// running outside Jaz (where iOS requires a Live Activity before opening
+    /// the microphone).
+    func start(sessionID: String) throws {
+        guard activity == nil else { return }
+        let attributes = ConversationActivity(
+            conversationID: sessionID, title: title, kind: kind,
+            installationID: installationID, avatar: ActivityAvatar.save(avatars)
+        )
+        let content = ActivityContent(
+            state: ConversationActivity.ContentState(status: "connecting", detail: "Connecting"),
+            staleDate: nil
+        )
+        let started = try Activity.request(attributes: attributes, content: content, pushType: nil)
+        activity = started
+        ControlJazVoiceIntent.setHandler(for: started.id, onCommand)
+    }
+
     func update(sessionID: String, phase: LiveVoiceSession.Phase, muted: Bool, working: Bool) {
         var state: ConversationActivity.ContentState
         switch phase {

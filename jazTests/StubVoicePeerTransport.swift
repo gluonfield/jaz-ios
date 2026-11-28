@@ -1,0 +1,98 @@
+import Foundation
+@testable import jaz
+
+/// Deterministic in-memory peer transport for testing `LiveVoiceSession`,
+/// `LiveVoiceSignaling`, and `LiveVoiceStore` without requiring live hardware.
+@MainActor
+final class StubVoicePeerTransport: LiveVoicePeerTransport {
+    var onDataChannelMessage: ((String) -> Void)?
+    var onDataChannelClose: (() -> Void)?
+    var onConnectionFailed: (() -> Void)?
+    var onLevels: ((_ level: Double, _ microphone: Double) -> Void)?
+
+    var isDataChannelOpen = false
+    var prepareError: Error?
+    var offerError: Error?
+    var answerError: Error?
+    var offerSDP = "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n"
+    var autoStartOnAnswer = true
+
+    private(set) var prepareCalls = 0
+    private(set) var createOfferCalls: [Bool] = []
+    private(set) var receivedAnswers: [String] = []
+    private(set) var sentMessages: [String] = []
+    private(set) var microphoneMuted = false
+    private(set) var speakerMuted = false
+    private(set) var closed = false
+
+    func prepareAudioSession() throws {
+        prepareCalls += 1
+        if let prepareError {
+            throw prepareError
+        }
+    }
+
+    func createOffer(withDataChannel: Bool) async throws -> String {
+        createOfferCalls.append(withDataChannel)
+        if let offerError {
+            throw offerError
+        }
+        return offerSDP
+    }
+
+    func setRemoteAnswer(_ sdp: String) async throws {
+        receivedAnswers.append(sdp)
+        if let answerError {
+            throw answerError
+        }
+        isDataChannelOpen = true
+        if autoStartOnAnswer {
+            Task { @MainActor [weak self] in
+                guard let self, !closed else { return }
+                emitDataChannelMessage(#"{"type":"session.started"}"#)
+            }
+        }
+    }
+
+    func sendDataChannelMessage(_ text: String) throws {
+        guard isDataChannelOpen else {
+            throw LiveVoiceError("Voice data channel is not open.")
+        }
+        sentMessages.append(text)
+        if let data = text.data(using: .utf8),
+           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           json["type"] as? String == "session.close" {
+            Task { @MainActor [weak self] in
+                guard let self, !closed else { return }
+                emitDataChannelMessage(#"{"type":"session.closed"}"#)
+            }
+        }
+    }
+
+    func setMicrophoneMuted(_ muted: Bool) {
+        microphoneMuted = muted
+    }
+
+    func setSpeakerMuted(_ muted: Bool) {
+        speakerMuted = muted
+    }
+
+    func close() {
+        closed = true
+        isDataChannelOpen = false
+    }
+
+    func emitDataChannelMessage(_ text: String) {
+        onDataChannelMessage?(text)
+    }
+
+    func emitEvent(_ object: [String: Any]) throws {
+        let data = try JSONSerialization.data(withJSONObject: object)
+        guard let text = String(data: data, encoding: .utf8) else { return }
+        emitDataChannelMessage(text)
+    }
+
+    func emitLevels(level: Double, microphone: Double) {
+        onLevels?(level, microphone)
+    }
+}

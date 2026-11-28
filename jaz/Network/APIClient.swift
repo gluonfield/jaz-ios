@@ -272,7 +272,7 @@ final class APIClient {
         return url
     }
 
-    func webSocketTask(_ path: String) async throws -> URLSessionWebSocketTask {
+    func webSocketTask(_ path: String, verifyHealth: Bool = true) async throws -> URLSessionWebSocketTask {
         let httpURL = try makeURL(path)
         guard let base = URLComponents(string: baseURL),
               let baseHost = base.host?.lowercased(),
@@ -301,7 +301,9 @@ final class APIClient {
         if !token.isEmpty {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
-        _ = try await getData("/health", accept: "application/json")
+        if verifyHealth {
+            _ = try await getData("/health", accept: "application/json")
+        }
         return streamingSession.webSocketTask(with: request)
     }
 

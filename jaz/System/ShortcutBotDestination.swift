@@ -40,6 +40,7 @@ enum ShortcutBotError: LocalizedError, Equatable {
     case connectionChanged
     case dictationAlreadyOpen
     case dictationFailed(String)
+    case voiceFailed(String)
 
     var errorDescription: String? {
         switch self {
@@ -50,6 +51,7 @@ enum ShortcutBotError: LocalizedError, Equatable {
         case .connectionChanged: "The Jaz connection changed. Run the shortcut again."
         case .dictationAlreadyOpen: "Finish the current dictation or voice chat first."
         case let .dictationFailed(message): message
+        case let .voiceFailed(message): message
         }
     }
 }

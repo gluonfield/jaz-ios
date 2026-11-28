@@ -1,7 +1,6 @@
 import AVFoundation
+import Foundation
 import Observation
-import SwiftUI
-import WebKit
 
 @MainActor
 @Observable
@@ -33,20 +32,28 @@ final class LiveVoiceSession {
     }
 
     @ObservationIgnored private let client: APIClient
-    @ObservationIgnored private let sessionID: String
+    @ObservationIgnored let sessionID: String
     @ObservationIgnored private let outbox: LiveVoiceTranscriptOutbox
     @ObservationIgnored private let idleTimerGuard: IdleTimerGuard
+    @ObservationIgnored private let makeTransport: @MainActor () -> any LiveVoicePeerTransport
+    @ObservationIgnored private let requestRecordPermission: @MainActor () async -> Bool
     @ObservationIgnored private var idleTimerLease: IdleTimerGuard.Lease?
-    @ObservationIgnored private var bridge: LiveVoiceWebBridge?
-    @ObservationIgnored private var claudeRelay: LiveVoiceClaudeRelay?
-    @ObservationIgnored private var claudeStartRequestID: String?
     @ObservationIgnored private var startTask: Task<Void, Never>?
-    @ObservationIgnored private var requests: [String: Task<Void, Never>] = [:]
-    @ObservationIgnored private var subscriptions: [String: Task<Void, Never>] = [:]
-    @ObservationIgnored private var loaded = false
+    @ObservationIgnored private var connectTimeoutTask: Task<Void, Never>?
+    @ObservationIgnored private var peer: (any LiveVoicePeerTransport)?
+    @ObservationIgnored private var signaling: (any LiveVoiceSignaling)?
+    @ObservationIgnored private var recorder: LiveVoiceRecorder?
+    @ObservationIgnored private var admission: LiveVoiceAdmission?
+    @ObservationIgnored private var taskStream: LiveVoiceTaskStream?
+    @ObservationIgnored private var submitChain: Task<Void, Never>?
+    @ObservationIgnored private var eventSubscriptions: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var diagnosticQueue: [LiveVoiceDiagnostic] = []
+    @ObservationIgnored private var diagnosticFlushTask: Task<Void, Never>?
+    @ObservationIgnored private var seenTranscriptIDs: Set<String> = []
+    @ObservationIgnored private var followError = ""
+    @ObservationIgnored private var startedAt = ContinuousClock.now
     @ObservationIgnored private var disposed = false
-    @ObservationIgnored private var wantsStart = false
-    @ObservationIgnored private var transportStarted = false
+    @ObservationIgnored private var callGeneration = UUID()
     @ObservationIgnored private(set) lazy var activity = VoiceActivityController { [weak self] command in
         switch command {
         case .toggleMute: self?.toggleMute()
@@ -54,73 +61,104 @@ final class LiveVoiceSession {
         }
     }
 
-    init(client: APIClient, sessionID: String, idleTimerGuard: IdleTimerGuard? = nil) {
+    init(
+        client: APIClient,
+        sessionID: String,
+        idleTimerGuard: IdleTimerGuard? = nil,
+        makeTransport: (@MainActor () -> any LiveVoicePeerTransport)? = nil,
+        requestRecordPermission: (@MainActor () async -> Bool)? = nil
+    ) {
         self.client = client
         self.sessionID = sessionID
         self.idleTimerGuard = idleTimerGuard ?? .shared
+        self.makeTransport = makeTransport ?? { NativeWebRTCTransport() }
+        self.requestRecordPermission = requestRecordPermission ?? {
+            let status = AVAudioApplication.shared.recordPermission
+            if status == .undetermined {
+                return await AVAudioApplication.requestRecordPermission()
+            }
+            return status == .granted
+        }
         outbox = LiveVoiceTranscriptOutbox.shared(client: client, sessionID: sessionID)
     }
 
-    func start() {
+    isolated deinit {
+        tearDownActiveCall()
+        activity.end()
+    }
+
+    /// Starts live voice. When `prepareAudioSynchronously` is true (used by
+    /// background intents), claims the device audio session before suspending on
+    /// any network request and throws immediately on iOS refusal.
+    func start(prepareAudioSynchronously: Bool = false) throws {
         guard !disposed, phase != .connecting, phase != .listening else { return }
+        tearDownActiveCall()
+
+        let generation = UUID()
+        callGeneration = generation
         endRequested = false
         initialHistory = nil
         missingConversation = false
         connectionError = ""
-        phase = .connecting
-        updateActivity()
+        followError = ""
+        messages.removeAll()
+        seenTranscriptIDs.removeAll()
         muted = false
         speakerMuted = false
-        wantsStart = false
-        startTask?.cancel()
+        working = false
+        startedAt = .now
+
+        let transport = makeTransport()
+        if prepareAudioSynchronously {
+            do {
+                try transport.prepareAudioSession()
+            } catch {
+                transport.close()
+                throw error
+            }
+        }
+
+        phase = .connecting
+        updateActivity()
+        peer = transport
+
+        Task { [outbox] in
+            try? await outbox.flush()
+        }
+
         startTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            let microphonePermission = AVAudioApplication.shared.recordPermission
-            do {
-                let currentSettings = try await fetchSettings()
-                guard !Task.isCancelled, !disposed else { return }
-                settings = currentSettings
-                if let reason = currentSettings.unavailableReason {
-                    fail(reason)
-                    return
-                }
-            } catch {
-                guard !Task.isCancelled, !disposed else { return }
-                fail(error.localizedDescription)
-                return
-            }
-            let permitted = microphonePermission == .undetermined
-                ? await AVAudioApplication.requestRecordPermission()
-                : microphonePermission == .granted
-            guard !Task.isCancelled, !disposed else { return }
-            guard permitted else {
-                fail("Allow Jaz to use the microphone in iPhone Settings, then try again.")
-                return
-            }
-            // WebKit owns capture, playback and audio interruptions. Activating a
-            // second native audio session competes with its WebRTC session on iOS.
-            wantsStart = true
-            Task { [outbox] in
-                try? await outbox.flush()
-            }
-            startIfReady()
+            await connectCall(transport: transport, generation: generation, audioPrepared: prepareAudioSynchronously)
         }
+    }
+
+    func start() {
+        try? start(prepareAudioSynchronously: false)
     }
 
     func end() {
         guard phase == .connecting || phase == .listening || phase == .ending else { return }
         endRequested = true
         guard phase != .ending else { return }
-        wantsStart = false
         startTask?.cancel()
+        startTask = nil
+        connectTimeoutTask?.cancel()
+        connectTimeoutTask = nil
         phase = .ending
         activity.end()
         outbox.flushPending()
+        flushDiagnosticsNow()
         muted = true
-        if transportStarted {
-            bridge?.command("end")
+        peer?.setMicrophoneMuted(true)
+        peer?.setSpeakerMuted(true)
+        taskStream?.stop()
+        cancelEventSubscriptions()
+        if let signaling {
+            signaling.end()
         } else {
+            tearDownActiveCall()
             phase = .off
+            clearLevels()
         }
     }
 
@@ -128,48 +166,46 @@ final class LiveVoiceSession {
         guard !disposed else { return }
         disposed = true
         activity.end()
-        wantsStart = false
-        startTask?.cancel()
-        bridge?.command("dispose")
-        closeClaudeRelay()
-        cancelRequests()
-        cancelSubscriptions()
+        tearDownActiveCall()
         phase = .off
         clearLevels()
         working = false
         // Accepted transcripts remain owned by the outbox after this screen closes.
         outbox.flushPending()
+        flushDiagnosticsNow()
     }
 
     func toggleMute() {
         guard phase == .listening else { return }
-        bridge?.command("mute")
+        muted.toggle()
+        peer?.setMicrophoneMuted(muted)
+        updateActivity()
     }
 
     func toggleSpeaker() {
         guard phase == .listening else { return }
-        bridge?.command("speaker")
+        speakerMuted.toggle()
+        peer?.setSpeakerMuted(speakerMuted)
     }
 
     func sendText(_ text: String) async -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !disposed,
               phase == .listening,
-              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              let bridge
+              !trimmed.isEmpty,
+              let recorder,
+              let admission
         else { return false }
-        do {
-            let accepted = try await bridge.sendText(text)
-            let rejectedMessage = "Your message wasn’t sent. Reconnect voice and try again."
-            if !accepted {
-                connectionError = rejectedMessage
-            } else if connectionError == rejectedMessage {
-                connectionError = ""
-            }
-            return accepted
-        } catch {
-            fail(error.localizedDescription)
-            return false
-        }
+
+        let message = recorder.acceptText(trimmed)
+        try? outbox.enqueue([message], final: true)
+        messages = recorder.lines
+
+        let turnID = UUID().uuidString.lowercased()
+        admission.begin(turnID)
+        admission.transcript(.transcriptDone(role: "user", text: message.text, userTurnID: turnID), messageID: message.id)
+        admission.delegate(LiveVoiceDelegation(id: turnID, text: message.text, at: nil, turnBased: false, userTurnID: turnID), providerDelegation: false)
+        return true
     }
 
     func loadSettings() async {
@@ -195,126 +231,265 @@ final class LiveVoiceSession {
         settingsError = ""
         defer { settingsBusy = false }
         do {
-            let value: LiveVoiceSettings = try await client.put("/v1/settings/voice", body: Update(agent: provider == "claude" ? "claude" : "openai", provider: provider, voice: voice))
+            let value: LiveVoiceSettings = try await client.put(
+                "/v1/settings/voice",
+                body: Update(agent: provider == "claude" ? "claude" : "openai", provider: provider, voice: voice)
+            )
             settings = await resolveAvailability(value)
         } catch {
             settingsError = error.localizedDescription
         }
     }
 
-    func makeWebView() -> WKWebView {
-        if let bridge {
-            return bridge.webView
-        }
-        let bridge = LiveVoiceWebBridge(session: self)
-        self.bridge = bridge
-        return bridge.webView
-    }
-
-    func receive(_ message: [String: Any]) {
-        guard let type = message["type"] as? String else { return }
-        switch type {
-        case "loaded":
-            guard message["secure"] as? Bool == true, message["capture"] as? Bool == true else {
-                fail("Live voice capture is unavailable on this device.")
-                return
-            }
-            loaded = true
-            startIfReady()
-        case "state":
-            guard !disposed, let value = message["value"] as? [String: Any] else { return }
-            phase = Phase(rawValue: value["phase"] as? String ?? "") ?? .error
-            if phase == .connecting {
-                // The bridge starts a fresh call here; the outbox owns saved transcripts.
-                messages.removeAll()
-            }
-            muted = value["muted"] as? Bool ?? false
-            speakerMuted = value["speakerMuted"] as? Bool ?? false
-            working = value["working"] as? Bool ?? false
-            connectionError = value["error"] as? String ?? ""
-            if phase == .ending || phase == .off || phase == .error {
-                outbox.flushPending()
-            }
-            if phase == .off || phase == .error {
-                closeClaudeRelay()
-                wantsStart = false
-                transportStarted = false
-                clearLevels()
-            }
-            updateActivity()
-        case "level":
-            guard !disposed,
-                  let value = message["value"] as? Double,
-                  let microphone = message["microphone"] as? Double
-            else { return }
-            level = value
-            microphoneLevel = microphone
-        case "transcript":
-            guard let value = message["value"],
-                  let data = try? JSONSerialization.data(withJSONObject: value),
-                  let transcript = try? JSONDecoder().decode(LiveVoiceMessage.self, from: data)
-            else { return }
-            // The outbox exposes journal/write failures independently of transport state.
-            try? outbox.enqueue([transcript], final: message["final"] as? Bool == true)
-            if let index = messages.firstIndex(where: { $0.id == transcript.id }) {
-                messages[index] = transcript
-            } else {
-                messages.append(transcript)
-            }
-        case "request":
-            handleRequest(message)
-        case "cancel":
-            if let id = message["id"] as? String {
-                requests[id]?.cancel()
-                requests.removeValue(forKey: id)
-            }
-        case "subscribe":
-            guard !disposed, let id = message["id"] as? String else { return }
-            subscribe(id: id, after: message["after"] as? Int ?? 0)
-        case "unsubscribe":
-            if let id = message["id"] as? String {
-                subscriptions[id]?.cancel()
-                subscriptions.removeValue(forKey: id)
-            }
-        default:
-            break
-        }
-    }
-
     func fail(_ message: String) {
         guard !disposed else { return }
-        wantsStart = false
-        startTask?.cancel()
-        bridge?.command("dispose")
-        closeClaudeRelay()
-        cancelRequests()
-        cancelSubscriptions()
-        transportStarted = false
+        tearDownActiveCall()
         phase = .error
         activity.end()
         outbox.flushPending()
+        flushDiagnosticsNow()
         connectionError = message
         working = false
         clearLevels()
     }
 
-    private func clearLevels() {
-        level = 0
-        microphoneLevel = 0
+    // MARK: - Parallel fast connect waterfall
+
+    private func connectCall(transport: any LiveVoicePeerTransport, generation: UUID, audioPrepared: Bool) async {
+        connectTimeoutTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(45))
+            guard let self, !Task.isCancelled, callGeneration == generation, phase == .connecting else { return }
+            fail("Connecting voice timed out. Please try again.")
+        }
+
+        let callRecorder = LiveVoiceRecorder()
+        self.recorder = callRecorder
+
+        let client = self.client
+        let sessionID = self.sessionID
+        let stream = LiveVoiceTaskStream(
+            callID: callRecorder.callID,
+            readSnapshot: { [weak self] in
+                try await Self.fetchSnapshot(client: client, sessionID: sessionID, owner: { [weak self] in self })
+            },
+            subscribeEvents: { [weak self] afterSeq, onEvent, onConnection in
+                guard let self else { return {} }
+                return subscribeSessionEvents(after: afterSeq, onEvent: onEvent, onConnection: onConnection)
+            },
+            appendContext: { [weak self] text, speak, delegationID, sourceSeq in
+                guard let self, callGeneration == generation else { return }
+                signaling?.append(text: text, speak: speak, delegationID: delegationID, sourceSeq: sourceSeq)
+            },
+            onState: { [weak self] activity, error in
+                guard let self, !disposed, callGeneration == generation else { return }
+                working = activity != nil
+                if !error.isEmpty || connectionError == followError {
+                    connectionError = error
+                }
+                followError = error
+                updateActivity()
+            }
+        )
+        self.taskStream = stream
+
+        let callAdmission = LiveVoiceAdmission(
+            recorder: callRecorder,
+            question: { [weak stream] in stream?.unansweredQuestion() },
+            submit: { [weak self] task, text, context in
+                self?.enqueueAgentInput(task: task, text: text, context: context, generation: generation)
+            }
+        )
+        self.admission = callAdmission
+
+        transport.onConnectionFailed = { [weak self] in
+            guard let self, callGeneration == generation else { return }
+            recordTrace("connection_failed", LiveVoiceTraceDetail(detail: "Voice disconnected. Start voice again to reconnect."))
+            fail("Voice disconnected. Start voice again to reconnect.")
+        }
+        transport.onLevels = { [weak self] level, microphone in
+            guard let self, !disposed, callGeneration == generation else { return }
+            self.level = level
+            self.microphoneLevel = microphone
+        }
+
+        do {
+            // Run settings, thread context snapshot, and microphone permission in parallel.
+            async let settingsResult = fetchSettings()
+            async let contextResult = stream.loadInitialContext()
+            async let permissionResult: Bool = audioPrepared ? true : requestRecordPermission()
+
+            let currentSettings = try await settingsResult
+            guard !Task.isCancelled, !disposed, callGeneration == generation else { return }
+            settings = currentSettings
+            if let reason = currentSettings.unavailableReason {
+                fail(reason)
+                return
+            }
+
+            let permitted = await permissionResult
+            guard !Task.isCancelled, !disposed, callGeneration == generation else { return }
+            guard permitted else {
+                fail("Allow Jaz to use the microphone in iPhone Settings, then try again.")
+                return
+            }
+
+            let provider = try LiveVoiceProvider.parse(currentSettings.provider)
+            if provider == .claude {
+                let claude = currentSettings.providers.first { $0.id == "claude" }
+                if claude?.available != true {
+                    fail(claude?.reason ?? "Sign in to Claude in the Jaz side browser.")
+                    return
+                }
+            }
+
+            let adapter: any LiveVoiceSignaling
+            if provider == .claude {
+                adapter = ClaudeVoiceSignaling(
+                    peer: transport,
+                    client: client,
+                    onEvent: { [weak self] event in
+                        self?.handleProviderEvent(event, generation: generation)
+                    },
+                    trace: { [weak self] stage, detail in
+                        self?.recordTrace(stage, detail)
+                    }
+                )
+            } else {
+                adapter = OpenAIVoiceSignaling(
+                    peer: transport,
+                    client: client,
+                    provider: provider,
+                    onEvent: { [weak self] event in
+                        self?.handleProviderEvent(event, generation: generation)
+                    },
+                    trace: { [weak self] stage, detail in
+                        self?.recordTrace(stage, detail)
+                    }
+                )
+            }
+            self.signaling = adapter
+
+            // Build the SDP offer in parallel while the context snapshot finishes.
+            let offer = try await transport.createOffer(withDataChannel: provider != .claude)
+            let chatContext = try await contextResult
+            guard !Task.isCancelled, !disposed, callGeneration == generation else { return }
+
+            try await adapter.start(sessionID: sessionID, sdp: offer, context: chatContext)
+            if callGeneration == generation {
+                startTask = nil
+            }
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !Task.isCancelled, !disposed, callGeneration == generation else { return }
+            fail(error.localizedDescription)
+        }
     }
 
-    func transportTerminated() {
-        loaded = false
-        fail("Voice disconnected. Start voice again to reconnect.")
-        bridge?.reload()
+    private func handleProviderEvent(_ event: LiveVoiceEvent, generation: UUID) {
+        guard !disposed, callGeneration == generation else { return }
+
+        switch event {
+        case .closed:
+            tearDownActiveCall()
+            phase = .off
+            working = false
+            clearLevels()
+            updateActivity()
+            outbox.flushPending()
+            flushDiagnosticsNow()
+        case let .error(message):
+            fail(message)
+        case .ready:
+            connectTimeoutTask?.cancel()
+            connectTimeoutTask = nil
+            phase = .listening
+            taskStream?.start()
+            updateActivity()
+        case let .turnStarted(role, userTurnID):
+            if role == "user" {
+                admission?.begin(userTurnID)
+            }
+        case let .delegation(id, text, at, turnBased, userTurnID):
+            admission?.delegate(LiveVoiceDelegation(id: id, text: text, at: at, turnBased: turnBased, userTurnID: userTurnID))
+        case .transcript, .transcriptDone:
+            guard let recorder, let message = recorder.accept(event) else { return }
+            let isFinal: Bool
+            if case .transcriptDone = event {
+                isFinal = true
+            } else {
+                isFinal = false
+            }
+            if seenTranscriptIDs.insert(message.id).inserted {
+                recordTrace("transcript_started", LiveVoiceTraceDetail(eventID: message.id, detail: message.role))
+            }
+            if isFinal {
+                recordTrace("transcript_final", LiveVoiceTraceDetail(eventID: message.id, detail: message.role))
+            }
+            admission?.transcript(event, messageID: message.id)
+            try? outbox.enqueue([message], final: isFinal)
+            messages = recorder.lines
+        }
     }
 
-    private func startIfReady() {
-        guard loaded, wantsStart, !disposed else { return }
-        wantsStart = false
-        transportStarted = true
-        bridge?.command("start", value: sessionID)
+    private func enqueueAgentInput(task: LiveVoiceTask, text: String, context: String, generation: UUID) {
+        let previous = submitChain
+        submitChain = Task { @MainActor [weak self] in
+            await previous?.value
+            guard let self, !Task.isCancelled, !disposed, callGeneration == generation else { return }
+            recordTrace("admission_start", LiveVoiceTraceDetail(requestID: task.id, userTurnID: task.id, detail: "agent input"))
+            struct VoiceContextBlock: Encodable {
+                let type: String
+                let id: String
+                let request_id: String
+                let text: String
+            }
+            struct AgentInputRequest: Encodable {
+                let message: String
+                let contexts: [VoiceContextBlock]
+            }
+            let body = AgentInputRequest(
+                message: text,
+                contexts: [VoiceContextBlock(type: "voice", id: task.callID, request_id: task.id, text: context)]
+            )
+            do {
+                var attempt = 0
+                while true {
+                    do {
+                        _ = try await client.postData("/v1/sessions/\(sessionID)/agent/input", body: body)
+                        break
+                    } catch {
+                        let isClientError: Bool
+                        if case let APIError.http(status, _) = error, status < 500 {
+                            isClientError = true
+                        } else {
+                            isClientError = false
+                        }
+                        if attempt > 0 || Task.isCancelled || isClientError {
+                            throw error
+                        }
+                        attempt += 1
+                    }
+                }
+                guard !Task.isCancelled, !disposed, callGeneration == generation else { return }
+                admission?.accepted(task.id)
+                recordTrace("admitted", LiveVoiceTraceDetail(requestID: task.id, userTurnID: task.id))
+                connectionError = ""
+                let ack = (try? String(
+                    data: JSONSerialization.data(withJSONObject: ["request": text, "status": "admitted"], options: [.sortedKeys]),
+                    encoding: .utf8
+                )) ?? "{\"status\":\"admitted\"}"
+                signaling?.append(text: "Agent request accepted: \(ack)", speak: false, delegationID: task.delegationID, sourceSeq: nil)
+                taskStream?.follow(task)
+            } catch {
+                guard !Task.isCancelled, !disposed, callGeneration == generation else { return }
+                signaling?.append(text: "Could not confirm agent input: \(error.localizedDescription)", speak: true, delegationID: task.delegationID, sourceSeq: nil)
+                connectionError = error.localizedDescription
+            }
+        }
     }
+
+    // MARK: - Networking & helpers
 
     private func fetchSettings() async throws -> LiveVoiceSettings {
         let value: LiveVoiceSettings = try await client.get("/v1/settings/voice")
@@ -336,10 +511,142 @@ final class LiveVoiceSession {
         return value
     }
 
-    private func closeClaudeRelay() {
-        claudeStartRequestID = nil
-        claudeRelay?.close()
-        claudeRelay = nil
+    private static func fetchSnapshot(
+        client: APIClient,
+        sessionID: String,
+        owner: @escaping @MainActor () -> LiveVoiceSession?
+    ) async throws -> LiveVoiceContext.Snapshot {
+        let captureHistory = owner()?.phase == .connecting && owner()?.initialHistory == nil
+        let path = "/v1/sessions/\(sessionID)/messages?turns=14"
+        do {
+            if captureHistory {
+                let snapshot: LiveVoiceSnapshot = try await client.get(path)
+                try Task.checkCancellation()
+                if let current = owner(), current.phase == .connecting, current.initialHistory == nil {
+                    current.initialHistory = snapshot.history
+                }
+                return LiveVoiceContext.parseSnapshot(from: snapshot.wire)
+            }
+            let wire: LiveVoiceJSON = try await client.get(path)
+            try Task.checkCancellation()
+            return LiveVoiceContext.parseSnapshot(from: wire)
+        } catch let error as APIError {
+            if captureHistory, !Task.isCancelled, case .http(status: 404, _) = error {
+                owner()?.missingConversation = true
+            }
+            throw error
+        }
+    }
+
+    private func subscribeSessionEvents(
+        after: Int,
+        onEvent: @escaping @MainActor (LiveVoiceContext.EventInfo) -> Void,
+        onConnection: @escaping @MainActor (Bool) -> Void
+    ) -> () -> Void {
+        let subscriptionID = UUID()
+        let client = self.client
+        let sessionID = self.sessionID
+        eventSubscriptions[subscriptionID] = Task { @MainActor [weak self] in
+            var cursor = after
+            while !Task.isCancelled {
+                guard self?.disposed == false else { return }
+                onConnection(true)
+                do {
+                    let stream = client.streamGet("/v1/sessions/\(sessionID)/events?after_seq=\(cursor)", as: LiveVoiceJSON.self)
+                    for try await raw in stream {
+                        guard !Task.isCancelled, self?.disposed == false else { return }
+                        cursor = max(cursor, raw["seq"]?.integer ?? 0)
+                        if let event = LiveVoiceContext.parseEvent(raw) {
+                            onEvent(event)
+                        }
+                    }
+                } catch {
+                    if Task.isCancelled {
+                        return
+                    }
+                }
+                guard self?.disposed == false else { return }
+                onConnection(false)
+                do {
+                    try await Task.sleep(for: .seconds(1))
+                } catch {
+                    return
+                }
+            }
+        }
+        return { [weak self] in
+            self?.eventSubscriptions.removeValue(forKey: subscriptionID)?.cancel()
+        }
+    }
+
+    private func recordTrace(_ stage: String, _ detail: LiveVoiceTraceDetail) {
+        guard let callID = recorder?.callID else { return }
+        let elapsed = startedAt.duration(to: .now)
+        let elapsedMS = Double(elapsed.components.seconds) * 1_000 + Double(elapsed.components.attoseconds) / 1e15
+        diagnosticQueue.append(LiveVoiceDiagnostic(
+            id: UUID().uuidString.lowercased(),
+            callID: callID,
+            stage: stage,
+            requestID: detail.requestID,
+            userTurnID: detail.userTurnID,
+            eventID: detail.eventID,
+            sourceSeq: detail.sourceSeq,
+            at: LiveVoiceProtocol.isoNow(),
+            elapsedMS: max(0, elapsedMS),
+            providerStartMS: detail.providerStartMS,
+            providerEndMS: detail.providerEndMS,
+            detail: detail.detail
+        ))
+        if diagnosticFlushTask == nil {
+            diagnosticFlushTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(250))
+                self?.flushDiagnosticsNow()
+            }
+        }
+    }
+
+    private func flushDiagnosticsNow() {
+        diagnosticFlushTask?.cancel()
+        diagnosticFlushTask = nil
+        guard !diagnosticQueue.isEmpty else { return }
+        let batch = Array(diagnosticQueue.prefix(32))
+        diagnosticQueue.removeFirst(batch.count)
+        let client = self.client
+        let path = "/v1/sessions/\(sessionID)/voice/diagnostics"
+        Task {
+            _ = try? await client.postData(path, body: batch)
+        }
+    }
+
+    private func tearDownActiveCall() {
+        callGeneration = UUID()
+        startTask?.cancel()
+        startTask = nil
+        connectTimeoutTask?.cancel()
+        connectTimeoutTask = nil
+        submitChain?.cancel()
+        submitChain = nil
+        taskStream?.stop()
+        taskStream = nil
+        cancelEventSubscriptions()
+        signaling?.dispose()
+        signaling = nil
+        peer?.close()
+        peer = nil
+        recorder = nil
+        admission = nil
+    }
+
+    private func cancelEventSubscriptions() {
+        for task in eventSubscriptions.values {
+            task.cancel()
+        }
+        eventSubscriptions.removeAll()
+    }
+
+    private func clearLevels() {
+        level = 0
+        microphoneLevel = 0
     }
 
     private func updateActivity() {
@@ -356,145 +663,4 @@ final class LiveVoiceSession {
             idleTimerLease = nil
         }
     }
-
-    private func readSnapshot() async throws -> LiveVoiceJSON {
-        let path = "/v1/sessions/\(sessionID)/messages?turns=32"
-        guard phase == .connecting, initialHistory == nil else { return try await client.get(path) }
-        do {
-            let snapshot: LiveVoiceSnapshot = try await client.get(path)
-            try Task.checkCancellation()
-            if phase == .connecting, initialHistory == nil {
-                initialHistory = snapshot.history
-            }
-            return snapshot.wire
-        } catch let error as APIError {
-            if phase == .connecting, !Task.isCancelled, case .http(status: 404, _) = error {
-                missingConversation = true
-            }
-            throw error
-        }
-    }
-
-    private func handleRequest(_ message: [String: Any]) {
-        guard let id = message["id"] as? String,
-              let operation = message["operation"] as? String,
-              !disposed
-        else { return }
-        let body = message["body"] ?? NSNull()
-        requests[id] = Task { @MainActor in
-            defer {
-                requests.removeValue(forKey: id)
-            }
-            do {
-                let result: LiveVoiceJSON
-                switch operation {
-                case "settings":
-                    let current: LiveVoiceSettings
-                    if let settings {
-                        current = settings
-                    } else {
-                        current = try await fetchSettings()
-                    }
-                    result = try JSONDecoder().decode(LiveVoiceJSON.self, from: JSONEncoder().encode(current))
-                case "claude":
-                    guard var command = body as? [String: Any],
-                          let callID = command.removeValue(forKey: "id") as? String,
-                          let type = command["type"] as? String
-                    else { throw APIError.invalidResponse }
-                    if type == "start" {
-                        closeClaudeRelay()
-                        claudeStartRequestID = id
-                        let socket = try await client.webSocketTask("/v1/sessions/\(sessionID)/voice/claude")
-                        guard !Task.isCancelled, !disposed, claudeStartRequestID == id else {
-                            socket.cancel(with: .normalClosure, reason: nil)
-                            throw CancellationError()
-                        }
-                        claudeStartRequestID = nil
-                        claudeRelay = LiveVoiceClaudeRelay(socket: socket, id: callID) { [weak self] data in
-                            self?.bridge?.deliver(["type": "claude_event", "id": callID, "data": data])
-                        }
-                    }
-                    guard let relay = claudeRelay, relay.id == callID else { throw APIError.invalidResponse }
-                    result = try await relay.request(command)
-                    if type == "close", claudeRelay === relay {
-                        closeClaudeRelay()
-                    }
-                case "connect":
-                    guard var payload = body as? [String: Any] else {
-                        throw APIError.invalidResponse
-                    }
-                    payload["session_id"] = sessionID
-                    result = try await client.post("/v1/voice/connect", body: LiveVoiceJSON.decode(payload))
-                case "snapshot":
-                    result = try await readSnapshot()
-                case "input":
-                    _ = try await client.postData("/v1/sessions/\(sessionID)/agent/input", body: LiveVoiceJSON.decode(body))
-                    result = .null
-                case "diagnostics":
-                    _ = try await client.postData("/v1/sessions/\(sessionID)/voice/diagnostics", body: LiveVoiceJSON.decode(body))
-                    result = .null
-                default:
-                    throw APIError.invalidResponse
-                }
-                bridge?.deliver(["type": "response", "id": id, "value": result.foundationValue])
-            } catch {
-                var response: [String: Any] = ["type": "response", "id": id, "error": error.localizedDescription]
-                if case let APIError.http(status, _) = error {
-                    response["status"] = status
-                }
-                bridge?.deliver(response)
-            }
-        }
-    }
-
-    private func cancelRequests() {
-        for task in requests.values {
-            task.cancel()
-        }
-    }
-
-    private func cancelSubscriptions() {
-        for task in subscriptions.values {
-            task.cancel()
-        }
-        subscriptions.removeAll()
-    }
-
-    private func subscribe(id: String, after: Int) {
-        subscriptions[id]?.cancel()
-        subscriptions[id] = Task { @MainActor in
-            var cursor = after
-            while !Task.isCancelled, !disposed {
-                do {
-                    bridge?.deliver(["type": "connection", "id": id, "connected": true])
-                    let stream = client.streamGet("/v1/sessions/\(sessionID)/events?after_seq=\(cursor)", as: LiveVoiceJSON.self)
-                    for try await event in stream {
-                        guard !Task.isCancelled, !disposed else { return }
-                        cursor = max(cursor, event["seq"]?.integer ?? 0)
-                        bridge?.deliver(["type": "event", "id": id, "value": event.foundationValue])
-                    }
-                } catch {
-                    if Task.isCancelled || disposed {
-                        return
-                    }
-                }
-                bridge?.deliver(["type": "connection", "id": id, "connected": false])
-                do {
-                    try await Task.sleep(for: .seconds(1))
-                } catch {
-                    return
-                }
-            }
-        }
-    }
-}
-
-struct LiveVoiceTransportView: UIViewRepresentable {
-    var session: LiveVoiceSession
-
-    func makeUIView(context: Context) -> WKWebView {
-        session.makeWebView()
-    }
-
-    func updateUIView(_ uiView: WKWebView, context: Context) {}
 }

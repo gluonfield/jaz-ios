@@ -12,8 +12,10 @@ struct jazApp: App {
         _services = State(initialValue: services)
         let connection = services.connection
         let dictation = services.dictation
+        let liveVoice = services.liveVoice
         AppDependencyManager.shared.add(dependency: connection)
         AppDependencyManager.shared.add(dependency: dictation)
+        AppDependencyManager.shared.add(dependency: liveVoice)
         services.system.openPendingPrimaryVoice()
     }
 
@@ -93,5 +95,6 @@ extension View {
             .environment(services.preferences)
             .environment(services.system)
             .environment(services.dictation)
+            .environment(services.liveVoice)
     }
 }

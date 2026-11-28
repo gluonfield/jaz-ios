@@ -40,6 +40,7 @@ struct VoiceModeView: View {
     }
 
     private struct Call {
+        let id: UUID?
         let bot: VoiceBot?
         let voice: LiveVoiceSession
         let repositoryID: ObjectIdentifier
@@ -63,6 +64,7 @@ struct VoiceModeView: View {
     @Environment(ConnectionStore.self) private var connection
     @Environment(SessionStore.self) private var sessions
     @Environment(SystemIntegrationStore.self) private var system
+    @Environment(LiveVoiceStore.self) private var liveVoice: LiveVoiceStore?
     @State private var launch: Launch = .opening
 
     var target: Target
@@ -108,6 +110,9 @@ struct VoiceModeView: View {
         .onChange(of: call?.voice.phase) { _, phase in
             guard let call else { return }
             if call.voice.endRequested, phase == .off || phase == .error {
+                if let callID = call.id {
+                    liveVoice?.clearIfFinished(callID)
+                }
                 onExit(call.voice.missingConversation ? nil : call.bot?.id)
             } else if isPrimaryShortcut, phase == .error, call.voice.missingConversation {
                 if let repository = connection.repository, ObjectIdentifier(repository) == call.repositoryID,
@@ -115,8 +120,15 @@ struct VoiceModeView: View {
                     connection.rememberPrimaryVoiceBot(nil, from: repository)
                 }
                 launch = .unavailable(call.voice.error)
-                call.voice.dispose()
+                if let callID = call.id {
+                    liveVoice?.clearIfFinished(callID)
+                } else {
+                    call.voice.dispose()
+                }
             } else if isPrimaryShortcut, phase == .error, call.voice.settings?.unavailableReason != nil {
+                if let callID = call.id {
+                    liveVoice?.clearIfFinished(callID)
+                }
                 onExit(call.bot?.id)
             }
         }
@@ -126,12 +138,30 @@ struct VoiceModeView: View {
             }
         }
         .onDisappear {
-            call?.voice.dispose()
+            guard let call else { return }
+            if let callID = call.id {
+                liveVoice?.clearIfFinished(callID)
+            } else {
+                call.voice.dispose()
+            }
         }
     }
 
     private func startCall() async {
         guard call == nil else { return }
+        if let active = liveVoice?.activeCall,
+           active.voice.phase == .connecting || active.voice.phase == .listening,
+           matches(active) {
+            launch = .active(Call(
+                id: active.id,
+                bot: active.bot,
+                voice: active.voice,
+                repositoryID: active.repositoryID,
+                cachedHistory: active.cachedHistory
+            ))
+            onResolve(active.sessionID)
+            return
+        }
         launch = .opening
         guard let repository = await connection.restoredRepository() else {
             if !Task.isCancelled { launch = .unavailable(APIError.missingRepository.localizedDescription) }
@@ -167,21 +197,48 @@ struct VoiceModeView: View {
             }
             return
         }
-        let voice = local.makeLiveVoiceSession(sessionID: sessionID)
         let detail = sessions.details[sessionID]
-        let conversation = detail?.session
-        voice.activity.title = bot?.name ?? conversation?.title ?? conversation?.slug ?? "Jaz"
-        voice.activity.kind = bot == nil ? "chat" : "bot"
-        voice.activity.avatars = bot.map { [$0.avatar] } ?? []
-        voice.activity.installationID = system.currentInstallationID
         let cachedHistory = (isPrimaryShortcut ? nil : detail).map { detail in
             bot == nil
                 ? LiveVoiceChatLine.threadHistory(messages: detail.messages)
                 : LiveVoiceChatLine.botHistory(messages: detail.messages, events: detail.events)
         }
-        launch = .active(Call(bot: bot, voice: voice, repositoryID: ObjectIdentifier(repository), cachedHistory: cachedHistory))
-        onResolve(sessionID)
-        voice.start()
+        if let liveVoice {
+            let active = liveVoice.attachOrStart(
+                sessionID: sessionID,
+                bot: bot,
+                repository: local,
+                cachedHistory: cachedHistory,
+                isPrimaryShortcut: isPrimaryShortcut
+            )
+            launch = .active(Call(
+                id: active.id,
+                bot: active.bot,
+                voice: active.voice,
+                repositoryID: active.repositoryID,
+                cachedHistory: active.cachedHistory
+            ))
+            onResolve(sessionID)
+        } else {
+            let voice = local.makeLiveVoiceSession(sessionID: sessionID)
+            let conversation = detail?.session
+            voice.activity.title = bot?.name ?? conversation?.title ?? conversation?.slug ?? "Jaz"
+            voice.activity.kind = bot == nil ? "chat" : "bot"
+            voice.activity.avatars = bot.map { [$0.avatar] } ?? []
+            voice.activity.installationID = system.currentInstallationID
+            launch = .active(Call(id: nil, bot: bot, voice: voice, repositoryID: ObjectIdentifier(repository), cachedHistory: cachedHistory))
+            onResolve(sessionID)
+            voice.start()
+        }
+    }
+
+    private func matches(_ active: LiveVoiceStore.ActiveCall) -> Bool {
+        switch target {
+        case .primaryBot:
+            return active.isPrimaryShortcut
+        case let .conversation(id, _):
+            return active.sessionID == id
+        }
     }
 
     private func close() {
@@ -267,13 +324,6 @@ struct LiveVoiceScreen: View {
         let progress = stage.progress(chatShown: chatShown, drag: faceDrag?.translation.height ?? 0)
         return ZStack {
             Color.black.ignoresSafeArea()
-            if let voice {
-                LiveVoiceTransportView(session: voice)
-                    .frame(width: 1, height: 1)
-                    .opacity(0.01)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            }
             LiveVoiceChatLog(lines: LiveVoiceChatLine.conversation(history: history, messages: voice?.messages ?? []))
                 .padding(.bottom, LiveVoiceStage.chatBandHeight)
                 .opacity(stage.chatOpacity(at: progress))
