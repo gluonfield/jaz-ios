@@ -150,7 +150,16 @@ final class APIClient {
     /// Posts an already-encoded JSON body and returns the raw response, for
     /// payloads the client relays without decoding.
     func postJSON(_ path: String, json: Data) async throws -> Data {
-        let request = try makeRequest(path: path, method: "POST", body: json)
+        try await exchange(path, method: "POST", json: json)
+    }
+
+    /// Sends a request with an already-encoded JSON body, if it has one, and
+    /// returns the raw response.
+    func exchange(_ path: String, method: String, json: Data? = nil, headers: [String: String] = [:]) async throws -> Data {
+        var request = try makeRequest(path: path, method: method, body: json)
+        for (name, value) in headers {
+            request.setValue(value, forHTTPHeaderField: name)
+        }
         let (responseData, response) = try await session.backendData(for: request)
         guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
         guard (200..<300).contains(http.statusCode) else {

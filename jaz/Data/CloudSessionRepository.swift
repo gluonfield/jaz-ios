@@ -1,16 +1,11 @@
 import Foundation
 import os
 
-/// Cloud-specific workspace APIs layered cleanly beside `SessionRepository` so Spaces,
-/// Boards, Live Widgets, and direct Cloud turn steering remain decoupled from local mode.
-protocol CloudWorkspaceRepository: SessionRepository {
+/// Cloud-specific workspace APIs layered cleanly beside `SessionRepository` so Spaces
+/// and direct Cloud turn steering remain decoupled from local mode.
+protocol CloudWorkspaceRepository: AppLibraryRepository {
     func listSpaces() async throws -> [CloudSpace]
     func createSpace(name: String, visibility: String) async throws -> CloudSpace
-    func listBoards() async throws -> [CloudApp]
-    func boardDetail(id: String) async throws -> CloudBoardView
-    func createBoard(name: String, visibility: String) async throws -> CloudApp
-    func listApps() async throws -> CloudAppList
-    func boardTileContent(_ source: CloudBoardTile.ContentSource) async throws -> CloudBoardTileContent
     func steerThread(id: String, text: String, mode: CloudSteerMode) async throws
     func rotateLoopWebhookSecret(id: String) async throws -> CloudLoopWebhookSecret
     func updateResourceTicket(_ ticket: AuthResourceTicket?)
@@ -393,18 +388,28 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         try await client.post("/v1/spaces", body: CloudCreateSpaceRequest(name: name, visibility: visibility))
     }
 
-    func listBoards() async throws -> [CloudApp] {
-        if let boards = try await compositeBoards() {
-            return boards
+    var publishedApps: PublishedAppsAPI { PublishedAppsAPI(client: client) }
+
+    /// Every published app. A Cloud from before boards were apps keeps them
+    /// on their own route.
+    func listApps() async throws -> [PublishedApp] {
+        let apps = try await publishedApps.list()
+        if apps.contains(where: \.isBoard) {
+            return apps
         }
-        let response: LegacyCloudBoardsResponse = try await client.get("/v1/boards")
-        return (response.boards ?? []).map(\.app)
+        guard try await compositeBoards() == nil else { return apps }
+        do {
+            let response: LegacyCloudBoardsResponse = try await client.get("/v1/boards")
+            return apps + (response.boards ?? []).map(\.app)
+        } catch let error as APIError where Self.isMissingBoardRoute(error) {
+            return apps
+        }
     }
 
-    private func compositeBoards() async throws -> [CloudApp]? {
+    /// The boards a Cloud keeps as apps, or nil when it predates them.
+    private func compositeBoards() async throws -> [PublishedApp]? {
         do {
-            let response: CloudAppList = try await client.get("/v1/apps?kind=board")
-            return response.boards
+            return try await publishedApps.list(kind: .board)
         } catch APIError.http(status: 400, message: "kind must be artifact or document") {
             return nil
         } catch let error as APIError where Self.isMissingBoardRoute(error) {
@@ -412,27 +417,21 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         }
     }
 
-    func boardDetail(id: String) async throws -> CloudBoardView {
-        async let metadata: CloudAppResponse = client.get(Self.pathComponentPath(["v1", "apps", id]))
-        let layout: CloudBoardLayout
+    func boardDetail(id: String) async throws -> BoardView {
+        async let metadata = publishedApps.app(id: id)
+        let layout: BoardLayout
         do {
-            layout = try await client.get(Self.pathComponentPath(["v1", "apps", id, "board"]))
+            layout = try await publishedApps.boardLayout(id: id)
         } catch let error as APIError where Self.isMissingBoardRoute(error) {
             let legacy: LegacyCloudBoardDetail = try await client.get(Self.pathComponentPath(["v1", "boards", id]))
             return legacy.view
         }
-        let app = try await metadata.app
+        let app = try await metadata
         guard app.isBoard, app.id == id else { throw APIError.invalidResponse }
-        return CloudBoardView(app: app, layout: layout)
+        return BoardView(app: app, layout: layout)
     }
 
-    func createBoard(name: String, visibility: String = "private") async throws -> CloudApp {
-        struct AppRequest: Encodable {
-            let kind = "board"
-            var title: String
-            var visibility: String
-        }
-
+    func createBoard(name: String, visibility: String = "private") async throws -> PublishedApp {
         struct LegacyRequest: Encodable {
             var name: String
             var visibility: String
@@ -443,9 +442,7 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
             let board: LegacyCloudBoard = try await client.post("/v1/boards", body: LegacyRequest(name: name, visibility: visibility))
             return board.app
         }
-        let response: CloudAppResponse = try await client.post("/v1/apps", body: AppRequest(title: name, visibility: visibility))
-        guard response.app.isBoard else { throw APIError.invalidResponse }
-        return response.app
+        return try await publishedApps.createBoard(name: name, visibility: visibility)
     }
 
     private static func isMissingBoardRoute(_ error: APIError) -> Bool {
@@ -453,33 +450,13 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         return [404, 405, 501].contains(status)
     }
 
-    func listApps() async throws -> CloudAppList {
-        try await client.get("/v1/apps")
-    }
-
-    func boardTileContent(_ source: CloudBoardTile.ContentSource) async throws -> CloudBoardTileContent {
+    func appContent(_ source: AppContentSource) async throws -> AppContent {
         switch source {
         case let .app(id, version):
-            return try await appContent(id: id, version: version)
+            return try await publishedApps.content(id: id, version: version)
         case let .legacyWidget(id, version):
             return .html(try await widgetContentHTML(id: id, version: version))
         }
-    }
-
-    private func appContent(id: String, version: Int) async throws -> CloudBoardTileContent {
-        let ticketPath = Self.pathComponentPath(["v1", "apps", id, "ticket"])
-        let ticket: CloudAppContentTicket = try await client.post(Self.queryPath(
-            ticketPath,
-            queryItems: [URLQueryItem(name: "version", value: String(version))]
-        ))
-        let entryPath = Self.pathComponentPath(["app-content", id])
-        let data = try await client.getData(
-            Self.queryPath(entryPath, queryItems: [URLQueryItem(name: "ticket", value: ticket.ticket)]),
-            includeCredentials: false
-        )
-        let content = String(decoding: data, as: UTF8.self)
-        let fileExtension = (ticket.entryPath as NSString).pathExtension.lowercased()
-        return ["md", "markdown"].contains(fileExtension) ? .markdown(content) : .html(content)
     }
 
     private func widgetContentHTML(id: String, version: Int) async throws -> String {

@@ -391,7 +391,10 @@ final class CloudWorkspaceTests: XCTestCase {
                 {"id":"spc_2","name":"Product","visibility":"private","created_at":"2026-11-23T10:05:00Z"}
                 """#)
             case ("GET", "/v1/apps"):
-                XCTAssertEqual(request.url?.query, "kind=board")
+                guard request.url?.query == "kind=board" else {
+                    XCTAssertNil(request.url?.query)
+                    return (200, "application/json", #"{"apps":[{"id":"app_1","title":"Report","kind":"document","current_version":1}]}"#)
+                }
                 if upgraded {
                     return (200, "application/json", #"{"apps":[]}"#)
                 }
@@ -482,7 +485,9 @@ final class CloudWorkspaceTests: XCTestCase {
         XCTAssertEqual(createdBoard.title, "Iterations")
         XCTAssertTrue(createdBoard.isBoard)
 
-        let boards = try await repo.listBoards()
+        let apps = try await repo.listApps()
+        XCTAssertEqual(apps.map(\.id), ["app_1", "brd_1", "brd_2"], "An older Cloud's boards join its apps")
+        let boards = apps.filter(\.isBoard)
         XCTAssertEqual(boards.count, 2)
         XCTAssertTrue(boards[0].isPersonal)
         XCTAssertFalse(boards[1].isPersonal)
@@ -496,11 +501,13 @@ final class CloudWorkspaceTests: XCTestCase {
         let item = try XCTUnwrap(detail.layout.tiles.first)
         XCTAssertEqual(item.loopID, "loop_1")
         let source = try XCTUnwrap(item.contentSource)
-        let content = try await repo.boardTileContent(source)
+        let content = try await repo.appContent(source)
         XCTAssertEqual(content, .html("<div>All checks green</div>"))
         XCTAssertEqual(widgetTicketsSeen, ["stale-ticket", "fresh-ticket"])
 
         upgraded = true
+        let upgradedApps = try await repo.listApps()
+        XCTAssertEqual(upgradedApps.map(\.id), ["app_1"], "A Cloud that keeps boards as apps is not asked for the old ones")
         let migrated = try await repo.boardDetail(id: "brd_1")
         XCTAssertEqual(migrated.app.title, "Migrated board")
         let composite = try await repo.createBoard(name: "After upgrade")
@@ -517,8 +524,12 @@ final class CloudWorkspaceTests: XCTestCase {
             case ("GET", "/v1/auth/me"):
                 return (200, "application/json", #"{"user_id":"usr_1","org_id":"org_1","org_name":"Workspace","email":"member@example.invalid"}"#)
             case ("GET", "/v1/apps"):
-                XCTAssertEqual(query, [URLQueryItem(name: "kind", value: "board")])
-                return (200, "application/json", #"{"apps":[{"id":"brd_1","title":"Builds","kind":"board","visibility":"private","is_owner":true}]}"#)
+                return (200, "application/json", #"""
+                {"apps":[
+                  {"id":"brd_1","title":"Builds","kind":"board","visibility":"private","is_owner":true},
+                  {"id":"app_2","title":"Notes","kind":"document","visibility":"team","owner_display_name":"Maya","current_version":2}
+                ]}
+                """#)
             case ("POST", "/v1/apps"):
                 let input = try JSONDecoder().decode([String: String].self, from: request.bodyData())
                 XCTAssertEqual(input, ["kind":"board", "title":"Releases", "visibility":"team"])
@@ -563,10 +574,15 @@ final class CloudWorkspaceTests: XCTestCase {
             }
         }
 
-        let workspace = await connectedWorkspace(at: baseURL)
-        await workspace.refreshBoards()
-        XCTAssertEqual(workspace.boards.map(\.title), ["Builds"])
-        XCTAssertTrue(workspace.boards.first?.canEditBoard == true)
+        let workspace = await connectedLibrary(at: baseURL)
+        XCTAssertTrue(workspace.isAvailable, "Cloud has a library before it is read")
+        await workspace.refresh()
+        XCTAssertEqual(workspace.apps.map(\.title), ["Builds", "Notes"])
+        XCTAssertEqual(workspace.apps.map(\.appKind), [.board, .document])
+        XCTAssertEqual(workspace.apps.map(\.isOwn), [true, false], "Only an app someone else shared is not the person's own")
+        XCTAssertTrue(workspace.apps.first?.canEditBoard == true)
+        XCTAssertNil(workspace.apps[0].contentSource, "A board shows tiles, not an entry file")
+        XCTAssertEqual(workspace.apps[1].contentSource, .app(id: "app_2", version: 2))
 
         let created = try await workspace.createBoard(name: "Releases", visibility: "team")
         XCTAssertEqual(created.id, "brd_2")
@@ -575,17 +591,17 @@ final class CloudWorkspaceTests: XCTestCase {
         await workspace.loadBoard(id: "brd_1")
         await workspace.loadBoard(id: "brd_1", force: true)
 
-        let detail = try XCTUnwrap(workspace.boardDetails["brd_1"])
+        let detail = try XCTUnwrap(workspace.boards["brd_1"])
         XCTAssertEqual(detail.app.title, "Builds and checks")
         XCTAssertFalse(detail.app.canEditBoard)
-        XCTAssertEqual(workspace.boards.map(\.title), ["Releases", "Builds and checks"])
+        XCTAssertEqual(workspace.apps.map(\.title), ["Releases", "Builds and checks", "Notes"])
         XCTAssertEqual(detail.layout.fontScale, 1.2)
         XCTAssertEqual(detail.layout.tiles.map(\.id), ["app_1", "app_2", "app_3"])
         XCTAssertEqual(detail.layout.tiles.map(\.loopID), ["loop_1", nil, "loop_3"])
         XCTAssertEqual(detail.layout.tiles.first?.x, 1)
         XCTAssertTrue(detail.layout.tiles[0].isRunning)
         XCTAssertTrue(detail.layout.tiles[2].hasFailed)
-        XCTAssertEqual(workspace.tiles, [
+        XCTAssertEqual(workspace.contents, [
             .app(id: "app_1", version: 3): .loaded(.html("<div>Builds green</div>")),
             .app(id: "app_2", version: 2): .loaded(.markdown("# Notes"))
         ])
@@ -621,41 +637,41 @@ final class CloudWorkspaceTests: XCTestCase {
             }
         }
 
-        let workspace = await connectedWorkspace(at: baseURL)
+        let workspace = await connectedLibrary(at: baseURL)
         let load = Task { await workspace.loadBoard(id: "brd_1") }
         await fulfillment(of: [appRequested], timeout: 3)
-        XCTAssertNotNil(workspace.boardDetails["brd_1"])
+        XCTAssertNotNil(workspace.boards["brd_1"])
         workspace.reset()
         release.finish()
         await load.value
 
-        XCTAssertTrue(workspace.boardDetails.isEmpty)
-        XCTAssertTrue(workspace.tiles.isEmpty)
+        XCTAssertTrue(workspace.boards.isEmpty)
+        XCTAssertTrue(workspace.contents.isEmpty)
         XCTAssertFalse(workspace.isLoadingBoard(id: "brd_1"))
     }
 
-    func testCloudAppsListSeparatesRoutineOwnedAppsAndAcceptsLegacyApps() async throws {
+    func testAppsListKeepsEveryKindAndReadsAnAppWithoutAKindAsInteractive() async throws {
         let baseURL = freshTarget()
         CloudWorkspaceURLProtocol.handler = { request in
             XCTAssertEqual(request.url?.path, "/v1/apps")
+            XCTAssertNil(request.url?.query, "A list with a board in it needs no second question")
             return (200, "application/json", #"""
             {"apps":[
               {"id":"app_1","title":"Legacy"},
-              {"id":"app_2","title":"Routine","loop_id":"loop_2"},
-              {"id":"app_3","title":"Standalone","loop_id":""},
-              {"id":"app_4","title":"Former routine","loop_id":null},
+              {"id":"app_2","title":"Routine","kind":"artifact","loop_id":"loop_2","current_version":0},
+              {"id":"app_3","title":"Notes","kind":"document","current_version":4,"capabilities":["storage:personal"]},
               {"id":"board_1","title":"Board","kind":"board"}
             ]}
             """#)
         }
         let repo = CloudSessionRepository(client: APIClient(baseURL: baseURL, token: "cloud-jwt", session: session))
 
-        let list = try await repo.listApps()
+        let apps = try await repo.listApps()
 
-        XCTAssertEqual(list.standaloneApps.map(\.id), ["app_1", "app_3", "app_4"])
-        XCTAssertEqual(list.routineApps.map(\.id), ["app_2"])
-        XCTAssertEqual(list.routineApps.first?.loopID, "loop_2")
-        XCTAssertEqual(list.boards.map(\.id), ["board_1"])
+        XCTAssertEqual(apps.map(\.appKind), [.artifact, .artifact, .document, .board])
+        XCTAssertEqual(apps.map(\.contentSource), [nil, nil, .app(id: "app_3", version: 4), nil])
+        XCTAssertEqual(apps[1].loopID, "loop_2")
+        XCTAssertEqual(apps[2].capabilities, ["storage:personal"])
     }
 
     func testCompositeBoardErrorsDoNotSwitchToLegacyWrites() async throws {
@@ -723,18 +739,18 @@ final class CloudWorkspaceTests: XCTestCase {
                 throw URLError(.badURL)
             }
         }
-        let workspace = await connectedWorkspace(at: baseURL)
-        let refresh = Task { await workspace.refreshBoards() }
+        let workspace = await connectedLibrary(at: baseURL)
+        let refresh = Task { await workspace.refresh() }
         defer { release.finish() }
         await fulfillment(of: [listStarted], timeout: 3)
 
         _ = try await workspace.createBoard(name: "Created")
-        XCTAssertEqual(workspace.boards.map(\.id), ["brd_new"])
+        XCTAssertEqual(workspace.apps.map(\.id), ["brd_new"])
         release.finish()
         await refresh.value
 
-        XCTAssertEqual(workspace.boards.map(\.id), ["brd_new", "brd_old"])
-        XCTAssertFalse(workspace.isLoadingBoards)
+        XCTAssertEqual(workspace.apps.map(\.id), ["brd_new", "brd_old"])
+        XCTAssertFalse(workspace.isLoading)
     }
 
     func testCloudBotsFilesAndIntervalLoopsDecodeResiliently() async throws {
@@ -857,13 +873,13 @@ final class CloudWorkspaceTests: XCTestCase {
         return target
     }
 
-    private func connectedWorkspace(at baseURL: String) async -> CloudWorkspaceStore {
+    private func connectedLibrary(at baseURL: String) async -> AppLibraryStore {
         settings.setToken("cloud-jwt", for: baseURL)
         settings.upsertEndpoint(url: baseURL, label: "Cloud", mode: .cloud)
         let connection = ConnectionStore(settings: settings, session: session)
         let connectionError = await connection.connect(rawURL: baseURL)
         XCTAssertNil(connectionError)
-        return CloudWorkspaceStore(connection: connection)
+        return AppLibraryStore(connection: connection, defaults: defaults)
     }
 }
 

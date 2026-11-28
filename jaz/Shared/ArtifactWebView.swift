@@ -41,6 +41,8 @@ struct ArtifactWebView: UIViewRepresentable {
     var scrollEnabled = true
     var contentInset: CGFloat = 14
     var sandboxedNavigation = false
+    /// What answers a published app's `window.jaz`; nil for a page without one.
+    var appBridge: AppBridgeHost?
     var actions = ArtifactActions()
     var onHeightChange: (CGFloat) -> Void = { _ in }
 
@@ -51,6 +53,9 @@ struct ArtifactWebView: UIViewRepresentable {
     func makeUIView(context: Context) -> WKWebView {
         let contentController = WKUserContentController()
         contentController.add(context.coordinator, name: "jazArtifact")
+        if let appBridge {
+            contentController.addScriptMessageHandler(appBridge, contentWorld: .page, name: AppBridgeHost.handlerName)
+        }
 
         let configuration = WKWebViewConfiguration()
         configuration.userContentController = contentController
@@ -89,7 +94,8 @@ struct ArtifactWebView: UIViewRepresentable {
         let page = Coordinator.Page(
             code: code,
             colorScheme: context.environment.colorScheme,
-            sandboxedNavigation: sandboxedNavigation
+            sandboxedNavigation: sandboxedNavigation,
+            hostScript: appBridge?.script ?? ""
         )
         if coordinator.loaded != page {
             if coordinator.loaded != nil {
@@ -102,6 +108,7 @@ struct ArtifactWebView: UIViewRepresentable {
 
     static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "jazArtifact")
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: AppBridgeHost.handlerName, contentWorld: .page)
     }
 
     final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate {
@@ -127,6 +134,7 @@ struct ArtifactWebView: UIViewRepresentable {
             var code: String
             var colorScheme: ColorScheme
             var sandboxedNavigation: Bool
+            var hostScript = ""
         }
 
         init(error: Binding<String?>) {
@@ -141,7 +149,8 @@ struct ArtifactWebView: UIViewRepresentable {
                 for: next.code,
                 colorScheme: next.colorScheme,
                 built: state,
-                viewState: viewState
+                viewState: viewState,
+                hostScript: next.hostScript
             )
             let baseURL = next.sandboxedNavigation ? Self.widgetOrigin : Self.artifactOrigin
             loadedBaseURL = baseURL

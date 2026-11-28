@@ -65,6 +65,5 @@ final class MCPAppsTests: XCTestCase {
         navigation.open(link)
 
         XCTAssertEqual(navigation.route, .app(serverID: "crm:https-crm-jaz-chat-mcp-54d2d9e7", tool: "show_crm"))
-        XCTAssertNil(JazDeepLink.parse(try XCTUnwrap(URL(string: "jaz://apps/crm"))))
     }
 }

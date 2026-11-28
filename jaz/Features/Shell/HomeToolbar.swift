@@ -21,19 +21,19 @@ struct HomeSwitchToolbarItem: ToolbarContent {
     }
 }
 
-/// Switches the root between Chats, Bots, and (on Cloud) Boards. Carries an
-/// unread dot while a bot has an unread reply.
+/// Switches the root between Chats, Bots and, where the server has a
+/// library, Apps. Carries an unread dot while a bot has an unread reply.
 private struct HomeSwitchButton: View {
-    @Environment(ConnectionStore.self) private var connection
+    @Environment(AppLibraryStore.self) private var library
     @Environment(NavigationStore.self) private var navigation
     @Environment(BotStore.self) private var bots
 
     var body: some View {
-        if connection.supportsBoards {
+        if library.isAvailable {
             Menu {
                 destinationButton(.chats, title: "Chats", systemImage: "bubble.left.and.bubble.right")
                 destinationButton(.bots, title: bots.hasUnread ? "Bots · Unread" : "Bots", systemImage: "face.smiling")
-                destinationButton(.boards, title: "Boards", systemImage: "rectangle.3.group")
+                destinationButton(.apps, title: "Apps", systemImage: "square.grid.2x2")
             } label: {
                 unreadDot(on: Image(systemName: "square.grid.2x2"), active: navigation.home != .bots && bots.hasUnread)
             }

@@ -4,6 +4,7 @@ struct AppShellView: View {
     @Environment(AppServices.self) private var services
     @Environment(ConnectionStore.self) private var connection
     @Environment(CloudWorkspaceStore.self) private var cloudWorkspace
+    @Environment(AppLibraryStore.self) private var library
     @Environment(SessionStore.self) private var sessionStore
     @Environment(FeedStore.self) private var feedStore
     @Environment(MCPAppStore.self) private var apps
@@ -34,9 +35,11 @@ struct AppShellView: View {
             await sessionStore.pollSessionsUntilCancelled()
         }
         .task(id: "\(connection.baseURL):\(connection.isCloud)") {
-            if connection.isCloud {
-                await cloudWorkspace.refreshAll()
-            } else if navigation.home == .boards {
+            async let spaces: Void = cloudWorkspace.refreshSpaces()
+            async let apps: Void = library.refresh()
+            _ = await (spaces, apps)
+            // A server without a library has no Apps home to stay on.
+            if navigation.home == .apps, !library.isAvailable {
                 navigation.showHome(.chats)
             }
         }
@@ -97,7 +100,7 @@ struct AppShellView: View {
         }
     }
 
-    /// The root: the person's chats, bots, or Cloud boards, as they last chose.
+    /// The root: the person's chats, bots, or apps, as they last chose.
     @ViewBuilder
     private var home: some View {
         switch navigation.home {
@@ -105,9 +108,9 @@ struct AppShellView: View {
             ThreadListView()
         case .bots:
             BotsView()
-        case .boards:
-            if connection.supportsBoards {
-                BoardsView()
+        case .apps:
+            if library.isAvailable {
+                AppLibraryView()
             } else {
                 ThreadListView()
             }
@@ -125,8 +128,8 @@ struct AppShellView: View {
             NewChatView(initialProjectPath: projectPath)
         case let .session(id):
             ChatView(sessionID: id)
-        case let .board(id):
-            BoardDetailView(boardID: id)
+        case let .publishedApp(id):
+            PublishedAppView(appID: id)
         case let .app(serverID, tool):
             MCPAppView(serverID: serverID, tool: tool)
         case let .plugin(name):
@@ -169,12 +172,12 @@ private struct EmptySelectionView: View {
                     .foregroundStyle(JazTheme.ink)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-        case .boards:
+        case .apps:
             VStack(spacing: 14) {
-                Image(systemName: "rectangle.3.group")
+                Image(systemName: "square.grid.2x2")
                     .font(.jazSystem(28, weight: .medium))
                     .foregroundStyle(JazTheme.ink3)
-                Text("Select a board")
+                Text("Select an app")
                     .font(JazFont.ui(16, weight: .semibold))
                     .foregroundStyle(JazTheme.ink)
             }

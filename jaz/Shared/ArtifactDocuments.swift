@@ -114,7 +114,7 @@ enum ArtifactDocumentBuilder {
     }
 
     /// JSON text made safe inside a script element.
-    private static func inlineJSON(_ json: String) -> String {
+    static func inlineJSON(_ json: String) -> String {
         json
             .replacingOccurrences(of: "<", with: "\\u003c")
             .replacingOccurrences(of: "\u{2028}", with: "\\u2028")
@@ -126,14 +126,16 @@ enum ArtifactDocumentBuilder {
     }
 
     /// The page for an artifact or a plugin's view. `built` is what the page
-    /// starts with; `viewState` is nil for a page that cannot save any.
+    /// starts with; `viewState` is nil for a page that cannot save any;
+    /// `hostScript` is what else its host gives it, such as `window.jaz`.
     static func document(
         for code: String,
         colorScheme: ColorScheme,
         built: ArtifactLiveState = ArtifactLiveState(),
-        viewState: String? = nil
+        viewState: String? = nil,
+        hostScript: String = ""
     ) -> String {
-        let bridge = bridgeScript + dataScript(built) + viewStateScript(viewState)
+        let bridge = bridgeScript + dataScript(built) + viewStateScript(viewState) + hostScript
         if isFullHTMLDocument(code) {
             let support = supportMarkup(colorScheme: colorScheme, bridge: bridge)
             return injectSupport(support, into: code)
@@ -149,7 +151,8 @@ enum ArtifactDocumentBuilder {
         return "\(viewportMeta)\(cspMeta)<style>\(themeCSS(colorScheme: colorScheme))</style><script>\(bridge)</script>"
     }
 
-    private static func isFullHTMLDocument(_ code: String) -> Bool {
+    /// A whole document frames itself; a fragment is framed by its host.
+    static func isFullHTMLDocument(_ code: String) -> Bool {
         let head = code.trimmingCharacters(in: .whitespacesAndNewlines).prefix(64).lowercased()
         return head.hasPrefix("<!doctype") || head.hasPrefix("<html")
     }

@@ -433,13 +433,14 @@ final class CloudRunFilesAndRBACTests: XCTestCase {
         } catch let APIError.http(status, _) {
             XCTAssertEqual(status, 403)
         }
+        let library = AppLibraryStore(connection: connection, defaults: defaults)
         do {
-            _ = try await workspace.createBoard(name: "Blocked Board")
+            _ = try await library.createBoard(name: "Blocked Board")
             XCTFail("Expected viewer createBoard to throw 403")
         } catch let APIError.http(status, _) {
             XCTAssertEqual(status, 403)
         }
-        let loopErr = await workspace.runWidgetLoop(loopID: "loop_1", boardID: "brd_1")
+        let loopErr = await library.runTileLoop(loopID: "loop_1", boardID: "brd_1")
         XCTAssertEqual(loopErr, ConnectionStore.viewerReadOnlyMessage)
 
         let sessionStore = SessionStore(connection: connection, cache: InMemoryThreadCache())

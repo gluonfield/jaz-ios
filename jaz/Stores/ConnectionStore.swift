@@ -68,8 +68,15 @@ final class ConnectionStore {
         repository as? any CloudWorkspaceRepository
     }
 
-    var supportsBoards: Bool {
-        isCloud && (capabilities?.apps == true || capabilities?.boards != false)
+    var appLibraryRepository: (any AppLibraryRepository)? {
+        repository as? any AppLibraryRepository
+    }
+
+    /// Whether the server says it has an app library. A local server does not
+    /// say: it answers when its library is first read.
+    var declaresAppLibrary: Bool? {
+        guard isCloud else { return nil }
+        return capabilities?.apps == true || capabilities?.boards != false
     }
 
     var supportsSpaces: Bool {

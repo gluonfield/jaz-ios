@@ -17,11 +17,11 @@ struct NewChatDraft: Hashable, Sendable {
 @MainActor
 @Observable
 final class NavigationStore {
-    /// What the app's root shows: the person's chats, bots, or Cloud boards.
+    /// What the app's root shows: the person's chats, bots, or published apps.
     enum Home: String {
         case chats
         case bots
-        case boards
+        case apps
     }
 
     enum Route: Hashable {
@@ -29,7 +29,7 @@ final class NavigationStore {
         case allThreads
         case newChat(projectPath: String?)
         case session(String)
-        case board(String)
+        case publishedApp(String)
         case app(serverID: String, tool: String)
         case plugin(String)
         case bot(String)
@@ -84,7 +84,9 @@ final class NavigationStore {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        home = defaults.string(forKey: Self.homeKey).flatMap(Home.init) ?? .chats
+        let stored = defaults.string(forKey: Self.homeKey)
+        // The Apps home was Boards before a board became one kind of app.
+        home = Home(rawValue: stored == "boards" ? Home.apps.rawValue : stored ?? "") ?? .chats
     }
 
     /// Shows a root: whatever was open above the previous one closes.
@@ -121,8 +123,9 @@ final class NavigationStore {
         return newChatSpaceID
     }
 
-    func showBoard(_ id: String) {
-        route = .board(id)
+    /// Opens a published app: a page, a document or a board.
+    func showPublishedApp(_ id: String) {
+        route = .publishedApp(id)
     }
 
     func showFeed() {

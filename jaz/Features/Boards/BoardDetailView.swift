@@ -2,28 +2,28 @@ import SwiftUI
 
 struct BoardDetailView: View {
     @Environment(ConnectionStore.self) private var connection
-    @Environment(CloudWorkspaceStore.self) private var cloudWorkspace
+    @Environment(AppLibraryStore.self) private var library
 
     let boardID: String
 
-    private var detail: CloudBoardView? {
-        cloudWorkspace.boardDetails[boardID]
+    private var detail: BoardView? {
+        library.boards[boardID]
     }
 
     private var canEditBoard: Bool {
         connection.canWriteWorkspace && detail?.app.canEditBoard == true
     }
 
-    private var fallbackBoard: CloudApp? {
-        cloudWorkspace.boards.first { $0.id == boardID }
+    private var fallbackBoard: PublishedApp? {
+        library.app(id: boardID)
     }
 
     private var isLoading: Bool {
-        cloudWorkspace.isLoadingBoard(id: boardID)
+        library.isLoadingBoard(id: boardID)
     }
 
     private var error: String? {
-        cloudWorkspace.boardDetailError(id: boardID)
+        library.boardError(id: boardID)
     }
 
     var body: some View {
@@ -34,7 +34,7 @@ struct BoardDetailView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
-                        Task { await cloudWorkspace.loadBoard(id: boardID, force: true) }
+                        Task { await library.loadBoard(id: boardID, force: true) }
                     } label: {
                         Image(systemName: "arrow.clockwise")
                     }
@@ -43,7 +43,7 @@ struct BoardDetailView: View {
                 }
             }
             .task(id: boardID) {
-                await cloudWorkspace.loadBoard(id: boardID)
+                await library.loadBoard(id: boardID)
             }
     }
 
@@ -67,7 +67,7 @@ struct BoardDetailView: View {
                     .foregroundStyle(JazTheme.ink3)
                     .multilineTextAlignment(.center)
                 Button("Retry") {
-                    Task { await cloudWorkspace.loadBoard(id: boardID, force: true) }
+                    Task { await library.loadBoard(id: boardID, force: true) }
                 }
                 .buttonStyle(.borderedProminent)
             }
@@ -93,13 +93,20 @@ struct BoardDetailView: View {
                     .frame(maxWidth: .infinity)
                 }
                 .shimmerRefreshable {
-                    await cloudWorkspace.loadBoard(id: boardID, force: true)
+                    await library.loadBoard(id: boardID, force: true)
                 }
             } else {
                 ScrollView {
                     LazyVStack(spacing: 14) {
                         ForEach(detail.layout.tiles) { item in
-                            BoardTileCard(boardID: boardID, item: item, canRunLoop: canEditBoard)
+                            BoardTileCard(
+                                boardID: boardID,
+                                item: item,
+                                canRunLoop: canEditBoard,
+                                repository: connection.appLibraryRepository
+                            )
+                            // A new version is a new page, with what that version declares.
+                            .id(item.currentVersion)
                         }
                     }
                     .padding(.horizontal, 14)
@@ -108,7 +115,7 @@ struct BoardDetailView: View {
                     .frame(maxWidth: .infinity)
                 }
                 .shimmerRefreshable {
-                    await cloudWorkspace.loadBoard(id: boardID, force: true)
+                    await library.loadBoard(id: boardID, force: true)
                 }
             }
         } else {
@@ -118,19 +125,30 @@ struct BoardDetailView: View {
 }
 
 private struct BoardTileCard: View {
-    @Environment(CloudWorkspaceStore.self) private var cloudWorkspace
+    @Environment(AppLibraryStore.self) private var library
     @Environment(ToastStore.self) private var toasts
 
     let boardID: String
-    let item: CloudBoardTile
-    var canRunLoop = true
+    let item: BoardTile
+    let canRunLoop: Bool
 
     @State private var widgetHeight: CGFloat = 220
     @State private var renderError: String?
+    /// What answers the tile's `window.jaz`, as when its app is opened. A
+    /// widget from an older Cloud board is no published app and has none.
+    @State private var bridge: AppBridgeHost?
+
+    init(boardID: String, item: BoardTile, canRunLoop: Bool, repository: (any AppLibraryRepository)?) {
+        self.boardID = boardID
+        self.item = item
+        self.canRunLoop = canRunLoop
+        let host = item.legacyWidgetID == nil ? AppBridgeHost(app: item.app, repository: repository) : nil
+        _bridge = State(initialValue: host)
+    }
 
     private var isRunningLoop: Bool {
         guard let loopID = item.loopID else { return false }
-        return item.isRunning || cloudWorkspace.runningLoopIDs.contains(loopID)
+        return item.isRunning || library.runningLoopIDs.contains(loopID)
     }
 
     private var statusColor: Color {
@@ -180,10 +198,10 @@ private struct BoardTileCard: View {
             if canRunLoop, let loopID = item.loopID {
                 Button {
                     Task {
-                        if let error = await cloudWorkspace.runWidgetLoop(loopID: loopID, boardID: boardID) {
+                        if let error = await library.runTileLoop(loopID: loopID, boardID: boardID) {
                             toasts.show(error, style: .danger)
                         } else {
-                            toasts.show("Widget run queued")
+                            toasts.show("Run queued")
                         }
                     }
                 } label: {
@@ -224,6 +242,7 @@ private struct BoardTileCard: View {
 
             if let source = item.contentSource {
                 tileContent(source)
+                    .confirmsSharedWrites(of: bridge)
             } else {
                 Text(item.loopID != nil ? "Waiting for first run." : "Not published yet.")
                     .font(JazFont.ui(13))
@@ -235,8 +254,8 @@ private struct BoardTileCard: View {
     }
 
     @ViewBuilder
-    private func tileContent(_ source: CloudBoardTile.ContentSource) -> some View {
-        switch cloudWorkspace.tiles[source] {
+    private func tileContent(_ source: AppContentSource) -> some View {
+        switch library.contents[source] {
         case let .loaded(.html(html)):
             VStack(alignment: .leading, spacing: 0) {
                 ArtifactWebView(
@@ -244,6 +263,7 @@ private struct BoardTileCard: View {
                     error: $renderError,
                     contentInset: 12,
                     sandboxedNavigation: true,
+                    appBridge: bridge,
                     onHeightChange: { measured in
                         guard measured > 0 else { return }
                         let clamped = min(max(measured + 28, 120), 560)
@@ -264,6 +284,7 @@ private struct BoardTileCard: View {
             }
         case let .loaded(.markdown(markdown)):
             MarkdownText(text: markdown, fontSize: 13)
+                .environment(\.markdownArtifactMode, .live)
                 .padding(14)
         case let .failed(message):
             VStack(spacing: 8) {
@@ -272,7 +293,7 @@ private struct BoardTileCard: View {
                     .foregroundStyle(JazTheme.ink3)
                     .multilineTextAlignment(.center)
                 Button("Retry") {
-                    Task { await cloudWorkspace.loadTileContent(source) }
+                    Task { await library.loadContent(source) }
                 }
                 .font(JazFont.ui(12, weight: .semibold))
             }

@@ -23,8 +23,8 @@ nonisolated struct LegacyCloudBoard: Decodable, Sendable {
         case rowHeight = "row_height"
     }
 
-    var app: CloudApp {
-        CloudApp(
+    var app: PublishedApp {
+        PublishedApp(
             id: id,
             title: name ?? "Board",
             kind: "board",
@@ -46,10 +46,10 @@ nonisolated struct LegacyCloudBoardDetail: Decodable, Sendable {
     private var items: [Tile]?
     private var widgets: [Tile]?
 
-    var view: CloudBoardView {
-        CloudBoardView(
+    var view: BoardView {
+        BoardView(
             app: board.app,
-            layout: CloudBoardLayout(
+            layout: BoardLayout(
                 fontScale: board.fontScale,
                 gridCols: board.gridCols,
                 rowHeight: board.rowHeight,
@@ -93,9 +93,9 @@ nonisolated struct LegacyCloudBoardDetail: Decodable, Sendable {
             case lastError = "last_error"
         }
 
-        var tile: CloudBoardTile {
+        var tile: BoardTile {
             let publishedAppID = appID?.nilIfEmpty
-            let app = CloudApp(
+            let app = PublishedApp(
                 id: publishedAppID ?? widgetID,
                 title: title ?? loopName?.nilIfEmpty ?? "Widget",
                 kind: appKind,
@@ -104,7 +104,7 @@ nonisolated struct LegacyCloudBoardDetail: Decodable, Sendable {
                 updatedAt: widgetUpdatedAt ?? updatedAt
             )
             let loop = loopID?.nilIfEmpty.map {
-                CloudBoardTile.Loop(
+                BoardTile.Loop(
                     id: $0,
                     name: loopName,
                     status: loopStatus,
@@ -112,7 +112,7 @@ nonisolated struct LegacyCloudBoardDetail: Decodable, Sendable {
                     lastRunAt: loopLastRunAt
                 )
             }
-            return CloudBoardTile(
+            return BoardTile(
                 app: app, x: x, y: y, w: w, h: h, loop: loop, lastError: lastError,
                 legacyWidgetID: publishedAppID == nil ? widgetID : nil
             )

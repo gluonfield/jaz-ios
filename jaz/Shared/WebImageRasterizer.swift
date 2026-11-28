@@ -90,18 +90,23 @@ final class WebImageRasterizer: NSObject, WKNavigationDelegate {
         )
         let configuration = WKPDFConfiguration()
         configuration.rect = CGRect(origin: .zero, size: target)
-        guard let data = try? await webView.pdf(configuration: configuration),
-              let provider = CGDataProvider(data: data as CFData),
+        guard let data = try? await webView.pdf(configuration: configuration) else { return nil }
+        return Self.bitmap(pdf: data, size: target, scale: scale)
+    }
+
+    /// The first page of a web view's PDF, drawn `size` points large.
+    static func bitmap(pdf data: Data, size: CGSize, scale: CGFloat) -> UIImage? {
+        guard let provider = CGDataProvider(data: data as CFData),
               let page = CGPDFDocument(provider)?.page(at: 1)
         else { return nil }
         let box = page.getBoxRect(.mediaBox)
         guard box.width > 0, box.height > 0 else { return nil }
         let format = UIGraphicsImageRendererFormat()
         format.scale = scale
-        return UIGraphicsImageRenderer(size: target, format: format).image { context in
+        return UIGraphicsImageRenderer(size: size, format: format).image { context in
             let cg = context.cgContext
-            cg.translateBy(x: 0, y: target.height)
-            cg.scaleBy(x: target.width / box.width, y: -target.height / box.height)
+            cg.translateBy(x: 0, y: size.height)
+            cg.scaleBy(x: size.width / box.width, y: -size.height / box.height)
             cg.translateBy(x: -box.minX, y: -box.minY)
             cg.drawPDFPage(page)
         }
