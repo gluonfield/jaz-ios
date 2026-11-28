@@ -58,8 +58,8 @@ final class AppLibraryStore {
     private let connection: ConnectionStore
     private let defaults: UserDefaults
     private var library: Library?
-    /// The local servers known to have a library, kept so the Apps home is
-    /// there at launch, before the server has answered again.
+    /// The local servers known to have a library, kept so the menu offers
+    /// Apps at launch, before the server has answered again.
     private var localLibraries: Set<String>
     private static let localLibrariesKey = "appLibraryServers"
 

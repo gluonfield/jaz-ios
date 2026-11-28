@@ -1,8 +1,8 @@
 import SwiftUI
 
-/// The Apps home: every published app of the connected server, local or
-/// Cloud. Pages and documents list under Apps and boards under Boards; all
-/// of them open the same way.
+/// The Apps library, opened from the home menu: every published app of the
+/// connected server, local or Cloud. Pages and documents list under Apps and
+/// boards under Boards; all of them open the same way.
 struct AppLibraryView: View {
     @Environment(ConnectionStore.self) private var connection
     @Environment(AppLibraryStore.self) private var library
@@ -44,7 +44,6 @@ struct AppLibraryView: View {
             .navigationTitle("Apps")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                HomeLeadingToolbar()
                 if tab == .boards, connection.canWriteWorkspace {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button {
@@ -55,7 +54,6 @@ struct AppLibraryView: View {
                         .accessibilityLabel("New board")
                     }
                 }
-                HomeSwitchToolbarItem()
             }
             .task {
                 await library.refresh()

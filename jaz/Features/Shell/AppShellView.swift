@@ -38,10 +38,6 @@ struct AppShellView: View {
             async let spaces: Void = cloudWorkspace.refreshSpaces()
             async let apps: Void = library.refresh()
             _ = await (spaces, apps)
-            // A server without a library has no Apps home to stay on.
-            if navigation.home == .apps, !library.isAvailable {
-                navigation.showHome(.chats)
-            }
         }
         .task {
             await sessionStore.loadMetadata()
@@ -68,9 +64,16 @@ struct AppShellView: View {
 
     private var splitShell: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
-            home
-                .navigationSplitViewColumnWidth(min: 280, ideal: 320, max: 380)
-                .background(JazTheme.bg)
+            // The Apps library lists in the sidebar, beside the app it opens.
+            NavigationStack(path: sidebarPath) {
+                home
+                    .background(JazTheme.bg)
+                    .navigationDestination(for: NavigationStore.Route.self) { _ in
+                        AppLibraryView()
+                            .background(JazTheme.bg)
+                    }
+            }
+            .navigationSplitViewColumnWidth(min: 280, ideal: 320, max: 380)
         } detail: {
             detail(for: navigation.route)
                 .background(JazTheme.bg)
@@ -87,20 +90,32 @@ struct AppShellView: View {
                 }
         }
         .onAppear {
-            syncCompactPath(to: navigation.route)
+            compactPath = navigation.path
         }
-        .onChange(of: navigation.route) { _, route in
-            syncCompactPath(to: route)
+        .onChange(of: navigation.path) { _, path in
+            if compactPath != path {
+                compactPath = path
+            }
         }
         .onChange(of: compactPath) { _, path in
-            let route = path.last
-            if navigation.route != route {
-                navigation.route = route
+            if navigation.path != path {
+                navigation.route = path.last
             }
         }
     }
 
-    /// The root: the person's chats, bots, or apps, as they last chose.
+    /// The sidebar's pages above the root: the Apps library while it is open.
+    private var sidebarPath: Binding<[NavigationStore.Route]> {
+        Binding {
+            navigation.path.first == .appLibrary ? [.appLibrary] : []
+        } set: { path in
+            if path.isEmpty, navigation.path.first == .appLibrary {
+                navigation.route = nil
+            }
+        }
+    }
+
+    /// The root: the person's chats or bots, as they last chose.
     @ViewBuilder
     private var home: some View {
         switch navigation.home {
@@ -108,12 +123,6 @@ struct AppShellView: View {
             ThreadListView()
         case .bots:
             BotsView()
-        case .apps:
-            if library.isAvailable {
-                AppLibraryView()
-            } else {
-                ThreadListView()
-            }
         }
     }
 
@@ -128,6 +137,12 @@ struct AppShellView: View {
             NewChatView(initialProjectPath: projectPath)
         case let .session(id):
             ChatView(sessionID: id)
+        case .appLibrary:
+            if horizontalSizeClass == .compact {
+                AppLibraryView()
+            } else {
+                AppSelectionPlaceholder()
+            }
         case let .publishedApp(id):
             PublishedAppView(appID: id)
         case let .app(serverID, tool):
@@ -144,12 +159,20 @@ struct AppShellView: View {
             EmptySelectionView(home: navigation.home)
         }
     }
+}
 
-    private func syncCompactPath(to route: NavigationStore.Route?) {
-        let next = route.map { [$0] } ?? []
-        if compactPath != next {
-            compactPath = next
+/// The detail pane beside the Apps library with no app open yet.
+private struct AppSelectionPlaceholder: View {
+    var body: some View {
+        VStack(spacing: 14) {
+            Image(systemName: "square.grid.2x2")
+                .font(.jazSystem(28, weight: .medium))
+                .foregroundStyle(JazTheme.ink3)
+            Text("Select an app")
+                .font(JazFont.ui(16, weight: .semibold))
+                .foregroundStyle(JazTheme.ink)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
@@ -168,16 +191,6 @@ private struct EmptySelectionView: View {
                 Image(uiImage: BotsGlyph.image)
                     .foregroundStyle(JazTheme.ink3)
                 Text("Select a bot")
-                    .font(JazFont.ui(16, weight: .semibold))
-                    .foregroundStyle(JazTheme.ink)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        case .apps:
-            VStack(spacing: 14) {
-                Image(systemName: "square.grid.2x2")
-                    .font(.jazSystem(28, weight: .medium))
-                    .foregroundStyle(JazTheme.ink3)
-                Text("Select an app")
                     .font(JazFont.ui(16, weight: .semibold))
                     .foregroundStyle(JazTheme.ink)
             }

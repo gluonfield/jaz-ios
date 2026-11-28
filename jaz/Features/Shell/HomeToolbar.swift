@@ -21,73 +21,44 @@ struct HomeSwitchToolbarItem: ToolbarContent {
     }
 }
 
-/// Switches the root between Chats, Bots and, where the server has a
-/// library, Apps. Carries an unread dot while a bot has an unread reply.
+/// Switches the root between the person's chats and their bots. In Chats it
+/// carries a dot while a bot has an unread reply.
 private struct HomeSwitchButton: View {
-    @Environment(AppLibraryStore.self) private var library
     @Environment(NavigationStore.self) private var navigation
     @Environment(BotStore.self) private var bots
 
     var body: some View {
-        if library.isAvailable {
-            Menu {
-                destinationButton(.chats, title: "Chats", systemImage: "bubble.left.and.bubble.right")
-                destinationButton(.bots, title: bots.hasUnread ? "Bots · Unread" : "Bots", systemImage: "face.smiling")
-                destinationButton(.apps, title: "Apps", systemImage: "square.grid.2x2")
-            } label: {
-                unreadDot(on: Image(systemName: "square.grid.2x2"), active: navigation.home != .bots && bots.hasUnread)
-            }
-            .accessibilityLabel("Switch section")
-            .accessibilityValue(navigation.home.rawValue.capitalized)
-        } else {
-            let showsBots = navigation.home == .chats
-            Button {
-                navigation.showHome(showsBots ? .bots : .chats)
-            } label: {
-                unreadDot(
-                    on: Group {
-                        if showsBots {
-                            Image(uiImage: BotsGlyph.image)
-                        } else {
-                            Image(systemName: "bubble.left.and.bubble.right")
-                        }
-                    },
-                    active: showsBots && bots.hasUnread
-                )
-            }
-            .accessibilityLabel(showsBots ? "Show bots" : "Show chats")
-            .accessibilityValue(showsBots && bots.hasUnread ? "Unread bot replies" : "")
-        }
-    }
-
-    private func unreadDot<Content: View>(on content: Content, active: Bool) -> some View {
-        content.overlay(alignment: .topTrailing) {
-            if active {
-                Circle()
-                    .fill(JazTheme.primary)
-                    .frame(width: 7, height: 7)
-                    .offset(x: 4, y: -3)
-            }
-        }
-    }
-
-    private func destinationButton(_ target: NavigationStore.Home, title: String, systemImage: String) -> some View {
+        let showsBots = navigation.home == .chats
         Button {
-            navigation.showHome(target)
+            navigation.showHome(showsBots ? .bots : .chats)
         } label: {
-            if navigation.home == target {
-                Label(title, systemImage: "checkmark")
-            } else {
-                Label(title, systemImage: systemImage)
+            Group {
+                if showsBots {
+                    Image(uiImage: BotsGlyph.image)
+                } else {
+                    Image(systemName: "bubble.left.and.bubble.right")
+                }
+            }
+            .overlay(alignment: .topTrailing) {
+                if showsBots && bots.hasUnread {
+                    Circle()
+                        .fill(JazTheme.primary)
+                        .frame(width: 7, height: 7)
+                        .offset(x: 4, y: -3)
+                }
             }
         }
+        .accessibilityLabel(showsBots ? "Show bots" : "Show chats")
+        .accessibilityValue(showsBots && bots.hasUnread ? "Unread bot replies" : "")
     }
 }
 
-/// The sidebar apps, plugin pages, archived threads and signing out.
+/// The Apps library, sidebar apps, plugin pages, archived threads and
+/// signing out.
 private struct HomeMenu: View {
     @Environment(AppServices.self) private var services
     @Environment(ConnectionStore.self) private var connection
+    @Environment(AppLibraryStore.self) private var library
     @Environment(MCPAppStore.self) private var apps
     @Environment(PluginStore.self) private var plugins
     @Environment(NavigationStore.self) private var navigation
@@ -99,6 +70,13 @@ private struct HomeMenu: View {
     var body: some View {
         Menu {
             Section {
+                if library.isAvailable {
+                    Button {
+                        navigation.showAppLibrary()
+                    } label: {
+                        Label("Apps", systemImage: "square.grid.2x2")
+                    }
+                }
                 ForEach(apps.sidebarApps) { entry in
                     Button {
                         navigation.showApp(entry)

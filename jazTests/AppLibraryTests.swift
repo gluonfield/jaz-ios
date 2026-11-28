@@ -4,7 +4,7 @@ import WebKit
 import XCTest
 @testable import jaz
 
-/// The Apps home and what opens from it, against a local server's library.
+/// The Apps library and what opens from it, against a local server's library.
 @MainActor
 final class AppLibraryTests: XCTestCase {
     private var transport: URLSession!
@@ -68,7 +68,7 @@ final class AppLibraryTests: XCTestCase {
     }
 
     func testALocalServersLibraryListsEveryKindAndIsRememberedOnceItAnswers() async throws {
-        XCTAssertFalse(library.isAvailable, "A local server has no Apps home until it has answered")
+        XCTAssertFalse(library.isAvailable, "A local server has no Apps library until it has answered")
 
         await library.refresh()
 
@@ -77,12 +77,12 @@ final class AppLibraryTests: XCTestCase {
         XCTAssertEqual(library.apps.map(\.appKind), [.artifact, .document, .board])
         XCTAssertTrue(library.apps.allSatisfy(\.isOwn))
         let relaunched = AppLibraryStore(connection: connection, defaults: defaults)
-        XCTAssertTrue(relaunched.isAvailable, "The Apps home is there at the next launch, before the server answers")
+        XCTAssertTrue(relaunched.isAvailable, "The Apps library is there at the next launch, before the server answers")
 
         hasLibrary = false
         await library.refresh()
 
-        XCTAssertFalse(library.isAvailable, "A server from before the library has no Apps home")
+        XCTAssertFalse(library.isAvailable, "A server from before the library has no Apps library")
         XCTAssertTrue(library.hasLoaded, "Its library has been read: an app linked to there is gone, not loading")
         XCTAssertNil(library.error)
         XCTAssertTrue(library.apps.isEmpty)
@@ -116,14 +116,63 @@ final class AppLibraryTests: XCTestCase {
         XCTAssertEqual(library.filter(AppLibraryTab.boards.holds), [board])
     }
 
-    func testALinkAndTheOldBoardsHomeBothLeadToApps() throws {
+    func testALinkOpensAnAppAboveTheRoot() throws {
         navigation.open(try XCTUnwrap(JazDeepLink.parse(try XCTUnwrap(URL(string: "jaz://apps/app_tracker")))))
-        XCTAssertEqual(navigation.route, .publishedApp("app_tracker"))
+        XCTAssertEqual(navigation.path, [.publishedApp("app_tracker")], "Back from a linked app leads to the root")
         navigation.open(try XCTUnwrap(JazDeepLink.parse(try XCTUnwrap(URL(string: "jaz://apps/crm/customers")))))
         XCTAssertEqual(navigation.route, .app(serverID: "crm", tool: "customers"), "A connected app keeps its own link")
+    }
 
-        defaults.set("boards", forKey: "homeScreen")
-        XCTAssertEqual(NavigationStore(defaults: defaults).home, .apps)
+    func testAnAppOpenedFromTheLibraryGoesBackToIt() {
+        navigation.showAppLibrary()
+        navigation.showPublishedApp("app_tracker")
+        XCTAssertEqual(navigation.path, [.appLibrary, .publishedApp("app_tracker")])
+        navigation.showPublishedApp("brd_ops")
+        XCTAssertEqual(navigation.path, [.appLibrary, .publishedApp("brd_ops")], "Another app takes the open one's place")
+
+        navigation.showFeed()
+        XCTAssertEqual(navigation.path, [.feed], "Any other page closes the library")
+    }
+
+    func testARootOnceStoredAsAppsOrBoardsOpensOnChats() {
+        for stored in ["apps", "boards"] {
+            defaults.set(stored, forKey: "homeScreen")
+            XCTAssertEqual(NavigationStore(defaults: defaults).home, .chats, stored)
+        }
+    }
+
+    func testAppsOpensAboveChatsAndAnAppGoesBackToItsTab() async throws {
+        await library.refresh()
+        show(AppShellView())
+        let shown = try XCTUnwrap(window)
+        _ = await settle { self.navigationStack != nil }
+        let stack = try XCTUnwrap(navigationStack)
+        XCTAssertEqual(stack.navigationBar.items?.map(\.title), ["Chats"])
+        XCTAssertFalse(shown.trailingBarSymbols.contains("square.grid.2x2"), "The switch holds Chats and Bots alone")
+
+        navigation.showAppLibrary()
+        var words = try await screenWords(showing: "Quarterly brief")
+        for listed in ["Apps", "Boards", "Habit tracker", "Quarterly brief"] {
+            XCTAssertTrue(words.contains(listed), "\(listed) is missing from: \(words)")
+        }
+        XCTAssertEqual(stack.navigationBar.items?.map(\.title), ["Chats", "Apps"], "The library opens above the root, with a way back")
+        XCTAssertEqual(navigation.home, .chats)
+
+        try chooseTab(.boards)
+        navigation.showPublishedApp("brd_ops")
+        var settled = await settle { stack.navigationBar.items?.map(\.title) == ["Chats", "Apps", "Ops board"] }
+        XCTAssertTrue(settled, "\(stack.navigationBar.items?.map(\.title) ?? [])")
+
+        stack.popViewController(animated: false)
+        settled = await settle { self.navigation.path == [.appLibrary] }
+        XCTAssertTrue(settled, "Back from an app leads to the library: \(navigation.path)")
+        words = try await screenWords(showing: "Ops board")
+        XCTAssertTrue(words.contains("Ops board"), "The library is still on Boards: \(words)")
+        XCTAssertFalse(words.contains("Habit tracker"), words)
+
+        stack.popViewController(animated: false)
+        settled = await settle { self.navigation.path.isEmpty }
+        XCTAssertTrue(settled, "Back from the library leads to Chats: \(navigation.path)")
     }
 
     func testAnAppMayOnlyAskForWhatItDeclares() throws {
@@ -190,7 +239,7 @@ final class AppLibraryTests: XCTestCase {
         XCTAssertEqual(JSONValue(text: listed), .object(["items": .array([.object(["key": .string("count"), "value": .string("4")])])]))
     }
 
-    func testTheAppsHomeKeepsBoardsUnderTheirOwnTabAndPreviewsWhatHasAPage() async throws {
+    func testTheAppsLibraryKeepsBoardsUnderTheirOwnTabAndPreviewsWhatHasAPage() async throws {
         await library.refresh()
         show(NavigationStack { AppLibraryView() })
         var words = try await screenWords(showing: "Quarterly brief")
@@ -434,7 +483,7 @@ final class AppLibraryTests: XCTestCase {
         return nil
     }
 
-    /// Picks a tab of the Apps home as a tap on it does.
+    /// Picks a tab of the Apps library as a tap on it does.
     private func chooseTab(_ tab: AppLibraryTab) throws {
         let tabs = try XCTUnwrap(window?.descendants(of: UISegmentedControl.self).first)
         let titles = (0..<tabs.numberOfSegments).map { tabs.titleForSegment(at: $0) }
@@ -460,6 +509,18 @@ final class AppLibraryTests: XCTestCase {
 
     private var webViews: [WKWebView] {
         window?.descendants(of: WKWebView.self) ?? []
+    }
+
+    /// The shell's stack of pages, which the back button pops.
+    private var navigationStack: UINavigationController? {
+        var pending = [window?.rootViewController].compactMap { $0 }
+        while let next = pending.popLast() {
+            if let stack = next as? UINavigationController {
+                return stack
+            }
+            pending += next.children
+        }
+        return nil
     }
 
     private var navigationTitle: String? {

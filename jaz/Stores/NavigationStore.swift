@@ -17,11 +17,10 @@ struct NewChatDraft: Hashable, Sendable {
 @MainActor
 @Observable
 final class NavigationStore {
-    /// What the app's root shows: the person's chats, bots, or published apps.
+    /// What the app's root shows: the person's chats or their bots.
     enum Home: String {
         case chats
         case bots
-        case apps
     }
 
     enum Route: Hashable {
@@ -29,6 +28,7 @@ final class NavigationStore {
         case allThreads
         case newChat(projectPath: String?)
         case session(String)
+        case appLibrary
         case publishedApp(String)
         case app(serverID: String, tool: String)
         case plugin(String)
@@ -37,7 +37,26 @@ final class NavigationStore {
 
     /// The root the person chose last; it stays across launches.
     private(set) var home: Home
-    var route: Route?
+
+    /// The pages open above the root, the top one last. An app opened from
+    /// the Apps library leaves the library beneath it to go back to.
+    private(set) var path: [Route] = []
+
+    /// The page on top, which the person sees.
+    var route: Route? {
+        get { path.last }
+        set {
+            guard let newValue else {
+                path = []
+                return
+            }
+            if case .publishedApp = newValue, path.first == .appLibrary {
+                path = [.appLibrary, newValue]
+            } else {
+                path = [newValue]
+            }
+        }
+    }
 
     struct PrimaryVoice: Identifiable {
         let id = UUID()
@@ -84,9 +103,8 @@ final class NavigationStore {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        let stored = defaults.string(forKey: Self.homeKey)
-        // The Apps home was Boards before a board became one kind of app.
-        home = Home(rawValue: stored == "boards" ? Home.apps.rawValue : stored ?? "") ?? .chats
+        // Apps and Boards were roots once; either one stored opens on Chats.
+        home = defaults.string(forKey: Self.homeKey).flatMap(Home.init) ?? .chats
     }
 
     /// Shows a root: whatever was open above the previous one closes.
@@ -121,6 +139,11 @@ final class NavigationStore {
     func takeNewChatSpaceID() -> String? {
         defer { newChatSpaceID = nil }
         return newChatSpaceID
+    }
+
+    /// Opens the Apps library: the server's published apps and boards.
+    func showAppLibrary() {
+        route = .appLibrary
     }
 
     /// Opens a published app: a page, a document or a board.

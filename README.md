@@ -62,12 +62,13 @@ flowchart LR
         direction TB
         C["Chats"]
         B["Bots"]
-        A["Apps"]
+        M["Menu"]
     end
     C --> T["Thread<br/>transcript and composer"]
     T --> S["Thread sheet<br/>overview, files, web preview"]
     B --> BC["Bot chat"]
     BC --> BP["Bot panel<br/>tasks, routines, activity"]
+    M --> A["Apps"]
     A --> P["Page"]
     A --> D["Document"]
     A --> BD["Board"]
@@ -76,16 +77,17 @@ flowchart LR
 - **Launch.** The Jaz wordmark over a landscape drawing, with *Connect to a
   server* and *Scan QR code*. Saved servers are listed above them.
 - **Home.** One navigation bar. The menu and the Feed sit on the left; the
-  switch between Chats, Bots and Apps sits on the right, with a dot when a bot
-  has an unread reply. Apps appears when the server has an app library.
-- **Menu.** Sidebar apps and plugin pages, Archived Threads, the current Server
-  or Workspace, *Notifications & Controls* and Sign out.
+  switch between Chats and Bots sits on the right, with a dot when a bot has an
+  unread reply.
+- **Menu.** Apps, when the server has an app library, then sidebar apps and
+  plugin pages, Archived Threads, the current Server or Workspace,
+  *Notifications & Controls* and Sign out.
 - **iPhone and iPad.** Compact widths use a navigation stack. Regular widths use
   a split view with the list in the sidebar and the thread, bot or app beside it.
 - **Bot panel.** Tasks, Now, Routines and Recent activity, then the bot's
   identity and agent settings. A group shows its members.
-- **Apps.** A searchable library with shelves for *Yours* and *Shared with you*.
-  A board lays its apps out as tiles.
+- **Apps.** A searchable library with shelves for *Yours* and *Shared with you*,
+  under an Apps tab and a Boards tab. A board lays its apps out as tiles.
 - **Look.** Light and dark themes share the desktop app's OKLCh colours. The app
   uses native navigation bars, toolbars and sheets throughout.
 
