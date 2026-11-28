@@ -587,6 +587,34 @@ final class SystemIntegrationTests: XCTestCase {
         }
     }
 
+    func testSwitchesStaySystemGreenUnderTheAppTint() async throws {
+        system.notificationsEnabled = false
+        let repository = try XCTUnwrap(connection.repository as? RemoteSessionRepository)
+        let voice = repository.makeLiveVoiceSession(sessionID: "primary")
+        defer { voice.dispose() }
+        let size = CGSize(width: 402, height: 874)
+        // The tint `jazApp` gives every view.
+        let settings = try showInWindow(SystemSettingsView().environment(system).tint(JazTheme.primary), size: size).window
+        defer { settings.isHidden = true }
+        let voiceSettings = try showInWindow(LiveVoiceSettingsView(voice: voice).tint(JazTheme.primary), size: size).window
+        defer { voiceSettings.isHidden = true }
+        var switches: [UISwitch] = []
+        let shown = await layoutSettles(settings) {
+            switches = settings.descendants(of: UISwitch.self) + voiceSettings.descendants(of: UISwitch.self)
+            return switches.count == 3
+        }
+        XCTAssertTrue(shown, "Notifications, Live Activities and Speaker are the app's switches")
+        let dark = UITraitCollection(userInterfaceStyle: .dark)
+        let green = try XCTUnwrap(UIColor.systemGreen.resolvedColor(with: dark).cgColor.components)
+        for control in switches {
+            let fill = try XCTUnwrap(control.onTintColor?.resolvedColor(with: dark).cgColor.components)
+            XCTAssertEqual(fill.count, green.count)
+            for (component, expected) in zip(fill, green) {
+                XCTAssertEqual(component, expected, accuracy: 0.001)
+            }
+        }
+    }
+
     private func descendants(_ root: UIView) -> [UIView] {
         [root] + root.subviews.flatMap(descendants)
     }

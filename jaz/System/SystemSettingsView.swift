@@ -75,6 +75,7 @@ struct SystemSettingsView: View {
                 }
             }
             .tint(.primary)
+            .toggleStyle(.systemGreen)
             .navigationTitle("Notifications & Controls")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

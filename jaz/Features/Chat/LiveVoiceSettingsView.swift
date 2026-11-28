@@ -16,7 +16,6 @@ struct LiveVoiceSettingsView: View {
                             }
                         }
                     ))
-                    .tint(JazTheme.primary)
                     .disabled(voice.phase != .listening)
                 }
 
@@ -95,6 +94,7 @@ struct LiveVoiceSettingsView: View {
                     }
                 }
             }
+            .toggleStyle(.systemGreen)
             .navigationTitle("Voice settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

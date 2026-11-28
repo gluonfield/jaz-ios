@@ -53,6 +53,8 @@ This is the iOS client for jaz (sibling backend + Electron frontend live at `../
 - Use native iOS navigation chrome (`NavigationStack`, `.navigationTitle`,
   `.toolbar`) so swipe-back and iOS 26 Liquid Glass work for free. Don't draw
   custom headers when a real toolbar will do.
+- Give a `Form` that holds switches `.toggleStyle(.systemGreen)`. The app tint
+  is ink, which paints an on switch white. Menus go without it.
 - Match the parent jaz frontend's UI semantics where reasonable
   (see `../jaz/frontend/src/renderer/src/...`). Agent identifiers, model IDs,
   reasoning-effort values, and API payloads should mirror the frontend so the
