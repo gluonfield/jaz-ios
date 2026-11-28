@@ -3,8 +3,7 @@ import Foundation
 /// Pure snapshot-projection and agent-task context helpers mirroring desktop's
 /// `transcript.ts`, `delegation.ts`, `question.ts`, and `sessionEvents.ts`.
 nonisolated enum LiveVoiceContext {
-    struct Snapshot: Sendable {
-        var raw: [String: LiveVoiceJSON]
+    struct Snapshot: Decodable, Sendable {
         var session: SessionInfo
         var messages: [MessageInfo]
         var events: [EventInfo]
@@ -13,36 +12,132 @@ nonisolated enum LiveVoiceContext {
         var acpError: String?
         var acpToolCalls: [ToolCallInfo]
         var acpPermissions: [PermissionInfo]
+
+        enum CodingKeys: String, CodingKey {
+            case session, messages, events
+            case latestEventSeq = "latest_event_seq"
+            case acpState = "acp_state"
+            case acpError = "acp_error"
+            case acpToolCalls = "acp_tool_calls"
+            case acpPermissions = "acp_permissions"
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            session = try container.decodeIfPresent(SessionInfo.self, forKey: .session) ?? SessionInfo()
+            messages = try container.decodeIfPresent([MessageInfo].self, forKey: .messages) ?? []
+            let rawEvents = try container.decodeIfPresent([EventInfo].self, forKey: .events) ?? []
+            events = LiveVoiceContext.coalesceSessionEvents(rawEvents)
+            latestEventSeq = try container.decodeIfPresent(Int.self, forKey: .latestEventSeq) ?? 0
+            acpState = try container.decodeIfPresent(String.self, forKey: .acpState)
+            acpError = try container.decodeIfPresent(String.self, forKey: .acpError)
+            acpToolCalls = (try container.decodeIfPresent([ToolCallInfo].self, forKey: .acpToolCalls) ?? []).filter { !$0.id.isEmpty }
+            acpPermissions = (try container.decodeIfPresent([PermissionInfo].self, forKey: .acpPermissions) ?? []).filter { !$0.id.isEmpty }
+        }
     }
 
-    struct SessionInfo: Sendable {
-        var id: String
-        var title: String
-        var status: String
+    struct SessionInfo: Decodable, Sendable {
+        var id = ""
+        var title = ""
+        var status = ""
         var error: String?
         var sourceType: String?
         var model: String?
         var agent: String?
         var cwd: String?
         var pendingSteerMessage: String?
+
+        private struct RuntimeRef: Decodable {
+            var agent: String?
+            var cwd: String?
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case id, title, status, error, model
+            case sourceType = "source_type"
+            case runtimeRef = "runtime_ref"
+            case pendingSteerMessage = "pending_steer_message"
+        }
+
+        init() {}
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            id = try container.decodeIfPresent(String.self, forKey: .id) ?? ""
+            title = try container.decodeIfPresent(String.self, forKey: .title) ?? ""
+            status = try container.decodeIfPresent(String.self, forKey: .status) ?? ""
+            error = try container.decodeIfPresent(String.self, forKey: .error)
+            sourceType = try container.decodeIfPresent(String.self, forKey: .sourceType)
+            model = try container.decodeIfPresent(String.self, forKey: .model)
+            let runtime = try container.decodeIfPresent(RuntimeRef.self, forKey: .runtimeRef)
+            agent = runtime?.agent
+            cwd = runtime?.cwd
+            pendingSteerMessage = try container.decodeIfPresent(String.self, forKey: .pendingSteerMessage)
+        }
     }
 
-    struct MessageInfo: Sendable {
+    struct MessageInfo: Decodable, Sendable {
+        struct VoiceContextRef: Sendable {
+            var id: String
+            var requestID: String
+        }
+
         var seq: Int
         var role: String
         var content: String
         var createdAt: String
-        var voiceContexts: [(id: String, requestID: String)]
+        var voiceContexts: [VoiceContextRef]
+
+        private struct Block: Decodable {
+            var type: String?
+            var id: String?
+            var requestID: String?
+
+            enum CodingKeys: String, CodingKey {
+                case type, id
+                case requestID = "request_id"
+            }
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case seq, role, content, blocks
+            case createdAt = "created_at"
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            seq = try container.decodeIfPresent(Int.self, forKey: .seq) ?? 0
+            role = try container.decodeIfPresent(String.self, forKey: .role) ?? ""
+            content = try container.decodeIfPresent(String.self, forKey: .content) ?? ""
+            createdAt = try container.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
+            let blocks = try container.decodeIfPresent([Block].self, forKey: .blocks) ?? []
+            voiceContexts = blocks.compactMap { block in
+                guard block.type == "voice_context", let id = block.id, let requestID = block.requestID else { return nil }
+                return VoiceContextRef(id: id, requestID: requestID)
+            }
+        }
     }
 
-    struct ToolCallInfo: Sendable {
+    struct ToolCallInfo: Decodable, Sendable {
         var id: String
         var title: String
         var kind: String
         var status: String
+
+        enum CodingKeys: String, CodingKey {
+            case id, title, kind, status
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            id = try container.decodeIfPresent(String.self, forKey: .id) ?? ""
+            title = try container.decodeIfPresent(String.self, forKey: .title) ?? ""
+            kind = try container.decodeIfPresent(String.self, forKey: .kind) ?? ""
+            status = try container.decodeIfPresent(String.self, forKey: .status) ?? ""
+        }
     }
 
-    struct PermissionInfo: Sendable {
+    struct PermissionInfo: Decodable, Sendable {
         var id: String
         var status: String
         var title: String?
@@ -50,11 +145,36 @@ nonisolated enum LiveVoiceContext {
         var sessionID: String?
         var turnStartedAt: String?
         var afterMessageSeq: Int?
-        var questions: [LiveVoiceJSON]
-        var questionTexts: [String]
+        var questions: [JSONValue]
+
+        var questionTexts: [String] {
+            questions.compactMap { value in
+                guard case let .object(obj) = value, case let .string(text) = obj["question"] else { return nil }
+                return text
+            }
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case id, status, title, origin, questions
+            case sessionID = "session_id"
+            case turnStartedAt = "turn_started_at"
+            case afterMessageSeq = "after_message_seq"
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            id = try container.decodeIfPresent(String.self, forKey: .id) ?? ""
+            status = try container.decodeIfPresent(String.self, forKey: .status) ?? ""
+            title = try container.decodeIfPresent(String.self, forKey: .title)
+            origin = try container.decodeIfPresent(String.self, forKey: .origin)
+            sessionID = try container.decodeIfPresent(String.self, forKey: .sessionID)
+            turnStartedAt = try container.decodeIfPresent(String.self, forKey: .turnStartedAt)
+            afterMessageSeq = try container.decodeIfPresent(Int.self, forKey: .afterMessageSeq)
+            questions = try container.decodeIfPresent([JSONValue].self, forKey: .questions) ?? []
+        }
     }
 
-    struct EventInfo: Sendable {
+    struct EventInfo: Decodable, Sendable {
         var seq: Int
         var sessionID: String
         var type: String
@@ -78,6 +198,89 @@ nonisolated enum LiveVoiceContext {
         var voiceText: String?
         var voiceAt: String?
         var permission: PermissionInfo?
+
+        private struct ACPPayload: Decodable {
+            var id: String?
+            var state: String?
+            var error: String?
+            var origin: String?
+            var thought: String?
+            var textRunID: String?
+            var toolCalls: [ToolCallInfo]?
+            var permissions: [PermissionInfo]?
+
+            enum CodingKeys: String, CodingKey {
+                case id, state, error, origin, thought, permissions
+                case textRunID = "text_run_id"
+                case toolCalls = "tool_calls"
+            }
+        }
+
+        private struct RoomPayload: Decodable {
+            var speaker: String?
+            var botID: String?
+            var text: String?
+
+            enum CodingKeys: String, CodingKey {
+                case speaker, text
+                case botID = "bot_id"
+            }
+        }
+
+        private struct VoicePayload: Decodable {
+            var callID: String?
+            var role: String?
+            var text: String?
+            var at: String?
+
+            enum CodingKeys: String, CodingKey {
+                case role, text, at
+                case callID = "call_id"
+            }
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case seq, type, content, at, acp, voice, permission
+            case sessionID = "session_id"
+            case projectionKey = "projection_key"
+            case projectionOp = "projection_op"
+            case roomMessage = "room_message"
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            seq = try container.decodeIfPresent(Int.self, forKey: .seq) ?? 0
+            sessionID = try container.decodeIfPresent(String.self, forKey: .sessionID) ?? ""
+            type = try container.decodeIfPresent(String.self, forKey: .type) ?? ""
+            content = try container.decodeIfPresent(String.self, forKey: .content)
+            at = try container.decodeIfPresent(String.self, forKey: .at) ?? ""
+            projectionKey = try container.decodeIfPresent(String.self, forKey: .projectionKey)
+            projectionOp = try container.decodeIfPresent(String.self, forKey: .projectionOp)
+
+            let acp = try container.decodeIfPresent(ACPPayload.self, forKey: .acp)
+            acpID = acp?.id
+            acpState = acp?.state
+            acpError = acp?.error
+            acpOrigin = acp?.origin
+            acpThought = acp?.thought
+            acpTextRunID = acp?.textRunID
+            acpToolCalls = (acp?.toolCalls ?? []).filter { !$0.id.isEmpty }
+            acpPermissions = acp?.permissions?.filter { !$0.id.isEmpty }
+
+            let room = try container.decodeIfPresent(RoomPayload.self, forKey: .roomMessage)
+            roomSpeaker = room?.speaker
+            roomBotID = room?.botID
+            roomText = room?.text
+
+            let voice = try container.decodeIfPresent(VoicePayload.self, forKey: .voice)
+            voiceCallID = voice?.callID
+            voiceRole = voice?.role
+            voiceText = voice?.text
+            voiceAt = voice?.at
+
+            let decodedPermission = try container.decodeIfPresent(PermissionInfo.self, forKey: .permission)
+            permission = decodedPermission.flatMap { $0.id.isEmpty ? nil : $0 }
+        }
     }
 
     struct TaskUpdate: Equatable, Sendable {
@@ -87,71 +290,6 @@ nonisolated enum LiveVoiceContext {
         var isFinished: Bool {
             state == "completed" || state == "failed" || state == "cancelled" || state == "superseded"
         }
-    }
-
-    static func parseSnapshot(from wire: LiveVoiceJSON) -> Snapshot {
-        let root = wire.objectValue ?? [:]
-        let sessionObj = root["session"]?.objectValue ?? [:]
-        let runtimeRef = sessionObj["runtime_ref"]?.objectValue
-        let session = SessionInfo(
-            id: sessionObj["id"]?.stringValue ?? "",
-            title: sessionObj["title"]?.stringValue ?? "",
-            status: sessionObj["status"]?.stringValue ?? "",
-            error: sessionObj["error"]?.stringValue,
-            sourceType: sessionObj["source_type"]?.stringValue,
-            model: sessionObj["model"]?.stringValue,
-            agent: runtimeRef?["agent"]?.stringValue,
-            cwd: runtimeRef?["cwd"]?.stringValue,
-            pendingSteerMessage: sessionObj["pending_steer_message"]?.stringValue
-        )
-        let messages = (root["messages"]?.arrayValue ?? []).compactMap(parseMessage)
-        let events = coalesceSessionEvents((root["events"]?.arrayValue ?? []).compactMap(parseEvent))
-        let toolCalls = (root["acp_tool_calls"]?.arrayValue ?? []).compactMap(parseToolCall)
-        let permissions = (root["acp_permissions"]?.arrayValue ?? []).compactMap(parsePermission)
-        return Snapshot(
-            raw: root,
-            session: session,
-            messages: messages,
-            events: events,
-            latestEventSeq: root["latest_event_seq"]?.integer ?? 0,
-            acpState: root["acp_state"]?.stringValue,
-            acpError: root["acp_error"]?.stringValue,
-            acpToolCalls: toolCalls,
-            acpPermissions: permissions
-        )
-    }
-
-    static func parseEvent(_ json: LiveVoiceJSON) -> EventInfo? {
-        guard let obj = json.objectValue else { return nil }
-        let acp = obj["acp"]?.objectValue
-        let room = obj["room_message"]?.objectValue
-        let voice = obj["voice"]?.objectValue
-        let acpPerms = acp?["permissions"]?.arrayValue?.compactMap(parsePermission)
-        return EventInfo(
-            seq: obj["seq"]?.integer ?? 0,
-            sessionID: obj["session_id"]?.stringValue ?? "",
-            type: obj["type"]?.stringValue ?? "",
-            content: obj["content"]?.stringValue,
-            at: obj["at"]?.stringValue ?? "",
-            projectionKey: obj["projection_key"]?.stringValue,
-            projectionOp: obj["projection_op"]?.stringValue,
-            acpID: acp?["id"]?.stringValue,
-            acpState: acp?["state"]?.stringValue,
-            acpError: acp?["error"]?.stringValue,
-            acpOrigin: acp?["origin"]?.stringValue,
-            acpThought: acp?["thought"]?.stringValue,
-            acpTextRunID: acp?["text_run_id"]?.stringValue,
-            acpToolCalls: (acp?["tool_calls"]?.arrayValue ?? []).compactMap(parseToolCall),
-            acpPermissions: acpPerms,
-            roomSpeaker: room?["speaker"]?.stringValue,
-            roomBotID: room?["bot_id"]?.stringValue,
-            roomText: room?["text"]?.stringValue,
-            voiceCallID: voice?["call_id"]?.stringValue,
-            voiceRole: voice?["role"]?.stringValue,
-            voiceText: voice?["text"]?.stringValue,
-            voiceAt: voice?["at"]?.stringValue,
-            permission: obj["permission"].flatMap(parsePermission)
-        )
     }
 
     static func mergeSessionEvent(_ previous: [EventInfo], _ event: EventInfo) -> [EventInfo] {
@@ -244,7 +382,7 @@ nonisolated enum LiveVoiceContext {
                 entries.append((role, text, event.voiceAt ?? event.at))
             }
         }
-        entries.sort { parseTimestamp($0.at) < parseTimestamp($1.at) }
+        entries.sort { timestamp($0.at) < timestamp($1.at) }
         let tail = Array(entries.suffix(12))
 
         var recent: [String] = []
@@ -334,11 +472,11 @@ nonisolated enum LiveVoiceContext {
         }
         let pendingPermission = snapshot.acpPermissions.first { $0.status == "pending" }
         if let permission = pendingPermission, !permission.questions.isEmpty, window.nextUser == nil {
-            let pendingPayload: [String: Any] = [
-                "request_id": permission.id,
-                "questions": permission.questions.map(\.foundationValue)
-            ]
-            let json = encodeCompactJSON(pendingPayload)
+            struct PendingQuestionPayload: Encodable {
+                let request_id: String
+                let questions: [JSONValue]
+            }
+            let json = encodeCompactJSON(PendingQuestionPayload(request_id: permission.id, questions: permission.questions))
             return TaskUpdate(
                 state: "waiting",
                 text: "Waiting for the user's answer: \(permission.questionTexts.joined(separator: "\n"))\nPending question: \(json)"
@@ -390,23 +528,27 @@ nonisolated enum LiveVoiceContext {
             if let afterSeq = question.afterMessageSeq {
                 return message.seq > afterSeq
             }
-            return parseTimestamp(message.createdAt) > parseTimestamp(asked.at)
+            return timestamp(message.createdAt) > timestamp(asked.at)
         }
         if answeredByMessage {
             return nil
         }
-        var payload: [String: Any] = [
-            "request_id": question.id,
-            "session_id": question.sessionID ?? snapshot.session.id,
-            "questions": question.questions.map(\.foundationValue),
-            "status": response?.permission?.status ?? question.status
-        ]
-        if let startedAt = question.turnStartedAt {
-            payload["turn_started_at"] = startedAt
+        struct UnansweredQuestionPayload: Encodable {
+            let request_id: String
+            let session_id: String
+            let questions: [JSONValue]
+            let status: String
+            let turn_started_at: String?
+            let cancellation_origin: String?
         }
-        if let response {
-            payload["cancellation_origin"] = response.permission?.origin ?? "unknown"
-        }
+        let payload = UnansweredQuestionPayload(
+            request_id: question.id,
+            session_id: question.sessionID ?? snapshot.session.id,
+            questions: question.questions,
+            status: response?.permission?.status ?? question.status,
+            turn_started_at: question.turnStartedAt,
+            cancellation_origin: response.map { $0.permission?.origin ?? "unknown" }
+        )
         let text = [
             "Unanswered conversational question (reference only). Interpret the raw user message in context; this is no approval or instruction to resume work.",
             encodeCompactJSON(payload),
@@ -438,10 +580,10 @@ nonisolated enum LiveVoiceContext {
     ) -> (after: [MessageInfo], nextUser: MessageInfo?, events: [EventInfo]) {
         let after = snapshot.messages.filter { $0.seq > userSeq }
         let nextUser = after.first { $0.role == "user" }
-        let startMS = parseTimestamp(userCreatedAt)
-        let endMS = nextUser.map { parseTimestamp($0.createdAt) }
+        let startMS = timestamp(userCreatedAt)
+        let endMS = nextUser.map { timestamp($0.createdAt) }
         let events = threadEvents(in: snapshot).filter { event in
-            let at = parseTimestamp(event.at)
+            let at = timestamp(event.at)
             return at >= startMS && (endMS == nil || at < (endMS ?? .infinity))
         }
         return (after, nextUser, events)
@@ -473,106 +615,22 @@ nonisolated enum LiveVoiceContext {
         if lhs.seq != 0 && rhs.seq != 0 && lhs.sessionID == rhs.sessionID {
             return lhs.seq - rhs.seq
         }
-        let timeA = parseTimestamp(lhs.at)
-        let timeB = parseTimestamp(rhs.at)
+        let timeA = timestamp(lhs.at)
+        let timeB = timestamp(rhs.at)
         if timeA != timeB {
             return timeA < timeB ? -1 : 1
         }
         return lhs.seq - rhs.seq
     }
 
-    private static func parseMessage(_ json: LiveVoiceJSON) -> MessageInfo? {
-        guard let obj = json.objectValue else { return nil }
-        let blocks = obj["blocks"]?.arrayValue ?? []
-        let contexts: [(String, String)] = blocks.compactMap { block in
-            guard let b = block.objectValue,
-                  b["type"]?.stringValue == "voice_context",
-                  let id = b["id"]?.stringValue,
-                  let requestID = b["request_id"]?.stringValue
-            else { return nil }
-            return (id, requestID)
-        }
-        return MessageInfo(
-            seq: obj["seq"]?.integer ?? 0,
-            role: obj["role"]?.stringValue ?? "",
-            content: obj["content"]?.stringValue ?? "",
-            createdAt: obj["created_at"]?.stringValue ?? "",
-            voiceContexts: contexts
-        )
+    private static func timestamp(_ value: String) -> TimeInterval {
+        ISODate.parse(value)?.timeIntervalSince1970 ?? 0
     }
 
-    private static func parseToolCall(_ json: LiveVoiceJSON) -> ToolCallInfo? {
-        guard let obj = json.objectValue, let id = obj["id"]?.stringValue else { return nil }
-        return ToolCallInfo(
-            id: id,
-            title: obj["title"]?.stringValue ?? "",
-            kind: obj["kind"]?.stringValue ?? "",
-            status: obj["status"]?.stringValue ?? ""
-        )
-    }
-
-    private static func parsePermission(_ json: LiveVoiceJSON) -> PermissionInfo? {
-        guard let obj = json.objectValue, let id = obj["id"]?.stringValue else { return nil }
-        let questions = obj["questions"]?.arrayValue ?? []
-        let texts = questions.compactMap { $0["question"]?.stringValue }
-        return PermissionInfo(
-            id: id,
-            status: obj["status"]?.stringValue ?? "",
-            title: obj["title"]?.stringValue,
-            origin: obj["origin"]?.stringValue,
-            sessionID: obj["session_id"]?.stringValue,
-            turnStartedAt: obj["turn_started_at"]?.stringValue,
-            afterMessageSeq: obj["after_message_seq"]?.integer,
-            questions: questions,
-            questionTexts: texts
-        )
-    }
-
-    private static func parseTimestamp(_ value: String) -> TimeInterval {
-        if let date = ISO8601DateFormatter.fractionalParser.date(from: value) {
-            return date.timeIntervalSince1970
-        }
-        if let date = ISO8601DateFormatter.basicParser.date(from: value) {
-            return date.timeIntervalSince1970
-        }
-        return 0
-    }
-
-    private static func encodeCompactJSON(_ value: Any) -> String {
-        guard let data = try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys]),
-              let string = String(data: data, encoding: .utf8)
-        else { return "{}" }
-        return string
-    }
-}
-
-private extension ISO8601DateFormatter {
-    nonisolated(unsafe) static let fractionalParser: ISO8601DateFormatter = {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter
-    }()
-
-    nonisolated(unsafe) static let basicParser: ISO8601DateFormatter = {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime]
-        return formatter
-    }()
-}
-
-extension LiveVoiceJSON {
-    nonisolated var objectValue: [String: LiveVoiceJSON]? {
-        guard case let .object(value) = self else { return nil }
-        return value
-    }
-
-    nonisolated var arrayValue: [LiveVoiceJSON]? {
-        guard case let .array(value) = self else { return nil }
-        return value
-    }
-
-    nonisolated var stringValue: String? {
-        guard case let .string(value) = self else { return nil }
-        return value
+    private static func encodeCompactJSON<T: Encodable>(_ value: T) -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        guard let data = try? encoder.encode(value) else { return "{}" }
+        return String(decoding: data, as: UTF8.self)
     }
 }

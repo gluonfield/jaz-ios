@@ -42,10 +42,8 @@ final class NativeWebRTCTransport: LiveVoicePeerTransport {
     private var speakerMuted = false
     private var closed = false
 
-    deinit {
-        if let observer = interruptionObserver {
-            NotificationCenter.default.removeObserver(observer)
-        }
+    isolated deinit {
+        close()
     }
 
     func prepareAudioSession() throws {
@@ -260,8 +258,8 @@ final class NativeWebRTCTransport: LiveVoicePeerTransport {
             let options = optionsRaw.map(AVAudioSession.InterruptionOptions.init(rawValue:)) ?? []
             if options.contains(.shouldResume) {
                 try? AVAudioSession.sharedInstance().setActive(true)
+                RTCAudioSession.sharedInstance().isAudioEnabled = true
             }
-            RTCAudioSession.sharedInstance().isAudioEnabled = true
         @unknown default:
             break
         }

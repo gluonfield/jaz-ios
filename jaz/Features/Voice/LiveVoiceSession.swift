@@ -87,10 +87,17 @@ final class LiveVoiceSession {
         activity.end()
     }
 
-    /// Starts live voice. When `prepareAudioSynchronously` is true (used by
-    /// background intents), claims the device audio session before suspending on
-    /// any network request and throws immediately on iOS refusal.
-    func start(prepareAudioSynchronously: Bool = false) throws {
+    func start() {
+        try? beginStart(prepareAudioSynchronously: false)
+    }
+
+    /// Starts live voice from a background intent by claiming the device audio
+    /// session synchronously before any network await, throwing on iOS refusal.
+    func startInBackground() throws {
+        try beginStart(prepareAudioSynchronously: true)
+    }
+
+    private func beginStart(prepareAudioSynchronously: Bool) throws {
         guard !disposed, phase != .connecting, phase != .listening else { return }
         tearDownActiveCall()
 
@@ -130,10 +137,6 @@ final class LiveVoiceSession {
             guard let self else { return }
             await connectCall(transport: transport, generation: generation, audioPrepared: prepareAudioSynchronously)
         }
-    }
-
-    func start() {
-        try? start(prepareAudioSynchronously: false)
     }
 
     func end() {
@@ -334,14 +337,6 @@ final class LiveVoiceSession {
             }
 
             let provider = try LiveVoiceProvider.parse(currentSettings.provider)
-            if provider == .claude {
-                let claude = currentSettings.providers.first { $0.id == "claude" }
-                if claude?.available != true {
-                    fail(claude?.reason ?? "Sign in to Claude in the Jaz side browser.")
-                    return
-                }
-            }
-
             let adapter: any LiveVoiceSignaling
             if provider == .claude {
                 adapter = ClaudeVoiceSignaling(
@@ -525,11 +520,11 @@ final class LiveVoiceSession {
                 if let current = owner(), current.phase == .connecting, current.initialHistory == nil {
                     current.initialHistory = snapshot.history
                 }
-                return LiveVoiceContext.parseSnapshot(from: snapshot.wire)
+                return snapshot.context
             }
-            let wire: LiveVoiceJSON = try await client.get(path)
+            let snapshot: LiveVoiceContext.Snapshot = try await client.get(path)
             try Task.checkCancellation()
-            return LiveVoiceContext.parseSnapshot(from: wire)
+            return snapshot
         } catch let error as APIError {
             if captureHistory, !Task.isCancelled, case .http(status: 404, _) = error {
                 owner()?.missingConversation = true
@@ -552,13 +547,11 @@ final class LiveVoiceSession {
                 guard self?.disposed == false else { return }
                 onConnection(true)
                 do {
-                    let stream = client.streamGet("/v1/sessions/\(sessionID)/events?after_seq=\(cursor)", as: LiveVoiceJSON.self)
-                    for try await raw in stream {
+                    let stream = client.streamGet("/v1/sessions/\(sessionID)/events?after_seq=\(cursor)", as: LiveVoiceContext.EventInfo.self)
+                    for try await event in stream {
                         guard !Task.isCancelled, self?.disposed == false else { return }
-                        cursor = max(cursor, raw["seq"]?.integer ?? 0)
-                        if let event = LiveVoiceContext.parseEvent(raw) {
-                            onEvent(event)
-                        }
+                        cursor = max(cursor, event.seq)
+                        onEvent(event)
                     }
                 } catch {
                     if Task.isCancelled {
@@ -591,7 +584,7 @@ final class LiveVoiceSession {
             userTurnID: detail.userTurnID,
             eventID: detail.eventID,
             sourceSeq: detail.sourceSeq,
-            at: LiveVoiceProtocol.isoNow(),
+            at: ISODate.formatFractional(),
             elapsedMS: max(0, elapsedMS),
             providerStartMS: detail.providerStartMS,
             providerEndMS: detail.providerEndMS,
@@ -609,12 +602,18 @@ final class LiveVoiceSession {
         diagnosticFlushTask?.cancel()
         diagnosticFlushTask = nil
         guard !diagnosticQueue.isEmpty else { return }
-        let batch = Array(diagnosticQueue.prefix(32))
-        diagnosticQueue.removeFirst(batch.count)
+        var batches: [[LiveVoiceDiagnostic]] = []
+        while !diagnosticQueue.isEmpty {
+            let batch = Array(diagnosticQueue.prefix(32))
+            diagnosticQueue.removeFirst(batch.count)
+            batches.append(batch)
+        }
         let client = self.client
         let path = "/v1/sessions/\(sessionID)/voice/diagnostics"
         Task {
-            _ = try? await client.postData(path, body: batch)
+            for batch in batches {
+                _ = try? await client.postData(path, body: batch)
+            }
         }
     }
 

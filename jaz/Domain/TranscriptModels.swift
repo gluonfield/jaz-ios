@@ -254,7 +254,7 @@ struct PlanEntry: Codable, Identifiable, Hashable, Sendable {
     var id: String { "\(content):\(status ?? ""):\(priority ?? "")" }
 }
 
-enum JSONValue: Codable, Hashable, Sendable {
+nonisolated enum JSONValue: Codable, Hashable, Sendable {
     case object([String: JSONValue])
     case array([JSONValue])
     case string(String)
@@ -763,6 +763,10 @@ nonisolated enum ISODate {
               let candidateDate = parse(candidate)
         else { return candidate }
         return candidateDate >= currentDate ? candidate : current
+    }
+
+    static func formatFractional(_ date: Date = Date()) -> String {
+        fractional.string(from: date)
     }
 }
 

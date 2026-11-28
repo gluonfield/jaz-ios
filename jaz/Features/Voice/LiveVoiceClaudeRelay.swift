@@ -6,7 +6,7 @@ final class LiveVoiceClaudeRelay {
         var id: String?
         var type: String?
         var data: String?
-        var value: LiveVoiceJSON?
+        var value: JSONValue?
         var error: String?
     }
 
@@ -14,7 +14,7 @@ final class LiveVoiceClaudeRelay {
     private let socket: URLSessionWebSocketTask
     private let event: (String) -> Void
     private var reader: Task<Void, Never>?
-    private var pending: [String: AsyncThrowingStream<LiveVoiceJSON, Error>.Continuation] = [:]
+    private var pending: [String: AsyncThrowingStream<JSONValue, Error>.Continuation] = [:]
     private var closed = false
 
     init(socket: URLSessionWebSocketTask, id: String, event: @escaping (String) -> Void) {
@@ -69,19 +69,19 @@ final class LiveVoiceClaudeRelay {
         }
     }
 
-    func request(_ command: [String: Any]) async throws -> LiveVoiceJSON {
+    func request(_ command: [String: Any], timeout: Duration = .seconds(35)) async throws -> JSONValue {
         guard !closed else { throw URLError(.networkConnectionLost) }
         let requestID = UUID().uuidString
-        let (stream, continuation) = AsyncThrowingStream<LiveVoiceJSON, Error>.makeStream()
+        let (stream, continuation) = AsyncThrowingStream<JSONValue, Error>.makeStream()
         pending[requestID] = continuation
-        let timeout = Task { @MainActor [weak self] in
+        let timer = Task { @MainActor [weak self] in
             do {
-                try await Task.sleep(for: .seconds(35))
+                try await Task.sleep(for: timeout)
                 self?.close(error: URLError(.timedOut), notify: true)
             } catch {}
         }
         defer {
-            timeout.cancel()
+            timer.cancel()
             pending.removeValue(forKey: requestID)?.finish()
         }
         let data = try JSONSerialization.data(withJSONObject: ["id": requestID, "command": command])

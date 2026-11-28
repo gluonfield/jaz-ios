@@ -23,17 +23,11 @@ final class VoiceActivityController {
     /// the microphone).
     func start(sessionID: String) throws {
         guard activity == nil else { return }
-        let attributes = ConversationActivity(
-            conversationID: sessionID, title: title, kind: kind,
-            installationID: installationID, avatar: ActivityAvatar.save(avatars)
-        )
         let content = ActivityContent(
             state: ConversationActivity.ContentState(status: "connecting", detail: "Connecting"),
             staleDate: nil
         )
-        let started = try Activity.request(attributes: attributes, content: content, pushType: nil)
-        activity = started
-        ControlJazVoiceIntent.setHandler(for: started.id, onCommand)
+        try requestActivity(sessionID: sessionID, content: content)
     }
 
     func update(sessionID: String, phase: LiveVoiceSession.Phase, muted: Bool, working: Bool) {
@@ -71,15 +65,21 @@ final class VoiceActivityController {
             }
             lastUpdate = (state, task)
         } else if ActivityAuthorizationInfo().areActivitiesEnabled {
-            let attributes = ConversationActivity(
-                conversationID: sessionID, title: title, kind: kind,
-                installationID: installationID, avatar: ActivityAvatar.save(avatars)
-            )
-            if let started = try? Activity.request(attributes: attributes, content: content, pushType: nil) {
-                activity = started
-                ControlJazVoiceIntent.setHandler(for: started.id, onCommand)
-            }
+            try? requestActivity(sessionID: sessionID, content: content)
         }
+    }
+
+    private func requestActivity(
+        sessionID: String,
+        content: ActivityContent<ConversationActivity.ContentState>
+    ) throws {
+        let attributes = ConversationActivity(
+            conversationID: sessionID, title: title, kind: kind,
+            installationID: installationID, avatar: ActivityAvatar.save(avatars)
+        )
+        let started = try Activity.request(attributes: attributes, content: content, pushType: nil)
+        activity = started
+        ControlJazVoiceIntent.setHandler(for: started.id, onCommand)
     }
 
     func end() {

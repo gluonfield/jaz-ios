@@ -82,11 +82,16 @@ final class LiveVoiceStore {
     /// Control Center button. Runs in the background in the Dynamic Island; opens
     /// Jaz only when microphone permission is undecided or iOS refuses background capture.
     func startPrimaryBot(foreground: () async throws -> Void = {}) async throws {
-        if let active = activeCall, active.voice.phase == .connecting || active.voice.phase == .listening {
-            if active.isPrimaryShortcut {
-                return
+        if let active = activeCall {
+            switch active.voice.phase {
+            case .connecting, .listening:
+                if active.isPrimaryShortcut {
+                    return
+                }
+                throw ShortcutBotError.dictationAlreadyOpen
+            case .ending, .off, .error:
+                teardownActiveCall()
             }
-            throw ShortcutBotError.dictationAlreadyOpen
         }
         guard !listeners.isIdleTimerDisabled else {
             throw ShortcutBotError.dictationAlreadyOpen
@@ -170,21 +175,18 @@ final class LiveVoiceStore {
     }
 
     func endActiveCall() {
-        watcher?.cancel()
-        watcher = nil
-        opening?.resume(throwing: CancellationError())
-        opening = nil
-        activeCall?.voice.dispose()
-        activeCall = nil
+        teardownActiveCall(openingError: CancellationError())
+    }
+
+    func endCall(_ callID: UUID) {
+        guard activeCall?.id == callID else { return }
+        teardownActiveCall(openingError: CancellationError())
     }
 
     func clearIfFinished(_ callID: UUID) {
         guard let active = activeCall, active.id == callID else { return }
         if active.voice.phase == .off || active.voice.phase == .error {
-            watcher?.cancel()
-            watcher = nil
-            active.voice.dispose()
-            activeCall = nil
+            teardownActiveCall()
         }
     }
 
@@ -232,7 +234,7 @@ final class LiveVoiceStore {
         }
 
         do {
-            try call.voice.start(prepareAudioSynchronously: true)
+            try call.voice.startInBackground()
         } catch {
             call.voice.dispose()
             throw ShortcutBotError.voiceFailed(error.localizedDescription)
@@ -289,30 +291,27 @@ final class LiveVoiceStore {
                 connection.rememberPrimaryVoiceBot(nil, from: repository)
             }
             let message = voice.error.isEmpty ? "Voice could not connect." : voice.error
-            let pending = opening
-            opening = nil
-            if let pending {
-                watcher?.cancel()
-                watcher = nil
-                voice.dispose()
-                activeCall = nil
-                pending.resume(throwing: ShortcutBotError.voiceFailed(message))
+            if opening != nil {
+                teardownActiveCall(openingError: ShortcutBotError.voiceFailed(message))
             } else if navigation.primaryVoice == nil {
-                watcher?.cancel()
-                watcher = nil
-                voice.dispose()
-                activeCall = nil
+                teardownActiveCall()
             }
         case .off:
-            let pending = opening
-            opening = nil
-            watcher?.cancel()
-            watcher = nil
-            voice.dispose()
-            activeCall = nil
-            pending?.resume(throwing: CancellationError())
+            teardownActiveCall(openingError: CancellationError())
         case .connecting, .ending:
             break
+        }
+    }
+
+    private func teardownActiveCall(openingError: (any Error)? = nil) {
+        let pending = opening
+        opening = nil
+        watcher?.cancel()
+        watcher = nil
+        activeCall?.voice.dispose()
+        activeCall = nil
+        if let openingError {
+            pending?.resume(throwing: openingError)
         }
     }
 

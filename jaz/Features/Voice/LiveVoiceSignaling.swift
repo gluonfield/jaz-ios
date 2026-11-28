@@ -65,18 +65,12 @@ nonisolated struct LiveVoiceTraceDetail: Sendable {
 @MainActor
 final class OpenAIVoiceSignaling: LiveVoiceSignaling {
     private final class QueuedAppend {
-        let eventID: String
-        let type: String
-        let delegationID: String?
-        let payload: [String: Any]
+        let event: LiveVoiceContextEvent
         let sourceSeq: Int?
         var timer: Task<Void, Never>?
 
-        init(eventID: String, type: String, delegationID: String?, payload: [String: Any], sourceSeq: Int?) {
-            self.eventID = eventID
-            self.type = type
-            self.delegationID = delegationID
-            self.payload = payload
+        init(event: LiveVoiceContextEvent, sourceSeq: Int?) {
+            self.event = event
             self.sourceSeq = sourceSeq
         }
     }
@@ -151,15 +145,8 @@ final class OpenAIVoiceSignaling: LiveVoiceSignaling {
         for event in LiveVoiceProtocol.contextEvents(provider: provider, text: text, speak: speak, delegationID: delegationID) {
             guard !closed else { return }
             let key = provider == .openai ? (delegationID ?? "") : event.eventID
-            let item = QueuedAppend(
-                eventID: event.eventID,
-                type: event.type,
-                delegationID: event.delegationID,
-                payload: event.payload,
-                sourceSeq: sourceSeq
-            )
             var queue = appends[key] ?? []
-            queue.append(item)
+            queue.append(QueuedAppend(event: event, sourceSeq: sourceSeq))
             appends[key] = queue
             if queue.count == 1 {
                 sendNextContext(for: key)
@@ -208,16 +195,12 @@ final class OpenAIVoiceSignaling: LiveVoiceSignaling {
     private func sendNextContext(for key: String) {
         guard let next = appends[key]?.first else { return }
         do {
-            let data = try JSONSerialization.data(withJSONObject: next.payload)
-            guard let text = String(data: data, encoding: .utf8) else {
-                throw LiveVoiceError("Could not encode voice context.")
-            }
-            try peer.sendDataChannelMessage(text)
+            try peer.sendDataChannelMessage(next.event.json)
             trace("context_sent", LiveVoiceTraceDetail(
-                requestID: next.delegationID,
-                eventID: next.eventID,
+                requestID: next.event.delegationID,
+                eventID: next.event.eventID,
                 sourceSeq: next.sourceSeq,
-                detail: next.type
+                detail: next.event.type
             ))
             next.timer = Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .seconds(15))
@@ -231,31 +214,23 @@ final class OpenAIVoiceSignaling: LiveVoiceSignaling {
 
     private func handleDataChannelMessage(_ text: String) {
         guard !closed else { return }
-        guard let data = text.data(using: .utf8),
-              let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let type = raw["type"] as? String
-        else {
+        guard let wire = try? JSONDecoder().decode(OpenAIWireEvent.self, from: Data(text.utf8)) else {
             fail("The voice provider sent an invalid event.")
             return
         }
 
-        if ["delegation.context.appended", "session.context.appended", "session.thinking.appended", "session.commentary.appended"].contains(type) {
-            let key: String
-            if provider == .openai {
-                key = (raw["delegation_item_id"] as? String) ?? ""
-            } else {
-                key = (raw["client_event_id"] as? String) ?? ""
-            }
+        if wire.isAppendAck {
+            let key = provider == .openai ? (wire.delegationItemID ?? "") : (wire.clientEventID ?? "")
             var queue = appends[key] ?? []
             let sent = queue.isEmpty ? nil : queue.removeFirst()
             sent?.timer?.cancel()
             trace("append_ack", LiveVoiceTraceDetail(
-                requestID: (raw["delegation_item_id"] as? String) ?? (raw["delegation_id"] as? String),
-                eventID: sent?.eventID,
+                requestID: wire.delegationItemID ?? wire.delegationID,
+                eventID: sent?.event.eventID,
                 sourceSeq: sent?.sourceSeq,
-                providerStartMS: LiveVoiceProtocol.doubleValue(raw["start_ms"]),
-                providerEndMS: LiveVoiceProtocol.doubleValue(raw["end_ms"]),
-                detail: sent != nil ? type : "Unmatched \(type)"
+                providerStartMS: wire.startMS,
+                providerEndMS: wire.endMS,
+                detail: sent != nil ? wire.type : "Unmatched \(wire.type)"
             ))
             if queue.isEmpty {
                 appends.removeValue(forKey: key)
@@ -265,16 +240,16 @@ final class OpenAIVoiceSignaling: LiveVoiceSignaling {
             }
         }
 
-        if type == "turn.created" || type == "turn.done", let turn = raw["turn"] as? [String: Any] {
-            trace(type, LiveVoiceTraceDetail(
-                userTurnID: LiveVoiceProtocol.nonEmptyString(turn["id"]),
-                providerStartMS: LiveVoiceProtocol.doubleValue(turn["start_ms"]),
-                providerEndMS: LiveVoiceProtocol.doubleValue(turn["end_ms"]),
-                detail: turn["role"] as? String
+        if (wire.type == "turn.created" || wire.type == "turn.done"), let turn = wire.turn {
+            trace(wire.type, LiveVoiceTraceDetail(
+                userTurnID: turn.id?.nilIfEmpty,
+                providerStartMS: turn.startMS,
+                providerEndMS: turn.endMS,
+                detail: turn.role
             ))
         }
 
-        guard let event = LiveVoiceProtocol.decodeOpenAIEvent(from: raw), !closed else { return }
+        guard let event = wire.toLiveVoiceEvent(), !closed else { return }
         if case let .error(message) = event {
             trace("provider_error", LiveVoiceTraceDetail(detail: String(message.prefix(512))))
         }
@@ -318,6 +293,75 @@ final class ClaudeVoiceSignaling: LiveVoiceSignaling {
         var json: String
     }
 
+    private struct ClaudeWireEvent: Decodable {
+        struct ContentBlock: Decodable {
+            var type: String?
+            var text: String?
+            var id: String?
+            var name: String?
+            var input: [String: JSONValue]?
+        }
+
+        struct EventData: Decodable {
+            var displayMessage: String?
+            var errorCode: String?
+            var sender: String?
+            var messageUUID: String?
+            var content: [ContentBlock]?
+
+            enum CodingKeys: String, CodingKey {
+                case sender, content
+                case displayMessage = "display_message"
+                case errorCode = "error_code"
+                case messageUUID = "message_uuid"
+            }
+        }
+
+        struct SSEMessage: Decodable {
+            var model: String?
+            var uuid: String?
+            var id: String?
+            var parentUUID: String?
+
+            enum CodingKeys: String, CodingKey {
+                case model, uuid, id
+                case parentUUID = "parent_uuid"
+            }
+        }
+
+        struct SSEDelta: Decodable {
+            var text: String?
+            var partialJSON: String?
+
+            enum CodingKeys: String, CodingKey {
+                case text
+                case partialJSON = "partial_json"
+            }
+        }
+
+        struct SSEData: Decodable {
+            var index: Int?
+            var message: SSEMessage?
+            var contentBlock: ContentBlock?
+            var delta: SSEDelta?
+
+            enum CodingKeys: String, CodingKey {
+                case index, message, delta
+                case contentBlock = "content_block"
+            }
+        }
+
+        struct SSEEnvelope: Decodable {
+            var type: String
+            var data: SSEData?
+        }
+
+        var type: String
+        var text: String?
+        var data: EventData?
+        var event: SSEEnvelope?
+    }
+
     private let peer: any LiveVoicePeerTransport
     private let client: APIClient
     private let onEvent: (LiveVoiceEvent) -> Void
@@ -358,7 +402,13 @@ final class ClaudeVoiceSignaling: LiveVoiceSignaling {
             "options": ["sdp": sdp, "context": context]
         ])
         if Task.isCancelled || closed { return }
-        let answer = try LiveVoiceProtocol.validateAnswerSDP(answerValue.stringValue)
+        let answerString: String?
+        if case let .string(value) = answerValue {
+            answerString = value
+        } else {
+            answerString = nil
+        }
+        let answer = try LiveVoiceProtocol.validateAnswerSDP(answerString)
         try await peer.setRemoteAnswer(answer)
         guard !closed else { return }
         onEvent(.ready)
@@ -366,32 +416,30 @@ final class ClaudeVoiceSignaling: LiveVoiceSignaling {
 
     func append(text: String, speak: Bool, delegationID: String?, sourceSeq: Int?) {
         guard !closed else { return }
-        let previous = pendingUpdates
-        pendingUpdates = Task { @MainActor [weak self] in
-            await previous?.value
-            guard let self, !closed, !Task.isCancelled, let relay else { return }
-            do {
-                if let delegationID, tools[delegationID] == "pending" {
-                    tools[delegationID] = "answered"
-                    _ = try await relay.request([
-                        "type": "result",
-                        "toolUseId": delegationID,
-                        "text": text,
-                        "isError": false
-                    ])
-                } else {
-                    let observation: [String: Any] = [
-                        "type": "user_message",
-                        "data": ["kind": "observation", "text": text, "respond": speak]
-                    ]
-                    let encoded = try JSONSerialization.data(withJSONObject: observation)
-                    guard let jsonString = String(data: encoded, encoding: .utf8) else { return }
-                    _ = try await relay.request(["type": "send", "data": jsonString])
+        enqueueRelay { [weak self] relay in
+            guard let self else { return }
+            if let delegationID, tools[delegationID] == "pending" {
+                tools[delegationID] = "answered"
+                _ = try await relay.request([
+                    "type": "result",
+                    "toolUseId": delegationID,
+                    "text": text,
+                    "isError": false
+                ])
+            } else {
+                struct ObservationPayload: Encodable {
+                    struct Body: Encodable {
+                        let kind = "observation"
+                        let text: String
+                        let respond: Bool
+                    }
+                    let type = "user_message"
+                    let data: Body
                 }
-                trace("context_sent", LiveVoiceTraceDetail(requestID: delegationID, sourceSeq: sourceSeq, detail: "Claude agent update"))
-            } catch {
-                fail(error.localizedDescription)
+                let encoded = try JSONEncoder().encode(ObservationPayload(data: .init(text: text, respond: speak)))
+                _ = try await relay.request(["type": "send", "data": String(decoding: encoded, as: UTF8.self)])
             }
+            trace("context_sent", LiveVoiceTraceDetail(requestID: delegationID, sourceSeq: sourceSeq, detail: "Claude agent update"))
         }
     }
 
@@ -408,113 +456,112 @@ final class ClaudeVoiceSignaling: LiveVoiceSignaling {
         if let relay {
             self.relay = nil
             Task { @MainActor in
-                _ = try? await relay.request(["type": "close"])
+                _ = try? await relay.request(["type": "close"], timeout: .seconds(2))
                 relay.close()
+            }
+        }
+    }
+
+    private func enqueueRelay(_ operation: @escaping @MainActor (LiveVoiceClaudeRelay) async throws -> Void) {
+        let previous = pendingUpdates
+        pendingUpdates = Task { @MainActor [weak self] in
+            await previous?.value
+            guard let self, !closed, !Task.isCancelled, let relay else { return }
+            do {
+                try await operation(relay)
+            } catch {
+                fail(error.localizedDescription)
             }
         }
     }
 
     private func receive(rawJSON: String) {
         guard !closed else { return }
-        guard let data = rawJSON.data(using: .utf8),
-              let event = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let type = event["type"] as? String
-        else {
+        guard let wire = try? JSONDecoder().decode(ClaudeWireEvent.self, from: Data(rawJSON.utf8)) else {
             fail("Claude sent an invalid voice event.")
             return
         }
 
-        if type == "jaz_disconnected" {
+        switch wire.type {
+        case "jaz_disconnected":
             fail("Claude voice disconnected. Start voice again to reconnect.")
-            return
-        }
-        if type == "error" {
-            let info = event["data"] as? [String: Any]
-            let message = (info?["display_message"] as? String)
-                ?? ("Claude voice reported an error: " + ((info?["error_code"] as? String) ?? "unknown"))
+        case "error":
+            let message = wire.data?.displayMessage
+                ?? ("Claude voice reported an error: " + (wire.data?.errorCode ?? "unknown"))
             fail(message)
-            return
-        }
-        if type == "transcript_interim", let text = event["text"] as? String, !text.isEmpty {
-            onEvent(.transcript(role: "user", text: text, at: nil, turnBased: false, replace: true, userTurnID: nil))
-            return
-        }
-        if type == "message_complete" {
-            guard let message = event["data"] as? [String: Any],
-                  let sender = message["sender"] as? String,
-                  sender == "human" || sender == "assistant"
-            else { return }
-            let blocks = (message["content"] as? [[String: Any]]) ?? []
-            let text = blocks
-                .filter { $0["type"] as? String == "text" }
-                .map { $0["text"] as? String ?? "" }
+        case "transcript_interim":
+            if let text = wire.text, !text.isEmpty {
+                onEvent(.transcript(role: "user", text: text, at: nil, turnBased: false, replace: true, userTurnID: nil))
+            }
+        case "message_complete":
+            guard let message = wire.data, let sender = message.sender, sender == "human" || sender == "assistant" else { return }
+            let text = (message.content ?? [])
+                .filter { $0.type == "text" }
+                .map { $0.text ?? "" }
                 .joined()
             let role = sender == "human" ? "user" : "assistant"
-            let userTurnID = role == "user" ? LiveVoiceProtocol.nonEmptyString(message["message_uuid"]) : assistantID
+            let userTurnID = role == "user" ? message.messageUUID?.nilIfEmpty : assistantID
             onEvent(.transcriptDone(role: role, text: text, userTurnID: userTurnID))
-            return
+        case "message_sse":
+            guard let sse = wire.event else { return }
+            handleSSE(sse)
+        default:
+            break
         }
-        guard type == "message_sse",
-              let sse = event["event"] as? [String: Any],
-              let sseType = sse["type"] as? String
-        else { return }
-        let sseData = sse["data"] as? [String: Any]
+    }
 
-        switch sseType {
+    private func handleSSE(_ sse: ClaudeWireEvent.SSEEnvelope) {
+        let sseData = sse.data
+        switch sse.type {
         case "message_start":
-            let message = sseData?["message"] as? [String: Any]
-            trace("voice_model", LiveVoiceTraceDetail(detail: (message?["model"] as? String) ?? "unknown"))
-            assistantID = LiveVoiceProtocol.nonEmptyString(message?["uuid"]) ?? LiveVoiceProtocol.nonEmptyString(message?["id"])
-            humanID = LiveVoiceProtocol.nonEmptyString(message?["parent_uuid"])
+            let message = sseData?.message
+            trace("voice_model", LiveVoiceTraceDetail(detail: message?.model ?? "unknown"))
+            assistantID = message?.uuid?.nilIfEmpty ?? message?.id?.nilIfEmpty
+            humanID = message?.parentUUID?.nilIfEmpty
             onEvent(.turnStarted(role: "assistant", userTurnID: assistantID ?? UUID().uuidString.lowercased()))
         case "content_block_start":
-            if let block = sseData?["content_block"] as? [String: Any],
-               block["type"] as? String == "tool_use",
-               let id = LiveVoiceProtocol.nonEmptyString(block["id"]),
-               let name = LiveVoiceProtocol.nonEmptyString(block["name"]) {
+            if let block = sseData?.contentBlock,
+               block.type == "tool_use",
+               let id = block.id?.nilIfEmpty,
+               let name = block.name?.nilIfEmpty {
                 let initialJSON: String
-                if let input = block["input"] as? [String: Any], !input.isEmpty,
-                   let serialized = try? JSONSerialization.data(withJSONObject: input),
-                   let string = String(data: serialized, encoding: .utf8) {
-                    initialJSON = string
+                if let input = block.input, !input.isEmpty, let encoded = JSONValue.object(input).text {
+                    initialJSON = encoded
                 } else {
                     initialJSON = ""
                 }
-                activeTool = PendingTool(id: id, name: name, index: sseData?["index"] as? Int, json: initialJSON)
+                activeTool = PendingTool(id: id, name: name, index: sseData?.index, json: initialJSON)
             }
         case "content_block_delta":
-            let delta = sseData?["delta"] as? [String: Any]
-            if let text = delta?["text"] as? String, !text.isEmpty {
+            if let text = sseData?.delta?.text, !text.isEmpty {
                 onEvent(.transcript(role: "assistant", text: text, at: nil, turnBased: true, replace: false, userTurnID: assistantID))
             }
-            if var tool = activeTool, (sseData?["index"] as? Int) == tool.index, let partial = delta?["partial_json"] as? String {
+            if var tool = activeTool, sseData?.index == tool.index, let partial = sseData?.delta?.partialJSON {
                 tool.json += partial
                 activeTool = tool
             }
         case "content_block_stop":
-            guard let tool = activeTool, (sseData?["index"] as? Int) == tool.index else { return }
+            guard let tool = activeTool, sseData?.index == tool.index else { return }
             activeTool = nil
-            let parsed = (try? JSONSerialization.jsonObject(with: Data((tool.json.isEmpty ? "{}" : tool.json).utf8)) as? [String: Any]) ?? [:]
-            let requestText = (parsed["request"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            struct ToolRequestInput: Decodable {
+                var request: String?
+            }
+            let input = try? JSONDecoder().decode(ToolRequestInput.self, from: Data((tool.json.isEmpty ? "{}" : tool.json).utf8))
+            let requestText = input?.request?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if tool.name != "jaz_agent" || requestText.isEmpty {
-                Task { @MainActor [weak self] in
-                    guard let self, let relay else { return }
-                    do {
-                        _ = try await relay.request([
-                            "type": "result",
-                            "toolUseId": tool.id,
-                            "text": "This tool requires a nonempty request for the selected Jaz agent.",
-                            "isError": true
-                        ])
-                    } catch {
-                        fail(error.localizedDescription)
-                    }
+                enqueueRelay { relay in
+                    _ = try await relay.request([
+                        "type": "result",
+                        "toolUseId": tool.id,
+                        "text": "This tool requires a nonempty request for the selected Jaz agent.",
+                        "isError": true
+                    ])
                 }
                 return
             }
             if tools[tool.id] == nil {
                 tools[tool.id] = "pending"
-                onEvent(.delegation(id: tool.id, text: parsed["request"] as? String, at: nil, turnBased: true, userTurnID: humanID))
+                onEvent(.delegation(id: tool.id, text: input?.request, at: nil, turnBased: true, userTurnID: humanID))
             }
         default:
             break

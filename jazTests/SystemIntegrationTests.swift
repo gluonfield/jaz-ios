@@ -163,13 +163,19 @@ final class SystemIntegrationTests: XCTestCase {
         await bots.refresh()
         voiceAvailable = false
         let fallback = expectation(description: "Unavailable voice returns to the primary bot chat")
+        let liveVoice = LiveVoiceStore(
+            connection: connection, navigation: navigation, sessions: sessions, system: system,
+            makeTransport: { StubVoicePeerTransport() },
+            requestRecordPermission: { true },
+            cleanStaleActivities: false
+        )
         let view = VoiceModeView(target: .primaryBot) { botID in
             XCTAssertEqual(botID, "primary")
             fallback.fulfill()
         }
         .environment(connection)
         .environment(sessions)
-        .environment(system)
+        .environment(liveVoice)
         let hosted = try showInWindow(view, size: CGSize(width: 402, height: 874))
         defer { hosted.window.isHidden = true }
         await fulfillment(of: [fallback], timeout: 5)

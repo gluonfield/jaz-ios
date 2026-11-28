@@ -41,6 +41,155 @@ nonisolated struct LiveVoiceDelegation: Equatable, Sendable {
     var userTurnID: String?
 }
 
+nonisolated struct LiveVoiceContextEvent: Sendable {
+    var eventID: String
+    var type: String
+    var delegationID: String?
+    var json: String
+}
+
+nonisolated struct OpenAIWireEvent: Decodable, Sendable {
+    struct Turn: Decodable, Sendable {
+        var id: String?
+        var role: String?
+        var transcript: String?
+        var startMS: Double?
+        var endMS: Double?
+
+        enum CodingKeys: String, CodingKey {
+            case id, role, transcript
+            case startMS = "start_ms"
+            case endMS = "end_ms"
+        }
+    }
+
+    struct ContentPart: Decodable, Sendable {
+        var type: String?
+        var text: String?
+    }
+
+    struct Item: Decodable, Sendable {
+        var id: String?
+        var target: String?
+        var text: String?
+        var userBidiTurnID: String?
+        var content: [ContentPart]?
+
+        enum CodingKeys: String, CodingKey {
+            case id, target, text, content
+            case userBidiTurnID = "user_bidi_turn_id"
+        }
+    }
+
+    struct Delegation: Decodable, Sendable {
+        var id: String?
+        var target: String?
+    }
+
+    struct ErrorBody: Decodable, Sendable {
+        var message: String?
+    }
+
+    var type: String
+    var delegationItemID: String?
+    var delegationID: String?
+    var clientEventID: String?
+    var startMS: Double?
+    var endMS: Double?
+    var offsetMS: Double?
+    var delta: String?
+    var message: String?
+    var item: Item?
+    var turn: Turn?
+    var delegation: Delegation?
+    var error: ErrorBody?
+
+    enum CodingKeys: String, CodingKey {
+        case type, delta, message, item, turn, delegation, error
+        case delegationItemID = "delegation_item_id"
+        case delegationID = "delegation_id"
+        case clientEventID = "client_event_id"
+        case startMS = "start_ms"
+        case endMS = "end_ms"
+        case offsetMS = "offset_ms"
+    }
+
+    var isAppendAck: Bool {
+        type == "delegation.context.appended"
+            || type == "session.context.appended"
+            || type == "session.thinking.appended"
+            || type == "session.commentary.appended"
+    }
+
+    func toLiveVoiceEvent() -> LiveVoiceEvent? {
+        switch type {
+        case "session.started":
+            return .ready
+        case "session.closed":
+            return .closed
+        case "input_transcript.added", "output_transcript.added":
+            let role = type == "input_transcript.added" ? "user" : "assistant"
+            return .transcript(
+                role: role,
+                text: item?.text ?? "",
+                at: nil,
+                turnBased: true,
+                replace: false,
+                userTurnID: item?.userBidiTurnID?.nilIfEmpty
+            )
+        case "turn.created":
+            guard let id = turn?.id?.nilIfEmpty,
+                  let role = turn?.role,
+                  role == "user" || role == "assistant"
+            else { return nil }
+            return .turnStarted(role: role, userTurnID: id)
+        case "turn.done":
+            guard let role = turn?.role, role == "user" || role == "assistant" else { return nil }
+            return .transcriptDone(
+                role: role,
+                text: turn?.transcript ?? "",
+                userTurnID: turn?.id?.nilIfEmpty
+            )
+        case "session.input_transcript.delta", "session.output_transcript.delta":
+            let role = type == "session.input_transcript.delta" ? "user" : "assistant"
+            return .transcript(
+                role: role,
+                text: delta ?? "",
+                at: startMS,
+                turnBased: false,
+                replace: false,
+                userTurnID: nil
+            )
+        case "delegation.created":
+            guard item?.target == "client", let id = item?.id?.nilIfEmpty else { return nil }
+            let joined = (item?.content ?? [])
+                .filter { $0.type == "input_text" }
+                .map { $0.text ?? "" }
+                .joined(separator: "\n")
+            return .delegation(
+                id: id,
+                text: joined.isEmpty ? nil : joined,
+                at: nil,
+                turnBased: true,
+                userTurnID: item?.userBidiTurnID?.nilIfEmpty
+            )
+        case "session.delegation.created":
+            guard delegation?.target == "client", let id = delegation?.id?.nilIfEmpty else { return nil }
+            return .delegation(
+                id: id,
+                text: nil,
+                at: offsetMS,
+                turnBased: false,
+                userTurnID: nil
+            )
+        case "error", "session.error":
+            return .error(error?.message ?? message ?? "The voice connection reported an error.")
+        default:
+            return nil
+        }
+    }
+}
+
 nonisolated struct LiveVoiceDiagnostic: Encodable, Sendable {
     var id: String
     var callID: String
@@ -76,119 +225,74 @@ nonisolated enum LiveVoiceProtocol {
         return value
     }
 
-    static func decodeOpenAIEvent(from json: [String: Any]) -> LiveVoiceEvent? {
-        guard let type = json["type"] as? String else { return nil }
-        switch type {
-        case "session.started":
-            return .ready
-        case "session.closed":
-            return .closed
-        case "input_transcript.added", "output_transcript.added":
-            let item = json["item"] as? [String: Any]
-            let role = type == "input_transcript.added" ? "user" : "assistant"
-            return .transcript(
-                role: role,
-                text: item?["text"] as? String ?? "",
-                at: nil,
-                turnBased: true,
-                replace: false,
-                userTurnID: nonEmptyString(item?["user_bidi_turn_id"])
-            )
-        case "turn.created":
-            guard let turn = json["turn"] as? [String: Any],
-                  let id = nonEmptyString(turn["id"]),
-                  let role = turn["role"] as? String,
-                  role == "user" || role == "assistant"
-            else { return nil }
-            return .turnStarted(role: role, userTurnID: id)
-        case "turn.done":
-            guard let turn = json["turn"] as? [String: Any],
-                  let role = turn["role"] as? String,
-                  role == "user" || role == "assistant"
-            else { return nil }
-            return .transcriptDone(
-                role: role,
-                text: turn["transcript"] as? String ?? "",
-                userTurnID: nonEmptyString(turn["id"])
-            )
-        case "session.input_transcript.delta", "session.output_transcript.delta":
-            let role = type == "session.input_transcript.delta" ? "user" : "assistant"
-            return .transcript(
-                role: role,
-                text: json["delta"] as? String ?? "",
-                at: doubleValue(json["start_ms"]),
-                turnBased: false,
-                replace: false,
-                userTurnID: nil
-            )
-        case "delegation.created":
-            guard let item = json["item"] as? [String: Any],
-                  item["target"] as? String == "client",
-                  let id = nonEmptyString(item["id"])
-            else { return nil }
-            let parts = (item["content"] as? [[String: Any]]) ?? []
-            let joined = parts
-                .filter { $0["type"] as? String == "input_text" }
-                .map { $0["text"] as? String ?? "" }
-                .joined(separator: "\n")
-            return .delegation(
-                id: id,
-                text: joined.isEmpty ? nil : joined,
-                at: nil,
-                turnBased: true,
-                userTurnID: nonEmptyString(item["user_bidi_turn_id"])
-            )
-        case "session.delegation.created":
-            guard let delegation = json["delegation"] as? [String: Any],
-                  delegation["target"] as? String == "client",
-                  let id = nonEmptyString(delegation["id"])
-            else { return nil }
-            return .delegation(
-                id: id,
-                text: nil,
-                at: doubleValue(json["offset_ms"]),
-                turnBased: false,
-                userTurnID: nil
-            )
-        case "error", "session.error":
-            let nested = (json["error"] as? [String: Any])?["message"] as? String
-            let top = json["message"] as? String
-            return .error(nested ?? top ?? "The voice connection reported an error.")
-        default:
-            return nil
-        }
-    }
-
     static func contextEvents(
         provider: LiveVoiceProvider,
         text: String,
         speak: Bool,
         delegationID: String?
-    ) -> [(eventID: String, type: String, delegationID: String?, payload: [String: Any])] {
-        utf8Chunks(text, limit: 480).map { chunk in
-            let eventID = UUID().uuidString.lowercased()
-            if provider == .openai {
-                let type = delegationID != nil ? "delegation.context.append" : "session.context.append"
-                var payload: [String: Any] = [
-                    "type": type,
-                    "event_id": eventID,
-                    "channel": speak ? "speakable" : "commentary",
-                    "content": [["type": "input_text", "text": chunk]]
-                ]
-                if let delegationID {
-                    payload["delegation_item_id"] = delegationID
-                }
-                return (eventID, type, delegationID, payload)
-            } else {
-                let type = speak ? "session.commentary.append" : "session.thinking.append"
-                let payload: [String: Any] = [
-                    "type": type,
-                    "event_id": eventID,
-                    "delegation_id": delegationID ?? NSNull(),
-                    "content": chunk
-                ]
-                return (eventID, type, delegationID, payload)
+    ) -> [LiveVoiceContextEvent] {
+        struct OpenAIContentPart: Encodable {
+            let type = "input_text"
+            let text: String
+        }
+        struct OpenAIAppendPayload: Encodable {
+            let type: String
+            let event_id: String
+            let channel: String
+            let content: [OpenAIContentPart]
+            let delegation_item_id: String?
+        }
+        struct OpenAIAPIKeyAppendPayload: Encodable {
+            let type: String
+            let event_id: String
+            let delegation_id: String?
+            let content: String
+
+            enum CodingKeys: String, CodingKey {
+                case type, event_id, delegation_id, content
             }
+
+            func encode(to encoder: Encoder) throws {
+                var container = encoder.container(keyedBy: CodingKeys.self)
+                try container.encode(type, forKey: .type)
+                try container.encode(event_id, forKey: .event_id)
+                try container.encode(delegation_id, forKey: .delegation_id)
+                try container.encode(content, forKey: .content)
+            }
+        }
+
+        let encoder = JSONEncoder()
+        return utf8Chunks(text, limit: 480).compactMap { chunk in
+            let eventID = UUID().uuidString.lowercased()
+            let type: String
+            let encoded: Data?
+            if provider == .openai {
+                type = delegationID != nil ? "delegation.context.append" : "session.context.append"
+                let payload = OpenAIAppendPayload(
+                    type: type,
+                    event_id: eventID,
+                    channel: speak ? "speakable" : "commentary",
+                    content: [OpenAIContentPart(text: chunk)],
+                    delegation_item_id: delegationID
+                )
+                encoded = try? encoder.encode(payload)
+            } else {
+                type = speak ? "session.commentary.append" : "session.thinking.append"
+                let payload = OpenAIAPIKeyAppendPayload(
+                    type: type,
+                    event_id: eventID,
+                    delegation_id: delegationID,
+                    content: chunk
+                )
+                encoded = try? encoder.encode(payload)
+            }
+            guard let encoded else { return nil }
+            return LiveVoiceContextEvent(
+                eventID: eventID,
+                type: type,
+                delegationID: delegationID,
+                json: String(decoding: encoded, as: UTF8.self)
+            )
         }
     }
 
@@ -211,30 +315,6 @@ nonisolated enum LiveVoiceProtocol {
         }
         return chunks
     }
-
-    static func nonEmptyString(_ value: Any?) -> String? {
-        guard let string = value as? String, !string.isEmpty else { return nil }
-        return string
-    }
-
-    static func doubleValue(_ value: Any?) -> Double? {
-        if let number = value as? Double { return number }
-        if let number = value as? Int { return Double(number) }
-        if let number = value as? NSNumber { return number.doubleValue }
-        return nil
-    }
-
-    static func isoNow() -> String {
-        ISO8601DateFormatter.voiceTimestamp.string(from: Date())
-    }
-}
-
-private extension ISO8601DateFormatter {
-    nonisolated(unsafe) static let voiceTimestamp: ISO8601DateFormatter = {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter
-    }()
 }
 
 /// Accumulates spoken and typed voice turns and extracts pending context when
@@ -265,7 +345,7 @@ final class LiveVoiceRecorder {
             callID: callID,
             role: "user",
             text: text,
-            at: LiveVoiceProtocol.isoNow()
+            at: ISODate.formatFractional()
         )
         pending.append(PendingTurn(id: message.id, role: message.role, text: text, at: nil))
         lines = Array((lines + [message]).suffix(20))
@@ -310,7 +390,7 @@ final class LiveVoiceRecorder {
             callID: callID,
             role: role,
             text: (isDone || replace) ? text : (previous?.text ?? "") + text,
-            at: previous?.at ?? LiveVoiceProtocol.isoNow()
+            at: previous?.at ?? ISODate.formatFractional()
         )
 
         if isDone {
