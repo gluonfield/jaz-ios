@@ -12,7 +12,7 @@ It connects to a Jaz server you run or to a Jaz Cloud workspace.
 ![Xcode](https://img.shields.io/badge/Xcode-26.5%2B-147EFB?logo=xcode&logoColor=white)
 ![SwiftUI](https://img.shields.io/badge/SwiftUI-native-F05138?logo=swift&logoColor=white)
 ![Devices](https://img.shields.io/badge/iPhone%20%C2%B7%20iPad-universal-555555)
-![Dependencies](https://img.shields.io/badge/packages-1-2EA44F)
+![Dependencies](https://img.shields.io/badge/packages-2-2EA44F)
 
 </div>
 
@@ -117,7 +117,7 @@ and in **Settings → Action Button → Shortcut**.
 | Shortcut | What it does | Opens Jaz |
 |---|---|---|
 | **Start Dictation** | Records a message to a bot. Leave *Bot* unset for your primary bot. | Only on first run, or when iOS refuses a background start |
-| **Talk to Jaz** | Starts live voice with your primary bot, or opens its chat. | Yes |
+| **Talk to Jaz** | Starts live voice with your primary bot in the Dynamic Island. | Only on first run, or when iOS refuses background capture or microphone access |
 | **Open Primary Bot** | Opens the primary bot's chat. | Yes |
 
 Two more actions are available when building a shortcut: **Send Message to Jaz**
@@ -172,7 +172,7 @@ flowchart TB
 | `jaz/DesignSystem` | `JazTheme`, `JazFont`, spacing, icons and motion. |
 | `JazWidgets` | Widget extension: the two Live Activities and the Control Center control. |
 | `jazTests` | Unit and hosted-view tests, with a stub backend. |
-| `scripts`, `ci_scripts`, `release` | Voice bundle checks and App Store automation. |
+| `scripts`, `ci_scripts`, `release` | App Store automation and release versioning. |
 
 Conventions and working notes for contributors and agents are in
 [`CLAUDE.md`](CLAUDE.md).
@@ -185,8 +185,6 @@ Conventions and working notes for contributors and agents are in
 - An iOS 26.5 simulator or device.
 - A running [Jaz server](https://github.com/gluonfield/jaz) or a Jaz Cloud
   workspace to connect to.
-- Python 3 at `/usr/bin/python3`, which the Xcode command line tools provide.
-  Every build runs `scripts/check-live-voice.py` to verify the bundled voice page.
 
 **Simulator**
 
@@ -234,18 +232,14 @@ xcodebuild test \
   -parallel-testing-enabled NO
 ```
 
-Building the test target also runs the voice builder with `--check` and its
-JavaScript tests, so it needs what that builder reads; see
-[Generated web bundles](#generated-web-bundles). If the pinned Bun is not on the
-path, pass `JAZ_BUN=/path/to/bun` to `xcodebuild`.
-
 Useful additions:
 
 - `-only-testing:jazTests/PlaceMapTests` runs one test class.
 - `-collect-test-diagnostics never` ends a failing run without the long
   diagnostics pass.
 - Three `LiveVoiceNativeTests` skip without simulator microphone access and
-  the local peer fixture; see [`VOICE.md`](jaz/Features/Voice/VOICE.md).
+  the local peer fixture (`uv run jazTests/LiveVoice/peer_fixture.py`); see
+  [`VOICE.md`](jaz/Features/Voice/VOICE.md).
 
 The App Store scripts have their own tests, which never contact Apple:
 
@@ -257,23 +251,21 @@ python3 -B -m unittest discover -s scripts/tests -v
 
 ## Generated web bundles
 
-Three views run web code shared with the desktop app. Each ships as a generated
+Two views run web code shared with the desktop app. Each ships as a generated
 HTML file that is checked in, so a normal build needs neither Bun nor the
 desktop checkout.
 
 | Bundle | Draws | Builder | Reads |
 |---|---|---|---|
-| `jaz/Features/Voice/live-voice.html` | Live voice over WebRTC | `bun jaz/Features/Voice/Web/build.mjs` | A pinned commit of a Jaz checkout, `JAZ_VOICE_SOURCE` |
 | `jaz/Features/Chat/document-viewer.html` | Spreadsheets and Word files | `bun jaz/Features/Chat/Web/build.mjs` | The desktop `frontend` folder with dependencies installed, `JAZ_FRONTEND_DIR` |
 | `jaz/Features/Apps/mcp-app-host.html` | Sidebar MCP apps | `bun jaz/Features/Apps/Web/build.mjs` | The same `frontend` folder |
 
-- Without those variables, the builders look for the Jaz checkout at `../../jaz`
-  from the repository root.
-- The voice builder runs only on the Bun version in
-  `jaz/Features/Voice/Web/source.lock.json`, which also holds the pinned commit.
-  [`VOICE.md`](jaz/Features/Voice/VOICE.md) covers the transport and its tests.
-- Add `--check` to any builder to verify without writing.
-- The readers are described in
+- Without `JAZ_FRONTEND_DIR`, the builders look for the Jaz checkout at
+  `../../jaz` from the repository root.
+- Add `--check` to either builder to verify without writing.
+- Live voice no longer uses a web bundle; it runs natively over WebRTC as
+  described in [`VOICE.md`](jaz/Features/Voice/VOICE.md).
+- The document readers are described in
   [`docs/ios-document-reader-2026-10-31.md`](docs/ios-document-reader-2026-10-31.md).
 
 ## Releases
@@ -288,7 +280,8 @@ review. Both gates and the release notes are described in
 
 - [Lucide](https://lucide.dev) icons, ISC: [`Lucide-LICENSE.txt`](jaz/DesignSystem/Lucide-LICENSE.txt).
 - Live voice character, MIT: [`LiveVoiceCharacter-LICENSE.txt`](jaz/Features/Chat/LiveVoiceCharacter-LICENSE.txt).
-- [iosMath](https://github.com/kostub/iosMath), MIT: the only Swift package, used for LaTeX.
+- [iosMath](https://github.com/kostub/iosMath), MIT: Swift package used for LaTeX.
+- [WebRTC](https://github.com/stasel/WebRTC), BSD-3-Clause: Swift package used for native live voice.
 
 ## License
 
