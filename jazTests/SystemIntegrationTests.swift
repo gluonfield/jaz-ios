@@ -255,7 +255,7 @@ final class SystemIntegrationTests: XCTestCase {
         voice.start()
         defer { voice.dispose() }
         let activity = try XCTUnwrap(Activity<ConversationActivity>.activities.first {
-            $0.attributes.mode == "voice" && $0.attributes.conversationID == sessionID
+            $0.attributes.conversationID == sessionID
         })
         _ = try await ControlJazVoiceIntent(activityID: "previous-activity", command: .end).perform()
         XCTAssertEqual(voice.phase, .connecting)
@@ -263,11 +263,12 @@ final class SystemIntegrationTests: XCTestCase {
         XCTAssertEqual(voice.phase, .off)
     }
 
-    func testIslandKeepsTheLatestMicrophoneState() async throws {
+    func testIslandShowsTheBotsFaceAndKeepsTheTimerAndLatestMicrophoneState() async throws {
         let repository = try XCTUnwrap(connection.repository as? RemoteSessionRepository)
         let sessionID = UUID().uuidString
         let voice = repository.makeLiveVoiceSession(sessionID: sessionID)
         defer { voice.dispose() }
+        voice.activity.avatars = [try JSONDecoder().decode(BotAvatar.self, from: Data(#"{"shape":"circle","color":"white"}"#.utf8))]
         func update(muted: Bool) {
             voice.receive(["type": "state", "value": ["phase": "listening", "muted": muted]])
         }
@@ -276,6 +277,9 @@ final class SystemIntegrationTests: XCTestCase {
         let activity = try XCTUnwrap(Activity<ConversationActivity>.activities.first {
             $0.attributes.conversationID == sessionID
         })
+        let face = try XCTUnwrap(activity.attributes.avatar.flatMap(ActivityAvatar.file))
+        XCTAssertNotNil(UIImage(contentsOfFile: face.path), "The island draws the bot's face from the shared container")
+        let since = try XCTUnwrap(activity.content.state.startedAt)
         update(muted: true)
         update(muted: false)
         try await Task.sleep(for: .milliseconds(300))
@@ -286,6 +290,7 @@ final class SystemIntegrationTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(20))
         }
         XCTAssertEqual(activity.content.state.status, "muted")
+        XCTAssertEqual(activity.content.state.startedAt, since, "The timer counts from when the call first listened")
     }
 
     func testVoiceLinkCannotOpenAfterReconnectToTheSameServer() async throws {
@@ -321,7 +326,7 @@ final class SystemIntegrationTests: XCTestCase {
 
             let activity = ConversationActivity(
                 conversationID: "selected", title: "Selected", kind: kind,
-                mode: "voice", installationID: system.currentInstallationID
+                installationID: system.currentInstallationID
             )
             let url = try XCTUnwrap(activity.url)
             await system.open(url)
@@ -330,7 +335,7 @@ final class SystemIntegrationTests: XCTestCase {
         }
         let stale = ConversationActivity(
             conversationID: "wrong", title: "Old server", kind: "chat",
-            mode: "voice", installationID: "another-installation"
+            installationID: "another-installation"
         )
         await system.open(try XCTUnwrap(stale.url))
         XCTAssertNotEqual(navigation.route, .session("wrong"))
@@ -380,122 +385,6 @@ final class SystemIntegrationTests: XCTestCase {
         await first.value
         await next.value
         XCTAssertEqual(pushRequests, ["DELETE", "DELETE", "DELETE", "GET"], "Sign-out must follow the old request and precede activation on the new connection")
-    }
-
-    func testWorkStaysQuietAndFreshCompletionsDismissAutomatically() async throws {
-        let installation = system.currentInstallationID
-        let client = APIClient(baseURL: connection.baseURL, token: "fixture", session: transport)
-        let activities = ConversationActivities()
-        for kind in ["bot", "chat"] {
-            let sessionID = UUID().uuidString
-            var progress = ConversationProgress(
-                id: sessionID, title: "Research", kind: kind, status: "finished",
-                completedAt: Date().addingTimeInterval(-120).ISO8601Format()
-            )
-            activities.reconcile([progress], client: client, installationID: installation, enabled: true)
-            XCTAssertFalse(Activity<ConversationActivity>.activities.contains { $0.attributes.conversationID == sessionID }, "Opening Jaz must not announce old replies")
-            for status in ["working", "waiting", "error"] {
-                progress.status = status
-                activities.reconcile([progress, progress], client: client, installationID: installation, enabled: true)
-                XCTAssertFalse(Activity<ConversationActivity>.activities.contains { $0.attributes.conversationID == sessionID }, "Work, questions and errors must leave Dynamic Island quiet")
-            }
-            progress.status = "finished"
-            activities.reconcile([progress], client: client, installationID: installation, enabled: true)
-            XCTAssertFalse(Activity<ConversationActivity>.activities.contains { $0.attributes.conversationID == sessionID }, "A status change alone is not a new completed reply")
-            progress.completedAt = Date().addingTimeInterval(-1).ISO8601Format()
-            activities.reconcile([progress], client: client, installationID: installation, enabled: true)
-            let activity = try XCTUnwrap(Activity<ConversationActivity>.activities.first { $0.attributes.conversationID == sessionID })
-            XCTAssertEqual(activity.attributes.mode, "completion")
-            XCTAssertEqual(activity.content.state, .init(status: "finished", detail: "Finished"))
-            XCTAssertNil(activity.content.staleDate)
-            XCTAssertNil(activity.pushToken, "Completion notices must not subscribe to ongoing work updates")
-            activities.reconcile([progress], client: client, installationID: installation, enabled: true)
-            XCTAssertEqual(Activity<ConversationActivity>.activities.filter { $0.attributes.conversationID == sessionID }.map(\.id), [activity.id])
-            for _ in 0..<120 where activity.activityState == .active || activity.activityState == .stale {
-                try await Task.sleep(for: .milliseconds(100))
-            }
-            XCTAssertTrue(activity.activityState == .ended || activity.activityState == .dismissed, "Completion must disappear without another server event")
-            activities.reconcile([progress], client: client, installationID: installation, enabled: true)
-            XCTAssertFalse(Activity<ConversationActivity>.activities.contains { $0.attributes.conversationID == sessionID && $0.activityState == .active }, "A dismissed completion must stay dismissed")
-        }
-        await activities.reset().value
-        XCTAssertFalse(requests.contains { $0.httpMethod == "PUT" && $0.url?.path.hasPrefix("/v1/mobile/activities/") == true })
-    }
-
-    func testLegacyWorkActivityIsRemovedAndVoiceIsPreserved() async throws {
-        let installation = system.currentInstallationID
-        let client = APIClient(baseURL: connection.baseURL, token: "fixture", session: transport)
-        let activities = ConversationActivities()
-        let attributes = ConversationActivity(conversationID: UUID().uuidString, title: "Research", kind: "chat", mode: "work", installationID: installation)
-        let content = ActivityContent(state: ConversationActivity.ContentState(status: "working", detail: "Working"), staleDate: Date().addingTimeInterval(-60))
-        let legacy = try Activity.request(attributes: attributes, content: content, pushType: .token)
-        var voiceAttributes = attributes
-        voiceAttributes.mode = "voice"
-        let voice = try Activity.request(attributes: voiceAttributes, content: ActivityContent(state: .init(status: "listening", detail: "Listening"), staleDate: nil), pushType: nil)
-        activities.reconcile([], client: client, installationID: installation, enabled: false)
-        await activities.reset().value
-        for _ in 0..<100 where legacy.activityState == .active || legacy.activityState == .stale {
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        XCTAssertTrue(legacy.activityState == .ended || legacy.activityState == .dismissed)
-        XCTAssertEqual(voice.activityState, .active)
-        XCTAssertTrue(requests.contains { $0.httpMethod == "DELETE" && $0.url?.path == "/v1/mobile/activities/\(legacy.id)" })
-        await voice.end(nil, dismissalPolicy: .immediate)
-        for _ in 0..<100 where voice.activityState == .active || voice.activityState == .stale {
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        XCTAssertTrue(voice.activityState == .ended || voice.activityState == .dismissed)
-
-        let offlineLegacy = try Activity.request(attributes: attributes, content: content, pushType: nil)
-        let restarted = ConversationActivities()
-        await restarted.reset().value
-        for _ in 0..<100 where offlineLegacy.activityState == .active || offlineLegacy.activityState == .stale {
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        XCTAssertTrue(offlineLegacy.activityState == .ended || offlineLegacy.activityState == .dismissed, "Startup must clear old work even before a server connection exists")
-    }
-
-    func testSavedBotAndChatCompletionReachTheActivityThroughRealStores() async throws {
-        let previous = try XCTUnwrap(StubBackendURLProtocol.handler)
-        var botCompletedAt = Date().addingTimeInterval(-120).ISO8601Format()
-        var chatCompletedAt = botCompletedAt
-        StubBackendURLProtocol.handler = { request in
-            if request.url?.path == "/v1/sessions" {
-                let json = """
-                {"sessions":[{"id":"chat","slug":"chat","status":"idle","runtime":"acp","created_at":"2026-10-20T10:00:00Z","updated_at":"2026-10-20T10:00:00Z","last_attention_at":"2026-10-20T10:00:00Z","completed_at":"\(chatCompletedAt)"}]}
-                """
-                return (200, Data(json.utf8))
-            }
-            let (status, data) = try await previous(request)
-            if request.url?.path == "/v1/bots" {
-                var json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
-                var bots = try XCTUnwrap(json["bots"] as? [[String: Any]])
-                bots[0]["completed_at"] = botCompletedAt
-                json["bots"] = bots
-                return (status, try JSONSerialization.data(withJSONObject: json))
-            }
-            return (status, data)
-        }
-        await bots.refresh()
-        await sessions.refreshSessions()
-        system.syncProgress()
-        XCTAssertEqual(Set(system.progress.map(\.id)), ["primary", "chat"])
-        for id in ["primary", "chat"] {
-            if id == "primary" {
-                botCompletedAt = Date().addingTimeInterval(-1).ISO8601Format()
-                await bots.refresh()
-            } else {
-                chatCompletedAt = Date().addingTimeInterval(-1).ISO8601Format()
-                await sessions.refreshSessions()
-            }
-            system.syncProgress()
-            let activity = try XCTUnwrap(Activity<ConversationActivity>.activities.first { $0.attributes.conversationID == id && $0.attributes.mode == "completion" })
-            XCTAssertEqual(activity.attributes.kind, id == "primary" ? "bot" : "chat")
-            XCTAssertEqual(JazDeepLink.parse(try XCTUnwrap(activity.attributes.url)), id == "primary" ? .bot(id: id, voice: false) : .session(id: id, messageSeq: nil, voice: false))
-        }
-        system.notificationsEnabled = false
-        system.reset()
-        await system.activate()
     }
 
     func testNotificationsOpenTheCorrectConversationAndRepliesUseTheRealAPI() async throws {
@@ -553,46 +442,12 @@ final class SystemIntegrationTests: XCTestCase {
         XCTAssertEqual(preferences.draft(for: "conversation"), "Original draft\n\nUnsent reply")
     }
 
-    func testNativeLiveActivitySwitchUpdatesTheSavedPreference() async throws {
-        system.notificationsEnabled = false
-        let controller = UIHostingController(rootView: SystemSettingsView().environment(system).preferredColorScheme(.dark))
-        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        let window = UIWindow(windowScene: scene)
-        window.frame = CGRect(x: 0, y: 0, width: 402, height: 874)
-        window.rootViewController = controller
-        window.makeKeyAndVisible()
-        defer { window.isHidden = true }
-        var switches: [UISwitch] = []
-        for _ in 0..<40 where switches.count < 2 {
-            try await Task.sleep(for: .milliseconds(50))
-            switches = descendants(controller.view).compactMap { $0 as? UISwitch }
-        }
-        XCTAssertEqual(switches.count, 2)
-        let enabledSwitches = switches.filter(\.isOn)
-        XCTAssertEqual(enabledSwitches.count, 1, "Notifications are off and Live Activities are on in this fixture")
-        let progressSwitch = try XCTUnwrap(enabledSwitches.first)
-        XCTAssertTrue(progressSwitch.isOn)
-        progressSwitch.setOn(false, animated: false)
-        progressSwitch.sendActions(for: .valueChanged)
-        for _ in 0..<20 where system.progressEnabled {
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        XCTAssertFalse(system.progressEnabled)
-        if let output = ProcessInfo.processInfo.environment["JAZ_SYSTEM_SCREENSHOT"] {
-            let renderer = UIGraphicsImageRenderer(bounds: window.bounds)
-            let snapshot = renderer.image { _ in
-                window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
-            }
-            try XCTUnwrap(snapshot.pngData()).write(to: URL(fileURLWithPath: output))
-        }
-    }
-
     func testSwitchesStaySystemGreenUnderTheAppTint() async throws {
         system.notificationsEnabled = false
         let repository = try XCTUnwrap(connection.repository as? RemoteSessionRepository)
         let voice = repository.makeLiveVoiceSession(sessionID: "primary")
         defer { voice.dispose() }
-        let settings = try await switches(in: SystemSettingsView().environment(system), count: 2)
+        let settings = try await switches(in: SystemSettingsView().environment(system), count: 1)
         let voiceSettings = try await switches(in: LiveVoiceSettingsView(voice: voice), count: 1)
         let dark = UITraitCollection(userInterfaceStyle: .dark)
         let channels = { (color: UIColor) in
@@ -615,10 +470,6 @@ final class SystemIntegrationTests: XCTestCase {
         }
         XCTAssertTrue(shown, "The view shows \(count) switches")
         return switches
-    }
-
-    private func descendants(_ root: UIView) -> [UIView] {
-        [root] + root.subviews.flatMap(descendants)
     }
 
     private func makeNotification(kind: String = "chat", requestID: String? = nil, reply: String? = nil) throws -> ConversationNotification {

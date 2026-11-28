@@ -74,7 +74,7 @@ Review findings resolved: remove unused progress detail state with the ongoing-t
 
 | Before | After |
 | --- | --- |
-| Start Dictation opened Jaz on a sheet and recorded there | It records in the background; Jaz opens only on the first run, to ask for the microphone, or when Live Activities are off |
+| Start Dictation opened Jaz on a sheet and recorded there | It records in the background; Jaz opens only on the first run, to ask for the microphone, or when iOS refuses the background start |
 | Recording ended when Jaz left the screen | `BotDictationStore` owns the recording, so it continues across the Dynamic Island and the bot's chat |
 | Cancel, meter and finish in a sheet | Stop keeps the words as the bot's draft; Send sends them; the expanded island and Lock Screen offer the same two actions |
 
@@ -97,3 +97,28 @@ The Simulator has no on-device speech model (`SpeechTranscriber.isAvailable` is 
 
 `AppShortcutsMetadataTests` reads the built app's `Metadata.appintents` and fails if the widget extension declares shortcuts again or Start Dictation loses either system protocol. The Simulator keeps what it registered in `linkd.metadatastore.sqlite3` under the device's system data containers; its `appShortcuts` table shows one row per shortcut and the bundle each came from.
 
+## Live Sessions Only in the Dynamic Island — 2026-11-28
+
+- [x] Only a dictation and a voice call have a Live Activity. Finished, failed and waiting work is announced by notifications alone; the completion activity, its Settings switch and `ConversationActivities` are removed.
+- [x] Dictation and voice share one row on the Dynamic Island and the Lock Screen: the bot's face, a muted timer or state over the bold name, and round controls.
+- [x] Start Dictation claims the microphone before it prepares speech, and does not ask whether Live Activities are on before requesting one.
+- [x] A background start that fails names the step and the system's error and code, in Jaz after it opens or in Shortcuts when it cannot.
+- [ ] Physical iPhone acceptance: Start Dictation stays in the island; if it opens Jaz, the alert's step and code say why.
+- [ ] Physical iPhone acceptance: a state as long as "Connecting" clears the camera housing in the expanded island.
+- [ ] Decision: Talk to Jaz in the background needs a native voice transport (below).
+- [ ] Decision: a Cloud workspace or a server without Apple push now announces no completion at all.
+
+| Before | After |
+| --- | --- |
+| Finished work took the island for ten seconds while Jaz was open | Nothing; the server's push notification is the only completion alert |
+| Voice showed a waveform and a text state | The bot's face, the call's running time, and Mute and End; the compact island shows the time, or a struck microphone when muted |
+| A background dictation failure opened Jaz without a reason | The reason is shown: "The microphone could not open: … (NSOSStatusErrorDomain 561015905 '!pla')" |
+| The Live Activity's failure was dropped, so the microphone was refused later | It is the reported failure |
+
+`ActivityViews.swift` holds the shared parts; `activityIsland` lays out the expanded island for both widgets. iOS offers an expanded island's leading region only the width beside the camera housing, so the face and lines take a set width (`ActivityMetrics.islandLines`) and the row drops `islandDrop` points so a state runs under the housing. The Simulator draws no housing, so that clearance needs a device.
+
+Each face is drawn by the app into the group container's caches (`ActivityAvatar`) and named by its content, so one face is one file. Chats have no face and show a glyph.
+
+Talk to Jaz still opens the app. Live voice captures through WebRTC in a `WKWebView`, and WebKit holds `getUserMedia` until its page is visible, so the microphone cannot open while Jaz is in the background. A call started in Jaz continues in the background with the same activity. Starting one in the background needs a native WebRTC or audio transport in place of the web view.
+
+The Simulator cannot be locked without its window, so the Lock Screen card is checked as the banner an iPhone without a Dynamic Island shows for the same view. Evidence is ignored under `runs/island-background/`.

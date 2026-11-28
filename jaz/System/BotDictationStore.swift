@@ -67,12 +67,6 @@ final class BotDictationStore {
         }
     }
 
-    /// Recording outside Jaz needs a microphone already allowed and a Live
-    /// Activity; without either, a shortcut opens the app first.
-    private var needsForeground: Bool {
-        microphoneUndecided() || !activity.isEnabled
-    }
-
     /// Whether this chat's composer shows the recording.
     func records(inChat sessionID: String) -> Bool {
         guard let destination = recording?.destination else { return false }
@@ -80,17 +74,23 @@ final class BotDictationStore {
     }
 
     /// Opens the microphone and returns once it listens, or throws why it cannot.
-    /// A shortcut passes `foreground`, which opens Jaz: when iOS refuses the
-    /// microphone outside the app, the recording starts again inside it.
+    /// A shortcut passes `foreground`, which opens Jaz. It is used only when the
+    /// recording cannot start outside the app: to ask for the microphone the
+    /// first time, or after iOS refused, and then Jaz says what iOS refused.
     func start(_ destination: ShortcutBotDestination, foreground: () async throws -> Void = {}) async throws {
-        if needsForeground {
+        if microphoneUndecided() {
             try await foreground()
         }
         do {
             try await record(destination)
-        } catch ShortcutBotError.dictationFailed where !appActive() {
-            try await foreground()
+        } catch let ShortcutBotError.dictationFailed(refusal) where !appActive() {
+            do {
+                try await foreground()
+            } catch {
+                throw ShortcutBotError.dictationFailed(refusal)
+            }
             try await record(destination)
+            error = "Jaz opened because the recording could not start in the background. \(refusal)"
         }
     }
 
@@ -99,10 +99,17 @@ final class BotDictationStore {
         guard recording == nil, !listeners.isIdleTimerDisabled else {
             throw ShortcutBotError.dictationAlreadyOpen
         }
+        do {
+            try activity.start(botName: destination.name, avatars: connection.shortcutBotAvatars(for: destination))
+        } catch where !appActive() {
+            // iOS records outside Jaz only behind a Live Activity.
+            throw ShortcutBotError.dictationFailed("The Live Activity could not start: \(SystemErrorText.describing(error))")
+        } catch {
+            // In Jaz the recording shows in the chat and needs no activity.
+        }
         recording = Recording(destination: destination)
         error = nil
         reveal()
-        activity.start(botName: destination.name, avatar: connection.shortcutBotImage(for: destination))
         recorder.start { [weak self] transcript in
             self?.transcribed(transcript)
         }

@@ -13,7 +13,6 @@ final class SystemIntegrationStore {
     private let preferences: AppPreferences
     private let defaults: UserDefaults
     private let replyOutbox: NotificationReplyOutbox
-    private let activities = ConversationActivities()
     private var generation = UUID()
     private var activationTask: Task<Void, Never>?
     private var actionID = UUID()
@@ -34,9 +33,6 @@ final class SystemIntegrationStore {
     var notificationsEnabled: Bool {
         didSet { defaults.set(notificationsEnabled, forKey: "jaz.notificationsEnabled") }
     }
-    var progressEnabled: Bool {
-        didSet { defaults.set(progressEnabled, forKey: "jaz.progressEnabled") }
-    }
 
     static var environment: String {
         Bundle.main.object(forInfoDictionaryKey: "JazAPNSEnvironment") as? String ?? "development"
@@ -51,7 +47,6 @@ final class SystemIntegrationStore {
         self.defaults = defaults
         replyOutbox = NotificationReplyOutbox(defaults: defaults)
         notificationsEnabled = defaults.object(forKey: "jaz.notificationsEnabled") as? Bool ?? true
-        progressEnabled = defaults.object(forKey: "jaz.progressEnabled") as? Bool ?? true
         SystemAppDelegate.receiveToken = { [weak self] _ in
             Task {
                 await self?.activate()
@@ -154,36 +149,27 @@ final class SystemIntegrationStore {
         }
     }
 
-    func syncProgress() {
+    /// The bots and chats Shortcuts can open; nil while no server is connected.
+    var conversations: [ConversationEntity]? {
         let baseURL = connection.baseURL
         guard !baseURL.isEmpty, connection.repository != nil else {
-            return
+            return nil
         }
         let installation = installationID(forBaseURL: baseURL)
-        let catalog = bots.bots.filter { !$0.isGroup }.map {
+        return bots.bots.filter { !$0.isGroup }.map {
             ConversationEntity(conversationID: $0.id, title: $0.name, kind: "bot", installationID: installation)
         } + chatSessions.filter { $0.archived != true }.map {
             ConversationEntity(conversationID: $0.id, title: $0.title ?? $0.slug, kind: "chat", installationID: installation)
         }
-        SystemActionStore.conversations = catalog
-        JazShortcuts.updateAppShortcutParameters()
-        activities.reconcile(progress, client: pushClient, installationID: installation, enabled: progressEnabled)
     }
 
-    var progress: [ConversationProgress] {
-        bots.bots.map {
-            ConversationProgress(
-                id: $0.id, title: $0.name, kind: "bot",
-                status: $0.waiting == true ? "waiting" : $0.isWorking ? "working" : $0.status == "error" ? "error" : "finished",
-                completedAt: $0.completedAt
-            )
-        } + chatSessions.map {
-            ConversationProgress(
-                id: $0.id, title: $0.title ?? $0.slug, kind: "chat",
-                status: $0.status == "running" ? "working" : $0.status == "interrupted" ? "waiting" : $0.status == "error" ? "error" : "finished",
-                completedAt: $0.completedAt
-            )
+    /// Saves them for Shortcuts; a disconnected app keeps the last list.
+    func syncConversations() {
+        guard let conversations else {
+            return
         }
+        SystemActionStore.conversations = conversations
+        JazShortcuts.updateAppShortcutParameters()
     }
 
     private var chatSessions: [JazSession] {
@@ -276,11 +262,9 @@ final class SystemIntegrationStore {
         actionID = UUID()
         let previousClient = pushClient
         let previous = activationTask
-        let ending = activities.reset()
         activationTask = Task {
             await previous?.value
             try? await previousClient?.send("/v1/mobile/push", method: "DELETE", body: Optional<String>.none)
-            await ending.value
         }
         SystemActionStore.conversations = []
         _ = SystemActionStore.takeRequest()

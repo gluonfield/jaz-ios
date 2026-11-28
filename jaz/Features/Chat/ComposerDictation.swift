@@ -10,6 +10,12 @@ private struct ComposerDictationError: LocalizedError {
     init(_ message: String) {
         errorDescription = message
     }
+
+    /// Names the step that failed and keeps the system's own error with its
+    /// code, since that code is the only account iOS gives of a refusal.
+    init(_ step: String, _ error: any Error) {
+        errorDescription = "\(step) \(SystemErrorText.describing(error))"
+    }
 }
 
 struct ComposerDictationFragment: Sendable, Equatable {
@@ -422,10 +428,28 @@ private final class SpeechComposerDictationEngine: ComposerDictationEngine {
         guard await AVAudioApplication.requestRecordPermission() else {
             throw ComposerDictationError("Allow microphone access for Jaz in Settings.")
         }
+        try Task.checkCancellation()
+        // The microphone is claimed before the speech model is set up: outside
+        // Jaz, iOS gives it only to the shortcut that asked, and only while that
+        // shortcut runs. Nothing suspends between the check above and the
+        // claim, so a cancel finds it either unclaimed or held for `stopCapture`.
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.record, mode: .default)
+            try session.setActive(true)
+        } catch {
+            throw ComposerDictationError("The microphone could not open:", error)
+        }
+        audioSessionActive = true
         let transcriber = SpeechTranscriber(locale: locale, preset: .transcription)
-        if let installation = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
-            onPhaseChange(.downloading)
-            try await installation.downloadAndInstall()
+        do {
+            if let installation = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
+                onPhaseChange(.downloading)
+                try await installation.downloadAndInstall()
+            }
+        } catch {
+            stopCapture()
+            throw ComposerDictationError("The speech model could not be prepared:", error)
         }
         try Task.checkCancellation()
         let analyzer = SpeechAnalyzer(modules: [transcriber])
@@ -462,15 +486,15 @@ private final class SpeechComposerDictationEngine: ComposerDictationEngine {
             throw ComposerDictationError("No usable microphone was found.")
         }
         let (stream, continuation) = AsyncStream<AnalyzerInput>.makeStream()
-        try await analyzer.prepareToAnalyze(in: format)
-        try await analyzer.start(inputSequence: stream)
+        do {
+            try await analyzer.prepareToAnalyze(in: format)
+            try await analyzer.start(inputSequence: stream)
+        } catch {
+            throw ComposerDictationError("Speech recognition could not start:", error)
+        }
         try Task.checkCancellation()
         // Nothing below suspends, so a cancel finds capture either untouched or running.
         input = continuation
-        let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.record, mode: .default)
-        try session.setActive(true)
-        audioSessionActive = true
         let engine = AVAudioEngine()
         let node = engine.inputNode
         let source = node.outputFormat(forBus: 0)
@@ -496,7 +520,11 @@ private final class SpeechComposerDictationEngine: ComposerDictationEngine {
         node.installTap(onBus: 0, bufferSize: 4096, format: source, block: tap)
         self.engine = engine
         engine.prepare()
-        try engine.start()
+        do {
+            try engine.start()
+        } catch {
+            throw ComposerDictationError("The microphone could not record:", error)
+        }
         configurationObserver = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange,
             object: engine,

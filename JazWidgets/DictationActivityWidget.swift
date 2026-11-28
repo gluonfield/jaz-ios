@@ -1,109 +1,70 @@
 import ActivityKit
 import AppIntents
 import SwiftUI
-import UIKit
 import WidgetKit
 
-/// A dictation recording outside Jaz: the bot's face on the left and the
-/// running time on the right. Tapping it opens the bot's chat.
+/// A dictation recording outside Jaz: the bot's face, the running time over
+/// its name, and Stop and Send. Tapping it opens the bot's chat.
 struct JazDictationActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: DictationActivity.self) { context in
-            VStack(spacing: 12) {
-                HStack(spacing: 12) {
-                    face(context, size: 36)
-                    Text(context.attributes.botName)
-                        .font(.headline)
-                        .lineLimit(1)
-                    Spacer(minLength: 0)
-                    time(context)
-                        .font(.title3.weight(.semibold))
-                }
+            HStack(spacing: 12) {
+                face(context, size: ActivityMetrics.row)
+                lines(context)
                 controls
             }
-            .padding(16)
-            .activityBackgroundTint(.black)
-            .activitySystemActionForegroundColor(.white)
-            .foregroundStyle(.white)
+            .activityCard()
             .widgetURL(DictationActivity.url)
         } dynamicIsland: { context in
             DynamicIsland {
-                DynamicIslandExpandedRegion(.leading) {
-                    face(context, size: 36)
-                }
-                DynamicIslandExpandedRegion(.center) {
-                    Text(context.attributes.botName)
-                        .font(.headline)
-                        .lineLimit(1)
-                }
-                DynamicIslandExpandedRegion(.trailing) {
-                    time(context)
-                        .font(.title3.weight(.semibold))
-                }
-                DynamicIslandExpandedRegion(.bottom) {
-                    controls
-                }
+                activityIsland(
+                    face: face(context, size: ActivityMetrics.row),
+                    lines: lines(context),
+                    trailing: controls
+                )
             } compactLeading: {
-                face(context, size: 22)
+                face(context, size: ActivityMetrics.compactFace)
             } compactTrailing: {
-                time(context)
-                    .font(.body.weight(.semibold))
+                if let startedAt = context.state.startedAt {
+                    ActivityTimer(since: startedAt, alignment: .trailing)
+                        .font(.body.weight(.semibold))
+                } else {
+                    ProgressView()
+                        .tint(.white)
+                }
             } minimal: {
-                face(context, size: 22)
+                face(context, size: ActivityMetrics.compactFace)
             }
             .keylineTint(.white)
             .widgetURL(DictationActivity.url)
         }
     }
 
-    @ViewBuilder
-    private func face(_ context: ActivityViewContext<DictationActivity>, size: CGFloat) -> some View {
-        if let avatar = context.attributes.avatar,
-           let file = DictationActivity.avatars?.appending(path: avatar),
-           let image = UIImage(contentsOfFile: file.path) {
-            Image(uiImage: image)
-                .resizable()
-                .interpolation(.high)
-                .frame(width: size, height: size)
-        } else {
-            Image(systemName: "mic.fill")
-                .frame(width: size, height: size)
+    private func lines(_ context: ActivityViewContext<DictationActivity>) -> some View {
+        ActivityLines(name: context.attributes.botName) {
+            if let startedAt = context.state.startedAt {
+                ActivityTimer(since: startedAt)
+            } else {
+                Text("Starting")
+            }
         }
     }
 
-    @ViewBuilder
-    private func time(_ context: ActivityViewContext<DictationActivity>) -> some View {
-        if let startedAt = context.state.startedAt {
-            // A timer takes all the width it is offered; hold it to its digits.
-            Text("00:00")
-                .hidden()
-                .overlay(alignment: .trailing) {
-                    Text(timerInterval: startedAt...Date.distantFuture, countsDown: false)
-                        .multilineTextAlignment(.trailing)
-                }
-                .monospacedDigit()
-        } else {
-            ProgressView()
-                .tint(.white)
-        }
+    private func face(_ context: ActivityViewContext<DictationActivity>, size: CGFloat) -> some View {
+        ActivityFace(avatar: context.attributes.avatar, glyph: "mic.fill", size: size)
     }
 
     private var controls: some View {
         HStack(spacing: 10) {
             Button(intent: ControlDictationIntent(.stop)) {
-                Label("Stop", systemImage: "stop.fill")
-                    .frame(maxWidth: .infinity)
+                ActivityRound(symbol: "xmark")
             }
-            .tint(.white.opacity(0.25))
+            .accessibilityLabel("Stop and keep as a draft")
             Button(intent: ControlDictationIntent(.send)) {
-                Label("Send", systemImage: "arrow.up")
-                    .frame(maxWidth: .infinity)
+                ActivityRound(symbol: "arrow.up", fill: .blue)
             }
-            .tint(.white)
-            .foregroundStyle(.black)
+            .accessibilityLabel("Send")
         }
-        .fontWeight(.semibold)
-        .buttonStyle(.borderedProminent)
-        .buttonBorderShape(.capsule)
+        .buttonStyle(.plain)
     }
 }

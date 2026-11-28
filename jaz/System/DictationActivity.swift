@@ -10,17 +10,12 @@ nonisolated struct DictationActivity: ActivityAttributes {
     }
 
     var botName: String
-    /// The bot's face: a file the app draws into the shared container.
+    /// The bot's face, as `ActivityAvatar` names it.
     var avatar: String?
 
     /// Opens the chat that is recording.
     static var url: URL? {
         URL(string: "jaz://dictation")
-    }
-
-    static var avatars: URL? {
-        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: SystemActionStore.suite)?
-            .appending(path: "Library/Caches/dictation", directoryHint: .isDirectory)
     }
 }
 

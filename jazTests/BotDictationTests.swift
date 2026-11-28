@@ -103,7 +103,7 @@ final class BotDictationTests: XCTestCase {
         let activity = try XCTUnwrap(Activity<DictationActivity>.activities.first { $0.activityState == .active })
         XCTAssertEqual(activity.attributes.botName, "Primary fixture")
         let avatar = try XCTUnwrap(activity.attributes.avatar)
-        let file = try XCTUnwrap(DictationActivity.avatars).appending(path: avatar)
+        let file = try XCTUnwrap(ActivityAvatar.file(avatar))
         XCTAssertNotNil(UIImage(contentsOfFile: file.path), "The island draws the bot's face from the shared container")
         try await waitUntil { activity.content.state.startedAt != nil }
 
@@ -239,7 +239,44 @@ final class BotDictationTests: XCTestCase {
         XCTAssertEqual(engines.count, 2)
         XCTAssertEqual(store.recorder.phase, .recording)
         XCTAssertTrue(store.records(inChat: "primary"))
-        XCTAssertNil(store.error)
+        XCTAssertEqual(
+            store.error,
+            "Jaz opened because the recording could not start in the background. Session activation failed",
+            "Jaz says what iOS refused"
+        )
+    }
+
+    func testAMicrophoneRefusedOutsideJazReportsTheRefusalWhenJazCannotOpen() async throws {
+        appActive = false
+        let refused = StubDictationEngine()
+        refused.startCaptureError = StubError("Session activation failed")
+        nextEngine = refused
+        let destination = try await services.connection.resolveShortcutBot(nil)
+
+        do {
+            try await store.start(destination) {
+                throw CancellationError()
+            }
+            XCTFail("The shortcut must report why it cannot record")
+        } catch {
+            XCTAssertEqual(error as? ShortcutBotError, .dictationFailed("Session activation failed"))
+        }
+        XCTAssertEqual(engines.count, 1)
+        XCTAssertNil(store.recording)
+    }
+
+    func testASystemRefusalIsReportedWithItsCode() {
+        let refusal = NSError(
+            domain: NSOSStatusErrorDomain,
+            code: 561_015_905,
+            userInfo: [NSLocalizedDescriptionKey: "Session activation failed"]
+        )
+        XCTAssertEqual(
+            SystemErrorText.describing(refusal),
+            "Session activation failed (NSOSStatusErrorDomain 561015905 '!pla')"
+        )
+        let other = NSError(domain: "com.apple.ActivityKit", code: 7, userInfo: [NSLocalizedDescriptionKey: "Not allowed"])
+        XCTAssertEqual(SystemErrorText.describing(other), "Not allowed (com.apple.ActivityKit 7)")
     }
 
     func testAMicrophoneRefusedInsideJazFailsWithoutOpeningItAgain() async throws {

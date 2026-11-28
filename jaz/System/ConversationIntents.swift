@@ -2,7 +2,7 @@ import ActivityKit
 import AppIntents
 import Foundation
 
-nonisolated struct ConversationEntity: AppEntity, Codable {
+nonisolated struct ConversationEntity: AppEntity, Codable, Equatable {
     static let typeDisplayRepresentation = TypeDisplayRepresentation(name: "Conversation")
     static let defaultQuery = ConversationQuery()
 
@@ -138,9 +138,7 @@ struct ControlJazVoiceIntent: LiveActivityIntent {
     func perform() async throws -> some IntentResult {
         if let handler = Self.handlers[activityID] {
             handler(command)
-        } else if let orphan = Activity<ConversationActivity>.activities.first(where: {
-            $0.id == activityID && $0.attributes.mode == "voice"
-        }) {
+        } else if let orphan = Activity<ConversationActivity>.activities.first(where: { $0.id == activityID }) {
             await orphan.end(nil, dismissalPolicy: .immediate)
         }
         return .result()

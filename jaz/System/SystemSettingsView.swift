@@ -35,15 +35,6 @@ struct SystemSettingsView: View {
                     }
                 }
                 Section {
-                    Toggle("Live Activities", isOn: $system.progressEnabled)
-                        .accessibilityIdentifier("system-live-activities")
-                        .onChange(of: system.progressEnabled) { _, _ in
-                            system.syncProgress()
-                        }
-                } footer: {
-                    Text("Briefly show completed work in bots and chats.")
-                }
-                Section {
                     VStack(alignment: .leading, spacing: 6) {
                         Label("Live Voice", systemImage: "waveform")
                         Text("Choose Talk to Jaz to start live voice with your primary bot. Jaz opens its chat when live voice is unavailable.")
@@ -52,7 +43,7 @@ struct SystemSettingsView: View {
                     }
                     VStack(alignment: .leading, spacing: 6) {
                         Label("Dictate and Send", systemImage: "mic")
-                        Text("Use Start Dictation to record and review a message in Jaz. To stay in your current app, use Dictate Text followed by Send Message to Jaz. Choose a bot, choose Ask Each Time, or leave Bot blank to use your primary bot.")
+                        Text("Use Start Dictation to record a message for a bot without opening Jaz. Stop keeps it as a draft and Send sends it. Choose a bot, choose Ask Each Time, or leave Bot blank to use your primary bot.")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }

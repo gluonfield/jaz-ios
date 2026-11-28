@@ -32,8 +32,8 @@ struct jazApp: App {
                     await services.system.openPendingAction()
                     await services.system.activate()
                 }
-                .task(id: services.system.progress) {
-                    services.system.syncProgress()
+                .task(id: services.system.conversations) {
+                    services.system.syncConversations()
                 }
                 .onChange(of: scenePhase) { _, phase in
                     SystemVisibility.conversationID = phase == .active ? visibleConversationID : nil
@@ -41,7 +41,7 @@ struct jazApp: App {
                         Task {
                             await services.system.openPendingAction()
                             await services.system.activate()
-                            services.system.syncProgress()
+                            services.system.syncConversations()
                         }
                     }
                 }

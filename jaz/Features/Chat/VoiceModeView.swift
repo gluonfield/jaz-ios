@@ -172,6 +172,7 @@ struct VoiceModeView: View {
         let conversation = detail?.session
         voice.activity.title = bot?.name ?? conversation?.title ?? conversation?.slug ?? "Jaz"
         voice.activity.kind = bot == nil ? "chat" : "bot"
+        voice.activity.avatars = bot.map { [$0.avatar] } ?? []
         voice.activity.installationID = system.currentInstallationID
         let cachedHistory = (isPrimaryShortcut ? nil : detail).map { detail in
             bot == nil

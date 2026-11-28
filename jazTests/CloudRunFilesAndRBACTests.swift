@@ -352,7 +352,7 @@ final class CloudRunFilesAndRBACTests: XCTestCase {
         )
 
         await system.activate()
-        system.syncProgress()
+        system.syncConversations()
         system.reset()
         try? await Task.sleep(for: .milliseconds(50))
 
