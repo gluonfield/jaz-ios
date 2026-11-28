@@ -592,27 +592,29 @@ final class SystemIntegrationTests: XCTestCase {
         let repository = try XCTUnwrap(connection.repository as? RemoteSessionRepository)
         let voice = repository.makeLiveVoiceSession(sessionID: "primary")
         defer { voice.dispose() }
-        let size = CGSize(width: 402, height: 874)
-        // The tint `jazApp` gives every view.
-        let settings = try showInWindow(SystemSettingsView().environment(system).tint(JazTheme.primary), size: size).window
-        defer { settings.isHidden = true }
-        let voiceSettings = try showInWindow(LiveVoiceSettingsView(voice: voice).tint(JazTheme.primary), size: size).window
-        defer { voiceSettings.isHidden = true }
-        var switches: [UISwitch] = []
-        let shown = await layoutSettles(settings) {
-            switches = settings.descendants(of: UISwitch.self) + voiceSettings.descendants(of: UISwitch.self)
-            return switches.count == 3
-        }
-        XCTAssertTrue(shown, "Notifications, Live Activities and Speaker are the app's switches")
+        let settings = try await switches(in: SystemSettingsView().environment(system), count: 2)
+        let voiceSettings = try await switches(in: LiveVoiceSettingsView(voice: voice), count: 1)
         let dark = UITraitCollection(userInterfaceStyle: .dark)
-        let green = try XCTUnwrap(UIColor.systemGreen.resolvedColor(with: dark).cgColor.components)
-        for control in switches {
-            let fill = try XCTUnwrap(control.onTintColor?.resolvedColor(with: dark).cgColor.components)
-            XCTAssertEqual(fill.count, green.count)
-            for (component, expected) in zip(fill, green) {
-                XCTAssertEqual(component, expected, accuracy: 0.001)
-            }
+        let channels = { (color: UIColor) in
+            color.resolvedColor(with: dark).cgColor.components?.map { ($0 * 255).rounded() }
         }
+        let green = try XCTUnwrap(channels(.systemGreen))
+        for control in settings + voiceSettings {
+            XCTAssertEqual(control.onTintColor.flatMap(channels), green)
+        }
+    }
+
+    /// The switches a view shows under the tint `jazApp` gives every view.
+    private func switches(in view: some View, count: Int) async throws -> [UISwitch] {
+        let window = try showInWindow(view.tint(JazTheme.primary), size: CGSize(width: 402, height: 874)).window
+        defer { window.isHidden = true }
+        var switches: [UISwitch] = []
+        let shown = await layoutSettles(window) {
+            switches = window.descendants(of: UISwitch.self)
+            return switches.count == count
+        }
+        XCTAssertTrue(shown, "The view shows \(count) switches")
+        return switches
     }
 
     private func descendants(_ root: UIView) -> [UIView] {
