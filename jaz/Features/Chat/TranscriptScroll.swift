@@ -193,7 +193,7 @@ struct TranscriptScrollContainer<Content: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var phase: ScrollPhase = .idle
     @State private var atBottom = true
-    @State private var surface = TranscriptScrollSurface()
+    @State private var settleGlide = TranscriptSettleGlide()
     @State private var settledLeadingID: String?
 
     init(
@@ -219,21 +219,10 @@ struct TranscriptScrollContainer<Content: View>: View {
     var body: some View {
         ScrollView {
             content
-                .background(TranscriptAppearance(
-                    surface: surface,
-                    appearing: {
-                        if sizeChangeAnchor == .bottom {
-                            position.scrollTo(edge: .bottom)
-                        }
-                    },
-                    appeared: {
-                        // The navigation transition can reapply an offset from
-                        // before the final safe area reached the scroll view.
-                        if sizeChangeAnchor == .bottom, phase == .idle {
-                            surface.pinToBottom()
-                        }
-                    }
-                ))
+                .background(TranscriptAppearance(glide: settleGlide) {
+                    guard sizeChangeAnchor == .bottom, phase == .idle else { return }
+                    position.scrollTo(edge: .bottom)
+                })
         }
         // The transcript scrolls on behind the composer dock below it, so it
         // shows around and through the dock instead of ending at a blank strip.
@@ -303,7 +292,7 @@ struct TranscriptScrollContainer<Content: View>: View {
     /// its previous place for that frame, then let it glide into position.
     private func settle(_ shift: CGFloat?) {
         guard let shift, !reduceMotion else { return }
-        surface.glide(from: shift)
+        settleGlide.start(from: shift)
     }
 }
 
@@ -340,30 +329,18 @@ struct TranscriptScrollToBottomButton: View {
 /// Glides the transcript into place on the render server. A streamed answer
 /// grows several times a second; offsetting the content in SwiftUI moved
 /// every text view in the transcript on every frame of each glide.
-private final class TranscriptScrollSurface {
+private final class TranscriptSettleGlide {
     /// A view inside the transcript's scroll view.
     fileprivate weak var anchor: UIView?
 
-    private var scrollView: UIScrollView? {
+    /// Draws the content `shift` points lower than it now sits and lets it
+    /// rise into place. Glides still under way carry on beneath a new one.
+    func start(from shift: CGFloat) {
         var ancestor = anchor?.superview
         while let view = ancestor, !(view is UIScrollView) {
             ancestor = view.superview
         }
-        return ancestor as? UIScrollView
-    }
-
-    func pinToBottom() {
-        guard let scrollView else { return }
-        let insets = scrollView.adjustedContentInset
-        let bottom = max(-insets.top, scrollView.contentSize.height + insets.bottom - scrollView.bounds.height)
-        guard abs(scrollView.contentOffset.y - bottom) > transcriptBottomEdgeTolerance else { return }
-        scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: bottom), animated: false)
-    }
-
-    /// Draws the content `shift` points lower than it now sits and lets it
-    /// rise into place. Glides still under way carry on beneath a new one.
-    func glide(from shift: CGFloat) {
-        guard let scrollView else { return }
+        guard let scrollView = ancestor else { return }
         let glide = CASpringAnimation(perceptualDuration: settleDuration, bounce: settleBounce)
         glide.keyPath = "bounds.origin.y"
         glide.isAdditive = true
@@ -376,27 +353,23 @@ private final class TranscriptScrollSurface {
 
 /// Reports the first presentation and locates the native scroll view.
 private struct TranscriptAppearance: UIViewControllerRepresentable {
-    let surface: TranscriptScrollSurface
-    let appearing: () -> Void
-    let appeared: () -> Void
+    let glide: TranscriptSettleGlide
+    let positionForOpening: () -> Void
 
     func makeUIViewController(context: Context) -> Controller {
         let controller = Controller()
         controller.view.isUserInteractionEnabled = false
-        surface.anchor = controller.view
-        controller.appearing = appearing
-        controller.appeared = appeared
+        glide.anchor = controller.view
+        controller.positionForOpening = positionForOpening
         return controller
     }
 
     func updateUIViewController(_ controller: Controller, context: Context) {
-        controller.appearing = appearing
-        controller.appeared = appeared
+        controller.positionForOpening = positionForOpening
     }
 
     final class Controller: UIViewController {
-        var appearing: () -> Void = {}
-        var appeared: () -> Void = {}
+        var positionForOpening: () -> Void = {}
         private var hasPresented = false
 
         // The safe area is available during this callback, before the push
@@ -404,14 +377,16 @@ private struct TranscriptAppearance: UIViewControllerRepresentable {
         override func viewIsAppearing(_ animated: Bool) {
             super.viewIsAppearing(animated)
             guard !hasPresented else { return }
-            appearing()
+            positionForOpening()
         }
 
+        // SwiftUI can replay an offset from before the navigation insets
+        // arrived. Reassert the bottom after the transition settles.
         override func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
             guard !hasPresented else { return }
             hasPresented = true
-            appeared()
+            positionForOpening()
         }
     }
 }
