@@ -30,6 +30,7 @@ struct AppLibraryView: View {
 
     var body: some View {
         content
+            .jazTopEdgeFade()
             .safeAreaBar(edge: .top, spacing: 0) {
                 Picker("Section", selection: $tab) {
                     ForEach(AppLibraryTab.allCases, id: \.self) { tab in

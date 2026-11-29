@@ -12,6 +12,7 @@ struct FeedView: View {
 
     var body: some View {
         content
+            .jazTopEdgeFade()
             .background(JazTheme.bg.ignoresSafeArea())
             .navigationTitle("Feed")
             .navigationBarTitleDisplayMode(.inline)

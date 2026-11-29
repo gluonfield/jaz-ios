@@ -19,6 +19,7 @@ struct BotsView: View {
 
     var body: some View {
         content
+            .jazTopEdgeFade()
             .background(JazTheme.bg.ignoresSafeArea())
             .navigationTitle("Bots")
             .navigationBarTitleDisplayMode(.inline)

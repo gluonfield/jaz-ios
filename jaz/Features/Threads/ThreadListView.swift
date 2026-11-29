@@ -40,6 +40,7 @@ struct ThreadListView: View {
                 await apps.refresh()
                 await plugins.refresh()
             }
+            .jazTopEdgeFade()
             .background(JazTheme.bg.ignoresSafeArea())
             .navigationTitle("Chats")
             .navigationBarTitleDisplayMode(.inline)
@@ -307,57 +308,27 @@ struct AllThreadsView: View {
     @Environment(ConnectionStore.self) private var connection
     @Environment(SessionStore.self) private var sessionStore
     @Environment(NavigationStore.self) private var navigation
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     var body: some View {
         content
-            .jazScrollEdgeFade(top: 92)
+            .jazTopEdgeFade()
             .background(JazTheme.bg.ignoresSafeArea())
-            .safeAreaBar(edge: .top, spacing: 0) {
-                header
-            }
-    }
-
-    private var header: some View {
-        HStack(spacing: 10) {
-            if horizontalSizeClass == .compact {
-                Button {
-                    navigation.route = nil
-                } label: {
-                    CircularChromeButton(systemImage: "chevron.left")
+            .navigationTitle("All threads")
+            .navigationSubtitle(countLabel)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                if connection.canWriteWorkspace {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            navigation.showNewChat()
+                        } label: {
+                            Image(systemName: "plus")
+                        }
+                        .accessibilityLabel("Start new chat")
+                        .keyboardShortcut("n", modifiers: .command)
+                    }
                 }
-                .buttonStyle(PressableButtonStyle())
-                .accessibilityLabel("Back to thread list")
             }
-
-            Spacer()
-
-            VStack(spacing: 2) {
-                Text("All threads")
-                    .font(.jazSystem(17, weight: .semibold))
-                    .foregroundStyle(JazTheme.ink)
-                Text(countLabel)
-                    .font(.jazSystem(12, weight: .medium))
-                    .foregroundStyle(JazTheme.ink3)
-                    .monospacedDigit()
-            }
-
-            Spacer()
-
-            if connection.canWriteWorkspace {
-                Button {
-                    navigation.showNewChat()
-                } label: {
-                    CircularChromeButton(systemImage: "plus")
-                }
-                .buttonStyle(PressableButtonStyle())
-                .accessibilityLabel("Start new chat")
-                .keyboardShortcut("n", modifiers: .command)
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.top, 8)
-        .padding(.bottom, 12)
     }
 
     @ViewBuilder

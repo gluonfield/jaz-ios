@@ -75,5 +75,3 @@ This is the iOS client for jaz (sibling backend + Electron frontend live at `../
 - Brand SVGs from `../jaz/frontend/.../components/acp/AgentLogo.tsx` should be
   added as image assets so agents render with their actual marks instead of the
   SF Symbol approximations in `AgentCatalog`.
-- `ThreadListView` and `AllThreadsView` still use custom headers; convert to
-  native `.toolbar` items when convenient.
