@@ -261,12 +261,14 @@ final class LiveVoiceTaskStream {
             let finished = update.isFinished
 
             // Suppress interim bot room_message acknowledgements while the task
-            // is still running; deliver substantive final answers once finished.
+            // is still running; on completion deliver only the final substantive reply.
             let shouldDeliverReplies = finished
                 ? update.state == "completed"
                 : !isBot
             if shouldDeliverReplies {
-                for chunk in LiveVoiceContext.replyChunks(for: &task, in: snapshot) {
+                let rawChunks = LiveVoiceContext.replyChunks(for: &task, in: snapshot)
+                let chunks = (isBot && finished) ? Array(rawChunks.suffix(1)) : rawChunks
+                for chunk in chunks {
                     emitItem(LiveVoiceArbiter.Item(
                         kind: .taskResult,
                         key: "task:\(task.id)",

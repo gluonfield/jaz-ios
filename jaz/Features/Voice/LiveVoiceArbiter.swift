@@ -155,10 +155,6 @@ final class LiveVoiceArbiter {
         }
     }
 
-    func cancel() {
-        transportClosed()
-    }
-
     // MARK: - Private helpers
 
     private func owe(_ incoming: Item) {

@@ -10,7 +10,6 @@ final class StubVoicePeerTransport: LiveVoicePeerTransport {
     var onConnectionFailed: ((String) -> Void)?
     var onLevels: ((_ level: Double, _ microphone: Double) -> Void)?
     var onMicrophoneStarted: (() -> Void)?
-    var onAudioEvent: ((_ stage: String, _ detail: String) -> Void)?
     var onAudioInterruption: ((Bool) -> Void)?
     var startupTrace: LiveVoiceTrace?
 
@@ -29,6 +28,7 @@ final class StubVoicePeerTransport: LiveVoicePeerTransport {
     private(set) var microphoneMuted = false
     private(set) var microphoneGated = true
     private(set) var speakerMuted = false
+    private(set) var readyChimeCount = 0
     private(set) var bargeInCount = 0
     private(set) var closed = false
 
@@ -89,6 +89,10 @@ final class StubVoicePeerTransport: LiveVoicePeerTransport {
 
     func setSpeakerMuted(_ muted: Bool) {
         speakerMuted = muted
+    }
+
+    func playReadyChime() {
+        readyChimeCount += 1
     }
 
     func noteBargeInStarted() {

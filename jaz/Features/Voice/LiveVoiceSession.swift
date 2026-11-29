@@ -23,6 +23,11 @@ final class LiveVoiceSession {
         case readiness = "waiting for WebRTC media and provider readiness"
     }
 
+    private enum SettingsSource {
+        case cached(LiveVoiceSettings)
+        case fetching(Task<LiveVoiceSettings, Error>)
+    }
+
     private(set) var phase: Phase = .off
     private(set) var muted = false
     private(set) var endRequested = false
@@ -51,6 +56,7 @@ final class LiveVoiceSession {
     @ObservationIgnored private let onSettingsChanged: (@MainActor (LiveVoiceSettings?) -> Void)?
     @ObservationIgnored private let botName: String?
     @ObservationIgnored private let outbox: LiveVoiceTranscriptOutbox
+    @ObservationIgnored private let diagnostics: LiveVoiceDiagnostics
     @ObservationIgnored private let idleTimerGuard: IdleTimerGuard
     @ObservationIgnored private let makeTransport: @MainActor () -> any LiveVoicePeerTransport
     @ObservationIgnored private let requestRecordPermission: @MainActor () async -> Bool
@@ -66,8 +72,6 @@ final class LiveVoiceSession {
     @ObservationIgnored private var taskStream: LiveVoiceTaskStream?
     @ObservationIgnored private var submitChain: Task<Void, Never>?
     @ObservationIgnored private var eventSubscriptions: [UUID: Task<Void, Never>] = [:]
-    @ObservationIgnored private var diagnosticQueue: [LiveVoiceDiagnostic] = []
-    @ObservationIgnored private var diagnosticFlushTask: Task<Void, Never>?
     @ObservationIgnored private var seenTranscriptIDs: Set<String> = []
     @ObservationIgnored private var followError = ""
     @ObservationIgnored private var startedAt = ContinuousClock.now
@@ -119,6 +123,7 @@ final class LiveVoiceSession {
             return status == .granted
         }
         outbox = LiveVoiceTranscriptOutbox.shared(client: client, sessionID: sessionID)
+        diagnostics = LiveVoiceDiagnostics(client: client, sessionID: sessionID)
     }
 
     isolated deinit {
@@ -232,7 +237,7 @@ final class LiveVoiceSession {
         updateActivity()
         flushUnfinalizedTranscripts()
         outbox.flushPending()
-        flushDiagnosticsNow()
+        diagnostics.flushNow()
         muted = true
         peer?.setMicrophoneMuted(true)
         peer?.setSpeakerMuted(true)
@@ -262,7 +267,7 @@ final class LiveVoiceSession {
         audioInterrupted = false
         // Accepted transcripts remain owned by the outbox after this screen closes.
         outbox.flushPending()
-        flushDiagnosticsNow()
+        diagnostics.flushNow()
     }
 
     func toggleMute() {
@@ -342,7 +347,7 @@ final class LiveVoiceSession {
         activity.fail(message)
         tearDownActiveCall()
         outbox.flushPending()
-        flushDiagnosticsNow()
+        diagnostics.flushNow()
         connectionError = message
         working = false
         audioInterrupted = false
@@ -368,6 +373,7 @@ final class LiveVoiceSession {
 
         let callRecorder = LiveVoiceRecorder()
         self.recorder = callRecorder
+        diagnostics.beginCall(callID: callRecorder.callID, startedAt: startedAt)
         recordTrace(fromIntent ? "intent_started" : "call_started", LiveVoiceTraceDetail(), at: startedAt)
         let trace: LiveVoiceTrace = { [weak self] stage, detail in
             guard let self, callGeneration == generation else { return }
@@ -431,7 +437,6 @@ final class LiveVoiceSession {
         )
         self.admission = callAdmission
 
-        // Gate outbound microphone audio to digital silence until provider_ready.
         transport.setMicrophoneGated(true)
         transport.onConnectionFailed = { [weak self] message in
             guard let self, callGeneration == generation else { return }
@@ -454,25 +459,13 @@ final class LiveVoiceSession {
         }
         transport.startupTrace = trace
 
+        let settingsSource = makeSettingsSource(trace: trace)
+        let contextResult = stream.loadInitialContext()
         var audioTask: Task<Void, Error>?
         var usedCachedSettings = false
         do {
-            let reusableCached: LiveVoiceSettings? = {
-                guard let candidate = settings ?? cachedSettings,
-                      candidate.unavailableReason == nil,
-                      candidate.provider != "claude"
-                else { return nil }
-                return candidate
-            }()
-
-            // Start settings (only if uncached) and history immediately alongside permission.
-            let settingsTask: Task<LiveVoiceSettings, Error>? = reusableCached == nil
-                ? Task { @MainActor in try await fetchSettings(trace: trace) }
-                : nil
-            let contextResult = stream.loadInitialContext()
-
             guard await permission() else {
-                settingsTask?.cancel()
+                if case let .fetching(task) = settingsSource { task.cancel() }
                 if !Task.isCancelled, callGeneration == generation {
                     fail("Allow Jaz to use the microphone in iPhone Settings, then try again.")
                 }
@@ -480,28 +473,36 @@ final class LiveVoiceSession {
             }
             try Task.checkCancellation()
 
-            // Start audio hardware immediately (inside the intent window) so it
+            // Start hardware audio inside the intent execution window so it
             // overlaps settings, offer/ICE generation, and POST /v1/voice/connect.
             startupStep = .audio
-            let preparedAudio = Task { @MainActor in
-                try await transport.prepareAudio()
+            let preparedAudio = Task { @MainActor [weak self] in
+                do {
+                    try await transport.prepareAudio()
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    if let self, !self.disposed, self.callGeneration == generation, self.phase == .connecting {
+                        self.fail(error.localizedDescription)
+                    }
+                    throw error
+                }
             }
             audioTask = preparedAudio
 
             let currentSettings: LiveVoiceSettings
-            if let cached = reusableCached {
+            switch settingsSource {
+            case let .cached(cached):
                 usedCachedSettings = true
                 currentSettings = cached
                 settings = cached
                 recordTrace("settings_cached", LiveVoiceTraceDetail(detail: cached.provider))
-            } else if let settingsTask {
+            case let .fetching(task):
                 startupStep = .settings
-                currentSettings = try await settingsTask.value
+                currentSettings = try await task.value
                 guard !Task.isCancelled, !disposed, callGeneration == generation else { return }
                 settings = currentSettings
                 onSettingsChanged?(currentSettings)
-            } else {
-                throw LiveVoiceError("Voice settings unavailable.")
             }
 
             if let reason = currentSettings.unavailableReason {
@@ -511,8 +512,6 @@ final class LiveVoiceSession {
             }
 
             let provider = try LiveVoiceProvider.parse(currentSettings.provider)
-            // Late-bound VoiceAudioDevice lets createOffer + event-driven ICE
-            // overlap AVAudioSession/VoiceProcessingIO preparation.
             startupStep = .offer
             let offer = try await transport.createOffer(withDataChannel: provider != .claude)
             let startupContext: (text: String, botName: String?)
@@ -524,30 +523,13 @@ final class LiveVoiceSession {
             }
             guard !Task.isCancelled, !disposed, callGeneration == generation else { return }
 
-            let onEvent: (LiveVoiceEvent) -> Void = { [weak self] event in
-                self?.handleProviderEvent(event, generation: generation)
-            }
-            let adapter: any LiveVoiceSignaling
-            if provider == .claude {
-                adapter = ClaudeVoiceSignaling(
-                    peer: transport,
-                    client: client,
-                    onEvent: onEvent,
-                    trace: trace
-                )
-            } else {
-                adapter = OpenAIVoiceSignaling(
-                    peer: transport,
-                    client: client,
-                    provider: provider,
-                    expectedBotName: startupContext.botName,
-                    onConnectMetadata: { [weak self] metadata in
-                        self?.applyConnectMetadata(metadata, generation: generation)
-                    },
-                    onEvent: onEvent,
-                    trace: trace
-                )
-            }
+            let adapter = makeSignaling(
+                provider: provider,
+                transport: transport,
+                expectedBotName: startupContext.botName,
+                generation: generation,
+                trace: trace
+            )
             self.signaling = adapter
 
             startupStep = .signaling
@@ -555,9 +537,7 @@ final class LiveVoiceSession {
                 sessionID: sessionID,
                 sdp: offer,
                 context: startupContext.text,
-                beforeRemoteAnswer: {
-                    try await preparedAudio.value
-                }
+                beforeRemoteAnswer: { try await preparedAudio.value }
             )
             if callGeneration == generation {
                 startupStep = .readiness
@@ -571,8 +551,6 @@ final class LiveVoiceSession {
                 audioTask?.cancel()
                 return
             }
-            // If a fast network error (e.g., DNS) raced ahead of an audio unit
-            // startup failure, prefer surfacing the microphone startup error.
             if let audioTask, error is URLError {
                 if case let .failure(audioError) = await audioTask.result,
                    !(audioError is CancellationError) {
@@ -601,6 +579,41 @@ final class LiveVoiceSession {
             }
             fail(error.localizedDescription)
         }
+    }
+
+    private func makeSettingsSource(trace: @escaping LiveVoiceTrace) -> SettingsSource {
+        if let candidate = settings ?? cachedSettings,
+           candidate.unavailableReason == nil,
+           candidate.provider != "claude" {
+            return .cached(candidate)
+        }
+        return .fetching(Task { @MainActor in try await fetchSettings(trace: trace) })
+    }
+
+    private func makeSignaling(
+        provider: LiveVoiceProvider,
+        transport: any LiveVoicePeerTransport,
+        expectedBotName: String?,
+        generation: UUID,
+        trace: @escaping LiveVoiceTrace
+    ) -> any LiveVoiceSignaling {
+        let onEvent: (LiveVoiceEvent) -> Void = { [weak self] event in
+            self?.handleProviderEvent(event, generation: generation)
+        }
+        if provider == .claude {
+            return ClaudeVoiceSignaling(peer: transport, client: client, onEvent: onEvent, trace: trace)
+        }
+        return OpenAIVoiceSignaling(
+            peer: transport,
+            client: client,
+            provider: provider,
+            expectedBotName: expectedBotName,
+            onConnectMetadata: { [weak self] metadata in
+                self?.applyConnectMetadata(metadata, generation: generation)
+            },
+            onEvent: onEvent,
+            trace: trace
+        )
     }
 
     private func shouldInvalidateCachedSettings(for error: Error) -> Bool {
@@ -641,7 +654,6 @@ final class LiveVoiceSession {
             fail(message)
         case .ready:
             guard pendingStartup.contains(.provider) else { return }
-            // Ungate outbound microphone audio the instant the provider is ready.
             peer?.setMicrophoneGated(false)
             arbiter?.providerReady()
             recordTrace("provider_ready", LiveVoiceTraceDetail())
@@ -664,7 +676,6 @@ final class LiveVoiceSession {
             admission?.delegate(LiveVoiceDelegation(id: id, text: text, at: at, turnBased: turnBased, userTurnID: userTurnID))
         case .transcript, .transcriptDone:
             guard let recorder, let message = recorder.accept(event) else {
-                // Still advance arbiter turn state even when a turn finishes with empty text.
                 if case let .transcriptDone(role, _, userTurnID) = event {
                     handleTurnFinished(role: role, userTurnID: userTurnID)
                 }
@@ -691,7 +702,6 @@ final class LiveVoiceSession {
             }
             if isFinal {
                 recordTrace("transcript_final", LiveVoiceTraceDetail(eventID: message.id, detail: message.role))
-                // Persist finalized transcripts only; partials stay in memory for live captions.
                 try? outbox.enqueue([message], final: true)
                 handleTurnFinished(role: message.role, userTurnID: turnID)
             }
@@ -703,30 +713,28 @@ final class LiveVoiceSession {
     private func handleTurnFinished(role: String, userTurnID: String?) {
         if role == "user" {
             arbiter?.userTurnEnded(turnID: userTurnID)
-            if bargeInStartedAt != nil, assistantSpeakingSince == nil {
-                recordBargeInOverlap(userTurnID: userTurnID)
+            if let started = bargeInStartedAt, assistantSpeakingSince == nil {
+                bargeInStartedAt = nil
+                diagnostics.recordBargeInOverlap(
+                    started: started,
+                    hardwareOverlapMS: peer?.consumeBargeInOverlapMS(),
+                    userTurnID: userTurnID,
+                    autoFlush: phase != .connecting
+                )
             }
         } else if role == "assistant" {
-            if bargeInStartedAt != nil {
-                recordBargeInOverlap(userTurnID: userTurnID)
+            if let started = bargeInStartedAt {
+                bargeInStartedAt = nil
+                diagnostics.recordBargeInOverlap(
+                    started: started,
+                    hardwareOverlapMS: peer?.consumeBargeInOverlapMS(),
+                    userTurnID: userTurnID,
+                    autoFlush: phase != .connecting
+                )
             }
             assistantSpeakingSince = nil
             arbiter?.assistantTurnEnded(turnID: userTurnID)
         }
-    }
-
-    private func recordBargeInOverlap(userTurnID: String?) {
-        guard let started = bargeInStartedAt else { return }
-        bargeInStartedAt = nil
-        let hardwareOverlap = peer?.consumeBargeInOverlapMS()
-        let elapsed = started.duration(to: .now)
-        let turnOverlapMS = Double(elapsed.components.seconds) * 1_000
-            + Double(elapsed.components.attoseconds) / 1e15
-        let overlapMS = max(0, hardwareOverlap ?? turnOverlapMS)
-        recordTrace(
-            "barge_in_overlap",
-            LiveVoiceTraceDetail(userTurnID: userTurnID, detail: "\(Int(overlapMS.rounded())) ms")
-        )
     }
 
     private func flushUnfinalizedTranscripts() {
@@ -739,9 +747,10 @@ final class LiveVoiceSession {
         connectTimeoutTask?.cancel()
         connectTimeoutTask = nil
         phase = .listening
+        peer?.playReadyChime()
         taskStream?.start()
         updateActivity()
-        flushDiagnosticsNow()
+        diagnostics.flushNow()
     }
 
     private func enqueueAgentInput(task: LiveVoiceTask, text: String, context: String, generation: UUID) {
@@ -823,9 +832,7 @@ final class LiveVoiceSession {
             "/v1/settings/voice",
             timeout: 6,
             onRetry: { error in
-                Task { @MainActor in
-                    trace?("settings_socket_retry", LiveVoiceTraceDetail(detail: error.localizedDescription))
-                }
+                trace?("settings_socket_retry", LiveVoiceTraceDetail(detail: error.localizedDescription))
             },
             onResponse: { response in
                 if let trace {
@@ -919,49 +926,7 @@ final class LiveVoiceSession {
     private func recordTrace(
         _ stage: String, _ detail: LiveVoiceTraceDetail, at instant: ContinuousClock.Instant = .now
     ) {
-        guard let callID = recorder?.callID else { return }
-        let elapsed = startedAt.duration(to: instant)
-        let elapsedMS = Double(elapsed.components.seconds) * 1_000 + Double(elapsed.components.attoseconds) / 1e15
-        diagnosticQueue.append(LiveVoiceDiagnostic(
-            id: UUID().uuidString.lowercased(),
-            callID: callID,
-            stage: stage,
-            requestID: detail.requestID,
-            userTurnID: detail.userTurnID,
-            eventID: detail.eventID,
-            sourceSeq: detail.sourceSeq,
-            at: ISODate.formatFractional(),
-            elapsedMS: max(0, elapsedMS),
-            providerStartMS: detail.providerStartMS,
-            providerEndMS: detail.providerEndMS,
-            detail: detail.detail
-        ))
-        if phase != .connecting, diagnosticFlushTask == nil {
-            diagnosticFlushTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .milliseconds(250))
-                guard !Task.isCancelled else { return }
-                self?.flushDiagnosticsNow()
-            }
-        }
-    }
-
-    private func flushDiagnosticsNow() {
-        diagnosticFlushTask?.cancel()
-        diagnosticFlushTask = nil
-        guard !diagnosticQueue.isEmpty else { return }
-        var batches: [[LiveVoiceDiagnostic]] = []
-        while !diagnosticQueue.isEmpty {
-            let batch = Array(diagnosticQueue.prefix(32))
-            diagnosticQueue.removeFirst(batch.count)
-            batches.append(batch)
-        }
-        let client = self.client
-        let path = "/v1/sessions/\(sessionID)/voice/diagnostics"
-        Task {
-            for batch in batches {
-                _ = try? await client.postData(path, body: batch)
-            }
-        }
+        diagnostics.record(stage, detail, at: instant, autoFlush: phase != .connecting)
     }
 
     private func tearDownActiveCall() {

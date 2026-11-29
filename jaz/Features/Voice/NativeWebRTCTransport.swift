@@ -27,7 +27,6 @@ final class NativeWebRTCTransport: LiveVoicePeerTransport {
     var onConnectionFailed: ((String) -> Void)?
     var onLevels: ((_ level: Double, _ microphone: Double) -> Void)?
     var onMicrophoneStarted: (() -> Void)?
-    var onAudioEvent: ((_ stage: String, _ detail: String) -> Void)?
     var onAudioInterruption: ((Bool) -> Void)?
     var startupTrace: LiveVoiceTrace?
 
@@ -59,7 +58,6 @@ final class NativeWebRTCTransport: LiveVoicePeerTransport {
                 Task { @MainActor [weak self] in
                     guard let self, !self.closed else { return }
                     self.startupTrace?(stage, LiveVoiceTraceDetail(detail: detail))
-                    self.onAudioEvent?(stage, detail)
                 }
             },
             onInterruptionChanged: { [weak self] interrupted in
@@ -223,6 +221,11 @@ final class NativeWebRTCTransport: LiveVoicePeerTransport {
         }
     }
 
+    func playReadyChime() {
+        guard !closed, !speakerMuted else { return }
+        audioDevice.playReadyChime()
+    }
+
     func noteBargeInStarted() {
         audioDevice.noteBargeInStarted()
     }
@@ -245,7 +248,6 @@ final class NativeWebRTCTransport: LiveVoicePeerTransport {
         onConnectionFailed = nil
         onLevels = nil
         onMicrophoneStarted = nil
-        onAudioEvent = nil
         onAudioInterruption = nil
         startupTrace = nil
         audioDevice.setCallbacks()

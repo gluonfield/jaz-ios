@@ -7,7 +7,6 @@ protocol LiveVoicePeerTransport: AnyObject {
     var onConnectionFailed: ((String) -> Void)? { get set }
     var onLevels: ((_ level: Double, _ microphone: Double) -> Void)? { get set }
     var onMicrophoneStarted: (() -> Void)? { get set }
-    var onAudioEvent: ((_ stage: String, _ detail: String) -> Void)? { get set }
     var onAudioInterruption: ((Bool) -> Void)? { get set }
     var startupTrace: LiveVoiceTrace? { get set }
 
@@ -24,6 +23,7 @@ protocol LiveVoicePeerTransport: AnyObject {
     func setMicrophoneMuted(_ muted: Bool)
     func setMicrophoneGated(_ gated: Bool)
     func setSpeakerMuted(_ muted: Bool)
+    func playReadyChime()
     func noteBargeInStarted()
     func consumeBargeInOverlapMS() -> Double?
     /// Returns outstanding microphone cleanup when capture has yet to attach to WebRTC.
@@ -184,9 +184,7 @@ final class OpenAIVoiceSignaling: LiveVoiceSignaling {
             ),
             timeout: 12,
             onRetry: { [trace] error in
-                Task { @MainActor in
-                    trace("sdp_socket_retry", LiveVoiceTraceDetail(detail: error.localizedDescription))
-                }
+                trace("sdp_socket_retry", LiveVoiceTraceDetail(detail: error.localizedDescription))
             },
             onResponse: { [trace] http in
                 headerProvider = http.value(forHTTPHeaderField: "X-Jaz-Voice-Provider")?.trimmed.nilIfEmpty

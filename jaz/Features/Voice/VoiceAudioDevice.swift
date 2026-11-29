@@ -4,63 +4,10 @@ import Foundation
 import Synchronization
 @preconcurrency import WebRTC
 
-/// Pure route-change decision policy mirroring Grok Bot's `report | rebuild` model.
-nonisolated enum VoiceAudioRoutePolicy {
-    enum Action: Equatable, Sendable {
-        case ignore
-        case report
-        case rebuild(reason: String)
-        case restoreSpeakerAndReport
-    }
-
-    static func isIsolatedOutput(_ portType: AVAudioSession.Port) -> Bool {
-        switch portType {
-        case .headphones, .bluetoothHFP, .bluetoothA2DP, .bluetoothLE,
-             .carAudio, .usbAudio, .builtInReceiver, .airPlay:
-            return true
-        default:
-            return false
-        }
-    }
-
-    static func isIsolatedRoute(portTypes: [AVAudioSession.Port]) -> Bool {
-        !portTypes.isEmpty && portTypes.allSatisfy(isIsolatedOutput)
-    }
-
-    static func decide(
-        reason: AVAudioSession.RouteChangeReason,
-        currentSampleRate: Double,
-        activeSampleRate: Double,
-        inputStatus: OSStatus,
-        processingIsVoice: Bool,
-        outputPorts: [AVAudioSession.Port]
-    ) -> Action {
-        if inputStatus != noErr {
-            return .rebuild(reason: "input_error")
-        }
-        if currentSampleRate > 0, activeSampleRate > 0, abs(currentSampleRate - activeSampleRate) > 1.0 {
-            return .rebuild(reason: "sample_rate_changed")
-        }
-        switch reason {
-        case .oldDeviceUnavailable:
-            if processingIsVoice, outputPorts.contains(.builtInReceiver) {
-                return .restoreSpeakerAndReport
-            }
-            return .report
-        case .newDeviceAvailable, .categoryChange, .override, .wakeFromSleep, .routeConfigurationChange:
-            return .report
-        case .noSuitableRouteForCategory:
-            return .rebuild(reason: "no_suitable_route")
-        default:
-            return .ignore
-        }
-    }
-}
-
 /// Full-duplex Core Audio device for WebRTC with late delegate binding,
 /// 48 kHz / 10 ms buffer locking, clean `VoiceProcessingIO` retry,
-/// atomic pre-ready silence gating, barge-in playout ducking/telemetry,
-/// and route-change / interruption recovery.
+/// atomic pre-ready silence gating, output-bus Ready chime mixing,
+/// barge-in playout ducking/telemetry, and route/interruption recovery.
 nonisolated final class VoiceAudioDevice: NSObject, RTCAudioDevice, @unchecked Sendable {
     typealias StartUnit = @Sendable (_ unit: AudioUnit, _ subtype: OSType) -> OSStatus
 
@@ -116,22 +63,14 @@ nonisolated final class VoiceAudioDevice: NSObject, RTCAudioDevice, @unchecked S
     var isRecording: Bool { io.recording.load(ordering: .relaxed) }
     var isInterrupted: Bool { io.interrupted.load(ordering: .acquiring) }
     var isMicrophoneGated: Bool { io.sendSilence.load(ordering: .acquiring) }
-    var needsSoftwareAEC: Bool {
-        state.withLock { $0.capture?.processing == .remote }
-    }
-    var aecMode: AECMode? {
-        state.withLock { $0.capture?.aecMode }
-    }
+    var needsSoftwareAEC: Bool { state.withLock { $0.capture?.processing == .remote } }
+    var aecMode: AECMode? { state.withLock { $0.capture?.aecMode } }
 
     var inputNumberOfChannels: Int { 1 }
     var outputNumberOfChannels: Int { 1 }
-    var deviceInputSampleRate: Double {
-        state.withLock { $0.capture?.sampleRate ?? Self.preferredSampleRate }
-    }
+    var deviceInputSampleRate: Double { state.withLock { $0.capture?.sampleRate ?? Self.preferredSampleRate } }
     var deviceOutputSampleRate: Double { deviceInputSampleRate }
-    var inputIOBufferDuration: TimeInterval {
-        state.withLock { $0.capture?.bufferDuration ?? Self.preferredIOBufferDuration }
-    }
+    var inputIOBufferDuration: TimeInterval { state.withLock { $0.capture?.bufferDuration ?? Self.preferredIOBufferDuration } }
     var outputIOBufferDuration: TimeInterval { inputIOBufferDuration }
     var inputLatency: TimeInterval { state.withLock { $0.capture?.inputLatency ?? 0 } }
     var outputLatency: TimeInterval { state.withLock { $0.capture?.outputLatency ?? 0 } }
@@ -164,10 +103,19 @@ nonisolated final class VoiceAudioDevice: NSObject, RTCAudioDevice, @unchecked S
     }
 
     /// Gates outbound microphone frames to digital silence while still running
-    /// real hardware capture (so ICE/DTLS and `VoiceCaptureWatchdog` verify
-    /// media flow without leaking room noise to server VAD before ready).
+    /// real hardware capture so ICE/DTLS and `VoiceCaptureWatchdog` verify
+    /// media flow without leaking room noise to server VAD before ready.
     func setMicrophoneGated(_ gated: Bool) {
         io.sendSilence.store(gated, ordering: .releasing)
+    }
+
+    /// Triggers the lock-free Ready earcon chime on bus 0 without disrupting
+    /// `AVAudioSession` or hardware AEC.
+    func playReadyChime() {
+        guard !io.interrupted.load(ordering: .acquiring),
+              state.withLock({ !$0.closed && $0.capture != nil })
+        else { return }
+        io.readyChimeCursor.store(0, ordering: .releasing)
     }
 
     /// Ducks local playout briefly on caller barge-in and starts tracking
@@ -193,23 +141,21 @@ nonisolated final class VoiceAudioDevice: NSObject, RTCAudioDevice, @unchecked S
         let session = AVAudioSession.sharedInstance()
         do {
             let (prepared, retried) = try open(session)
-            let delegateToNotify: (any RTCAudioDeviceDelegate)?
-            let alreadyClosed: Bool = state.withLock { current in
+            let (alreadyClosed, delegateToNotify) = state.withLock { current -> (Bool, (any RTCAudioDeviceDelegate)?) in
                 if current.closed {
-                    return true
+                    return (true, nil)
                 }
                 current.capture = prepared
                 if let delegate = current.delegate {
                     prepared.unit.bind(to: delegate)
                 }
-                return false
+                return (false, current.delegate)
             }
             if alreadyClosed {
                 prepared.unit.stop()
                 deactivate(session)
                 throw CancellationError()
             }
-            delegateToNotify = state.withLock { $0.delegate }
             installObservers()
             if let delegate = delegateToNotify {
                 delegate.dispatchAsync {
@@ -260,9 +206,8 @@ nonisolated final class VoiceAudioDevice: NSObject, RTCAudioDevice, @unchecked S
             return (capture, false)
         } catch let firstFailure as VoiceAudioUnitFailure
             where firstFailure.step == .start && firstFailure.status == AVAudioSession.ErrorCode.unspecified.rawValue {
-            // Attempt 2: most iOS background/foreground `'what'` errors are
-            // transient AudioSession arbitration races. Reset cleanly and retry
-            // hardware VoiceProcessingIO once before falling back.
+            // Attempt 2: reset and retry hardware VoiceProcessingIO once for transient
+            // iOS AudioSession arbitration races.
             try? session.setActive(false)
             if retryDelay > 0 {
                 Thread.sleep(forTimeInterval: retryDelay)
@@ -278,8 +223,7 @@ nonisolated final class VoiceAudioDevice: NSObject, RTCAudioDevice, @unchecked S
             } catch let secondFailure as VoiceAudioUnitFailure
                 where secondFailure.step == .start && secondFailure.status == AVAudioSession.ErrorCode.unspecified.rawValue {
                 // Attempt 3: hard fallback to RemoteIO preserves locked/background
-                // Action Button reliability, while refusing blind uncancelled
-                // speakerphone mode by routing unisolated output to earpiece.
+                // Action Button reliability while routing unisolated speakerphone to earpiece.
                 let outputs = session.currentRoute.outputs.map(\.portType)
                 let isolated = VoiceAudioRoutePolicy.isIsolatedRoute(portTypes: outputs)
                 let mode: AECMode = isolated ? .remoteIsolated : .remoteEarpieceFallback
@@ -316,7 +260,6 @@ nonisolated final class VoiceAudioDevice: NSObject, RTCAudioDevice, @unchecked S
         } catch {
             throw LiveVoiceError("\(processing.rawValue) AVAudioSession.setCategory failed: \(SystemErrorText.describing(error))")
         }
-        // Lock 48 kHz / 10 ms CoreAudio cadence to match WebRTC's native 10 ms ADM frame.
         try? session.setPreferredSampleRate(Self.preferredSampleRate)
         try? session.setPreferredIOBufferDuration(Self.preferredIOBufferDuration)
     }
@@ -331,6 +274,9 @@ nonisolated final class VoiceAudioDevice: NSObject, RTCAudioDevice, @unchecked S
             throw LiveVoiceError("\(processing.rawValue) AVAudioSession input route is unavailable.")
         }
         let audioUnit = try VoiceAudioUnit(processing: processing, io: io)
+        if let delegate = state.withLock({ $0.delegate }) {
+            audioUnit.bind(to: delegate)
+        }
         try audioUnit.start(sampleRate: sampleRate, using: startUnit)
         return Capture(
             unit: audioUnit,
@@ -374,6 +320,7 @@ nonisolated final class VoiceAudioDevice: NSObject, RTCAudioDevice, @unchecked S
         io.playing.store(false, ordering: .relaxed)
         io.recording.store(false, ordering: .relaxed)
         io.interrupted.store(false, ordering: .relaxed)
+        io.readyChimeCursor.store(-1, ordering: .relaxed)
         existing.unit.stop()
         deactivate(AVAudioSession.sharedInstance())
     }
@@ -426,8 +373,7 @@ nonisolated final class VoiceAudioDevice: NSObject, RTCAudioDevice, @unchecked S
 
     private func installObservers() {
         let center = NotificationCenter.default
-        let alreadyInstalled = state.withLock { !$0.observers.isEmpty || $0.closed }
-        guard !alreadyInstalled else { return }
+        guard state.withLock({ $0.observers.isEmpty && !$0.closed }) else { return }
         let routeToken = center.addObserver(
             forName: AVAudioSession.routeChangeNotification,
             object: AVAudioSession.sharedInstance(),
@@ -435,7 +381,7 @@ nonisolated final class VoiceAudioDevice: NSObject, RTCAudioDevice, @unchecked S
         ) { [weak self] notification in
             let rawReason = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt ?? 0
             let reason = AVAudioSession.RouteChangeReason(rawValue: rawReason) ?? .unknown
-            self?.scheduleRouteChange(reason: reason)
+            self?.recoveryQueue.async { self?.handleRouteChange(reason: reason) }
         }
         let interruptionToken = center.addObserver(
             forName: AVAudioSession.interruptionNotification,
@@ -446,14 +392,16 @@ nonisolated final class VoiceAudioDevice: NSObject, RTCAudioDevice, @unchecked S
             guard let type = AVAudioSession.InterruptionType(rawValue: rawType) else { return }
             let rawOptions = notification.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
             let options = AVAudioSession.InterruptionOptions(rawValue: rawOptions)
-            self?.scheduleInterruption(type: type, shouldResume: options.contains(.shouldResume))
+            self?.recoveryQueue.async {
+                self?.handleInterruption(type: type, shouldResume: options.contains(.shouldResume))
+            }
         }
         let resetToken = center.addObserver(
             forName: AVAudioSession.mediaServicesWereResetNotification,
             object: AVAudioSession.sharedInstance(),
             queue: nil
         ) { [weak self] _ in
-            self?.scheduleMediaServicesReset()
+            self?.recoveryQueue.async { self?.handleMediaServicesReset() }
         }
         let tokens = [routeToken, interruptionToken, resetToken]
         let discard = state.withLock { current -> Bool in
@@ -464,9 +412,7 @@ nonisolated final class VoiceAudioDevice: NSObject, RTCAudioDevice, @unchecked S
             return false
         }
         if discard {
-            for token in tokens {
-                center.removeObserver(token)
-            }
+            tokens.forEach { center.removeObserver($0) }
         }
     }
 
@@ -477,27 +423,7 @@ nonisolated final class VoiceAudioDevice: NSObject, RTCAudioDevice, @unchecked S
             return existing
         }
         let center = NotificationCenter.default
-        for token in tokens {
-            center.removeObserver(token)
-        }
-    }
-
-    func scheduleRouteChange(reason: AVAudioSession.RouteChangeReason) {
-        recoveryQueue.async { [weak self] in
-            self?.handleRouteChange(reason: reason)
-        }
-    }
-
-    func scheduleInterruption(type: AVAudioSession.InterruptionType, shouldResume: Bool) {
-        recoveryQueue.async { [weak self] in
-            self?.handleInterruption(type: type, shouldResume: shouldResume)
-        }
-    }
-
-    func scheduleMediaServicesReset() {
-        recoveryQueue.async { [weak self] in
-            self?.handleMediaServicesReset()
-        }
+        tokens.forEach { center.removeObserver($0) }
     }
 
     func handleRouteChange(
@@ -505,10 +431,11 @@ nonisolated final class VoiceAudioDevice: NSObject, RTCAudioDevice, @unchecked S
         overrideSampleRate: Double? = nil,
         overrideOutputPorts: [AVAudioSession.Port]? = nil
     ) {
+        // Defer route recovery while an active system interruption (phone call/Siri)
+        // owns the session; `.ended` rebuilds cleanly on the post-interruption route.
+        guard !io.interrupted.load(ordering: .acquiring) else { return }
         let session = AVAudioSession.sharedInstance()
-        let snapshot = state.withLock { current in
-            (current.closed, current.capture, current.delegate, current.onAudioEvent)
-        }
+        let snapshot = state.withLock { ($0.closed, $0.capture, $0.onAudioEvent) }
         guard !snapshot.0, let capture = snapshot.1 else { return }
         let sampleRate = overrideSampleRate ?? session.sampleRate
         let outputs = overrideOutputPorts ?? session.currentRoute.outputs.map(\.portType)
@@ -525,9 +452,9 @@ nonisolated final class VoiceAudioDevice: NSObject, RTCAudioDevice, @unchecked S
             return
         case .restoreSpeakerAndReport:
             try? configure(session, processing: .voice, defaultToSpeaker: true)
-            snapshot.3?("audio_route_changed", "reason=\(reason.rawValue) restore_speaker rate=\(Int(sampleRate))")
+            snapshot.2?("audio_route_changed", "reason=\(reason.rawValue) restore_speaker rate=\(Int(sampleRate))")
         case .report:
-            snapshot.3?("audio_route_changed", "reason=\(reason.rawValue) rate=\(Int(sampleRate))")
+            snapshot.2?("audio_route_changed", "reason=\(reason.rawValue) rate=\(Int(sampleRate))")
         case let .rebuild(rebuildReason):
             rebuildUnit(reason: rebuildReason, session: session, forceReconfigure: false)
         }
@@ -535,14 +462,13 @@ nonisolated final class VoiceAudioDevice: NSObject, RTCAudioDevice, @unchecked S
 
     func handleInterruption(type: AVAudioSession.InterruptionType, shouldResume: Bool) {
         let session = AVAudioSession.sharedInstance()
-        let snapshot = state.withLock { current in
-            (current.closed, current.delegate, current.onAudioEvent, current.onInterruptionChanged, current.onAudioFailure)
-        }
+        let snapshot = state.withLock { ($0.closed, $0.delegate, $0.onAudioEvent, $0.onInterruptionChanged, $0.onAudioFailure) }
         guard !snapshot.0 else { return }
         switch type {
         case .began:
             let wasPlaying = io.playing.exchange(false, ordering: .acquiringAndReleasing)
             let wasRecording = io.recording.exchange(false, ordering: .acquiringAndReleasing)
+            io.readyChimeCursor.store(-1, ordering: .relaxed)
             io.interrupted.store(true, ordering: .releasing)
             state.withLock { current in
                 current.resumePlaying = current.resumePlaying || wasPlaying
@@ -550,10 +476,7 @@ nonisolated final class VoiceAudioDevice: NSObject, RTCAudioDevice, @unchecked S
             }
             let stopWork = { [weak self] in
                 guard let self else { return }
-                let oldUnit = self.state.withLock { current -> VoiceAudioUnit? in
-                    let unit = current.capture?.unit
-                    return unit
-                }
+                let oldUnit = self.state.withLock { $0.capture?.unit }
                 snapshot.1?.notifyAudioInputInterrupted()
                 snapshot.1?.notifyAudioOutputInterrupted()
                 oldUnit?.stop()
@@ -584,18 +507,16 @@ nonisolated final class VoiceAudioDevice: NSObject, RTCAudioDevice, @unchecked S
     }
 
     func handleMediaServicesReset() {
-        let session = AVAudioSession.sharedInstance()
-        rebuildUnit(reason: "media_services_reset", session: session, forceReconfigure: true)
+        rebuildUnit(reason: "media_services_reset", session: AVAudioSession.sharedInstance(), forceReconfigure: true)
     }
 
     private func reactivateAndRebuildAfterInterruption(session: AVAudioSession, shouldResume: Bool) throws {
         let (closed, existing) = state.withLock { ($0.closed, $0.capture) }
         guard !closed else { return }
         let processing = existing?.processing ?? .voice
-        let useDefaultSpeaker = processing == .voice
-        try configure(session, processing: processing, defaultToSpeaker: useDefaultSpeaker)
+        try configure(session, processing: processing, defaultToSpeaker: processing == .voice)
         try session.setActive(true)
-        try performUnitRebuild(reason: shouldResume ? "interruption_resume" : "interruption_end", session: session)
+        try performUnitRebuild(session: session)
         let (resumePlay, resumeRec) = state.withLock { current -> (Bool, Bool) in
             let pair = (current.resumePlaying, current.resumeRecording)
             current.resumePlaying = false
@@ -603,12 +524,8 @@ nonisolated final class VoiceAudioDevice: NSObject, RTCAudioDevice, @unchecked S
             return pair
         }
         io.interrupted.store(false, ordering: .releasing)
-        if resumePlay {
-            io.playing.store(true, ordering: .releasing)
-        }
-        if resumeRec {
-            io.recording.store(true, ordering: .releasing)
-        }
+        if resumePlay { io.playing.store(true, ordering: .releasing) }
+        if resumeRec { io.recording.store(true, ordering: .releasing) }
     }
 
     private func rebuildUnit(reason: String, session: AVAudioSession, forceReconfigure: Bool) {
@@ -620,7 +537,7 @@ nonisolated final class VoiceAudioDevice: NSObject, RTCAudioDevice, @unchecked S
                 try configure(session, processing: processing, defaultToSpeaker: processing == .voice)
                 try session.setActive(true)
             }
-            try performUnitRebuild(reason: reason, session: session)
+            try performUnitRebuild(session: session)
             let rate = Int(state.withLock { $0.capture?.sampleRate ?? 0 })
             callbacks.2?("audio_route_rebuilt", "reason=\(reason) rate=\(rate)")
         } catch {
@@ -629,7 +546,7 @@ nonisolated final class VoiceAudioDevice: NSObject, RTCAudioDevice, @unchecked S
         }
     }
 
-    private func performUnitRebuild(reason: String, session: AVAudioSession) throws {
+    private func performUnitRebuild(session: AVAudioSession) throws {
         let delegate = state.withLock { $0.delegate }
         var rebuildError: Error?
         let work = { [weak self] in
@@ -680,232 +597,10 @@ nonisolated final class VoiceAudioDevice: NSObject, RTCAudioDevice, @unchecked S
         Int64(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1_000_000)
     }
 
-    /// Exposed for deterministic unit testing of the pre-ready silence gate.
     static func applySilenceGate(to bufferList: inout AudioBufferList, gated: Bool) {
         guard gated, let samples = bufferList.mBuffers.mData, bufferList.mBuffers.mDataByteSize > 0 else {
             return
         }
         memset(samples, 0, Int(bufferList.mBuffers.mDataByteSize))
-    }
-}
-
-private nonisolated final class VoiceAudioIOState: Sendable {
-    let playing = Atomic(false)
-    let recording = Atomic(false)
-    let sendSilence = Atomic(true)
-    let interrupted = Atomic(false)
-    let inputStatus = Atomic<OSStatus>(noErr)
-    let duckPlayoutUntilMS = Atomic<Int64>(0)
-    let bargeInStartMS = Atomic<Int64>(0)
-    let bargeInLastAudioMS = Atomic<Int64>(0)
-}
-
-private nonisolated struct VoiceAudioUnitFailure: LocalizedError {
-    enum Step: Equatable {
-        case setup(String)
-        case start
-
-        var name: String {
-            switch self {
-            case .setup(let name): name
-            case .start: "AudioOutputUnitStart"
-            }
-        }
-    }
-
-    let unit: VoiceAudioUnit.Processing
-    let step: Step
-    let status: OSStatus
-
-    var errorDescription: String? {
-        "\(unit.rawValue) \(step.name) failed (\(SystemErrorText.audioStatus(status)))."
-    }
-}
-
-/// Client-side format is signed mono PCM16 on both buses. Core Audio owns the
-/// render buffer, and stopping the unit drains callbacks before disposal.
-private nonisolated final class VoiceAudioUnit {
-    enum Processing: String {
-        case voice = "VoiceProcessingIO"
-        case remote = "RemoteIO"
-
-        var subtype: OSType { self == .voice ? kAudioUnitSubType_VoiceProcessingIO : kAudioUnitSubType_RemoteIO }
-        var mode: AVAudioSession.Mode { self == .voice ? .voiceChat : .default }
-    }
-
-    private static let inputBus: UInt32 = 1
-    private static let outputBus: UInt32 = 0
-    private let processing: Processing
-    private let unit: AudioUnit
-    private let io: VoiceAudioIOState
-    private var initialized = false
-    // Published before ADM enables callbacks via atomic flags.
-    private var deliver: RTCAudioDeviceDeliverRecordedDataBlock?
-    private var playout: RTCAudioDeviceGetPlayoutDataBlock?
-
-    init(processing: Processing, io: VoiceAudioIOState) throws {
-        self.processing = processing
-        self.io = io
-        var description = AudioComponentDescription(
-            componentType: kAudioUnitType_Output, componentSubType: processing.subtype,
-            componentManufacturer: kAudioUnitManufacturer_Apple, componentFlags: 0, componentFlagsMask: 0
-        )
-        guard let component = AudioComponentFindNext(nil, &description) else {
-            throw LiveVoiceError("\(processing.rawValue) AudioComponentFindNext failed.")
-        }
-        var instance: AudioUnit?
-        let status = AudioComponentInstanceNew(component, &instance)
-        guard status == noErr, let instance else {
-            throw VoiceAudioUnitFailure(unit: processing, step: .setup("AudioComponentInstanceNew"), status: status)
-        }
-        unit = instance
-    }
-
-    func bind(to delegate: any RTCAudioDeviceDelegate) {
-        deliver = delegate.deliverRecordedData
-        playout = delegate.getPlayoutData
-    }
-
-    func start(sampleRate: Double, using startUnit: VoiceAudioDevice.StartUnit) throws {
-        try configure(sampleRate: sampleRate)
-        try check(AudioUnitInitialize(unit), .setup("AudioUnitInitialize"))
-        initialized = true
-        let status = startUnit(unit, processing.subtype)
-        guard status == noErr else {
-            stop()
-            throw VoiceAudioUnitFailure(unit: processing, step: .start, status: status)
-        }
-    }
-
-    func stop() {
-        guard initialized else { return }
-        AudioOutputUnitStop(unit)
-        AudioUnitUninitialize(unit)
-        initialized = false
-    }
-
-    deinit {
-        stop()
-        AudioComponentInstanceDispose(unit)
-    }
-
-    private func configure(sampleRate: Double) throws {
-        try set(kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Input, Self.inputBus, UInt32(1), "EnableIO(input)")
-        if processing == .voice {
-            // Explicitly enable hardware AEC/NS and AGC on VoiceProcessingIO.
-            try? set(kAUVoiceIOProperty_BypassVoiceProcessing, kAudioUnitScope_Global, Self.outputBus, UInt32(0), "BypassVoiceProcessing")
-            try? set(kAUVoiceIOProperty_VoiceProcessingEnableAGC, kAudioUnitScope_Global, Self.outputBus, UInt32(1), "VoiceProcessingEnableAGC")
-            let ducking = AUVoiceIOOtherAudioDuckingConfiguration(
-                mEnableAdvancedDucking: false,
-                mDuckingLevel: .min
-            )
-            try? set(kAUVoiceIOProperty_OtherAudioDuckingConfiguration, kAudioUnitScope_Global, Self.outputBus, ducking, "OtherAudioDucking")
-        }
-        let format = AudioStreamBasicDescription(
-            mSampleRate: sampleRate, mFormatID: kAudioFormatLinearPCM,
-            mFormatFlags: kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked,
-            mBytesPerPacket: 2, mFramesPerPacket: 1, mBytesPerFrame: 2, mChannelsPerFrame: 1, mBitsPerChannel: 16,
-            mReserved: 0
-        )
-        try set(kAudioUnitProperty_StreamFormat, kAudioUnitScope_Output, Self.inputBus, format, "StreamFormat(input)")
-        try set(kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, Self.outputBus, format, "StreamFormat(output)")
-        let context = Unmanaged.passUnretained(self).toOpaque()
-        let input = AURenderCallbackStruct(inputProc: { context, flags, timestamp, _, frames, _ in
-            Unmanaged<VoiceAudioUnit>.fromOpaque(context).takeUnretainedValue()
-                .onInput(flags, timestamp, frames)
-        }, inputProcRefCon: context)
-        let output = AURenderCallbackStruct(inputProc: { context, flags, timestamp, bus, frames, data in
-            guard let data else { return kAudio_ParamError }
-            let driver = Unmanaged<VoiceAudioUnit>.fromOpaque(context).takeUnretainedValue()
-            return driver.onOutput(flags, timestamp, bus, frames, data)
-        }, inputProcRefCon: context)
-        try set(kAudioOutputUnitProperty_SetInputCallback, kAudioUnitScope_Global, Self.inputBus, input, "SetInputCallback")
-        try set(kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Input, Self.outputBus, output, "SetRenderCallback")
-    }
-
-    private func onOutput(
-        _ flags: UnsafeMutablePointer<AudioUnitRenderActionFlags>,
-        _ timestamp: UnsafePointer<AudioTimeStamp>,
-        _ bus: UInt32,
-        _ frames: UInt32,
-        _ data: UnsafeMutablePointer<AudioBufferList>
-    ) -> OSStatus {
-        guard io.playing.load(ordering: .acquiring), let playout else {
-            flags.pointee.insert(.unitRenderAction_OutputIsSilence)
-            if let samples = data.pointee.mBuffers.mData {
-                memset(samples, 0, Int(data.pointee.mBuffers.mDataByteSize))
-            }
-            return noErr
-        }
-        let status = playout(flags, timestamp, Int(bus), frames, data)
-        guard status == noErr else { return status }
-
-        let nowMS = VoiceAudioDevice.monotonicUptimeMS()
-        let bargeStart = io.bargeInStartMS.load(ordering: .acquiring)
-        if bargeStart > 0, !flags.pointee.contains(.unitRenderAction_OutputIsSilence),
-           Self.bufferContainsAudio(data.pointee.mBuffers) {
-            io.bargeInLastAudioMS.store(nowMS, ordering: .releasing)
-        }
-        let duckUntil = io.duckPlayoutUntilMS.load(ordering: .acquiring)
-        if duckUntil > 0, nowMS < duckUntil {
-            flags.pointee.insert(.unitRenderAction_OutputIsSilence)
-            if let samples = data.pointee.mBuffers.mData {
-                memset(samples, 0, Int(data.pointee.mBuffers.mDataByteSize))
-            }
-        }
-        return noErr
-    }
-
-    private func onInput(
-        _ flags: UnsafeMutablePointer<AudioUnitRenderActionFlags>,
-        _ timestamp: UnsafePointer<AudioTimeStamp>,
-        _ frames: UInt32
-    ) -> OSStatus {
-        var data = AudioBufferList(
-            mNumberBuffers: 1,
-            mBuffers: AudioBuffer(mNumberChannels: 1, mDataByteSize: frames * 2, mData: nil)
-        )
-        let status = AudioUnitRender(unit, flags, timestamp, Self.inputBus, frames, &data)
-        let hasSamples = data.mBuffers.mData != nil && data.mBuffers.mDataByteSize >= frames * 2
-        let inputStatus = status == noErr && !hasSamples ? kAudio_ParamError : status
-        io.inputStatus.store(inputStatus, ordering: .relaxed)
-        guard inputStatus == noErr else { return inputStatus }
-        guard io.recording.load(ordering: .acquiring), let deliver else { return noErr }
-        if io.sendSilence.load(ordering: .acquiring) {
-            VoiceAudioDevice.applySilenceGate(to: &data, gated: true)
-        }
-        return deliver(flags, timestamp, Int(Self.inputBus), frames, &data, nil, nil)
-    }
-
-    private static func bufferContainsAudio(_ buffer: AudioBuffer) -> Bool {
-        guard let raw = buffer.mData, buffer.mDataByteSize >= 2 else { return false }
-        let sampleCount = Int(buffer.mDataByteSize) / 2
-        let samples = raw.assumingMemoryBound(to: Int16.self)
-        // Sample sparsely across the frame to avoid scanning every sample on the RT thread.
-        let step = max(1, sampleCount / 32)
-        var index = 0
-        while index < sampleCount {
-            if abs(Int(samples[index])) > 64 {
-                return true
-            }
-            index += step
-        }
-        return false
-    }
-
-    private func set<T>(
-        _ property: AudioUnitPropertyID, _ scope: AudioUnitScope, _ bus: UInt32,
-        _ value: T, _ name: String
-    ) throws {
-        try withUnsafePointer(to: value) {
-            try check(AudioUnitSetProperty(unit, property, scope, bus, $0, UInt32(MemoryLayout<T>.size)),
-                      .setup("AudioUnitSetProperty(\(name))"))
-        }
-    }
-
-    private func check(_ status: OSStatus, _ step: VoiceAudioUnitFailure.Step) throws {
-        guard status == noErr else {
-            throw VoiceAudioUnitFailure(unit: processing, step: step, status: status)
-        }
     }
 }

@@ -298,14 +298,18 @@ final class LiveVoiceDuplexWaveTests: XCTestCase {
         try await waitUntil { snapshotReads == 3 }
         XCTAssertTrue(emitted.isEmpty, "Running bot task must suppress tool spam and interim ack messages")
 
-        // Task completes: emit final result through arbiter!
+        // Task completes: emit ONLY the final substantive answer (not the earlier interim ack!).
         let doneEvent = try JSONDecoder().decode(
             LiveVoiceContext.EventInfo.self,
             from: Data(#"{"seq":16,"session_id":"prime","type":"session","at":"2026-11-29T10:05:06Z"}"#.utf8)
         )
         onEvent?(doneEvent)
         try await waitUntil { snapshotReads == 4 && !emitted.isEmpty }
-        XCTAssertTrue(emitted.contains { $0.kind == .taskResult && $0.text.contains("Direct flight at 9am") && $0.delegationID == "del-1" })
+        XCTAssertEqual(emitted.count, 1)
+        XCTAssertEqual(emitted.first?.kind, .taskResult)
+        XCTAssertEqual(emitted.first?.text, "Direct flight at 9am for £420.")
+        XCTAssertEqual(emitted.first?.delegationID, "del-1")
+        XCTAssertFalse(emitted.contains { $0.text.contains("Let me check flights") })
         XCTAssertFalse(emitted.contains { $0.text.contains("Recorded agent tool calls") })
         XCTAssertFalse(emitted.contains { $0.text.contains("Current chat context") })
     }
@@ -531,11 +535,42 @@ final class LiveVoiceDuplexWaveTests: XCTestCase {
         session.start()
         try await waitUntil { peer.isDataChannelOpen }
         XCTAssertTrue(peer.microphoneGated, "Outbound mic must stay gated to silence until provider_ready")
+        XCTAssertEqual(peer.readyChimeCount, 0, "Ready chime must not play before listening")
         XCTAssertEqual(session.phase, .connecting)
 
         peer.emitDataChannelMessage(#"{"type":"session.started"}"#)
         try await waitUntil { session.phase == .listening }
         XCTAssertFalse(peer.microphoneGated, "Outbound mic must ungate on provider_ready")
+        XCTAssertEqual(peer.readyChimeCount, 1, "Ready chime must play once when voice becomes ready to listen")
+    }
+
+    func testReadyChimeSynthesizesGentleBoundedWaveformAndMixesCleanlyAcrossRenderChunks() {
+        let chime48 = VoiceReadyChime.synthesize(sampleRate: 48_000)
+        XCTAssertEqual(chime48.count, Int((48_000 * VoiceReadyChime.durationSeconds).rounded()))
+        let peak = chime48.map { abs(Int($0)) }.max() ?? 0
+        XCTAssertGreaterThan(peak, 500, "Chime must be audible")
+        XCTAssertLessThanOrEqual(peak, 6_000, "Chime must stay subtle and non-startling")
+        XCTAssertEqual(chime48.first, 0, "Zero-crossing start avoids click")
+
+        let chime16 = VoiceReadyChime.synthesize(sampleRate: 16_000)
+        XCTAssertEqual(chime16.count, Int((16_000 * VoiceReadyChime.durationSeconds).rounded()))
+        XCTAssertTrue(VoiceReadyChime.synthesize(sampleRate: 0).isEmpty)
+
+        // Mix across 480-sample (10 ms) buffers until cursor returns -1, verifying saturation safety.
+        var cursor = 0
+        var chunksMixed = 0
+        while cursor >= 0 {
+            var frame = [Int16](repeating: chunksMixed == 0 ? Int16.max - 10 : 0, count: 480)
+            let result = frame.withUnsafeMutableBytes { raw -> (nextCursor: Int, mixed: Bool) in
+                let buffer = AudioBuffer(mNumberChannels: 1, mDataByteSize: UInt32(raw.count), mData: raw.baseAddress)
+                return VoiceReadyChime.mix(into: buffer, samples: chime48, cursor: cursor)
+            }
+            XCTAssertTrue(result.mixed)
+            cursor = result.nextCursor
+            chunksMixed += 1
+        }
+        XCTAssertEqual(cursor, -1)
+        XCTAssertGreaterThanOrEqual(chunksMixed, 8)
     }
 
     func testBargeInTriggersPlayoutDuckingAndEmitsOverlapTelemetry() async throws {
