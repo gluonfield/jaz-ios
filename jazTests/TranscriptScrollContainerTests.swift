@@ -147,11 +147,13 @@ final class TranscriptScrollContainerTests: XCTestCase {
         let openedAtBottom = await layoutSettles(fixture.host.view) { fixture.scrollView.isAtBottom }
         XCTAssertTrue(openedAtBottom)
 
+        let inset = fixture.scrollView.adjustedContentInset.top
+
         fixture.model.topBar = 60
         fixture.scrollView.setContentOffset(CGPoint(x: 0, y: fixture.scrollView.contentOffset.y - 150), animated: false)
 
         let returned = await layoutSettles(fixture.host.view) {
-            fixture.scrollView.adjustedContentInset.top > 100 && fixture.scrollView.isAtBottom
+            fixture.scrollView.adjustedContentInset.top > inset && fixture.scrollView.isAtBottom
         }
         XCTAssertTrue(returned, fixture.scrollView.geometryDescription)
     }

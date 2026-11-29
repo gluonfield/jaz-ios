@@ -152,13 +152,13 @@ final class ChatOpensAtBottomTests: XCTestCase {
         let window = try XCTUnwrap(window, file: file, line: line)
         let servedBefore = refreshed.map { served[$0, default: 0] }
         services.navigation.route = route
-        let landed = await holds(for: .milliseconds(100), within: .seconds(5)) {
+        let landed = await settles(within: .seconds(5)) {
             guard let transcript = window.topTranscript else { return false }
             return transcript.contentSize.height > transcript.bounds.height && transcript.isAtBottom
         }
         XCTAssertTrue(landed, "\(name): \(window.topTranscript?.geometryDescription ?? "no transcript")", file: file, line: line)
         if let refreshed, let servedBefore {
-            let arrived = await holds(for: .zero, within: .seconds(5)) { served[refreshed, default: 0] > servedBefore }
+            let arrived = await settles(within: .seconds(5)) { served[refreshed, default: 0] > servedBefore }
             XCTAssertTrue(arrived, "\(name): the newer messages were never fetched", file: file, line: line)
         }
         try await Task.sleep(for: .milliseconds(1_200))
@@ -167,23 +167,6 @@ final class ChatOpensAtBottomTests: XCTestCase {
         attachPicture(of: window, named: name)
     }
 
-    private func holds(for hold: Duration, within timeout: Duration, _ condition: () -> Bool) async -> Bool {
-        let deadline = ContinuousClock.now.advanced(by: timeout)
-        var since: ContinuousClock.Instant?
-        while ContinuousClock.now < deadline {
-            if condition() {
-                let start = since ?? .now
-                since = start
-                if start.duration(to: .now) >= hold {
-                    return true
-                }
-            } else {
-                since = nil
-            }
-            try? await Task.sleep(for: .milliseconds(8))
-        }
-        return false
-    }
 }
 
 private extension UIWindow {

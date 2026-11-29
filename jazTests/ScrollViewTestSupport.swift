@@ -47,11 +47,23 @@ func layoutSettles(
     within timeout: Duration = .seconds(3),
     until condition: @MainActor () -> Bool
 ) async -> Bool {
+    await settles(within: timeout) {
+        view.setNeedsLayout()
+        view.layoutIfNeeded()
+        return condition()
+    }
+}
+
+/// Waits until a condition has held for 100 ms, leaving the views to lay
+/// themselves out.
+@MainActor
+func settles(
+    within timeout: Duration = .seconds(3),
+    until condition: @MainActor () -> Bool
+) async -> Bool {
     let deadline = ContinuousClock.now.advanced(by: timeout)
     var matchedSince: ContinuousClock.Instant?
     while ContinuousClock.now < deadline {
-        view.setNeedsLayout()
-        view.layoutIfNeeded()
         if condition() {
             let since = matchedSince ?? .now
             matchedSince = since

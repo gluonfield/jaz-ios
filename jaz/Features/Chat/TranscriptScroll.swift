@@ -14,6 +14,8 @@ private let keyboardMotion = Animation.spring(response: 0.28, dampingFraction: 1
 /// How content added at the pinned bottom edge settles into place.
 private let settleDuration: TimeInterval = 0.32
 private let settleBounce: CGFloat = 0.14
+/// How the transcript glides back to its latest message.
+private let bottomGlide = Animation.easeOut(duration: 0.22)
 
 /// Owns the one sticky choice behind transcript size-change anchoring.
 /// Content updates never resume following; only the reader does, by sending,
@@ -49,15 +51,19 @@ struct TranscriptScrollPolicy {
     mutating func scrollToBottom(
         position: inout ScrollPosition,
         reduceMotion: Bool,
-        animation: Animation = .easeOut(duration: 0.22)
+        animation: Animation = bottomGlide
     ) {
         resumeFollowing()
-        if !reduceMotion {
-            withAnimation(animation) {
-                position.scrollTo(edge: .bottom)
-            }
-        } else {
-            position.scrollTo(edge: .bottom)
+        position.glideToBottom(reduceMotion: reduceMotion, animation: animation)
+    }
+}
+
+private extension ScrollPosition {
+    /// Scrolls to the bottom edge, gliding there unless motion is reduced.
+    @MainActor
+    mutating func glideToBottom(reduceMotion: Bool, animation: Animation) {
+        withAnimation(reduceMotion ? nil : animation) {
+            scrollTo(edge: .bottom)
         }
     }
 }
@@ -170,95 +176,77 @@ struct TranscriptBottomHold {
     /// neighbouring updates, in either order.
     private static let adjacency: Duration = .milliseconds(50)
 
-    private(set) var restsAtBottom = true
-    /// When a transcript seen short of its edge is due a look.
-    private(set) var reviewAt: ContinuousClock.Instant?
-    /// When the offset was carried up off the edge, if that is how it left.
-    private var carriedAt: ContinuousClock.Instant?
+    private enum Rest: Equatable {
+        /// On its edge, or on its way back to it.
+        case bottom
+        /// Short of its edge by `gap` and due a look. `carriedAt` is when
+        /// the offset moved up off the edge, if that is how it left.
+        case strayed(gap: CGFloat, reviewAt: ContinuousClock.Instant, carriedAt: ContinuousClock.Instant?)
+        /// Where the reader put it.
+        case readers
+    }
+
+    private var rest = Rest.bottom
     private var barsMovedAt: ContinuousClock.Instant?
-    private var gap: CGFloat = 0
+
+    /// When a transcript seen short of its edge is due a look.
+    var reviewAt: ContinuousClock.Instant? {
+        guard case .strayed(_, let reviewAt, _) = rest else { return nil }
+        return reviewAt
+    }
 
     /// Takes a change seen while the transcript follows and nothing scrolls it.
     mutating func observe(from old: TranscriptViewport, to new: TranscriptViewport, at now: ContinuousClock.Instant) {
         if abs(new.barInsets - old.barInsets) > 0.5 {
             barsMovedAt = now
         }
-        gap = new.bottomGap
-        if new.isAtBottom {
-            restsAtBottom = true
+        let gap = new.bottomGap
+        let offsetChange = new.offsetY - old.offsetY
+        if rest == .readers, new.isAtBottom {
+            rest = .bottom
         }
-        guard gap > transcriptPinTolerance else {
-            reviewAt = nil
-            return
-        }
-        if reviewAt == nil {
-            // Where the reader put it earlier, it stays.
-            guard restsAtBottom else { return }
-            carriedAt = new.offsetY < old.offsetY - 0.5 ? now : nil
-            reviewAt = now + Self.patience
-        } else if abs(new.offsetY - old.offsetY) > 0.5 {
-            // Something is still moving it.
-            reviewAt = now + Self.patience
+        switch rest {
+        case .bottom:
+            guard gap > transcriptPinTolerance else { return }
+            rest = .strayed(gap: gap, reviewAt: now + Self.patience, carriedAt: offsetChange < -0.5 ? now : nil)
+        case .strayed(_, let reviewAt, let carriedAt):
+            guard gap > transcriptPinTolerance else {
+                rest = .bottom
+                return
+            }
+            // While something still moves it, the look waits.
+            let moving = abs(offsetChange) > 0.5
+            rest = .strayed(gap: gap, reviewAt: moving ? now + Self.patience : reviewAt, carriedAt: carriedAt)
+        case .readers:
+            break
         }
     }
 
     /// Looks at a transcript still short of its edge, and answers whether
     /// it must return there.
     mutating func mustReturn(at now: ContinuousClock.Instant) -> Bool {
-        guard let reviewAt, now >= reviewAt else { return false }
-        self.reviewAt = nil
-        guard let carriedAt, gap > transcriptBottomEdgeTolerance else { return true }
+        guard case .strayed(let gap, let reviewAt, let carriedAt) = rest, now >= reviewAt else { return false }
         // UIKit shifts the offset for a bar's inset after SwiftUI anchored
-        // it; that move is nobody's choice.
-        if let barsMovedAt, barsMovedAt >= carriedAt - Self.adjacency {
-            return true
-        }
-        restsAtBottom = false
-        return false
+        // it; that move is nobody's choice. Neither is one within the edge's
+        // own tolerance.
+        let readerCarriedIt = carriedAt.map { carriedAt in
+            let barsArrived = barsMovedAt.map { $0 >= carriedAt - Self.adjacency } ?? false
+            return gap > transcriptBottomEdgeTolerance && !barsArrived
+        } ?? false
+        rest = readerCarriedIt ? .readers : .bottom
+        return !readerCarriedIt
     }
 
     /// A scroll, by finger or animation, ended.
     mutating func scrolled(restingAtBottom: Bool) {
-        restsAtBottom = restingAtBottom
-        reviewAt = nil
+        rest = restingAtBottom ? .bottom : .readers
     }
 
-    /// The reader took the transcript: nothing is due.
-    mutating func release() {
-        reviewAt = nil
-    }
-}
-
-/// Messages dissolve into the background as they pass up under the title, so
-/// the title, the clock and the status icons stay clear of them. It is the
-/// background drawn over the top safe area, easing out to nothing where the
-/// transcript's own area begins: a fade, never a blur. A mask would also cut
-/// off the transcript where it draws on behind the dock.
-private struct TranscriptTopFade: View {
-    /// How far above the transcript's own area a message is gone: the height
-    /// of the title, so the status bar above it stays clean.
-    private static let reach: CGFloat = 52
-
-    var body: some View {
-        GeometryReader { transcript in
-            let height = transcript.safeAreaInsets.top
-            LinearGradient(stops: Self.stops(over: height), startPoint: .top, endPoint: .bottom)
-                .frame(height: height)
-                .offset(y: -height)
+    /// The transcript began or stopped following: nothing is due.
+    mutating func followingChanged() {
+        if reviewAt != nil {
+            rest = .bottom
         }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-    }
-
-    /// Solid down to the fade, which dims a message quickly as it passes
-    /// under the title and settles gently into the background.
-    private static func stops(over height: CGFloat) -> [Gradient.Stop] {
-        // A safe area shorter than the fade is all fade.
-        let start = height > reach ? 1 - reach / height : 0
-        let fade = stride(from: 0.0, through: 1.0, by: 0.125).map { fraction in
-            Gradient.Stop(color: JazTheme.bg.opacity(1 - fraction * fraction), location: start + fraction * (1 - start))
-        }
-        return [Gradient.Stop(color: JazTheme.bg, location: 0)] + fade
     }
 }
 
@@ -282,9 +270,6 @@ struct TranscriptScrollContainer<Content: View>: View {
     @State private var phase: ScrollPhase = .idle
     @State private var atBottom = true
     @State private var hold = TranscriptBottomHold()
-    /// The hold's due time, kept apart so only a strayed transcript's
-    /// changes reach the body.
-    @State private var holdReview: ContinuousClock.Instant?
     @State private var settleGlide = TranscriptSettleGlide()
     @State private var settledLeadingID: String?
 
@@ -342,9 +327,6 @@ struct TranscriptScrollContainer<Content: View>: View {
             guard phase == .idle else { return }
             if sizeChangeAnchor != nil {
                 hold.observe(from: old, to: new, at: .now)
-                if holdReview != hold.reviewAt {
-                    holdReview = hold.reviewAt
-                }
                 if changedAtBottom {
                     settle(old.pinnedContentShift(after: new))
                 }
@@ -375,7 +357,6 @@ struct TranscriptScrollContainer<Content: View>: View {
                 onUserInteraction()
             } else if newPhase == .idle {
                 hold.scrolled(restingAtBottom: atBottom)
-                holdReview = nil
                 if oldPhase == .interacting || oldPhase == .decelerating {
                     onUserScrollSettled(atBottom)
                 }
@@ -387,30 +368,19 @@ struct TranscriptScrollContainer<Content: View>: View {
             }
         }
         .onChange(of: sizeChangeAnchor == nil) {
-            hold.release()
-            holdReview = nil
+            hold.followingChanged()
         }
-        .task(id: holdReview) {
-            guard let holdReview else { return }
-            do {
-                try await Task.sleep(until: holdReview, clock: .continuous)
-            } catch {
-                return
-            }
-            guard phase == .idle, hold.mustReturn(at: .now) else { return }
-            returnToBottom()
+        // The hold changes only while a transcript is off its edge, so
+        // following a pinned one costs the body nothing.
+        .task(id: hold.reviewAt) {
+            guard let reviewAt = hold.reviewAt else { return }
+            try? await Task.sleep(until: reviewAt, clock: .continuous)
+            guard !Task.isCancelled, phase == .idle, hold.mustReturn(at: .now) else { return }
+            position.glideToBottom(reduceMotion: reduceMotion, animation: bottomGlide)
         }
-        // Above the transcript, its own fade takes the place of the system's blur.
-        .scrollEdgeEffectHidden(true, for: .top)
-        .overlay {
-            TranscriptTopFade()
-        }
-    }
-
-    private func returnToBottom() {
-        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
-            position.scrollTo(edge: .bottom)
-        }
+        // A fade over the title, never a mask: a mask would also cut off the
+        // transcript where it draws on behind the dock.
+        .jazTopEdgeFade()
     }
 
     /// The native bottom anchor moves pinned content in one frame. Draw it at

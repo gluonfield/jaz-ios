@@ -122,7 +122,6 @@ final class TranscriptScrollPolicyTests: XCTestCase {
         hold.observe(from: moved, to: streamed, at: start + .milliseconds(16))
 
         XCTAssertFalse(hold.mustReturn(at: start + TranscriptBottomHold.patience))
-        XCTAssertFalse(hold.restsAtBottom)
 
         // Nothing that arrives afterwards takes it from where it was put.
         hold.observe(from: streamed, to: viewport(visibleBottom: 1_700, contentHeight: 2_300, offsetY: 1_100), at: start + .seconds(2))
@@ -153,7 +152,6 @@ final class TranscriptScrollPolicyTests: XCTestCase {
         hold.observe(from: viewport(), to: viewport(visibleBottom: 1_999, offsetY: 1_399), at: start)
 
         XCTAssertTrue(hold.mustReturn(at: start + TranscriptBottomHold.patience))
-        XCTAssertTrue(hold.restsAtBottom)
     }
 
     func testAScrollThatEndedAwayFromTheBottomIsNotUndone() {
@@ -166,6 +164,18 @@ final class TranscriptScrollPolicyTests: XCTestCase {
 
         XCTAssertNil(hold.reviewAt)
         XCTAssertFalse(hold.mustReturn(at: start + .seconds(1)))
+    }
+
+    /// A jump stops the transcript following, and nothing takes it back.
+    func testATranscriptThatStoppedFollowingIsNotDueALook() {
+        var hold = TranscriptBottomHold()
+        let start = ContinuousClock.now
+        hold.observe(from: viewport(), to: viewport(contentHeight: 2_300), at: start)
+
+        hold.followingChanged()
+
+        XCTAssertNil(hold.reviewAt)
+        XCTAssertFalse(hold.mustReturn(at: start + TranscriptBottomHold.patience))
     }
 
     private func viewport(

@@ -1,10 +1,10 @@
 import SwiftUI
 
 extension View {
-    /// Fades a scrolling list into the background as it passes up under the
-    /// title, as a transcript does, so the title, the clock and the status
-    /// icons stay clear of it. It takes the place of the system scroll edge
-    /// effect, which blurs the rows and washes them out.
+    /// Fades a scrolling list or transcript into the background as it passes
+    /// up under the title, so the title, the clock and the status icons stay
+    /// clear of it. It takes the place of the system scroll edge effect,
+    /// which blurs the rows and washes them out.
     func jazTopEdgeFade() -> some View {
         scrollEdgeEffectHidden(true, for: .top)
             .overlay {
