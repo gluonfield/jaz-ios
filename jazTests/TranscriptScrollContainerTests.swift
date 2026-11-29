@@ -113,6 +113,47 @@ final class TranscriptScrollContainerTests: XCTestCase {
             abs(fixture.scrollView.contentOffset.y - target) < 1
         }
         XCTAssertTrue(returned, fixture.scrollView.geometryDescription)
+
+        // What arrives next leaves the reader where VoiceOver put them.
+        fixture.model.rows.append(contentsOf: TranscriptScrollHarnessModel.rows(in: 14..<17))
+        try await Task.sleep(for: .milliseconds(600))
+        XCTAssertEqual(fixture.scrollView.contentOffset.y, target, accuracy: 1, fixture.scrollView.geometryDescription)
+    }
+
+    /// SwiftUI follows growth only from the edge itself, so a transcript a
+    /// point short of it has to be brought back before the next message.
+    func testATranscriptRestingJustShortOfItsEdgeStillFollowsNewContent() async throws {
+        let fixture = try await hostedTranscript()
+        defer { fixture.close() }
+        let openedAtBottom = await layoutSettles(fixture.host.view) { fixture.scrollView.isAtBottom }
+        XCTAssertTrue(openedAtBottom)
+        let originalHeight = fixture.scrollView.contentSize.height
+
+        fixture.scrollView.setContentOffset(CGPoint(x: 0, y: fixture.scrollView.bottomOffset - 1), animated: false)
+        try await Task.sleep(for: .milliseconds(600))
+        fixture.model.rows.append(contentsOf: TranscriptScrollHarnessModel.rows(in: 14..<17))
+
+        let followed = await layoutSettles(fixture.host.view) {
+            fixture.scrollView.contentSize.height > originalHeight + 100 && fixture.scrollView.isAtBottom
+        }
+        XCTAssertTrue(followed, fixture.scrollView.geometryDescription)
+    }
+
+    /// A navigation bar's inset arrives after the transcript was anchored,
+    /// and UIKit carries the offset up for it: nobody chose that position.
+    func testAnOffsetCarriedUpAsABarArrivesReturnsToTheBottom() async throws {
+        let fixture = try await hostedTranscript()
+        defer { fixture.close() }
+        let openedAtBottom = await layoutSettles(fixture.host.view) { fixture.scrollView.isAtBottom }
+        XCTAssertTrue(openedAtBottom)
+
+        fixture.model.topBar = 60
+        fixture.scrollView.setContentOffset(CGPoint(x: 0, y: fixture.scrollView.contentOffset.y - 150), animated: false)
+
+        let returned = await layoutSettles(fixture.host.view) {
+            fixture.scrollView.adjustedContentInset.top > 100 && fixture.scrollView.isAtBottom
+        }
+        XCTAssertTrue(returned, fixture.scrollView.geometryDescription)
     }
 
     func testReadingPositionSurvivesTailUpdates() async throws {
@@ -348,6 +389,8 @@ private final class TranscriptScrollHarnessModel: TranscriptScrollState {
     }
 
     @Published var rows = rows(in: 0..<14)
+    /// The height of a bar above the transcript, as a navigation bar's inset.
+    @Published var topBar: CGFloat = 0
     var frames: [String: CGRect] = [:]
     /// Every laid-out top edge of the first row, in order.
     var topEdges: [CGFloat] = []
@@ -390,6 +433,9 @@ private struct TranscriptScrollHarness: View {
                 }
             }
             .scrollTargetLayout()
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            Color.clear.frame(height: model.topBar)
         }
     }
 }

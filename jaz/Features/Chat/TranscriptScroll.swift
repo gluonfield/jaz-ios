@@ -3,6 +3,9 @@ import UIKit
 
 private let transcriptNearBottomThreshold: CGFloat = 80
 private let transcriptBottomEdgeTolerance: CGFloat = 2
+/// SwiftUI's bottom size-change anchor follows growth only from the edge
+/// itself: a third of a point short of it still follows, two thirds do not.
+private let transcriptPinTolerance: CGFloat = 0.5
 /// Larger than any composer resize; only the keyboard grows the viewport this much.
 private let keyboardSizedGrowth: CGFloat = 150
 /// The iOS 26 keyboard's motion as measured frame by frame in the simulator:
@@ -74,19 +77,23 @@ struct TranscriptViewport: Equatable {
     /// How far the content reaches past the viewport. Only content taller than
     /// the viewport is pinned to its bottom edge; shorter content sits at the top.
     var overflow: CGFloat
+    /// How much of the scroll view the bars above and below it cover.
+    var barInsets: CGFloat
 
     init(
         height: CGFloat,
         visibleBottom: CGFloat,
         contentHeight: CGFloat,
         offsetY: CGFloat = 0,
-        overflow: CGFloat = 0
+        overflow: CGFloat = 0,
+        barInsets: CGFloat = 0
     ) {
         self.height = height
         self.visibleBottom = visibleBottom
         self.contentHeight = contentHeight
         self.offsetY = offsetY
         self.overflow = overflow
+        self.barInsets = barInsets
     }
 
     init(_ geometry: ScrollGeometry) {
@@ -94,6 +101,7 @@ struct TranscriptViewport: Equatable {
         visibleBottom = geometry.visibleRect.maxY
         contentHeight = geometry.contentSize.height
         offsetY = geometry.contentOffset.y + geometry.contentInsets.top
+        barInsets = geometry.contentInsets.top + geometry.contentInsets.bottom
         overflow = max(
             0,
             geometry.contentSize.height + geometry.contentInsets.top + geometry.contentInsets.bottom -
@@ -105,8 +113,13 @@ struct TranscriptViewport: Equatable {
         visibleBottom >= max(0, contentHeight - transcriptNearBottomThreshold)
     }
 
+    /// How far the visible bottom sits above the end of the content.
+    var bottomGap: CGFloat {
+        max(0, contentHeight - visibleBottom)
+    }
+
     var isAtBottom: Bool {
-        visibleBottom >= contentHeight - transcriptBottomEdgeTolerance
+        bottomGap <= transcriptBottomEdgeTolerance
     }
 
     /// The offset that keeps the content at the visible bottom edge in place
@@ -138,6 +151,81 @@ struct TranscriptViewport: Equatable {
         let shift = next.overflow - overflow
         guard shift > 0.5, shift <= next.height / 2 else { return nil }
         return shift
+    }
+}
+
+/// Keeps a following transcript on its bottom edge. SwiftUI's size-change
+/// anchor holds only a transcript that sits exactly on the edge, so one that a
+/// change left short of it would stay there and fall further behind with
+/// every message. This notices a transcript short of its edge, gives a
+/// running animation time to bring it home, and then says whether it must
+/// return. An offset carried up off the edge with no finger and no bar
+/// arriving is the reader's (VoiceOver bringing a message into view): it
+/// rests where it was put.
+struct TranscriptBottomHold {
+    /// How long a transcript may stay short of its edge before it is looked
+    /// at: longer than the animations that move it there.
+    static let patience: Duration = .milliseconds(250)
+    /// A navigation bar's inset and the offset UIKit shifts for it arrive in
+    /// neighbouring updates, in either order.
+    private static let adjacency: Duration = .milliseconds(50)
+
+    private(set) var restsAtBottom = true
+    /// When a transcript seen short of its edge is due a look.
+    private(set) var reviewAt: ContinuousClock.Instant?
+    /// When the offset was carried up off the edge, if that is how it left.
+    private var carriedAt: ContinuousClock.Instant?
+    private var barsMovedAt: ContinuousClock.Instant?
+    private var gap: CGFloat = 0
+
+    /// Takes a change seen while the transcript follows and nothing scrolls it.
+    mutating func observe(from old: TranscriptViewport, to new: TranscriptViewport, at now: ContinuousClock.Instant) {
+        if abs(new.barInsets - old.barInsets) > 0.5 {
+            barsMovedAt = now
+        }
+        gap = new.bottomGap
+        if new.isAtBottom {
+            restsAtBottom = true
+        }
+        guard gap > transcriptPinTolerance else {
+            reviewAt = nil
+            return
+        }
+        if reviewAt == nil {
+            // Where the reader put it earlier, it stays.
+            guard restsAtBottom else { return }
+            carriedAt = new.offsetY < old.offsetY - 0.5 ? now : nil
+            reviewAt = now + Self.patience
+        } else if abs(new.offsetY - old.offsetY) > 0.5 {
+            // Something is still moving it.
+            reviewAt = now + Self.patience
+        }
+    }
+
+    /// Looks at a transcript still short of its edge, and answers whether
+    /// it must return there.
+    mutating func mustReturn(at now: ContinuousClock.Instant) -> Bool {
+        guard let reviewAt, now >= reviewAt else { return false }
+        self.reviewAt = nil
+        guard let carriedAt, gap > transcriptBottomEdgeTolerance else { return true }
+        // UIKit shifts the offset for a bar's inset after SwiftUI anchored
+        // it; that move is nobody's choice.
+        if let barsMovedAt, barsMovedAt >= carriedAt - Self.adjacency {
+            return true
+        }
+        restsAtBottom = false
+        return false
+    }
+
+    /// A scroll, by finger or animation, ended.
+    mutating func scrolled(restingAtBottom: Bool) {
+        restsAtBottom = restingAtBottom
+        reviewAt = nil
+    }
+
+    /// The reader took the transcript: nothing is due.
+    mutating func release() {
+        reviewAt = nil
     }
 }
 
@@ -177,8 +265,8 @@ private struct TranscriptTopFade: View {
 /// The sole SwiftUI owner of transcript scrolling mechanics. The parent owns
 /// intent (follow latest versus browse history); this view maps that intent to
 /// native anchors, positions the transcript during its first appearance,
-/// keeps the bottom edge in place during viewport resizes while browsing,
-/// and reports user scrolling.
+/// holds a following transcript on its bottom edge, keeps the bottom edge in
+/// place during viewport resizes while browsing, and reports user scrolling.
 struct TranscriptScrollContainer<Content: View>: View {
     @Binding private var position: ScrollPosition
     @Binding private var isNearBottom: Bool
@@ -193,6 +281,10 @@ struct TranscriptScrollContainer<Content: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var phase: ScrollPhase = .idle
     @State private var atBottom = true
+    @State private var hold = TranscriptBottomHold()
+    /// The hold's due time, kept apart so only a strayed transcript's
+    /// changes reach the body.
+    @State private var holdReview: ContinuousClock.Instant?
     @State private var settleGlide = TranscriptSettleGlide()
     @State private var settledLeadingID: String?
 
@@ -249,6 +341,10 @@ struct TranscriptScrollContainer<Content: View>: View {
             settledLeadingID = leadingContentID
             guard phase == .idle else { return }
             if sizeChangeAnchor != nil {
+                hold.observe(from: old, to: new, at: .now)
+                if holdReview != hold.reviewAt {
+                    holdReview = hold.reviewAt
+                }
                 if changedAtBottom {
                     settle(old.pinnedContentShift(after: new))
                 }
@@ -277,14 +373,43 @@ struct TranscriptScrollContainer<Content: View>: View {
             // actually begins moving under the user's gesture.
             if newPhase == .interacting {
                 onUserInteraction()
-            } else if newPhase == .idle, oldPhase == .interacting || oldPhase == .decelerating {
-                onUserScrollSettled(atBottom)
+            } else if newPhase == .idle {
+                hold.scrolled(restingAtBottom: atBottom)
+                holdReview = nil
+                if oldPhase == .interacting || oldPhase == .decelerating {
+                    onUserScrollSettled(atBottom)
+                }
+                if atBottom {
+                    // Within the edge's tolerance is not on it, and only a
+                    // transcript on its edge follows what arrives next.
+                    position.scrollTo(edge: .bottom)
+                }
             }
+        }
+        .onChange(of: sizeChangeAnchor == nil) {
+            hold.release()
+            holdReview = nil
+        }
+        .task(id: holdReview) {
+            guard let holdReview else { return }
+            do {
+                try await Task.sleep(until: holdReview, clock: .continuous)
+            } catch {
+                return
+            }
+            guard phase == .idle, hold.mustReturn(at: .now) else { return }
+            returnToBottom()
         }
         // Above the transcript, its own fade takes the place of the system's blur.
         .scrollEdgeEffectHidden(true, for: .top)
         .overlay {
             TranscriptTopFade()
+        }
+    }
+
+    private func returnToBottom() {
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
+            position.scrollTo(edge: .bottom)
         }
     }
 
