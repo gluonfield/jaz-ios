@@ -39,10 +39,8 @@ struct ToolDisplayRows: View {
                         findHighlight: highlights[group.id]
                     )
                 }
-            case let .app(_, call):
-                if let deliverable = AppTool.deliverable(for: call) {
-                    AppDeliverableCard(deliverable: deliverable, findHighlight: highlights[group.id])
-                }
+            case let .app(_, app):
+                AppDeliverableCard(deliverable: app, findHighlight: highlights[group.id])
             }
         }
     }

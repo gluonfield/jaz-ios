@@ -9,8 +9,6 @@ struct DocumentReaderView: View {
     var reference: FileReference
     var onOpenFile: (FileReference) -> Void
     var onOpenWebURL: (URL) -> Void
-    /// Opens the app a document was saved as.
-    var onOpenApp: (String) -> Void = { _ in }
 
     @State private var showsSource = false
     @State private var reloadVersion = 0
@@ -130,7 +128,7 @@ struct DocumentReaderView: View {
                 .accessibilityLabel("Document actions")
             }
         }
-        .savesAsApp(appBundle, onOpen: onOpenApp)
+        .savesAsApp(appBundle)
         .task(id: reference) {
             showsSource = reference.line != nil
             guard !readsOwnBytes else { return }

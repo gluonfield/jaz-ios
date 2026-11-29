@@ -2,7 +2,7 @@ import Foundation
 
 /// What a published app is: a page that runs, a document that reads, or a
 /// board that holds other apps as tiles.
-nonisolated enum AppKind: String, CaseIterable, Sendable {
+nonisolated enum AppKind: String, CaseIterable, Encodable, Sendable {
     case artifact
     case document
     case board
@@ -12,6 +12,15 @@ nonisolated enum AppKind: String, CaseIterable, Sendable {
         case .artifact: "Interactive"
         case .document: "Document"
         case .board: "Board"
+        }
+    }
+
+    /// The mark an app of this kind wears on its card.
+    var symbol: String {
+        switch self {
+        case .artifact: "macwindow"
+        case .document: "doc.text"
+        case .board: "square.grid.2x2"
         }
     }
 }

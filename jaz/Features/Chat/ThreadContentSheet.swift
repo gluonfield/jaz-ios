@@ -31,6 +31,8 @@ struct ThreadContentSheet: View {
                 .navigationDestination(for: ThreadContentDestination.self, destination: content)
         }
         .environment(\.transcriptSessionID, sessionID)
+        // An app opens on top of what the sheet shows.
+        .environment(\.openPublishedApp, OpenPublishedAppAction(sessionID: sessionID) { path.append(.app($0)) })
         .tint(JazTheme.primary)
     }
 
@@ -47,8 +49,7 @@ struct ThreadContentSheet: View {
                     sessionID: sessionID,
                     reference: reference,
                     onOpenFile: openFile,
-                    onOpenWebURL: openWebURL,
-                    onOpenApp: { path.append(.app($0)) }
+                    onOpenWebURL: openWebURL
                 )
             case let .preview(url):
                 ThreadWebPreviewView(sessionID: sessionID, initialURL: url)

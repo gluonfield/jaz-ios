@@ -51,7 +51,7 @@ struct BotChatLogView: View {
             pending: bots.pendingPosts[bot.id] ?? [],
             // The chat's own page sets where it opens; its apps join it there.
             apps: detail == nil ? [] : library?.apps(savedFrom: bot.id) ?? [],
-            savedDrafts: library?.savedDrafts.mapValues(\.id) ?? [:],
+            savedDrafts: library?.savedDrafts ?? [:],
             hello: hello,
             botName: bot.name
         )

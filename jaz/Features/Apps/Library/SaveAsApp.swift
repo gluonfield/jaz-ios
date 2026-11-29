@@ -3,10 +3,10 @@ import SwiftUI
 extension View {
     /// Adds desktop's Save as app to a page that shows an artifact or a
     /// document: one tap saves it to the person's Apps, and the saved app's
-    /// card then stands at the foot of the page to open it from. Nil when
-    /// there is nothing here to save.
-    func savesAsApp(_ bundle: AppBundleInput?, onOpen: @escaping (String) -> Void) -> some View {
-        modifier(SaveAsApp(bundle: bundle, onOpen: onOpen))
+    /// card then stands at the foot of the page, opening it as the page's
+    /// `openPublishedApp` does. Nil when there is nothing here to save.
+    func savesAsApp(_ bundle: AppBundleInput?) -> some View {
+        modifier(SaveAsApp(bundle: bundle))
     }
 }
 
@@ -19,7 +19,6 @@ private struct SaveAsApp: ViewModifier {
     }
 
     var bundle: AppBundleInput?
-    var onOpen: (String) -> Void
 
     @Environment(AppLibraryStore.self) private var library: AppLibraryStore?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -68,7 +67,6 @@ private struct SaveAsApp: ViewModifier {
         switch phase {
         case let .saved(app):
             AppDeliverableCard(deliverable: AppDeliverable(app: app))
-                .environment(\.openPublishedApp, OpenPublishedAppAction(sessionID: app.id, open: onOpen))
                 .shadow(color: .black.opacity(0.12), radius: 16, y: 6)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)

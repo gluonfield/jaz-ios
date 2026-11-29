@@ -40,7 +40,7 @@ enum ToolRendering {
         case run(id: String, items: [Element])
         case artifact(id: String, item: Element)
         /// An app `publish_app` saved or holds for approval.
-        case app(id: String, item: Element)
+        case app(id: String, AppDeliverable)
 
         var id: String {
             switch self {
@@ -144,7 +144,7 @@ enum ToolRendering {
         _ items: [Element],
         id: (Element) -> String,
         toolName: (Element) -> String?,
-        isApp: (Element) -> Bool = { _ in false }
+        app: (Element) -> AppDeliverable?
     ) -> [DisplayGroup<Element>] {
         var groups: [DisplayGroup<Element>] = []
         var run: [Element] = []
@@ -159,9 +159,9 @@ enum ToolRendering {
             if isArtifactToolName(toolName(item)) {
                 flushRun()
                 groups.append(.artifact(id: id(item), item: item))
-            } else if isApp(item) {
+            } else if let app = app(item) {
                 flushRun()
-                groups.append(.app(id: id(item), item: item))
+                groups.append(.app(id: id(item), app))
             } else {
                 run.append(item)
             }

@@ -440,6 +440,22 @@ nonisolated enum JSONValue: Codable, Hashable, Sendable {
         guard let value = try? JSONDecoder().decode(JSONValue.self, from: Data(text.utf8)) else { return nil }
         self = value
     }
+
+    var string: String? {
+        if case let .string(value) = self { value } else { nil }
+    }
+
+    var integer: Int? {
+        if case let .integer(value) = self { value } else { nil }
+    }
+
+    var object: [String: JSONValue]? {
+        if case let .object(fields) = self { fields } else { nil }
+    }
+
+    var array: [JSONValue]? {
+        if case let .array(items) = self { items } else { nil }
+    }
 }
 
 struct ACPToolCall: Codable, Identifiable, Hashable, Sendable {

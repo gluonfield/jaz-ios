@@ -104,7 +104,7 @@ final class ToolRenderingTests: XCTestCase {
         ]
         for name in artifactNames {
             let names = ["read", "exec_command", name, "edit", "write"]
-            let groups = ToolRendering.displayGroups(names, id: { $0 }, toolName: { $0 })
+            let groups = ToolRendering.displayGroups(names, id: { $0 }, toolName: { $0 }, app: { _ in nil })
 
             XCTAssertEqual(groups.map(\.id), ["run:read", "artifact:\(name)", "run:edit"])
             guard groups.count == 3,

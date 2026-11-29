@@ -36,10 +36,8 @@ struct EventRow: View {
                 findHighlight: findHighlight,
                 onOpenWebURL: onOpenWebURL
             )
-        case let .app(call, _, _):
-            if let deliverable = AppTool.deliverable(for: call) {
-                AppDeliverableCard(deliverable: deliverable, findHighlight: findHighlight)
-            }
+        case let .app(app, _, _):
+            AppDeliverableCard(deliverable: app, findHighlight: findHighlight)
         case let .compaction(compaction, _, _):
             ContextCompactionDivider(compaction: compaction, active: active)
         case .message:
@@ -170,9 +168,9 @@ struct OpenPluginViewAction: Equatable {
 /// canvas by name.
 struct PresentedSurfaceView: View {
     var surface: PresentationEvent.Surface
-    var onOpenFileReference: (FileReference) -> Void = { _ in }
-    var onOpenWebURL: (URL) -> Void = { _ in }
-    var onArtifactPrompt: (String) -> Void = { _ in }
+    var onOpenFileReference: (FileReference) -> Void
+    var onOpenWebURL: (URL) -> Void
+    var onArtifactPrompt: (String) -> Void
     var findHighlight: TextFindHighlight?
 
     var body: some View {

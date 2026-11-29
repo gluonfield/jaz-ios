@@ -95,7 +95,7 @@ final class AppDeliverableTests: XCTestCase {
         XCTAssertEqual(draft.targetAppID, "app_digest")
         XCTAssertEqual(draft.approvals, [.ai, .tools(["gmail.search"]), .desktop], "Its own storage needs no approval")
         XCTAssertFalse(draft.isExpired())
-        XCTAssertEqual(AppDeliverableText.note(.pending(draft)), "Needs approval")
+        XCTAssertEqual(AppDeliverable.pending(draft).note(), "Needs approval")
 
         guard case let .pending(expired)? = AppTool.result(output: .string(draftText(expires: "2020-01-01T00:00:00Z"))) else {
             return XCTFail("An expired draft is still read")
@@ -123,12 +123,13 @@ final class AppDeliverableTests: XCTestCase {
             sessionID: threadID
         )
         let flow = try XCTUnwrap(timeline.turns.first).items
-        guard case let .tools(work, _, _) = flow[0], case let .app(lifted, key, _) = flow[1] else {
+        guard case let .tools(work, _, _) = flow[0], case let .app(lifted, callID, _) = flow[1] else {
             return XCTFail("\(flow.map(\.id))")
         }
         XCTAssertEqual(work.map(\.id), ["call-read", "call-failed"])
-        XCTAssertEqual(lifted.id, "call-app")
-        XCTAssertEqual(key, "app-call-app")
+        XCTAssertEqual(lifted, .saved(id: "app_1", title: "Habit tracker", kind: .artifact))
+        XCTAssertEqual(callID, "call-app")
+        XCTAssertEqual(flow[1].id, "app-call-app")
         XCTAssertTrue(flow[1].searchableText.contains("Habit tracker"))
 
         let folded = TimelineBuilder.classifyTurnItems(flow, timeline: timeline)
@@ -176,7 +177,7 @@ final class AppDeliverableTests: XCTestCase {
             try decodedApp(app(id: "app_digest", title: "Team digest", kind: "artifact", thread: botID, createdAt: "2026-11-29T09:05:00Z")),
         ]
 
-        let log = BotChatBuilder.build(messages: [], events: events, apps: library, savedDrafts: ["draft_1": "app_digest"])
+        let log = BotChatBuilder.build(messages: [], events: events, apps: library, savedDrafts: ["draft_1": library[2]])
 
         XCTAssertEqual(log.entries.map(\.id), ["app:app_older", "\(botID):3", "app:call-app", "app:call-draft"])
         guard case let .presented(shown) = log.entries[1].content, case .artifact = shown.surface else {
@@ -207,7 +208,7 @@ final class AppDeliverableTests: XCTestCase {
         XCTAssertTrue(drew, "The artifact draws inline, as in a thread")
         try await pictures("bot-chat")
 
-        XCTAssertTrue(try XCTUnwrap(window).activate("Show App"))
+        await press("Show App")
         let opened = try await screenWords(showing: "Count 0")
         XCTAssertTrue(opened.contains("Count 0"), "The saved app runs beside its chat: \(opened)")
         XCTAssertEqual(services.navigation.route, .bot(botID), "The chat stays beneath the app")
@@ -218,7 +219,7 @@ final class AppDeliverableTests: XCTestCase {
         try await showShell(.bot(botID))
         _ = try await screenWords(showing: "Show App")
 
-        XCTAssertTrue(try XCTUnwrap(window).activate("Review permissions"))
+        await press("Review permissions")
         let asked = try await screenWords(showing: "Allow and save")
         XCTAssertTrue(asked.contains("Team digest"), asked)
         XCTAssertTrue(asked.contains("billed to whoever"), asked)
@@ -228,7 +229,7 @@ final class AppDeliverableTests: XCTestCase {
         XCTAssertTrue(writes.isEmpty, "Nothing is saved before the person allows it")
         try await pictures("app-approval")
 
-        XCTAssertTrue(try XCTUnwrap(window).activate("Allow and save"))
+        await press("Allow and save")
         let approved = await settle { self.writes.count == 1 }
         XCTAssertTrue(approved)
         let write = try XCTUnwrap(writes.first)
@@ -255,7 +256,7 @@ final class AppDeliverableTests: XCTestCase {
         XCTAssertTrue(words.contains("Your tracker is saved"), words)
         try await pictures("thread-app-card")
 
-        XCTAssertTrue(try XCTUnwrap(window).activate("Show App"))
+        await press("Show App")
         let opened = try await screenWords(showing: "Count 0")
         XCTAssertTrue(opened.contains("Count 0"), opened)
         XCTAssertEqual(services.navigation.route, .session(threadID))
@@ -271,12 +272,12 @@ final class AppDeliverableTests: XCTestCase {
                 .environment(\.transcriptSessionID, threadID)
         )
         _ = try await screenWords(showing: "Expand")
-        XCTAssertTrue(try XCTUnwrap(window).activate("Expand"))
+        await press("Expand")
         let ready = await settle { (self.window?.trailingBarSymbols ?? []).contains("plus.app") }
         XCTAssertTrue(ready, "\(window?.trailingBarSymbols ?? [])")
         try await pictures("artifact-sheet")
 
-        XCTAssertTrue(try XCTUnwrap(window).activate("Save as app"))
+        await press("Save as app")
         let posted = await settle { self.writes.count == 1 }
         XCTAssertTrue(posted)
         let write = try XCTUnwrap(writes.first)
@@ -294,7 +295,7 @@ final class AppDeliverableTests: XCTestCase {
         XCTAssertFalse((window?.trailingBarSymbols ?? []).contains("plus.app"), "A saved artifact is not offered again")
         try await pictures("artifact-saved")
 
-        XCTAssertTrue(try XCTUnwrap(window).activate("Show App"))
+        await press("Show App")
         let opened = await settle {
             (self.window?.descendants(of: UINavigationBar.self) ?? []).contains { ($0.items?.count ?? 0) > 1 }
         }
@@ -307,7 +308,7 @@ final class AppDeliverableTests: XCTestCase {
         XCTAssertTrue(ready, "\(window?.trailingBarSymbols ?? [])")
         try await pictures("document-reader")
 
-        XCTAssertTrue(try XCTUnwrap(window).activate("Save as app"))
+        await press("Save as app")
         let posted = await settle { self.writes.count == 1 }
         XCTAssertTrue(posted)
         let write = try XCTUnwrap(writes.first)
@@ -321,7 +322,7 @@ final class AppDeliverableTests: XCTestCase {
         XCTAssertTrue(words.contains("Show App"), words)
         try await pictures("document-saved")
 
-        XCTAssertTrue(try XCTUnwrap(window).activate("Show App"))
+        await press("Show App")
         let opened = await settle { self.window?.descendants(of: UINavigationBar.self).first?.items?.count == 2 }
         XCTAssertTrue(opened, "The saved document opens as an app in the same sheet")
     }
@@ -524,6 +525,11 @@ final class AppDeliverableTests: XCTestCase {
         window = try? showInWindow(view, size: CGSize(width: 402, height: 874)).window
     }
 
+    private func press(_ label: String, file: StaticString = #filePath, line: UInt = #line) async {
+        let pressed = await window?.activate(label) ?? false
+        XCTAssertTrue(pressed, "Nothing on screen is named \(label)", file: file, line: line)
+    }
+
     private func screenWords(showing expected: String) async throws -> String {
         try await recognizedText(in: try XCTUnwrap(window), showing: expected)
     }
@@ -546,73 +552,5 @@ final class AppDeliverableTests: XCTestCase {
             }
         }
         window.overrideUserInterfaceStyle = .unspecified
-    }
-}
-
-private extension UIWindow {
-    /// Presses the control a person reaches by its label, as VoiceOver does.
-    /// The topmost page is searched first, so a sheet's control wins over
-    /// one of the same name beneath it.
-    func activate(_ label: String) -> Bool {
-        guard AccessibilityAutomation.turnOn() else { return false }
-        var pending: [NSObject] = [self]
-        var visited = 0
-        while let next = pending.popLast(), visited < 50_000 {
-            visited += 1
-            if next.accessibilityLabel == label, next.accessibilityActivate() || (next as? UIView)?.press() == true {
-                return true
-            }
-            if let elements = next.accessibilityElements {
-                pending += elements.compactMap { $0 as? NSObject }
-            } else if !(next is UIView), next.accessibilityElementCount() != NSNotFound {
-                pending += (0..<next.accessibilityElementCount()).compactMap { next.accessibilityElement(at: $0) as? NSObject }
-            }
-            if let view = next as? UIView {
-                pending += view.subviews
-            }
-        }
-        return false
-    }
-}
-
-private extension UIView {
-    /// A UIKit control leaves its activation to the touch VoiceOver makes
-    /// for it, so a labelled bar button is pressed as that touch would.
-    func press() -> Bool {
-        guard let control = sequence(first: self, next: \.superview).lazy.compactMap({ $0 as? UIControl }).first else { return false }
-        control.sendActions(for: .touchUpInside)
-        return true
-    }
-}
-
-/// SwiftUI describes its controls only while something reads them, as
-/// VoiceOver or a UI test does. A hosted test says so itself for as long as
-/// it runs, and leaves the simulator as it found it.
-@MainActor
-private enum AccessibilityAutomation {
-    private typealias Read = @convention(c) () -> Int32
-    private typealias Write = @convention(c) (Int32) -> Void
-
-    private static let library = dlopen(
-        (ProcessInfo.processInfo.environment["IPHONE_SIMULATOR_ROOT"] ?? "") + "/usr/lib/libAccessibility.dylib",
-        RTLD_NOW
-    )
-    private static var before: Int32?
-
-    static func turnOn() -> Bool {
-        guard let read = dlsym(library, "_AXSAutomationEnabled"), let write = dlsym(library, "_AXSSetAutomationEnabled") else {
-            return false
-        }
-        if before == nil {
-            before = unsafeBitCast(read, to: Read.self)()
-        }
-        unsafeBitCast(write, to: Write.self)(1)
-        return true
-    }
-
-    static func restore() {
-        guard let before, let write = dlsym(library, "_AXSSetAutomationEnabled") else { return }
-        unsafeBitCast(write, to: Write.self)(before)
-        self.before = nil
     }
 }

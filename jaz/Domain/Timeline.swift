@@ -6,7 +6,7 @@ nonisolated enum TimelineItem: Identifiable, Hashable, Sendable {
     case tools([ACPToolCall], key: String, at: String)
     /// An app `publish_app` saved or holds for approval, lifted out of the
     /// tool run that made it so it shows as its own card.
-    case app(ACPToolCall, key: String, at: String)
+    case app(AppDeliverable, callID: String, at: String)
     case compaction(ContextCompaction, key: String, at: String)
 
     var id: String {
@@ -17,8 +17,8 @@ nonisolated enum TimelineItem: Identifiable, Hashable, Sendable {
             Self.stableEventID(event, index: index)
         case let .tools(_, key, _):
             key
-        case let .app(_, key, _):
-            key
+        case let .app(_, callID, _):
+            "app-\(callID)"
         case let .compaction(_, key, _):
             key
         }
@@ -44,8 +44,8 @@ nonisolated enum TimelineItem: Identifiable, Hashable, Sendable {
             return messageSearchableText(message)
         case let .tools(calls, _, _):
             return toolSearchableText(calls)
-        case let .app(call, _, _):
-            return AppTool.deliverable(for: call).map(AppDeliverableText.searchable) ?? ""
+        case let .app(app, _, _):
+            return app.searchableText
         case .compaction:
             return "Context compaction"
         case let .event(event, _):
@@ -181,8 +181,8 @@ nonisolated struct TimelineTurn: Identifiable, Hashable, Sendable {
             switch item {
             case let .tools(calls, _, _):
                 calls.map(\.id)
-            case let .app(call, _, _):
-                [call.id]
+            case let .app(_, callID, _):
+                [callID]
             case let .event(event, _):
                 (event.acp?.toolCalls ?? []).map(\.id)
             case .message, .compaction:
@@ -724,21 +724,24 @@ nonisolated enum TimelineBuilder {
     /// own item, as desktop's `liftSavedApps`: once per call, after the run
     /// that last reported it. A failed save stays behind as an ordinary tool row.
     private static func liftApps(_ items: [TimelineItem]) -> [TimelineItem] {
-        var lastRun: [String: String] = [:]
+        var apps: [String: (run: String, app: AppDeliverable)] = [:]
         for case let .tools(calls, key, _) in items {
-            for call in calls where AppTool.deliverable(for: call) != nil {
-                lastRun[call.id] = key
+            for call in calls {
+                if let app = AppTool.deliverable(for: call) {
+                    apps[call.id] = (key, app)
+                }
             }
         }
-        guard !lastRun.isEmpty else { return items }
+        guard !apps.isEmpty else { return items }
         return items.flatMap { item -> [TimelineItem] in
             guard case let .tools(calls, key, at) = item else { return [item] }
-            let work = calls.filter { lastRun[$0.id] == nil }
+            let work = calls.filter { apps[$0.id] == nil }
             guard work.count != calls.count else { return [item] }
-            let apps = calls
-                .filter { lastRun[$0.id] == key }
-                .map { TimelineItem.app($0, key: "app-\($0.id)", at: at) }
-            return (work.isEmpty ? [] : [.tools(work, key: key, at: at)]) + apps
+            let lifted = calls.compactMap { call -> TimelineItem? in
+                guard let found = apps[call.id], found.run == key else { return nil }
+                return .app(found.app, callID: call.id, at: at)
+            }
+            return (work.isEmpty ? [] : [.tools(work, key: key, at: at)]) + lifted
         }
     }
 

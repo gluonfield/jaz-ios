@@ -67,6 +67,15 @@ nonisolated enum AppDeliverable: Hashable, Sendable {
         return nil
     }
 
+    /// A draft the person approved is its app from then on. `saved` names
+    /// the app each approved draft became, by the draft's id.
+    func approved(_ saved: [String: PublishedApp]) -> AppDeliverable {
+        if case let .pending(draft) = self, let app = saved[draft.draftID] {
+            return AppDeliverable(app: app)
+        }
+        return self
+    }
+
     var title: String {
         switch self {
         case .saving: "Saving app…"
@@ -74,12 +83,9 @@ nonisolated enum AppDeliverable: Hashable, Sendable {
         case let .pending(draft): draft.title
         }
     }
-}
 
-/// The words an app's card says, which a find in the thread also reads.
-nonisolated enum AppDeliverableText {
-    static func note(_ deliverable: AppDeliverable, now: Date = .now) -> String {
-        switch deliverable {
+    func note(now: Date = .now) -> String {
+        switch self {
         case .saving: "It will appear here in a moment."
         case .saved: "Saved to your Apps"
         case let .pending(draft) where draft.isExpired(at: now): "Not saved. Ask for it again to save it."
@@ -87,8 +93,9 @@ nonisolated enum AppDeliverableText {
         }
     }
 
-    static func searchable(_ deliverable: AppDeliverable) -> String {
-        "\(deliverable.title) \(note(deliverable))"
+    /// The words its card says, which a find in the thread also reads.
+    var searchableText: String {
+        "\(title) \(note())"
     }
 }
 
@@ -111,10 +118,8 @@ nonisolated enum AppTool {
         if isAppToolName(call.toolName) || isAppToolName(call.title) {
             return true
         }
-        guard isDeferredCallToolName(call.toolName) || isDeferredCallToolName(call.title),
-              case let .string(wrapped)? = record(call.rawInput)?["name"]
-        else { return false }
-        return isAppToolName(wrapped)
+        guard isDeferredCallToolName(call.toolName) || isDeferredCallToolName(call.title) else { return false }
+        return isAppToolName(record(call.rawInput)?["name"]?.string)
     }
 
     /// What a call shows as its own card: a running call is saving, a
@@ -130,23 +135,23 @@ nonisolated enum AppTool {
 
     static func result(output: JSONValue?) -> AppDeliverable? {
         guard let fields = candidate(output, depth: 0) else { return nil }
-        let title = string(fields["title"])?.trimmed.nilIfEmpty ?? "Untitled App"
-        let kind: AppKind = string(fields["kind"]) == AppKind.document.rawValue ? .document : .artifact
-        if let appID = string(fields["app_id"]) {
+        let title = fields["title"]?.string?.trimmed.nilIfEmpty ?? "Untitled App"
+        let kind: AppKind = fields["kind"]?.string == AppKind.document.rawValue ? .document : .artifact
+        if let appID = fields["app_id"]?.string {
             return appID.isEmpty ? nil : .saved(id: appID, title: title, kind: kind)
         }
-        guard let draftID = string(fields["draft_id"])?.nilIfEmpty,
-              let digest = string(fields["bundle_sha256"])?.nilIfEmpty
+        guard let draftID = fields["draft_id"]?.string?.nilIfEmpty,
+              let digest = fields["bundle_sha256"]?.string?.nilIfEmpty
         else { return nil }
         return .pending(PendingAppDraft(
             draftID: draftID,
             bundleSHA256: digest,
-            targetAppID: string(fields["target_app_id"])?.nilIfEmpty,
+            targetAppID: fields["target_app_id"]?.string?.nilIfEmpty,
             title: title,
             kind: kind,
             capabilities: strings(fields["capabilities"]),
             allowedTools: strings(fields["allowed_tools"]),
-            expiresAt: string(fields["expires_at"]) ?? ""
+            expiresAt: fields["expires_at"]?.string ?? ""
         ))
     }
 
@@ -160,11 +165,11 @@ nonisolated enum AppTool {
     /// `result`, or in an MCP result's text parts.
     private static func candidate(_ value: JSONValue?, depth: Int) -> [String: JSONValue]? {
         guard depth <= maxDepth, let value else { return nil }
-        if case let .string(text) = value {
+        if let text = value.string {
             return JSONValue(text: text).flatMap { candidate($0, depth: depth + 1) }
         }
-        guard case let .object(fields) = value, !isError(fields) else { return nil }
-        if string(fields["app_id"]) != nil || (string(fields["draft_id"]) != nil && string(fields["bundle_sha256"]) != nil) {
+        guard let fields = value.object, !isError(fields) else { return nil }
+        if fields["app_id"]?.string != nil || (fields["draft_id"]?.string != nil && fields["bundle_sha256"]?.string != nil) {
             return fields
         }
         for key in ["draft", "structuredContent", "result"] {
@@ -172,12 +177,9 @@ nonisolated enum AppTool {
                 return nested
             }
         }
-        if case let .array(parts)? = fields["content"] {
-            for part in parts {
-                if case let .string(text)? = record(part)?["text"],
-                   let nested = candidate(.string(text), depth: depth + 1) {
-                    return nested
-                }
+        for part in fields["content"]?.array ?? [] {
+            if let text = part.object?["text"]?.string, let nested = candidate(.string(text), depth: depth + 1) {
+                return nested
             }
         }
         return nil
@@ -193,22 +195,13 @@ nonisolated enum AppTool {
         }
     }
 
+    /// A call's input as its fields; some agents report it as JSON text.
     private static func record(_ value: JSONValue?) -> [String: JSONValue]? {
-        switch value {
-        case let .object(fields)?: fields
-        case let .string(text)?: JSONValue(text: text).flatMap { record($0) }
-        default: nil
-        }
-    }
-
-    private static func string(_ value: JSONValue?) -> String? {
-        if case let .string(text)? = value { return text }
-        return nil
+        value?.object ?? value?.string.flatMap(JSONValue.init(text:))?.object
     }
 
     private static func strings(_ value: JSONValue?) -> [String] {
-        guard case let .array(items)? = value else { return [] }
-        return items.compactMap { string($0) }
+        (value?.array ?? []).compactMap(\.string)
     }
 }
 
@@ -218,7 +211,7 @@ nonisolated enum AppTool {
 nonisolated struct AppBundleInput: Encodable, Hashable, Sendable {
     var sourceThreadID: String?
     var title: String
-    var kind: String
+    var kind: AppKind
     var html: String?
     var markdown: String?
     var capabilities = ["storage:personal"]
@@ -232,7 +225,7 @@ nonisolated struct AppBundleInput: Encodable, Hashable, Sendable {
         AppBundleInput(
             sourceThreadID: sourceThreadID?.nilIfEmpty,
             title: artifact.title.trimmed.nilIfEmpty ?? "Artifact",
-            kind: AppKind.artifact.rawValue,
+            kind: .artifact,
             html: artifact.widgetCode
         )
     }
@@ -243,7 +236,7 @@ nonisolated struct AppBundleInput: Encodable, Hashable, Sendable {
         return AppBundleInput(
             sourceThreadID: sourceThreadID?.nilIfEmpty,
             title: heading?.nilIfEmpty ?? (path as NSString).lastPathComponent.nilIfEmpty ?? "Document",
-            kind: AppKind.document.rawValue,
+            kind: .document,
             markdown: markdown
         )
     }

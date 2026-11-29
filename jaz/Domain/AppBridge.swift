@@ -96,12 +96,3 @@ enum AppBridgeError: LocalizedError, Equatable {
     }
 }
 
-private extension JSONValue {
-    var string: String? {
-        if case let .string(value) = self { value } else { nil }
-    }
-
-    var integer: Int? {
-        if case let .integer(value) = self { value } else { nil }
-    }
-}

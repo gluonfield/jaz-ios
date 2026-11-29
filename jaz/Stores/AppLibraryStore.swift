@@ -31,7 +31,8 @@ final class AppLibraryStore {
         var boardLoads: [String: Task<BoardView, Error>] = [:]
         var contents: [AppContentSource: ContentState] = [:]
         var runningLoopIDs: Set<String> = []
-        /// The apps saved from each thread whose chat asked for them.
+        /// The apps saved from a thread: what its chat read from the
+        /// server, and what was saved from it since.
         var threadApps: [String: [PublishedApp]] = [:]
         /// The app each approved draft became, by the draft's id.
         var savedDrafts: [String: PublishedApp] = [:]

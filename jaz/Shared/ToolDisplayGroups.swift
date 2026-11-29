@@ -38,7 +38,7 @@ extension ToolRendering {
     /// A call that delivered an app shows as its card; one that failed to
     /// stays in its run as an ordinary tool row.
     private static func displayGroups(_ calls: [ACPToolCall]) -> [DisplayGroup<ACPToolCall>] {
-        displayGroups(calls, id: \.id, toolName: \.toolName, isApp: { AppTool.deliverable(for: $0) != nil })
+        displayGroups(calls, id: \.id, toolName: \.toolName, app: AppTool.deliverable(for:))
     }
 
     static func searchableText(groups: [DisplayGroup<ACPToolCall>]) -> String {
@@ -53,8 +53,8 @@ extension ToolRendering {
             artifact(for: call).map {
                 artifactSearchableText($0, executionError: artifactError(for: call))
             } ?? invalidArtifactMessage
-        case let .app(_, call):
-            AppTool.deliverable(for: call).map(AppDeliverableText.searchable) ?? ""
+        case let .app(_, app):
+            app.searchableText
         }
     }
 

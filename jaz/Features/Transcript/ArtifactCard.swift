@@ -312,7 +312,9 @@ private struct ArtifactPreviewSheet: View {
                         .frame(minHeight: 40)
                 }
             }
-            .savesAsApp(canSave ? .artifact(artifact, sourceThreadID: sessionID) : nil) { openedApp = $0 }
+            .savesAsApp(canSave ? .artifact(artifact, sourceThreadID: sessionID) : nil)
+            // The chat beneath cannot show an app over this sheet, so it opens here.
+            .environment(\.openPublishedApp, OpenPublishedAppAction(sessionID: sessionID ?? "") { openedApp = $0 })
             .navigationDestination(item: $openedApp) { appID in
                 PublishedAppView(appID: appID)
             }
