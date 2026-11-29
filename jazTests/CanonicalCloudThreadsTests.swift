@@ -73,22 +73,71 @@ final class CanonicalCloudThreadsTests: XCTestCase {
         XCTAssertEqual(streams.events(for: "thread").map(\.seq), [21, 22])
     }
 
+    func testColdRecoveryAndQueueRefreshRetryUseTheLastAppliedCheckpoint() async throws {
+        var historyReads = 0
+        var checkpoints: [String?] = []
+        var queueReadFailed = false
+        let connection = try await connect(#"{"pagination":true,"sse_resume":true,"queue_mutations":true}"#) { request in
+            switch request.url?.path {
+            case "/v1/threads/thread/messages":
+                historyReads += 1
+                if historyReads == 1 {
+                    return Self.json(#"{"error":"history temporarily unavailable"}"#, status: 503)
+                }
+                let sequence = checkpoints.isEmpty ? 20 : 22
+                return Self.json(Self.history(sequence: sequence, oldest: 1, checkpoint: sequence, earlier: false))
+            case "/v1/threads/thread/queue":
+                if checkpoints.count == 1, !queueReadFailed {
+                    queueReadFailed = true
+                    return Self.json(#"{"error":"queue temporarily unavailable"}"#, status: 503)
+                }
+                return Self.json(Self.queue(["one"], firstText: checkpoints.isEmpty ? "Before" : "Edited"))
+            case "/v1/threads/thread":
+                return Self.json(Self.thread)
+            case "/v1/threads/thread/events":
+                XCTAssertGreaterThan(historyReads, 1, "The first SSE request needs a successful history snapshot")
+                checkpoints.append(request.value(forHTTPHeaderField: "Last-Event-ID"))
+                return (200, "text/event-stream", Self.frame(21, type: "queue_updated") + Self.frame(22, type: "session"))
+            default:
+                throw URLError(.unsupportedURL)
+            }
+        }
+        let sessions = SessionStore(connection: connection, cache: InMemoryThreadCache())
+        let streams = StreamCoordinator(connection: connection, sessionStore: sessions, toastStore: ToastStore())
+        defer { streams.clear() }
+
+        await streams.openThread("thread")
+        for _ in 0..<150 where sessions.details["thread"]?.replayCursor != 22 {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(queueReadFailed)
+        XCTAssertEqual(Array(checkpoints.prefix(2)), ["20", "20"])
+        XCTAssertEqual(sessions.details["thread"]?.replayCursor, 22)
+        XCTAssertEqual(sessions.queuedMessages(for: "thread").first?.text, "Edited")
+    }
+
     func testQueueShowsServerOrderAndSendsEveryOperationIncludingAcceptedSteer() async throws {
         var queued = ["one", "two"]
         var firstText = "Original"
         var mutations: [String] = []
         var steerPending = false
-        let connection = try await connect(#"{"queue_mutations":true}"#) { request in
+        var failNextQueueRead = false
+        let connection = try await connect(#"{"queue_mutations":true,"sse_resume":true}"#) { request in
             switch (request.httpMethod, request.url?.path) {
             case ("POST", "/v1/threads/thread/turns"):
                 let body = try Self.body(request)
                 XCTAssertEqual(body["client_request_id"] as? String, "send-three")
                 XCTAssertEqual(body["text"] as? String, "Third")
                 queued.append("three")
+                failNextQueueRead = true
                 return Self.json(#"{"turn":{"id":"three","thread_id":"thread","turn_epoch":0,"status":"queued"},"queued":true,"replayed":false}"#, status: 202)
             case ("GET", "/v1/threads/thread"):
                 return Self.json(Self.thread)
             case ("GET", "/v1/threads/thread/queue"):
+                if failNextQueueRead {
+                    failNextQueueRead = false
+                    return Self.json(#"{"error":"queue temporarily unavailable"}"#, status: 503)
+                }
                 return Self.json(Self.queue(queued, firstText: firstText))
             case ("POST", "/v1/threads/thread/queue"):
                 let body = try Self.body(request)
@@ -116,30 +165,41 @@ final class CanonicalCloudThreadsTests: XCTestCase {
             }
         }
         let repo = try XCTUnwrap(connection.repository)
-        let original = try await repo.session(id: "thread")
-        XCTAssertEqual(original.queuedMessages?.map(\.id), ["one", "two"])
-        let edited = try await repo.mutateQueue(sessionID: "thread", mutation: .edit(id: "one", text: "Edited"))
-        XCTAssertEqual(edited.queuedMessages?.first?.text, "Edited")
-        let appended = try await repo.mutateQueue(sessionID: "thread", mutation: .append(
-            QueuedMessage(text: "Third", clientRequestID: "send-three")
-        ))
-        XCTAssertEqual(appended.queuedMessages?.map(\.id), ["one", "two", "three"])
-        let reordered = try await repo.mutateQueue(sessionID: "thread", mutation: .reorder(ids: ["two", "one", "three"]))
-        XCTAssertEqual(reordered.queuedMessages?.map(\.id), ["two", "one", "three"])
-        let removed = try await repo.mutateQueue(sessionID: "thread", mutation: .delete(id: "two"))
-        XCTAssertEqual(removed.queuedMessages?.map(\.id), ["one", "three"])
-        let accepted = try await repo.mutateQueue(sessionID: "thread", mutation: .steer(id: "one"))
+        let sessions = SessionStore(connection: connection, cache: InMemoryThreadCache())
+        sessions.applySessionUpdate(try await repo.session(id: "thread"))
+        XCTAssertEqual(sessions.queuedMessages(for: "thread").map(\.id), ["one", "two"])
+
+        let edit = await sessions.editQueuedPrompt(sessionID: "thread", id: "one", text: "Edited")
+        XCTAssertNil(edit)
+        XCTAssertEqual(sessions.queuedMessages(for: "thread").first?.text, "Edited")
+        let append = await sessions.queuePrompt(
+            sessionID: "thread", text: "Third", planRequested: false, attachments: [], clientRequestID: "send-three"
+        )
+        XCTAssertNil(append, "A follow-up read can fail after the write has been accepted")
+        XCTAssertEqual(sessions.queuedMessages(for: "thread").map(\.id), ["one", "two", "three"])
+        let reorder = await sessions.reorderQueuedPrompts(sessionID: "thread", ids: ["two", "one", "three"])
+        XCTAssertNil(reorder)
+        XCTAssertEqual(sessions.queuedMessages(for: "thread").map(\.id), ["two", "one", "three"])
+        let delete = await sessions.deleteQueuedPrompt(sessionID: "thread", id: "two")
+        XCTAssertNil(delete)
+        XCTAssertEqual(sessions.queuedMessages(for: "thread").map(\.id), ["one", "three"])
+        let steer = await sessions.steerQueuedPrompt(sessionID: "thread", id: "one")
+        XCTAssertNil(steer)
         XCTAssertTrue(steerPending)
-        XCTAssertEqual(accepted.queuedMessages?.map(\.id), ["one", "three"])
+        XCTAssertEqual(sessions.queuedMessages(for: "thread").map(\.id), ["one", "three"])
         queued.removeFirst()
-        let consumed = try await repo.session(id: "thread")
-        XCTAssertEqual(consumed.queuedMessages?.map(\.id), ["three"])
+        await sessions.refreshSession(id: "thread")
+        XCTAssertEqual(sessions.queuedMessages(for: "thread").map(\.id), ["three"])
         XCTAssertEqual(mutations, ["edit", "reorder", "delete", "steer"])
     }
 
     func testOpeningTurnRetryReusesTheEntireRequestAndDoesNotSendAnotherTurn() async throws {
         var posted: [NSDictionary] = []
+        var profile = "original-profile"
         let connection = try await connect(#"{"create_with_initial_message":true}"#) { request in
+            if request.url?.path == "/v1/models" {
+                return Self.json(#"{"models":[{"profile_id":"\#(profile)","agent":"codex","provider":"openai","models":["fixture-model"]}]}"#)
+            }
             guard request.httpMethod == "POST", request.url?.path == "/v1/threads" else {
                 XCTFail("Unexpected follow-up request")
                 throw URLError(.unsupportedURL)
@@ -152,6 +212,8 @@ final class CanonicalCloudThreadsTests: XCTestCase {
                 : Self.json(#"{"id":"created","status":"running","opening_turn_id":"turn","created_at":"2026-11-29T01:00:00Z","updated_at":"2026-11-29T01:00:00Z"}"#)
         }
         let store = SessionStore(connection: connection, cache: InMemoryThreadCache())
+        let repo = try XCTUnwrap(connection.repository)
+        _ = try await repo.agentSettings()
         let message = "Open with a photo"
         let data = Data([0x89, 0x50, 0x4E, 0x47])
         let launch = NewChatLaunch(submission: NewChatSubmission(
@@ -162,6 +224,8 @@ final class CanonicalCloudThreadsTests: XCTestCase {
         ), route: nil)
         let failure = await launch.perform(store: store)
         XCTAssertEqual(failure, "dispatch retry")
+        profile = "replacement-profile"
+        _ = try await repo.agentSettings()
         let result = await launch.perform(store: store)
         XCTAssertNil(result)
         XCTAssertEqual(launch.sessionID, "created")
@@ -170,6 +234,7 @@ final class CanonicalCloudThreadsTests: XCTestCase {
         XCTAssertNil(duplicate)
         XCTAssertEqual(posted.count, 2)
         XCTAssertEqual(posted.first, posted.last)
+        XCTAssertEqual(posted.first?["model_profile_id"] as? String, "original-profile")
         XCTAssertNotNil(posted.first?["idempotency_key"] as? String)
         let opening = try XCTUnwrap(posted.first?["initial_message"] as? [String: Any])
         XCTAssertEqual(opening["text"] as? String, message)
@@ -317,9 +382,9 @@ final class CanonicalCloudThreadsTests: XCTestCase {
         """#
     }
 
-    private static func frame(_ sequence: Int) -> String {
-        "id: \(sequence)\r\nevent: acp_thought\r\n"
-            + #"data: {"seq":\#(sequence),"session_id":"thread","type":"acp_thought","at":"2026-11-29T01:00:00Z"}"#
+    private static func frame(_ sequence: Int, type: String = "acp_thought") -> String {
+        "id: \(sequence)\r\nevent: \(type)\r\n"
+            + #"data: {"seq":\#(sequence),"session_id":"thread","type":"\#(type)","at":"2026-11-29T01:00:00Z"}"#
             + "\r\n\r\n"
     }
 

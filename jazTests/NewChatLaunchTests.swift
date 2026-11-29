@@ -238,24 +238,24 @@ final class NewChatLaunchTests: XCTestCase {
         configuration.selectedModel = "compatible-model"
         configuration.normalizeReasoningEffort()
         XCTAssertEqual(configuration.reasoningEffortLabel, "High")
-        _ = try await store.createSession(
+        _ = try await store.prepareSessionCreation(
             agent: configuration.selectedAgent,
             project: nil,
             model: configuration.selectedModel,
             reasoningEffort: configuration.reasoningEffortToSend
-        )
+        )()
         XCTAssertEqual(server.creations.last?["model"] as? String, "compatible-model")
         XCTAssertNil(server.creations.last?["reasoning_effort"])
 
         configuration.selectedModel = "restricted-model"
         configuration.normalizeReasoningEffort()
         XCTAssertEqual(configuration.reasoningEffortLabel, "Extra high")
-        _ = try await store.createSession(
+        _ = try await store.prepareSessionCreation(
             agent: configuration.selectedAgent,
             project: nil,
             model: configuration.selectedModel,
             reasoningEffort: configuration.reasoningEffortToSend
-        )
+        )()
         XCTAssertEqual(server.creations.last?["model"] as? String, "restricted-model")
         XCTAssertEqual(server.creations.last?["reasoning_effort"] as? String, "xhigh")
     }

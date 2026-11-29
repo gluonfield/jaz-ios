@@ -5,6 +5,10 @@ private let eventReconnectInitialDelay = 1.0
 private let eventReconnectMaxDelay = 15.0
 private let liveTurnFlushInterval: Duration = .milliseconds(50)
 
+private enum EventCheckpointError: Error {
+    case snapshotUnavailable
+}
+
 private struct TrackedTask {
     var token: UUID
     var task: Task<Void, Never>
@@ -118,7 +122,8 @@ final class StreamCoordinator {
             return
         }
         await sessionStore.loadThread(id: sessionID)
-        subscribeEvents(for: sessionID, afterSeq: sessionStore.details[sessionID]?.resumeSeq)
+        let detail = sessionStore.details[sessionID]
+        subscribeEvents(for: sessionID, afterSeq: connection.supportsSSECheckpoint ? detail?.replayCursor : detail?.resumeSeq)
     }
 
     func subscribeEvents(for sessionID: String, afterSeq: Int?) {
@@ -134,21 +139,25 @@ final class StreamCoordinator {
 
             while !Task.isCancelled {
                 do {
-                    for try await event in repository.streamEvents(sessionID: sessionID, afterSeq: lastSeenSeq) {
-                        if Task.isCancelled { break }
-                        reconnectDelay = eventReconnectInitialDelay
-                        if checkpointed, let seq = event.seq, seq <= (lastSeenSeq ?? 0) { continue }
-                        await self?.handleSessionEvent(event, sessionID: sessionID)
-                        if let seq = event.seq {
-                            lastSeenSeq = max(lastSeenSeq ?? 0, seq)
-                        }
+                    if checkpointed, lastSeenSeq == nil {
+                        lastSeenSeq = try await self?.loadCheckpoint(for: sessionID)
                     }
-                    if Task.isCancelled { break }
-                    if !checkpointed { await self?.reconcileSession(sessionID) }
+                    for try await event in repository.streamEvents(sessionID: sessionID, afterSeq: lastSeenSeq) {
+                        guard !Task.isCancelled, let self, self.connection.repository === repository else { break }
+                        if checkpointed {
+                            guard let seq = event.seq, seq > (lastSeenSeq ?? 0) else { continue }
+                            lastSeenSeq = try await self.applyCheckpointedEvent(event, sequence: seq, sessionID: sessionID)
+                        } else {
+                            await self.handleSessionEvent(event, sessionID: sessionID)
+                            if let seq = event.seq { lastSeenSeq = max(lastSeenSeq ?? 0, seq) }
+                        }
+                        reconnectDelay = eventReconnectInitialDelay
+                    }
                 } catch {
-                    if Task.isCancelled { break }
-                    if !checkpointed { await self?.reconcileSession(sessionID) }
+                    // A failed read or an incomplete stream retries from the last applied event.
                 }
+                guard !Task.isCancelled, self?.connection.repository === repository else { break }
+                if !checkpointed { await self?.reconcileSession(sessionID) }
 
                 do {
                     try await Task.sleep(for: .seconds(reconnectDelay))
@@ -535,6 +544,51 @@ final class StreamCoordinator {
         liveTurnRevisions[sessionID, default: 0] += 1
     }
 
+    private func loadCheckpoint(for sessionID: String, covering sequence: Int = 0) async throws -> Int {
+        guard await sessionStore.loadThread(id: sessionID, force: true),
+              let cursor = sessionStore.details[sessionID]?.replayCursor,
+              cursor >= sequence else {
+            throw EventCheckpointError.snapshotUnavailable
+        }
+        return cursor
+    }
+
+    private func applyCheckpointedEvent(_ event: SessionEvent, sequence: Int, sessionID: String) async throws -> Int {
+        switch event.type {
+        case "queue_updated":
+            guard await sessionStore.refreshSession(id: sessionID) else {
+                throw EventCheckpointError.snapshotUnavailable
+            }
+            return sequence
+        case "session", "assistant", "agent_switch":
+            break
+        case "acp" where Self.isTerminal(event):
+            break
+        default:
+            await handleSessionEvent(event, sessionID: sessionID)
+            return sequence
+        }
+
+        let cursor = try await loadCheckpoint(for: sessionID, covering: sequence)
+        notifySessionEventError(event, sessionID: sessionID)
+        discardLiveEvents(through: cursor, sessionID: sessionID)
+        settle(sessionID)
+        return cursor
+    }
+
+    private func discardLiveEvents(through cursor: Int, sessionID: String) {
+        guard let events = liveEvents[sessionID] else { return }
+        let remaining = events.filter { ($0.seq ?? Int.max) > cursor }
+        guard remaining != events else { return }
+        liveEvents[sessionID] = remaining.isEmpty ? nil : remaining
+        liveEventActivity[sessionID] = ThreadDetail.latestActivity(events: remaining, activity: [])
+        liveEventRevisions[sessionID, default: 0] += 1
+    }
+
+    private static func isTerminal(_ event: SessionEvent) -> Bool {
+        ["idle", "failed", "cancelled", "interrupted"].contains(SessionEventLogic.normalized(event.acp?.state))
+    }
+
     private func handleSessionEvent(_ event: SessionEvent, sessionID: String) async {
         notifySessionEventError(event, sessionID: sessionID)
 
@@ -546,8 +600,7 @@ final class StreamCoordinator {
             refreshRecord(sessionID)
             // Jaz Cloud reports a message it recorded this way. One sent from
             // here and waiting on its copy loads the thread to find it.
-            if connection.supportsSSECheckpoint ||
-                (connection.isCloud && outbox.turns(in: sessionID).contains(where: { $0.ended && $0.delivery == .accepted })) {
+            if connection.isCloud, outbox.turns(in: sessionID).contains(where: { $0.ended && $0.delivery == .accepted }) {
                 Task { await reconcileSession(sessionID) }
             }
             return
@@ -588,8 +641,7 @@ final class StreamCoordinator {
             await reconcileSession(sessionID)
         }
 
-        let state = SessionEventLogic.normalized(event.acp?.state)
-        if event.type == "acp", ["idle", "failed", "cancelled", "interrupted"].contains(state) {
+        if event.type == "acp", Self.isTerminal(event) {
             await reconcileSession(sessionID)
             liveEvents[sessionID] = nil
             liveEventActivity[sessionID] = nil

@@ -23,10 +23,6 @@ final class SystemIntegrationStore {
     private(set) var pushSupported = true
     private(set) var error = ""
 
-    var isCloud: Bool {
-        connection.isCloud
-    }
-
     var supportsPush: Bool {
         pushSupported && (!connection.isCloud || connection.capabilities?.push == true)
     }
@@ -67,95 +63,92 @@ final class SystemIntegrationStore {
         }
     }
 
-    private var pushClient: APIClient? {
-        if let local = connection.repository as? RemoteSessionRepository { return local.client }
-        guard connection.capabilities?.push == true else { return nil }
-        return (connection.repository as? CloudSessionRepository)?.client
+    private func pushRegistration(for repository: any SessionRepository) -> PushRegistrationAPI? {
+        if let cloud = repository as? CloudSessionRepository, connection.capabilities?.push == true {
+            return .init(client: cloud.client, mode: .cloud, installationID: installationID(forBaseURL: repository.baseURL))
+        }
+        if let local = repository as? RemoteSessionRepository {
+            return .init(client: local.client, mode: .local, installationID: installationID(forBaseURL: repository.baseURL))
+        }
+        return nil
     }
 
     func activate() async {
         await connection.resolveCloudCapabilities()
-        let baseURL = connection.baseURL
-        guard !baseURL.isEmpty, connection.repository != nil else {
-            return
-        }
+        guard let repository = connection.repository else { return }
         let operation = generation
         let previous = activationTask
-        let client = pushClient
+        let registration = pushRegistration(for: repository)
         let task = Task {
             await previous?.value
-            guard operation == generation, connection.baseURL == baseURL else {
-                return
-            }
-            guard let client, self.pushClient?.baseURL == client.baseURL else {
-                error = ""
+            let isCurrent = { self.generation == operation && self.connection.repository === repository }
+            guard isCurrent() else { return }
+            error = ""
+            pushSupported = registration != nil
+            replyOutbox.recover(server: repository.baseURL, preferences: preferences)
+            if let registration {
+                await configurePush(registration, isCurrent: isCurrent)
+            } else {
                 serverConfigured = false
-                pushSupported = false
-                replyOutbox.recover(server: baseURL, preferences: preferences)
-                return
             }
-            pushSupported = true
-            await activate(client: client, operation: operation)
+            guard isCurrent() else { return }
+            let pending = SystemAppDelegate.pendingNotifications
+            SystemAppDelegate.pendingNotifications = []
+            for notification in pending {
+                await receive(notification)
+            }
         }
         activationTask = task
         await task.value
     }
 
-    private func activate(client: APIClient, operation: UUID) async {
-        let api = pushAPI(client)
-        error = ""
+    private func configurePush(_ registration: PushRegistrationAPI, isCurrent: () -> Bool) async {
         let center = UNUserNotificationCenter.current()
-        notificationStatus = await center.notificationSettings().authorizationStatus
+        let status = await center.notificationSettings().authorizationStatus
+        guard isCurrent() else { return }
+        notificationStatus = status
         if notificationsEnabled && notificationStatus == .notDetermined {
             do {
                 _ = try await center.requestAuthorization(options: [.alert, .sound, .badge])
-                notificationStatus = await center.notificationSettings().authorizationStatus
+                let updated = await center.notificationSettings().authorizationStatus
+                guard isCurrent() else { return }
+                notificationStatus = updated
             } catch {
+                guard isCurrent() else { return }
                 self.error = error.localizedDescription
             }
         }
-        guard operation == generation, self.pushClient?.baseURL == client.baseURL else {
-            return
-        }
-        replyOutbox.recover(server: client.baseURL, preferences: preferences)
-        if notificationsEnabled && (notificationStatus == .authorized || notificationStatus == .provisional) {
-            UIApplication.shared.registerForRemoteNotifications()
-            if let token = SystemAppDelegate.token {
-                await register(token: token, api: api, operation: operation)
+        do {
+            if notificationsEnabled && (notificationStatus == .authorized || notificationStatus == .provisional) {
+                UIApplication.shared.registerForRemoteNotifications()
+                if let token = SystemAppDelegate.token {
+                    try await registration.register(token: token, environment: Self.environment)
+                }
+            } else {
+                try await registration.unregister()
             }
+        } catch {
+            guard isCurrent() else { return }
+            recordPushError(error)
+        }
+        guard isCurrent(), pushSupported else { return }
+        do {
+            let configured = try await registration.configured()
+            guard isCurrent() else { return }
+            serverConfigured = configured
+        } catch {
+            guard isCurrent() else { return }
+            recordPushError(error)
+        }
+    }
+
+    private func recordPushError(_ failure: Error) {
+        serverConfigured = false
+        if let apiError = failure as? APIError, case let .http(status, _) = apiError, status == 404 || status == 501 {
+            pushSupported = false
+            error = ""
         } else {
-            try? await api.unregister()
-        }
-        guard operation == generation, self.pushClient?.baseURL == client.baseURL else {
-            return
-        }
-        if pushSupported {
-            do {
-                let configured = try await api.configured()
-                guard operation == generation else {
-                    return
-                }
-                pushSupported = true
-                serverConfigured = configured
-            } catch let apiError as APIError where Self.isUnsupportedPushError(apiError) {
-                guard operation == generation else {
-                    return
-                }
-                pushSupported = false
-                serverConfigured = false
-                self.error = ""
-            } catch {
-                guard operation == generation else {
-                    return
-                }
-                serverConfigured = false
-                self.error = error.localizedDescription
-            }
-        }
-        let pending = SystemAppDelegate.pendingNotifications
-        SystemAppDelegate.pendingNotifications = []
-        for notification in pending {
-            await receive(notification)
+            error = failure.localizedDescription
         }
     }
 
@@ -263,7 +256,7 @@ final class SystemIntegrationStore {
     func reset() -> Task<Void, Never> {
         generation = UUID()
         actionID = UUID()
-        let previousAPI = pushClient.map(pushAPI)
+        let previousAPI = connection.repository.flatMap(pushRegistration(for:))
         let previous = activationTask
         let cleanup = Task {
             await previous?.value
@@ -300,40 +293,12 @@ final class SystemIntegrationStore {
         return baseURL.isEmpty ? "" : installationID(forBaseURL: baseURL)
     }
 
-    private func pushAPI(_ client: APIClient) -> PushRegistrationAPI {
-        PushRegistrationAPI(client: client, mode: connection.mode, installationID: installationID(forBaseURL: client.baseURL))
-    }
-
-    private func register(token: String, api: PushRegistrationAPI, operation: UUID) async {
-        let client = api.client
-        do {
-            try await api.register(token: token, environment: Self.environment)
-        } catch let apiError as APIError where Self.isUnsupportedPushError(apiError) {
-            if operation == generation, self.pushClient?.baseURL == client.baseURL {
-                pushSupported = false
-                serverConfigured = false
-                self.error = ""
-            }
-        } catch {
-            if operation == generation, self.pushClient?.baseURL == client.baseURL {
-                self.error = error.localizedDescription
-            }
-        }
-    }
-
     private func voiceConfigured(_ repository: any SessionRepository) async -> Bool {
         guard let local = repository as? RemoteSessionRepository,
               let settings: LiveVoiceSettings = try? await local.client.get("/v1/settings/voice") else {
             return false
         }
         return settings.unavailableReason == nil
-    }
-
-    private static func isUnsupportedPushError(_ error: APIError) -> Bool {
-        if case let .http(status, _) = error {
-            return status == 404 || status == 501
-        }
-        return false
     }
 
     func receive(_ notification: ConversationNotification) async {
@@ -354,7 +319,7 @@ final class SystemIntegrationStore {
             }
             return
         }
-        guard let client = pushClient else { return }
+        guard let client = (repository as? RemoteSessionRepository)?.client else { return }
         if let reply = notification.reply, !reply.trimmed.isEmpty {
             let operation = generation
             let replyID = replyOutbox.begin(server: client.baseURL, sessionID: notification.sessionID, text: reply)
@@ -376,7 +341,7 @@ final class SystemIntegrationStore {
                 replyOutbox.finish(replyID, sent: true)
             } catch {
                 replyOutbox.finish(replyID, sent: false)
-                if generation == operation && self.pushClient?.baseURL == client.baseURL {
+                if generation == operation && connection.repository === repository {
                     replyOutbox.recover(server: client.baseURL, preferences: preferences)
                     self.error = "Your reply wasn’t sent. It’s saved in the conversation."
                 }

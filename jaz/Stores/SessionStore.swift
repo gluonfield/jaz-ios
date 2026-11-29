@@ -352,7 +352,7 @@ final class SessionStore {
         return connection.supportsOpeningTurn
     }
 
-    func createSession(
+    func prepareSessionCreation(
         agent: String?,
         project: Project?,
         title: String? = nil,
@@ -363,34 +363,32 @@ final class SessionStore {
         spaceID: String? = nil,
         openingTurn: OpeningTurn? = nil,
         creationID: String? = nil
-    ) async throws -> JazSession {
-        guard connection.canWriteWorkspace else {
-            throw ConnectionStore.viewerReadOnlyError
-        }
+    ) throws -> SessionCreation {
+        guard connection.canWriteWorkspace else { throw ConnectionStore.viewerReadOnlyError }
         guard let repository = connection.repository else { throw APIError.missingRepository }
         let agent = agent?.nilIfEmpty
         let request = CreateSessionRequest(
-            title: normalizedOverride(title),
+            title: title?.trimmed.nilIfEmpty,
             runtime: agent == nil ? nil : "acp",
             agent: agent,
             directory: project?.path,
             worktree: worktree ? true : nil,
-            modelProvider: agent == nil ? normalizedOverride(modelProvider) : nil,
-            model: normalizedOverride(model),
-            reasoningEffort: normalizedOverride(reasoningEffort),
-            spaceID: normalizedOverride(spaceID),
+            modelProvider: agent == nil ? modelProvider?.trimmed.nilIfEmpty : nil,
+            model: model?.trimmed.nilIfEmpty,
+            reasoningEffort: reasoningEffort?.trimmed.nilIfEmpty,
+            spaceID: spaceID?.trimmed.nilIfEmpty,
             openingTurn: openingTurn,
             creationID: creationID
         )
-        let session = try await repository.createSession(request)
-        guard connection.repository === repository else { throw CancellationError() }
-        upsertSession(session)
-        return session
-    }
-
-    private func normalizedOverride(_ value: String?) -> String? {
-        let trimmed = value?.trimmed ?? ""
-        return trimmed.isEmpty ? nil : trimmed
+        let create = try repository.prepareSessionCreation(request)
+        return {
+            guard self.connection.repository === repository else { throw CancellationError() }
+            guard self.connection.canWriteWorkspace else { throw ConnectionStore.viewerReadOnlyError }
+            let session = try await create()
+            guard self.connection.repository === repository else { throw CancellationError() }
+            self.upsertSession(session)
+            return session
+        }
     }
 
     func setPinned(sessionID: String, pinned: Bool) async -> String? {
@@ -725,13 +723,13 @@ final class SessionStore {
 
     /// Shows a thread's latest record: its title, status, usage, model and
     /// queue. The transcript stays as it is.
-    func refreshSession(id: String) async {
+    @discardableResult
+    func refreshSession(id: String) async -> Bool {
         guard let repository = connection.repository,
               let session = try? await repository.session(id: id),
-              connection.repository === repository,
-              !showsNewerSnapshot(than: session)
-        else { return }
-        applySessionUpdate(session)
+              !Task.isCancelled, connection.repository === repository else { return false }
+        if !showsNewerSnapshot(than: session) { applySessionUpdate(session) }
+        return true
     }
 
     func unreadState(_ sessionID: String) -> Bool? {
@@ -853,15 +851,20 @@ final class SessionStore {
         setQueuedMessages(optimistic, for: sessionID)
         let optimisticSession = queueSession(sessionID)
         do {
-            let session = try await repository.mutateQueue(sessionID: sessionID, mutation: mutation)
-            guard queueIsCurrent(generation, repository: repository) else {
-                return nil
-            }
-            // Live events that changed the thread meanwhile keep their fields.
-            if queueSession(sessionID) == optimisticSession {
-                applySessionUpdate(session)
-            } else {
-                applyQueue(of: session)
+            let receipt = try await repository.mutateQueue(sessionID: sessionID, mutation: mutation)
+            guard queueIsCurrent(generation, repository: repository) else { return nil }
+            let unchanged = queueSession(sessionID) == optimisticSession
+            switch receipt {
+            case let .session(session):
+                if unchanged { applySessionUpdate(session) } else { applyQueue(of: session) }
+            case let .queue(queue):
+                if unchanged { setQueuedMessages(queue, for: sessionID) } else { await refreshSession(id: sessionID) }
+            case let .accepted(waiting):
+                if unchanged {
+                    let queue = waiting.map { prompt in previous.filter { $0.id != prompt.id } + [prompt] } ?? previous
+                    setQueuedMessages(queue, for: sessionID)
+                }
+                await refreshSession(id: sessionID)
             }
         } catch {
             guard queueIsCurrent(generation, repository: repository) else {
@@ -884,7 +887,7 @@ final class SessionStore {
                 return error.localizedDescription
             }
         }
-        if case .steer = mutation {
+        if case .steer = mutation, !connection.supportsSSECheckpoint {
             await reloadSteeredThread(sessionID: sessionID, repository: repository, generation: generation)
         }
         return nil

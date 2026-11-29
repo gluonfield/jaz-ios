@@ -445,7 +445,7 @@ final class CloudRunFilesAndRBACTests: XCTestCase {
 
         let sessionStore = SessionStore(connection: connection, cache: InMemoryThreadCache())
         do {
-            _ = try await sessionStore.createSession(agent: "codex", project: nil, title: "Blocked")
+            _ = try await sessionStore.prepareSessionCreation(agent: "codex", project: nil, title: "Blocked")()
             XCTFail("Expected viewer createSession to throw 403")
         } catch let APIError.http(status, _) {
             XCTAssertEqual(status, 403)

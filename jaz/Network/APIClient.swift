@@ -246,10 +246,9 @@ final class APIClient {
     func streamGet<T: Decodable>(
         _ path: String,
         as type: T.Type,
-        checkpoint: Int? = nil,
-        sequence: (@Sendable (T) -> Int?)? = nil
+        replay: SSEReplay<T>? = nil
     ) -> AsyncThrowingStream<T, Error> {
-        stream(path: path, method: "GET", body: nil, as: type, checkpoint: checkpoint, sequence: sequence)
+        stream(path: path, method: "GET", body: nil, as: type, replay: replay)
     }
 
     func streamPost<T: Decodable, Body: Encodable>(_ path: String, body: Body, as type: T.Type) -> AsyncThrowingStream<T, Error> {
@@ -404,15 +403,14 @@ final class APIClient {
         method: String,
         body: Data?,
         as type: T.Type,
-        checkpoint: Int? = nil,
-        sequence: (@Sendable (T) -> Int?)? = nil
+        replay: SSEReplay<T>? = nil
     ) -> AsyncThrowingStream<T, Error> {
         let session = streamingSession
         let request: URLRequest
         do {
             var streamRequest = try makeRequest(path: path, method: method, body: body, accept: "text/event-stream")
-            if let checkpoint {
-                streamRequest.setValue(String(checkpoint), forHTTPHeaderField: "Last-Event-ID")
+            if let replay {
+                streamRequest.setValue(String(replay.afterSeq), forHTTPHeaderField: "Last-Event-ID")
             }
             request = streamRequest
         } catch {
@@ -442,14 +440,14 @@ final class APIClient {
                         throw APIError.http(status: http.statusCode, message: namedError(in: Data(detail.utf8)) ?? detail)
                     }
 
-                    if let checkpoint, let sequence {
+                    if let replay {
                         var frame = SSEFrame()
-                        var lastSequence = checkpoint
+                        var lastSequence = replay.afterSeq
                         for try await byte in bytes {
                             if Task.isCancelled { break }
                             guard let message = try frame.consume(byte), message.id > lastSequence else { continue }
                             let event = try decoder.decode(T.self, from: Data(message.data.utf8))
-                            guard sequence(event) == message.id else { throw APIError.invalidResponse }
+                            guard replay.sequence(event) == message.id else { throw APIError.invalidResponse }
                             continuation.yield(event)
                             lastSequence = message.id
                         }

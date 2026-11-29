@@ -152,7 +152,7 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         }
     }
 
-    func createSession(_ request: CreateSessionRequest) async throws -> JazSession {
+    func prepareSessionCreation(_ request: CreateSessionRequest) throws -> SessionCreation {
         if request.openingTurn != nil {
             guard capabilities?.createWithInitialMessage == true else {
                 throw APIError.unsupported("Opening turns are unavailable on this server.")
@@ -178,12 +178,14 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
             idempotencyKey: request.creationID,
             clientMessageID: request.openingTurn == nil ? nil : request.creationID
         )
-        let created: CloudThread = try await client.post("/v1/threads", body: body)
-        guard request.openingTurn == nil || created.openingTurnID?.isEmpty == false else {
-            throw APIError.invalidResponse
+        return {
+            let created: CloudThread = try await self.client.post("/v1/threads", body: body)
+            guard body.initialMessage == nil || created.openingTurnID?.isEmpty == false else {
+                throw APIError.invalidResponse
+            }
+            self.recordThreadState(created)
+            return CloudEventMapper.session(from: created)
         }
-        recordThreadState(created)
-        return CloudEventMapper.session(from: created)
     }
 
     func session(id: String) async throws -> JazSession {
@@ -200,7 +202,6 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
     }
 
     func sessionMessages(id: String) async throws -> SessionMessagesPayload {
-        async let queue = loadQueue(id: id)
         var payload: SessionMessagesPayload
         do {
             let path = capabilities?.pagination == true ? historyPath(id: id) : Self.threadPath(id, "messages")
@@ -209,7 +210,8 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         } catch let error as APIError where capabilities?.pagination != true && Self.isMissingRoute(error) {
             payload = try await legacySessionMessages(id: id)
         }
-        payload.session.queuedMessages = try await queue
+        // The queue must include mutations already covered by the history cursor.
+        payload.session.queuedMessages = try await loadQueue(id: id)
         recordPayloadState(payload, threadID: id)
         return payload
     }
@@ -296,14 +298,17 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         return response.prompts
     }
 
-    func mutateQueue(sessionID: String, mutation: QueueMutationRequest) async throws -> JazSession {
+    func mutateQueue(sessionID: String, mutation: QueueMutationRequest) async throws -> QueueMutationReceipt {
         if case let .append(message) = mutation {
             let request = turnRequest(
                 text: message.text, attachmentIDs: message.attachmentIDs,
                 sessionID: sessionID, requestID: message.clientRequestID ?? UUID().uuidString
             )
-            let _: CloudCreateTurnResponse = try await client.post(Self.threadPath(sessionID, "turns"), body: request)
-            return try await session(id: sessionID)
+            let admission: CloudCreateTurnResponse = try await client.post(Self.threadPath(sessionID, "turns"), body: request)
+            var waiting = message
+            waiting.id = admission.turn.id
+            waiting.clientRequestID = request.clientRequestID
+            return .accepted(waiting: (admission.queued ?? (admission.turn.status == "queued")) ? waiting : nil)
         }
 
         guard capabilities?.queueMutations == true else {
@@ -313,12 +318,10 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         if case .steer = mutation {
             try await client.send(path, method: "POST", body: mutation)
             // The workflow consumes the item after HTTP 202 and emits queue_updated.
-            return try await session(id: sessionID)
+            return .accepted(waiting: nil)
         }
         let response: CloudThreadQueue = try await client.post(path, body: mutation)
-        var session = try await sessionRecord(id: sessionID)
-        session.queuedMessages = response.prompts
-        return session
+        return .queue(response.prompts)
     }
 
     func steerThread(id: String, text: String, mode: CloudSteerMode) async throws {
@@ -416,11 +419,12 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         let basePath = Self.threadPath(sessionID, "events")
         let path = Self.queryPath(basePath, queryItems: queryItems)
         let client = self.client
-        let checkpoint = capabilities?.sseResume == true ? (afterSeq ?? 0) : nil
+        let replay = capabilities?.sseResume == true
+            ? SSEReplay<SessionEvent>(afterSeq: afterSeq ?? 0, sequence: { $0.seq }) : nil
         return AsyncThrowingStream { continuation in
             let task = Task { [weak self] in
                 do {
-                    let stream = client.streamGet(path, as: SessionEvent.self, checkpoint: checkpoint, sequence: { $0.seq })
+                    let stream = client.streamGet(path, as: SessionEvent.self, replay: replay)
                     for try await rawEvent in stream {
                         if Task.isCancelled { break }
                         if let seq = rawEvent.seq {

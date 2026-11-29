@@ -13,14 +13,14 @@ protocol SessionRepository: AnyObject {
     func listArchivedSessions() async throws -> [JazSession]
     func listFeed() async throws -> [FeedItem]
     func searchSessions(query: String, limit: Int, includeArchived: Bool) async throws -> [ThreadSearchResult]
-    func createSession(_ request: CreateSessionRequest) async throws -> JazSession
+    func prepareSessionCreation(_ request: CreateSessionRequest) throws -> SessionCreation
     func session(id: String) async throws -> JazSession
     func sessionMessages(id: String) async throws -> SessionMessagesPayload
     func sessionMessages(id: String, before cursor: TranscriptHistoryCursor) async throws -> SessionMessagesPayload
     func uploadAttachment(
         sessionID: String, attachment: AttachmentUpload, progress: @escaping UploadProgress
     ) async throws -> Attachment
-    func mutateQueue(sessionID: String, mutation: QueueMutationRequest) async throws -> JazSession
+    func mutateQueue(sessionID: String, mutation: QueueMutationRequest) async throws -> QueueMutationReceipt
     func repoInfo(sessionID: String) async throws -> RepoInfo
     func repoChanges(sessionID: String, repo: String?) async throws -> RepoChanges
     func repoFileDiff(sessionID: String, file: RepoFileChange, base: String?, repo: String?) async throws -> RepoFilePatch
@@ -75,7 +75,13 @@ protocol SessionRepository: AnyObject {
     var botFiles: BotFilesAPI { get }
 }
 
+typealias SessionCreation = @MainActor () async throws -> JazSession
+
 extension SessionRepository {
+    func createSession(_ request: CreateSessionRequest) async throws -> JazSession {
+        try await prepareSessionCreation(request)()
+    }
+
     func repoChanges(sessionID: String) async throws -> RepoChanges {
         try await repoChanges(sessionID: sessionID, repo: nil)
     }
@@ -160,8 +166,8 @@ final class RemoteSessionRepository: SessionRepository {
         return response.results ?? []
     }
 
-    func createSession(_ request: CreateSessionRequest) async throws -> JazSession {
-        try await client.post("/v1/sessions", body: request)
+    func prepareSessionCreation(_ request: CreateSessionRequest) -> SessionCreation {
+        { [client] in try await client.post("/v1/sessions", body: request) }
     }
 
     func session(id: String) async throws -> JazSession {
@@ -203,8 +209,8 @@ final class RemoteSessionRepository: SessionRepository {
         )
     }
 
-    func mutateQueue(sessionID: String, mutation: QueueMutationRequest) async throws -> JazSession {
-        try await client.post("/v1/sessions/\(sessionID)/queue", body: mutation)
+    func mutateQueue(sessionID: String, mutation: QueueMutationRequest) async throws -> QueueMutationReceipt {
+        .session(try await client.post("/v1/sessions/\(sessionID)/queue", body: mutation))
     }
 
     func repoInfo(sessionID: String) async throws -> RepoInfo {
@@ -706,7 +712,7 @@ nonisolated struct ThreadDetail: Hashable, Sendable {
         }
     }
 
-    private static func latestActivity(events: [SessionEvent], activity: [ActivityEntry]) -> ParsedTimestamp? {
+    static func latestActivity(events: [SessionEvent], activity: [ActivityEntry]) -> ParsedTimestamp? {
         var latest: ParsedTimestamp?
         for event in events {
             latest = ParsedTimestamp.latest(latest, ParsedTimestamp(raw: event.at))

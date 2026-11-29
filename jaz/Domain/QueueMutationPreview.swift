@@ -1,5 +1,12 @@
 import Foundation
 
+enum QueueMutationReceipt {
+    case session(JazSession)
+    case queue([QueuedMessage])
+    /// The waiter admitted by append, if the turn did not start immediately.
+    case accepted(waiting: QueuedMessage?)
+}
+
 extension QueueMutationRequest {
     enum Preview {
         case update([QueuedMessage])

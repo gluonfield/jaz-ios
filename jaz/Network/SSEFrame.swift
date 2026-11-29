@@ -1,5 +1,10 @@
 import Foundation
 
+nonisolated struct SSEReplay<Event>: Sendable {
+    var afterSeq: Int
+    var sequence: @Sendable (Event) -> Int?
+}
+
 /// Canonical streams checkpoint only complete, numbered SSE records.
 nonisolated struct SSEFrame {
     struct Message {

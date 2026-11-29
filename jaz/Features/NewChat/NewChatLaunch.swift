@@ -51,7 +51,7 @@ final class NewChatLaunch {
     let startedAt: Date
     private let route: NavigationStore.Route?
     private let submissionID = UUID().uuidString
-    private var usesCanonicalCreate: Bool?
+    private var createSession: SessionCreation?
     private var createdSession: JazSession?
     var sessionID: String? { createdSession?.id }
 
@@ -75,23 +75,27 @@ final class NewChatLaunch {
         guard active else { return nil }
         do {
             if createdSession == nil {
-                if usesCanonicalCreate == nil {
-                    usesCanonicalCreate = await store.supportsOpeningTurn()
+                let create: SessionCreation
+                if let prepared = createSession {
+                    create = prepared
+                } else {
+                    let canonical = await store.supportsOpeningTurn()
+                    guard active, !Task.isCancelled else { return nil }
+                    create = try store.prepareSessionCreation(
+                        agent: submission.agent,
+                        project: submission.project,
+                        title: submission.initialMessage,
+                        worktree: submission.worktree,
+                        model: submission.model,
+                        reasoningEffort: submission.reasoningEffort,
+                        spaceID: submission.spaceID,
+                        openingTurn: canonical ? submission.openingTurn : nil,
+                        creationID: canonical ? submissionID : nil
+                    )
+                    createSession = create
                 }
-                guard active, !Task.isCancelled else { return nil }
-                let canonical = usesCanonicalCreate == true
-                let openingTurn = canonical ? submission.openingTurn : nil
-                createdSession = try await store.createSession(
-                    agent: submission.agent,
-                    project: submission.project,
-                    title: submission.initialMessage,
-                    worktree: submission.worktree,
-                    model: submission.model,
-                    reasoningEffort: submission.reasoningEffort,
-                    spaceID: submission.spaceID,
-                    openingTurn: openingTurn,
-                    creationID: canonical ? submissionID : nil
-                )
+                createdSession = try await create()
+                createSession = nil
             }
             guard active, let createdSession, createdSession.openingTurnID == nil,
                   case let .message(message) = submission.intent else { return nil }

@@ -201,7 +201,11 @@ struct ServerDiscovery: Decodable, Equatable, Sendable {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         mode = try values.decode(ServerMode.self, forKey: .mode)
         ok = try values.decodeIfPresent(Bool.self, forKey: .ok) ?? true
-        auth = try values.decodeIfPresent(ServerAuthMethod.self, forKey: .auth) ?? (mode == .cloud ? .oidc : .bearer)
+        if mode == .cloud {
+            auth = try values.decodeIfPresent(ServerAuthMethod.self, forKey: .auth) ?? .oidc
+        } else {
+            auth = try values.decode(ServerAuthMethod.self, forKey: .auth)
+        }
         oidcLoginURL = try values.decodeIfPresent(String.self, forKey: .oidcLoginURL)
         oidcIssuer = try values.decodeIfPresent(String.self, forKey: .oidcIssuer)
         publicURL = try values.decodeIfPresent(String.self, forKey: .publicURL)
