@@ -396,6 +396,13 @@ final class LiveVoiceSession {
             }
 
             let provider = try LiveVoiceProvider.parse(currentSettings.provider)
+            // Build the SDP offer in parallel while the context snapshot finishes.
+            step = "preparing audio and gathering WebRTC ICE candidates"
+            let offer = try await transport.createOffer(withDataChannel: provider != .claude)
+            step = "loading conversation history"
+            let startupContext = try await contextResult
+            guard !Task.isCancelled, !disposed, callGeneration == generation else { return }
+
             let adapter: any LiveVoiceSignaling
             if provider == .claude {
                 adapter = ClaudeVoiceSignaling(
@@ -413,6 +420,7 @@ final class LiveVoiceSession {
                     peer: transport,
                     client: client,
                     provider: provider,
+                    expectedBotName: startupContext.botName,
                     onEvent: { [weak self] event in
                         self?.handleProviderEvent(event, generation: generation)
                     },
@@ -423,15 +431,8 @@ final class LiveVoiceSession {
             }
             self.signaling = adapter
 
-            // Build the SDP offer in parallel while the context snapshot finishes.
-            step = "preparing audio and gathering WebRTC ICE candidates"
-            let offer = try await transport.createOffer(withDataChannel: provider != .claude)
-            step = "loading conversation history"
-            let chatContext = try await contextResult
-            guard !Task.isCancelled, !disposed, callGeneration == generation else { return }
-
             step = "exchanging WebRTC session descriptions with the voice provider"
-            try await adapter.start(sessionID: sessionID, sdp: offer, context: chatContext)
+            try await adapter.start(sessionID: sessionID, sdp: offer, context: startupContext.text)
             step = "waiting for WebRTC media and provider readiness"
             if callGeneration == generation {
                 startTask = nil

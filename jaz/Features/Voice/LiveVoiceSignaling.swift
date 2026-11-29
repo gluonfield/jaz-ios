@@ -78,6 +78,7 @@ final class OpenAIVoiceSignaling: LiveVoiceSignaling {
     private let peer: any LiveVoicePeerTransport
     private let client: APIClient
     private let provider: LiveVoiceProvider
+    private let expectedBotName: String?
     private let onEvent: (LiveVoiceEvent) -> Void
     private let trace: LiveVoiceTrace
     private var appends: [String: [QueuedAppend]] = [:]
@@ -90,12 +91,14 @@ final class OpenAIVoiceSignaling: LiveVoiceSignaling {
         peer: any LiveVoicePeerTransport,
         client: APIClient,
         provider: LiveVoiceProvider,
+        expectedBotName: String?,
         onEvent: @escaping (LiveVoiceEvent) -> Void,
         trace: @escaping LiveVoiceTrace
     ) {
         self.peer = peer
         self.client = client
         self.provider = provider
+        self.expectedBotName = expectedBotName
         self.onEvent = onEvent
         self.trace = trace
 
@@ -219,6 +222,10 @@ final class OpenAIVoiceSignaling: LiveVoiceSignaling {
             return
         }
 
+        if let expectedBotName, let status = wire.instructionsIdentityStatus(expectedBotName: expectedBotName) {
+            trace("startup_instructions_identity", LiveVoiceTraceDetail(detail: "\(wire.type) \(status)"))
+        }
+
         if wire.isAppendAck {
             let key = provider == .openai ? (wire.delegationItemID ?? "") : (wire.clientEventID ?? "")
             var queue = appends[key] ?? []
@@ -250,8 +257,8 @@ final class OpenAIVoiceSignaling: LiveVoiceSignaling {
         }
 
         guard let event = wire.toLiveVoiceEvent(), !closed else { return }
-        if case let .error(message) = event {
-            trace("provider_error", LiveVoiceTraceDetail(detail: String(message.prefix(512))))
+        if case .error = event {
+            trace("provider_error", LiveVoiceTraceDetail())
         }
         if case .ready = event {
             ready = true

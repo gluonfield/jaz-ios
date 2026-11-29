@@ -39,12 +39,13 @@ final class LiveVoiceTaskStream {
         self.onState = onState
     }
 
-    func loadInitialContext() async throws -> String {
+    func loadInitialContext() async throws -> (text: String, botName: String?) {
         let loaded = try await readSnapshot()
         snapshot = loaded
         lastContext = LiveVoiceContext.chatContext(for: loaded)
         lastTools = LiveVoiceContext.toolContext(for: loaded)
-        return lastContext
+        let botName = loaded.session.sourceType == "bot" ? (loaded.session.title.nilIfEmpty ?? "Jaz") : nil
+        return (lastContext, botName)
     }
 
     func start() {

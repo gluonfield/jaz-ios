@@ -80,7 +80,7 @@ final class VoiceActivityController {
     }
 
     func fail(_ reason: String) {
-        logger.error("Talk to Jaz failed: \(reason, privacy: .private)")
+        logger.error("Talk to Jaz failed")
         guard let (current, previous) = detachActivity() else { return }
         let message = String(decoding: reason.utf8.prefix(512), as: UTF8.self)
         let state = ConversationActivity.ContentState(status: .error, detail: message)

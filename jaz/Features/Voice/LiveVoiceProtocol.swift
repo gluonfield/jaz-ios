@@ -90,6 +90,19 @@ nonisolated struct OpenAIWireEvent: Decodable, Sendable {
         var message: String?
     }
 
+    struct Session: Decodable, Sendable {
+        let instructions: String?
+
+        private enum CodingKeys: String, CodingKey {
+            case instructions
+        }
+
+        init(from decoder: Decoder) {
+            let container = try? decoder.container(keyedBy: CodingKeys.self)
+            instructions = try? container?.decodeIfPresent(String.self, forKey: .instructions)
+        }
+    }
+
     var type: String
     var delegationItemID: String?
     var delegationID: String?
@@ -103,9 +116,10 @@ nonisolated struct OpenAIWireEvent: Decodable, Sendable {
     var turn: Turn?
     var delegation: Delegation?
     var error: ErrorBody?
+    var session: Session?
 
     enum CodingKeys: String, CodingKey {
-        case type, delta, message, item, turn, delegation, error
+        case type, delta, message, item, turn, delegation, error, session
         case delegationItemID = "delegation_item_id"
         case delegationID = "delegation_id"
         case clientEventID = "client_event_id"
@@ -119,6 +133,23 @@ nonisolated struct OpenAIWireEvent: Decodable, Sendable {
             || type == "session.context.appended"
             || type == "session.thinking.appended"
             || type == "session.commentary.appended"
+    }
+
+    func instructionsIdentityStatus(expectedBotName: String) -> String? {
+        switch type {
+        case "session.created", "session.started", "session.updated":
+            guard let instructions = session?.instructions, !instructions.trimmed.isEmpty else { return "missing" }
+            // Local's voice connect response omits the full prompt. Its leading
+            // identity sentence can be checked against the bot's current title.
+            let identity = "You are \(expectedBotName), "
+            guard instructions.hasPrefix(identity) else { return "mismatch" }
+            let role = instructions.dropFirst(identity.count)
+            let matches = role.hasPrefix("the voice of this Jaz conversation.")
+                || role.hasPrefix("a natural, concise voice companion.")
+            return matches ? "match" : "mismatch"
+        default:
+            return nil
+        }
     }
 
     func toLiveVoiceEvent() -> LiveVoiceEvent? {

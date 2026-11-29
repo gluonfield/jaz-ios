@@ -33,13 +33,17 @@ final class LiveVoiceNativeTests: XCTestCase {
         }
     }
 
-    func testConnectRunsSettingsAndSnapshotInParallelAndSendsNativeSessionIdentity() async throws {
-        for sessionID in ["prime-thread", "other-bot-thread"] {
+    func testBotConnectChecksEchoedIdentityWithoutUpdatingOrLoggingThePrompt() async throws {
+        for (sessionID, botName, provider, role) in [
+            ("prime-thread", "Prime", "openai", "the voice of this Jaz conversation."),
+            ("other-bot-thread", "Other Bot", "openai-api-key", "a natural, concise voice companion.")
+        ] {
             let configuration = URLSessionConfiguration.ephemeral
             configuration.protocolClasses = [StubBackendURLProtocol.self]
             let transportSession = URLSession(configuration: configuration)
             let client = APIClient(baseURL: "https://voice.invalid", token: "fixture", session: transportSession)
             let peer = StubVoicePeerTransport()
+            peer.autoStartOnAnswer = false
             let session = LiveVoiceSession(
                 client: client,
                 sessionID: sessionID,
@@ -50,31 +54,56 @@ final class LiveVoiceNativeTests: XCTestCase {
                 session.dispose()
                 transportSession.invalidateAndCancel()
             }
-            let connected = expectation(description: "Connect reached backend for \(sessionID)")
+            var diagnostics: [[String: Any]] = []
             StubBackendURLProtocol.handler = { request in
                 switch request.url?.path {
                 case "/v1/settings/voice":
-                    return (200, self.supportedVoiceSettings)
+                    return (200, Data("""
+                    {"agent":"openai","provider":"\(provider)","voice":"cove","voices":["cove"],"providers":[{"id":"\(provider)","label":"OpenAI","available":true}]}
+                    """.utf8))
                 case "/v1/sessions/\(sessionID)/messages":
                     XCTAssertEqual(request.url?.query, "turns=14")
-                    return (200, self.emptySnapshot(sessionID: sessionID, title: "Prime"))
+                    return (200, Data("""
+                    {"session":{"id":"\(sessionID)","title":"\(botName)","source_type":"bot","status":"idle"},"latest_event_seq":0}
+                    """.utf8))
                 case "/v1/voice/connect":
                     XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer fixture")
                     let body = try JSONSerialization.jsonObject(with: request.bodyData()) as? [String: Any]
                     XCTAssertEqual(body?["session_id"] as? String, sessionID)
                     XCTAssertNil(body?["model"], "The backend owns the provider model")
+                    XCTAssertNil(body?["instructions"], "The backend assembles the voice prompt")
                     XCTAssertTrue((body?["sdp"] as? String)?.hasPrefix("v=0") == true)
-                    XCTAssertTrue((body?["context"] as? String)?.contains("Thread: Prime") == true)
-                    connected.fulfill()
-                    return (201, Data(#"{"provider":"openai","sdp":"v=0\r\nanswer"}"#.utf8))
+                    XCTAssertTrue((body?["context"] as? String)?.contains("Thread: \(botName)") == true)
+                    return (201, Data(#"{"provider":"\#(provider)","sdp":"v=0\r\nanswer"}"#.utf8))
+                case "/v1/sessions/\(sessionID)/voice/diagnostics":
+                    let records = try XCTUnwrap(JSONSerialization.jsonObject(with: request.bodyData()) as? [[String: Any]])
+                    diagnostics.append(contentsOf: records)
+                    return (204, Data())
                 default:
                     return (200, Data())
                 }
             }
             session.start()
-            await fulfillment(of: [connected], timeout: 3)
-            try await waitUntil { session.phase == .listening }
+            try await waitUntil { peer.isDataChannelOpen }
+            let instructions = "You are \(botName), \(role) Private fixture prompt."
+            try peer.emitEvent(["type": "session.created", "session": ["instructions": instructions]])
+            try peer.emitEvent(["type": "session.updated", "session": ["instructions": "You are ChatGPT. \(instructions)"]])
+            XCTAssertEqual(session.phase, .connecting)
+            try peer.emitEvent(["type": "session.started", "session": ["instructions": instructions]])
+            XCTAssertEqual(session.phase, .listening)
             XCTAssertEqual(peer.createOfferCalls, [true])
+            XCTAssertTrue(peer.sentMessages.isEmpty, "iOS must leave the backend's instructions in place")
+
+            peer.emitDataChannelMessage(#"{"type":"session.updated","session":{"instructions":null}}"#)
+            try await waitUntil {
+                diagnostics.filter { $0["stage"] as? String == "startup_instructions_identity" }.count == 4
+            }
+            let identityChecks = diagnostics.filter { $0["stage"] as? String == "startup_instructions_identity" }
+            XCTAssertEqual(identityChecks.compactMap { $0["detail"] as? String },
+                           ["session.created match", "session.updated mismatch", "session.started match", "session.updated missing"])
+            let serialized = try JSONSerialization.data(withJSONObject: diagnostics)
+            XCTAssertFalse(String(decoding: serialized, as: UTF8.self).contains(botName))
+            XCTAssertFalse(String(decoding: serialized, as: UTF8.self).contains("Private fixture prompt"))
         }
     }
 
