@@ -4,14 +4,13 @@ import Foundation
 protocol LiveVoicePeerTransport: AnyObject {
     var onDataChannelMessage: ((String) -> Void)? { get set }
     var onDataChannelClose: (() -> Void)? { get set }
-    var onConnectionFailed: (() -> Void)? { get set }
+    var onConnectionFailed: ((String) -> Void)? { get set }
     var onLevels: ((_ level: Double, _ microphone: Double) -> Void)? { get set }
 
     var isDataChannelOpen: Bool { get }
 
     /// Synchronously claims the device audio session before any network await so
     /// background intents keep microphone entitlement.
-    func prepareAudioSession() throws
 
     /// Prepares audio capture, optional data channel, and SDP offer with fast ICE.
     func createOffer(withDataChannel: Bool) async throws -> String

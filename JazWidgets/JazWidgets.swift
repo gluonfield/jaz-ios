@@ -20,6 +20,6 @@ struct TalkToJazControl: ControlWidget {
             }
         }
         .displayName("Talk to Jaz")
-        .description("Talk to your primary bot, or open its chat.")
+        .description("Open Jaz and talk to your primary bot.")
     }
 }

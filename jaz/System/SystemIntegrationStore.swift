@@ -183,7 +183,9 @@ final class SystemIntegrationStore {
         return chats
     }
 
-    func openPendingAction() async {
+    func openPendingAction(inForeground: Bool) async {
+        // A widget can queue the request before Jaz's scene becomes active.
+        guard inForeground else { return }
         openPendingPrimaryVoice()
         guard connection.repository != nil, let url = SystemActionStore.takeRequest() else {
             return
@@ -191,7 +193,7 @@ final class SystemIntegrationStore {
         await open(url)
     }
 
-    func openPendingPrimaryVoice() {
+    private func openPendingPrimaryVoice() {
         guard let url = SystemActionStore.takeRequest(matching: { url in
             Self.isPrimaryVoice(URLComponents(url: url, resolvingAgainstBaseURL: false))
         }) else { return }
@@ -212,6 +214,8 @@ final class SystemIntegrationStore {
             error = "This conversation belongs to a different server."
             return
         }
+        // Leave the current voice or dictation owning the microphone.
+        guard !IdleTimerGuard.shared.isIdleTimerDisabled else { return }
         navigation.openPrimaryVoice(botID: connection.cachedPrimaryVoiceBot?.id)
     }
 

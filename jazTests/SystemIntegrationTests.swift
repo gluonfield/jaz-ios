@@ -61,7 +61,6 @@ final class SystemIntegrationTests: XCTestCase {
     }
 
     override func tearDown() async throws {
-        TalkToJazIntent.handler = nil
         system.notificationsEnabled = false
         system.reset()
         await system.activate()
@@ -73,15 +72,37 @@ final class SystemIntegrationTests: XCTestCase {
         _ = SystemActionStore.takeRequest()
     }
 
-    func testActionButtonOpensPrimaryVoiceWithoutOpeningChat() async throws {
-        TalkToJazIntent.handler = nil
-        _ = try await TalkToJazIntent().perform()
+    func testActionButtonWaitsForTheActiveSceneAndOpensPrimaryVoiceOnce() async throws {
+        _ = try await StartJazVoiceIntent().perform()
         let requestCount = requests.count
-        await system.openPendingAction()
-        XCTAssertNotNil(navigation.primaryVoice)
+        await system.openPendingAction(inForeground: false)
+        XCTAssertNil(navigation.primaryVoice)
+
+        await system.openPendingAction(inForeground: true)
+        let launch = try XCTUnwrap(navigation.primaryVoice)
         XCTAssertNil(navigation.route)
         XCTAssertFalse(navigation.takePendingVoice(for: "primary"))
         XCTAssertEqual(requests.count, requestCount)
+
+        navigation.closePrimaryVoice(launch.id, returnTo: nil)
+        await system.openPendingAction(inForeground: true)
+        XCTAssertNil(navigation.primaryVoice)
+    }
+
+    func testControlCenterOpensTheSamePrimaryVoiceRoute() async throws {
+        await bots.refresh()
+        _ = try await TalkToJazIntent().perform()
+        await system.openPendingAction(inForeground: true)
+        XCTAssertEqual(navigation.primaryVoice?.botID, "primary")
+        XCTAssertNil(navigation.route)
+    }
+
+    func testShortcutLeavesAnExistingMicrophoneSessionInPlace() async throws {
+        let lease = IdleTimerGuard.shared.acquire()
+        defer { lease.invalidate() }
+        _ = try await StartJazVoiceIntent().perform()
+        await system.openPendingAction(inForeground: true)
+        XCTAssertNil(navigation.primaryVoice)
     }
 
     func testAssistantVoiceLinkOpensPrimaryVoice() async throws {
@@ -118,7 +139,7 @@ final class SystemIntegrationTests: XCTestCase {
         }
 
         SystemActionStore.request(conversation: nil, voice: true)
-        cold.system.openPendingPrimaryVoice()
+        await cold.system.openPendingAction(inForeground: true)
         XCTAssertEqual(cold.navigation.primaryVoice?.botID, "primary")
         let hosted = try showInWindow(voiceRoot(cold), size: CGSize(width: 402, height: 874))
         defer { hosted.window.isHidden = true }
@@ -147,7 +168,7 @@ final class SystemIntegrationTests: XCTestCase {
         }
 
         SystemActionStore.request(conversation: nil, voice: true)
-        cold.system.openPendingPrimaryVoice()
+        await cold.system.openPendingAction(inForeground: true)
         let hosted = try showInWindow(voiceRoot(cold), size: CGSize(width: 402, height: 874))
         defer { hosted.window.isHidden = true }
         await fulfillment(of: [lookupStarted], timeout: 5)
@@ -164,7 +185,7 @@ final class SystemIntegrationTests: XCTestCase {
         voiceAvailable = false
         let fallback = expectation(description: "Unavailable voice returns to the primary bot chat")
         let liveVoice = LiveVoiceStore(
-            connection: connection, navigation: navigation, sessions: sessions, system: system,
+            navigation: navigation, sessions: sessions, system: system,
             makeTransport: { StubVoicePeerTransport() },
             requestRecordPermission: { true },
             cleanStaleActivities: false
@@ -373,7 +394,7 @@ final class SystemIntegrationTests: XCTestCase {
             var intent = TalkToConversationIntent()
             intent.target = ConversationEntity(conversationID: "selected", title: "Selected", kind: kind, installationID: system.currentInstallationID)
             _ = try await intent.perform()
-            await system.openPendingAction()
+            await system.openPendingAction(inForeground: true)
             XCTAssertEqual(navigation.route, kind == "bot" ? .bot("selected") : .session("selected"))
             XCTAssertTrue(navigation.takePendingVoice(for: "selected"))
 
@@ -403,7 +424,7 @@ final class SystemIntegrationTests: XCTestCase {
         var intent = TalkToConversationIntent()
         intent.target = original
         _ = try await intent.perform()
-        await system.openPendingAction()
+        await system.openPendingAction(inForeground: true)
         XCTAssertNil(navigation.route)
         XCTAssertTrue(system.error.contains("different server"))
     }

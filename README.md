@@ -117,7 +117,7 @@ and in **Settings → Action Button → Shortcut**.
 | Shortcut | What it does | Opens Jaz |
 |---|---|---|
 | **Start Dictation** | Records a message to a bot. Leave *Bot* unset for your primary bot. | Only on first run, or when iOS refuses a background start |
-| **Talk to Jaz** | Starts live voice with your primary bot in the Dynamic Island. | Only on first run, or when iOS refuses background capture or microphone access |
+| **Talk to Jaz** | Opens the live voice screen for your primary bot. The Dynamic Island controls the call after you leave Jaz. | Yes. Unlock if prompted. |
 | **Open Primary Bot** | Opens the primary bot's chat. | Yes |
 
 Two more actions are available when building a shortcut: **Send Message to Jaz**

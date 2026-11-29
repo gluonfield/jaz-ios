@@ -1,3 +1,4 @@
+import AppIntents
 import XCTest
 @testable import jaz
 
@@ -11,6 +12,7 @@ final class AppShortcutsMetadataTests: XCTestCase {
 
         struct Action: Decodable {
             let openAppWhenRun: Bool
+            let supportedModes: Int?
             let isDiscoverable: Bool
             let systemProtocols: [String]
         }
@@ -34,7 +36,10 @@ final class AppShortcutsMetadataTests: XCTestCase {
 
         XCTAssertEqual(widgets.autoShortcuts?.count ?? 0, 0, "A second provider registers every shortcut twice")
         XCTAssertNil(widgets.autoShortcutProviderMangledName)
-        XCTAssertNotNil(widgets.actions["TalkToJazIntent"], "Control Center still runs Talk to Jaz")
+        let control = try XCTUnwrap(widgets.actions["TalkToJazIntent"])
+        XCTAssertTrue(control.openAppWhenRun)
+        XCTAssertEqual(control.supportedModes, IntentModes.foreground(.immediate).rawValue)
+        XCTAssertTrue(control.systemProtocols.contains("com.apple.link.systemProtocol.OpenEntity"))
         XCTAssertNotNil(widgets.actions["ControlDictationIntent"], "The Live Activity still stops and sends")
     }
 
@@ -47,19 +52,19 @@ final class AppShortcutsMetadataTests: XCTestCase {
         XCTAssertTrue(dictation.systemProtocols.contains("com.apple.link.systemProtocol.SessionStarting"), "Without it iOS refuses the Live Activity, and with it the microphone")
     }
 
-    func testTalkToJazMayRecordAndStartItsLiveActivityOutsideJaz() throws {
+    func testTalkToJazOpensTheAppBeforeStartingCapture() throws {
         let app = try metadata(in: Bundle.main.bundleURL)
         let startVoice = try XCTUnwrap(app.actions["StartJazVoiceIntent"])
-        XCTAssertFalse(startVoice.openAppWhenRun)
         XCTAssertTrue(startVoice.isDiscoverable)
-        XCTAssertTrue(startVoice.systemProtocols.contains("com.apple.link.systemProtocol.AudioRecording"))
-        XCTAssertTrue(startVoice.systemProtocols.contains("com.apple.link.systemProtocol.SessionStarting"))
+        XCTAssertTrue(startVoice.openAppWhenRun)
+        XCTAssertEqual(startVoice.supportedModes, IntentModes.foreground(.immediate).rawValue)
+        XCTAssertFalse(startVoice.systemProtocols.contains("com.apple.link.systemProtocol.AudioRecording"))
 
         let talkToJaz = try XCTUnwrap(app.actions["TalkToJazIntent"])
-        XCTAssertFalse(talkToJaz.openAppWhenRun)
         XCTAssertFalse(talkToJaz.isDiscoverable)
-        XCTAssertTrue(talkToJaz.systemProtocols.contains("com.apple.link.systemProtocol.AudioRecording"))
-        XCTAssertTrue(talkToJaz.systemProtocols.contains("com.apple.link.systemProtocol.SessionStarting"))
+        XCTAssertTrue(talkToJaz.openAppWhenRun)
+        XCTAssertEqual(talkToJaz.supportedModes, IntentModes.foreground(.immediate).rawValue)
+        XCTAssertFalse(talkToJaz.systemProtocols.contains("com.apple.link.systemProtocol.AudioRecording"))
     }
 
     private func metadata(in bundle: URL) throws -> Metadata {

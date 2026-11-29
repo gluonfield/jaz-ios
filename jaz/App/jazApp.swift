@@ -12,11 +12,8 @@ struct jazApp: App {
         _services = State(initialValue: services)
         let connection = services.connection
         let dictation = services.dictation
-        let liveVoice = services.liveVoice
         AppDependencyManager.shared.add(dependency: connection)
         AppDependencyManager.shared.add(dependency: dictation)
-        AppDependencyManager.shared.add(dependency: liveVoice)
-        services.system.openPendingPrimaryVoice()
     }
 
     var body: some Scene {
@@ -31,17 +28,17 @@ struct jazApp: App {
                 }
                 .task(id: services.connection.status == .connected) {
                     guard services.connection.status == .connected else { return }
-                    await services.system.openPendingAction()
+                    await services.system.openPendingAction(inForeground: scenePhase == .active)
                     await services.system.activate()
                 }
                 .task(id: services.system.conversations) {
                     services.system.syncConversations()
                 }
-                .onChange(of: scenePhase) { _, phase in
+                .onChange(of: scenePhase, initial: true) { _, phase in
                     SystemVisibility.conversationID = phase == .active ? visibleConversationID : nil
                     if phase == .active {
                         Task {
-                            await services.system.openPendingAction()
+                            await services.system.openPendingAction(inForeground: scenePhase == .active)
                             await services.system.activate()
                             services.system.syncConversations()
                         }
@@ -51,7 +48,7 @@ struct jazApp: App {
                     SystemVisibility.conversationID = scenePhase == .active ? visibleConversationID : nil
                 }
                 .onReceive(NotificationCenter.default.publisher(for: SystemActionStore.requested)) { _ in
-                    Task { await services.system.openPendingAction() }
+                    Task { await services.system.openPendingAction(inForeground: scenePhase == .active) }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: .jazPushRegistrationFailed)) { notification in
                     if let message = notification.object as? String {

@@ -1,11 +1,8 @@
 import ActivityKit
-import AVFAudio
 import Foundation
 import Observation
-import UIKit
 
-/// Owns the active live voice call across the Dynamic Island and `VoiceModeView`
-/// so "Talk to Jaz" can start and run completely in the background without opening Jaz.
+/// Owns the active live voice call shared by `VoiceModeView` and the Dynamic Island.
 @MainActor
 @Observable
 final class LiveVoiceStore {
@@ -28,45 +25,26 @@ final class LiveVoiceStore {
     }
 
     private(set) var activeCall: ActiveCall?
-    var error: String?
 
-    @ObservationIgnored private let connection: ConnectionStore
     @ObservationIgnored private let navigation: NavigationStore
     @ObservationIgnored private let sessions: SessionStore
     @ObservationIgnored private let system: SystemIntegrationStore
-    @ObservationIgnored private let listeners: IdleTimerGuard
     @ObservationIgnored private let makeTransport: (@MainActor () -> any LiveVoicePeerTransport)?
     @ObservationIgnored private let requestRecordPermission: (@MainActor () async -> Bool)?
-    @ObservationIgnored private let microphoneUndecided: @MainActor () -> Bool
-    @ObservationIgnored private let appActive: @MainActor () -> Bool
-    @ObservationIgnored private var watcher: Task<Void, Never>?
-    @ObservationIgnored private var opening: CheckedContinuation<Void, any Error>?
 
     init(
-        connection: ConnectionStore,
         navigation: NavigationStore,
         sessions: SessionStore,
         system: SystemIntegrationStore,
-        listeners: IdleTimerGuard? = nil,
         makeTransport: (@MainActor () -> any LiveVoicePeerTransport)? = nil,
         requestRecordPermission: (@MainActor () async -> Bool)? = nil,
-        microphoneUndecided: (@MainActor () -> Bool)? = nil,
-        appActive: (@MainActor () -> Bool)? = nil,
         cleanStaleActivities: Bool = true
     ) {
-        self.connection = connection
         self.navigation = navigation
         self.sessions = sessions
         self.system = system
-        self.listeners = listeners ?? .shared
         self.makeTransport = makeTransport
         self.requestRecordPermission = requestRecordPermission
-        self.microphoneUndecided = microphoneUndecided ?? {
-            AVAudioApplication.shared.recordPermission == .undetermined
-        }
-        self.appActive = appActive ?? {
-            UIApplication.shared.applicationState == .active
-        }
         if cleanStaleActivities {
             // A voice call ends with the app, so any leftover activity from a
             // previous launch is stale.
@@ -75,43 +53,6 @@ final class LiveVoiceStore {
                     await stale.end(nil, dismissalPolicy: .immediate)
                 }
             }
-        }
-    }
-
-    /// Starts live voice with the primary bot from a shortcut, Action Button, or
-    /// Control Center button. Runs in the background in the Dynamic Island; opens
-    /// Jaz only when microphone permission is undecided or iOS refuses background capture.
-    func startPrimaryBot(foreground: () async throws -> Void = {}) async throws {
-        if let active = activeCall {
-            switch active.voice.phase {
-            case .connecting, .listening:
-                if active.isPrimaryShortcut {
-                    return
-                }
-                throw ShortcutBotError.dictationAlreadyOpen
-            case .ending, .off, .error:
-                teardownActiveCall()
-            }
-        }
-        guard !listeners.isIdleTimerDisabled else {
-            throw ShortcutBotError.dictationAlreadyOpen
-        }
-
-        if microphoneUndecided() {
-            try await foreground()
-        }
-
-        do {
-            try await startBackgroundPrimaryCall()
-        } catch let ShortcutBotError.voiceFailed(refusal) where !appActive() {
-            do {
-                try await foreground()
-            } catch {
-                throw ShortcutBotError.voiceFailed(refusal)
-            }
-            // Retry now that Jaz is foregrounded, and reveal the live voice screen.
-            try await startBackgroundPrimaryCall(openScreen: true)
-            error = "Jaz opened because voice could not start in the background. \(refusal)"
         }
     }
 
@@ -175,143 +116,19 @@ final class LiveVoiceStore {
     }
 
     func endActiveCall() {
-        teardownActiveCall(openingError: CancellationError())
+        activeCall?.voice.dispose()
+        activeCall = nil
     }
 
     func endCall(_ callID: UUID) {
         guard activeCall?.id == callID else { return }
-        teardownActiveCall(openingError: CancellationError())
+        endActiveCall()
     }
 
     func clearIfFinished(_ callID: UUID) {
         guard let active = activeCall, active.id == callID else { return }
         if active.voice.phase == .off || active.voice.phase == .error {
-            teardownActiveCall()
-        }
-    }
-
-    // MARK: - Background call lifecycle
-
-    private func startBackgroundPrimaryCall(openScreen: Bool = false) async throws {
-        guard let repository = await connection.restoredRepository() else {
-            try Task.checkCancellation()
-            throw APIError.missingRepository
-        }
-        guard let local = repository as? RemoteSessionRepository else {
-            throw ShortcutBotError.voiceFailed("Voice mode requires a local Jaz server.")
-        }
-        let bot: VoiceBot?
-        do {
-            bot = try await connection.primaryBotForVoice(from: repository)
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch {
-            throw ShortcutBotError.voiceFailed(error.localizedDescription)
-        }
-        guard let bot else {
-            throw ShortcutBotError.noPrimaryBot
-        }
-        try Task.checkCancellation()
-        guard connection.repository === repository else {
-            throw ShortcutBotError.connectionChanged
-        }
-
-        let call = createCall(
-            sessionID: bot.id,
-            bot: bot,
-            repository: local,
-            cachedHistory: nil,
-            isPrimaryShortcut: true
-        )
-
-        do {
-            try call.voice.activity.start(sessionID: bot.id)
-        } catch where !appActive() {
-            call.voice.dispose()
-            throw ShortcutBotError.voiceFailed("The Live Activity could not start: \(SystemErrorText.describing(error))")
-        } catch {
-            // In foreground, the call still opens even if Live Activities are disabled.
-        }
-
-        do {
-            try call.voice.startInBackground()
-        } catch {
-            call.voice.dispose()
-            throw ShortcutBotError.voiceFailed(error.localizedDescription)
-        }
-
-        error = nil
-        activeCall = call
-        if openScreen {
-            navigation.openPrimaryVoice(botID: bot.id)
-        }
-
-        watcher?.cancel()
-        watcher = Task { @MainActor [weak self, voice = call.voice, callID = call.id, repository, bot] in
-            for await phase in Observations({ voice.phase }) {
-                guard !Task.isCancelled, let self else { return }
-                self.handlePhaseChange(phase, for: callID, voice: voice, repository: repository, bot: bot)
-            }
-        }
-
-        try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                if call.voice.phase == .listening {
-                    continuation.resume()
-                } else if call.voice.phase == .error || call.voice.phase == .off {
-                    let message = call.voice.error.isEmpty ? "Voice could not connect." : call.voice.error
-                    continuation.resume(throwing: ShortcutBotError.voiceFailed(message))
-                } else {
-                    opening = continuation
-                }
-            }
-        } onCancel: {
-            Task { @MainActor [weak self] in
-                self?.endActiveCall()
-            }
-        }
-    }
-
-    private func handlePhaseChange(
-        _ phase: LiveVoiceSession.Phase,
-        for callID: UUID,
-        voice: LiveVoiceSession,
-        repository: any SessionRepository,
-        bot: VoiceBot
-    ) {
-        guard activeCall?.id == callID else { return }
-        switch phase {
-        case .listening:
-            opening?.resume()
-            opening = nil
-        case .error:
-            if voice.missingConversation,
-               connection.repository === repository,
-               connection.cachedPrimaryVoiceBot?.id == bot.id {
-                connection.rememberPrimaryVoiceBot(nil, from: repository)
-            }
-            let message = voice.error.isEmpty ? "Voice could not connect." : voice.error
-            if opening != nil {
-                teardownActiveCall(openingError: ShortcutBotError.voiceFailed(message))
-            } else if navigation.primaryVoice == nil {
-                teardownActiveCall()
-            }
-        case .off:
-            teardownActiveCall(openingError: CancellationError())
-        case .connecting, .ending:
-            break
-        }
-    }
-
-    private func teardownActiveCall(openingError: (any Error)? = nil) {
-        let pending = opening
-        opening = nil
-        watcher?.cancel()
-        watcher = nil
-        activeCall?.voice.dispose()
-        activeCall = nil
-        if let openingError {
-            pending?.resume(throwing: openingError)
+            endActiveCall()
         }
     }
 
@@ -325,7 +142,6 @@ final class LiveVoiceStore {
         let voice = LiveVoiceSession(
             client: repository.client,
             sessionID: sessionID,
-            idleTimerGuard: listeners,
             makeTransport: makeTransport,
             requestRecordPermission: requestRecordPermission
         )

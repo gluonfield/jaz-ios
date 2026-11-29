@@ -7,18 +7,16 @@ voice is connecting, listening, working or muted. Closing voice, signing out or
 a transport failure ends that activity and releases the audio session.
 
 `StartJazVoiceIntent` (App Shortcut / Action Button / Siri) and `TalkToJazIntent`
-(Control Center / saved shortcuts) both conform to `AudioRecordingIntent` and
-`LiveActivityIntent` (`supportedModes = [.background, .foreground(.dynamic)]`,
-`openAppWhenRun == false`). `LiveVoiceStore` owns the active call across the
-Dynamic Island and `VoiceModeView`: it starts the Live Activity and claims
-`AVAudioSession` synchronously before suspending on network requests, so Talk to
-Jaz connects and runs completely in the background. If iOS refuses background
-capture or microphone permission is undetermined, the intent continues in the
-foreground, retries, and reports the refusal.
+(Control Center / saved shortcuts) request immediate foreground execution. They
+queue the same primary-bot voice route, which Jaz consumes when its scene is
+active. `VoiceModeView` resolves the primary bot on the current connection and
+starts the same session used by the in-app voice button. A connected call can
+continue after Jaz leaves the foreground.
 
 `LiveVoiceSession` orchestrates the native Swift voice engine:
-- `NativeWebRTCTransport`: manages `AVAudioSession` (`.playAndRecord`, `.voiceChat`,
-  hardware AEC), audio interruptions (pauses/resumes without hanging up),
+- `NativeWebRTCTransport`: activates audio through `RTCAudioSession` in the
+  foreground (`.playAndRecord`, `.voiceChat`, hardware AEC), lets WebRTC handle
+  interruption recovery, and controls user mute through the local track. It manages
   `RTCPeerConnection`, bounded fast ICE gathering (≤ 120 ms cap), remote track
   speaker muting, and audio-level polling from WebRTC statistics.
 - `LiveVoiceSignaling`: `OpenAIVoiceSignaling` (`POST /v1/voice/connect` +
@@ -33,7 +31,6 @@ foreground, retries, and reports the refusal.
   rejection retains the journal and waits for explicit voice reconnection.
 
 Connect waterfall optimizations:
-- No foreground launch or cold `WKWebView` process spawn.
 - `GET /v1/settings/voice`, `GET /v1/sessions/{session}/messages?turns=14`, and
   microphone permission run in parallel; SDP offer creation overlaps snapshot
   loading and sends after a bounded fast-ICE window (≤ 120 ms) rather than

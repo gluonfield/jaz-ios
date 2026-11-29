@@ -88,16 +88,6 @@ final class LiveVoiceSession {
     }
 
     func start() {
-        try? beginStart(prepareAudioSynchronously: false)
-    }
-
-    /// Starts live voice from a background intent by claiming the device audio
-    /// session synchronously before any network await, throwing on iOS refusal.
-    func startInBackground() throws {
-        try beginStart(prepareAudioSynchronously: true)
-    }
-
-    private func beginStart(prepareAudioSynchronously: Bool) throws {
         guard !disposed, phase != .connecting, phase != .listening else { return }
         tearDownActiveCall()
 
@@ -116,15 +106,6 @@ final class LiveVoiceSession {
         startedAt = .now
 
         let transport = makeTransport()
-        if prepareAudioSynchronously {
-            do {
-                try transport.prepareAudioSession()
-            } catch {
-                transport.close()
-                throw error
-            }
-        }
-
         phase = .connecting
         updateActivity()
         peer = transport
@@ -135,7 +116,7 @@ final class LiveVoiceSession {
 
         startTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            await connectCall(transport: transport, generation: generation, audioPrepared: prepareAudioSynchronously)
+            await connectCall(transport: transport, generation: generation)
         }
     }
 
@@ -258,7 +239,7 @@ final class LiveVoiceSession {
 
     // MARK: - Parallel fast connect waterfall
 
-    private func connectCall(transport: any LiveVoicePeerTransport, generation: UUID, audioPrepared: Bool) async {
+    private func connectCall(transport: any LiveVoicePeerTransport, generation: UUID) async {
         connectTimeoutTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(45))
             guard let self, !Task.isCancelled, callGeneration == generation, phase == .connecting else { return }
@@ -304,10 +285,10 @@ final class LiveVoiceSession {
         )
         self.admission = callAdmission
 
-        transport.onConnectionFailed = { [weak self] in
+        transport.onConnectionFailed = { [weak self] message in
             guard let self, callGeneration == generation else { return }
-            recordTrace("connection_failed", LiveVoiceTraceDetail(detail: "Voice disconnected. Start voice again to reconnect."))
-            fail("Voice disconnected. Start voice again to reconnect.")
+            recordTrace("connection_failed", LiveVoiceTraceDetail(detail: message))
+            fail(message)
         }
         transport.onLevels = { [weak self] level, microphone in
             guard let self, !disposed, callGeneration == generation else { return }
@@ -319,7 +300,7 @@ final class LiveVoiceSession {
             // Run settings, thread context snapshot, and microphone permission in parallel.
             async let settingsResult = fetchSettings()
             async let contextResult = stream.loadInitialContext()
-            async let permissionResult: Bool = audioPrepared ? true : requestRecordPermission()
+            async let permissionResult: Bool = requestRecordPermission()
 
             let currentSettings = try await settingsResult
             guard !Task.isCancelled, !disposed, callGeneration == generation else { return }

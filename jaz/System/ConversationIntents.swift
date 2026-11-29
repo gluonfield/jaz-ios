@@ -83,29 +83,19 @@ nonisolated enum JazDestination: String, AppEnum {
     ]
 }
 
-struct TalkToJazIntent: AudioRecordingIntent, LiveActivityIntent {
+struct TalkToJazIntent: OpenIntent {
     static let title: LocalizedStringResource = "Talk to Jaz"
-    static let supportedModes: IntentModes = [.background, .foreground(.dynamic)]
+    static let supportedModes: IntentModes = .foreground(.immediate)
     // Keep the existing Control Center action and saved shortcuts resolvable.
     static let isDiscoverable = false
     static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
-
-    /// Installed by the app at launch so Control Center and legacy shortcuts
-    /// start background live voice in the Dynamic Island without opening Jaz.
-    @MainActor static var handler: ((_ foreground: @escaping @MainActor () async throws -> Void) async throws -> Void)?
 
     @Parameter(title: "Destination", default: .primaryBot)
     var target: JazDestination
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        if let handler = Self.handler {
-            try await handler {
-                try await continueInForeground(alwaysConfirm: false)
-            }
-        } else {
-            SystemActionStore.request(conversation: nil, voice: true)
-        }
+        SystemActionStore.request(conversation: nil, voice: true)
         return .result()
     }
 }

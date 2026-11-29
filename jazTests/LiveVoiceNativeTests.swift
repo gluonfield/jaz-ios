@@ -8,7 +8,6 @@ import XCTest
 final class LiveVoiceNativeTests: XCTestCase {
     override func tearDown() async throws {
         StubBackendURLProtocol.handler = nil
-        TalkToJazIntent.handler = nil
         try await super.tearDown()
     }
 
@@ -74,7 +73,8 @@ final class LiveVoiceNativeTests: XCTestCase {
         XCTAssertEqual(fixture.session.microphoneLevel, 0.0)
         fixture.peer.emitLevels(level: 0.8, microphone: 0.2)
         XCTAssertEqual(fixture.session.microphoneLevel, 0.2)
-        fixture.session.fail("Voice disconnected.")
+        fixture.peer.onConnectionFailed?("The microphone could not start.")
+        XCTAssertTrue(fixture.session.error.contains("The microphone could not start."))
         XCTAssertEqual(fixture.session.level, 0)
         XCTAssertEqual(fixture.session.microphoneLevel, 0)
         XCTAssertTrue(fixture.peer.closed)
@@ -419,62 +419,6 @@ final class LiveVoiceNativeTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), [])
     }
 
-    // MARK: - Background Talk to Jaz (LiveVoiceStore + LiveActivityIntent)
-
-    func testBackgroundTalkToJazStartsInDynamicIslandWithoutOpeningApp() async throws {
-        let env = try await makeBackgroundVoiceEnvironment(appActive: false)
-        defer { env.tearDown() }
-
-        var foregroundCalls = 0
-        try await env.store.startPrimaryBot {
-            foregroundCalls += 1
-        }
-
-        XCTAssertEqual(foregroundCalls, 0, "Talk to Jaz must not open Jaz when background capture succeeds")
-        XCTAssertNil(env.navigation.primaryVoice, "No full-screen voice UI should open while running in the Dynamic Island")
-        XCTAssertEqual(env.peers.count, 1)
-        XCTAssertEqual(env.peers[0].prepareCalls, 1, "Audio session must be claimed synchronously before network work")
-        XCTAssertEqual(env.store.activeCall?.voice.phase, .listening)
-        let activity = try XCTUnwrap(Activity<ConversationActivity>.activities.first {
-            $0.attributes.conversationID == "primary" && $0.activityState == .active
-        })
-        XCTAssertEqual(activity.attributes.title, "Prime")
-
-        // Tapping the Dynamic Island reveals the same live call without starting a second transport.
-        let url = try XCTUnwrap(activity.attributes.url)
-        XCTAssertTrue(env.store.open(url))
-        XCTAssertEqual(env.navigation.primaryVoice?.botID, "primary")
-        XCTAssertEqual(env.peers.count, 1)
-
-        // Ending from the Dynamic Island cleans up the call.
-        _ = try await ControlJazVoiceIntent(activityID: activity.id, command: .end).perform()
-        try await waitUntil { env.store.activeCall == nil }
-        XCTAssertTrue(env.peers[0].closed)
-    }
-
-    func testBackgroundAudioRefusalOpensJazAndRetriesInForeground() async throws {
-        let env = try await makeBackgroundVoiceEnvironment(appActive: false)
-        defer { env.tearDown() }
-        let refused = StubVoicePeerTransport()
-        refused.prepareError = LiveVoiceError("The microphone could not open: Session activation failed")
-        env.queuedPeers = [refused, StubVoicePeerTransport()]
-
-        var opened = 0
-        try await env.store.startPrimaryBot {
-            opened += 1
-            env.isAppActive = true
-        }
-
-        XCTAssertEqual(opened, 1, "A background audio refusal should foreground Jaz and retry")
-        XCTAssertEqual(env.peers.count, 2)
-        XCTAssertEqual(env.store.activeCall?.voice.phase, .listening)
-        XCTAssertEqual(env.navigation.primaryVoice?.botID, "primary")
-        XCTAssertEqual(
-            env.store.error,
-            "Jaz opened because voice could not start in the background. The microphone could not open: Session activation failed"
-        )
-    }
-
     func testRealMicrophoneAndRemoteAudioStayConnectedUntilExplicitEnd() async throws {
         guard let peerAddress = ProcessInfo.processInfo.environment["JAZ_VOICE_TEST_PEER_URL"],
               let peerURL = URL(string: peerAddress) else {
@@ -483,6 +427,21 @@ final class LiveVoiceNativeTests: XCTestCase {
         guard AVAudioApplication.shared.recordPermission == .granted else {
             throw XCTSkip("Grant microphone access to run the connected-media probe.")
         }
+        struct PeerStatus: Decodable {
+            struct Event: Decodable {
+                let microphoneFramesReceived: Int?
+            }
+
+            let events: [[Event]]
+        }
+        let statusURL = peerURL.deletingLastPathComponent().appending(path: "status")
+        func peerStatus() async throws -> PeerStatus {
+            let (data, _) = try await URLSession.shared.data(from: statusURL)
+            let decoder = JSONDecoder()
+            decoder.keyDecodingStrategy = .convertFromSnakeCase
+            return try decoder.decode(PeerStatus.self, from: data)
+        }
+        let priorCalls = try await peerStatus().events.count
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [StubBackendURLProtocol.self]
         let transportSession = URLSession(configuration: configuration)
@@ -515,6 +474,16 @@ final class LiveVoiceNativeTests: XCTestCase {
         session.start()
         try await waitUntil(timeout: .seconds(15)) { session.phase != .connecting }
         XCTAssertEqual(session.phase, .listening, session.error)
+        let deadline = ContinuousClock.now + .seconds(5)
+        var receivedMicrophoneFrames = false
+        while ContinuousClock.now < deadline {
+            receivedMicrophoneFrames = try await peerStatus().events.dropFirst(priorCalls).joined().contains {
+                ($0.microphoneFramesReceived ?? 0) > 0
+            }
+            if receivedMicrophoneFrames { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertTrue(receivedMicrophoneFrames, "The peer must receive microphone audio before the call ends.")
         session.toggleMute()
         XCTAssertTrue(session.muted)
         session.toggleMute()
@@ -583,118 +552,6 @@ final class LiveVoiceNativeTests: XCTestCase {
         session.start()
         try await waitUntil { session.phase == .listening }
         return ConnectedFixture(session: session, peer: peer, transportSession: transportSession)
-    }
-
-    @MainActor
-    private final class BackgroundVoiceEnv {
-        let defaults: UserDefaults
-        let suiteName: String
-        let transportSession: URLSession
-        let connection: ConnectionStore
-        let navigation: NavigationStore
-        let sessions: SessionStore
-        let system: SystemIntegrationStore
-        var store: LiveVoiceStore!
-        var isAppActive: Bool
-        var queuedPeers: [StubVoicePeerTransport] = []
-        var peers: [StubVoicePeerTransport] = []
-
-        init(
-            defaults: UserDefaults,
-            suiteName: String,
-            transportSession: URLSession,
-            connection: ConnectionStore,
-            navigation: NavigationStore,
-            sessions: SessionStore,
-            system: SystemIntegrationStore,
-            appActive: Bool
-        ) {
-            self.defaults = defaults
-            self.suiteName = suiteName
-            self.transportSession = transportSession
-            self.connection = connection
-            self.navigation = navigation
-            self.sessions = sessions
-            self.system = system
-            self.isAppActive = appActive
-            let listeners = IdleTimerGuard { _ in }
-            self.store = LiveVoiceStore(
-                connection: connection,
-                navigation: navigation,
-                sessions: sessions,
-                system: system,
-                listeners: listeners,
-                makeTransport: { [unowned self] in
-                    let peer = queuedPeers.isEmpty ? StubVoicePeerTransport() : queuedPeers.removeFirst()
-                    peers.append(peer)
-                    return peer
-                },
-                requestRecordPermission: { true },
-                microphoneUndecided: { false },
-                appActive: { [unowned self] in self.isAppActive },
-                cleanStaleActivities: false
-            )
-        }
-
-        func tearDown() {
-            store.endActiveCall()
-            system.notificationsEnabled = false
-            system.reset()
-            connection.signOut()
-            transportSession.invalidateAndCancel()
-            defaults.removePersistentDomain(forName: suiteName)
-        }
-    }
-
-    private func makeBackgroundVoiceEnvironment(appActive: Bool) async throws -> BackgroundVoiceEnv {
-        let suiteName = "LiveVoiceBackgroundTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        let settings = BackendSettings(defaults: defaults)
-        let url = "https://\(UUID().uuidString.lowercased()).voice.invalid"
-        settings.setToken("fixture", for: url)
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [StubBackendURLProtocol.self]
-        let transportSession = URLSession(configuration: configuration)
-        StubBackendURLProtocol.handler = { request in
-            switch request.url?.path {
-            case "/health":
-                return (200, Data(#"{"ok":true,"auth_required":false}"#.utf8))
-            case "/v1/bots":
-                return (200, Data(#"{"bots":[{"id":"primary","name":"Prime","kind":"bot","main":true,"avatar":{"shape":"circle","color":"white"},"unread":false,"status":"idle","updated_at":"2026-10-20T10:00:00Z"}]}"#.utf8))
-            case "/v1/settings/voice":
-                return (200, self.supportedVoiceSettings)
-            case "/v1/voice/connect":
-                return (201, Data(#"{"provider":"openai","sdp":"v=0\r\nanswer"}"#.utf8))
-            case "/v1/sessions/primary/messages":
-                return (200, self.emptySnapshot(sessionID: "primary", title: "Prime"))
-            case "/v1/sessions/primary/events":
-                return (200, Data())
-            default:
-                return (204, Data())
-            }
-        }
-        let connection = ConnectionStore(settings: settings, session: transportSession)
-        let error = await connection.connect(rawURL: url)
-        XCTAssertNil(error)
-        let navigation = NavigationStore(defaults: defaults)
-        let preferences = AppPreferences(defaults: defaults)
-        let sessions = SessionStore(connection: connection, cache: InMemoryThreadCache())
-        let bots = BotStore(connection: connection, sessions: sessions, toasts: ToastStore())
-        await bots.refresh()
-        let system = SystemIntegrationStore(
-            connection: connection, navigation: navigation, sessions: sessions,
-            bots: bots, preferences: preferences, defaults: defaults
-        )
-        return BackgroundVoiceEnv(
-            defaults: defaults,
-            suiteName: suiteName,
-            transportSession: transportSession,
-            connection: connection,
-            navigation: navigation,
-            sessions: sessions,
-            system: system,
-            appActive: appActive
-        )
     }
 
     private func waitUntil(timeout: Duration = .seconds(3), _ condition: @MainActor () -> Bool) async throws {

@@ -7,30 +7,21 @@ import Foundation
 final class StubVoicePeerTransport: LiveVoicePeerTransport {
     var onDataChannelMessage: ((String) -> Void)?
     var onDataChannelClose: (() -> Void)?
-    var onConnectionFailed: (() -> Void)?
+    var onConnectionFailed: ((String) -> Void)?
     var onLevels: ((_ level: Double, _ microphone: Double) -> Void)?
 
     var isDataChannelOpen = false
-    var prepareError: Error?
     var offerError: Error?
     var answerError: Error?
     var offerSDP = "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n"
     var autoStartOnAnswer = true
 
-    private(set) var prepareCalls = 0
     private(set) var createOfferCalls: [Bool] = []
     private(set) var receivedAnswers: [String] = []
     private(set) var sentMessages: [String] = []
     private(set) var microphoneMuted = false
     private(set) var speakerMuted = false
     private(set) var closed = false
-
-    func prepareAudioSession() throws {
-        prepareCalls += 1
-        if let prepareError {
-            throw prepareError
-        }
-    }
 
     func createOffer(withDataChannel: Bool) async throws -> String {
         createOfferCalls.append(withDataChannel)

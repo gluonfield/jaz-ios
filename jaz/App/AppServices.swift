@@ -74,14 +74,9 @@ final class AppServices {
         dictation = BotDictationStore(
             connection: connection, navigation: navigation, preferences: preferences, toasts: toasts
         )
-        let liveVoice = LiveVoiceStore(
-            connection: connection, navigation: navigation, sessions: sessions, system: system
+        liveVoice = LiveVoiceStore(
+            navigation: navigation, sessions: sessions, system: system
         )
-        self.liveVoice = liveVoice
-        TalkToJazIntent.handler = { [weak liveVoice] foreground in
-            guard let liveVoice else { return }
-            try await liveVoice.startPrimaryBot(foreground: foreground)
-        }
     }
 
     @discardableResult
