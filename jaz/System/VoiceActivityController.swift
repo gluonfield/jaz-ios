@@ -88,9 +88,7 @@ final class VoiceActivityController {
         let time = BackgroundTime(name: "Show Jaz voice error")
         failurePresentation = Task {
             await previous?.value
-            await current.update(content, alertConfiguration: AlertConfiguration(
-                title: "Talk to Jaz", body: "\(message)", sound: .default
-            ))
+            await current.update(content, alertConfiguration: Self.failureAlert(message: message))
             // ActivityKit removes ended activities from the island immediately.
             Task {
                 defer { time.end() }
@@ -98,6 +96,14 @@ final class VoiceActivityController {
                 await current.end(content, dismissalPolicy: .after(.now + 60))
             }
         }
+    }
+
+    static func failureAlert(
+        message: String,
+        in environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> AlertConfiguration? {
+        guard SystemNotificationSound.isEnabled(in: environment) else { return nil }
+        return AlertConfiguration(title: "Talk to Jaz", body: "\(message)", sound: .default)
     }
 
     func waitForFailurePresentation() async {

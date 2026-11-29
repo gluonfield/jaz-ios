@@ -1,6 +1,20 @@
 import UIKit
 import UserNotifications
 
+enum SystemNotificationSound {
+    static func isEnabled(in environment: [String: String] = ProcessInfo.processInfo.environment) -> Bool {
+        environment["XCTestConfigurationFilePath"] == nil
+            && environment["XCTestSessionIdentifier"] == nil
+            && environment["XCTestBundlePath"] == nil
+    }
+
+    static func foregroundPresentationOptions(
+        in environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> UNNotificationPresentationOptions {
+        isEnabled(in: environment) ? [.banner, .list, .sound] : [.banner, .list]
+    }
+}
+
 nonisolated struct ConversationNotification: Sendable {
     var sessionID: String
     var kind: String
@@ -78,7 +92,7 @@ final class SystemAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificati
         if sessionID == SystemVisibility.conversationID {
             return []
         }
-        return [.banner, .list, .sound]
+        return SystemNotificationSound.foregroundPresentationOptions()
     }
 }
 

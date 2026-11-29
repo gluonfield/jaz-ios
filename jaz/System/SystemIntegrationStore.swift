@@ -107,7 +107,8 @@ final class SystemIntegrationStore {
         let status = await center.notificationSettings().authorizationStatus
         guard isCurrent() else { return }
         notificationStatus = status
-        if notificationsEnabled && notificationStatus == .notDetermined {
+        let allowsRemotePush = SystemNotificationSound.isEnabled()
+        if allowsRemotePush && notificationsEnabled && notificationStatus == .notDetermined {
             do {
                 _ = try await center.requestAuthorization(options: [.alert, .sound, .badge])
                 let updated = await center.notificationSettings().authorizationStatus
@@ -120,9 +121,12 @@ final class SystemIntegrationStore {
         }
         do {
             if notificationsEnabled && (notificationStatus == .authorized || notificationStatus == .provisional) {
-                UIApplication.shared.registerForRemoteNotifications()
-                if let token = SystemAppDelegate.token {
-                    try await registration.register(token: token, environment: Self.environment)
+                // The notification delegate can suppress sound only in the foreground.
+                if allowsRemotePush {
+                    UIApplication.shared.registerForRemoteNotifications()
+                    if let token = SystemAppDelegate.token {
+                        try await registration.register(token: token, environment: Self.environment)
+                    }
                 }
             } else {
                 try await registration.unregister()

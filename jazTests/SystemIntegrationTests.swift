@@ -134,8 +134,9 @@ final class SystemIntegrationTests: XCTestCase {
             activity = Activity<ConversationActivity>.activities.first { !existing.contains($0.id) }
             try await Task.sleep(for: .milliseconds(20))
         }
-        XCTAssertEqual(activity?.content.state.status, .error)
-        XCTAssertEqual(activity?.content.state.detail, "Allow Jaz to use the microphone in iPhone Settings.")
+        let failedActivity = try XCTUnwrap(activity)
+        XCTAssertEqual(failedActivity.content.state.status, .error)
+        XCTAssertEqual(failedActivity.content.state.detail, "Allow Jaz to use the microphone in iPhone Settings.")
         do {
             try await startup.value
             XCTFail("The shortcut started without recording permission")
@@ -145,6 +146,16 @@ final class SystemIntegrationTests: XCTestCase {
         XCTAssertTrue(peer.createOfferCalls.isEmpty)
         XCTAssertNil(liveVoice.activeCall)
         XCTAssertNil(navigation.primaryVoice)
+
+        let ended = expectation(description: "Failed Live Activity ends")
+        let watcher = Task {
+            for await state in failedActivity.activityStateUpdates where state == .ended {
+                ended.fulfill()
+                return
+            }
+        }
+        defer { watcher.cancel() }
+        await fulfillment(of: [ended], timeout: 8)
     }
 
     func testShortcutLeavesAnExistingMicrophoneSessionInPlace() async throws {
