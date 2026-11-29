@@ -131,11 +131,11 @@ final class SystemIntegrationTests: XCTestCase {
         let startup = Task { _ = try await TalkToJazIntent().perform() }
         defer { startup.cancel() }
         var activity: Activity<ConversationActivity>?
-        for _ in 0..<100 where activity?.content.state.status != "error" {
+        for _ in 0..<100 where activity?.content.state.status != .error {
             activity = Activity<ConversationActivity>.activities.first { !existing.contains($0.id) }
             try await Task.sleep(for: .milliseconds(20))
         }
-        XCTAssertEqual(activity?.content.state.status, "error")
+        XCTAssertEqual(activity?.content.state.status, .error)
         XCTAssertEqual(activity?.content.state.detail, "Allow Jaz to use the microphone in iPhone Settings.")
         do {
             try await startup.value
@@ -378,6 +378,37 @@ final class SystemIntegrationTests: XCTestCase {
         XCTAssertEqual(voice.phase, .off)
     }
 
+    func testVoiceReservesMicrophoneUntilItsTransportCloses() async throws {
+        let peer = StubVoicePeerTransport()
+        peer.acknowledgeClose = false
+        let liveVoice = try installVoiceShortcut(peer: peer)
+        let existingIDs = Set(Activity<ConversationActivity>.activities.map(\.id))
+        _ = try await TalkToJazIntent().perform()
+        let voice = try XCTUnwrap(liveVoice.activeCall?.voice)
+        let activity = try XCTUnwrap(Activity<ConversationActivity>.activities.first {
+            !existingIDs.contains($0.id) && $0.attributes.conversationID == voice.sessionID
+        })
+
+        _ = try await ControlJazVoiceIntent(activityID: activity.id, command: .end).perform()
+        XCTAssertEqual(voice.phase, .ending)
+        XCTAssertFalse(peer.closed)
+        do {
+            _ = try await StartJazVoiceIntent().perform()
+            XCTFail("A second shortcut took the microphone while the first call was ending")
+        } catch {
+            XCTAssertEqual(error as? ShortcutBotError, .dictationAlreadyOpen)
+        }
+
+        // If the system ends the activity, stop capturing without waiting for the provider.
+        await activity.end(nil, dismissalPolicy: .immediate)
+        for _ in 0..<50 where !peer.closed {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(peer.closed)
+        XCTAssertEqual(voice.phase, .off)
+        XCTAssertFalse(IdleTimerGuard.shared.isIdleTimerDisabled)
+    }
+
     func testIslandShowsTheBotsFaceAndKeepsTheTimerAndLatestMicrophoneState() async throws {
         let repository = try XCTUnwrap(connection.repository as? RemoteSessionRepository)
         let sessionID = UUID().uuidString
@@ -422,13 +453,13 @@ final class SystemIntegrationTests: XCTestCase {
         voice.toggleMute()
         voice.toggleMute()
         try await Task.sleep(for: .milliseconds(300))
-        XCTAssertEqual(activity.content.state.status, "listening")
+        XCTAssertEqual(activity.content.state.status, .listening)
 
         voice.toggleMute()
-        for _ in 0..<50 where activity.content.state.status != "muted" {
+        for _ in 0..<50 where activity.content.state.status != .muted {
             try await Task.sleep(for: .milliseconds(20))
         }
-        XCTAssertEqual(activity.content.state.status, "muted")
+        XCTAssertEqual(activity.content.state.status, .muted)
         XCTAssertEqual(activity.content.state.startedAt, since, "The timer counts from when the call first listened")
     }
 

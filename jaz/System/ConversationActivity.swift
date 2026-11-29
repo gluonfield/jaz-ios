@@ -5,7 +5,19 @@ import Foundation
 /// notifications alone, so nothing else of a conversation has an activity.
 nonisolated struct ConversationActivity: ActivityAttributes {
     struct ContentState: Codable, Hashable {
-        var status: String
+        enum Status: String, Codable {
+            case connecting, listening, muted, working, ending, error
+
+            var canMute: Bool {
+                self == .listening || self == .muted || self == .working
+            }
+
+            var canEnd: Bool {
+                self == .connecting || canMute
+            }
+        }
+
+        var status: Status
         var detail: String
         /// When the call began listening; its activity counts up from here.
         var startedAt: Date?

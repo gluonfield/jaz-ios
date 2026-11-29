@@ -17,6 +17,7 @@ final class StubVoicePeerTransport: LiveVoicePeerTransport {
     var offerSDP = "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n"
     var autoStartOnAnswer = true
     var autoCaptureOnAnswer = true
+    var acknowledgeClose = true
 
     private(set) var createOfferCalls: [Bool] = []
     private(set) var receivedAnswers: [String] = []
@@ -55,7 +56,7 @@ final class StubVoicePeerTransport: LiveVoicePeerTransport {
             throw LiveVoiceError("Voice data channel is not open.")
         }
         sentMessages.append(text)
-        if let data = text.data(using: .utf8),
+        if acknowledgeClose, let data = text.data(using: .utf8),
            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            json["type"] as? String == "session.close" {
             Task { @MainActor [weak self] in

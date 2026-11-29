@@ -105,11 +105,16 @@ struct TalkToJazIntent: AudioRecordingIntent, LiveActivityIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        guard let startVoice = Self.startVoice else {
+        try await Self.startPrimaryVoice()
+        return .result()
+    }
+
+    @MainActor
+    static func startPrimaryVoice() async throws {
+        guard let startVoice else {
             throw TalkToJazUnavailable()
         }
         try await startVoice()
-        return .result()
     }
 }
 

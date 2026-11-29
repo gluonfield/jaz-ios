@@ -14,7 +14,8 @@ struct StartJazVoiceIntent: AudioRecordingIntent, LiveActivityIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        try await TalkToJazIntent().perform()
+        try await TalkToJazIntent.startPrimaryVoice()
+        return .result()
     }
 }
 

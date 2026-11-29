@@ -9,9 +9,11 @@ final class LiveVoiceSession {
         case off, connecting, listening, ending, error
     }
 
-    private(set) var phase: Phase = .off {
-        didSet { syncIdleTimer() }
+    private enum StartupSignal: Hashable {
+        case provider, microphone
     }
+
+    private(set) var phase: Phase = .off
     private(set) var muted = false
     private(set) var endRequested = false
     private(set) var speakerMuted = false
@@ -54,15 +56,19 @@ final class LiveVoiceSession {
     @ObservationIgnored private var startedAt = ContinuousClock.now
     @ObservationIgnored private var disposed = false
     @ObservationIgnored private var callGeneration = UUID()
-    @ObservationIgnored private var providerReady = false
-    @ObservationIgnored private var microphoneStarted = false
-    @ObservationIgnored private var activityFailure: Task<Void, Never>?
-    @ObservationIgnored private(set) lazy var activity = VoiceActivityController { [weak self] command in
-        switch command {
-        case .toggleMute: self?.toggleMute()
-        case .end: self?.end()
+    @ObservationIgnored private var pendingStartup: Set<StartupSignal> = []
+    @ObservationIgnored private(set) lazy var activity = VoiceActivityController(
+        onCommand: { [weak self] command in
+            switch command {
+            case .toggleMute: self?.toggleMute()
+            case .end: self?.end()
+            }
+        },
+        onDismissed: { [weak self] in
+            self?.endRequested = true
+            self?.finishCall()
         }
-    }
+    )
 
     init(
         client: APIClient,
@@ -91,38 +97,52 @@ final class LiveVoiceSession {
     }
 
     func startFromShortcut(hasRecordPermission: Bool) async throws {
+        try Task.checkCancellation()
+        guard canStart else { throw LiveVoiceError("Voice is already running.") }
         do {
             try activity.start(sessionID: sessionID)
         } catch {
             throw LiveVoiceError("The Live Activity could not start: \(SystemErrorText.describing(error))")
         }
         if hasRecordPermission {
-            start(shortcut: true)
+            beginConnection(permission: { true }, timeout: .seconds(20))
         } else {
             fail("Allow Jaz to use the microphone in iPhone Settings.")
         }
 
         for await phase in Observations({ self.phase }) {
-            try Task.checkCancellation()
+            guard !Task.isCancelled else { break }
             switch phase {
             case .listening:
                 return
             case .error:
-                await activityFailure?.value
-                throw LiveVoiceError(error)
+                let reason = error
+                await activity.waitForFailurePresentation()
+                throw LiveVoiceError(reason)
             case .off, .ending:
                 throw CancellationError()
             case .connecting:
                 break
             }
         }
+        finishCall()
         throw CancellationError()
     }
 
-    func start(shortcut: Bool = false) {
-        guard !disposed, phase != .connecting, phase != .listening else { return }
-        tearDownActiveCall()
+    func start() {
+        guard canStart else { return }
+        try? activity.start(sessionID: sessionID)
+        beginConnection(permission: requestRecordPermission, timeout: .seconds(45))
+    }
 
+    private var canStart: Bool {
+        !disposed && (phase == .off || phase == .error)
+    }
+
+    private func beginConnection(
+        permission: @escaping @MainActor () async -> Bool,
+        timeout: Duration
+    ) {
         let generation = UUID()
         callGeneration = generation
         endRequested = false
@@ -135,15 +155,13 @@ final class LiveVoiceSession {
         muted = false
         speakerMuted = false
         working = false
-        providerReady = false
-        microphoneStarted = false
-        activityFailure = nil
+        pendingStartup = [.provider, .microphone]
         startedAt = .now
 
         let transport = makeTransport()
-        phase = .connecting
-        updateActivity()
         peer = transport
+        idleTimerLease = idleTimerGuard.acquire()
+        phase = .connecting
 
         Task { [outbox] in
             try? await outbox.flush()
@@ -151,7 +169,7 @@ final class LiveVoiceSession {
 
         startTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            await connectCall(transport: transport, generation: generation, shortcut: shortcut)
+            await connectCall(transport: transport, generation: generation, permission: permission, timeout: timeout)
         }
     }
 
@@ -175,18 +193,19 @@ final class LiveVoiceSession {
         if let signaling {
             signaling.end()
         } else {
-            tearDownActiveCall()
-            phase = .off
-            clearLevels()
-            updateActivity()
+            finishCall()
         }
     }
 
     func dispose() {
         guard !disposed else { return }
         disposed = true
-        activity.end()
+        finishCall()
+    }
+
+    private func finishCall() {
         tearDownActiveCall()
+        activity.end()
         phase = .off
         clearLevels()
         working = false
@@ -263,7 +282,7 @@ final class LiveVoiceSession {
 
     func fail(_ message: String) {
         guard !disposed else { return }
-        activityFailure = activity.fail(message)
+        activity.fail(message)
         tearDownActiveCall()
         outbox.flushPending()
         flushDiagnosticsNow()
@@ -275,9 +294,14 @@ final class LiveVoiceSession {
 
     // MARK: - Parallel fast connect waterfall
 
-    private func connectCall(transport: any LiveVoicePeerTransport, generation: UUID, shortcut: Bool) async {
+    private func connectCall(
+        transport: any LiveVoicePeerTransport,
+        generation: UUID,
+        permission: @escaping @MainActor () async -> Bool,
+        timeout: Duration
+    ) async {
         connectTimeoutTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(shortcut ? 20 : 45))
+            try? await Task.sleep(for: timeout)
             guard let self, !Task.isCancelled, callGeneration == generation, phase == .connecting else { return }
             fail("Connecting voice timed out. Please try again.")
         }
@@ -333,16 +357,15 @@ final class LiveVoiceSession {
         }
         transport.onMicrophoneStarted = { [weak self] in
             guard let self, callGeneration == generation, phase == .connecting else { return }
-            microphoneStarted = true
             recordTrace("microphone_started", LiveVoiceTraceDetail())
-            listenIfReady()
+            markStartupReady(.microphone)
         }
 
         do {
             // Run settings, thread context snapshot, and microphone permission in parallel.
             async let settingsResult = fetchSettings()
             async let contextResult = stream.loadInitialContext()
-            async let permissionResult: Bool = shortcut ? true : requestRecordPermission()
+            async let permissionResult = permission()
 
             let currentSettings = try await settingsResult
             guard !Task.isCancelled, !disposed, callGeneration == generation else { return }
@@ -409,18 +432,11 @@ final class LiveVoiceSession {
 
         switch event {
         case .closed:
-            tearDownActiveCall()
-            phase = .off
-            working = false
-            clearLevels()
-            updateActivity()
-            outbox.flushPending()
-            flushDiagnosticsNow()
+            finishCall()
         case let .error(message):
             fail(message)
         case .ready:
-            providerReady = true
-            listenIfReady()
+            markStartupReady(.provider)
         case let .turnStarted(role, userTurnID):
             if role == "user" {
                 admission?.begin(userTurnID)
@@ -447,8 +463,8 @@ final class LiveVoiceSession {
         }
     }
 
-    private func listenIfReady() {
-        guard phase == .connecting, providerReady, microphoneStarted else { return }
+    private func markStartupReady(_ signal: StartupSignal) {
+        guard phase == .connecting, pendingStartup.remove(signal) != nil, pendingStartup.isEmpty else { return }
         connectTimeoutTask?.cancel()
         connectTimeoutTask = nil
         phase = .listening
@@ -661,6 +677,8 @@ final class LiveVoiceSession {
         signaling = nil
         peer?.close()
         peer = nil
+        idleTimerLease?.invalidate()
+        idleTimerLease = nil
         recorder = nil
         admission = nil
     }
@@ -678,17 +696,6 @@ final class LiveVoiceSession {
     }
 
     private func updateActivity() {
-        activity.update(sessionID: sessionID, phase: phase, muted: muted, working: working)
-    }
-
-    private func syncIdleTimer() {
-        if !disposed && (phase == .connecting || phase == .listening) {
-            if idleTimerLease == nil {
-                idleTimerLease = idleTimerGuard.acquire()
-            }
-        } else {
-            idleTimerLease?.invalidate()
-            idleTimerLease = nil
-        }
+        activity.update(phase: phase, muted: muted, working: working)
     }
 }
