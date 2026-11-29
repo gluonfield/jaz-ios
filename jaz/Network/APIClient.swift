@@ -69,6 +69,18 @@ final class APIClient {
         }
     }()
 
+    /// Isolated short-timeout session for voice control RPCs (`/v1/settings/voice`,
+    /// `/v1/voice/connect`) so SSE streams and transcript teardown bursts cannot
+    /// stall or poison a new call's control plane.
+    private(set) lazy var voiceControlSession: URLSession = {
+        guard ownTimeout != nil else { return session }
+        return Self.makeSession { configuration in
+            configuration.httpMaximumConnectionsPerHost = 4
+            configuration.timeoutIntervalForRequest = 12
+            configuration.timeoutIntervalForResource = 18
+        }
+    }()
+
     init(
         baseURL: String,
         token: String,
@@ -129,11 +141,53 @@ final class APIClient {
         try await request(path, method: "GET", body: Optional<Data>.none, onResponse: onResponse)
     }
 
+    /// Fast-fail GET on the isolated voice control session with one automatic
+    /// fresh-socket retry on stale-connection timeouts or drops.
+    func getFast<T: Decodable>(
+        _ path: String,
+        timeout: TimeInterval = 6,
+        retryOnStaleSocket: Bool = true,
+        onRetry: ((Error) -> Void)? = nil,
+        onResponse: ((HTTPURLResponse) -> Void)? = nil
+    ) async throws -> T {
+        try await requestFast(
+            path,
+            method: "GET",
+            body: Optional<Data>.none,
+            timeout: timeout,
+            retryOnStaleSocket: retryOnStaleSocket,
+            onRetry: onRetry,
+            onResponse: onResponse
+        )
+    }
+
     func post<T: Decodable, Body: Encodable>(
         _ path: String, body: Body?, onResponse: ((HTTPURLResponse) -> Void)? = nil
     ) async throws -> T {
         let data = try body.map { try encoder.encode($0) }
         return try await request(path, method: "POST", body: data, onResponse: onResponse)
+    }
+
+    /// Fast-fail POST on the isolated voice control session with one automatic
+    /// fresh-socket retry on stale-connection timeouts or drops.
+    func postFast<T: Decodable, Body: Encodable>(
+        _ path: String,
+        body: Body?,
+        timeout: TimeInterval = 12,
+        retryOnStaleSocket: Bool = true,
+        onRetry: ((Error) -> Void)? = nil,
+        onResponse: ((HTTPURLResponse) -> Void)? = nil
+    ) async throws -> T {
+        let data = try body.map { try encoder.encode($0) }
+        return try await requestFast(
+            path,
+            method: "POST",
+            body: data,
+            timeout: timeout,
+            retryOnStaleSocket: retryOnStaleSocket,
+            onRetry: onRetry,
+            onResponse: onResponse
+        )
     }
 
     func post<T: Decodable>(_ path: String) async throws -> T {
@@ -384,6 +438,80 @@ final class APIClient {
         let networkStart = Date()
         let (data, response) = try await session.backendData(for: request)
         let networkMS = apiElapsedMilliseconds(since: networkStart)
+        return try await decodeResponse(
+            T.self, data: data, response: response, method: method, path: path, networkMS: networkMS, onResponse: onResponse
+        )
+    }
+
+    private func requestFast<T: Decodable>(
+        _ path: String,
+        method: String,
+        body: Data?,
+        timeout: TimeInterval,
+        retryOnStaleSocket: Bool,
+        onRetry: ((Error) -> Void)?,
+        onResponse: ((HTTPURLResponse) -> Void)?
+    ) async throws -> T {
+        var attempt = 0
+        while true {
+            try Task.checkCancellation()
+            var request = try makeRequest(path: path, method: method, body: body)
+            request.setValue("application/json", forHTTPHeaderField: "Accept")
+            request.timeoutInterval = timeout
+            let useFreshSocket = attempt > 0
+            if useFreshSocket {
+                request.setValue("close", forHTTPHeaderField: "Connection")
+            }
+            let targetSession: URLSession
+            let ownsTargetSession: Bool
+            if useFreshSocket, ownTimeout != nil {
+                targetSession = Self.makeSession { configuration in
+                    configuration.httpMaximumConnectionsPerHost = 2
+                    configuration.timeoutIntervalForRequest = timeout
+                    configuration.timeoutIntervalForResource = timeout + 4
+                }
+                ownsTargetSession = true
+            } else {
+                targetSession = voiceControlSession
+                ownsTargetSession = false
+            }
+            defer {
+                if ownsTargetSession {
+                    targetSession.finishTasksAndInvalidate()
+                }
+            }
+            let networkStart = Date()
+            do {
+                let (data, response) = try await Self.boundedBackendData(
+                    for: request, using: targetSession, timeout: timeout
+                )
+                let networkMS = apiElapsedMilliseconds(since: networkStart)
+                return try await decodeResponse(
+                    T.self, data: data, response: response, method: method, path: path, networkMS: networkMS, onResponse: onResponse
+                )
+            } catch {
+                if Task.isCancelled || error is CancellationError {
+                    throw CancellationError()
+                }
+                if retryOnStaleSocket, attempt == 0, Self.isRetryableStaleSocketError(error) {
+                    attempt += 1
+                    onRetry?(error)
+                    continue
+                }
+                throw error
+            }
+        }
+    }
+
+    private func decodeResponse<T: Decodable>(
+        _ type: T.Type,
+        data: Data,
+        response: URLResponse,
+        method: String,
+        path: String,
+        networkMS: Int,
+        onResponse: ((HTTPURLResponse) -> Void)?
+    ) async throws -> T {
         guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
         onResponse?(http)
         guard (200..<300).contains(http.statusCode) else {
@@ -391,7 +519,7 @@ final class APIClient {
         }
         do {
             let decodeStart = Date()
-            let decoded = try await decode(T.self, from: data)
+            let decoded = try await decode(type, from: data)
             let decodeMS = apiElapsedMilliseconds(since: decodeStart)
             let loggedPath = Self.sanitizedLogPath(path)
             apiPerformanceLog.info(
@@ -400,6 +528,38 @@ final class APIClient {
             return decoded
         } catch {
             throw APIError.unreadable(error)
+        }
+    }
+
+    private static func isRetryableStaleSocketError(_ error: Error) -> Bool {
+        guard let urlError = error as? URLError else { return false }
+        switch urlError.code {
+        case .timedOut, .networkConnectionLost, .cannotConnectToHost:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private static func boundedBackendData(
+        for request: URLRequest,
+        using session: URLSession,
+        timeout: TimeInterval
+    ) async throws -> (Data, URLResponse) {
+        let limit = Duration.seconds(max(0.05, timeout))
+        return try await withThrowingTaskGroup(of: (Data, URLResponse).self) { group in
+            group.addTask {
+                try await session.backendData(for: request)
+            }
+            group.addTask {
+                try await Task.sleep(for: limit)
+                throw URLError(.timedOut)
+            }
+            defer { group.cancelAll() }
+            guard let result = try await group.next() else {
+                throw CancellationError()
+            }
+            return result
         }
     }
 

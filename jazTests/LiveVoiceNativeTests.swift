@@ -246,7 +246,8 @@ final class LiveVoiceNativeTests: XCTestCase {
 
         voice.start()
         await fulfillment(of: [settingsRequested, snapshotRequested], timeout: 3)
-        XCTAssertTrue(peer.createOfferCalls.isEmpty)
+        try await waitUntil { peer.createOfferCalls == [true] }
+        XCTAssertTrue(peer.receivedAnswers.isEmpty, "Remote answer must wait for audio preparation to finish")
         releaseAudio.finish()
         try await waitUntil { voice.phase == .listening }
         XCTAssertNil(voice.initialHistory)
@@ -263,7 +264,7 @@ final class LiveVoiceNativeTests: XCTestCase {
         }
         XCTAssertEqual(diagnostics.first { $0["stage"] as? String == "server_voice_upstream" }?["detail"] as? String, "81.5 ms")
         XCTAssertEqual(diagnostics.first { $0["stage"] as? String == "startup_instructions_identity" }?["detail"] as? String,
-                       "session.started missing")
+                       "session.started unverified_by_protocol")
         XCTAssertFalse(diagnostics.contains { $0["stage"] as? String == "server_sensitive" })
     }
 
@@ -473,12 +474,11 @@ final class LiveVoiceNativeTests: XCTestCase {
         XCTAssertEqual(credentials, ["Bearer old-device", "Bearer new-device"])
     }
 
-    func testTranscriptDebouncesDeltasFlushesFinalAndCloseAndStopsAfterPermanentRejection() async throws {
+    func testTranscriptPersistsFinalizedAndEndOfCallOnlyWhileUpdatingLiveCaptionsInMemory() async throws {
         var writes: [[LiveVoiceMessage]] = []
-        let partialSaved = expectation(description: "coalesced partial saved")
         let finalSaved = expectation(description: "final saved immediately")
-        let closeSaved = expectation(description: "last partial saved on close")
-        let expected = [partialSaved, finalSaved, closeSaved]
+        let closeSaved = expectation(description: "unfinalized partial saved on close")
+        let expected = [finalSaved, closeSaved]
         let fixture = try await connectedVoice { request in
             writes.append(try JSONDecoder().decode([LiveVoiceMessage].self, from: request.bodyData()))
             if writes.count <= expected.count {
@@ -491,22 +491,21 @@ final class LiveVoiceNativeTests: XCTestCase {
         try fixture.peer.emitEvent(["type": "input_transcript.added", "item": ["text": "Keep"]])
         try await Task.sleep(for: .milliseconds(80))
         try fixture.peer.emitEvent(["type": "input_transcript.added", "item": ["text": " these words"]])
-        try await Task.sleep(for: .milliseconds(80))
-        XCTAssertTrue(writes.isEmpty, "A delta should be coalesced before HTTP")
-        await fulfillment(of: [partialSaved], timeout: 2)
-        XCTAssertEqual(writes.first?.first?.text, "Keep these words")
+        try await Task.sleep(for: .milliseconds(320))
+        XCTAssertEqual(fixture.session.messages.last?.text, "Keep these words", "Partials stay live in memory for UI captions")
+        XCTAssertTrue(writes.isEmpty, "Partial deltas must not hit /voice/transcript")
 
         try fixture.peer.emitEvent(["type": "turn.done", "turn": ["role": "user", "transcript": "Keep these final words."]])
-        await fulfillment(of: [finalSaved], timeout: 0.5)
-        XCTAssertEqual(writes.last?.first?.text, "Keep these final words.")
-        XCTAssertEqual(writes.first?.first?.id, writes.last?.first?.id)
+        await fulfillment(of: [finalSaved], timeout: 1)
+        XCTAssertEqual(writes.first?.first?.text, "Keep these final words.")
 
         try fixture.peer.emitEvent(["type": "input_transcript.added", "item": ["text": "One last partial"]])
+        XCTAssertEqual(fixture.session.messages.last?.text, "One last partial")
         fixture.session.end()
-        await fulfillment(of: [closeSaved], timeout: 0.5)
+        await fulfillment(of: [closeSaved], timeout: 1)
         try await fixture.outbox.flush()
         XCTAssertEqual(writes.last?.first?.text, "One last partial")
-        XCTAssertEqual(writes.count, 3)
+        XCTAssertEqual(writes.count, 2)
     }
 
     func testTypedInputUsesNativeTranscriptOutboxAndAgentInput() async throws {

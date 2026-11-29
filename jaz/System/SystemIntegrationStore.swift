@@ -295,9 +295,10 @@ final class SystemIntegrationStore {
 
     private func voiceConfigured(_ repository: any SessionRepository) async -> Bool {
         guard let local = repository as? RemoteSessionRepository,
-              let settings: LiveVoiceSettings = try? await local.client.get("/v1/settings/voice") else {
+              let settings: LiveVoiceSettings = try? await local.client.getFast("/v1/settings/voice") else {
             return false
         }
+        connection.rememberVoiceSettings(settings, from: repository)
         return settings.unavailableReason == nil
     }
 

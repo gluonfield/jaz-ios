@@ -491,24 +491,31 @@ nonisolated enum LiveVoiceContext {
     }
 
     static func unansweredQuestion(in snapshot: Snapshot) -> LiveVoiceQuestion? {
-        let events = threadEvents(in: snapshot)
-        guard let asked = events.last(where: { $0.type == "permission_request" && !($0.permission?.questions.isEmpty ?? true) }),
-              let question = asked.permission
-        else { return nil }
-        let later = events.filter { $0.seq > asked.seq }
-        let response = later.last { $0.type == "permission_response" && $0.permission?.id == question.id }
-        if response?.permission?.status == "selected" || response?.permission?.origin == "user_input" {
+        // Scope strictly to live pending permissions so historical questions or
+        // cancelled prompts never hijack new voice utterances.
+        guard let question = snapshot.acpPermissions.last(where: { $0.status == "pending" && !$0.questions.isEmpty }) else {
             return nil
         }
-        if later.contains(where: { $0.acpOrigin == "user_stop" }) {
-            return nil
+        let events = threadEvents(in: snapshot)
+        if let asked = events.last(where: { $0.type == "permission_request" && $0.permission?.id == question.id }) {
+            let later = events.filter { $0.seq > asked.seq }
+            if later.contains(where: {
+                $0.type == "permission_response"
+                    && $0.permission?.id == question.id
+                    && $0.permission?.status != "pending"
+            }) {
+                return nil
+            }
+            if later.contains(where: { $0.acpOrigin == "user_stop" }) {
+                return nil
+            }
         }
         let answeredByMessage = snapshot.messages.contains { message in
             guard message.role == "user" else { return false }
             if let afterSeq = question.afterMessageSeq {
                 return message.seq > afterSeq
             }
-            return timestamp(message.createdAt) > timestamp(asked.at)
+            return false
         }
         if answeredByMessage {
             return nil
@@ -519,20 +526,17 @@ nonisolated enum LiveVoiceContext {
             let questions: [JSONValue]
             let status: String
             let turn_started_at: String?
-            let cancellation_origin: String?
         }
         let payload = UnansweredQuestionPayload(
             request_id: question.id,
             session_id: question.sessionID ?? snapshot.session.id,
             questions: question.questions,
-            status: response?.permission?.status ?? question.status,
-            turn_started_at: question.turnStartedAt,
-            cancellation_origin: response.map { $0.permission?.origin ?? "unknown" }
+            status: question.status,
+            turn_started_at: question.turnStartedAt
         )
         let text = [
-            "Unanswered conversational question (reference only). Interpret the raw user message in context; this is no approval or instruction to resume work.",
-            encodeCompactJSON(payload),
-            chatContext(for: snapshot)
+            "Pending conversational question awaiting user answer.",
+            encodeCompactJSON(payload)
         ].joined(separator: "\n")
         return LiveVoiceQuestion(id: question.id, text: text)
     }

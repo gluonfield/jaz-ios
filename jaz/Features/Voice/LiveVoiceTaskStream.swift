@@ -1,7 +1,8 @@
 import Foundation
 
-/// Follows delegated agent work via SSE and snapshot refreshes, feeding
-/// incremental replies and status updates back into the active voice provider.
+/// Follows delegated agent work via SSE and snapshot refreshes, routing
+/// substantive results and live permissions through the Line Arbiter.
+/// Never pushes idle `chatContext` diffs or raw tool-call churn onto the line.
 @MainActor
 final class LiveVoiceTaskStream {
     private enum ReplayState {
@@ -11,12 +12,11 @@ final class LiveVoiceTaskStream {
     private let readSnapshot: (_ initial: Bool) async throws -> LiveVoiceContext.Snapshot
     private let subscribeEvents: (_ afterSeq: Int, _ onEvent: @escaping @MainActor (LiveVoiceContext.EventInfo) -> Void, _ onConnection: @escaping @MainActor (Bool) -> Void) -> () -> Void
     private let callID: String
-    private let appendContext: (_ text: String, _ speak: Bool, _ delegationID: String?, _ sourceSeq: Int?) -> Void
+    private let emitItem: (LiveVoiceArbiter.Item) -> Void
     private let onState: (_ activity: String?, _ error: String) -> Void
 
     private var snapshot: LiveVoiceContext.Snapshot?
     private var tasks: [LiveVoiceTask] = []
-    private var completedTask: LiveVoiceTask?
     private var stopEvents: (() -> Void)?
     private var initialRead: Task<(text: String, botName: String?), Error>?
     private var state: ReplayState = .preparing
@@ -24,8 +24,9 @@ final class LiveVoiceTaskStream {
     private var retryTask: Task<Void, Never>?
     private var outputTimer: Task<Void, Never>?
     private var dirty = false
-    private var lastContext = ""
-    private var lastTools = ""
+    private var hasDisconnected = false
+    private var lastEventSeq = 0
+    private var initialContext = ""
     private var lastActivity: String?
     private var lastError = ""
     private var hasPublished = false
@@ -34,13 +35,13 @@ final class LiveVoiceTaskStream {
         callID: String,
         readSnapshot: @escaping (_ initial: Bool) async throws -> LiveVoiceContext.Snapshot,
         subscribeEvents: @escaping (_ afterSeq: Int, _ onEvent: @escaping @MainActor (LiveVoiceContext.EventInfo) -> Void, _ onConnection: @escaping @MainActor (Bool) -> Void) -> () -> Void,
-        appendContext: @escaping (_ text: String, _ speak: Bool, _ delegationID: String?, _ sourceSeq: Int?) -> Void,
+        emitItem: @escaping (LiveVoiceArbiter.Item) -> Void,
         onState: @escaping (_ activity: String?, _ error: String) -> Void
     ) {
         self.callID = callID
         self.readSnapshot = readSnapshot
         self.subscribeEvents = subscribeEvents
-        self.appendContext = appendContext
+        self.emitItem = emitItem
         self.onState = onState
     }
 
@@ -54,7 +55,7 @@ final class LiveVoiceTaskStream {
             try Task.checkCancellation()
             seedSnapshot(loaded)
             let botName = loaded.session.sourceType == "bot" ? (loaded.session.title.nilIfEmpty ?? "Jaz") : nil
-            return (text: lastContext, botName: botName)
+            return (text: initialContext, botName: botName)
         }
         initialRead = task
         return task
@@ -72,16 +73,23 @@ final class LiveVoiceTaskStream {
             refresh()
             return
         }
+        let cursor = max(lastEventSeq, snapshot.latestEventSeq)
+        lastEventSeq = cursor
         stopEvents = subscribeEvents(
-            snapshot.latestEventSeq,
+            cursor,
             { [weak self] event in
                 self?.handleStreamEvent(event)
             },
             { [weak self] connected in
                 guard let self, state == .following else { return }
                 if connected {
-                    refresh()
+                    publish(error: "")
+                    if hasDisconnected || !tasks.isEmpty {
+                        hasDisconnected = false
+                        refresh()
+                    }
                 } else {
+                    hasDisconnected = true
                     publish(error: "Reconnecting to agent updates…")
                 }
             }
@@ -89,7 +97,6 @@ final class LiveVoiceTaskStream {
     }
 
     func follow(_ task: LiveVoiceTask) {
-        completedTask = nil
         tasks.append(task)
         publish()
         refresh()
@@ -116,13 +123,18 @@ final class LiveVoiceTaskStream {
     // MARK: - Event handling
 
     private func handleStreamEvent(_ event: LiveVoiceContext.EventInfo) {
+        if event.seq > lastEventSeq {
+            lastEventSeq = event.seq
+        }
         guard state == .following, var current = snapshot,
               event.sessionID == current.session.id,
               event.acpID == nil || event.acpID == "" || event.acpID == event.sessionID
         else { return }
 
         if event.type == "session" || event.type == "assistant" {
-            refresh()
+            if !tasks.isEmpty {
+                refresh()
+            }
             return
         }
         guard event.type.hasPrefix("acp") || event.roomText != nil || event.permission != nil else { return }
@@ -130,6 +142,10 @@ final class LiveVoiceTaskStream {
         apply(&current, event: event)
         snapshot = current
 
+        guard !tasks.isEmpty else {
+            publish()
+            return
+        }
         if event.type == "acp_message" {
             publish()
             if outputTimer == nil {
@@ -168,7 +184,14 @@ final class LiveVoiceTaskStream {
                    previous.session.sourceType == "bot",
                    next.session.title != previous.session.title {
                     let encoded = (try? String(data: JSONEncoder().encode(next.session.title), encoding: .utf8)) ?? "\"\(next.session.title)\""
-                    appendContext("Current chat identity: the user renamed you to \(encoded). This is now your own name.", false, nil, nil)
+                    emitItem(LiveVoiceArbiter.Item(
+                        kind: .commentary,
+                        key: "identity",
+                        text: "Current chat identity: the user renamed you to \(encoded). This is now your own name.",
+                        speak: false,
+                        delegationID: nil,
+                        sourceSeq: nil
+                    ))
                 }
                 if let previous = snapshot {
                     for event in previous.events.sorted(by: { $0.seq < $1.seq }) where event.seq > next.latestEventSeq {
@@ -177,6 +200,7 @@ final class LiveVoiceTaskStream {
                         apply(&next, event: replacement)
                     }
                     snapshot = next
+                    lastEventSeq = max(lastEventSeq, next.latestEventSeq)
                 } else {
                     seedSnapshot(next)
                 }
@@ -196,8 +220,8 @@ final class LiveVoiceTaskStream {
 
     private func seedSnapshot(_ loaded: LiveVoiceContext.Snapshot) {
         snapshot = loaded
-        lastContext = LiveVoiceContext.chatContext(for: loaded)
-        lastTools = LiveVoiceContext.toolContext(for: loaded)
+        lastEventSeq = max(lastEventSeq, loaded.latestEventSeq)
+        initialContext = LiveVoiceContext.chatContext(for: loaded, activeCallID: callID)
     }
 
     private func apply(_ snapshot: inout LiveVoiceContext.Snapshot, event: LiveVoiceContext.EventInfo) {
@@ -206,6 +230,7 @@ final class LiveVoiceTaskStream {
         }
         snapshot.events = LiveVoiceContext.mergeSessionEvent(snapshot.events, event)
         snapshot.latestEventSeq = max(snapshot.latestEventSeq, event.seq)
+        lastEventSeq = max(lastEventSeq, snapshot.latestEventSeq)
         if let state = event.acpState {
             snapshot.acpState = state
         }
@@ -222,11 +247,7 @@ final class LiveVoiceTaskStream {
 
     private func deliver(onlyWithUserMessage: Bool, matchingIDs: Set<String>? = nil) {
         guard let snapshot else { return }
-        let tools = LiveVoiceContext.toolContext(for: snapshot)
-        if tools != lastTools {
-            appendContext(tools, false, nil, nil)
-            lastTools = tools
-        }
+        let isBot = snapshot.session.sourceType == "bot"
 
         var remaining: [LiveVoiceTask] = []
         for var task in tasks {
@@ -238,51 +259,73 @@ final class LiveVoiceTaskStream {
             }
             let update = LiveVoiceContext.taskUpdate(for: &task, in: snapshot)
             let finished = update.isFinished
-            if !finished || update.state == "completed" {
+
+            // Suppress interim bot room_message acknowledgements while the task
+            // is still running; deliver substantive final answers once finished.
+            let shouldDeliverReplies = finished
+                ? update.state == "completed"
+                : !isBot
+            if shouldDeliverReplies {
                 for chunk in LiveVoiceContext.replyChunks(for: &task, in: snapshot) {
-                    appendContext(chunk.text, true, task.delegationID, chunk.seq)
+                    emitItem(LiveVoiceArbiter.Item(
+                        kind: .taskResult,
+                        key: "task:\(task.id)",
+                        text: chunk.text,
+                        speak: true,
+                        delegationID: task.delegationID,
+                        sourceSeq: chunk.seq,
+                        appendOnFold: true
+                    ))
                 }
             }
+
             let progress = "\(update.state):\(update.text)"
             if progress != task.progress {
                 task.progress = progress
                 let hasOutput = !task.output.isEmpty
-                let speak = update.state == "approval"
-                    || update.state == "failed"
-                    || update.state == "cancelled"
-                    || (update.state == "waiting" && !hasOutput)
-                    || (update.state == "completed" && !hasOutput)
-                let text = (update.state == "completed" && hasOutput)
-                    ? "Agent work completed."
-                    : "Agent task \(update.state): \(String(update.text.prefix(12_000)))"
-                appendContext(text, speak, task.delegationID, nil)
-            }
-            if finished {
-                if update.state == "completed" {
-                    completedTask = task
+                switch update.state {
+                case "approval", "waiting":
+                    if update.state == "approval" || !hasOutput {
+                        emitItem(LiveVoiceArbiter.Item(
+                            kind: .permission,
+                            key: "perm:\(task.id)",
+                            text: "Agent task \(update.state): \(String(update.text.prefix(12_000)))",
+                            speak: true,
+                            delegationID: task.delegationID,
+                            sourceSeq: nil
+                        ))
+                    }
+                case "failed", "cancelled":
+                    emitItem(LiveVoiceArbiter.Item(
+                        kind: .taskResult,
+                        key: "task:\(task.id)",
+                        text: "Agent task \(update.state): \(String(update.text.prefix(12_000)))",
+                        speak: true,
+                        delegationID: task.delegationID,
+                        sourceSeq: nil
+                    ))
+                case "completed":
+                    if !hasOutput {
+                        emitItem(LiveVoiceArbiter.Item(
+                            kind: .taskResult,
+                            key: "task:\(task.id)",
+                            text: "Agent task completed: \(String(update.text.prefix(12_000)))",
+                            speak: true,
+                            delegationID: task.delegationID,
+                            sourceSeq: nil
+                        ))
+                    }
+                default:
+                    // Suppress redundant "running" and "superseded" mid-call chatter.
+                    break
                 }
-            } else {
+            }
+            if !finished {
                 remaining.append(task)
             }
         }
         tasks = remaining
-
-        if tasks.isEmpty, snapshot.session.sourceType == "bot", var completed = completedTask {
-            for chunk in LiveVoiceContext.replyChunks(for: &completed, in: snapshot) {
-                appendContext(chunk.text, true, completed.delegationID, chunk.seq)
-            }
-            completedTask = completed
-        }
-
         publish()
-
-        if tasks.isEmpty && !LiveVoiceContext.agentRunning(in: snapshot) {
-            let context = LiveVoiceContext.chatContext(for: snapshot, activeCallID: callID)
-            if context != lastContext {
-                appendContext(context, false, nil, nil)
-                lastContext = context
-            }
-        }
     }
 
     private func publish(error: String = "") {

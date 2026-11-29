@@ -188,6 +188,16 @@ final class ConnectionStore {
         return settings.cachedPrimaryVoiceBot(for: baseURL)
     }
 
+    var cachedVoiceSettings: LiveVoiceSettings? {
+        guard mode == .local, !baseURL.isEmpty else { return nil }
+        return settings.cachedVoiceSettings(for: baseURL)
+    }
+
+    func rememberVoiceSettings(_ value: LiveVoiceSettings?, from repository: any SessionRepository) {
+        guard self.repository === repository, mode == .local, !baseURL.isEmpty else { return }
+        settings.rememberVoiceSettings(value, for: baseURL)
+    }
+
     var shortcutBotCache: ShortcutBotCache { settings.shortcutBotCache }
 
     var connectionRevision: UUID { operationID }

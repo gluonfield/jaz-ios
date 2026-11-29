@@ -10,6 +10,8 @@ final class StubVoicePeerTransport: LiveVoicePeerTransport {
     var onConnectionFailed: ((String) -> Void)?
     var onLevels: ((_ level: Double, _ microphone: Double) -> Void)?
     var onMicrophoneStarted: (() -> Void)?
+    var onAudioEvent: ((_ stage: String, _ detail: String) -> Void)?
+    var onAudioInterruption: ((Bool) -> Void)?
     var startupTrace: LiveVoiceTrace?
 
     var isDataChannelOpen = false
@@ -19,12 +21,15 @@ final class StubVoicePeerTransport: LiveVoicePeerTransport {
     var autoStartOnAnswer = true
     var autoCaptureOnAnswer = true
     var acknowledgeClose = true
+    var simulatedBargeInOverlapMS: Double?
 
     private(set) var createOfferCalls: [Bool] = []
     private(set) var receivedAnswers: [String] = []
     private(set) var sentMessages: [String] = []
     private(set) var microphoneMuted = false
+    private(set) var microphoneGated = true
     private(set) var speakerMuted = false
+    private(set) var bargeInCount = 0
     private(set) var closed = false
 
     var audioPreparation: (() async throws -> Void)?
@@ -78,8 +83,21 @@ final class StubVoicePeerTransport: LiveVoicePeerTransport {
         microphoneMuted = muted
     }
 
+    func setMicrophoneGated(_ gated: Bool) {
+        microphoneGated = gated
+    }
+
     func setSpeakerMuted(_ muted: Bool) {
         speakerMuted = muted
+    }
+
+    func noteBargeInStarted() {
+        bargeInCount += 1
+    }
+
+    func consumeBargeInOverlapMS() -> Double? {
+        defer { simulatedBargeInOverlapMS = nil }
+        return simulatedBargeInOverlapMS
     }
 
     @discardableResult

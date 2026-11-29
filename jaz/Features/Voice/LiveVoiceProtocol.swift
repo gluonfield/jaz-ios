@@ -50,7 +50,10 @@ nonisolated struct LiveVoiceContextEvent: Sendable {
 
 nonisolated struct OpenAIWireEvent: Decodable, Sendable {
     enum IdentityStatus: String {
-        case match, mismatch, missing
+        case match
+        case mismatch
+        case missing
+        case unverifiedByProtocol = "unverified_by_protocol"
     }
 
     struct Turn: Decodable, Sendable {
@@ -141,15 +144,25 @@ nonisolated struct OpenAIWireEvent: Decodable, Sendable {
     func instructionsIdentityStatus(expectedBotName: String) -> IdentityStatus? {
         switch type {
         case "session.created", "session.started", "session.updated":
-            guard let instructions = session?.instructions, !instructions.trimmed.isEmpty else { return .missing }
+            guard let instructions = session?.instructions, !instructions.trimmed.isEmpty else {
+                // FramelessBidi session.started never echoes instructions over the wire.
+                return type == "session.started" ? .unverifiedByProtocol : .missing
+            }
             // Local's voice connect response omits the full prompt. Its leading
             // identity sentence can be checked against the bot's current title.
             let identity = "You are \(expectedBotName), "
-            guard instructions.hasPrefix(identity) else { return .mismatch }
-            let role = instructions.dropFirst(identity.count)
-            let matches = role.hasPrefix("the voice of this Jaz conversation.")
-                || role.hasPrefix("a natural, concise voice companion.")
-            return matches ? .match : .mismatch
+            if instructions.hasPrefix(identity) {
+                let role = instructions.dropFirst(identity.count)
+                let matches = role.hasPrefix("the voice of this Jaz conversation.")
+                    || role.hasPrefix("a natural, concise voice companion.")
+                    || role.hasPrefix("on a live voice call")
+                return matches ? .match : .mismatch
+            }
+            if instructions.hasPrefix("## Identity"),
+               instructions.contains("Your name is \(expectedBotName).") {
+                return .match
+            }
+            return .mismatch
         default:
             return nil
         }
@@ -355,6 +368,11 @@ nonisolated enum LiveVoiceProtocol {
 /// delegating a request to the backing coding agent.
 @MainActor
 final class LiveVoiceRecorder {
+    private struct TurnKey: Hashable {
+        var role: String
+        var turnID: String
+    }
+
     private struct PendingTurn {
         var id: String
         var role: String
@@ -364,13 +382,20 @@ final class LiveVoiceRecorder {
 
     let callID: String
     private(set) var lines: [LiveVoiceMessage] = []
-    private var active: [String: LiveVoiceMessage] = [:]
+    private var active: [TurnKey: LiveVoiceMessage] = [:]
+    private var latestTurnIDByRole: [String: String] = [:]
     private var lastRole = ""
     private var pending: [PendingTurn] = []
     private var delivered: Set<String> = []
 
     init(callID: String = UUID().uuidString.lowercased()) {
         self.callID = callID
+    }
+
+    func beginTurn(role: String, turnID: String) {
+        let trimmed = turnID.trimmed
+        guard !trimmed.isEmpty else { return }
+        latestTurnIDByRole[role] = trimmed
     }
 
     func acceptText(_ text: String) -> LiveVoiceMessage {
@@ -382,7 +407,7 @@ final class LiveVoiceRecorder {
             at: ISODate.formatFractional()
         )
         pending.append(PendingTurn(id: message.id, role: message.role, text: text, at: nil))
-        lines = Array((lines + [message]).suffix(20))
+        lines.append(message)
         return message
     }
 
@@ -393,32 +418,59 @@ final class LiveVoiceRecorder {
         let isDone: Bool
         let turnBased: Bool
         let replace: Bool
+        let explicitTurnID: String?
 
         switch event {
-        case let .transcript(r, t, a, tb, rep, _):
+        case let .transcript(r, t, a, tb, rep, uid):
             role = r
             text = t
             at = a
             isDone = false
             turnBased = tb
             replace = rep
-        case let .transcriptDone(r, t, _):
+            explicitTurnID = uid?.trimmed.nilIfEmpty
+        case let .transcriptDone(r, t, uid):
             role = r
             text = t
             at = nil
             isDone = true
             turnBased = false
             replace = false
+            explicitTurnID = uid?.trimmed.nilIfEmpty
         default:
             return nil
         }
 
-        if !isDone && !turnBased && lastRole != role {
-            active.removeValue(forKey: role)
+        if let explicitTurnID {
+            latestTurnIDByRole[role] = explicitTurnID
+        }
+
+        let resolvedTurnID: String
+        if let explicitTurnID {
+            resolvedTurnID = explicitTurnID
+        } else if (turnBased || isDone), let latest = latestTurnIDByRole[role] {
+            resolvedTurnID = latest
+        } else {
+            resolvedTurnID = ""
+        }
+
+        let key = TurnKey(role: role, turnID: resolvedTurnID)
+        let fallbackKey = TurnKey(role: role, turnID: "")
+
+        if !isDone && !turnBased && resolvedTurnID.isEmpty && lastRole != role {
+            active.removeValue(forKey: fallbackKey)
         }
         lastRole = role
 
-        let previous = active[role]
+        let previous: LiveVoiceMessage?
+        if let direct = active[key] {
+            previous = direct
+        } else if !resolvedTurnID.isEmpty, let unkeyed = active.removeValue(forKey: fallbackKey) {
+            previous = unkeyed
+        } else {
+            previous = nil
+        }
+
         let message = LiveVoiceMessage(
             id: previous?.id ?? UUID().uuidString.lowercased(),
             callID: callID,
@@ -428,7 +480,10 @@ final class LiveVoiceRecorder {
         )
 
         if isDone {
-            active.removeValue(forKey: role)
+            active.removeValue(forKey: key)
+            if latestTurnIDByRole[role] == resolvedTurnID {
+                latestTurnIDByRole.removeValue(forKey: role)
+            }
             let existingIndex = pending.firstIndex { $0.id == message.id }
             if !delivered.contains(message.id) {
                 let finalTurn = PendingTurn(id: message.id, role: message.role, text: message.text, at: nil)
@@ -438,7 +493,7 @@ final class LiveVoiceRecorder {
             }
             delivered.remove(message.id)
         } else {
-            active[role] = message
+            active[key] = message
             if replace {
                 pending.removeAll { $0.id == message.id }
             }
@@ -451,9 +506,20 @@ final class LiveVoiceRecorder {
         if let index = lines.firstIndex(where: { $0.id == message.id }) {
             lines[index] = message
         } else {
-            lines = Array((lines + [message]).suffix(20))
+            lines.append(message)
         }
         return message
+    }
+
+    /// Returns any in-progress partial turns that never received `transcriptDone`
+    /// so call teardown can persist them once.
+    func drainUnfinalizedMessages() -> [LiveVoiceMessage] {
+        guard !active.isEmpty else { return [] }
+        let activeIDs = Set(active.values.map(\.id))
+        let ordered = lines.filter { activeIDs.contains($0.id) && !$0.text.trimmed.isEmpty }
+        active.removeAll()
+        latestTurnIDByRole.removeAll()
+        return ordered
     }
 
     func request(for delegation: LiveVoiceDelegation) -> (text: String, context: String)? {
@@ -529,6 +595,8 @@ final class LiveVoiceAdmission {
 
     private let recorder: LiveVoiceRecorder
     private let questionProvider: () -> LiveVoiceQuestion?
+    private let canAdmitProviderDelegation: () -> Bool
+    private let onRejectedDelegation: ((String) -> Void)?
     private let submitHandler: (LiveVoiceTask, String, String) -> Void
     private var turns: [String: Turn] = [:]
     private var consumed: Set<String> = []
@@ -537,10 +605,14 @@ final class LiveVoiceAdmission {
     init(
         recorder: LiveVoiceRecorder,
         question: @escaping () -> LiveVoiceQuestion?,
+        canAdmitProviderDelegation: @escaping () -> Bool = { true },
+        onRejectedDelegation: ((String) -> Void)? = nil,
         submit: @escaping (LiveVoiceTask, String, String) -> Void
     ) {
         self.recorder = recorder
         self.questionProvider = question
+        self.canAdmitProviderDelegation = canAdmitProviderDelegation
+        self.onRejectedDelegation = onRejectedDelegation
         self.submitHandler = submit
     }
 
@@ -581,6 +653,10 @@ final class LiveVoiceAdmission {
     }
 
     func delegate(_ delegation: LiveVoiceDelegation, providerDelegation: Bool = true) {
+        if providerDelegation, !canAdmitProviderDelegation() {
+            onRejectedDelegation?("no-caller-speech")
+            return
+        }
         let turn = capture(delegation.userTurnID ?? delegation.id)
         if providerDelegation, turn.task.delegationID == nil {
             turn.task.delegationID = delegation.id

@@ -7,6 +7,8 @@ protocol LiveVoicePeerTransport: AnyObject {
     var onConnectionFailed: ((String) -> Void)? { get set }
     var onLevels: ((_ level: Double, _ microphone: Double) -> Void)? { get set }
     var onMicrophoneStarted: (() -> Void)? { get set }
+    var onAudioEvent: ((_ stage: String, _ detail: String) -> Void)? { get set }
+    var onAudioInterruption: ((Bool) -> Void)? { get set }
     var startupTrace: LiveVoiceTrace? { get set }
 
     var isDataChannelOpen: Bool { get }
@@ -20,17 +22,36 @@ protocol LiveVoicePeerTransport: AnyObject {
     func setRemoteAnswer(_ sdp: String) async throws
     func sendDataChannelMessage(_ text: String) throws
     func setMicrophoneMuted(_ muted: Bool)
+    func setMicrophoneGated(_ gated: Bool)
     func setSpeakerMuted(_ muted: Bool)
+    func noteBargeInStarted()
+    func consumeBargeInOverlapMS() -> Double?
     /// Returns outstanding microphone cleanup when capture has yet to attach to WebRTC.
     @discardableResult func close() -> Task<Void, Never>?
 }
 
+nonisolated struct LiveVoiceConnectMetadata: Equatable, Sendable {
+    var provider: LiveVoiceProvider
+    var voice: String?
+}
+
 @MainActor
 protocol LiveVoiceSignaling: AnyObject {
-    func start(sessionID: String, sdp: String, context: String) async throws
+    func start(
+        sessionID: String,
+        sdp: String,
+        context: String,
+        beforeRemoteAnswer: (@MainActor () async throws -> Void)?
+    ) async throws
     func append(text: String, speak: Bool, delegationID: String?, sourceSeq: Int?)
     func end()
     func dispose()
+}
+
+extension LiveVoiceSignaling {
+    func start(sessionID: String, sdp: String, context: String) async throws {
+        try await start(sessionID: sessionID, sdp: sdp, context: context, beforeRemoteAnswer: nil)
+    }
 }
 
 typealias LiveVoiceTrace = @MainActor (_ stage: String, _ detail: LiveVoiceTraceDetail) -> Void
@@ -77,27 +98,31 @@ nonisolated struct LiveVoiceTraceDetail: Sendable {
     }
 }
 
+nonisolated enum LiveVoiceProviderSwitchError: LocalizedError, Equatable, Sendable {
+    case switchedToClaude
+
+    var errorDescription: String? {
+        "Voice provider changed to Claude. Start voice again."
+    }
+}
+
 /// Signaling adapter for OpenAI Account (`openai`) and OpenAI API (`openai-api-key`).
 @MainActor
 final class OpenAIVoiceSignaling: LiveVoiceSignaling {
-    private final class QueuedAppend {
+    private struct InFlightAppend {
         let event: LiveVoiceContextEvent
         let sourceSeq: Int?
-        var timer: Task<Void, Never>?
-
-        init(event: LiveVoiceContextEvent, sourceSeq: Int?) {
-            self.event = event
-            self.sourceSeq = sourceSeq
-        }
     }
 
     private let peer: any LiveVoicePeerTransport
     private let client: APIClient
-    private let provider: LiveVoiceProvider
+    private var provider: LiveVoiceProvider
     private let expectedBotName: String?
+    private let onConnectMetadata: ((LiveVoiceConnectMetadata) -> Void)?
     private let onEvent: (LiveVoiceEvent) -> Void
     private let trace: LiveVoiceTrace
-    private var appends: [String: [QueuedAppend]] = [:]
+    private var appends: [String: [InFlightAppend]] = [:]
+    private var appendTimers: [String: Task<Void, Never>] = [:]
     private var ready = false
     private var ending = false
     private var closed = false
@@ -108,6 +133,7 @@ final class OpenAIVoiceSignaling: LiveVoiceSignaling {
         client: APIClient,
         provider: LiveVoiceProvider,
         expectedBotName: String?,
+        onConnectMetadata: ((LiveVoiceConnectMetadata) -> Void)? = nil,
         onEvent: @escaping (LiveVoiceEvent) -> Void,
         trace: @escaping LiveVoiceTrace
     ) {
@@ -115,6 +141,7 @@ final class OpenAIVoiceSignaling: LiveVoiceSignaling {
         self.client = client
         self.provider = provider
         self.expectedBotName = expectedBotName
+        self.onConnectMetadata = onConnectMetadata
         self.onEvent = onEvent
         self.trace = trace
 
@@ -126,32 +153,60 @@ final class OpenAIVoiceSignaling: LiveVoiceSignaling {
         }
     }
 
-    func start(sessionID: String, sdp: String, context: String) async throws {
+    func start(
+        sessionID: String,
+        sdp: String,
+        context: String,
+        beforeRemoteAnswer: (@MainActor () async throws -> Void)? = nil
+    ) async throws {
         struct ConnectRequest: Encodable {
             let session_id: String
             let sdp: String
             let context: String
+            let client_provider: String
         }
         struct ConnectResponse: Decodable {
             let provider: String?
+            let voice: String?
             let sdp: String?
         }
 
+        var headerProvider: String?
+        var headerVoice: String?
         trace("sdp_post_started", LiveVoiceTraceDetail())
-        let response: ConnectResponse = try await client.post(
+        let response: ConnectResponse = try await client.postFast(
             "/v1/voice/connect",
-            body: ConnectRequest(session_id: sessionID, sdp: sdp, context: context)
-        ) { [trace] response in
-            trace("sdp_response", LiveVoiceTraceDetail())
-            traceVoiceServerTiming(response, trace: trace)
-        }
+            body: ConnectRequest(
+                session_id: sessionID,
+                sdp: sdp,
+                context: context,
+                client_provider: provider.rawValue
+            ),
+            timeout: 12,
+            onRetry: { [trace] error in
+                Task { @MainActor in
+                    trace("sdp_socket_retry", LiveVoiceTraceDetail(detail: error.localizedDescription))
+                }
+            },
+            onResponse: { [trace] http in
+                headerProvider = http.value(forHTTPHeaderField: "X-Jaz-Voice-Provider")?.trimmed.nilIfEmpty
+                headerVoice = http.value(forHTTPHeaderField: "X-Jaz-Voice-Name")?.trimmed.nilIfEmpty
+                trace("sdp_response", LiveVoiceTraceDetail())
+                traceVoiceServerTiming(http, trace: trace)
+            }
+        )
         try Task.checkCancellation()
-        let returnedProvider = try LiveVoiceProvider.parse(response.provider)
-        guard returnedProvider == provider, returnedProvider != .claude else {
-            throw LiveVoiceError("Voice provider changed. Start voice again.")
+        let returnedProvider = try LiveVoiceProvider.parse(headerProvider ?? response.provider)
+        guard returnedProvider != .claude else {
+            throw LiveVoiceProviderSwitchError.switchedToClaude
         }
+        provider = returnedProvider
+        onConnectMetadata?(LiveVoiceConnectMetadata(provider: returnedProvider, voice: headerVoice ?? response.voice?.trimmed.nilIfEmpty))
         guard !closed else { return }
         let answer = try LiveVoiceProtocol.validateAnswerSDP(response.sdp)
+        try await beforeRemoteAnswer?()
+        try Task.checkCancellation()
+        guard !closed else { return }
         try await peer.setRemoteAnswer(answer)
         trace("sdp_answer_applied", LiveVoiceTraceDetail())
     }
@@ -166,15 +221,38 @@ final class OpenAIVoiceSignaling: LiveVoiceSignaling {
         if let sourceSeq {
             trace("result_available", LiveVoiceTraceDetail(requestID: delegationID, sourceSeq: sourceSeq))
         }
-        for event in LiveVoiceProtocol.contextEvents(provider: provider, text: text, speak: speak, delegationID: delegationID) {
+        let events = LiveVoiceProtocol.contextEvents(
+            provider: provider,
+            text: text,
+            speak: speak,
+            delegationID: delegationID
+        )
+        guard !events.isEmpty else { return }
+        var touchedKeys: Set<String> = []
+        // Pipeline all 480-byte chunks back-to-back over the ordered SCTP channel
+        // with a single completion timeout barrier per key instead of serial RTT stalls.
+        for event in events {
             guard !closed else { return }
             let key = provider == .openai ? (delegationID ?? "") : event.eventID
-            var queue = appends[key] ?? []
-            queue.append(QueuedAppend(event: event, sourceSeq: sourceSeq))
-            appends[key] = queue
-            if queue.count == 1 {
-                sendNextContext(for: key)
+            do {
+                try peer.sendDataChannelMessage(event.json)
+            } catch {
+                fail("Voice could not receive the agent result. It remains available in the chat.")
+                return
             }
+            var queue = appends[key] ?? []
+            queue.append(InFlightAppend(event: event, sourceSeq: sourceSeq))
+            appends[key] = queue
+            touchedKeys.insert(key)
+            trace("context_sent", LiveVoiceTraceDetail(
+                requestID: event.delegationID,
+                eventID: event.eventID,
+                sourceSeq: sourceSeq,
+                detail: event.type
+            ))
+        }
+        for key in touchedKeys {
+            armAppendTimeout(for: key)
         }
     }
 
@@ -206,33 +284,21 @@ final class OpenAIVoiceSignaling: LiveVoiceSignaling {
         closed = true
         closeTimer?.cancel()
         closeTimer = nil
-        for queue in appends.values {
-            for item in queue {
-                item.timer?.cancel()
-            }
+        for timer in appendTimers.values {
+            timer.cancel()
         }
+        appendTimers.removeAll()
         appends.removeAll()
         peer.onDataChannelMessage = nil
         peer.onDataChannelClose = nil
     }
 
-    private func sendNextContext(for key: String) {
-        guard let next = appends[key]?.first else { return }
-        do {
-            try peer.sendDataChannelMessage(next.event.json)
-            trace("context_sent", LiveVoiceTraceDetail(
-                requestID: next.event.delegationID,
-                eventID: next.event.eventID,
-                sourceSeq: next.sourceSeq,
-                detail: next.event.type
-            ))
-            next.timer = Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .seconds(15))
-                guard let self, !Task.isCancelled, !closed else { return }
-                fail("Voice did not acknowledge the agent update. It remains available in the chat.")
-            }
-        } catch {
-            fail("Voice could not receive the agent result. It remains available in the chat.")
+    private func armAppendTimeout(for key: String) {
+        appendTimers[key]?.cancel()
+        appendTimers[key] = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(15))
+            guard let self, !Task.isCancelled, !closed, !(appends[key]?.isEmpty ?? true) else { return }
+            fail("Voice did not acknowledge the agent update. It remains available in the chat.")
         }
     }
 
@@ -250,8 +316,15 @@ final class OpenAIVoiceSignaling: LiveVoiceSignaling {
         if wire.isAppendAck {
             let key = provider == .openai ? (wire.delegationItemID ?? "") : (wire.clientEventID ?? "")
             var queue = appends[key] ?? []
-            let sent = queue.isEmpty ? nil : queue.removeFirst()
-            sent?.timer?.cancel()
+            let sent: InFlightAppend?
+            if let ackEventID = wire.clientEventID?.nilIfEmpty,
+               let matchIndex = queue.firstIndex(where: { $0.event.eventID == ackEventID }) {
+                sent = queue.remove(at: matchIndex)
+            } else if !queue.isEmpty {
+                sent = queue.removeFirst()
+            } else {
+                sent = nil
+            }
             trace("append_ack", LiveVoiceTraceDetail(
                 requestID: wire.delegationItemID ?? wire.delegationID,
                 eventID: sent?.event.eventID,
@@ -262,9 +335,10 @@ final class OpenAIVoiceSignaling: LiveVoiceSignaling {
             ))
             if queue.isEmpty {
                 appends.removeValue(forKey: key)
+                appendTimers.removeValue(forKey: key)?.cancel()
             } else {
                 appends[key] = queue
-                sendNextContext(for: key)
+                armAppendTimeout(for: key)
             }
         }
 
@@ -417,7 +491,12 @@ final class ClaudeVoiceSignaling: LiveVoiceSignaling {
         self.trace = trace
     }
 
-    func start(sessionID: String, sdp: String, context: String) async throws {
+    func start(
+        sessionID: String,
+        sdp: String,
+        context: String,
+        beforeRemoteAnswer: (@MainActor () async throws -> Void)? = nil
+    ) async throws {
         trace("relay_started", LiveVoiceTraceDetail())
         let socket = try await client.webSocketTask("/v1/sessions/\(sessionID)/voice/claude", verifyHealth: false)
         if Task.isCancelled || closed {
@@ -441,6 +520,9 @@ final class ClaudeVoiceSignaling: LiveVoiceSignaling {
             answerString = nil
         }
         let answer = try LiveVoiceProtocol.validateAnswerSDP(answerString)
+        try await beforeRemoteAnswer?()
+        try Task.checkCancellation()
+        guard !closed else { return }
         try await peer.setRemoteAnswer(answer)
         guard !closed else { return }
         trace("sdp_answer_applied", LiveVoiceTraceDetail())

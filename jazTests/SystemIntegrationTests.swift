@@ -206,13 +206,20 @@ final class SystemIntegrationTests: XCTestCase {
         await cold.system.openPendingAction()
         XCTAssertEqual(cold.navigation.primaryVoice?.botID, "primary")
         let hosted = try showInWindow(voiceRoot(cold), size: CGSize(width: 402, height: 874))
-        defer { hosted.window.isHidden = true }
+        defer {
+            cold.liveVoice.endActiveCall()
+            hosted.window.isHidden = true
+        }
         await fulfillment(of: [settingsStarted], timeout: 5)
         XCTAssertNil(cold.navigation.route)
         let words = try recognizedText(in: hosted.window)
         XCTAssertTrue(words.contains("Connecting"), words)
         XCTAssertTrue(words.contains("Prime"), words)
         attachPicture(of: hosted.window, named: "Direct voice while the network is blocked")
+        cold.liveVoice.endActiveCall()
+        for _ in 0..<50 where IdleTimerGuard.shared.isIdleTimerDisabled {
+            try await Task.sleep(for: .milliseconds(20))
+        }
     }
 
     func testColdShortcutShowsVoiceBeforeUncachedBotLookupCompletes() async throws {

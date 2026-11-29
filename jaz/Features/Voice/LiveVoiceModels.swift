@@ -1,6 +1,6 @@
 import Foundation
 
-nonisolated struct LiveVoiceSettings: Codable, Sendable {
+nonisolated struct LiveVoiceSettings: Codable, Equatable, Sendable {
     var agent: String
     var provider: String
     var voice: String
@@ -18,7 +18,7 @@ nonisolated struct LiveVoiceSettings: Codable, Sendable {
         return selected?.available == true ? nil : selected?.reason ?? "This voice connection is unavailable. Check Voice settings."
     }
 
-    struct Provider: Codable, Identifiable, Sendable {
+    struct Provider: Codable, Equatable, Identifiable, Sendable {
         var id: String
         var label: String
         var available: Bool

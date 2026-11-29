@@ -25,10 +25,12 @@ final class BackendSettings {
     private let baseURLKey = "jaz.backendUrl"
     private let savedEndpointsKey = "jaz.savedEndpoints"
     private static let primaryVoiceBotKey = "jaz.primaryVoiceBot"
+    private static let cachedVoiceSettingsKey = "jaz.cachedVoiceSettings"
     private let keychainService = "jaz.backendAuth"
 
     private(set) var savedEndpoints: [SavedEndpoint] = []
     private var savedVoiceBot: SavedVoiceBot?
+    private var savedVoiceSettings: [String: LiveVoiceSettings] = [:]
 
     var cloudEndpoints: [SavedEndpoint] {
         savedEndpoints.filter { $0.mode == .cloud }
@@ -47,6 +49,10 @@ final class BackendSettings {
         shortcutBotCache = ShortcutBotCache(defaults: defaults)
         if let data = defaults.data(forKey: Self.primaryVoiceBotKey) {
             savedVoiceBot = try? JSONDecoder().decode(SavedVoiceBot.self, from: data)
+        }
+        if let data = defaults.data(forKey: Self.cachedVoiceSettingsKey),
+           let decoded = try? JSONDecoder().decode([String: LiveVoiceSettings].self, from: data) {
+            savedVoiceSettings = decoded
         }
         savedEndpoints = loadEndpoints()
         if let legacy = storedBaseURL(), !legacy.isEmpty {
@@ -95,6 +101,7 @@ final class BackendSettings {
         let changed = value != self.token(for: account)
         if value.isEmpty || changed {
             shortcutBotCache.remove(account)
+            rememberVoiceSettings(nil, for: account)
         }
         if changed, savedVoiceBot?.endpoint == account {
             storeVoiceBot(nil)
@@ -130,6 +137,31 @@ final class BackendSettings {
         defaults.set(value.flatMap { try? JSONEncoder().encode($0) }, forKey: Self.primaryVoiceBotKey)
     }
 
+    func cachedVoiceSettings(for endpoint: String) -> LiveVoiceSettings? {
+        let normalized = Self.normalizeBaseURL(endpoint)
+        return savedVoiceSettings[normalized]
+    }
+
+    func rememberVoiceSettings(_ value: LiveVoiceSettings?, for endpoint: String) {
+        let normalized = Self.normalizeBaseURL(endpoint)
+        guard !normalized.isEmpty else { return }
+        if let value {
+            guard savedVoiceSettings[normalized] != value else { return }
+            savedVoiceSettings[normalized] = value
+        } else {
+            guard savedVoiceSettings.removeValue(forKey: normalized) != nil else { return }
+        }
+        persistVoiceSettings()
+    }
+
+    private func persistVoiceSettings() {
+        if savedVoiceSettings.isEmpty {
+            defaults.removeObject(forKey: Self.cachedVoiceSettingsKey)
+        } else if let data = try? JSONEncoder().encode(savedVoiceSettings) {
+            defaults.set(data, forKey: Self.cachedVoiceSettingsKey)
+        }
+    }
+
     func endpoint(for url: String) -> SavedEndpoint? {
         let normalized = Self.normalizeBaseURL(url)
         return savedEndpoints.first { $0.url == normalized }
@@ -154,6 +186,7 @@ final class BackendSettings {
         if let existing, existing.mode != mode ||
             (existing.userEmail != nil && normalizedEmail != nil && existing.userEmail != normalizedEmail) {
             shortcutBotCache.remove(normalized)
+            rememberVoiceSettings(nil, for: normalized)
         }
         let resolvedOrg = normalizedOrg?.isEmpty == false ? normalizedOrg : existing?.orgName
         let resolvedEmail = normalizedEmail?.isEmpty == false ? normalizedEmail : existing?.userEmail
@@ -200,6 +233,7 @@ final class BackendSettings {
     func removeEndpoint(url: String) {
         let normalized = Self.normalizeBaseURL(url)
         rememberPrimaryVoiceBot(nil, for: normalized)
+        rememberVoiceSettings(nil, for: normalized)
         savedEndpoints.removeAll { $0.url == normalized }
         persistEndpoints()
         setToken(nil, for: normalized)

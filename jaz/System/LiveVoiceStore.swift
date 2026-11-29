@@ -194,6 +194,10 @@ final class LiveVoiceStore {
             sessionID: sessionID,
             botName: bot?.name,
             cachedHistory: cachedHistory,
+            cachedSettings: connection.cachedVoiceSettings,
+            onSettingsChanged: { [weak self] updated in
+                self?.connection.rememberVoiceSettings(updated, from: repository)
+            },
             makeTransport: makeTransport,
             requestRecordPermission: requestRecordPermission
         )
