@@ -333,8 +333,8 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         setStatus("running", for: id)
     }
 
-    func toggleMessageReaction(threadID: String, messageID: String, emoji: String) async throws -> MessageReactionsUpdate {
-        try await client.toggleMessageReaction(threadID: threadID, messageID: messageID, emoji: emoji)
+    func setMessageReaction(threadID: String, messageID: String, emoji: String, action: MessageReactionAction) async throws -> MessageReactionsUpdate {
+        try await client.setMessageReaction(threadID: threadID, messageID: messageID, emoji: emoji, action: action)
     }
 
     func sendBackgroundMessage(sessionID: String, text: String) async throws {

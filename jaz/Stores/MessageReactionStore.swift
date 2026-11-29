@@ -11,48 +11,72 @@ final class MessageReactionStore {
     private struct Update {
         var reactions: [MessageReaction]
         var sequence: Int?
-        var version = UUID()
+        var revision: Int
     }
 
     private var updates: [Key: Update] = [:]
-    private var pending: [Key: UUID] = [:]
+    @ObservationIgnored private var pending: [Key: UUID] = [:]
+    @ObservationIgnored private(set) var revision = 0
 
-    func reactions(threadID: String, messageID: String, snapshot: [MessageReaction], through sequence: Int?) -> [MessageReaction] {
-        guard let update = updates[Key(threadID: threadID, messageID: messageID)] else { return snapshot }
-        if let applied = update.sequence, let sequence, applied <= sequence { return snapshot }
-        return update.reactions
+    func reactions(threadID: String, messageID: String, snapshot: [MessageReaction]) -> [MessageReaction] {
+        updates[Key(threadID: threadID, messageID: messageID)]?.reactions ?? snapshot
     }
 
     func apply(_ event: SessionEvent, threadID: String) {
         guard let id = event.messageID, let reactions = event.reactions else { return }
         let key = Key(threadID: threadID, messageID: id)
         if let prior = updates[key]?.sequence, let incoming = event.seq, incoming <= prior { return }
-        updates[key] = Update(reactions: reactions, sequence: event.seq)
+        record(reactions, sequence: event.seq, for: key)
     }
 
-    func toggle(threadID: String, messageID: String, emoji: String, connection: ConnectionStore) async throws {
+    func set(
+        threadID: String, messageID: String, emoji: String, action: MessageReactionAction, connection: ConnectionStore
+    ) async throws {
         guard connection.supportsMessageReactions, connection.canWriteWorkspace,
               let repository = connection.repository else { return }
         let key = Key(threadID: threadID, messageID: messageID)
         guard pending[key] == nil else { return }
         let token = UUID()
         pending[key] = token
-        let prior = updates[key]?.version
+        let before = revision
         defer {
             if pending[key] == token { pending[key] = nil }
         }
 
-        let response = try await repository.toggleMessageReaction(threadID: threadID, messageID: messageID, emoji: emoji)
-        guard connection.repository === repository, pending[key] == token, updates[key]?.version == prior else { return }
-        updates[key] = Update(reactions: response.reactions)
+        let response = try await repository.setMessageReaction(threadID: threadID, messageID: messageID, emoji: emoji, action: action)
+        let existing = updates[key]
+        guard connection.repository === repository, pending[key] == token, (existing?.revision ?? 0) <= before else { return }
+        record(response.reactions, sequence: existing?.sequence, for: key)
     }
 
-    func discardUnsequenced(threadID: String) {
-        updates = updates.filter { $0.key.threadID != threadID || $0.value.sequence != nil }
+    /// Only this page's messages have received fresh reaction state. A newer
+    /// event or mutation can arrive while the page is in flight.
+    func acceptSnapshot(_ payload: SessionMessagesPayload, through revision: Int) {
+        let threadID = payload.session.id
+        guard updates.keys.contains(where: { $0.threadID == threadID }) else { return }
+        let addresses = (payload.messages ?? []).map(\.messageAddress) + (payload.events ?? []).map(\.messageAddress)
+        let page = addresses.reduce(into: [String: [MessageReaction]]()) { page, address in
+            if let id = address.reactionID { page[id] = address.reactions }
+        }
+        for (key, update) in updates where key.threadID == threadID {
+            guard let reactions = page[key.messageID], update.revision <= revision else { continue }
+            if let sequence = update.sequence, sequence > (payload.checkpoint ?? 0) { continue }
+            // A lifted bubble can still hold the original row after a refresh.
+            // Keep its confirmed state available by ID until the thread resets.
+            var confirmed = update
+            confirmed.reactions = reactions
+            if confirmed.sequence != nil { confirmed.sequence = payload.checkpoint }
+            updates[key] = confirmed
+        }
     }
 
     func clear() {
         updates = [:]
         pending = [:]
+    }
+
+    private func record(_ reactions: [MessageReaction], sequence: Int?, for key: Key) {
+        revision += 1
+        updates[key] = Update(reactions: reactions, sequence: sequence, revision: revision)
     }
 }

@@ -65,8 +65,7 @@ struct MessageInteractionContext {
     var canReply: Bool
     var canReact: Bool
     var reactionStore: MessageReactionStore
-    var reactionCheckpoint: Int?
-    var toggle: (MessageInteractionTarget, String) -> Void
+    var setReaction: (String, String, MessageReactionAction) -> Void
 
     func canReact(to target: MessageInteractionTarget) -> Bool {
         canReact && target.address.reactionID != nil
@@ -74,7 +73,12 @@ struct MessageInteractionContext {
 
     func reactions(for target: MessageInteractionTarget) -> [MessageReaction] {
         guard let id = target.address.reactionID else { return [] }
-        return reactionStore.reactions(threadID: threadID, messageID: id, snapshot: target.address.reactions, through: reactionCheckpoint)
+        return reactionStore.reactions(threadID: threadID, messageID: id, snapshot: target.address.reactions)
+    }
+    func toggle(_ target: MessageInteractionTarget, _ emoji: String) {
+        guard canReact, let id = target.address.reactionID else { return }
+        let selected = reactions(for: target).contains { $0.emoji == emoji && $0.reactedByMe }
+        setReaction(id, emoji, selected ? .remove : .add)
     }
 }
 
@@ -87,6 +91,7 @@ struct MessageInteractionHost: ViewModifier {
     var threadID: String
     var state: MessageInteractionState
     var allowsReplies: Bool
+    var onNavigate: () -> Void
 
     @Environment(ConnectionStore.self) private var connection: ConnectionStore?
     @Environment(SessionStore.self) private var sessions
@@ -102,9 +107,8 @@ struct MessageInteractionHost: ViewModifier {
             state: state,
             canReply: allowsReplies && canWrite && connection?.supportsMessageReplies == true,
             canReact: canWrite && connection?.supportsMessageReactions == true,
-            reactionStore: streams.messageReactions,
-            reactionCheckpoint: sessions.details[threadID]?.resumeSeq,
-            toggle: toggle
+            reactionStore: sessions.messageReactions,
+            setReaction: setReaction
         )
         content
             .environment(\.messageInteractions, context)
@@ -116,7 +120,7 @@ struct MessageInteractionHost: ViewModifier {
                         reactions: context.canReact(to: lift.target) ? context.reactions(for: lift.target) : nil,
                         canReply: context.canReply && lift.target.reply != nil,
                         dismiss: close,
-                        action: { perform($0, on: lift.target) }
+                        action: { perform($0, on: lift.target, context: context) }
                     )
                     .transition(.opacity)
                 }
@@ -127,17 +131,26 @@ struct MessageInteractionHost: ViewModifier {
                 case let .selection(text):
                     MessageSelectionSheet(text: text)
                 case let .emoji(target):
-                    MessageEmojiSheet { toggle(target, $0) }
+                    MessageEmojiSheet { context.toggle(target, $0) }
                 }
             }
             .onChange(of: threadID) { state.reset() }
+            .task(id: sessions.details[threadID] == nil ? nil : state.jump?.id) {
+                guard let request = state.jump, sessions.details[threadID] != nil else { return }
+                onNavigate()
+                let liveEvents = streams.events(for: threadID)
+                guard await !sessions.findReplyParent(request.anchor, in: threadID, liveEvents: liveEvents),
+                      !Task.isCancelled, state.jump == request else { return }
+                state.jump = nil
+                toasts?.show("Original message unavailable")
+            }
     }
 
     private func close() {
         state.lift = nil
     }
 
-    private func perform(_ action: MessageAction, on target: MessageInteractionTarget) {
+    private func perform(_ action: MessageAction, on target: MessageInteractionTarget, context: MessageInteractionContext) {
         close()
         switch action {
         case .reply:
@@ -148,17 +161,17 @@ struct MessageInteractionHost: ViewModifier {
         case .selectText:
             state.sheet = .selection(target.text)
         case let .reaction(emoji):
-            toggle(target, emoji)
+            context.toggle(target, emoji)
         case .moreReactions:
             state.sheet = .emoji(target)
         }
     }
 
-    private func toggle(_ target: MessageInteractionTarget, _ emoji: String) {
-        guard let connection, let id = target.address.reactionID else { return }
+    private func setReaction(_ id: String, _ emoji: String, _ action: MessageReactionAction) {
+        guard let connection else { return }
         Task {
             do {
-                try await streams.messageReactions.toggle(threadID: threadID, messageID: id, emoji: emoji, connection: connection)
+                try await sessions.messageReactions.set(threadID: threadID, messageID: id, emoji: emoji, action: action, connection: connection)
             } catch {
                 toasts?.show("Couldn’t update reaction", style: .danger, context: error.localizedDescription)
             }
@@ -286,6 +299,17 @@ private struct MessageReactionPills: View {
                 .accessibilityLabel("\(reaction.emoji), \(reaction.count) reactions")
                 .accessibilityAddTraits(reaction.reactedByMe ? .isSelected : [])
             }
+        }
+    }
+}
+
+extension MessageInteractionState {
+    func finishJump(_ request: Request) {
+        highlight = request
+        jump = nil
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1.8))
+            if self?.highlight == request { self?.highlight = nil }
         }
     }
 }

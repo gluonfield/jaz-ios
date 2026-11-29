@@ -105,11 +105,15 @@ final class MessageInteractionTests: XCTestCase {
         }
     }
 
-    func testLocalUnsequencedReactionEventUpdatesRoomMessageAndToggleRemovesIt() async throws {
+    func testLocalRoomReactionUsesAuthoritativeHistoryIDAndSendsAddAndRemove() async throws {
         try await verifyReaction(cloud: false, room: true)
     }
 
-    func testCloudCheckpointedReactionEventUpdatesSavedMessageAndToggleRemovesIt() async throws {
+    func testLocalRoomReactionUsesAnEventProjectionKey() async throws {
+        try await verifyReaction(cloud: false, room: true, projected: true)
+    }
+
+    func testCloudCheckpointedReactionEventUpdatesSavedMessage() async throws {
         try await verifyReaction(cloud: true, room: false)
     }
 
@@ -117,27 +121,41 @@ final class MessageInteractionTests: XCTestCase {
         try await verifyReaction(cloud: true, room: true)
     }
 
-    private func verifyReaction(cloud: Bool, room isRoom: Bool) async throws {
+    private func verifyReaction(cloud: Bool, room isRoom: Bool, projected: Bool = false) async throws {
         let threadPath = cloud ? "/v1/threads/thread" : "/v1/sessions/thread"
-        let messageID = isRoom ? (cloud ? "ethread:3" : "ethread:11") : "3"
+        let messageID = if projected {
+            "eacp_text:thread:reply"
+        } else if isRoom {
+            cloud ? "ethread:3" : "ethread:11"
+        } else {
+            "3"
+        }
+        let projection = projected ? #""projection_key":"acp_text:thread:reply","# : ""
         let storedReaction = #"{"emoji":"👍","count":1,"reacted_by_me":false}"#
+        let selectedReaction = #"{"emoji":"❤️","count":2,"reacted_by_me":true}"#
         let liveReaction = MessageReaction(emoji: "❤️", count: 2, reactedByMe: true)
-        var postCount = 0
+        var emitted = false
+        var mutations: [[String: String]] = []
         let connection = try await connect(cloud: cloud, reactions: true) { request in
             switch (request.httpMethod, request.url?.path) {
             case ("POST", "/v1/threads/thread/messages/\(messageID)/reactions"):
                 let body = try XCTUnwrap(JSONSerialization.jsonObject(with: request.bodyData()) as? [String: String])
-                XCTAssertEqual(body, ["emoji": "❤️", "action": "toggle"])
-                postCount += 1
-                return self.json(#"{"message_id":"\#(messageID)","reactions":[]}"#)
+                mutations.append(body)
+                let reactions = body["action"] == "remove" ? "" : selectedReaction
+                return self.json(#"{"message_id":"\#(messageID)","reactions":[\#(reactions)]}"#)
             case ("GET", threadPath + "/messages"):
-                let message = #"{"seq":3,"role":"assistant","content":"Check the link","created_at":"\#(self.at)","reactions":[\#(storedReaction)]}"#
-                let room = #"{"seq":3,"source_seq":\#(cloud ? 3 : 11),"session_id":"thread","type":"room_message","at":"\#(self.at)","room_message":{"speaker":"bot","name":"Bot","text":"Check the link"},"message_id":"\#(messageID)","reactions":[\#(storedReaction)]}"#
+                let snapshot = emitted ? selectedReaction : storedReaction
+                let message = #"{"seq":3,"role":"assistant","content":"Check the link","created_at":"\#(self.at)","reactions":[\#(snapshot)]}"#
+                // The source event can be absent from a compacted page. The server's
+                // message_id remains authoritative even when the row uses another seq.
+                let roomReactions = projected && !emitted ? "" : #","message_id":"\#(messageID)","reactions":[\#(snapshot)]"#
+                let room = #"{"seq":3,\#(projection)"session_id":"thread","type":"room_message","at":"\#(self.at)","room_message":{"speaker":"bot","name":"Bot","text":"Check the link"}\#(roomReactions)}"#
                 return self.json(self.history(bot: true, messages: isRoom ? [] : [message], events: isRoom ? [room] : []))
             case ("GET", threadPath + "/events"):
-                if postCount > 0 { return (200, "text/event-stream", ": connected\n\n") }
+                if emitted { return (200, "text/event-stream", ": connected\n\n") }
+                emitted = true
                 let sequence = cloud ? #""seq":21,"# : ""
-                let frame = #"{\#(sequence)"session_id":"thread","type":"message_reactions_updated","at":"\#(self.at)","message_id":"\#(messageID)","reactions":[{"emoji":"❤️","count":2,"reacted_by_me":true}]}"#
+                let frame = #"{\#(sequence)"session_id":"thread","type":"message_reactions_updated","at":"\#(self.at)","message_id":"\#(messageID)","reactions":[\#(selectedReaction)]}"#
                 return self.sse(frame, id: cloud ? 21 : nil)
             case ("GET", threadPath):
                 return self.json("{}")
@@ -161,23 +179,82 @@ final class MessageInteractionTests: XCTestCase {
         let log = BotChatBuilder.build(messages: detail.messages, events: detail.events)
         let address = try XCTUnwrap(log.entries.first?.address)
         XCTAssertEqual(address.reactionID, messageID)
-        XCTAssertEqual(address.reactions, [MessageReaction(emoji: "👍", count: 1, reactedByMe: false)])
+        if isRoom { XCTAssertEqual(address.replyAnchor, messageID) }
+        XCTAssertEqual(address.reactions, projected ? [] : [MessageReaction(emoji: "👍", count: 1, reactedByMe: false)])
 
-        func current() -> [MessageReaction] {
-            streams.messageReactions.reactions(threadID: "thread", messageID: messageID, snapshot: address.reactions, through: detail.resumeSeq)
+        let target = MessageInteractionTarget(address: address, role: .assistant, text: "Check the link")
+        var mutation: Task<Void, Error>?
+        let context = MessageInteractionContext(
+            threadID: "thread", state: MessageInteractionState(), canReply: true,
+            canReact: true, reactionStore: sessions.messageReactions
+        ) { id, emoji, action in
+            mutation = Task {
+                try await sessions.messageReactions.set(threadID: "thread", messageID: id, emoji: emoji, action: action, connection: connection)
+            }
         }
-        XCTAssertEqual(current(), address.reactions)
+        XCTAssertEqual(context.reactions(for: target), address.reactions)
         await streams.openThread("thread")
         for _ in 0..<100 {
-            if current() == [liveReaction] { break }
+            if context.reactions(for: target) == [liveReaction] { break }
             try await Task.sleep(for: .milliseconds(20))
         }
-        XCTAssertEqual(current(), [liveReaction])
-        XCTAssertTrue(streams.events(for: "thread").isEmpty, "Reaction changes should update pills without becoming transcript rows")
+        XCTAssertEqual(context.reactions(for: target), [liveReaction])
+        XCTAssertTrue(streams.events(for: "thread").isEmpty, "The update must stay out of the transcript")
+        streams.disconnectEvents(for: "thread")
 
-        try await streams.messageReactions.toggle(threadID: "thread", messageID: messageID, emoji: "❤️", connection: connection)
-        XCTAssertEqual(postCount, 1)
-        XCTAssertEqual(current(), [], "An empty response removes the final pill")
+        context.toggle(target, "❤️")
+        try await mutation?.value
+        XCTAssertEqual(context.reactions(for: target), [])
+        context.toggle(target, "❤️")
+        try await mutation?.value
+        XCTAssertEqual(context.reactions(for: target), [liveReaction])
+        XCTAssertEqual(mutations, [["emoji": "❤️", "action": "remove"], ["emoji": "❤️", "action": "add"]])
+    }
+
+    func testRefreshingTheLatestPageRetainsAnEarlierMessageReaction() async throws {
+        var eventSent = false
+        let connection = try await connect(cloud: true, reactions: true) { request in
+            switch request.url?.path {
+            case "/v1/threads/thread/messages":
+                if request.url?.query?.contains("before_seq=19") == true {
+                    let earlier = #"{"seq":3,"role":"assistant","content":"Earlier message","created_at":"\#(self.at)","reactions":[{"emoji":"👍","count":1,"reacted_by_me":true}]}"#
+                    return self.json(self.history(bot: false, messages: [earlier], events: []))
+                }
+                let latest = #"{"seq":20,"role":"user","content":"Latest message","created_at":"\#(self.at)"}"#
+                return self.json(self.history(bot: false, messages: [latest], events: [], cursor: eventSent ? 22 : 20, earlier: true))
+            case "/v1/threads/thread/events":
+                eventSent = true
+                return self.sse(#"{"seq":21,"session_id":"thread","type":"message_reactions_updated","at":"\#(self.at)","message_id":"3","reactions":[]}"#, id: 21)
+            default:
+                throw URLError(.unsupportedURL)
+            }
+        }
+        defer { connection.signOut() }
+        let sessions = SessionStore(connection: connection, cache: InMemoryThreadCache())
+        let streams = StreamCoordinator(connection: connection, sessionStore: sessions, toastStore: ToastStore())
+        defer { streams.clear() }
+        let loaded = await sessions.loadThread(id: "thread")
+        XCTAssertTrue(loaded)
+        await sessions.loadEarlierMessages(id: "thread")
+        let original = try XCTUnwrap(sessions.details["thread"]?.messages.first)
+        XCTAssertEqual(original.seq, 3)
+        let snapshot = try XCTUnwrap(original.reactions)
+        XCTAssertEqual(snapshot.count, 1)
+        func visibleReactions() -> [MessageReaction] {
+            sessions.messageReactions.reactions(threadID: "thread", messageID: "3", snapshot: snapshot)
+        }
+
+        await streams.openThread("thread")
+        for _ in 0..<100 {
+            if visibleReactions().isEmpty { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(visibleReactions().isEmpty)
+        let refreshed = await sessions.loadThread(id: "thread", force: true)
+        XCTAssertTrue(refreshed)
+        XCTAssertEqual(sessions.details["thread"]?.resumeSeq, 22)
+        XCTAssertEqual(sessions.details["thread"]?.messages.first?.seq, 3)
+        XCTAssertTrue(visibleReactions().isEmpty)
     }
 
     func testCloudUserSSERefreshDecodesTheReplyAndRevealsAnOlderPage() async throws {
@@ -255,7 +332,7 @@ final class MessageInteractionTests: XCTestCase {
         }
         defer { connection.signOut() }
         XCTAssertFalse(connection.supportsMessageReactions)
-        try await MessageReactionStore().toggle(threadID: "thread", messageID: "3", emoji: "👍", connection: connection)
+        try await MessageReactionStore().set(threadID: "thread", messageID: "3", emoji: "👍", action: .add, connection: connection)
     }
 
     func testSelectionSheetUsesOneNativeSelectableTextViewForTheWholeMessage() async throws {

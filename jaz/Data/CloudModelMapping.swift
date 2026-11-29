@@ -233,9 +233,11 @@ extension CloudEventMapper {
         for message in payload.messages ?? [] where message.role == "assistant" {
             let text = message.displayText.trimmed
             guard !text.isEmpty else { continue }
+            var address = message.messageAddress
+            address.alternateAnchor = "e\(botID):\(message.seq)"
             projectedEvents.append(SessionEvent(
                 seq: message.seq,
-                sessionID: payload.session.id,
+                sessionID: botID,
                 type: "room_message",
                 content: nil,
                 acp: nil,
@@ -250,7 +252,7 @@ extension CloudEventMapper {
                     text: text,
                     attachments: nil
                 ),
-                projectedMessage: message
+                roomMessageAddress: address
             ))
         }
         normalized.events = projectedEvents

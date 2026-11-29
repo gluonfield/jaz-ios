@@ -57,7 +57,7 @@ extension ChatMessage {
 
     nonisolated var messageAddress: MessageAddress {
         guard seq > 0, !isProvisional else { return MessageAddress() }
-        return MessageAddress(replyAnchor: "m\(seq)", reactionID: String(seq), reactions: reactions ?? [])
+        return MessageAddress(replyAnchor: MessageAddress.savedAnchor(seq), reactionID: String(seq), reactions: reactions ?? [])
     }
 }
 
@@ -67,6 +67,8 @@ nonisolated struct MessageAddress: Hashable, Sendable {
     var reactionID: String?
     var reactions: [MessageReaction] = []
 
+    static func savedAnchor(_ sequence: Int) -> String { "m\(sequence)" }
+
     func matches(_ anchor: String?) -> Bool {
         guard let anchor else { return false }
         return anchor == replyAnchor || anchor == alternateAnchor
@@ -75,15 +77,12 @@ nonisolated struct MessageAddress: Hashable, Sendable {
 
 extension SessionEvent {
     nonisolated var messageAddress: MessageAddress {
+        if let roomMessageAddress { return roomMessageAddress }
+        guard roomMessage != nil || type == "acp_message" else { return MessageAddress() }
         let projectionAnchor = projectionKey?.nilIfEmpty.map { "e\($0)" }
         let eventAnchor = projectionAnchor ?? seq.map { "e\(sessionID):\($0)" }
-        if let projectedMessage {
-            var address = projectedMessage.messageAddress
-            address.alternateAnchor = eventAnchor
-            return address
-        }
         let sourceAnchor = sourceSeq.map { "e\(sessionID):\($0)" }
-        let anchor = projectionAnchor ?? sourceAnchor ?? eventAnchor
-        return MessageAddress(replyAnchor: anchor, alternateAnchor: eventAnchor, reactionID: messageID ?? anchor, reactions: reactions ?? [])
+        let anchor = messageID ?? projectionAnchor ?? sourceAnchor ?? eventAnchor
+        return MessageAddress(replyAnchor: anchor, alternateAnchor: eventAnchor, reactionID: anchor, reactions: reactions ?? [])
     }
 }

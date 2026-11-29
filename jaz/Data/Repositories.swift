@@ -58,7 +58,7 @@ protocol SessionRepository: AnyObject {
     func streamMessage(sessionID: String, request: SendMessageRequest) -> AsyncThrowingStream<AgentStreamEvent, Error>
     func streamEvents(sessionID: String, afterSeq: Int?) -> AsyncThrowingStream<SessionEvent, Error>
     func sendBackgroundMessage(sessionID: String, text: String) async throws
-    func toggleMessageReaction(threadID: String, messageID: String, emoji: String) async throws -> MessageReactionsUpdate
+    func setMessageReaction(threadID: String, messageID: String, emoji: String, action: MessageReactionAction) async throws -> MessageReactionsUpdate
     func listBots() async throws -> [Bot]
     func createBot(_ request: CreateBotRequest) async throws -> Bot
     func createBotGroup(_ request: CreateBotGroupRequest) async throws -> Bot
@@ -409,8 +409,8 @@ final class RemoteSessionRepository: SessionRepository {
         return client.streamGet(path, as: SessionEvent.self)
     }
 
-    func toggleMessageReaction(threadID: String, messageID: String, emoji: String) async throws -> MessageReactionsUpdate {
-        try await client.toggleMessageReaction(threadID: threadID, messageID: messageID, emoji: emoji)
+    func setMessageReaction(threadID: String, messageID: String, emoji: String, action: MessageReactionAction) async throws -> MessageReactionsUpdate {
+        try await client.setMessageReaction(threadID: threadID, messageID: messageID, emoji: emoji, action: action)
     }
 
     func sendBackgroundMessage(sessionID: String, text: String) async throws {

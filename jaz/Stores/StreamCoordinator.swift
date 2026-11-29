@@ -34,7 +34,6 @@ final class StreamCoordinator {
     private let connection: ConnectionStore
     private let sessionStore: SessionStore
     private let toastStore: ToastStore
-    let messageReactions = MessageReactionStore()
 
     private struct ActiveSend {
         let id: UUID
@@ -122,9 +121,7 @@ final class StreamCoordinator {
             subscribeEvents(for: sessionID, afterSeq: cursor)
             return
         }
-        if await sessionStore.loadThread(id: sessionID) {
-            messageReactions.discardUnsequenced(threadID: sessionID)
-        }
+        await sessionStore.loadThread(id: sessionID)
         let detail = sessionStore.details[sessionID]
         subscribeEvents(for: sessionID, afterSeq: connection.supportsSSECheckpoint ? detail?.replayCursor : detail?.resumeSeq)
     }
@@ -473,7 +470,6 @@ final class StreamCoordinator {
         pendingAssistantDeltas = [:]
         pendingReasoningDeltas = [:]
         outbox = SentMessageOutbox()
-        messageReactions.clear()
         liveEvents = [:]
         liveEventActivity = [:]
         liveTurnRevisions = [:]
@@ -601,7 +597,7 @@ final class StreamCoordinator {
 
     private func handleSessionEvent(_ event: SessionEvent, sessionID: String) async {
         if event.type == "message_reactions_updated" {
-            messageReactions.apply(event, threadID: sessionID)
+            sessionStore.messageReactions.apply(event, threadID: sessionID)
             return
         }
 

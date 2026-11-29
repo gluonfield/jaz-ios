@@ -23,13 +23,6 @@ private func liveAssistantFindID(_ turn: LiveTurn) -> String {
     "live-turn:assistant:\(turn.sendID.uuidString)"
 }
 
-private struct TranscriptContentVersion: Equatable {
-    var timeline: ChatTimelineSignature
-    var liveTurnRevision: Int
-    var queuedPromptCount: Int
-    var showsCurrentWork: Bool
-}
-
 private struct PluginViewsKey: Hashable {
     var sessionID: String
     var running: Bool
@@ -65,9 +58,6 @@ struct ChatView: View {
     @State private var timelineCache = ChatTimelineCache()
     @State private var preparedTimelineEntry: ChatTimelineEntry?
     @State private var turnSectionLimits: [String: Int] = [:]
-    @State private var pendingMessageFocus: PendingMessageFocus?
-    @State private var highlightedMessageSeq: Int?
-    @State private var highlightedMessageToken: UUID?
     @State private var historyPrependAnchor: String?
     @State private var toolArrivals = ToolArrivals()
     @State private var imageRefreshGeneration = 0
@@ -136,7 +126,8 @@ struct ChatView: View {
         }
             .background(JazTheme.bg.ignoresSafeArea())
             .modifier(MessageInteractionHost(
-                threadID: sessionID, state: messageActions, allowsReplies: !isArchived
+                threadID: sessionID, state: messageActions, allowsReplies: !isArchived,
+                onNavigate: { transcriptScrollPolicy.stopFollowing() }
             ))
             // No title at the top of the thread page — keep the nav bar chrome
             // (back button + toolbar actions) but show no title text.
@@ -177,9 +168,6 @@ struct ChatView: View {
             transcriptScrollPosition = ScrollPosition(idType: String.self)
             transcriptScrollPolicy.reset()
             voiceMode = false
-            pendingMessageFocus = nil
-            highlightedMessageSeq = nil
-            highlightedMessageToken = nil
             historyPrependAnchor = nil
         }
         .sheet(item: $contentDestination) { destination in
@@ -223,14 +211,6 @@ struct ChatView: View {
             consumePendingMessageFocus()
             if navigation.takePendingVoice(for: sessionID), voiceAvailable {
                 voiceMode = true
-            }
-        }
-        .task(id: messageActions.jump?.id) {
-            guard let request = messageActions.jump else { return }
-            transcriptScrollPolicy.stopFollowing()
-            if await !sessionStore.findReplyParent(request.anchor, in: sessionID), !Task.isCancelled {
-                messageActions.jump = nil
-                toastStore.show("Original message unavailable")
             }
         }
         .task(id: timelineTaskKey) {
@@ -684,23 +664,19 @@ struct ChatView: View {
         let grouped = groupTurns
         let separateTurns = request.separate
         let renderSeparateLiveTurn = !separateTurns.isEmpty
-        let liveTurnRevision = streams.liveTurnRevision(for: sessionID)
         let timeline = entry.timeline
         let trimmedFindQuery = findQuery.trimmed
         let findActive = findOpen && !trimmedFindQuery.isEmpty
         let historyCount = grouped ? timeline.turns.count : timeline.items.count
         let baselineVisibleHistory = grouped ? initialVisibleTurns : initialVisibleItems
         let historyBatchSize = grouped ? visibleTurnBatch : visibleItemBatch
-        let focusedMessageSeq = pendingMessageFocus?.seq ?? highlightedMessageSeq
-        let focusVisibleCount = focusedMessageSeq
-            .flatMap { entry.visibleHistoryCountToIncludeMessage(seq: $0, grouped: grouped) } ?? 0
         let replyJump = messageActions.jump
         let replyLocation = replyJump.flatMap {
             entry.replyLocation($0.anchor, grouped: grouped, activeTurnID: RunningTurn(turns: timeline.turns, policy: runPolicy)?.id)
         }
         let effectiveVisibleCount = min(
             historyCount,
-            max(visibleHistoryCount, baselineVisibleHistory, focusVisibleCount, replyLocation?.visibleCount ?? 0)
+            max(visibleHistoryCount, baselineVisibleHistory, replyLocation?.visibleCount ?? 0)
         )
         let historyStart = findActive ? 0 : max(0, historyCount - effectiveVisibleCount)
         let hiddenHistoryCount = historyStart
@@ -719,12 +695,6 @@ struct ChatView: View {
         let activeFindMatch = findActive ? normalizedMatch(findMatches) : nil
         let activeMatchID = activeFindMatch?.id
         let timelineEmpty = timeline.items.isEmpty && timeline.anchored.isEmpty && !renderSeparateLiveTurn
-        let contentVersion = TranscriptContentVersion(
-            timeline: entry.signature,
-            liveTurnRevision: liveTurnRevision,
-            queuedPromptCount: queuedPrompts.count,
-            showsCurrentWork: runPolicy.showsCurrentWork
-        )
         let livenessUpdatedAtDate = detail.sessionUpdated?.date ?? ISODate.parse(detail.session.updatedAt)
         let livenessLastActivityDate = ChatRunPolicy.lastActivity(sessionID: sessionID, detail: detail, streams: streams)?.date
         let storedError = detail.session.status == "error"
@@ -940,7 +910,6 @@ struct ChatView: View {
             }
             .onAppear {
                 visibleHistoryCount = effectiveVisibleCount
-                focusPendingMessageIfPossible(proxy: proxy, entry: entry, grouped: grouped)
             }
             .onChange(of: grouped) { _, isGrouped in
                 visibleHistoryCount = isGrouped ? initialVisibleTurns : initialVisibleItems
@@ -957,7 +926,6 @@ struct ChatView: View {
                         proxy.scrollTo(anchorID, anchor: .top)
                     }
                 }
-                focusPendingMessageIfPossible(proxy: proxy, entry: entry, grouped: grouped)
             }
             // Two observers: matchID changes when the active match moves to
             // a different message; findIndex changes on Next/Prev even when
@@ -985,18 +953,12 @@ struct ChatView: View {
                 }
                 await Task.yield()
                 guard !Task.isCancelled, messageActions.jump == replyJump else { return }
+                transcriptNearBottom = false
                 transcriptScrollPolicy.stopFollowing()
                 withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
                     proxy.scrollTo(replyLocation.itemID, anchor: .center)
                 }
                 messageActions.finishJump(replyJump)
-            }
-            .onChange(of: pendingMessageFocus?.token) { _, _ in
-                focusPendingMessageIfPossible(proxy: proxy, entry: entry, grouped: grouped)
-            }
-            .onChange(of: contentVersion) { _, _ in
-                guard !findActive else { return }
-                focusPendingMessageIfPossible(proxy: proxy, entry: entry, grouped: grouped)
             }
         }
     }
@@ -1147,48 +1109,7 @@ struct ChatView: View {
 
     private func consumePendingMessageFocus() {
         guard let request = navigation.takePendingMessageFocus(for: sessionID) else { return }
-        pendingMessageFocus = request
-        highlightedMessageSeq = request.seq
-        highlightedMessageToken = request.token
-    }
-
-    @discardableResult
-    private func focusPendingMessageIfPossible(
-        proxy: ScrollViewProxy,
-        entry: ChatTimelineEntry,
-        grouped: Bool
-    ) -> Bool {
-        guard let request = pendingMessageFocus,
-              let targetID = entry.messageItemID(seq: request.seq)
-        else { return false }
-
-        if let requiredVisibleCount = entry.visibleHistoryCountToIncludeMessage(seq: request.seq, grouped: grouped) {
-            visibleHistoryCount = max(visibleHistoryCount, requiredVisibleCount)
-        }
-
-        let token = request.token
-        pendingMessageFocus = nil
-        highlightedMessageSeq = request.seq
-        highlightedMessageToken = token
-        transcriptNearBottom = false
-        transcriptScrollPolicy.stopFollowing()
-
-        DispatchQueue.main.async {
-            withAnimation(.easeOut(duration: 0.18)) {
-                proxy.scrollTo(targetID, anchor: .center)
-            }
-        }
-
-        Task { @MainActor in
-            try? await Task.sleep(for: .seconds(2.2))
-            guard highlightedMessageToken == token else { return }
-            withAnimation(.easeOut(duration: 0.2)) {
-                highlightedMessageSeq = nil
-                highlightedMessageToken = nil
-            }
-        }
-
-        return true
+        messageActions.jump = .init(id: request.token, anchor: MessageAddress.savedAnchor(request.seq))
     }
 
     @ViewBuilder
@@ -1211,7 +1132,6 @@ struct ChatView: View {
                 onArtifactPrompt: sendArtifactPrompt
             )
             .modifier(FindMatchHighlight(state: findState))
-            .modifier(MessageFocusHighlight(active: highlightedMessageSeq == message.seq))
         case .event, .tools, .compaction:
             EventRow(
                 item: item,

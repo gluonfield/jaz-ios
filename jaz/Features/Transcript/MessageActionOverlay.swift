@@ -20,6 +20,7 @@ struct MessageActionOverlay: View {
     @AccessibilityFocusState private var actionsFocused: Bool
     @State private var lifted = false
 
+    private static let rowHeight: CGFloat = 46
     private static let quickReactions = ["❤️", "👍", "👎", "‼️", "😂", "✅"]
 
     var body: some View {
@@ -27,7 +28,7 @@ struct MessageActionOverlay: View {
             let margin: CGFloat = 14
             let width = max(0, geometry.size.width - 2 * margin)
             let hasText = !lift.target.text.isEmpty
-            let menuHeight: CGFloat = hasText ? (canReply ? 138 : 92) : 0
+            let menuHeight = hasText ? Self.rowHeight * (canReply ? 3 : 2) : 0
             let barHeight: CGFloat = reactions == nil ? 0 : 50
             let spacing: CGFloat = 8
             let chromeHeight = barHeight + menuHeight + (barHeight > 0 ? spacing : 0) + (menuHeight > 0 ? spacing : 0)
@@ -40,7 +41,8 @@ struct MessageActionOverlay: View {
             let origin = geometry.frame(in: .global).origin
             let sourceX = lift.target.role == .user ? lift.frame.maxX - stackWidth : lift.frame.minX
             let x = min(max(margin, sourceX - origin.x), max(margin, geometry.size.width - margin - stackWidth))
-            let y = min(max(margin, lift.frame.minY - origin.y - barHeight - spacing), max(margin, geometry.size.height - margin - stackHeight))
+            let sourceY = lift.frame.minY - origin.y - (barHeight > 0 ? barHeight + spacing : 0)
+            let y = min(max(margin, sourceY), max(margin, geometry.size.height - margin - stackHeight))
             let trailing = lift.target.role == .user
 
             scrim
@@ -145,7 +147,7 @@ struct MessageActionOverlay: View {
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 14)
-            .frame(height: 46)
+            .frame(height: Self.rowHeight)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

@@ -26,7 +26,7 @@ struct SelectableText: UIViewRepresentable {
         Coordinator()
     }
 
-    func makeUIView(context: Context) -> UITextView {
+    func makeUIView(context: Context) -> TranscriptTextView {
         let view = TranscriptTextView(usingTextLayoutManager: true)
         view.isEditable = false
         view.isSelectable = true
@@ -41,8 +41,8 @@ struct SelectableText: UIViewRepresentable {
         return view
     }
 
-    func updateUIView(_ view: UITextView, context: Context) {
-        (view as? TranscriptTextView)?.inlineSelection = inlineSelection
+    func updateUIView(_ view: TranscriptTextView, context: Context) {
+        view.inlineSelection = inlineSelection
         let coordinator = context.coordinator
         coordinator.openURL = openURL
         coordinator.messageText = messageText
@@ -58,7 +58,7 @@ struct SelectableText: UIViewRepresentable {
     ///
     /// Stacks ask the same widths many times per layout pass, so each answer
     /// is kept until the text changes.
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: TranscriptTextView, context: Context) -> CGSize? {
         let limit = proposal.width ?? .greatestFiniteMagnitude
         guard limit > 0 else { return nil }
         if let size = context.coordinator.sizes[limit] {
@@ -147,7 +147,7 @@ struct SelectableText: UIViewRepresentable {
 
 /// Copies the selection as the text the reader sees: link icons are pictures,
 /// not characters to paste.
-private final class TranscriptTextView: UITextView {
+final class TranscriptTextView: UITextView {
     var inlineSelection = true {
         didSet {
             if oldValue != inlineSelection { updateSelectionGestures() }

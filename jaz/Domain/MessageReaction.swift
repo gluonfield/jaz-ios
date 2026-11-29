@@ -20,3 +20,8 @@ nonisolated struct MessageReactionsUpdate: Decodable, Sendable {
         case reactions
     }
 }
+
+nonisolated enum MessageReactionAction: String, Encodable, Sendable {
+    case add
+    case remove
+}

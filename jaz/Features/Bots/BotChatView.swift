@@ -10,7 +10,6 @@ struct BotChatView: View {
     @Environment(SessionStore.self) private var sessionStore
     @Environment(StreamCoordinator.self) private var streams
     @Environment(NavigationStore.self) private var navigation
-    @Environment(ToastStore.self) private var toasts: ToastStore?
     @Environment(BotDictationStore.self) private var dictation: BotDictationStore?
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
@@ -48,16 +47,9 @@ struct BotChatView: View {
         }
         .background(JazTheme.bg)
         .modifier(MessageInteractionHost(
-            threadID: botID, state: messageActions, allowsReplies: bot?.isGroup == false
+            threadID: botID, state: messageActions, allowsReplies: bot?.isGroup == false,
+            onNavigate: { scrollPolicy.stopFollowing() }
         ))
-        .task(id: messageActions.jump?.id) {
-            guard let request = messageActions.jump else { return }
-            scrollPolicy.stopFollowing()
-            if await !sessionStore.findReplyParent(request.anchor, in: botID), !Task.isCancelled {
-                messageActions.jump = nil
-                toasts?.show("Original message unavailable")
-            }
-        }
         .navigationTitle(bot?.name ?? "Bot")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

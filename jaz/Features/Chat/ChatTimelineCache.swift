@@ -40,18 +40,8 @@ enum FindMatcher {
 nonisolated struct ChatTimelineEntry: Sendable {
     var signature: ChatTimelineSignature
     var timeline: TimelineBuild
-    var messageItemIDs: [Int: String]
-    var ungroupedVisibleCountsByMessage: [Int: Int]
-    var groupedVisibleCountsByMessage: [Int: Int]
+    var includedMessageSequences: Set<Int>
     var inactiveTurnSections: [String: [TurnSection]]
-
-    func messageItemID(seq: Int) -> String? {
-        messageItemIDs[seq]
-    }
-
-    func visibleHistoryCountToIncludeMessage(seq: Int, grouped: Bool) -> Int? {
-        grouped ? groupedVisibleCountsByMessage[seq] : ungroupedVisibleCountsByMessage[seq]
-    }
 
     /// The turns for just-sent messages this entry does not contain yet.
     /// Each carries the identity the rebuilt timeline gives the same
@@ -59,7 +49,7 @@ nonisolated struct ChatTimelineEntry: Sendable {
     /// place.
     func optimisticTurns(for users: [ChatMessage]) -> [TimelineTurn] {
         users
-            .filter { messageItemIDs[$0.seq] == nil }
+            .filter { !includedMessageSequences.contains($0.seq) }
             .enumerated()
             .map { offset, user in
                 TimelineTurn(index: timeline.turns.count + offset, opener: .message(user), items: [])
@@ -117,13 +107,14 @@ final class ChatTimelineCache {
             liveEvents: liveEvents,
             sessionID: sessionID
         )
-        let derived = deriveTimelineLookups(timeline)
+        let sequences = (timeline.items + timeline.anchored).compactMap { item -> Int? in
+            guard case let .message(message) = item else { return nil }
+            return message.seq
+        }
         return ChatTimelineEntry(
             signature: signature,
             timeline: timeline,
-            messageItemIDs: derived.messageItemIDs,
-            ungroupedVisibleCountsByMessage: derived.ungroupedVisibleCountsByMessage,
-            groupedVisibleCountsByMessage: derived.groupedVisibleCountsByMessage,
+            includedMessageSequences: Set(sequences),
             inactiveTurnSections: TranscriptTurnSections.inactiveSectionsByTurnID(for: timeline)
         )
     }
@@ -151,40 +142,6 @@ final class ChatTimelineCache {
         cachedFindGrouped = false
         cachedFindQuery = ""
         cachedFindMatches = []
-    }
-
-    nonisolated private static func deriveTimelineLookups(_ timeline: TimelineBuild) -> (
-        messageItemIDs: [Int: String],
-        ungroupedVisibleCountsByMessage: [Int: Int],
-        groupedVisibleCountsByMessage: [Int: Int]
-    ) {
-        var messageItemIDs: [Int: String] = [:]
-        var ungrouped: [Int: Int] = [:]
-        var grouped: [Int: Int] = [:]
-
-        for (index, item) in timeline.items.enumerated() {
-            guard case let .message(message) = item else { continue }
-            messageItemIDs[message.seq] = item.id
-            ungrouped[message.seq] = timeline.items.count - index
-        }
-
-        for item in timeline.anchored {
-            guard case let .message(message) = item else { continue }
-            messageItemIDs[message.seq] = item.id
-        }
-
-        for (index, turn) in timeline.turns.enumerated() {
-            let visibleCount = timeline.turns.count - index
-            if let opener = turn.opener, case let .message(message) = opener {
-                grouped[message.seq] = visibleCount
-            }
-            for item in turn.items {
-                guard case let .message(message) = item else { continue }
-                grouped[message.seq] = visibleCount
-            }
-        }
-
-        return (messageItemIDs, ungrouped, grouped)
     }
 
     private static func findMatches(timeline: TimelineBuild, needle: String, groupTurns: Bool) -> [FindMatch] {

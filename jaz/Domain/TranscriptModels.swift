@@ -195,7 +195,7 @@ struct SessionEvent: Codable, Identifiable, Hashable, Sendable {
     var projectionKey: String? = nil
     var projectionOp: String? = nil
     var roomMessage: RoomMessageEvent? = nil
-    var projectedMessage: ChatMessage? = nil
+    var roomMessageAddress: MessageAddress? = nil
     var messageID: String? = nil
     var reactions: [MessageReaction]? = nil
     var botActivity: BotActivityEvent? = nil
@@ -216,7 +216,6 @@ struct SessionEvent: Codable, Identifiable, Hashable, Sendable {
         case projectionKey = "projection_key"
         case projectionOp = "projection_op"
         case reactions
-        case projectedMessage = "projected_message"
         case messageID = "message_id"
         case roomMessage = "room_message"
         case botActivity = "bot_activity"

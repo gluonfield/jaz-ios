@@ -292,7 +292,7 @@ enum BotChatBuilder {
                     let sent = takenOver[key].flatMap { sentByID[$0] }
                     entries.append(BotChatEntry(
                         id: sent?.id ?? key, date: date, content: content, address: event.messageAddress,
-                        reply: event.projectedMessage?.reply, localSentAt: sent?.localSentAt
+                        localSentAt: sent?.localSentAt
                     ))
                 } else if let activity = event.botActivity {
                     let shown: BotChatActivity? = switch activity.kind {

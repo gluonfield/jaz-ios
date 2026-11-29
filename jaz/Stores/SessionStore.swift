@@ -11,6 +11,8 @@ final class SessionStore {
     private let cache: any ThreadCache
     /// The files composers hold for this connection's threads, and their uploads.
     let uploads: AttachmentUploadStore
+    let messageReactions = MessageReactionStore()
+    private let history = ThreadHistoryPagination()
 
     private(set) var sessions: [JazSession] = []
     private(set) var sessionItems: [SessionListItem] = []
@@ -40,8 +42,8 @@ final class SessionStore {
     var archivedSessionsError: String?
     var metadataError: String?
     var detailErrors: [String: String] = [:]
-    private(set) var loadingEarlierMessages: Set<String> = []
-    private(set) var historyErrors: [String: String] = [:]
+    var loadingEarlierMessages: Set<String> { history.loading }
+    var historyErrors: [String: String] { history.errors }
     var filesystemDirErrors: [String: String] = [:]
     private var sessionsRefreshInFlight = false
     /// Threads whose archive request is in flight. They have already left the
@@ -89,8 +91,8 @@ final class SessionStore {
         archivedSessionsError = nil
         metadataError = nil
         detailErrors = [:]
-        loadingEarlierMessages = []
-        historyErrors = [:]
+        history.clear()
+        messageReactions.clear()
         filesystemDirErrors = [:]
         sessionsRefreshInFlight = false
         archivingSessionIDs = []
@@ -282,6 +284,7 @@ final class SessionStore {
             setDetail(cached, for: id)
         }
         let load = threadLoads.begin(id)
+        let reactionRevision = messageReactions.revision
         do {
             let fetchStart = Date()
             let payload = try await repository.sessionMessages(id: id)
@@ -300,6 +303,7 @@ final class SessionStore {
             detail.session = keepingNewerQueue(detail.session)
             let detailMS = elapsedMilliseconds(since: detailStart)
             let applyStart = Date()
+            messageReactions.acceptSnapshot(payload, through: reactionRevision)
             setDetail(detail, for: id)
             detailErrors[id] = nil
             upsertSession(detail.session)
@@ -321,30 +325,7 @@ final class SessionStore {
     }
 
     func loadEarlierMessages(id: String) async {
-        guard connection.supportsPagination, let repository = connection.repository,
-              let cursor = details[id]?.historyCursor,
-              !loadingEarlierMessages.contains(id)
-        else { return }
-        loadingEarlierMessages.insert(id)
-        historyErrors[id] = nil
-        defer { loadingEarlierMessages.remove(id) }
-        do {
-            let payload = try await repository.sessionMessages(id: id, before: cursor)
-            guard !Task.isCancelled, connection.repository === repository,
-                  var detail = details[id],
-                  detail.historyCursor == cursor,
-                  cursor.historyRevision == payload.historyRevision
-            else { return }
-            detail.prependHistory(payload)
-            setDetail(detail, for: id)
-        } catch APIError.http(status: 409, message: _) {
-            guard !Task.isCancelled, connection.repository === repository else { return }
-            await loadThread(id: id, force: true)
-            historyErrors[id] = "The conversation changed. Try loading earlier messages again."
-        } catch {
-            guard !Task.isCancelled, connection.repository === repository else { return }
-            historyErrors[id] = error.localizedDescription
-        }
+        await history.load(id: id, connection: connection, sessions: self)
     }
 
     func supportsOpeningTurn() async -> Bool {
@@ -941,6 +922,7 @@ final class SessionStore {
     /// events changed the thread meanwhile.
     private func reloadSteeredThread(sessionID: String, repository: any SessionRepository, generation: UUID) async {
         let revision = detailRevisions[sessionID]
+        let reactionRevision = messageReactions.revision
         let previous = queueSession(sessionID)
         do {
             let payload = try await repository.sessionMessages(id: sessionID)
@@ -954,6 +936,7 @@ final class SessionStore {
             if let existing = details[sessionID] {
                 detail.preserveHistory(from: existing)
             }
+            messageReactions.acceptSnapshot(payload, through: reactionRevision)
             setDetail(detail, for: sessionID)
             upsertSession(payload.session)
         } catch {
