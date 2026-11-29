@@ -34,7 +34,7 @@ final class ThreadScaffoldLayoutTests: XCTestCase {
         transcript.setContentOffset(CGPoint(x: 0, y: transcript.contentSize.height - transcript.bounds.height - 400), animated: false)
         let transcriptBottom = transcript.convert(transcript.bounds, to: shown.window).maxY
         XCTAssertLessThan(transcriptBottom, 874 - 150, "The dock should sit below the transcript")
-        let behindDock = try redness(of: picture(of: shown.window), at: CGPoint(x: 0, y: transcriptBottom + 40))
+        let behindDock = try shown.window.picture().redness(at: CGPoint(x: 0, y: transcriptBottom + 40))
         XCTAssertGreaterThan(behindDock, wholeRed, "The dock showed a blank strip instead of the transcript")
     }
 
@@ -58,10 +58,10 @@ final class ThreadScaffoldLayoutTests: XCTestCase {
         XCTAssertTrue(transcript.topEdgeEffect.isHidden, "The system must draw no blur over the transcript")
 
         // Sampled to the left of the centred title.
-        let image = picture(of: shown.window)
-        let atTheTop = try redness(of: image, at: CGPoint(x: 40, y: 2))
-        let midFade = try redness(of: image, at: CGPoint(x: 40, y: chrome - 20))
-        let below = try redness(of: image, at: CGPoint(x: 40, y: chrome + 20))
+        let image = shown.window.picture()
+        let atTheTop = try image.redness(at: CGPoint(x: 40, y: 2))
+        let midFade = try image.redness(at: CGPoint(x: 40, y: chrome - 20))
+        let below = try image.redness(at: CGPoint(x: 40, y: chrome + 20))
         XCTAssertLessThan(atTheTop, 10, "The transcript showed behind the status bar")
         XCTAssertGreaterThan(midFade, 40, "The transcript was cut off instead of fading")
         XCTAssertLessThan(midFade, wholeRed - 40, "The transcript did not fade under the title")
@@ -95,23 +95,6 @@ final class ThreadScaffoldLayoutTests: XCTestCase {
         }
         XCTAssertTrue(settled)
         return try XCTUnwrap(scroll)
-    }
-
-    private func picture(of window: UIWindow) -> UIImage {
-        UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
-            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
-        }
-    }
-
-    /// How much more red than green the picture holds at a point, of 255:
-    /// none in the neutral background, most in the transcript's red fill.
-    private func redness(of image: UIImage, at point: CGPoint) throws -> Int {
-        let patch = CGRect(x: point.x * image.scale, y: point.y * image.scale, width: 10, height: 10)
-        let cropped = try XCTUnwrap(image.cgImage?.cropping(to: patch))
-        var pixel = [UInt8](repeating: 0, count: 4)
-        let context = CGContext(data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
-        context?.draw(cropped, in: CGRect(x: 0, y: 0, width: 1, height: 1))
-        return Int(pixel[0]) - Int(pixel[1])
     }
 
     private func messageHeight(windowHeight: CGFloat) async throws -> CGFloat {

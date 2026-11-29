@@ -493,12 +493,7 @@ final class AppLibraryTests: XCTestCase {
 
     /// What the screen reads, once it shows the words waited for or the wait is over.
     private func screenWords(showing expected: String) async throws -> String {
-        var words = ""
-        for _ in 0..<40 where !words.contains(expected) {
-            try await Task.sleep(for: .milliseconds(250))
-            words = try recognizedText(in: try XCTUnwrap(window))
-        }
-        return words
+        try await recognizedText(in: try XCTUnwrap(window), showing: expected)
     }
 
     /// Keeps a picture of the screen once fades and WebKit's drawing have settled.

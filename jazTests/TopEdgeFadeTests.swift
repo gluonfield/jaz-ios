@@ -64,12 +64,10 @@ final class TopEdgeFadeTests: XCTestCase {
         XCTAssertTrue(scroll.topEdgeEffect.isHidden, "The system must draw no blur or wash over the list")
 
         // Sampled to the left of the centred title.
-        let image = UIGraphicsImageRenderer(bounds: shown.bounds).image { _ in
-            shown.drawHierarchy(in: shown.bounds, afterScreenUpdates: true)
-        }
-        let atTheTop = try redness(of: image, at: CGPoint(x: 40, y: 2))
-        let midFade = try redness(of: image, at: CGPoint(x: 40, y: chrome - 20))
-        let below = try redness(of: image, at: CGPoint(x: 40, y: chrome + 20))
+        let image = shown.picture()
+        let atTheTop = try image.redness(at: CGPoint(x: 40, y: 2))
+        let midFade = try image.redness(at: CGPoint(x: 40, y: chrome - 20))
+        let below = try image.redness(at: CGPoint(x: 40, y: chrome + 20))
         XCTAssertLessThan(atTheTop, 10, "The list showed behind the status bar")
         XCTAssertGreaterThan(midFade, 40, "The list was cut off instead of fading")
         XCTAssertLessThan(midFade, 110, "The list did not fade under the title")
@@ -100,15 +98,13 @@ final class TopEdgeFadeTests: XCTestCase {
         for page in pages {
             navigation.route = nil
             page.open()
-            var words = ""
-            for _ in 0..<40 where !words.contains(page.rows) {
-                try await Task.sleep(for: .milliseconds(250))
-                words = try recognizedText(in: shown)
-            }
+            let words = try await recognizedText(in: shown, showing: page.rows)
             XCTAssertTrue(words.contains(page.rows), "\(page.name) shows its rows: \(words)")
-            let lists = shown.descendants(of: UIScrollView.self).filter { $0.window != nil && $0.bounds.height > 400 }
-            let list = try XCTUnwrap(lists.last, "\(page.name) scrolls")
-            XCTAssertTrue(list.topEdgeEffect.isHidden, "\(page.name) still draws the system edge effect")
+            let stack = try XCTUnwrap(shown.descendants(of: UINavigationBar.self).first?.delegate as? UINavigationController)
+            let lists = try XCTUnwrap(stack.topViewController?.view.descendants(of: UIScrollView.self))
+            XCTAssertFalse(lists.isEmpty, "\(page.name) scrolls")
+            let washed = lists.filter { !$0.topEdgeEffect.isHidden }.map { "\(type(of: $0)) \($0.frame) content \($0.contentSize)" }
+            XCTAssertEqual(washed, [], "\(page.name) still draws the system edge effect")
         }
     }
 
@@ -135,23 +131,8 @@ final class TopEdgeFadeTests: XCTestCase {
         XCTAssertEqual(trailing.count, 1, "New chat is the bar's only button: \(trailing)")
         XCTAssertTrue(trailing.first?.contains("symbol(system: plus)") == true, "\(trailing)")
 
-        var words = ""
-        for _ in 0..<40 where !words.contains("Thread 1") {
-            try await Task.sleep(for: .milliseconds(250))
-            words = try recognizedText(in: shown)
-        }
+        let words = try await recognizedText(in: shown, showing: "Thread 1")
         XCTAssertEqual(words.components(separatedBy: "All threads").count - 1, 1, "The title is drawn once: \(words)")
-    }
-
-    /// How much more red than green the picture holds at a point, of 255:
-    /// none in the neutral background, most in the list's red fill.
-    private func redness(of image: UIImage, at point: CGPoint) throws -> Int {
-        let patch = CGRect(x: point.x * image.scale, y: point.y * image.scale, width: 10, height: 10)
-        let cropped = try XCTUnwrap(image.cgImage?.cropping(to: patch))
-        var pixel = [UInt8](repeating: 0, count: 4)
-        let context = CGContext(data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
-        context?.draw(cropped, in: CGRect(x: 0, y: 0, width: 1, height: 1))
-        return Int(pixel[0]) - Int(pixel[1])
     }
 
     private static func body(for path: String) -> String {

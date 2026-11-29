@@ -131,7 +131,6 @@ struct NewChatView: View {
     private var content: some View {
         if !connection.canWriteWorkspace {
             emptyTranscript
-                .jazScrollEdgeFade(top: 60)
                 .safeAreaBar(edge: .bottom, spacing: 0) {
                     ReadOnlyWorkspaceDock(detail: "Your workspace role is Viewer. You can browse threads and boards, but cannot start new chats.")
                         .padding(.horizontal, 12)
@@ -142,7 +141,6 @@ struct NewChatView: View {
             NewChatLaunchView(sent: sentMessage)
         } else {
             emptyTranscript
-                .jazScrollEdgeFade(top: 60)
                 .safeAreaBar(edge: .bottom, spacing: 0) {
                     composerDock
                 }

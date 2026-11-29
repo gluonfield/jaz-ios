@@ -70,9 +70,7 @@ func layoutSettles(
 /// text, so no label holds it.
 @MainActor
 func recognizedText(in window: UIWindow, recognitionLanguages: [String]? = nil) throws -> String {
-    let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
-        window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
-    }
+    let image = window.picture()
     let request = VNRecognizeTextRequest()
     request.recognitionLevel = .accurate
     request.usesLanguageCorrection = false
@@ -81,15 +79,46 @@ func recognizedText(in window: UIWindow, recognitionLanguages: [String]? = nil) 
     return request.results?.compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n") ?? ""
 }
 
+/// The words a window shows, once it shows the words waited for or the wait
+/// is over.
+@MainActor
+func recognizedText(in window: UIWindow, showing expected: String) async throws -> String {
+    var words = ""
+    for _ in 0..<40 where !words.contains(expected) {
+        try await Task.sleep(for: .milliseconds(250))
+        words = try recognizedText(in: window)
+    }
+    return words
+}
+
+extension UIWindow {
+    /// A picture of everything the window draws.
+    func picture() -> UIImage {
+        UIGraphicsImageRenderer(bounds: bounds).image { _ in
+            drawHierarchy(in: bounds, afterScreenUpdates: true)
+        }
+    }
+}
+
+extension UIImage {
+    /// How much more red than green the picture holds at a point, of 255:
+    /// none in a neutral background, most in a red fill.
+    func redness(at point: CGPoint) throws -> Int {
+        let patch = CGRect(x: point.x * scale, y: point.y * scale, width: 10, height: 10)
+        let cropped = try XCTUnwrap(cgImage?.cropping(to: patch))
+        var pixel = [UInt8](repeating: 0, count: 4)
+        let context = CGContext(data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        context?.draw(cropped, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        return Int(pixel[0]) - Int(pixel[1])
+    }
+}
+
 extension XCTestCase {
     /// Keeps a picture of the window with the test's results.
     @MainActor
     func attachPicture(of window: UIWindow?, named name: String) {
         guard let window else { return }
-        let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
-            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
-        }
-        let attachment = XCTAttachment(image: image)
+        let attachment = XCTAttachment(image: window.picture())
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)

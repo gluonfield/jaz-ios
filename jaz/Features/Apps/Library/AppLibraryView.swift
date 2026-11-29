@@ -177,6 +177,8 @@ struct AppLibraryView: View {
             }
             .padding(.horizontal, 16)
         }
+        // A scroll view inside the list keeps its own edge effect.
+        .scrollEdgeEffectHidden(true, for: .top)
         .padding(.horizontal, -16)
     }
 

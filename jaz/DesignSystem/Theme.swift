@@ -181,27 +181,6 @@ extension View {
         )
     }
 
-    /// Fades scrolling content to transparent at the edges as it dissolves under
-    /// the nav/header (top) and into the bottom safe area (bottom) — a pure alpha
-    /// fade (content stays slightly readable), never a blur. Also suppresses iOS
-    /// 26's automatic scroll-edge blur. `top`/`bottom` are fade distances in points,
-    /// sized to each screen's chrome. Keep `bottom` SMALL where content rests at the
-    /// bottom (e.g. a transcript above a composer): it must cover the safe-area /
-    /// bar region only, not reach up into the latest message you're reading.
-    func jazScrollEdgeFade(top: CGFloat = 72, bottom: CGFloat = 0) -> some View {
-        scrollEdgeEffectHidden(true, for: .all)
-            .mask(alignment: .top) {
-                VStack(spacing: 0) {
-                    LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
-                        .frame(height: top)
-                    Color.black
-                    LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
-                        .frame(height: bottom)
-                }
-                .ignoresSafeArea()
-            }
-    }
-
     func jazAttachmentDropTarget(_ isTargeted: Bool, cornerRadius: CGFloat = JazTheme.radiusPanel) -> some View {
         background(
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
