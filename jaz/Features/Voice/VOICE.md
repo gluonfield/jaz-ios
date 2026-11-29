@@ -3,22 +3,23 @@
 The app declares the audio background mode and runs live voice natively through
 `WebRTC` (`stasel/WebRTC`, `RTCPeerConnection` + `RTCAudioSession`) with no
 `WKWebView` transport. A Live Activity identifies the bot or chat and whether
-voice is connecting, listening, working or muted. Closing voice, signing out or
-a transport failure ends that activity and releases the audio session.
+voice is connecting, listening, working or muted. A capture failure stops audio,
+shows the reason in the Dynamic Island and ends the activity.
 
 `StartJazVoiceIntent` (App Shortcut / Action Button / Siri) and `TalkToJazIntent`
-(Control Center / saved shortcuts) request immediate foreground execution. They
-queue the same primary-bot voice route, which Jaz consumes when the app is
-active. `VoiceModeView` resolves the primary bot on the current connection and
-starts the same session used by the in-app voice button. A connected call can
-continue after Jaz leaves the foreground.
+(Control Center / saved shortcuts) use `AudioRecordingIntent` and
+`LiveActivityIntent` to run in the Jaz app process in the background. They
+request the Live Activity before opening the microphone and keep `perform()`
+running through provider readiness and the first outbound microphone media.
+Microphone access must already be granted. Tapping the activity opens the
+running call in `VoiceModeView`.
 
 `LiveVoiceSession` orchestrates the native Swift voice engine:
-- `NativeWebRTCTransport`: activates audio through `RTCAudioSession` in the
-  foreground (`.playAndRecord`, `.voiceChat`, hardware AEC), lets WebRTC handle
-  interruption recovery, and controls user mute through the local track. It manages
-  `RTCPeerConnection`, bounded fast ICE gathering (≤ 120 ms cap), remote track
-  speaker muting, and audio-level polling from WebRTC statistics.
+- `NativeWebRTCTransport`: holds a balanced `RTCAudioSession` activation
+  (`.playAndRecord`, `.voiceChat`, hardware AEC) while WebRTC owns the
+  VoiceProcessingIO unit. It confirms microphone startup using captured sample
+  duration and outbound audio RTP packets. The same stats track audio levels
+  and detect stalled capture, including when input is silent.
 - `LiveVoiceSignaling`: `OpenAIVoiceSignaling` (`POST /v1/voice/connect` +
   `oai-events` data channel) and `ClaudeVoiceSignaling` (direct WebSocket relay
   to `/v1/sessions/{session}/voice/claude`, skipping redundant `/v1/voice/connect`

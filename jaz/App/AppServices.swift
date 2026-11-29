@@ -75,7 +75,7 @@ final class AppServices {
             connection: connection, navigation: navigation, preferences: preferences, toasts: toasts
         )
         liveVoice = LiveVoiceStore(
-            navigation: navigation, sessions: sessions, system: system
+            connection: connection, navigation: navigation, sessions: sessions, system: system
         )
     }
 

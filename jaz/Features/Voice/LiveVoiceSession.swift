@@ -54,6 +54,9 @@ final class LiveVoiceSession {
     @ObservationIgnored private var startedAt = ContinuousClock.now
     @ObservationIgnored private var disposed = false
     @ObservationIgnored private var callGeneration = UUID()
+    @ObservationIgnored private var providerReady = false
+    @ObservationIgnored private var microphoneStarted = false
+    @ObservationIgnored private var activityFailure: Task<Void, Never>?
     @ObservationIgnored private(set) lazy var activity = VoiceActivityController { [weak self] command in
         switch command {
         case .toggleMute: self?.toggleMute()
@@ -87,7 +90,36 @@ final class LiveVoiceSession {
         activity.end()
     }
 
-    func start() {
+    func startFromShortcut(hasRecordPermission: Bool) async throws {
+        do {
+            try activity.start(sessionID: sessionID)
+        } catch {
+            throw LiveVoiceError("The Live Activity could not start: \(SystemErrorText.describing(error))")
+        }
+        if hasRecordPermission {
+            start(shortcut: true)
+        } else {
+            fail("Allow Jaz to use the microphone in iPhone Settings.")
+        }
+
+        for await phase in Observations({ self.phase }) {
+            try Task.checkCancellation()
+            switch phase {
+            case .listening:
+                return
+            case .error:
+                await activityFailure?.value
+                throw LiveVoiceError(error)
+            case .off, .ending:
+                throw CancellationError()
+            case .connecting:
+                break
+            }
+        }
+        throw CancellationError()
+    }
+
+    func start(shortcut: Bool = false) {
         guard !disposed, phase != .connecting, phase != .listening else { return }
         tearDownActiveCall()
 
@@ -103,6 +135,9 @@ final class LiveVoiceSession {
         muted = false
         speakerMuted = false
         working = false
+        providerReady = false
+        microphoneStarted = false
+        activityFailure = nil
         startedAt = .now
 
         let transport = makeTransport()
@@ -116,7 +151,7 @@ final class LiveVoiceSession {
 
         startTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            await connectCall(transport: transport, generation: generation)
+            await connectCall(transport: transport, generation: generation, shortcut: shortcut)
         }
     }
 
@@ -129,7 +164,7 @@ final class LiveVoiceSession {
         connectTimeoutTask?.cancel()
         connectTimeoutTask = nil
         phase = .ending
-        activity.end()
+        updateActivity()
         outbox.flushPending()
         flushDiagnosticsNow()
         muted = true
@@ -143,6 +178,7 @@ final class LiveVoiceSession {
             tearDownActiveCall()
             phase = .off
             clearLevels()
+            updateActivity()
         }
     }
 
@@ -227,21 +263,21 @@ final class LiveVoiceSession {
 
     func fail(_ message: String) {
         guard !disposed else { return }
+        activityFailure = activity.fail(message)
         tearDownActiveCall()
-        phase = .error
-        activity.end()
         outbox.flushPending()
         flushDiagnosticsNow()
         connectionError = message
         working = false
         clearLevels()
+        phase = .error
     }
 
     // MARK: - Parallel fast connect waterfall
 
-    private func connectCall(transport: any LiveVoicePeerTransport, generation: UUID) async {
+    private func connectCall(transport: any LiveVoicePeerTransport, generation: UUID, shortcut: Bool) async {
         connectTimeoutTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(45))
+            try? await Task.sleep(for: .seconds(shortcut ? 20 : 45))
             guard let self, !Task.isCancelled, callGeneration == generation, phase == .connecting else { return }
             fail("Connecting voice timed out. Please try again.")
         }
@@ -295,12 +331,18 @@ final class LiveVoiceSession {
             self.level = level
             self.microphoneLevel = microphone
         }
+        transport.onMicrophoneStarted = { [weak self] in
+            guard let self, callGeneration == generation, phase == .connecting else { return }
+            microphoneStarted = true
+            recordTrace("microphone_started", LiveVoiceTraceDetail())
+            listenIfReady()
+        }
 
         do {
             // Run settings, thread context snapshot, and microphone permission in parallel.
             async let settingsResult = fetchSettings()
             async let contextResult = stream.loadInitialContext()
-            async let permissionResult: Bool = requestRecordPermission()
+            async let permissionResult: Bool = shortcut ? true : requestRecordPermission()
 
             let currentSettings = try await settingsResult
             guard !Task.isCancelled, !disposed, callGeneration == generation else { return }
@@ -377,11 +419,8 @@ final class LiveVoiceSession {
         case let .error(message):
             fail(message)
         case .ready:
-            connectTimeoutTask?.cancel()
-            connectTimeoutTask = nil
-            phase = .listening
-            taskStream?.start()
-            updateActivity()
+            providerReady = true
+            listenIfReady()
         case let .turnStarted(role, userTurnID):
             if role == "user" {
                 admission?.begin(userTurnID)
@@ -406,6 +445,15 @@ final class LiveVoiceSession {
             try? outbox.enqueue([message], final: isFinal)
             messages = recorder.lines
         }
+    }
+
+    private func listenIfReady() {
+        guard phase == .connecting, providerReady, microphoneStarted else { return }
+        connectTimeoutTask?.cancel()
+        connectTimeoutTask = nil
+        phase = .listening
+        taskStream?.start()
+        updateActivity()
     }
 
     private func enqueueAgentInput(task: LiveVoiceTask, text: String, context: String, generation: UUID) {

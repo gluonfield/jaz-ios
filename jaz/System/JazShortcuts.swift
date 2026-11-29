@@ -5,16 +5,16 @@ import AppIntents
 // intents its own buttons run, because a second provider there registers
 // every shortcut twice.
 
-struct StartJazVoiceIntent: AppIntent {
+struct StartJazVoiceIntent: AudioRecordingIntent, LiveActivityIntent {
     static let title: LocalizedStringResource = "Talk to Jaz"
-    static let description = IntentDescription("Open Jaz and talk to your primary bot.")
-    static let supportedModes: IntentModes = .foreground(.immediate)
+    static let description = IntentDescription("Talk to your primary bot without opening Jaz.")
+    static let openAppWhenRun = false
+    static let supportedModes: IntentModes = .background
     static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        SystemActionStore.request(conversation: nil, voice: true)
-        return .result()
+        try await TalkToJazIntent().perform()
     }
 }
 

@@ -1,4 +1,5 @@
 import ActivityKit
+import AVFAudio
 import Foundation
 import Observation
 
@@ -26,25 +27,32 @@ final class LiveVoiceStore {
 
     private(set) var activeCall: ActiveCall?
 
+    @ObservationIgnored private let connection: ConnectionStore
     @ObservationIgnored private let navigation: NavigationStore
     @ObservationIgnored private let sessions: SessionStore
     @ObservationIgnored private let system: SystemIntegrationStore
     @ObservationIgnored private let makeTransport: (@MainActor () -> any LiveVoicePeerTransport)?
     @ObservationIgnored private let requestRecordPermission: (@MainActor () async -> Bool)?
+    @ObservationIgnored private let hasRecordPermission: @MainActor () -> Bool
+    @ObservationIgnored private var startingPrimaryCall = false
 
     init(
+        connection: ConnectionStore,
         navigation: NavigationStore,
         sessions: SessionStore,
         system: SystemIntegrationStore,
         makeTransport: (@MainActor () -> any LiveVoicePeerTransport)? = nil,
         requestRecordPermission: (@MainActor () async -> Bool)? = nil,
+        hasRecordPermission: @escaping @MainActor () -> Bool = { AVAudioApplication.shared.recordPermission == .granted },
         cleanStaleActivities: Bool = true
     ) {
+        self.connection = connection
         self.navigation = navigation
         self.sessions = sessions
         self.system = system
         self.makeTransport = makeTransport
         self.requestRecordPermission = requestRecordPermission
+        self.hasRecordPermission = hasRecordPermission
         if cleanStaleActivities {
             // A voice call ends with the app, so any leftover activity from a
             // previous launch is stale.
@@ -53,6 +61,48 @@ final class LiveVoiceStore {
                     await stale.end(nil, dismissalPolicy: .immediate)
                 }
             }
+        }
+    }
+
+    /// Keep the recording intent alive through negotiation and the first microphone packets.
+    func startPrimaryBot() async throws {
+        if let call = activeCall, call.isPrimaryShortcut, call.voice.phase == .listening {
+            return
+        }
+        guard !startingPrimaryCall, !IdleTimerGuard.shared.isIdleTimerDisabled else {
+            throw ShortcutBotError.dictationAlreadyOpen
+        }
+        startingPrimaryCall = true
+        defer { startingPrimaryCall = false }
+
+        guard let repository = await connection.restoredRepository() else {
+            try Task.checkCancellation()
+            throw APIError.missingRepository
+        }
+        guard let local = repository as? RemoteSessionRepository else {
+            throw LiveVoiceError("Voice mode requires a local Jaz server.")
+        }
+        guard let bot = try await connection.primaryBotForVoice(from: repository) else {
+            throw ShortcutBotError.noPrimaryBot
+        }
+        try Task.checkCancellation()
+        guard !IdleTimerGuard.shared.isIdleTimerDisabled else {
+            throw ShortcutBotError.dictationAlreadyOpen
+        }
+
+        endActiveCall()
+        let call = createCall(
+            sessionID: bot.id, bot: bot, repository: local, cachedHistory: nil, isPrimaryShortcut: true
+        )
+        activeCall = call
+        do {
+            try await call.voice.startFromShortcut(hasRecordPermission: hasRecordPermission())
+        } catch {
+            if call.voice.missingConversation, connection.cachedPrimaryVoiceBot?.id == bot.id {
+                connection.rememberPrimaryVoiceBot(nil, from: repository)
+            }
+            endCall(call.id)
+            throw error
         }
     }
 

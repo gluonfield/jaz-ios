@@ -83,21 +83,38 @@ nonisolated enum JazDestination: String, AppEnum {
     ]
 }
 
-struct TalkToJazIntent: OpenIntent {
+struct TalkToJazIntent: AudioRecordingIntent, LiveActivityIntent {
     static let title: LocalizedStringResource = "Talk to Jaz"
-    static let supportedModes: IntentModes = .foreground(.immediate)
+    static let openAppWhenRun = false
+    static let supportedModes: IntentModes = .background
     // Keep the existing Control Center action and saved shortcuts resolvable.
     static let isDiscoverable = false
     static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
+
+    #if compiler(>=6.4)
+    @available(iOS 27.0, *)
+    static var allowedExecutionTargets: ExecutionTargets { .main }
+    #endif
+
+    // LiveActivityIntent routes the control to the app process on iOS 26.
+    // The widget extension has no voice services and never starts recording.
+    @MainActor static var startVoice: (() async throws -> Void)?
 
     @Parameter(title: "Destination", default: .primaryBot)
     var target: JazDestination
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        SystemActionStore.request(conversation: nil, voice: true)
+        guard let startVoice = Self.startVoice else {
+            throw TalkToJazUnavailable()
+        }
+        try await startVoice()
         return .result()
     }
+}
+
+private struct TalkToJazUnavailable: LocalizedError {
+    var errorDescription: String? { "Talk to Jaz could not reach the app’s voice service." }
 }
 
 nonisolated enum VoiceActivityCommand: String, AppEnum {

@@ -6,6 +6,7 @@ protocol LiveVoicePeerTransport: AnyObject {
     var onDataChannelClose: (() -> Void)? { get set }
     var onConnectionFailed: ((String) -> Void)? { get set }
     var onLevels: ((_ level: Double, _ microphone: Double) -> Void)? { get set }
+    var onMicrophoneStarted: (() -> Void)? { get set }
 
     var isDataChannelOpen: Bool { get }
 

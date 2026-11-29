@@ -37,7 +37,7 @@ struct SystemSettingsView: View {
                 Section {
                     VStack(alignment: .leading, spacing: 6) {
                         Label("Live Voice", systemImage: "waveform")
-                        Text("Choose Talk to Jaz to start live voice with your primary bot. Jaz opens its chat when live voice is unavailable.")
+                        Text("Choose Talk to Jaz to start live voice with your primary bot in the Dynamic Island.")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }

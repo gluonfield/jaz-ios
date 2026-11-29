@@ -11,17 +11,18 @@ struct JazConversationActivity: Widget {
             ActivitySubject(
                 name: context.attributes.title,
                 avatar: context.attributes.avatar,
-                glyph: "waveform",
-                url: context.attributes.url
+                glyph: context.state.status == "error" ? "exclamationmark.triangle.fill" : "waveform",
+                url: context.state.status == "error" ? nil : context.attributes.url
             )
         } status: { context in
             if context.state.status == "listening", let startedAt = context.state.startedAt {
                 ActivityTimer(since: startedAt)
             } else {
                 Text(context.state.detail)
+                    .lineLimit(context.state.status == "error" ? 4 : 1)
             }
         } controls: { context in
-            if context.state.status != "connecting" {
+            if ["listening", "muted", "working"].contains(context.state.status) {
                 let muted = context.state.status == "muted"
                 Button(intent: ControlJazVoiceIntent(activityID: context.activityID, command: .toggleMute)) {
                     ActivityRound(
@@ -32,12 +33,17 @@ struct JazConversationActivity: Widget {
                 }
                 .accessibilityLabel(muted ? "Unmute" : "Mute")
             }
-            Button(intent: ControlJazVoiceIntent(activityID: context.activityID, command: .end)) {
-                ActivityRound(symbol: "xmark", fill: .red)
+            if context.state.status != "error", context.state.status != "ending" {
+                Button(intent: ControlJazVoiceIntent(activityID: context.activityID, command: .end)) {
+                    ActivityRound(symbol: "xmark", fill: .red)
+                }
+                .accessibilityLabel("End Voice")
             }
-            .accessibilityLabel("End Voice")
         } compact: { context in
-            if context.state.status == "muted" {
+            if context.state.status == "error" {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .accessibilityLabel(context.state.detail)
+            } else if context.state.status == "muted" {
                 Image(systemName: "mic.slash.fill")
             } else if let startedAt = context.state.startedAt {
                 ActivityTimer(since: startedAt, alignment: .trailing)

@@ -90,6 +90,10 @@ async def offer(request):
         asyncio.create_task(consume())
 
     await peer.setRemoteDescription(RTCSessionDescription(sdp=payload['sdp'], type='offer'))
+    if request.query.get('microphone') == 'off':
+        for transceiver in peer.getTransceivers():
+            if transceiver.kind == 'audio':
+                transceiver.direction = 'sendonly'
     await peer.setLocalDescription(await peer.createAnswer())
     return web.json_response({'provider': 'openai', 'sdp': peer.localDescription.sdp}, status=201)
 

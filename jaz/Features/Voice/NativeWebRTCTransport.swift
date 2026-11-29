@@ -1,6 +1,5 @@
 import AVFoundation
 import Foundation
-import UIKit
 @preconcurrency import WebRTC
 
 /// Native iOS WebRTC peer and audio-session transport backed by `stasel/WebRTC`.
@@ -24,11 +23,13 @@ final class NativeWebRTCTransport: LiveVoicePeerTransport {
     /// finish gathering adds seconds of dead time for no gain.
     private static let fastICEWindow: Duration = .milliseconds(120)
     private static let levelPollInterval: Duration = .milliseconds(80)
+    private static let captureTimeout: Duration = .seconds(6)
 
     var onDataChannelMessage: ((String) -> Void)?
     var onDataChannelClose: (() -> Void)?
     var onConnectionFailed: ((String) -> Void)?
     var onLevels: ((_ level: Double, _ microphone: Double) -> Void)?
+    var onMicrophoneStarted: (() -> Void)?
 
     var isDataChannelOpen: Bool {
         dataChannel?.readyState == .open
@@ -67,7 +68,8 @@ final class NativeWebRTCTransport: LiveVoicePeerTransport {
     }
 
     func createOffer(withDataChannel: Bool) async throws -> String {
-        try await waitForForeground()
+        try Task.checkCancellation()
+        guard !closed else { throw CancellationError() }
         guard peer == nil else { throw LiveVoiceError("This voice connection already has an offer.") }
 
         let factory = Self.sharedFactory
@@ -136,8 +138,8 @@ final class NativeWebRTCTransport: LiveVoicePeerTransport {
     }
 
     func setRemoteAnswer(_ sdp: String) async throws {
-        try await waitForForeground()
-        guard let peer else { throw CancellationError() }
+        try Task.checkCancellation()
+        guard !closed, let peer else { throw CancellationError() }
         let description = RTCSessionDescription(type: .answer, sdp: sdp)
         try await applyRemoteDescription(description, on: peer)
         guard !closed else { return }
@@ -178,6 +180,7 @@ final class NativeWebRTCTransport: LiveVoicePeerTransport {
         onDataChannelClose = nil
         onConnectionFailed = nil
         onLevels = nil
+        onMicrophoneStarted = nil
 
         localAudioTrack?.isEnabled = false
         localAudioTrack = nil
@@ -246,18 +249,6 @@ final class NativeWebRTCTransport: LiveVoicePeerTransport {
 
     // MARK: - Helpers
 
-    private func waitForForeground() async throws {
-        guard !closed else { throw CancellationError() }
-        // Settings, permission prompts and signaling may suspend through a scene transition.
-        if UIApplication.shared.applicationState != .active {
-            let activations = NotificationCenter.default.notifications(named: UIApplication.didBecomeActiveNotification)
-                .makeAsyncIterator()
-            while UIApplication.shared.applicationState != .active, await activations.next() != nil {}
-        }
-        try Task.checkCancellation()
-        guard !closed else { throw CancellationError() }
-    }
-
     private func waitForFastICE(on peer: RTCPeerConnection) async {
         if peer.iceGatheringState == .complete || closed {
             return
@@ -292,32 +283,70 @@ final class NativeWebRTCTransport: LiveVoicePeerTransport {
     private func startLevelPolling() {
         levelTimer?.cancel()
         levelTimer = Task { @MainActor [weak self] in
+            let startupDeadline = ContinuousClock.now + Self.captureTimeout
+            var lastCapture = ContinuousClock.now
+            var lastDuration: Double = 0
+            var captureStarted = false
             while !Task.isCancelled {
                 try? await Task.sleep(for: Self.levelPollInterval)
                 guard let self, !Task.isCancelled, !closed, let peer else { return }
-                let levels = await readAudioLevels(from: peer)
+                let stats = await readAudioStats(from: peer)
                 guard !Task.isCancelled, !closed else { return }
-                let mic = microphoneMuted ? 0 : levels.microphone
-                let out = speakerMuted ? 0 : levels.playback
+                let now = ContinuousClock.now
+                if microphoneMuted || stats.captureDuration > lastDuration {
+                    lastCapture = now
+                }
+                lastDuration = stats.captureDuration
+                if !captureStarted {
+                    // Signal level can be zero even when the microphone is capturing silence.
+                    if stats.captureDuration > 0, stats.sentPackets > 0 {
+                        captureStarted = true
+                        onMicrophoneStarted?()
+                    } else if now >= startupDeadline {
+                        let message = stats.captureDuration == 0
+                            ? "No microphone audio was captured."
+                            : "Microphone audio could not reach the voice connection."
+                        onConnectionFailed?(message)
+                        return
+                    }
+                } else if now - lastCapture >= Self.captureTimeout {
+                    onConnectionFailed?("The microphone stopped capturing audio.")
+                    return
+                }
+                let mic = microphoneMuted ? 0 : stats.microphone
+                let out = speakerMuted ? 0 : stats.playback
                 onLevels?(max(mic, out), mic)
             }
         }
     }
 
-    private func readAudioLevels(from peer: RTCPeerConnection) async -> (microphone: Double, playback: Double) {
+    private struct AudioStats: Sendable {
+        var microphone: Double = 0
+        var playback: Double = 0
+        var captureDuration: Double = 0
+        var sentPackets: UInt64 = 0
+    }
+
+    private func readAudioStats(from peer: RTCPeerConnection) async -> AudioStats {
         await withCheckedContinuation { continuation in
             peer.statistics { report in
-                var mic: Double = 0
-                var playback: Double = 0
+                var audio = AudioStats()
                 for stat in report.statistics.values {
                     guard stat.values["kind"] as? String == "audio" else { continue }
-                    if stat.type == "media-source", let raw = (stat.values["audioLevel"] as? NSNumber)?.doubleValue {
-                        mic = max(mic, min(1, raw * 3.5))
-                    } else if stat.type == "inbound-rtp", let raw = (stat.values["audioLevel"] as? NSNumber)?.doubleValue {
-                        playback = max(playback, min(1, raw * 3.5))
+                    let level = (stat.values["audioLevel"] as? NSNumber)?.doubleValue ?? 0
+                    switch stat.type {
+                    case "media-source":
+                        audio.microphone = max(audio.microphone, min(1, level * 3.5))
+                        audio.captureDuration = max(audio.captureDuration, (stat.values["totalSamplesDuration"] as? NSNumber)?.doubleValue ?? 0)
+                    case "inbound-rtp":
+                        audio.playback = max(audio.playback, min(1, level * 3.5))
+                    case "outbound-rtp":
+                        audio.sentPackets = max(audio.sentPackets, (stat.values["packetsSent"] as? NSNumber)?.uint64Value ?? 0)
+                    default:
+                        break
                     }
                 }
-                continuation.resume(returning: (mic, playback))
+                continuation.resume(returning: audio)
             }
         }
     }
@@ -371,7 +400,7 @@ private nonisolated final class PeerDelegateProxy: NSObject, RTCPeerConnectionDe
     }
 
     func audioSession(_ audioSession: RTCAudioSession, audioUnitStartFailedWithError error: any Error) {
-        let message = error.localizedDescription
+        let message = SystemErrorText.describing(error)
         Task { @MainActor [weak owner] in
             owner?.handleAudioStartFailure(message)
         }

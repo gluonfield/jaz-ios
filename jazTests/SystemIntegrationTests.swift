@@ -19,8 +19,11 @@ final class SystemIntegrationTests: XCTestCase {
     private var voiceAvailable = true
     private var rejectReplies = false
     private var appIsActive = true
+    private var voiceShortcut: LiveVoiceStore?
+    private var previousStartVoice: (() async throws -> Void)?
 
     override func setUp() async throws {
+        previousStartVoice = TalkToJazIntent.startVoice
         defaults = try XCTUnwrap(UserDefaults(suiteName: "SystemIntegrationTests.\(UUID().uuidString)"))
         settings = BackendSettings(defaults: defaults)
         let url = "https://\(UUID().uuidString.lowercased()).systems.invalid"
@@ -63,6 +66,8 @@ final class SystemIntegrationTests: XCTestCase {
     }
 
     override func tearDown() async throws {
+        voiceShortcut?.endActiveCall()
+        TalkToJazIntent.startVoice = previousStartVoice
         system.notificationsEnabled = false
         system.reset()
         await system.activate()
@@ -74,34 +79,77 @@ final class SystemIntegrationTests: XCTestCase {
         _ = SystemActionStore.takeRequest()
     }
 
-    func testActionButtonWaitsForTheActiveAppAndOpensPrimaryVoiceOnce() async throws {
+    func testActionButtonWaitsForMicrophoneFramesWithoutOpeningJaz() async throws {
         appIsActive = false
-        _ = try await StartJazVoiceIntent().perform()
-        let requestCount = requests.count
+        let peer = StubVoicePeerTransport()
+        peer.autoCaptureOnAnswer = false
+        peer.autoStartOnAnswer = false
+        let liveVoice = try installVoiceShortcut(peer: peer)
+        var returned = false
+        let startup = Task {
+            _ = try await StartJazVoiceIntent().perform()
+            returned = true
+        }
+        defer { startup.cancel() }
+
+        for _ in 0..<100 where peer.receivedAnswers.isEmpty {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(peer.receivedAnswers.count, 1)
+        let call = try XCTUnwrap(liveVoice.activeCall)
+        peer.emitDataChannelMessage(#"{"type":"session.started"}"#)
+        await Task.yield()
+        XCTAssertEqual(call.voice.phase, .connecting)
+        XCTAssertFalse(returned)
+
+        peer.onMicrophoneStarted?()
+        try await startup.value
+        XCTAssertTrue(returned)
+        XCTAssertEqual(call.voice.phase, .listening)
         await system.openPendingAction()
         XCTAssertNil(navigation.primaryVoice)
-
-        appIsActive = true
-        await system.openPendingAction()
-        let launch = try XCTUnwrap(navigation.primaryVoice)
         XCTAssertNil(navigation.route)
-        XCTAssertFalse(navigation.takePendingVoice(for: "primary"))
-        XCTAssertEqual(requests.count, requestCount)
-
-        navigation.closePrimaryVoice(launch.id, returnTo: nil)
-        await system.openPendingAction()
-        XCTAssertNil(navigation.primaryVoice)
+        XCTAssertNil(SystemActionStore.takeRequest())
     }
 
-    func testControlCenterOpensTheSamePrimaryVoiceRoute() async throws {
-        await bots.refresh()
+    func testControlCenterUsesTheAppVoiceStoreWithoutQueuingNavigation() async throws {
+        appIsActive = false
+        let liveVoice = try installVoiceShortcut(peer: StubVoicePeerTransport())
         _ = try await TalkToJazIntent().perform()
         await system.openPendingAction()
-        XCTAssertEqual(navigation.primaryVoice?.botID, "primary")
+        XCTAssertEqual(liveVoice.activeCall?.sessionID, "primary")
+        XCTAssertEqual(liveVoice.activeCall?.voice.phase, .listening)
+        XCTAssertNil(navigation.primaryVoice)
         XCTAssertNil(navigation.route)
+        XCTAssertNil(SystemActionStore.takeRequest())
+    }
+
+    func testShortcutWithoutMicrophonePermissionShowsARecordingError() async throws {
+        let peer = StubVoicePeerTransport()
+        let liveVoice = try installVoiceShortcut(peer: peer, hasRecordPermission: false)
+        let existing = Set(Activity<ConversationActivity>.activities.map(\.id))
+        let startup = Task { _ = try await TalkToJazIntent().perform() }
+        defer { startup.cancel() }
+        var activity: Activity<ConversationActivity>?
+        for _ in 0..<100 where activity?.content.state.status != "error" {
+            activity = Activity<ConversationActivity>.activities.first { !existing.contains($0.id) }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(activity?.content.state.status, "error")
+        XCTAssertEqual(activity?.content.state.detail, "Allow Jaz to use the microphone in iPhone Settings.")
+        do {
+            try await startup.value
+            XCTFail("The shortcut started without recording permission")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, "Allow Jaz to use the microphone in iPhone Settings.")
+        }
+        XCTAssertTrue(peer.createOfferCalls.isEmpty)
+        XCTAssertNil(liveVoice.activeCall)
+        XCTAssertNil(navigation.primaryVoice)
     }
 
     func testShortcutLeavesAnExistingMicrophoneSessionInPlace() async throws {
+        let liveVoice = try installVoiceShortcut(peer: StubVoicePeerTransport())
         let repository = try XCTUnwrap(connection.repository as? RemoteSessionRepository)
         let voice = LiveVoiceSession(
             client: repository.client,
@@ -111,8 +159,13 @@ final class SystemIntegrationTests: XCTestCase {
         )
         voice.start()
         defer { voice.dispose() }
-        _ = try await StartJazVoiceIntent().perform()
-        await system.openPendingAction()
+        do {
+            _ = try await StartJazVoiceIntent().perform()
+            XCTFail("The shortcut took the microphone from an existing call")
+        } catch {
+            XCTAssertEqual(error as? ShortcutBotError, .dictationAlreadyOpen)
+        }
+        XCTAssertNil(liveVoice.activeCall)
         XCTAssertNil(navigation.primaryVoice)
         XCTAssertEqual(voice.phase, .connecting)
     }
@@ -197,7 +250,7 @@ final class SystemIntegrationTests: XCTestCase {
         voiceAvailable = false
         let fallback = expectation(description: "Unavailable voice returns to the primary bot chat")
         let liveVoice = LiveVoiceStore(
-            navigation: navigation, sessions: sessions, system: system,
+            connection: connection, navigation: navigation, sessions: sessions, system: system,
             makeTransport: { StubVoicePeerTransport() },
             requestRecordPermission: { true },
             cleanStaleActivities: false
@@ -543,6 +596,38 @@ final class SystemIntegrationTests: XCTestCase {
         for control in settings + voiceSettings {
             XCTAssertEqual(control.onTintColor.flatMap(channels), green)
         }
+    }
+
+    private func installVoiceShortcut(
+        peer: StubVoicePeerTransport,
+        hasRecordPermission: Bool = true
+    ) throws -> LiveVoiceStore {
+        let previous = try XCTUnwrap(StubBackendURLProtocol.handler)
+        StubBackendURLProtocol.handler = { request in
+            switch request.url?.path {
+            case "/v1/settings/voice":
+                return (200, Data(#"{"agent":"openai","provider":"openai","voice":"cove","voices":["cove"],"providers":[{"id":"openai","label":"OpenAI","available":true}]}"#.utf8))
+            case "/v1/voice/connect":
+                return (201, Data(#"{"provider":"openai","sdp":"v=0\r\nanswer"}"#.utf8))
+            case "/v1/sessions/primary/messages":
+                return (200, Data(#"{"messages":[],"events":[],"latest_event_seq":0}"#.utf8))
+            default:
+                return try await previous(request)
+            }
+        }
+        let store = LiveVoiceStore(
+            connection: connection, navigation: navigation, sessions: sessions, system: system,
+            makeTransport: { peer },
+            requestRecordPermission: {
+                XCTFail("The background shortcut attempted to show a permission prompt")
+                return false
+            },
+            hasRecordPermission: { hasRecordPermission },
+            cleanStaleActivities: false
+        )
+        voiceShortcut = store
+        TalkToJazIntent.startVoice = { try await store.startPrimaryBot() }
+        return store
     }
 
     /// The switches a view shows under the tint `jazApp` gives every view.

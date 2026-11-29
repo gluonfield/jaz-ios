@@ -449,6 +449,7 @@ final class LiveVoiceNativeTests: XCTestCase {
             return try decoder.decode(PeerStatus.self, from: data)
         }
         let priorCalls = try await peerStatus().events.count
+        var offerURL = peerURL
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [StubBackendURLProtocol.self]
         let transportSession = URLSession(configuration: configuration)
@@ -465,7 +466,7 @@ final class LiveVoiceNativeTests: XCTestCase {
             if request.url?.path == "/v1/voice/connect" {
                 let body = try JSONSerialization.jsonObject(with: request.bodyData()) as? [String: Any]
                 let offer = try XCTUnwrap(body?["sdp"] as? String)
-                var fixtureRequest = URLRequest(url: peerURL)
+                var fixtureRequest = URLRequest(url: offerURL)
                 fixtureRequest.httpMethod = "POST"
                 fixtureRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
                 fixtureRequest.httpBody = try JSONSerialization.data(withJSONObject: ["sdp": offer])
@@ -478,8 +479,7 @@ final class LiveVoiceNativeTests: XCTestCase {
             }
             return (200, Data())
         }
-        session.start()
-        try await waitUntil(timeout: .seconds(15)) { session.phase != .connecting }
+        try await session.startFromShortcut(hasRecordPermission: true)
         XCTAssertEqual(session.phase, .listening, session.error)
         let deadline = ContinuousClock.now + .seconds(5)
         var receivedMicrophoneFrames = false
@@ -501,6 +501,15 @@ final class LiveVoiceNativeTests: XCTestCase {
         XCTAssertFalse(session.speakerMuted)
         session.end()
         try await waitUntil { session.phase == .off }
+
+        offerURL = peerURL.appending(queryItems: [URLQueryItem(name: "microphone", value: "off")])
+        do {
+            try await session.startFromShortcut(hasRecordPermission: true)
+            XCTFail("The provider reported ready without a negotiated microphone stream")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, "No microphone audio was captured.")
+        }
+        XCTAssertEqual(session.phase, .error)
     }
 
     // MARK: - Helpers

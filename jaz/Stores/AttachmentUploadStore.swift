@@ -1,6 +1,5 @@
 import Foundation
 import Observation
-import UIKit
 
 /// Where a file is on its way to its thread.
 enum AttachmentTransferState: Equatable {
@@ -245,26 +244,5 @@ private final class UploadSlots {
         } else {
             waiting.removeFirst().resume()
         }
-    }
-}
-
-/// Time to finish work after the app leaves the screen. iOS ends the app if
-/// the time runs out with it still held, so it lets go then too.
-@MainActor
-private final class BackgroundTime {
-    private var id = UIBackgroundTaskIdentifier.invalid
-
-    init(name: String) {
-        id = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
-            MainActor.assumeIsolated {
-                self?.end()
-            }
-        }
-    }
-
-    func end() {
-        guard id != .invalid else { return }
-        UIApplication.shared.endBackgroundTask(id)
-        id = .invalid
     }
 }

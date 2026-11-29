@@ -9,12 +9,14 @@ final class StubVoicePeerTransport: LiveVoicePeerTransport {
     var onDataChannelClose: (() -> Void)?
     var onConnectionFailed: ((String) -> Void)?
     var onLevels: ((_ level: Double, _ microphone: Double) -> Void)?
+    var onMicrophoneStarted: (() -> Void)?
 
     var isDataChannelOpen = false
     var offerError: Error?
     var answerError: Error?
     var offerSDP = "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n"
     var autoStartOnAnswer = true
+    var autoCaptureOnAnswer = true
 
     private(set) var createOfferCalls: [Bool] = []
     private(set) var receivedAnswers: [String] = []
@@ -37,6 +39,9 @@ final class StubVoicePeerTransport: LiveVoicePeerTransport {
             throw answerError
         }
         isDataChannelOpen = true
+        if autoCaptureOnAnswer {
+            onMicrophoneStarted?()
+        }
         if autoStartOnAnswer {
             Task { @MainActor [weak self] in
                 guard let self, !closed else { return }
