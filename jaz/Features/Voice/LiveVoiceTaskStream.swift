@@ -4,7 +4,7 @@ import Foundation
 /// incremental replies and status updates back into the active voice provider.
 @MainActor
 final class LiveVoiceTaskStream {
-    private let readSnapshot: () async throws -> LiveVoiceContext.Snapshot
+    private let readSnapshot: (_ initial: Bool) async throws -> LiveVoiceContext.Snapshot
     private let subscribeEvents: (_ afterSeq: Int, _ onEvent: @escaping @MainActor (LiveVoiceContext.EventInfo) -> Void, _ onConnection: @escaping @MainActor (Bool) -> Void) -> () -> Void
     private let callID: String
     private let appendContext: (_ text: String, _ speak: Bool, _ delegationID: String?, _ sourceSeq: Int?) -> Void
@@ -14,6 +14,8 @@ final class LiveVoiceTaskStream {
     private var tasks: [LiveVoiceTask] = []
     private var completedTask: LiveVoiceTask?
     private var stopEvents: (() -> Void)?
+    private var initialRead: Task<(text: String, botName: String?), Error>?
+    private var following = false
     private var readingTask: Task<Void, Never>?
     private var retryTask: Task<Void, Never>?
     private var outputTimer: Task<Void, Never>?
@@ -27,7 +29,7 @@ final class LiveVoiceTaskStream {
 
     init(
         callID: String,
-        readSnapshot: @escaping () async throws -> LiveVoiceContext.Snapshot,
+        readSnapshot: @escaping (_ initial: Bool) async throws -> LiveVoiceContext.Snapshot,
         subscribeEvents: @escaping (_ afterSeq: Int, _ onEvent: @escaping @MainActor (LiveVoiceContext.EventInfo) -> Void, _ onConnection: @escaping @MainActor (Bool) -> Void) -> () -> Void,
         appendContext: @escaping (_ text: String, _ speak: Bool, _ delegationID: String?, _ sourceSeq: Int?) -> Void,
         onState: @escaping (_ activity: String?, _ error: String) -> Void
@@ -39,17 +41,35 @@ final class LiveVoiceTaskStream {
         self.onState = onState
     }
 
-    func loadInitialContext() async throws -> (text: String, botName: String?) {
-        let loaded = try await readSnapshot()
-        snapshot = loaded
-        lastContext = LiveVoiceContext.chatContext(for: loaded)
-        lastTools = LiveVoiceContext.toolContext(for: loaded)
-        let botName = loaded.session.sourceType == "bot" ? (loaded.session.title.nilIfEmpty ?? "Jaz") : nil
-        return (lastContext, botName)
+    func loadInitialContext() -> Task<(text: String, botName: String?), Error> {
+        let task = Task { @MainActor in
+            defer {
+                initialRead = nil
+                if following { beginReplay() }
+            }
+            let loaded = try await readSnapshot(true)
+            try Task.checkCancellation()
+            snapshot = loaded
+            lastContext = LiveVoiceContext.chatContext(for: loaded)
+            lastTools = LiveVoiceContext.toolContext(for: loaded)
+            let botName = loaded.session.sourceType == "bot" ? (loaded.session.title.nilIfEmpty ?? "Jaz") : nil
+            return (text: lastContext, botName: botName)
+        }
+        initialRead = task
+        return task
     }
 
     func start() {
-        guard !stopped, let snapshot else { return }
+        following = true
+        if initialRead == nil { beginReplay() }
+    }
+
+    private func beginReplay() {
+        guard !stopped, stopEvents == nil else { return }
+        guard let snapshot else {
+            refresh()
+            return
+        }
         stopEvents = subscribeEvents(
             snapshot.latestEventSeq,
             { [weak self] event in
@@ -79,6 +99,8 @@ final class LiveVoiceTaskStream {
 
     func stop() {
         stopped = true
+        initialRead?.cancel()
+        initialRead = nil
         stopEvents?()
         stopEvents = nil
         readingTask?.cancel()
@@ -123,7 +145,7 @@ final class LiveVoiceTaskStream {
 
     private func refresh() {
         dirty = true
-        guard readingTask == nil else { return }
+        guard following, initialRead == nil, readingTask == nil else { return }
         readingTask = Task { @MainActor [weak self] in
             guard let self else { return }
             defer { readingTask = nil }
@@ -138,7 +160,7 @@ final class LiveVoiceTaskStream {
             retryTask = nil
             let trackedIDs = Set(tasks.map(\.id))
             do {
-                var next = try await readSnapshot()
+                var next = try await readSnapshot(snapshot == nil)
                 guard !stopped else { return }
                 if let previous = snapshot,
                    previous.session.sourceType == "bot",
@@ -154,6 +176,7 @@ final class LiveVoiceTaskStream {
                     }
                 }
                 snapshot = next
+                beginReplay()
                 deliver(onlyWithUserMessage: false, matchingIDs: trackedIDs)
             } catch {
                 guard !stopped else { return }

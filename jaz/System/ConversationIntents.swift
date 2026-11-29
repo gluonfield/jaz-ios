@@ -98,7 +98,7 @@ struct TalkToJazIntent: AudioRecordingIntent, LiveActivityIntent {
 
     // LiveActivityIntent routes the control to the app process on iOS 26.
     // The widget extension has no voice services and never starts recording.
-    @MainActor static var startVoice: (() async throws -> Void)?
+    @MainActor static var startVoice: ((ContinuousClock.Instant) async throws -> Void)?
 
     @Parameter(title: "Destination", default: .primaryBot)
     var target: JazDestination
@@ -111,10 +111,11 @@ struct TalkToJazIntent: AudioRecordingIntent, LiveActivityIntent {
 
     @MainActor
     static func startPrimaryVoice() async throws {
+        let startedAt = ContinuousClock.now
         guard let startVoice else {
             throw TalkToJazUnavailable()
         }
-        try await startVoice()
+        try await startVoice(startedAt)
     }
 }
 

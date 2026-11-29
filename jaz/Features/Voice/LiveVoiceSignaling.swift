@@ -7,11 +7,12 @@ protocol LiveVoicePeerTransport: AnyObject {
     var onConnectionFailed: ((String) -> Void)? { get set }
     var onLevels: ((_ level: Double, _ microphone: Double) -> Void)? { get set }
     var onMicrophoneStarted: (() -> Void)? { get set }
+    var startupTrace: LiveVoiceTrace? { get set }
 
     var isDataChannelOpen: Bool { get }
 
     /// Starts capture while the recording intent still has control.
-    func prepareAudio() throws
+    func prepareAudio() async throws
 
     /// Prepares the audio track, optional data channel, and SDP offer with ICE candidates.
     func createOffer(withDataChannel: Bool) async throws -> String
@@ -32,6 +33,20 @@ protocol LiveVoiceSignaling: AnyObject {
 }
 
 typealias LiveVoiceTrace = @MainActor (_ stage: String, _ detail: LiveVoiceTraceDetail) -> Void
+
+@MainActor
+func traceVoiceServerTiming(_ response: HTTPURLResponse, trace: LiveVoiceTrace) {
+    guard let header = response.value(forHTTPHeaderField: "Server-Timing") else { return }
+    let metrics = Set(["voice_settings", "voice_context", "voice_auth", "voice_upstream", "voice_connect"])
+    for item in header.split(separator: ",") {
+        let fields = item.split(separator: ";").map { String($0).trimmed }
+        guard let metric = fields.first, metrics.contains(metric),
+              let value = fields.dropFirst().first(where: { $0.hasPrefix("dur=") }),
+              let duration = Double(value.dropFirst(4)), duration.isFinite, duration >= 0
+        else { continue }
+        trace("server_\(metric)", LiveVoiceTraceDetail(detail: "\(duration) ms"))
+    }
+}
 
 nonisolated struct LiveVoiceTraceDetail: Sendable {
     var requestID: String?
@@ -121,10 +136,14 @@ final class OpenAIVoiceSignaling: LiveVoiceSignaling {
             let sdp: String?
         }
 
+        trace("sdp_post_started", LiveVoiceTraceDetail())
         let response: ConnectResponse = try await client.post(
             "/v1/voice/connect",
             body: ConnectRequest(session_id: sessionID, sdp: sdp, context: context)
-        )
+        ) { [trace] response in
+            trace("sdp_response", LiveVoiceTraceDetail())
+            traceVoiceServerTiming(response, trace: trace)
+        }
         try Task.checkCancellation()
         let returnedProvider = try LiveVoiceProvider.parse(response.provider)
         guard returnedProvider == provider, returnedProvider != .claude else {
@@ -133,6 +152,7 @@ final class OpenAIVoiceSignaling: LiveVoiceSignaling {
         guard !closed else { return }
         let answer = try LiveVoiceProtocol.validateAnswerSDP(response.sdp)
         try await peer.setRemoteAnswer(answer)
+        trace("sdp_answer_applied", LiveVoiceTraceDetail())
     }
 
     func append(text: String, speak: Bool, delegationID: String?, sourceSeq: Int?) {
@@ -397,6 +417,7 @@ final class ClaudeVoiceSignaling: LiveVoiceSignaling {
     }
 
     func start(sessionID: String, sdp: String, context: String) async throws {
+        trace("relay_started", LiveVoiceTraceDetail())
         let socket = try await client.webSocketTask("/v1/sessions/\(sessionID)/voice/claude", verifyHealth: false)
         if Task.isCancelled || closed {
             socket.cancel(with: .normalClosure, reason: nil)
@@ -410,6 +431,7 @@ final class ClaudeVoiceSignaling: LiveVoiceSignaling {
             "type": "start",
             "options": ["sdp": sdp, "context": context]
         ])
+        trace("sdp_response", LiveVoiceTraceDetail())
         if Task.isCancelled || closed { return }
         let answerString: String?
         if case let .string(value) = answerValue {
@@ -420,6 +442,7 @@ final class ClaudeVoiceSignaling: LiveVoiceSignaling {
         let answer = try LiveVoiceProtocol.validateAnswerSDP(answerString)
         try await peer.setRemoteAnswer(answer)
         guard !closed else { return }
+        trace("sdp_answer_applied", LiveVoiceTraceDetail())
         onEvent(.ready)
     }
 

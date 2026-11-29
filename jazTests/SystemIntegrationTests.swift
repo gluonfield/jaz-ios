@@ -20,7 +20,7 @@ final class SystemIntegrationTests: XCTestCase {
     private var rejectReplies = false
     private var appIsActive = true
     private var voiceShortcut: LiveVoiceStore?
-    private var previousStartVoice: (() async throws -> Void)?
+    private var previousStartVoice: ((ContinuousClock.Instant) async throws -> Void)?
 
     override func setUp() async throws {
         previousStartVoice = TalkToJazIntent.startVoice
@@ -72,7 +72,6 @@ final class SystemIntegrationTests: XCTestCase {
         system.reset()
         await system.activate()
         connection.signOut()
-        transport.invalidateAndCancel()
         StubBackendURLProtocol.handler = nil
         SystemAppDelegate.receiveToken = nil
         SystemAppDelegate.receiveNotification = nil
@@ -677,7 +676,7 @@ final class SystemIntegrationTests: XCTestCase {
             cleanStaleActivities: false
         )
         voiceShortcut = store
-        TalkToJazIntent.startVoice = { try await store.startPrimaryBot() }
+        TalkToJazIntent.startVoice = { try await store.startPrimaryBot(intentStartedAt: $0) }
         return store
     }
 

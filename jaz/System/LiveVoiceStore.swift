@@ -63,7 +63,7 @@ final class LiveVoiceStore {
     }
 
     /// Keep the recording intent alive through negotiation and the first microphone packets.
-    func startPrimaryBot() async throws {
+    func startPrimaryBot(intentStartedAt: ContinuousClock.Instant = .now) async throws {
         if let call = activeCall, call.isPrimaryShortcut, call.voice.phase == .listening {
             return
         }
@@ -94,7 +94,9 @@ final class LiveVoiceStore {
         )
         activeCall = call
         do {
-            try await call.voice.startFromShortcut(hasRecordPermission: hasRecordPermission())
+            try await call.voice.startFromShortcut(
+                hasRecordPermission: hasRecordPermission(), intentStartedAt: intentStartedAt
+            )
         } catch {
             if call.voice.missingConversation, connection.cachedPrimaryVoiceBot?.id == bot.id {
                 connection.rememberPrimaryVoiceBot(nil, from: repository)
@@ -190,6 +192,7 @@ final class LiveVoiceStore {
         let voice = LiveVoiceSession(
             client: repository.client,
             sessionID: sessionID,
+            botName: bot?.name,
             cachedHistory: cachedHistory,
             makeTransport: makeTransport,
             requestRecordPermission: requestRecordPermission

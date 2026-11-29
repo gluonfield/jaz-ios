@@ -13,6 +13,16 @@ final class LiveVoiceSession {
         case provider, microphone
     }
 
+    private enum StartupStep: String {
+        case permission = "checking microphone permission"
+        case audio = "preparing microphone audio"
+        case settings = "checking voice settings"
+        case offer = "preparing the WebRTC offer"
+        case history = "loading conversation history"
+        case signaling = "exchanging WebRTC session descriptions with the voice provider"
+        case readiness = "waiting for WebRTC media and provider readiness"
+    }
+
     private(set) var phase: Phase = .off
     private(set) var muted = false
     private(set) var endRequested = false
@@ -36,6 +46,7 @@ final class LiveVoiceSession {
     @ObservationIgnored private let client: APIClient
     @ObservationIgnored let sessionID: String
     @ObservationIgnored private let cachedHistory: ThreadDetail?
+    @ObservationIgnored private let botName: String?
     @ObservationIgnored private let outbox: LiveVoiceTranscriptOutbox
     @ObservationIgnored private let idleTimerGuard: IdleTimerGuard
     @ObservationIgnored private let makeTransport: @MainActor () -> any LiveVoicePeerTransport
@@ -58,6 +69,7 @@ final class LiveVoiceSession {
     @ObservationIgnored private var disposed = false
     @ObservationIgnored private var callGeneration = UUID()
     @ObservationIgnored private var pendingStartup: Set<StartupSignal> = []
+    @ObservationIgnored private var startupStep: StartupStep = .permission
     @ObservationIgnored private(set) lazy var activity = VoiceActivityController(
         onCommand: { [weak self] command in
             switch command {
@@ -74,6 +86,7 @@ final class LiveVoiceSession {
     init(
         client: APIClient,
         sessionID: String,
+        botName: String? = nil,
         cachedHistory: ThreadDetail? = nil,
         idleTimerGuard: IdleTimerGuard? = nil,
         makeTransport: (@MainActor () -> any LiveVoicePeerTransport)? = nil,
@@ -81,6 +94,7 @@ final class LiveVoiceSession {
     ) {
         self.client = client
         self.sessionID = sessionID
+        self.botName = botName
         self.cachedHistory = cachedHistory
         initialHistory = cachedHistory
         self.idleTimerGuard = idleTimerGuard ?? .shared
@@ -100,7 +114,7 @@ final class LiveVoiceSession {
         activity.end()
     }
 
-    func startFromShortcut(hasRecordPermission: Bool) async throws {
+    func startFromShortcut(hasRecordPermission: Bool, intentStartedAt: ContinuousClock.Instant = .now) async throws {
         try Task.checkCancellation()
         guard canStart else { throw LiveVoiceError("Voice is already running.") }
         do {
@@ -109,14 +123,9 @@ final class LiveVoiceSession {
             throw LiveVoiceError("The Live Activity could not start: \(SystemErrorText.describing(error))")
         }
         if hasRecordPermission {
-            let transport = makeTransport()
-            do {
-                try transport.prepareAudio()
-                beginConnection(transport: transport, permission: { true }, timeout: .seconds(25))
-            } catch {
-                transport.close()
-                fail(error.localizedDescription)
-            }
+            beginConnection(
+                transport: makeTransport(), permission: { true }, timeout: .seconds(25), intentStartedAt: intentStartedAt
+            )
         } else {
             fail("Allow Jaz to use the microphone in iPhone Settings.")
         }
@@ -157,7 +166,8 @@ final class LiveVoiceSession {
     private func beginConnection(
         transport: any LiveVoicePeerTransport,
         permission: @escaping @MainActor () async -> Bool,
-        timeout: Duration
+        timeout: Duration,
+        intentStartedAt: ContinuousClock.Instant? = nil
     ) {
         let generation = UUID()
         callGeneration = generation
@@ -172,7 +182,7 @@ final class LiveVoiceSession {
         speakerMuted = false
         working = false
         pendingStartup = [.provider, .microphone]
-        startedAt = .now
+        startedAt = intentStartedAt ?? .now
 
         peer = transport
         idleTimerLease = idleTimerGuard.acquire()
@@ -184,7 +194,10 @@ final class LiveVoiceSession {
 
         startTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            await connectCall(transport: transport, generation: generation, permission: permission, timeout: timeout)
+            await connectCall(
+                transport: transport, generation: generation, permission: permission,
+                timeout: timeout, fromIntent: intentStartedAt != nil
+            )
         }
     }
 
@@ -313,24 +326,33 @@ final class LiveVoiceSession {
         transport: any LiveVoicePeerTransport,
         generation: UUID,
         permission: @escaping @MainActor () async -> Bool,
-        timeout: Duration
+        timeout: Duration,
+        fromIntent: Bool
     ) async {
-        var step = "checking voice settings"
+        startupStep = .permission
         connectTimeoutTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: timeout)
             guard let self, !Task.isCancelled, callGeneration == generation, phase == .connecting else { return }
-            fail("Voice timed out while \(step). Please try again.")
+            fail("Voice timed out while \(startupStep.rawValue). Please try again.")
         }
 
         let callRecorder = LiveVoiceRecorder()
         self.recorder = callRecorder
+        recordTrace(fromIntent ? "intent_started" : "call_started", LiveVoiceTraceDetail(), at: startedAt)
+        let trace: LiveVoiceTrace = { [weak self] stage, detail in
+            guard let self, callGeneration == generation else { return }
+            recordTrace(stage, detail)
+        }
 
         let client = self.client
         let sessionID = self.sessionID
         let stream = LiveVoiceTaskStream(
             callID: callRecorder.callID,
-            readSnapshot: { [weak self] in
-                try await Self.fetchSnapshot(client: client, sessionID: sessionID, owner: { [weak self] in self })
+            readSnapshot: { [weak self] initial in
+                try await Self.fetchSnapshot(
+                    client: client, sessionID: sessionID, initial: initial,
+                    owner: { [weak self] in self?.callGeneration == generation ? self : nil }
+                )
             },
             subscribeEvents: { [weak self] afterSeq, onEvent, onConnection in
                 guard let self else { return {} }
@@ -376,13 +398,23 @@ final class LiveVoiceSession {
             recordTrace("microphone_started", LiveVoiceTraceDetail())
             markStartupReady(.microphone)
         }
+        transport.startupTrace = trace
 
         do {
-            // Run settings, thread context snapshot, and microphone permission in parallel.
-            async let settingsResult = fetchSettings()
-            async let contextResult = stream.loadInitialContext()
-            async let permissionResult = permission()
+            // The intent is still active while the worker prepares capture.
+            async let settingsResult = fetchSettings(trace: trace)
+            let contextResult = stream.loadInitialContext()
 
+            guard await permission() else {
+                if !Task.isCancelled, callGeneration == generation {
+                    fail("Allow Jaz to use the microphone in iPhone Settings, then try again.")
+                }
+                return
+            }
+            try Task.checkCancellation()
+            startupStep = .audio
+            try await transport.prepareAudio()
+            startupStep = .settings
             let currentSettings = try await settingsResult
             guard !Task.isCancelled, !disposed, callGeneration == generation else { return }
             settings = currentSettings
@@ -391,28 +423,21 @@ final class LiveVoiceSession {
                 return
             }
 
-            step = "checking microphone permission"
-            let permitted = await permissionResult
-            guard !Task.isCancelled, !disposed, callGeneration == generation else { return }
-            guard permitted else {
-                fail("Allow Jaz to use the microphone in iPhone Settings, then try again.")
-                return
-            }
-
             let provider = try LiveVoiceProvider.parse(currentSettings.provider)
             // Build the SDP offer in parallel while the context snapshot finishes.
-            step = "preparing audio and gathering WebRTC ICE candidates"
+            startupStep = .offer
             let offer = try await transport.createOffer(withDataChannel: provider != .claude)
-            step = "loading conversation history"
-            let startupContext = try await contextResult
+            let startupContext: (text: String, botName: String?)
+            if currentSettings.serverBotContext == true, let botName {
+                startupContext = ("", botName)
+            } else {
+                startupStep = .history
+                startupContext = try await contextResult.value
+            }
             guard !Task.isCancelled, !disposed, callGeneration == generation else { return }
 
             let onEvent: (LiveVoiceEvent) -> Void = { [weak self] event in
                 self?.handleProviderEvent(event, generation: generation)
-            }
-            let trace: LiveVoiceTrace = { [weak self] stage, detail in
-                guard let self, callGeneration == generation else { return }
-                recordTrace(stage, detail)
             }
             let adapter: any LiveVoiceSignaling
             if provider == .claude {
@@ -434,16 +459,20 @@ final class LiveVoiceSession {
             }
             self.signaling = adapter
 
-            step = "exchanging WebRTC session descriptions with the voice provider"
+            startupStep = .signaling
             try await adapter.start(sessionID: sessionID, sdp: offer, context: startupContext.text)
-            step = "waiting for WebRTC media and provider readiness"
             if callGeneration == generation {
+                startupStep = .readiness
                 startTask = nil
             }
         } catch is CancellationError {
             return
         } catch {
             guard !Task.isCancelled, !disposed, callGeneration == generation else { return }
+            if let apiError = error as? APIError, case .http(status: 404, _) = apiError,
+               startupStep == .history || startupStep == .signaling {
+                missingConversation = true
+            }
             fail(error.localizedDescription)
         }
     }
@@ -457,6 +486,8 @@ final class LiveVoiceSession {
         case let .error(message):
             fail(message)
         case .ready:
+            guard pendingStartup.contains(.provider) else { return }
+            recordTrace("provider_ready", LiveVoiceTraceDetail())
             markStartupReady(.provider)
         case let .turnStarted(role, userTurnID):
             if role == "user" {
@@ -491,6 +522,7 @@ final class LiveVoiceSession {
         phase = .listening
         taskStream?.start()
         updateActivity()
+        flushDiagnosticsNow()
     }
 
     private func enqueueAgentInput(task: LiveVoiceTask, text: String, context: String, generation: UUID) {
@@ -552,8 +584,14 @@ final class LiveVoiceSession {
 
     // MARK: - Networking & helpers
 
-    private func fetchSettings() async throws -> LiveVoiceSettings {
-        let value: LiveVoiceSettings = try await client.get("/v1/settings/voice")
+    private func fetchSettings(trace: LiveVoiceTrace? = nil) async throws -> LiveVoiceSettings {
+        trace?("settings_started", LiveVoiceTraceDetail())
+        let value: LiveVoiceSettings = try await client.get("/v1/settings/voice") { response in
+            if let trace {
+                trace("settings_response", LiveVoiceTraceDetail())
+                traceVoiceServerTiming(response, trace: trace)
+            }
+        }
         return await resolveAvailability(value)
     }
 
@@ -575,30 +613,21 @@ final class LiveVoiceSession {
     private static func fetchSnapshot(
         client: APIClient,
         sessionID: String,
+        initial: Bool,
         owner: @escaping @MainActor () -> LiveVoiceSession?
     ) async throws -> LiveVoiceContext.Snapshot {
-        let captureHistory = owner()?.phase == .connecting
         let path = "/v1/sessions/\(sessionID)/messages?turns=14"
-        do {
-            if captureHistory {
-                let snapshot: LiveVoiceSnapshot = try await client.get(path)
-                try Task.checkCancellation()
-                owner()?.publishInitialHistory(snapshot.history)
-                return snapshot.context
-            }
-            let snapshot: LiveVoiceContext.Snapshot = try await client.get(path)
+        if initial {
+            let snapshot: LiveVoiceSnapshot = try await client.get(path)
             try Task.checkCancellation()
-            return snapshot
-        } catch let error as APIError {
-            if captureHistory, !Task.isCancelled, case .http(status: 404, _) = error {
-                owner()?.missingConversation = true
-            }
-            throw error
+            owner()?.publishInitialHistory(snapshot.history)
+            return snapshot.context
         }
+        return try await client.get(path)
     }
 
     private func publishInitialHistory(_ history: ThreadDetail?) {
-        guard phase == .connecting, var history else { return }
+        guard phase == .connecting || phase == .listening, var history else { return }
         if let cachedHistory {
             guard history.session.sourceType == "bot" else { return }
             history.preserveHistory(from: cachedHistory)
@@ -645,9 +674,11 @@ final class LiveVoiceSession {
         }
     }
 
-    private func recordTrace(_ stage: String, _ detail: LiveVoiceTraceDetail) {
+    private func recordTrace(
+        _ stage: String, _ detail: LiveVoiceTraceDetail, at instant: ContinuousClock.Instant = .now
+    ) {
         guard let callID = recorder?.callID else { return }
-        let elapsed = startedAt.duration(to: .now)
+        let elapsed = startedAt.duration(to: instant)
         let elapsedMS = Double(elapsed.components.seconds) * 1_000 + Double(elapsed.components.attoseconds) / 1e15
         diagnosticQueue.append(LiveVoiceDiagnostic(
             id: UUID().uuidString.lowercased(),
@@ -663,9 +694,10 @@ final class LiveVoiceSession {
             providerEndMS: detail.providerEndMS,
             detail: detail.detail
         ))
-        if diagnosticFlushTask == nil {
+        if phase != .connecting, diagnosticFlushTask == nil {
             diagnosticFlushTask = Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .milliseconds(250))
+                guard !Task.isCancelled else { return }
                 self?.flushDiagnosticsNow()
             }
         }

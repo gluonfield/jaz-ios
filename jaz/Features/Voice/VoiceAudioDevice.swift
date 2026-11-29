@@ -11,6 +11,7 @@ nonisolated final class VoiceAudioDevice: NSObject, RTCAudioDevice, @unchecked S
 
     private struct Capture {
         let unit: VoiceAudioUnit
+        let processing: VoiceAudioUnit.Processing
         let sampleRate: Double
         let bufferDuration: TimeInterval
         let inputLatency: TimeInterval
@@ -20,6 +21,7 @@ nonisolated final class VoiceAudioDevice: NSObject, RTCAudioDevice, @unchecked S
     private let startUnit: StartUnit
     private let io = VoiceAudioIOState()
     private var capture: Capture?
+    private let preparationClosed = Mutex(false)
     private let control = Mutex<(any RTCAudioDeviceDelegate)?>(nil)
 
     var inputFailure: String? {
@@ -44,13 +46,17 @@ nonisolated final class VoiceAudioDevice: NSObject, RTCAudioDevice, @unchecked S
         self.startUnit = startUnit
     }
 
-    @MainActor
-    func prepare() throws {
-        guard capture == nil else { return }
-        do {
-            capture = try open(AVAudioSession.sharedInstance())
-        } catch {
-            throw LiveVoiceError("The microphone could not start: \(error.localizedDescription)")
+    func prepare() throws -> String {
+        try preparationClosed.withLock { closed in
+            guard !closed else { throw CancellationError() }
+            if let capture { return capture.processing.rawValue }
+            do {
+                let prepared = try open(AVAudioSession.sharedInstance())
+                capture = prepared
+                return prepared.processing.rawValue
+            } catch {
+                throw LiveVoiceError("The microphone could not start: \(error.localizedDescription)")
+            }
         }
     }
 
@@ -112,7 +118,7 @@ nonisolated final class VoiceAudioDevice: NSObject, RTCAudioDevice, @unchecked S
         let audioUnit = try VoiceAudioUnit(processing: processing, io: io)
         try audioUnit.start(sampleRate: sampleRate, using: startUnit)
         return Capture(
-            unit: audioUnit, sampleRate: sampleRate, bufferDuration: session.ioBufferDuration,
+            unit: audioUnit, processing: processing, sampleRate: sampleRate, bufferDuration: session.ioBufferDuration,
             inputLatency: session.inputLatency, outputLatency: session.outputLatency
         )
     }
@@ -125,6 +131,8 @@ nonisolated final class VoiceAudioDevice: NSObject, RTCAudioDevice, @unchecked S
 
     @MainActor
     func close() {
+        // Wait for an in-progress AudioUnitStart before another call can own AVAudioSession.
+        preparationClosed.withLock { $0 = true }
         if let delegate = control.withLock({ $0 }) {
             delegate.dispatchSync { self.stopIO() }
         } else {

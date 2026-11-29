@@ -24,7 +24,10 @@ class StubBackendURLProtocol: URLProtocol, @unchecked Sendable {
                     try Task.checkCancellation()
                     let (status, data) = try await Self.response(to: request)
                     try Task.checkCancellation()
-                    let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: nil)!
+                    let response = HTTPURLResponse(
+                        url: request.url!, statusCode: status, httpVersion: "HTTP/1.1",
+                        headerFields: Self.responseHeaders(to: request)
+                    )!
                     client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
                     client?.urlProtocol(self, didLoad: data)
                     client?.urlProtocolDidFinishLoading(self)
@@ -37,6 +40,9 @@ class StubBackendURLProtocol: URLProtocol, @unchecked Sendable {
             }
         }
     }
+
+    @MainActor
+    class func responseHeaders(to request: URLRequest) -> [String: String] { [:] }
 
     nonisolated override func stopLoading() {
         loading.withLock { task in
@@ -57,6 +63,9 @@ class StubBackendURLProtocol: URLProtocol, @unchecked Sendable {
         case "/v1/auth/logout":
             return (204, Data())
         default:
+            if handler == nil, request.url?.path.hasSuffix("/voice/diagnostics") == true {
+                return (204, Data())
+            }
             return try await XCTUnwrap(handler)(request)
         }
     }

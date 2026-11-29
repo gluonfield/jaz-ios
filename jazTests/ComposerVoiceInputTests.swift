@@ -177,7 +177,6 @@ final class ComposerVoiceInputTests: XCTestCase {
         defer {
             dictation.cancel()
             voice.dispose()
-            transportSession.invalidateAndCancel()
             StubBackendURLProtocol.handler = nil
         }
 
@@ -222,7 +221,6 @@ final class ComposerVoiceInputTests: XCTestCase {
             return (204, Data())
         }
         defer {
-            transportSession.invalidateAndCancel()
             StubBackendURLProtocol.handler = nil
         }
 

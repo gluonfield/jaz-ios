@@ -16,7 +16,7 @@ struct jazApp: App {
         AppDependencyManager.shared.add(dependency: connection)
         AppDependencyManager.shared.add(dependency: dictation)
         let liveVoice = services.liveVoice
-        TalkToJazIntent.startVoice = { try await liveVoice.startPrimaryBot() }
+        TalkToJazIntent.startVoice = { try await liveVoice.startPrimaryBot(intentStartedAt: $0) }
     }
 
     var body: some Scene {

@@ -6,6 +6,12 @@ nonisolated struct LiveVoiceSettings: Codable, Sendable {
     var voice: String
     var voices: [String]
     var providers: [Provider]
+    var serverBotContext: Bool? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case agent, provider, voice, voices, providers
+        case serverBotContext = "server_bot_context"
+    }
 
     var unavailableReason: String? {
         let selected = providers.first { $0.id == provider }

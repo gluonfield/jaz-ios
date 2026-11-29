@@ -5,6 +5,13 @@ import Observation
 import XCTest
 @testable import jaz
 
+private final class VoiceStartupURLProtocol: StubBackendURLProtocol, @unchecked Sendable {
+    override class func responseHeaders(to request: URLRequest) -> [String: String] {
+        guard request.url?.path == "/v1/voice/connect" else { return [:] }
+        return ["Server-Timing": "voice_upstream;dur=81.5, voice_auth;dur=oops, sensitive;dur=1"]
+    }
+}
+
 @MainActor
 final class LiveVoiceNativeTests: XCTestCase {
     override func tearDown() async throws {
@@ -28,9 +35,34 @@ final class LiveVoiceNativeTests: XCTestCase {
         }
 
         transport.close()
-        XCTAssertThrowsError(try transport.prepareAudio()) { error in
+        do {
+            try await transport.prepareAudio()
+            XCTFail("A closed peer cannot start its microphone")
+        } catch {
             XCTAssertTrue(error is CancellationError)
         }
+    }
+
+    func testNativeAudioPreparationStartsRemoteIOWhenVoiceProcessingCannotStart() async throws {
+        guard AVAudioApplication.shared.recordPermission == .granted else {
+            throw XCTSkip("Grant microphone access to exercise the RemoteIO fallback.")
+        }
+        let device = VoiceAudioDevice { unit, subtype in
+            if subtype == kAudioUnitSubType_VoiceProcessingIO {
+                return OSStatus(AVAudioSession.ErrorCode.unspecified.rawValue)
+            }
+            return AudioOutputUnitStart(unit)
+        }
+        let transport = NativeWebRTCTransport(audioDevice: device)
+        defer { transport.close() }
+        var preparedUnit: String?
+        transport.startupTrace = { stage, detail in
+            if stage == "audio_prepared" { preparedUnit = detail.detail }
+        }
+
+        try await transport.prepareAudio()
+        XCTAssertEqual(preparedUnit, "RemoteIO")
+        XCTAssertTrue(device.isRecordingInitialized)
     }
 
     func testBotConnectChecksEchoedIdentityWithoutUpdatingOrLoggingThePrompt() async throws {
@@ -50,10 +82,7 @@ final class LiveVoiceNativeTests: XCTestCase {
                 makeTransport: { peer },
                 requestRecordPermission: { true }
             )
-            defer {
-                session.dispose()
-                transportSession.invalidateAndCancel()
-            }
+            defer { session.dispose() }
             var diagnostics: [[String: Any]] = []
             StubBackendURLProtocol.handler = { request in
                 switch request.url?.path {
@@ -108,6 +137,116 @@ final class LiveVoiceNativeTests: XCTestCase {
         }
     }
 
+    func testServerBotContextConnectsWhileSnapshotIsPendingAndReplaysFromItsCursor() async throws {
+        let settingsRequested = expectation(description: "Settings start before audio preparation completes")
+        let snapshotRequested = expectation(description: "The transcript request starts before SDP")
+        let replayStarted = expectation(description: "Replay resumes at the snapshot checkpoint")
+        let (audioGate, releaseAudio) = AsyncStream<Void>.makeStream()
+        let (snapshotGate, releaseSnapshot) = AsyncStream<Void>.makeStream()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [VoiceStartupURLProtocol.self]
+        let transportSession = URLSession(configuration: configuration)
+        let client = APIClient(baseURL: "https://voice.invalid", token: "fixture", session: transportSession)
+        let peer = StubVoicePeerTransport()
+        peer.audioPreparation = { [weak peer] in
+            peer?.startupTrace?("audio_preparation_started", LiveVoiceTraceDetail())
+            for await _ in audioGate {}
+            peer?.startupTrace?("audio_prepared", LiveVoiceTraceDetail())
+        }
+        let voice = LiveVoiceSession(
+            client: client, sessionID: "fast-bot", botName: "Prime",
+            makeTransport: { peer }, requestRecordPermission: { true }
+        )
+        defer {
+            releaseAudio.finish()
+            releaseSnapshot.finish()
+            voice.dispose()
+        }
+        var replayAfter: String?
+        var snapshotReads = 0
+        var diagnostics: [[String: Any]] = []
+        StubBackendURLProtocol.handler = { request in
+            switch request.url?.path {
+            case "/v1/settings/voice":
+                settingsRequested.fulfill()
+                return (200, Data(#"""
+                {"agent":"openai","provider":"openai","voice":"cove","voices":["cove"],"server_bot_context":true,
+                 "providers":[{"id":"openai","label":"OpenAI","available":true}]}
+                """#.utf8))
+            case "/v1/sessions/fast-bot/messages":
+                snapshotReads += 1
+                if snapshotReads == 1 {
+                    snapshotRequested.fulfill()
+                    for await _ in snapshotGate {}
+                }
+                return (200, Data(#"""
+                {"session":{"id":"fast-bot","title":"Prime","slug":"prime","runtime":"acp","status":"idle",
+                 "source_type":"bot","created_at":"2026-11-09T08:00:00Z","updated_at":"2026-11-09T09:00:00Z"},
+                 "messages":[],"events":[],"latest_event_seq":40}
+                """#.utf8))
+            case "/v1/voice/connect":
+                let body = try XCTUnwrap(JSONSerialization.jsonObject(with: request.bodyData()) as? [String: String])
+                XCTAssertEqual(body["session_id"], "fast-bot")
+                XCTAssertEqual(body["context"], "")
+                return (201, Data(#"{"provider":"openai","sdp":"v=0\r\nanswer"}"#.utf8))
+            case "/v1/sessions/fast-bot/events":
+                if replayAfter == nil {
+                    replayAfter = request.url?.query
+                    replayStarted.fulfill()
+                }
+                try await Task.sleep(for: .seconds(30))
+                return (200, Data())
+            case "/v1/sessions/fast-bot/voice/diagnostics":
+                let records = try XCTUnwrap(JSONSerialization.jsonObject(with: request.bodyData()) as? [[String: Any]])
+                diagnostics.append(contentsOf: records)
+                return (204, Data())
+            default:
+                return (204, Data())
+            }
+        }
+
+        voice.start()
+        await fulfillment(of: [settingsRequested, snapshotRequested], timeout: 3)
+        XCTAssertTrue(peer.createOfferCalls.isEmpty)
+        releaseAudio.finish()
+        try await waitUntil { voice.phase == .listening }
+        XCTAssertNil(voice.initialHistory)
+        XCTAssertNil(replayAfter)
+        releaseSnapshot.finish()
+        await fulfillment(of: [replayStarted], timeout: 3)
+        XCTAssertEqual(replayAfter, "after_seq=40")
+        XCTAssertEqual(voice.initialHistory?.session.id, "fast-bot")
+
+        try await waitUntil { diagnostics.contains { $0["stage"] as? String == "provider_ready" } }
+        for stage in ["audio_prepared", "sdp_post_started", "sdp_response", "first_outbound_rtp", "provider_ready"] {
+            XCTAssertNotNil(diagnostics.first { $0["stage"] as? String == stage }?["elapsed_ms"])
+        }
+        XCTAssertEqual(diagnostics.first { $0["stage"] as? String == "server_voice_upstream" }?["detail"] as? String, "81.5 ms")
+        XCTAssertEqual(diagnostics.first { $0["stage"] as? String == "startup_instructions_identity" }?["detail"] as? String,
+                       "session.started missing")
+        XCTAssertFalse(diagnostics.contains { $0["stage"] as? String == "server_sensitive" })
+    }
+
+    func testEarlyOfferRequiresAUsableBundledAudioCandidate() {
+        let base = "v=0\r\na=group:BUNDLE 0 1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=mid:0\r\n"
+        for address in ["10.0.0.2", "2001:db8::2", "fd00::2"] {
+            XCTAssertTrue(NativeWebRTCTransport.hasViableBundledAudioCandidate(
+                base + "a=candidate:1 1 UDP 123 \(address) 4321 typ host\r\n"
+            ))
+        }
+        XCTAssertTrue(NativeWebRTCTransport.hasViableBundledAudioCandidate(
+            base + "a=candidate:1 1 udp 123 198.51.100.4 4321 typ srflx\r\n"
+        ))
+        for address in ["127.0.0.1", "169.254.1.1", "0.0.0.0", "fe80::1", "::1", "hidden.local"] {
+            XCTAssertFalse(NativeWebRTCTransport.hasViableBundledAudioCandidate(
+                base + "a=candidate:1 1 UDP 123 \(address) 4321 typ host\r\n"
+            ))
+        }
+        XCTAssertFalse(NativeWebRTCTransport.hasViableBundledAudioCandidate(
+            base + "m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=candidate:1 1 UDP 123 10.0.0.2 4321 typ host\r\n"
+        ))
+    }
+
     func testMicrophoneLevelIsSeparateFromPlaybackAndClearsOnFailure() async throws {
         let fixture = try await connectedVoice { _ in (204, Data()) }
         defer { fixture.dispose() }
@@ -150,10 +289,7 @@ final class LiveVoiceNativeTests: XCTestCase {
             makeTransport: { peer },
             requestRecordPermission: { true }
         )
-        defer {
-            session.dispose()
-            transportSession.invalidateAndCancel()
-        }
+        defer { session.dispose() }
         var paths: [String] = []
         var selectedProvider = "claude"
         var desktopAvailable = false
@@ -392,7 +528,6 @@ final class LiveVoiceNativeTests: XCTestCase {
         await fulfillment(of: [saved, recovered], timeout: 3)
         XCTAssertEqual(writes, 2)
         XCTAssertTrue(fixture.session.error.isEmpty)
-        fixture.transportSession.invalidateAndCancel()
     }
 
     func testSettingsFailureSurvivesOrdinaryTransportState() async throws {
@@ -401,10 +536,7 @@ final class LiveVoiceNativeTests: XCTestCase {
         let transportSession = URLSession(configuration: configuration)
         let client = APIClient(baseURL: "https://voice.invalid", token: "fixture", session: transportSession)
         let session = LiveVoiceSession(client: client, sessionID: UUID().uuidString, makeTransport: { StubVoicePeerTransport() })
-        defer {
-            session.dispose()
-            transportSession.invalidateAndCancel()
-        }
+        defer { session.dispose() }
         StubBackendURLProtocol.handler = { _ in
             (503, Data("{\"error\":\"Voices unavailable\"}".utf8))
         }
@@ -536,7 +668,6 @@ final class LiveVoiceNativeTests: XCTestCase {
         defer {
             session.dispose()
             fallback.dispose()
-            transportSession.invalidateAndCancel()
         }
         StubBackendURLProtocol.handler = { request in
             if request.url?.path == "/v1/settings/voice" {
@@ -619,11 +750,9 @@ final class LiveVoiceNativeTests: XCTestCase {
         let session: LiveVoiceSession
         let peer: StubVoicePeerTransport
         let outbox: LiveVoiceTranscriptOutbox
-        let transportSession: URLSession
 
         @MainActor func dispose() {
             session.dispose()
-            transportSession.invalidateAndCancel()
         }
     }
 
@@ -672,8 +801,7 @@ final class LiveVoiceNativeTests: XCTestCase {
         return ConnectedFixture(
             session: session,
             peer: peer,
-            outbox: LiveVoiceTranscriptOutbox.shared(client: client, sessionID: sessionID),
-            transportSession: transportSession
+            outbox: LiveVoiceTranscriptOutbox.shared(client: client, sessionID: sessionID)
         )
     }
 

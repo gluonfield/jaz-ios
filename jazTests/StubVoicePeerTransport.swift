@@ -10,6 +10,7 @@ final class StubVoicePeerTransport: LiveVoicePeerTransport {
     var onConnectionFailed: ((String) -> Void)?
     var onLevels: ((_ level: Double, _ microphone: Double) -> Void)?
     var onMicrophoneStarted: (() -> Void)?
+    var startupTrace: LiveVoiceTrace?
 
     var isDataChannelOpen = false
     var offerError: Error?
@@ -26,7 +27,11 @@ final class StubVoicePeerTransport: LiveVoicePeerTransport {
     private(set) var speakerMuted = false
     private(set) var closed = false
 
-    func prepareAudio() throws {}
+    var audioPreparation: (() async throws -> Void)?
+
+    func prepareAudio() async throws {
+        try await audioPreparation?()
+    }
 
     func createOffer(withDataChannel: Bool) async throws -> String {
         createOfferCalls.append(withDataChannel)
@@ -43,6 +48,7 @@ final class StubVoicePeerTransport: LiveVoicePeerTransport {
         }
         isDataChannelOpen = true
         if autoCaptureOnAnswer {
+            startupTrace?("first_outbound_rtp", LiveVoiceTraceDetail())
             onMicrophoneStarted?()
         }
         if autoStartOnAnswer {

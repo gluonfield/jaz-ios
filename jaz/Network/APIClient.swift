@@ -125,13 +125,15 @@ final class APIClient {
         return URLSession(configuration: configuration, delegate: BackendRedirectDelegate.shared, delegateQueue: nil)
     }
 
-    func get<T: Decodable>(_ path: String) async throws -> T {
-        try await request(path, method: "GET", body: Optional<Data>.none)
+    func get<T: Decodable>(_ path: String, onResponse: ((HTTPURLResponse) -> Void)? = nil) async throws -> T {
+        try await request(path, method: "GET", body: Optional<Data>.none, onResponse: onResponse)
     }
 
-    func post<T: Decodable, Body: Encodable>(_ path: String, body: Body?) async throws -> T {
+    func post<T: Decodable, Body: Encodable>(
+        _ path: String, body: Body?, onResponse: ((HTTPURLResponse) -> Void)? = nil
+    ) async throws -> T {
         let data = try body.map { try encoder.encode($0) }
-        return try await request(path, method: "POST", body: data)
+        return try await request(path, method: "POST", body: data, onResponse: onResponse)
     }
 
     func post<T: Decodable>(_ path: String) async throws -> T {
@@ -374,13 +376,16 @@ final class APIClient {
         }
     }
 
-    private func request<T: Decodable>(_ path: String, method: String, body: Data?) async throws -> T {
+    private func request<T: Decodable>(
+        _ path: String, method: String, body: Data?, onResponse: ((HTTPURLResponse) -> Void)? = nil
+    ) async throws -> T {
         var request = try makeRequest(path: path, method: method, body: body)
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         let networkStart = Date()
         let (data, response) = try await session.backendData(for: request)
         let networkMS = apiElapsedMilliseconds(since: networkStart)
         guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
+        onResponse?(http)
         guard (200..<300).contains(http.statusCode) else {
             throw APIError.http(status: http.statusCode, message: errorMessage(from: data, response: http))
         }
