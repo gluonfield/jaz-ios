@@ -11,6 +11,7 @@ final class MessageReactionStore {
     private struct Update {
         var reactions: [MessageReaction]
         var sequence: Int?
+        var version = UUID()
     }
 
     private var updates: [Key: Update] = [:]
@@ -36,14 +37,18 @@ final class MessageReactionStore {
         guard pending[key] == nil else { return }
         let token = UUID()
         pending[key] = token
-        let prior = updates[key]?.sequence
+        let prior = updates[key]?.version
         defer {
             if pending[key] == token { pending[key] = nil }
         }
 
         let response = try await repository.toggleMessageReaction(threadID: threadID, messageID: messageID, emoji: emoji)
-        guard connection.repository === repository, pending[key] == token, updates[key]?.sequence == prior else { return }
+        guard connection.repository === repository, pending[key] == token, updates[key]?.version == prior else { return }
         updates[key] = Update(reactions: response.reactions)
+    }
+
+    func discardUnsequenced(threadID: String) {
+        updates = updates.filter { $0.key.threadID != threadID || $0.value.sequence != nil }
     }
 
     func clear() {

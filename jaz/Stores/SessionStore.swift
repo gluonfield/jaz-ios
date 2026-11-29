@@ -636,11 +636,11 @@ final class SessionStore {
         guard connection.canWriteWorkspace else {
             return ConnectionStore.viewerReadOnlyMessage
         }
-        if let cloudRepo = connection.cloudRepository, !connection.supportsQueueControls, attachments.isEmpty {
+        if let cloudRepo = connection.cloudRepository, !connection.supportsQueueControls, attachments.isEmpty, reply == nil {
             let trimmed = text.trimmed
             guard !trimmed.isEmpty else { return nil }
             do {
-                try await cloudRepo.steerThread(id: sessionID, text: trimmed, mode: .steer, contexts: reply.map { [$0] })
+                try await cloudRepo.steerThread(id: sessionID, text: trimmed, mode: .steer)
                 updateSessionStatus(sessionID: sessionID, status: "running")
                 return nil
             } catch {

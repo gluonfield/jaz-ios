@@ -6,7 +6,7 @@ import os
 protocol CloudWorkspaceRepository: AppLibraryRepository {
     func listSpaces() async throws -> [CloudSpace]
     func createSpace(name: String, visibility: String) async throws -> CloudSpace
-    func steerThread(id: String, text: String, mode: CloudSteerMode, contexts: [MessageReply]?) async throws
+    func steerThread(id: String, text: String, mode: CloudSteerMode) async throws
     func rotateLoopWebhookSecret(id: String) async throws -> CloudLoopWebhookSecret
     func updateResourceTicket(_ ticket: AuthResourceTicket?)
 }
@@ -325,10 +325,10 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         return .queue(response.prompts)
     }
 
-    func steerThread(id: String, text: String, mode: CloudSteerMode, contexts: [MessageReply]? = nil) async throws {
+    func steerThread(id: String, text: String, mode: CloudSteerMode) async throws {
         let _: CloudSteerResponse = try await client.post(
             Self.pathComponentPath(["v1", "threads", id, "steer"]),
-            body: CloudSteerRequest(text: text, mode: mode, clientRequestID: UUID().uuidString, contexts: contexts)
+            body: CloudSteerRequest(text: text, mode: mode, clientRequestID: UUID().uuidString)
         )
         setStatus("running", for: id)
     }
@@ -361,10 +361,10 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
             let task = Task { [weak self] in
                 do {
                     var reply: CloudReplyWindow
-                    if currentlyRunning && turn.uploads == nil && self?.capabilities?.queueMutations != true {
+                    if currentlyRunning && turn.uploads == nil && turn.contexts == nil && self?.capabilities?.queueMutations != true {
                         let response: CloudSteerResponse = try await client.post(
                             Self.pathComponentPath(["v1", "threads", sessionID, "steer"]),
-                            body: CloudSteerRequest(text: messageText, mode: .steer, clientRequestID: requestID, contexts: turn.contexts)
+                            body: CloudSteerRequest(text: messageText, mode: .steer, clientRequestID: requestID)
                         )
                         reply = CloudReplyWindow(turn: response.turn, replayed: response.replayed == true, text: messageText)
                     } else {

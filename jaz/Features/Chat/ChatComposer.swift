@@ -48,9 +48,10 @@ struct ChatComposer: View {
     var horizontalPadding: CGFloat = 12
     var topPadding: CGFloat = 4
     var messaging: ComposerMessaging? = nil
-    var onSend: (String, Bool, [AttachmentUpload]) -> Void
+    var reply: Binding<MessageInteractionState.Draft?> = .constant(nil)
+    var onSend: (String, Bool, [AttachmentUpload], MessageReply?) -> Void
     /// Delivers into the running turn instead of queueing; nil when it can't be steered.
-    var onSendNow: ((String, Bool, [AttachmentUpload]) -> Void)? = nil
+    var onSendNow: ((String, Bool, [AttachmentUpload], MessageReply?) -> Void)? = nil
     var textOnlySteer = false
     var onVoice: (() -> Void)? = nil
     /// Stops the running turn.
@@ -102,6 +103,9 @@ struct ChatComposer: View {
         .onAppear {
             restoreDraft()
         }
+        .onChange(of: reply.wrappedValue?.id) { _, id in
+            if id != nil { focused = true }
+        }
         .onChange(of: planAvailable) { _, available in
             if !available {
                 planRequested = false
@@ -139,6 +143,24 @@ struct ChatComposer: View {
 
     private var composerCard: some View {
         VStack(alignment: .leading, spacing: 6) {
+            if let draft = reply.wrappedValue {
+                HStack(spacing: 4) {
+                    MessageQuoteSnippet(reply: draft.reply)
+                    Spacer(minLength: 0)
+                    Button {
+                        reply.wrappedValue = nil
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(JazTheme.ink2)
+                            .frame(width: 44, height: 40)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Cancel reply")
+                }
+                .padding(.leading, 6)
+            }
             DraftAttachmentTiles(attachments: attachments, uploads: uploads, onRemove: removeAttachment)
                 .padding([.horizontal, .top], 4)
             if planRequested {
@@ -458,7 +480,7 @@ struct ChatComposer: View {
         submit(via: onSend)
     }
 
-    private func submit(via send: (String, Bool, [AttachmentUpload]) -> Void) {
+    private func submit(via send: (String, Bool, [AttachmentUpload], MessageReply?) -> Void) {
         guard !sendDisabled else { return }
         let outgoing = MentionCodec.expandMentions(
             in: text.trimmed,
@@ -469,7 +491,8 @@ struct ChatComposer: View {
         let outgoingAttachments = uploads.take(effectiveDraftKey)
         guard !outgoing.isEmpty || !outgoingAttachments.isEmpty else { return }
         submissions += 1
-        send(outgoing, offersPlan && planRequested, outgoingAttachments)
+        send(outgoing, offersPlan && planRequested, outgoingAttachments, reply.wrappedValue?.reply)
+        reply.wrappedValue = nil
         // Sending hands the screen back to the transcript.
         focused = false
         text = ""

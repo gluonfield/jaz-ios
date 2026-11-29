@@ -21,10 +21,12 @@ struct BotChatLogView: View {
     var loadsHistoryOnScroll = false
     var onBrowseHistory: () -> Void = {}
     var onHistoryWindowChange: (BotChatWindow) -> Void = { _ in }
+    var onReplyJump: (String) -> Void = { _ in }
 
     @Environment(SessionStore.self) private var sessionStore
     @Environment(StreamCoordinator.self) private var streams
     @Environment(BotStore.self) private var bots
+    @Environment(\.messageInteractions) private var messageActions
 
     /// Entries newer than the open chat arrive; the rest are simply there.
     @State private var openedAt = Date.now
@@ -48,7 +50,11 @@ struct BotChatLogView: View {
         )
 
         let opening = opening(hasDetail: detail != nil, hello: hello, log: log)
-        let start = firstShownID.flatMap { id in log.entries.firstIndex { $0.id == id } } ?? max(0, log.entries.count - botChatInitialEntries)
+        let jump = messageActions?.state.jump
+        let jumpIndex = jump.flatMap { target in log.entries.firstIndex { $0.address.matches(target.anchor) } }
+        let currentStart = firstShownID.flatMap { id in log.entries.firstIndex { $0.id == id } }
+            ?? max(0, log.entries.count - botChatInitialEntries)
+        let start = min(currentStart, jumpIndex ?? currentStart)
         let shown = log.entries.dropFirst(start)
         let hiddenCount = start
         let window = BotChatWindow(
@@ -84,6 +90,15 @@ struct BotChatLogView: View {
         .onChange(of: window, initial: true) { _, window in
             firstShownID = window.firstID
             onHistoryWindowChange(window)
+        }
+        .task(id: jumpIndex.map { log.entries[$0].id + (jump?.id.uuidString ?? "") }) {
+            guard let jumpIndex, let jump, let state = messageActions?.state else { return }
+            let id = log.entries[jumpIndex].id
+            firstShownID = shown.first?.id
+            await Task.yield()
+            guard !Task.isCancelled, state.jump == jump else { return }
+            onReplyJump(id)
+            state.finishJump(jump)
         }
         // Mentions and links in every bubble open here: a bot opens its chat.
         .environment(\.transcriptSessionID, bot.id)
@@ -418,6 +433,8 @@ private struct BotChatEntryView: View {
                 attachments: attachments,
                 sessionID: bot.id,
                 look: .sent,
+                address: entry.address,
+                reply: entry.reply,
                 delivery: entry.delivery,
                 onOpenFileReference: onOpenFile,
                 onOpenWebURL: onOpenURL
@@ -493,6 +510,10 @@ private struct BotMessageBubble: View {
                     )
                     .messageBubble(.received)
                     .environment(\.messageText, text)
+                    .messageInteractions(
+                        MessageInteractionTarget(address: entry.address, role: .assistant, text: text),
+                        quote: entry.reply
+                    )
                 }
             }
         }

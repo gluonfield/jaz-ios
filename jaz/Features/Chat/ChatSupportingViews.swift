@@ -419,6 +419,7 @@ struct MessageFocusHighlight: ViewModifier {
                     RoundedRectangle(cornerRadius: JazTheme.radiusCard, style: .continuous)
                         .strokeBorder(JazTheme.primary.opacity(0.55), lineWidth: 1.25)
                         .padding(-7)
+                        .allowsHitTesting(false)
                 }
             }
             .background {

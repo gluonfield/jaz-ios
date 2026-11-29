@@ -18,6 +18,7 @@ struct SelectableText: UIViewRepresentable {
     var alignment: TextAlignment = .leading
 
     @Environment(\.messageText) private var messageText
+    @Environment(\.inlineMessageSelection) private var inlineSelection
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openURL) private var openURL
 
@@ -35,11 +36,13 @@ struct SelectableText: UIViewRepresentable {
         view.textContainer.lineFragmentPadding = 0
         view.linkTextAttributes = [:]
         view.delegate = context.coordinator
+        view.inlineSelection = inlineSelection
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         return view
     }
 
     func updateUIView(_ view: UITextView, context: Context) {
+        (view as? TranscriptTextView)?.inlineSelection = inlineSelection
         let coordinator = context.coordinator
         coordinator.openURL = openURL
         coordinator.messageText = messageText
@@ -145,6 +148,23 @@ struct SelectableText: UIViewRepresentable {
 /// Copies the selection as the text the reader sees: link icons are pictures,
 /// not characters to paste.
 private final class TranscriptTextView: UITextView {
+    var inlineSelection = true {
+        didSet {
+            if oldValue != inlineSelection { updateSelectionGestures() }
+        }
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        updateSelectionGestures()
+    }
+
+    private func updateSelectionGestures() {
+        for gesture in gestureRecognizers ?? [] where gesture is UILongPressGestureRecognizer {
+            gesture.isEnabled = inlineSelection
+        }
+    }
+
     override func copy(_ sender: Any?) {
         let selection = attributedText.attributedSubstring(from: selectedRange)
         UIPasteboard.general.string = SelectableTextRendering.plainText(selection)

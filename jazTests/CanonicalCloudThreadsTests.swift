@@ -122,12 +122,16 @@ final class CanonicalCloudThreadsTests: XCTestCase {
         var mutations: [String] = []
         var steerPending = false
         var failNextQueueRead = false
+        let reply = MessageReply(id: "m3", role: .assistant, text: "The first result")
         let connection = try await connect(#"{"queue_mutations":true,"sse_resume":true}"#) { request in
             switch (request.httpMethod, request.url?.path) {
             case ("POST", "/v1/threads/thread/turns"):
                 let body = try Self.body(request)
                 XCTAssertEqual(body["client_request_id"] as? String, "send-three")
                 XCTAssertEqual(body["text"] as? String, "Third")
+                XCTAssertEqual(body["contexts"] as? [[String: String]], [
+                    ["type": "reply", "id": "m3", "role": "assistant", "text": "The first result"]
+                ])
                 queued.append("three")
                 failNextQueueRead = true
                 return Self.json(#"{"turn":{"id":"three","thread_id":"thread","turn_epoch":0,"status":"queued"},"queued":true,"replayed":false}"#, status: 202)
@@ -173,7 +177,7 @@ final class CanonicalCloudThreadsTests: XCTestCase {
         XCTAssertNil(edit)
         XCTAssertEqual(sessions.queuedMessages(for: "thread").first?.text, "Edited")
         let append = await sessions.queuePrompt(
-            sessionID: "thread", text: "Third", planRequested: false, attachments: [], clientRequestID: "send-three"
+            sessionID: "thread", text: "Third", planRequested: false, attachments: [], clientRequestID: "send-three", reply: reply
         )
         XCTAssertNil(append, "A follow-up read can fail after the write has been accepted")
         XCTAssertEqual(sessions.queuedMessages(for: "thread").map(\.id), ["one", "two", "three"])

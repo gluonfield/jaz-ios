@@ -76,6 +76,7 @@ struct ChatMessage: Codable, Identifiable, Hashable, Sendable {
     var reasoning: String?
     var blocks: [MessageBlock]
     var reactions: [MessageReaction]?
+    var isProvisional = false
     var createdAt: String
 
     enum CodingKeys: String, CodingKey {
@@ -182,6 +183,7 @@ struct Attachment: Codable, Identifiable, Hashable, Sendable {
 
 struct SessionEvent: Codable, Identifiable, Hashable, Sendable {
     var seq: Int? = nil
+    var sourceSeq: Int? = nil
     var sessionID: String
     var type: String
     var content: String? = nil
@@ -193,7 +195,7 @@ struct SessionEvent: Codable, Identifiable, Hashable, Sendable {
     var projectionKey: String? = nil
     var projectionOp: String? = nil
     var roomMessage: RoomMessageEvent? = nil
-    var message: ChatMessage? = nil
+    var projectedMessage: ChatMessage? = nil
     var messageID: String? = nil
     var reactions: [MessageReaction]? = nil
     var botActivity: BotActivityEvent? = nil
@@ -203,6 +205,7 @@ struct SessionEvent: Codable, Identifiable, Hashable, Sendable {
     enum CodingKeys: String, CodingKey {
         case seq
         case sessionID = "session_id"
+        case sourceSeq = "source_seq"
         case type
         case content
         case acp
@@ -212,7 +215,8 @@ struct SessionEvent: Codable, Identifiable, Hashable, Sendable {
         case at
         case projectionKey = "projection_key"
         case projectionOp = "projection_op"
-        case message, reactions
+        case reactions
+        case projectedMessage = "projected_message"
         case messageID = "message_id"
         case roomMessage = "room_message"
         case botActivity = "bot_activity"

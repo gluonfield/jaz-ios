@@ -36,6 +36,7 @@ struct LiveTurnView: View {
                     attachments: live.attachments.map(MessageAttachmentItem.init(live:)),
                     sessionID: live.sessionID,
                     findHighlight: userFindHighlight,
+                    reply: live.reply,
                     delivery: SentMessageDelivery(id: live.sendID, live.delivery),
                     onOpenFileReference: onOpenFileReference,
                     onOpenWebURL: onOpenWebURL
@@ -64,6 +65,7 @@ struct LiveTurnView: View {
                         onOpenWebURL: onOpenWebURL
                     )
                     .environment(\.messageText, live.assistant)
+                    .messageInteractions(MessageInteractionTarget(role: .assistant, text: live.assistant))
                 }
                 ToolDisplayRows(
                     groups: liveToolRows,

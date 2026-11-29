@@ -250,7 +250,7 @@ extension CloudEventMapper {
                     text: text,
                     attachments: nil
                 ),
-                message: message
+                projectedMessage: message
             ))
         }
         normalized.events = projectedEvents

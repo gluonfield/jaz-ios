@@ -317,7 +317,7 @@ private struct FeedThreadRow: View {
                     draftKey: "feed:\(item.id)",
                     horizontalPadding: 0,
                     topPadding: 0,
-                    onSend: onSend
+                    onSend: { text, plan, attachments, _ in onSend(text, plan, attachments) }
                 )
                 .id("feed:\(item.id)")
                 .padding(.top, 2)

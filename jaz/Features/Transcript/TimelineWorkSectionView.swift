@@ -15,11 +15,17 @@ struct WorkSectionView: View {
     var onArtifactPrompt: (String) -> Void = { _ in }
     var itemActions: TimelineItemActions = .none
 
+    @Environment(\.messageInteractions) private var messageActions
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var open = false
 
     private var effectiveOpen: Bool {
-        open || forceOpen
+        open || forceOpen || containsReplyTarget
+    }
+
+    private var containsReplyTarget: Bool {
+        guard let anchor = messageActions?.state.jump?.anchor else { return false }
+        return items.contains { $0.messageAddress.matches(anchor) }
     }
 
     var body: some View {
@@ -77,6 +83,9 @@ struct WorkSectionView: View {
                 .padding(.bottom, 4)
                 .transition(.opacity)
             }
+        }
+        .onChange(of: containsReplyTarget, initial: true) { _, contains in
+            if contains { open = true }
         }
     }
 

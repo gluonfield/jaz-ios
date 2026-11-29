@@ -10,6 +10,7 @@ struct BotChatView: View {
     @Environment(SessionStore.self) private var sessionStore
     @Environment(StreamCoordinator.self) private var streams
     @Environment(NavigationStore.self) private var navigation
+    @Environment(ToastStore.self) private var toasts: ToastStore?
     @Environment(BotDictationStore.self) private var dictation: BotDictationStore?
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
@@ -24,6 +25,7 @@ struct BotChatView: View {
     @State private var nearBottom = true
     @State private var scrollPolicy = TranscriptScrollPolicy()
     @State private var historyWindow = BotChatWindow()
+    @State private var messageActions = MessageInteractionState()
 
     private var bot: Bot? {
         bots.bot(botID)
@@ -45,6 +47,17 @@ struct BotChatView: View {
             }
         }
         .background(JazTheme.bg)
+        .modifier(MessageInteractionHost(
+            threadID: botID, state: messageActions, allowsReplies: bot?.isGroup == false
+        ))
+        .task(id: messageActions.jump?.id) {
+            guard let request = messageActions.jump else { return }
+            scrollPolicy.stopFollowing()
+            if await !sessionStore.findReplyParent(request.anchor, in: botID), !Task.isCancelled {
+                messageActions.jump = nil
+                toasts?.show("Original message unavailable")
+            }
+        }
         .navigationTitle(bot?.name ?? "Bot")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -127,44 +140,51 @@ struct BotChatView: View {
     }
 
     private func transcript(_ bot: Bot) -> some View {
-        ZStack(alignment: .bottom) {
-            GeometryReader { viewport in
-                TranscriptScrollContainer(
-                    position: $scrollPosition,
-                    isNearBottom: $nearBottom,
-                    sizeChangeAnchor: scrollPolicy.sizeChangeAnchor,
-                    leadingContentID: historyWindow.firstID,
-                    onUserInteraction: { scrollPolicy.stopFollowing() },
-                    onUserScrollSettled: { scrollPolicy.userScrollSettled(atBottom: $0) },
-                    onTap: dismissKeyboard
-                ) {
-                    BotChatLogView(
-                        bot: bot,
-                        onOpenURL: open,
-                        onOpenFile: { contentDestination = .file($0) },
-                        onOpenRoutines: { openDetails() },
-                        onStarter: { send(bot, text: $0, attachments: []) },
-                        loadsHistoryOnScroll: !scrollPolicy.isFollowing,
-                        onBrowseHistory: { scrollPolicy.stopFollowing() },
-                        onHistoryWindowChange: { historyWindow = $0 }
-                    )
-                    .padding(.horizontal, 14)
-                    .padding(.top, 12)
-                    .padding(.bottom, 16)
-                    .frame(minHeight: historyWindow.hasEarlier ? viewport.size.height : nil, alignment: .bottom)
+        ScrollViewReader { proxy in
+            ZStack(alignment: .bottom) {
+                GeometryReader { viewport in
+                    TranscriptScrollContainer(
+                        position: $scrollPosition,
+                        isNearBottom: $nearBottom,
+                        sizeChangeAnchor: scrollPolicy.sizeChangeAnchor,
+                        leadingContentID: historyWindow.firstID,
+                        onUserInteraction: { scrollPolicy.stopFollowing() },
+                        onUserScrollSettled: { scrollPolicy.userScrollSettled(atBottom: $0) },
+                        onTap: dismissKeyboard
+                    ) {
+                        BotChatLogView(
+                            bot: bot,
+                            onOpenURL: open,
+                            onOpenFile: { contentDestination = .file($0) },
+                            onOpenRoutines: { openDetails() },
+                            onStarter: { send(bot, text: $0, attachments: []) },
+                            loadsHistoryOnScroll: !scrollPolicy.isFollowing,
+                            onBrowseHistory: { scrollPolicy.stopFollowing() },
+                            onHistoryWindowChange: { historyWindow = $0 },
+                            onReplyJump: { id in
+                                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
+                                    proxy.scrollTo(id, anchor: .center)
+                                }
+                            }
+                        )
+                        .padding(.horizontal, 14)
+                        .padding(.top, 12)
+                        .padding(.bottom, 16)
+                        .frame(minHeight: historyWindow.hasEarlier ? viewport.size.height : nil, alignment: .bottom)
+                    }
                 }
-            }
 
-            if historyWindow.isOpening {
-                ThreadOpeningPlaceholder()
-                    .transition(.threadOpeningPlaceholder)
-            }
+                if historyWindow.isOpening {
+                    ThreadOpeningPlaceholder()
+                        .transition(.threadOpeningPlaceholder)
+                }
 
-            TranscriptScrollToBottomButton(visible: !nearBottom) {
-                scrollPolicy.scrollToBottom(
-                    position: &scrollPosition,
-                    reduceMotion: reduceMotion
-                )
+                TranscriptScrollToBottomButton(visible: !nearBottom) {
+                    scrollPolicy.scrollToBottom(
+                        position: &scrollPosition,
+                        reduceMotion: reduceMotion
+                    )
+                }
             }
         }
     }
@@ -174,7 +194,8 @@ struct BotChatView: View {
     }
 
     private func composer(_ bot: Bot) -> some View {
-        Group {
+        @Bindable var messageActions = messageActions
+        return Group {
             if canWrite, let dictation, dictation.records(inChat: bot.id) {
                 // Start Dictation is recording to this bot; the composer returns with its draft.
                 DictationBar(dictation: dictation) {
@@ -190,8 +211,9 @@ struct BotChatView: View {
                     sessionID: bot.id,
                     fileRoot: nil,
                     messaging: ComposerMessaging(name: bot.name, bots: BotDirectory.mentionCandidates(for: bot, in: bots.bots)),
-                    onSend: { text, _, attachments in
-                        send(bot, text: text, attachments: attachments)
+                    reply: $messageActions.draft,
+                    onSend: { text, _, attachments, reply in
+                        send(bot, text: text, attachments: attachments, reply: reply)
                     },
                     // A bot can be talked to on local servers; a group, which runs no
                     // turns of its own, or a Cloud bot cannot start local voice mode.
@@ -207,7 +229,7 @@ struct BotChatView: View {
         }
     }
 
-    private func send(_ bot: Bot, text: String, attachments: [AttachmentUpload]) {
+    private func send(_ bot: Bot, text: String, attachments: [AttachmentUpload], reply: MessageReply? = nil) {
         guard canWrite else { return }
         let browsing = !scrollPolicy.isFollowing
         scrollPolicy.resumeFollowing()
@@ -215,7 +237,7 @@ struct BotChatView: View {
             Task { await bots.postToGroup(bot.id, text: text, attachments: attachments) }
         } else {
             // A message to a running bot steers its turn.
-            streams.sendMessage(sessionID: bot.id, text: text, planRequested: false, attachments: attachments)
+            streams.sendMessage(sessionID: bot.id, text: text, planRequested: false, attachments: attachments, reply: reply)
         }
         if browsing {
             scrollPolicy.scrollToBottom(

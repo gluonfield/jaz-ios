@@ -42,6 +42,8 @@ struct MessageBubble: View {
                     .compactMap(\.image),
                 sessionID: sessionID,
                 findHighlight: findHighlight,
+                address: message.messageAddress,
+                reply: message.reply,
                 delivery: deliveries[message.seq],
                 onOpenFileReference: onOpenFileReference,
                 onOpenWebURL: onOpenWebURL
@@ -63,23 +65,29 @@ struct MessageBubble: View {
                     onOpenFileReference: onOpenFileReference,
                     onOpenWebURL: onOpenWebURL
                 )
-                if !text.trimmed.isEmpty {
-                    BoundedMarkdownText(
-                        text: text,
-                        findHighlight: bodyFindHighlight,
-                        documentCards: true,
-                        onOpenFileReference: onOpenFileReference,
-                        onOpenWebURL: onOpenWebURL
-                    )
-                    .environment(\.messageText, text)
+                VStack(alignment: .leading, spacing: 8) {
+                    if !text.trimmed.isEmpty {
+                        BoundedMarkdownText(
+                            text: text,
+                            findHighlight: bodyFindHighlight,
+                            documentCards: true,
+                            onOpenFileReference: onOpenFileReference,
+                            onOpenWebURL: onOpenWebURL
+                        )
+                        .environment(\.messageText, text)
+                    }
+                    if !projectedImages.isEmpty {
+                        ProjectedImagesView(
+                            images: projectedImages,
+                            sessionID: sessionID,
+                            alignment: .leading
+                        )
+                    }
                 }
-                if !projectedImages.isEmpty {
-                    ProjectedImagesView(
-                        images: projectedImages,
-                        sessionID: sessionID,
-                        alignment: .leading
-                    )
-                }
+                .messageInteractions(
+                    MessageInteractionTarget(address: message.messageAddress, role: .assistant, text: text),
+                    quote: message.reply
+                )
                 if !citations.isEmpty {
                     ProjectedCitationsView(
                         citations: citations,

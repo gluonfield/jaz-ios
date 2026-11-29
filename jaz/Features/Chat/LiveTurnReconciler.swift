@@ -94,7 +94,10 @@ enum LiveTurnReconciler {
         for send in sends {
             let synthetic: ChatMessage
             if let index = copies[send.sendID] {
-                synthetic = syntheticUserMessage(send, sequence: messages[index].seq)
+                var adopted = syntheticUserMessage(send, sequence: messages[index].seq)
+                adopted.reactions = messages[index].reactions
+                adopted.isProvisional = false
+                synthetic = adopted
                 if synthetic != messages[index] {
                     input.syntheticUserSignatures.append(signature(for: send, sequence: synthetic.seq))
                 }
@@ -143,7 +146,7 @@ enum LiveTurnReconciler {
                 result: nil
             )
         }
-        return ChatMessage(
+        var message = ChatMessage(
             seq: sequence,
             role: "user",
             content: liveTurn.user,
@@ -151,6 +154,8 @@ enum LiveTurnReconciler {
             blocks: (liveTurn.reply.map { [$0.block] } ?? []) + [textBlock] + attachmentBlocks,
             createdAt: ISODate.format(liveTurn.at)
         )
+        message.isProvisional = true
+        return message
     }
 
     private static func signature(for liveTurn: LiveTurn, sequence: Int) -> LiveUserSignature {

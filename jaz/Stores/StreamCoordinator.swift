@@ -122,7 +122,9 @@ final class StreamCoordinator {
             subscribeEvents(for: sessionID, afterSeq: cursor)
             return
         }
-        await sessionStore.loadThread(id: sessionID)
+        if await sessionStore.loadThread(id: sessionID) {
+            messageReactions.discardUnsequenced(threadID: sessionID)
+        }
         let detail = sessionStore.details[sessionID]
         subscribeEvents(for: sessionID, afterSeq: connection.supportsSSECheckpoint ? detail?.replayCursor : detail?.resumeSeq)
     }

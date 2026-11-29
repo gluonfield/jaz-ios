@@ -87,6 +87,8 @@ struct BotChatEntry: Identifiable, Hashable, Sendable {
     var id: String
     var date: Date?
     var content: Content
+    var address = MessageAddress()
+    var reply: MessageReply?
     /// A time mark above the entry: on the first one and after a pause.
     var time: Date?
     /// Consecutive messages from one speaker form a run; a time mark ends it.
@@ -106,9 +108,10 @@ struct BotChatEntry: Identifiable, Hashable, Sendable {
         at date: Date,
         text: String,
         attachments: [MessageAttachmentItem],
-        delivery: SentMessageDelivery?
+        delivery: SentMessageDelivery?,
+        reply: MessageReply? = nil
     ) -> BotChatEntry {
-        BotChatEntry(id: id, date: date, content: .user(text: text, attachments: attachments), localSentAt: date, delivery: delivery)
+        BotChatEntry(id: id, date: date, content: .user(text: text, attachments: attachments), reply: reply, localSentAt: date, delivery: delivery)
     }
 
     var isFromUser: Bool {
@@ -272,6 +275,8 @@ enum BotChatBuilder {
                             .filter { $0.type == "attachment" }
                             .map(MessageAttachmentItem.init(block:))
                     ),
+                    address: message.messageAddress,
+                    reply: message.reply ?? sent?.reply,
                     localSentAt: sent?.localSentAt
                 ))
                 turnActivity = nil
@@ -285,7 +290,10 @@ enum BotChatBuilder {
                         ? .user(text: room.text, attachments: (room.attachments ?? []).map(MessageAttachmentItem.init(attachment:)))
                         : .bot(botID: room.botID, name: room.name, text: room.text)
                     let sent = takenOver[key].flatMap { sentByID[$0] }
-                    entries.append(BotChatEntry(id: sent?.id ?? key, date: date, content: content, localSentAt: sent?.localSentAt))
+                    entries.append(BotChatEntry(
+                        id: sent?.id ?? key, date: date, content: content, address: event.messageAddress,
+                        reply: event.projectedMessage?.reply, localSentAt: sent?.localSentAt
+                    ))
                 } else if let activity = event.botActivity {
                     let shown: BotChatActivity? = switch activity.kind {
                     case .messageSent: .messaged(activity.label)
@@ -352,7 +360,8 @@ enum BotChatBuilder {
                 at: send.at,
                 text: send.user,
                 attachments: attachments,
-                delivery: SentMessageDelivery(id: send.sendID, send.delivery)
+                delivery: SentMessageDelivery(id: send.sendID, send.delivery),
+                reply: send.reply
             ))
         }
         for post in pending {

@@ -36,6 +36,10 @@ struct PendingSteerBubble: View {
                 }
             }
             .messageBubble(.prompt)
+            .messageInteractions(
+                MessageInteractionTarget(role: .user, text: prompt.text),
+                quote: prompt.contexts?.lazy.compactMap(MessageReply.init(context:)).first
+            )
         }
     }
 }

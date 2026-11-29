@@ -69,13 +69,14 @@ func layoutSettles(
 /// The words a window shows, read off its picture: SwiftUI draws its own
 /// text, so no label holds it.
 @MainActor
-func recognizedText(in window: UIWindow) throws -> String {
+func recognizedText(in window: UIWindow, recognitionLanguages: [String]? = nil) throws -> String {
     let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
         window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
     }
     let request = VNRecognizeTextRequest()
     request.recognitionLevel = .accurate
     request.usesLanguageCorrection = false
+    if let recognitionLanguages { request.recognitionLanguages = recognitionLanguages }
     try VNImageRequestHandler(cgImage: try XCTUnwrap(image.cgImage)).perform([request])
     return request.results?.compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n") ?? ""
 }

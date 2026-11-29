@@ -18,6 +18,8 @@ struct EventRow: View {
     var onArtifactPrompt: (String) -> Void = { _ in }
     var errorAction: ErrorNoticeAction? = nil
 
+    @Environment(ConnectionStore.self) private var connection: ConnectionStore?
+
     var body: some View {
         switch item {
         case let .event(event, _):
@@ -101,7 +103,9 @@ struct EventRow: View {
                 alignment: .leading
             )
         } else if event.type == "acp_message", let content = event.content {
+            let address = assistantAddress(event)
             text(content)
+                .messageInteractions(MessageInteractionTarget(address: address, role: .assistant, text: content))
         } else if let acp = event.acp,
                   acp.toolCalls?.isEmpty == false,
                   !SessionEventLogic.isParentChildACPEvent(event, pageSessionID: currentSessionID) {
@@ -122,6 +126,14 @@ struct EventRow: View {
                   acp.id != currentSessionID {
             ChildRunLink(event: event, findHighlight: findHighlight, onOpenSession: onOpenSession)
         }
+    }
+
+    private func assistantAddress(_ event: SessionEvent) -> MessageAddress {
+        var address = event.messageAddress
+        if connection?.isCloud == true {
+            address.reactionID = event.messageID
+        }
+        return address
     }
 
     private func text(_ content: String) -> some View {

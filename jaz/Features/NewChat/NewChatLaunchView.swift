@@ -60,7 +60,7 @@ struct NewChatLaunchView: View {
             ChatComposer(
                 sessionID: Self.placeholderSessionID,
                 running: true,
-                onSend: { _, _, _ in },
+                onSend: { _, _, _, _ in },
                 onVoice: {}
             )
             .allowsHitTesting(false)

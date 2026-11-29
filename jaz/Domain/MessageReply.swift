@@ -5,8 +5,8 @@ nonisolated enum MessageRole: String, Codable, Sendable {
     case assistant
 }
 
-nonisolated struct MessageReply: Codable, Hashable, Sendable {
-    var type = "reply"
+nonisolated struct MessageReply: Encodable, Hashable, Sendable {
+    let type = "reply"
     var id: String
     var role: MessageRole
     var text: String
@@ -55,14 +55,35 @@ extension ChatMessage {
         blocks.lazy.compactMap(MessageReply.init(block:)).first
     }
 
-    nonisolated var replyAnchor: String? {
-        seq > 0 ? "m\(seq)" : nil
+    nonisolated var messageAddress: MessageAddress {
+        guard seq > 0, !isProvisional else { return MessageAddress() }
+        return MessageAddress(replyAnchor: "m\(seq)", reactionID: String(seq), reactions: reactions ?? [])
+    }
+}
+
+nonisolated struct MessageAddress: Hashable, Sendable {
+    var replyAnchor: String?
+    var alternateAnchor: String?
+    var reactionID: String?
+    var reactions: [MessageReaction] = []
+
+    func matches(_ anchor: String?) -> Bool {
+        guard let anchor else { return false }
+        return anchor == replyAnchor || anchor == alternateAnchor
     }
 }
 
 extension SessionEvent {
-    nonisolated var replyAnchor: String? {
-        if let projectionKey, !projectionKey.isEmpty { return "e\(projectionKey)" }
-        return seq.map { "e\(sessionID):\($0)" }
+    nonisolated var messageAddress: MessageAddress {
+        let projectionAnchor = projectionKey?.nilIfEmpty.map { "e\($0)" }
+        let eventAnchor = projectionAnchor ?? seq.map { "e\(sessionID):\($0)" }
+        if let projectedMessage {
+            var address = projectedMessage.messageAddress
+            address.alternateAnchor = eventAnchor
+            return address
+        }
+        let sourceAnchor = sourceSeq.map { "e\(sessionID):\($0)" }
+        let anchor = projectionAnchor ?? sourceAnchor ?? eventAnchor
+        return MessageAddress(replyAnchor: anchor, alternateAnchor: eventAnchor, reactionID: messageID ?? anchor, reactions: reactions ?? [])
     }
 }

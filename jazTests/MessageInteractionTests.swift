@@ -1,0 +1,327 @@
+import SwiftUI
+import UIKit
+import XCTest
+@testable import jaz
+
+@MainActor
+final class MessageInteractionTests: XCTestCase {
+    private let at = "2026-11-29T06:00:00Z"
+    private var transport: URLSession!
+    private var defaults: UserDefaults!
+    private var suite: String!
+
+    override func setUp() async throws {
+        suite = "MessageInteractionTests.\(UUID().uuidString)"
+        defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [CloudParityURLProtocol.self]
+        transport = URLSession(configuration: configuration)
+    }
+
+    override func tearDown() async throws {
+        transport.invalidateAndCancel()
+        CloudParityURLProtocol.handler = nil
+        defaults.removePersistentDomain(forName: suite)
+    }
+
+    func testLocalThreadReplySurvivesAdmissionAndHistoryReload() async throws {
+        try await verifyReply(cloud: false, bot: false)
+    }
+
+    func testLocalBotReplyToAnEventSurvivesAdmissionAndHistoryReload() async throws {
+        try await verifyReply(cloud: false, bot: true)
+    }
+
+    func testCloudThreadReplySurvivesAdmissionAndHistoryReload() async throws {
+        try await verifyReply(cloud: true, bot: false)
+    }
+
+    func testCloudBotReplySurvivesAdmissionAndHistoryReload() async throws {
+        try await verifyReply(cloud: true, bot: true)
+    }
+
+    private func verifyReply(cloud: Bool, bot: Bool) async throws {
+        let threadPath = cloud ? "/v1/threads/thread" : "/v1/sessions/thread"
+        let sendPath = threadPath + (cloud ? "/turns" : "/messages:stream")
+        let parentID = bot && !cloud ? "ethread:3" : "m3"
+        let parentText = "The motor arrived on Tuesday."
+        let quote = MessageReply(id: parentID, role: .assistant, text: parentText)
+        var accepted = false
+        let connection = try await connect(cloud: cloud) { request in
+            switch (request.httpMethod, request.url?.path) {
+            case ("GET", threadPath + "/messages"):
+                let parent = #"{"seq":3,"role":"assistant","content":"\#(parentText)","created_at":"\#(self.at)"}"#
+                let room = #"{"seq":3,"session_id":"thread","type":"room_message","at":"\#(self.at)","room_message":{"speaker":"bot","name":"Bot","text":"\#(parentText)"}}"#
+                let user = #"{"seq":4,"role":"user","content":"Was it tested?","created_at":"2026-11-29T06:00:05Z","blocks":[{"type":"reply","id":"\#(parentID)","role":"assistant","text":"\#(parentText)"},{"type":"text","text":"Was it tested?"}]}"#
+                let messages = (bot && !cloud ? [] : [parent]) + (accepted ? [user] : [])
+                return self.json(self.history(bot: bot, messages: messages, events: bot && !cloud ? [room] : []))
+            case ("POST", sendPath):
+                let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: request.bodyData()) as? [String: Any])
+                XCTAssertEqual(payload[cloud ? "text" : "message"] as? String, "Was it tested?")
+                XCTAssertEqual(payload["contexts"] as? [[String: String]], [
+                    ["type": "reply", "id": parentID, "role": "assistant", "text": parentText]
+                ])
+                accepted = true
+                if cloud {
+                    return self.json(#"{"turn":{"id":"turn","thread_id":"thread","turn_epoch":1,"status":"completed"},"replayed":true}"#)
+                }
+                return self.sse(#"{"type":"accepted"}"#)
+            case ("GET", "/v1/sessions"):
+                return self.json(#"{"sessions":[]}"#)
+            case ("GET", "/v1/threads"):
+                return self.json(#"{"threads":[]}"#)
+            case ("GET", "/v1/threads/thread/queue"):
+                return self.json(#"{"queue":[]}"#)
+            default:
+                throw URLError(.unsupportedURL)
+            }
+        }
+        defer { connection.signOut() }
+        XCTAssertTrue(connection.supportsMessageReplies)
+        let sessions = SessionStore(connection: connection, cache: InMemoryThreadCache())
+        let streams = StreamCoordinator(connection: connection, sessionStore: sessions, toastStore: ToastStore())
+        defer { streams.clear() }
+
+        let originalLoaded = await sessions.loadThread(id: "thread")
+        XCTAssertTrue(originalLoaded)
+        let parentFound = await sessions.findReplyParent(parentID, in: "thread")
+        XCTAssertTrue(parentFound)
+        let send = try XCTUnwrap(streams.sendMessage(sessionID: "thread", text: "Was it tested?", planRequested: false, reply: quote))
+        XCTAssertEqual(streams.liveTurn(for: "thread")?.reply, quote)
+        await send.value
+        XCTAssertTrue(accepted)
+
+        let detail = try XCTUnwrap(sessions.details["thread"])
+        let stored = try XCTUnwrap(detail.messages.last)
+        XCTAssertEqual(stored.displayText, "Was it tested?")
+        XCTAssertEqual(stored.reply, quote)
+        XCTAssertEqual(stored.messageAddress.replyAnchor, "m4")
+        XCTAssertTrue(streams.sends(for: "thread").isEmpty)
+        if bot {
+            let log = BotChatBuilder.build(messages: detail.messages, events: detail.events)
+            XCTAssertEqual(log.entries.last?.reply, quote)
+            XCTAssertEqual(log.entries.first?.address.replyAnchor, parentID)
+            XCTAssertEqual(log.entries.first?.address.reactionID, cloud ? "3" : "ethread:3")
+        }
+    }
+
+    func testLocalUnsequencedReactionEventUpdatesRoomMessageAndToggleRemovesIt() async throws {
+        try await verifyReaction(cloud: false, room: true)
+    }
+
+    func testCloudCheckpointedReactionEventUpdatesSavedMessageAndToggleRemovesIt() async throws {
+        try await verifyReaction(cloud: true, room: false)
+    }
+
+    func testCloudRoomReactionUsesTheEventID() async throws {
+        try await verifyReaction(cloud: true, room: true)
+    }
+
+    private func verifyReaction(cloud: Bool, room isRoom: Bool) async throws {
+        let threadPath = cloud ? "/v1/threads/thread" : "/v1/sessions/thread"
+        let messageID = isRoom ? (cloud ? "ethread:3" : "ethread:11") : "3"
+        let storedReaction = #"{"emoji":"👍","count":1,"reacted_by_me":false}"#
+        let liveReaction = MessageReaction(emoji: "❤️", count: 2, reactedByMe: true)
+        var postCount = 0
+        let connection = try await connect(cloud: cloud, reactions: true) { request in
+            switch (request.httpMethod, request.url?.path) {
+            case ("POST", "/v1/threads/thread/messages/\(messageID)/reactions"):
+                let body = try XCTUnwrap(JSONSerialization.jsonObject(with: request.bodyData()) as? [String: String])
+                XCTAssertEqual(body, ["emoji": "❤️", "action": "toggle"])
+                postCount += 1
+                return self.json(#"{"message_id":"\#(messageID)","reactions":[]}"#)
+            case ("GET", threadPath + "/messages"):
+                let message = #"{"seq":3,"role":"assistant","content":"Check the link","created_at":"\#(self.at)","reactions":[\#(storedReaction)]}"#
+                let room = #"{"seq":3,"source_seq":\#(cloud ? 3 : 11),"session_id":"thread","type":"room_message","at":"\#(self.at)","room_message":{"speaker":"bot","name":"Bot","text":"Check the link"},"message_id":"\#(messageID)","reactions":[\#(storedReaction)]}"#
+                return self.json(self.history(bot: true, messages: isRoom ? [] : [message], events: isRoom ? [room] : []))
+            case ("GET", threadPath + "/events"):
+                if postCount > 0 { return (200, "text/event-stream", ": connected\n\n") }
+                let sequence = cloud ? #""seq":21,"# : ""
+                let frame = #"{\#(sequence)"session_id":"thread","type":"message_reactions_updated","at":"\#(self.at)","message_id":"\#(messageID)","reactions":[{"emoji":"❤️","count":2,"reacted_by_me":true}]}"#
+                return self.sse(frame, id: cloud ? 21 : nil)
+            case ("GET", threadPath):
+                return self.json("{}")
+            case ("GET", "/v1/sessions"):
+                return self.json(#"{"sessions":[]}"#)
+            case ("GET", "/v1/threads/thread/queue"):
+                return self.json(#"{"queue":[]}"#)
+            default:
+                throw URLError(.unsupportedURL)
+            }
+        }
+        defer { connection.signOut() }
+        XCTAssertTrue(connection.supportsMessageReactions)
+        let sessions = SessionStore(connection: connection, cache: InMemoryThreadCache())
+        let streams = StreamCoordinator(connection: connection, sessionStore: sessions, toastStore: ToastStore())
+        defer { streams.clear() }
+
+        let loaded = await sessions.loadThread(id: "thread")
+        XCTAssertTrue(loaded)
+        let detail = try XCTUnwrap(sessions.details["thread"])
+        let log = BotChatBuilder.build(messages: detail.messages, events: detail.events)
+        let address = try XCTUnwrap(log.entries.first?.address)
+        XCTAssertEqual(address.reactionID, messageID)
+        XCTAssertEqual(address.reactions, [MessageReaction(emoji: "👍", count: 1, reactedByMe: false)])
+
+        func current() -> [MessageReaction] {
+            streams.messageReactions.reactions(threadID: "thread", messageID: messageID, snapshot: address.reactions, through: detail.resumeSeq)
+        }
+        XCTAssertEqual(current(), address.reactions)
+        await streams.openThread("thread")
+        for _ in 0..<100 {
+            if current() == [liveReaction] { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(current(), [liveReaction])
+        XCTAssertTrue(streams.events(for: "thread").isEmpty, "Reaction changes should update pills without becoming transcript rows")
+
+        try await streams.messageReactions.toggle(threadID: "thread", messageID: messageID, emoji: "❤️", connection: connection)
+        XCTAssertEqual(postCount, 1)
+        XCTAssertEqual(current(), [], "An empty response removes the final pill")
+    }
+
+    func testCloudUserSSERefreshDecodesTheReplyAndRevealsAnOlderPage() async throws {
+        var eventDelivered = false
+        let quote = MessageReply(id: "m3", role: .assistant, text: "Older motor report")
+        let connection = try await connect(cloud: true) { request in
+            switch request.url?.path {
+            case "/v1/threads/thread/messages":
+                if request.url?.query?.contains("before_seq=19") == true {
+                    let parent = #"{"seq":3,"role":"assistant","content":"Older motor report","created_at":"\#(self.at)"}"#
+                    return self.json(self.history(bot: false, messages: [parent], events: []))
+                }
+                let reply = #"{"seq":21,"role":"user","content":"What changed?","created_at":"\#(self.at)","blocks":[{"type":"reply","role":"assistant","id":"m3","text":"Older motor report"}]}"#
+                let messages = eventDelivered ? [reply] : []
+                return self.json(self.history(
+                    bot: false, messages: messages, events: [], cursor: eventDelivered ? 21 : 20, earlier: true
+                ))
+            case "/v1/threads/thread/events":
+                eventDelivered = true
+                return self.sse(#"{"seq":21,"session_id":"thread","type":"session","at":"\#(self.at)"}"#, id: 21)
+            default:
+                throw URLError(.unsupportedURL)
+            }
+        }
+        defer { connection.signOut() }
+        let sessions = SessionStore(connection: connection, cache: InMemoryThreadCache())
+        let streams = StreamCoordinator(connection: connection, sessionStore: sessions, toastStore: ToastStore())
+        defer { streams.clear() }
+
+        await streams.openThread("thread")
+        for _ in 0..<100 {
+            if sessions.details["thread"]?.messages.last?.reply == quote { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(sessions.details["thread"]?.messages.last?.reply, quote)
+        let found = await sessions.findReplyParent(quote.id, in: "thread")
+        XCTAssertTrue(found)
+        XCTAssertEqual(sessions.details["thread"]?.messages.map(\.seq), [3, 21])
+        XCTAssertEqual(sessions.details["thread"]?.resumeSeq, 21)
+    }
+
+    func testLiftRendersItsMessageAndActionsOnANarrowPhone() async throws {
+        let words = "The motor arrived on Tuesday."
+        let target = MessageInteractionTarget(
+            address: MessageAddress(replyAnchor: "m3", reactionID: "3"), role: .assistant, text: words
+        )
+        let lift = MessageInteractionState.Lift(
+            target: target, frame: CGRect(x: 14, y: 545, width: 254, height: 60),
+            preview: AnyView(Text(words).messageBubble(.received))
+        )
+        let root = ZStack {
+            JazTheme.bg
+            VStack(spacing: 24) {
+                Text("Monday inspection")
+                Text("Tuesday delivery")
+                Text("Wednesday review")
+            }
+            MessageActionOverlay(lift: lift, reactions: [], canReply: true, dismiss: {}, action: { _ in })
+        }
+        let (window, host) = try showInWindow(root, size: CGSize(width: 320, height: 640))
+        defer { window.isHidden = true }
+        let ready = await layoutSettles(host.view) { host.view.bounds.width > 0 }
+        XCTAssertTrue(ready)
+        let visible = try recognizedText(in: window, recognitionLanguages: ["en-US"])
+        for label in ["Reply", "Copy", "Select Text", "The motor arrived"] {
+            XCTAssertTrue(visible.contains(label), visible)
+        }
+        attachPicture(of: window, named: "Message actions on a narrow phone")
+    }
+
+    func testUnsupportedReactionDoesNotSendARequest() async throws {
+        let connection = try await connect(cloud: true) { request in
+            XCTFail("Reaction should not call \(request.url?.path ?? "the server")")
+            throw URLError(.unsupportedURL)
+        }
+        defer { connection.signOut() }
+        XCTAssertFalse(connection.supportsMessageReactions)
+        try await MessageReactionStore().toggle(threadID: "thread", messageID: "3", emoji: "👍", connection: connection)
+    }
+
+    func testSelectionSheetUsesOneNativeSelectableTextViewForTheWholeMessage() async throws {
+        let text = "First paragraph.\n\nSecond paragraph with emoji 🧑🏽‍🔧."
+        let (window, host) = try showInWindow(MessageSelectionSheet(text: text), size: CGSize(width: 393, height: 852))
+        defer { window.isHidden = true }
+        let ready = await layoutSettles(host.view) {
+            host.view.descendants(of: UITextView.self).contains { $0.text == text }
+        }
+        XCTAssertTrue(ready)
+        let view = try XCTUnwrap(host.view.descendants(of: UITextView.self).first { $0.text == text })
+        XCTAssertTrue(view.isSelectable)
+        XCTAssertFalse(view.isEditable)
+        let range = (text as NSString).range(of: "with emoji 🧑🏽‍🔧")
+        view.selectedRange = range
+        let start = try XCTUnwrap(view.selectedTextRange)
+        XCTAssertEqual(view.text(in: start), "with emoji 🧑🏽‍🔧")
+    }
+
+    private func connect(
+        cloud: Bool,
+        reactions: Bool = false,
+        handler: @escaping @MainActor (URLRequest) throws -> (Int, String, String)
+    ) async throws -> ConnectionStore {
+        CloudParityURLProtocol.handler = { request in
+            switch request.url?.path {
+            case "/.well-known/jaz-server":
+                let mode = cloud ? "cloud" : "local"
+                return self.json(#"{"mode":"\#(mode)","auth":"bearer","capabilities":{"pagination":true,"sse_resume":true,"message_replies":true,"message_reactions":\#(reactions)}}"#)
+            case "/health":
+                return self.json(#"{"ok":true,"auth_required":true,"capabilities":{"message_reactions":\#(reactions)}}"#)
+            case "/v1/auth/check":
+                return self.json(#"{"ok":true,"auth_kind":"bearer"}"#)
+            case "/v1/auth/me":
+                return self.json(#"{"role":"member"}"#)
+            case "/v1/auth/logout":
+                return self.json("{}")
+            default:
+                return try handler(request)
+            }
+        }
+        let connection = ConnectionStore(settings: BackendSettings(defaults: defaults), session: transport)
+        let endpoint = "https://\(UUID().uuidString.lowercased()).interactions.invalid"
+        let error = await connection.connect(rawURL: endpoint, bearerToken: "fixture")
+        XCTAssertNil(error)
+        XCTAssertEqual(connection.isCloud, cloud)
+        return connection
+    }
+
+    private func history(
+        bot: Bool, messages: [String], events: [String], cursor: Int = 20, earlier: Bool = false
+    ) -> String {
+        #"""
+        {"session":{"id":"thread","slug":"thread","status":"idle","runtime":"acp","source_type":"\#(bot ? "bot" : "")",
+        "created_at":"\#(at)","updated_at":"\#(at)"},"messages":[\#(messages.joined(separator: ","))],
+        "events":[\#(events.joined(separator: ","))],"latest_event_seq":\#(cursor),"replay_cursor":\#(cursor),
+        "oldest_seq":\#(earlier ? 19 : 1),"has_earlier":\#(earlier),"history_revision":0}
+        """#
+    }
+
+    private func json(_ body: String) -> (Int, String, String) {
+        (200, "application/json", body)
+    }
+
+    private func sse(_ body: String, id: Int? = nil) -> (Int, String, String) {
+        let prefix = id.map { "id: \($0)\n" } ?? ""
+        return (200, "text/event-stream", prefix + "data: " + body + "\n\n")
+    }
+}

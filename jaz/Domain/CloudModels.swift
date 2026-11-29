@@ -287,11 +287,10 @@ nonisolated struct CloudSteerRequest: Encodable, Sendable {
     var text: String
     var mode: CloudSteerMode
     var clientRequestID: String
-    var contexts: [MessageReply]? = nil
 
     enum CodingKeys: String, CodingKey {
         case text
-        case mode, contexts
+        case mode
         case clientRequestID = "client_request_id"
     }
 }

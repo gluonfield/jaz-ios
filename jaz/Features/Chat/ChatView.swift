@@ -71,6 +71,7 @@ struct ChatView: View {
     @State private var historyPrependAnchor: String?
     @State private var toolArrivals = ToolArrivals()
     @State private var imageRefreshGeneration = 0
+    @State private var messageActions = MessageInteractionState()
     @FocusState private var findFocused: Bool
 
     private var detail: ThreadDetail? {
@@ -134,6 +135,9 @@ struct ChatView: View {
             composerDock
         }
             .background(JazTheme.bg.ignoresSafeArea())
+            .modifier(MessageInteractionHost(
+                threadID: sessionID, state: messageActions, allowsReplies: !isArchived
+            ))
             // No title at the top of the thread page — keep the nav bar chrome
             // (back button + toolbar actions) but show no title text.
             .navigationTitle("")
@@ -221,6 +225,14 @@ struct ChatView: View {
                 voiceMode = true
             }
         }
+        .task(id: messageActions.jump?.id) {
+            guard let request = messageActions.jump else { return }
+            transcriptScrollPolicy.stopFollowing()
+            if await !sessionStore.findReplyParent(request.anchor, in: sessionID), !Task.isCancelled {
+                messageActions.jump = nil
+                toastStore.show("Original message unavailable")
+            }
+        }
         .task(id: timelineTaskKey) {
             await prepareTimelineForCurrentState()
         }
@@ -265,6 +277,7 @@ struct ChatView: View {
     }
 
     private var composerDock: some View {
+        @Bindable var messageActions = messageActions
         let timeline = detail.flatMap { timelineEntryToDisplay(for: timelineRequest(for: $0)) }?.timeline
         let decision = timeline.flatMap { currentPlanDecision(in: $0) }
         let goal = isArchived ? nil : timeline?.activeGoal(recorded: detail?.session.goal)
@@ -351,9 +364,10 @@ struct ChatView: View {
                     running: runPolicy.running,
                     stopping: cancelling,
                     planAvailable: planAvailable,
-                    onSend: { sendComposerMessage($0, $1, $2) },
+                    reply: $messageActions.draft,
+                    onSend: { sendComposerMessage($0, $1, $2, reply: $3) },
                     onSendNow: connection.supportsQueueControls && !steerDisabled
-                        ? { sendComposerMessage($0, $1, $2, now: true) } : nil,
+                        ? { sendComposerMessage($0, $1, $2, now: true, reply: $3) } : nil,
                     textOnlySteer: connection.isCloud,
                     onVoice: voiceAvailable ? { voiceMode = true } : nil,
                     onCancel: {
@@ -397,7 +411,10 @@ struct ChatView: View {
         return planAt >= latestUserAt
     }
 
-    private func sendComposerMessage(_ text: String, _ planRequested: Bool, _ attachments: [AttachmentUpload], now: Bool = false) {
+    private func sendComposerMessage(
+        _ text: String, _ planRequested: Bool, _ attachments: [AttachmentUpload],
+        now: Bool = false, reply: MessageReply? = nil
+    ) {
         guard connection.canWriteWorkspace else { return }
         guard !isArchived else {
             archivedActionError = "Restore this thread before sending a message."
@@ -412,7 +429,8 @@ struct ChatView: View {
                 text: text,
                 planRequested: planRequested,
                 attachments: attachments,
-                now: now
+                now: now,
+                reply: reply
             )
         } else {
             queueError = nil
@@ -425,7 +443,8 @@ struct ChatView: View {
                 sessionID: sessionID,
                 text: text,
                 planRequested: planRequested,
-                attachments: attachments
+                attachments: attachments,
+                reply: reply
             )
             if browsing {
                 transcriptScrollPolicy.scrollToBottom(
@@ -675,9 +694,13 @@ struct ChatView: View {
         let focusedMessageSeq = pendingMessageFocus?.seq ?? highlightedMessageSeq
         let focusVisibleCount = focusedMessageSeq
             .flatMap { entry.visibleHistoryCountToIncludeMessage(seq: $0, grouped: grouped) } ?? 0
+        let replyJump = messageActions.jump
+        let replyLocation = replyJump.flatMap {
+            entry.replyLocation($0.anchor, grouped: grouped, activeTurnID: RunningTurn(turns: timeline.turns, policy: runPolicy)?.id)
+        }
         let effectiveVisibleCount = min(
             historyCount,
-            max(visibleHistoryCount, baselineVisibleHistory, focusVisibleCount)
+            max(visibleHistoryCount, baselineVisibleHistory, focusVisibleCount, replyLocation?.visibleCount ?? 0)
         )
         let historyStart = findActive ? 0 : max(0, historyCount - effectiveVisibleCount)
         let hiddenHistoryCount = historyStart
@@ -801,7 +824,8 @@ struct ChatView: View {
                                     findActive: findActive,
                                     findMatches: findMatchIDs,
                                     activeFindMatch: activeFindMatch,
-                                    itemActions: timelineItemActions
+                                    itemActions: timelineItemActions,
+                                    replySectionLimit: replyLocation?.turnID == turn.id ? replyLocation?.sectionLimit : nil
                                 )
                                 .id(turn.id)
                                 .transition(turnTransition(isOptimistic: optimisticTurnIDs.contains(turn.id)))
@@ -952,6 +976,20 @@ struct ChatView: View {
                 withAnimation(.easeOut(duration: 0.18)) {
                     proxy.scrollTo(id, anchor: .center)
                 }
+            }
+            .task(id: replyLocation.map { $0.itemID + (replyJump?.id.uuidString ?? "") }) {
+                guard let replyLocation, let replyJump else { return }
+                visibleHistoryCount = max(visibleHistoryCount, replyLocation.visibleCount)
+                if let turnID = replyLocation.turnID, let limit = replyLocation.sectionLimit {
+                    turnSectionLimits[turnID] = max(turnSectionLimits[turnID] ?? initialVisibleSectionsPerTurn, limit)
+                }
+                await Task.yield()
+                guard !Task.isCancelled, messageActions.jump == replyJump else { return }
+                transcriptScrollPolicy.stopFollowing()
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
+                    proxy.scrollTo(replyLocation.itemID, anchor: .center)
+                }
+                messageActions.finishJump(replyJump)
             }
             .onChange(of: pendingMessageFocus?.token) { _, _ in
                 focusPendingMessageIfPossible(proxy: proxy, entry: entry, grouped: grouped)
@@ -1200,11 +1238,15 @@ struct ChatView: View {
         findActive: Bool,
         findMatches: Set<String>,
         activeFindMatch: FindMatch?,
-        itemActions: TimelineItemActions
+        itemActions: TimelineItemActions,
+        replySectionLimit: Int? = nil
     ) -> some View {
         let activeMatchID = activeFindMatch?.id
         let allSections = entry.sections(for: turn, active: turn.id == running?.id)
-        let visibleLimit = turnSectionLimit(for: turn, sectionCount: allSections.count, findActive: findActive)
+        let visibleLimit = max(
+            turnSectionLimit(for: turn, sectionCount: allSections.count, findActive: findActive),
+            replySectionLimit ?? 0
+        )
         let hiddenSectionCount = max(0, allSections.count - visibleLimit)
         let sections = Array(allSections.dropFirst(hiddenSectionCount))
         let gaps = TranscriptRhythm.gaps(for: sections)

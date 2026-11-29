@@ -90,6 +90,7 @@ struct LiveTurn: Hashable, Sendable {
     /// Whether `message`, stored after this send began, is its copy.
     func isCopy(_ message: ChatMessage) -> Bool {
         guard message.seq > persistedThroughSequence, message.role == "user" else { return false }
+        if let recordedReply = message.reply, recordedReply != reply { return false }
         switch transcriptMatch {
         case .text:
             return message.content.trimmed == user.trimmed

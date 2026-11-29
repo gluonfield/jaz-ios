@@ -48,6 +48,8 @@ struct UserMessageView: View, Equatable {
     var sessionID: String?
     var findHighlight: TextFindHighlight?
     var look = MessageBubbleLook.prompt
+    var address = MessageAddress()
+    var reply: MessageReply?
     /// Where the message stands on its way to the server; nil once stored.
     var delivery: SentMessageDelivery?
     var onOpenFileReference: (FileReference) -> Void = { _ in }
@@ -62,6 +64,8 @@ struct UserMessageView: View, Equatable {
             lhs.sessionID == rhs.sessionID &&
             lhs.findHighlight == rhs.findHighlight &&
             lhs.look == rhs.look &&
+            lhs.address == rhs.address &&
+            lhs.reply == rhs.reply &&
             lhs.delivery == rhs.delivery
     }
 
@@ -96,6 +100,9 @@ struct UserMessageView: View, Equatable {
                     SentMessageFailure(sendID: delivery.id, reason: reason)
                 }
             }
+            .messageInteractions(
+                MessageInteractionTarget(address: address, role: .user, text: text), quote: reply
+            )
             // The mark sits in the room beside the message, so its coming
             // and going moves nothing.
             .overlay(alignment: .bottomLeading) {
