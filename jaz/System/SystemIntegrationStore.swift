@@ -107,8 +107,9 @@ final class SystemIntegrationStore {
         let status = await center.notificationSettings().authorizationStatus
         guard isCurrent() else { return }
         notificationStatus = status
-        let allowsRemotePush = SystemNotificationSound.isEnabled()
-        if allowsRemotePush && notificationsEnabled && notificationStatus == .notDetermined {
+        // The notification delegate can silence only foreground deliveries.
+        let canUseRemotePush = SystemNotificationDelivery.current == .standard
+        if canUseRemotePush && notificationsEnabled && notificationStatus == .notDetermined {
             do {
                 _ = try await center.requestAuthorization(options: [.alert, .sound, .badge])
                 let updated = await center.notificationSettings().authorizationStatus
@@ -119,17 +120,15 @@ final class SystemIntegrationStore {
                 self.error = error.localizedDescription
             }
         }
+        let isAuthorized = notificationStatus == .authorized || notificationStatus == .provisional
         do {
-            if notificationsEnabled && (notificationStatus == .authorized || notificationStatus == .provisional) {
-                // The notification delegate can suppress sound only in the foreground.
-                if allowsRemotePush {
-                    UIApplication.shared.registerForRemoteNotifications()
-                    if let token = SystemAppDelegate.token {
-                        try await registration.register(token: token, environment: Self.environment)
-                    }
-                }
-            } else {
+            if !notificationsEnabled || (canUseRemotePush && !isAuthorized) {
                 try await registration.unregister()
+            } else if canUseRemotePush {
+                UIApplication.shared.registerForRemoteNotifications()
+                if let token = SystemAppDelegate.token {
+                    try await registration.register(token: token, environment: Self.environment)
+                }
             }
         } catch {
             guard isCurrent() else { return }

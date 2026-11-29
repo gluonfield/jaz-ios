@@ -100,9 +100,9 @@ final class VoiceActivityController {
 
     static func failureAlert(
         message: String,
-        in environment: [String: String] = ProcessInfo.processInfo.environment
+        delivery: SystemNotificationDelivery = .current
     ) -> AlertConfiguration? {
-        guard SystemNotificationSound.isEnabled(in: environment) else { return nil }
+        guard delivery == .standard else { return nil }
         return AlertConfiguration(title: "Talk to Jaz", body: "\(message)", sound: .default)
     }
 

@@ -1,17 +1,23 @@
 import UIKit
 import UserNotifications
 
-enum SystemNotificationSound {
-    static func isEnabled(in environment: [String: String] = ProcessInfo.processInfo.environment) -> Bool {
-        environment["XCTestConfigurationFilePath"] == nil
-            && environment["XCTestSessionIdentifier"] == nil
-            && environment["XCTestBundlePath"] == nil
+enum SystemNotificationDelivery {
+    case standard
+    case xctest
+
+    static let current = detect(in: ProcessInfo.processInfo.environment)
+
+    static func detect(in environment: [String: String]) -> Self {
+        if environment["XCTestConfigurationFilePath"] != nil
+            || environment["XCTestSessionIdentifier"] != nil
+            || environment["XCTestBundlePath"] != nil {
+            return .xctest
+        }
+        return .standard
     }
 
-    static func foregroundPresentationOptions(
-        in environment: [String: String] = ProcessInfo.processInfo.environment
-    ) -> UNNotificationPresentationOptions {
-        isEnabled(in: environment) ? [.banner, .list, .sound] : [.banner, .list]
+    var foregroundPresentationOptions: UNNotificationPresentationOptions {
+        self == .standard ? [.banner, .list, .sound] : [.banner, .list]
     }
 }
 
@@ -92,7 +98,7 @@ final class SystemAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificati
         if sessionID == SystemVisibility.conversationID {
             return []
         }
-        return SystemNotificationSound.foregroundPresentationOptions()
+        return SystemNotificationDelivery.current.foregroundPresentationOptions
     }
 }
 

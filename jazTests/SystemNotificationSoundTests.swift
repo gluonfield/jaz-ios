@@ -10,14 +10,15 @@ final class SystemNotificationSoundTests: XCTestCase {
     }
 
     func testVoiceFailureUsesTheDefaultSoundInProduction() throws {
-        let alert = try XCTUnwrap(VoiceActivityController.failureAlert(message: "Disconnected", in: [:]))
+        let delivery = SystemNotificationDelivery.detect(in: [:])
+        let alert = try XCTUnwrap(VoiceActivityController.failureAlert(message: "Disconnected", delivery: delivery))
         XCTAssertEqual(String(localized: alert.title), "Talk to Jaz")
         XCTAssertEqual(String(localized: alert.body), "Disconnected")
         XCTAssertEqual(alert.sound, .default)
     }
 
     func testForegroundNotificationsAreSilentOnlyUnderXCTest() {
-        XCTAssertEqual(SystemNotificationSound.foregroundPresentationOptions(), [.banner, .list])
-        XCTAssertEqual(SystemNotificationSound.foregroundPresentationOptions(in: [:]), [.banner, .list, .sound])
+        XCTAssertEqual(SystemNotificationDelivery.current.foregroundPresentationOptions, [.banner, .list])
+        XCTAssertEqual(SystemNotificationDelivery.standard.foregroundPresentationOptions, [.banner, .list, .sound])
     }
 }

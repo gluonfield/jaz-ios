@@ -147,15 +147,11 @@ final class SystemIntegrationTests: XCTestCase {
         XCTAssertNil(liveVoice.activeCall)
         XCTAssertNil(navigation.primaryVoice)
 
-        let ended = expectation(description: "Failed Live Activity ends")
-        let watcher = Task {
-            for await state in failedActivity.activityStateUpdates where state == .ended {
-                ended.fulfill()
-                return
-            }
+        let deadline = ContinuousClock.now + .seconds(8)
+        while failedActivity.activityState != .ended && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
         }
-        defer { watcher.cancel() }
-        await fulfillment(of: [ended], timeout: 8)
+        XCTAssertEqual(failedActivity.activityState, .ended)
     }
 
     func testShortcutLeavesAnExistingMicrophoneSessionInPlace() async throws {
@@ -560,6 +556,16 @@ final class SystemIntegrationTests: XCTestCase {
         await system.openPendingAction()
         XCTAssertNil(navigation.route)
         XCTAssertTrue(system.error.contains("different server"))
+    }
+
+    func testXCTestActivationReadsPushStatusWithoutChangingRegistration() async {
+        system.notificationsEnabled = true
+
+        await system.activate()
+
+        XCTAssertTrue(system.serverConfigured)
+        let pushRequests = requests.filter { $0.url?.path == "/v1/mobile/push" }
+        XCTAssertEqual(pushRequests.compactMap(\.httpMethod), ["GET"])
     }
 
     func testConcurrentActivationAndSignOutCleanupAreOrdered() async throws {
