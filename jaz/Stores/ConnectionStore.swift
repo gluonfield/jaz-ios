@@ -42,6 +42,8 @@ final class ConnectionStore {
     var supportsQueueControls: Bool { !isCloud || capabilities?.queueMutations == true }
     var supportsGitChanges: Bool { isCloud && capabilities?.gitDiff == true }
     var supportsGitActions: Bool { !isCloud }
+    var supportsMessageReplies: Bool { !isCloud || capabilities?.messageReplies == true }
+    var supportsMessageReactions: Bool { capabilities?.messageReactions == true }
     var supportsFeed: Bool { !isCloud || capabilities?.feed == true }
     var supportsPluginPages: Bool { !isCloud }
     var supportsPluginViews: Bool { !isCloud }

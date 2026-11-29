@@ -480,14 +480,16 @@ final class SessionStore {
         text: String,
         planRequested: Bool,
         attachments: [AttachmentUpload],
-        clientRequestID: String? = nil
+        clientRequestID: String? = nil,
+        reply: MessageReply? = nil
     ) async -> String? {
         if case let .failed(message) = await appendPrompt(
             sessionID: sessionID,
             text: text,
             planRequested: planRequested,
             attachments: attachments,
-            clientRequestID: clientRequestID
+            clientRequestID: clientRequestID,
+            reply: reply
         ) {
             return message
         }
@@ -568,7 +570,8 @@ final class SessionStore {
         text: String,
         planRequested: Bool,
         attachments: [AttachmentUpload],
-        clientRequestID: String?
+        clientRequestID: String?,
+        reply: MessageReply? = nil
     ) async -> PromptAppend {
         guard connection.canWriteWorkspace else {
             return .failed(ConnectionStore.viewerReadOnlyMessage)
@@ -587,6 +590,7 @@ final class SessionStore {
                       text: trimmed,
                       attachmentIDs: uploaded.map(\.id),
                       planRequested: planRequested,
+                      contexts: reply.map { [$0.queueContext] },
                       clientRequestID: connection.isCloud ? clientRequestID : nil
                   ).normalized
             else { return .skipped }
@@ -626,7 +630,8 @@ final class SessionStore {
         text: String,
         planRequested: Bool,
         attachments: [AttachmentUpload],
-        clientRequestID: String? = nil
+        clientRequestID: String? = nil,
+        reply: MessageReply? = nil
     ) async -> String? {
         guard connection.canWriteWorkspace else {
             return ConnectionStore.viewerReadOnlyMessage
@@ -635,7 +640,7 @@ final class SessionStore {
             let trimmed = text.trimmed
             guard !trimmed.isEmpty else { return nil }
             do {
-                try await cloudRepo.steerThread(id: sessionID, text: trimmed, mode: .steer)
+                try await cloudRepo.steerThread(id: sessionID, text: trimmed, mode: .steer, contexts: reply.map { [$0] })
                 updateSessionStatus(sessionID: sessionID, status: "running")
                 return nil
             } catch {
@@ -648,7 +653,8 @@ final class SessionStore {
             text: text,
             planRequested: planRequested,
             attachments: attachments,
-            clientRequestID: clientRequestID
+            clientRequestID: clientRequestID,
+            reply: reply
         ) {
             return error
         }

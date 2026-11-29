@@ -75,6 +75,7 @@ struct ChatMessage: Codable, Identifiable, Hashable, Sendable {
     var content: String
     var reasoning: String?
     var blocks: [MessageBlock]
+    var reactions: [MessageReaction]?
     var createdAt: String
 
     enum CodingKeys: String, CodingKey {
@@ -82,7 +83,7 @@ struct ChatMessage: Codable, Identifiable, Hashable, Sendable {
         case role
         case content
         case reasoning
-        case blocks
+        case blocks, reactions
         case createdAt = "created_at"
     }
 
@@ -92,8 +93,10 @@ struct ChatMessage: Codable, Identifiable, Hashable, Sendable {
         content: String,
         reasoning: String? = nil,
         blocks: [MessageBlock] = [],
-        createdAt: String
+        createdAt: String,
+        reactions: [MessageReaction]? = nil
     ) {
+        self.reactions = reactions
         self.seq = seq
         self.role = role
         self.content = content
@@ -110,6 +113,7 @@ struct ChatMessage: Codable, Identifiable, Hashable, Sendable {
         reasoning = try container.decodeIfPresent(String.self, forKey: .reasoning)
         blocks = try container.decodeIfPresent([MessageBlock].self, forKey: .blocks) ?? []
         createdAt = try container.decode(String.self, forKey: .createdAt)
+        reactions = try container.decodeIfPresent([MessageReaction].self, forKey: .reactions)
     }
 
     var id: Int { seq }
@@ -128,9 +132,10 @@ struct MessageBlock: Codable, Identifiable, Hashable, Sendable {
     var result: String?
     var image: ProjectedImage? = nil
     var citations: [ProjectedCitation]? = nil
+    var role: String? = nil
 
     enum CodingKeys: String, CodingKey {
-        case type
+        case type, role
         case text
         case id
         case name
@@ -188,6 +193,9 @@ struct SessionEvent: Codable, Identifiable, Hashable, Sendable {
     var projectionKey: String? = nil
     var projectionOp: String? = nil
     var roomMessage: RoomMessageEvent? = nil
+    var message: ChatMessage? = nil
+    var messageID: String? = nil
+    var reactions: [MessageReaction]? = nil
     var botActivity: BotActivityEvent? = nil
     var loopCreated: LoopCreatedEvent? = nil
     var goal: ThreadGoal? = nil
@@ -204,6 +212,8 @@ struct SessionEvent: Codable, Identifiable, Hashable, Sendable {
         case at
         case projectionKey = "projection_key"
         case projectionOp = "projection_op"
+        case message, reactions
+        case messageID = "message_id"
         case roomMessage = "room_message"
         case botActivity = "bot_activity"
         case loopCreated = "loop_created"
@@ -790,9 +800,10 @@ struct SendMessageRequest: Encodable, Sendable {
     /// message, so sending it again after a lost answer stores it once.
     /// Jaz Cloud does; a local server is not sent it.
     var clientRequestID: String? = nil
+    var contexts: [MessageReply]? = nil
 
     enum CodingKeys: String, CodingKey {
-        case message
+        case message, contexts
         case attachmentIDs = "attachment_ids"
         case planRequested = "plan_requested"
         case voice

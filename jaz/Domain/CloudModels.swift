@@ -238,11 +238,12 @@ nonisolated struct CloudCreateTurnRequest: Encodable, Sendable {
     var text: String
     var clientRequestID: String
     var uploads: [CloudTurnUploadInput]? = nil
+    var contexts: [MessageReply]? = nil
 
     enum CodingKeys: String, CodingKey {
         case text
         case clientRequestID = "client_request_id"
-        case uploads
+        case uploads, contexts
     }
 }
 
@@ -268,12 +269,13 @@ nonisolated struct CloudThreadQueue: Decodable, Sendable {
         struct Message: Decodable, Sendable {
             var text: String?
             var attachments: [Attachment]?
+            var contexts: [JSONValue]?
         }
 
         var prompt: QueuedMessage? {
             QueuedMessage(
                 id: id, text: message.text ?? "", attachmentIDs: message.attachments?.map(\.id),
-                clientRequestID: clientRequestID
+                contexts: message.contexts, clientRequestID: clientRequestID
             ).normalized
         }
     }
@@ -285,10 +287,11 @@ nonisolated struct CloudSteerRequest: Encodable, Sendable {
     var text: String
     var mode: CloudSteerMode
     var clientRequestID: String
+    var contexts: [MessageReply]? = nil
 
     enum CodingKeys: String, CodingKey {
         case text
-        case mode
+        case mode, contexts
         case clientRequestID = "client_request_id"
     }
 }

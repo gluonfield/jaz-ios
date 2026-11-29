@@ -163,6 +163,7 @@ enum QueueMutationRequest: Encodable, Sendable {
                 }
                 return entry.text == message.text &&
                     entry.attachmentIDs == message.attachmentIDs &&
+                    entry.contexts == message.contexts &&
                     (entry.planRequested ?? false) == (message.planRequested ?? false)
             }
         case let .delete(id), let .steer(id):
@@ -457,6 +458,8 @@ struct HealthResponse: Decodable, Sendable {
         var environments: Bool?
         var memory: Bool?
         var feed: Bool?
+        var messageReplies: Bool?
+        var messageReactions: Bool?
 
         enum CodingKeys: String, CodingKey {
             case sessionFileRead = "session_file_read"
@@ -472,6 +475,8 @@ struct HealthResponse: Decodable, Sendable {
             case createWithInitialMessage = "create_with_initial_message"
             case queueMutations = "queue_mutations"
             case gitDiff = "git_diff"
+            case messageReplies = "message_replies"
+            case messageReactions = "message_reactions"
         }
     }
 }

@@ -6,7 +6,7 @@ import os
 protocol CloudWorkspaceRepository: AppLibraryRepository {
     func listSpaces() async throws -> [CloudSpace]
     func createSpace(name: String, visibility: String) async throws -> CloudSpace
-    func steerThread(id: String, text: String, mode: CloudSteerMode) async throws
+    func steerThread(id: String, text: String, mode: CloudSteerMode, contexts: [MessageReply]?) async throws
     func rotateLoopWebhookSecret(id: String) async throws -> CloudLoopWebhookSecret
     func updateResourceTicket(_ ticket: AuthResourceTicket?)
 }
@@ -302,7 +302,8 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         if case let .append(message) = mutation {
             let request = turnRequest(
                 text: message.text, attachmentIDs: message.attachmentIDs,
-                sessionID: sessionID, requestID: message.clientRequestID ?? UUID().uuidString
+                sessionID: sessionID, requestID: message.clientRequestID ?? UUID().uuidString,
+                contexts: message.contexts?.compactMap(MessageReply.init(context:))
             )
             let admission: CloudCreateTurnResponse = try await client.post(Self.threadPath(sessionID, "turns"), body: request)
             var waiting = message
@@ -324,12 +325,16 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         return .queue(response.prompts)
     }
 
-    func steerThread(id: String, text: String, mode: CloudSteerMode) async throws {
+    func steerThread(id: String, text: String, mode: CloudSteerMode, contexts: [MessageReply]? = nil) async throws {
         let _: CloudSteerResponse = try await client.post(
             Self.pathComponentPath(["v1", "threads", id, "steer"]),
-            body: CloudSteerRequest(text: text, mode: mode, clientRequestID: UUID().uuidString)
+            body: CloudSteerRequest(text: text, mode: mode, clientRequestID: UUID().uuidString, contexts: contexts)
         )
         setStatus("running", for: id)
+    }
+
+    func toggleMessageReaction(threadID: String, messageID: String, emoji: String) async throws -> MessageReactionsUpdate {
+        try await client.toggleMessageReaction(threadID: threadID, messageID: messageID, emoji: emoji)
     }
 
     func sendBackgroundMessage(sessionID: String, text: String) async throws {
@@ -346,7 +351,10 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
             (state.serverHeadByThread[sessionID] ?? 0, state.statusByThread[sessionID] == "running")
         }
         let requestID = request.clientRequestID ?? UUID().uuidString
-        let turn = turnRequest(text: request.message, attachmentIDs: request.attachmentIDs, sessionID: sessionID, requestID: requestID)
+        let turn = turnRequest(
+            text: request.message, attachmentIDs: request.attachmentIDs,
+            sessionID: sessionID, requestID: requestID, contexts: request.contexts
+        )
         let messageText = turn.text
         let client = self.client
         return AsyncThrowingStream { continuation in
@@ -356,7 +364,7 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
                     if currentlyRunning && turn.uploads == nil && self?.capabilities?.queueMutations != true {
                         let response: CloudSteerResponse = try await client.post(
                             Self.pathComponentPath(["v1", "threads", sessionID, "steer"]),
-                            body: CloudSteerRequest(text: messageText, mode: .steer, clientRequestID: requestID)
+                            body: CloudSteerRequest(text: messageText, mode: .steer, clientRequestID: requestID, contexts: turn.contexts)
                         )
                         reply = CloudReplyWindow(turn: response.turn, replayed: response.replayed == true, text: messageText)
                     } else {
@@ -877,7 +885,9 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         "\(sessionID)|\(attachmentID)"
     }
 
-    private func turnRequest(text: String, attachmentIDs: [String]?, sessionID: String, requestID: String) -> CloudCreateTurnRequest {
+    private func turnRequest(
+        text: String, attachmentIDs: [String]?, sessionID: String, requestID: String, contexts: [MessageReply]?
+    ) -> CloudCreateTurnRequest {
         let uploads = (attachmentIDs ?? []).map(\.trimmed).filter { !$0.isEmpty }.map { id in
             let path = attachmentRelpath(for: sessionID, attachmentID: id)
             return CloudTurnUploadInput(id: id, path: path, name: path?.split(separator: "/").last.map(String.init))
@@ -885,7 +895,8 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         return CloudCreateTurnRequest(
             text: effectivePromptText(text, attachmentIDs: attachmentIDs, sessionID: sessionID),
             clientRequestID: requestID,
-            uploads: uploads.isEmpty ? nil : uploads
+            uploads: uploads.isEmpty ? nil : uploads,
+            contexts: contexts
         )
     }
 

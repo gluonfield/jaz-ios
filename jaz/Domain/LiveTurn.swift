@@ -29,6 +29,7 @@ struct LiveTurn: Hashable, Sendable {
 
     var sessionID: String
     var user: String
+    var reply: MessageReply? = nil
     /// Highest persisted message sequence visible when this send began. Only
     /// later messages can represent this optimistic user turn.
     var persistedThroughSequence: Int = 0

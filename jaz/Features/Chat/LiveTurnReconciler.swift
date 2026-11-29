@@ -12,6 +12,7 @@ nonisolated struct LiveUserSignature: Equatable, Sendable {
 
     var sequence: Int
     var text: String
+    var reply: MessageReply?
     var createdAt: String
     var attachments: [Attachment]
 }
@@ -147,7 +148,7 @@ enum LiveTurnReconciler {
             role: "user",
             content: liveTurn.user,
             reasoning: nil,
-            blocks: [textBlock] + attachmentBlocks,
+            blocks: (liveTurn.reply.map { [$0.block] } ?? []) + [textBlock] + attachmentBlocks,
             createdAt: ISODate.format(liveTurn.at)
         )
     }
@@ -156,6 +157,7 @@ enum LiveTurnReconciler {
         LiveUserSignature(
             sequence: sequence,
             text: liveTurn.user,
+            reply: liveTurn.reply,
             createdAt: ISODate.format(liveTurn.at),
             attachments: liveTurn.attachments.map {
                 LiveUserSignature.Attachment(

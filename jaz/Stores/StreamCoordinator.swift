@@ -34,6 +34,7 @@ final class StreamCoordinator {
     private let connection: ConnectionStore
     private let sessionStore: SessionStore
     private let toastStore: ToastStore
+    let messageReactions = MessageReactionStore()
 
     private struct ActiveSend {
         let id: UUID
@@ -195,7 +196,8 @@ final class StreamCoordinator {
         text: String,
         planRequested: Bool,
         attachments: [AttachmentUpload] = [],
-        voice: Bool = false
+        voice: Bool = false,
+        reply: MessageReply? = nil
     ) -> Task<Void, Never>? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard connection.canWriteWorkspace,
@@ -208,6 +210,7 @@ final class StreamCoordinator {
         let turn = track(
             sessionID: sessionID,
             user: trimmed,
+            reply: reply,
             payload: SendPayload(attachments: attachments, planRequested: planRequested, voice: voice, route: .stream)
         )
         return stream(turn, repository: repository)
@@ -223,7 +226,8 @@ final class StreamCoordinator {
         text: String,
         planRequested: Bool,
         attachments: [AttachmentUpload],
-        now: Bool = false
+        now: Bool = false,
+        reply: MessageReply? = nil
     ) -> Task<String?, Never> {
         let trimmed = text.trimmed
         guard connection.canWriteWorkspace else {
@@ -235,6 +239,7 @@ final class StreamCoordinator {
         let turn = track(
             sessionID: sessionID,
             user: trimmed,
+            reply: reply,
             payload: SendPayload(attachments: attachments, planRequested: planRequested, voice: false, route: .queue(now: now)),
             isShown: false
         )
@@ -302,7 +307,7 @@ final class StreamCoordinator {
         defer { reveal.cancel() }
         let deliver = now ? sessionStore.sendPromptNow : sessionStore.queuePrompt
         let requestID = turn.sendID.uuidString
-        let error = await deliver(sessionID, turn.user, payload.planRequested, payload.attachments, requestID)
+        let error = await deliver(sessionID, turn.user, payload.planRequested, payload.attachments, requestID, turn.reply)
         let inQueue = sessionStore.queuedMessages(for: sessionID).contains { $0.clientRequestID == requestID }
         if error == nil, !connection.isCloud || inQueue {
             // The thread's queue shows it from here.
@@ -347,7 +352,7 @@ final class StreamCoordinator {
             try Task.checkCancellation()
             let request = SendMessageRequest(
                 message: turn.user, attachmentIDs: uploaded.map(\.id), planRequested: payload.planRequested,
-                voice: payload.voice, clientRequestID: turn.sendID.uuidString
+                voice: payload.voice, clientRequestID: turn.sendID.uuidString, contexts: turn.reply.map { [$0] }
             )
             events: for try await event in repository.streamMessage(sessionID: sessionID, request: request) {
                 if Task.isCancelled { break }
@@ -466,6 +471,7 @@ final class StreamCoordinator {
         pendingAssistantDeltas = [:]
         pendingReasoningDeltas = [:]
         outbox = SentMessageOutbox()
+        messageReactions.clear()
         liveEvents = [:]
         liveEventActivity = [:]
         liveTurnRevisions = [:]
@@ -508,6 +514,7 @@ final class StreamCoordinator {
     private func track(
         sessionID: String,
         user: String,
+        reply: MessageReply?,
         payload: SendPayload,
         isShown: Bool = true
     ) -> LiveTurn {
@@ -525,6 +532,7 @@ final class StreamCoordinator {
         let turn = LiveTurn(
             sessionID: sessionID,
             user: user,
+            reply: reply,
             persistedThroughSequence: sessionStore.details[sessionID]?.messages.map(\.seq).max() ?? 0,
             attachments: payload.attachments.map {
                 LiveAttachment(id: $0.id, name: $0.name, mimeType: $0.mimeType, size: $0.size, uploading: true)
@@ -590,6 +598,11 @@ final class StreamCoordinator {
     }
 
     private func handleSessionEvent(_ event: SessionEvent, sessionID: String) async {
+        if event.type == "message_reactions_updated" {
+            messageReactions.apply(event, threadID: sessionID)
+            return
+        }
+
         notifySessionEventError(event, sessionID: sessionID)
 
         if event.type == "queue_updated" {

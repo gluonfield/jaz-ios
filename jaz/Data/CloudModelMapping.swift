@@ -249,7 +249,8 @@ extension CloudEventMapper {
                     name: botName,
                     text: text,
                     attachments: nil
-                )
+                ),
+                message: message
             ))
         }
         normalized.events = projectedEvents

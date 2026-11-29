@@ -114,7 +114,7 @@ enum CloudEventMapper {
                     role: "user",
                     content: text,
                     reasoning: nil,
-                    blocks: [block],
+                    blocks: replyBlocks(from: event.payload) + [block],
                     createdAt: event.createdAt
                 ))
 
@@ -392,6 +392,11 @@ enum CloudEventMapper {
 
     private static func deltaText(from payload: JSONValue) -> String {
         stringField("delta", in: payload) ?? stringField("text", in: payload) ?? ""
+    }
+
+    private static func replyBlocks(from payload: JSONValue) -> [MessageBlock] {
+        guard case let .object(fields) = payload, case let .array(contexts) = fields["contexts"] else { return [] }
+        return contexts.compactMap(MessageReply.init(context:)).map(\.block)
     }
 
     private static func userMessageText(from payload: JSONValue) -> String {
