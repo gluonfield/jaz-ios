@@ -162,6 +162,18 @@ final class ConnectionStore {
         }
     }
 
+    /// A server gains abilities when it is updated while the app stays open,
+    /// and a launch that could not reach it has none to go on.
+    func refreshCapabilities() async {
+        await finishSavedConnectionVerification()
+        let operation = operationID
+        guard status == .connected, repository != nil,
+              let latest = await discoveredCapabilities(baseURL, mode: mode),
+              isCurrent(operation), latest != capabilities else { return }
+        capabilities = latest
+        (repository as? CloudSessionRepository)?.updateCapabilities(latest)
+    }
+
     func restoredRepository() async -> (any SessionRepository)? {
         let operation = operationID
         if repository == nil {
@@ -491,7 +503,7 @@ final class ConnectionStore {
         retainTokenOnTransientFailure: Bool,
         operation: UUID
     ) async -> String? {
-        let outcome = await verify(target: target, token: token, mode: mode, fetchCloudCapabilities: false)
+        let outcome = await verify(target: target, token: token, mode: mode, fetchCapabilities: false)
         guard isCurrent(operation) else { return nil }
         switch outcome {
         case let .success(verifiedMode, profile, verifiedCapabilities):
@@ -636,16 +648,22 @@ final class ConnectionStore {
         case failure(String, invalidToken: Bool = false)
     }
 
+    /// A caller that has just read the server's discovery passes its
+    /// capabilities to `activate` and skips reading them again here.
     private func verify(
-        target: String, token: String, mode: ServerMode?, fetchCloudCapabilities: Bool = true
+        target: String, token: String, mode: ServerMode?, fetchCapabilities: Bool = true
     ) async -> VerifyOutcome {
         switch mode {
         case .cloud:
-            return await verifyCloud(target: target, token: token, fetchCapabilities: fetchCloudCapabilities)
+            return await verifyCloud(target: target, token: token, fetchCapabilities: fetchCapabilities)
         case .local:
-            return await verifyLocal(target: target, token: token, fallbackToCloudOn404: false)
+            return await verifyLocal(
+                target: target, token: token, fetchCapabilities: fetchCapabilities, fallbackToCloudOn404: false
+            )
         case nil:
-            return await verifyLocal(target: target, token: token, fallbackToCloudOn404: true)
+            return await verifyLocal(
+                target: target, token: token, fetchCapabilities: fetchCapabilities, fallbackToCloudOn404: true
+            )
         }
     }
 
@@ -657,7 +675,7 @@ final class ConnectionStore {
         do {
             let data = try await client.getData("/v1/auth/me", accept: "application/json")
             let profile = try? JSONDecoder().decode(CloudProfile.self, from: data)
-            let capabilities = fetchCapabilities ? await cloudDiscovery(target) : nil
+            let capabilities = fetchCapabilities ? await discoveredCapabilities(target, mode: .cloud) : nil
             return .success(.cloud, profile: profile, capabilities: capabilities)
         } catch let error as APIError {
             if case let .http(status, _) = error {
@@ -674,11 +692,13 @@ final class ConnectionStore {
         }
     }
 
-    private func cloudDiscovery(_ target: String) async -> HealthResponse.Capabilities? {
+    /// What the server says it can do. Local and Cloud both list it in
+    /// discovery; a Local server's `/health` names only a part of it.
+    private func discoveredCapabilities(_ target: String, mode: ServerMode) async -> HealthResponse.Capabilities? {
         let client = APIClient(baseURL: target, token: "", session: session, timeoutSeconds: 10)
         guard let discovery: ServerDiscovery = try? await client.get("/.well-known/jaz-server"),
               discovery.ok,
-              discovery.mode == .cloud else { return nil }
+              discovery.mode == mode else { return nil }
         return discovery.capabilities
     }
 
@@ -700,44 +720,48 @@ final class ConnectionStore {
         }
     }
 
-    private func verifyLocal(target: String, token: String, fallbackToCloudOn404: Bool) async -> VerifyOutcome {
+    private func verifyLocal(
+        target: String, token: String, fetchCapabilities: Bool, fallbackToCloudOn404: Bool
+    ) async -> VerifyOutcome {
         let probe = RemoteSessionRepository(client: APIClient(
             baseURL: target,
             token: token,
             session: session,
             timeoutSeconds: 10
         ))
-        let healthCapabilities: HealthResponse.Capabilities?
+        // Read beside health, so a launch still waits on one round trip.
+        async let discovered = fetchCapabilities ? discoveredCapabilities(target, mode: .local) : nil
+        let health: HealthResponse
         do {
-            let health = try await probe.health()
+            health = try await probe.health()
             guard health.ok else { return .failure("Server at \(target) is unhealthy") }
-            healthCapabilities = health.capabilities
-            guard health.authRequired != false else {
-                return .success(.local, profile: nil, capabilities: healthCapabilities)
-            }
         } catch let error as APIError {
             if fallbackToCloudOn404, case .http(status: 404, _) = error {
-                return await verifyCloud(target: target, token: token)
+                return await verifyCloud(target: target, token: token, fetchCapabilities: fetchCapabilities)
             }
             // A failed health request says nothing about whether the saved token is valid.
             return .failure(error.localizedDescription)
         } catch {
             return .failure(error.localizedDescription)
         }
-        guard !token.trimmed.isEmpty else {
-            return .failure("Enter the access token for this Jaz server.", invalidToken: true)
-        }
-        do {
-            _ = try await probe.authCheck()
-            return .success(.local, profile: nil, capabilities: healthCapabilities)
-        } catch let error as APIError {
-            if case let .http(status, _) = error, status == 401 || status == 403 {
-                return .failure(error.localizedDescription, invalidToken: true)
+        if health.authRequired != false {
+            guard !token.trimmed.isEmpty else {
+                return .failure("Enter the access token for this Jaz server.", invalidToken: true)
             }
-            return .failure(error.localizedDescription)
-        } catch {
-            return .failure(error.localizedDescription)
+            do {
+                _ = try await probe.authCheck()
+            } catch let error as APIError {
+                if case let .http(status, _) = error, status == 401 || status == 403 {
+                    return .failure(error.localizedDescription, invalidToken: true)
+                }
+                return .failure(error.localizedDescription)
+            } catch {
+                return .failure(error.localizedDescription)
+            }
         }
+        // A server from before discovery only has what its health lists.
+        let capabilities = fetchCapabilities ? await discovered ?? health.capabilities : nil
+        return .success(.local, profile: nil, capabilities: capabilities)
     }
 
     private static func isUserCancellation(_ error: Error) -> Bool {

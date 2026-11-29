@@ -34,6 +34,8 @@ final class BotDictationTests: XCTestCase {
             switch request.url?.path {
             case "/health":
                 return (200, Data(#"{"ok":true,"auth_required":false}"#.utf8))
+            case "/.well-known/jaz-server":
+                return (200, Data(#"{"mode":"local","auth":"none","capabilities":{}}"#.utf8))
             case "/v1/auth/me":
                 return (200, Data(#"{"role":"member"}"#.utf8))
             case "/v1/bots":

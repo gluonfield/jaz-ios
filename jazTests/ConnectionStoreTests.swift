@@ -882,6 +882,10 @@ final class ConnectionStoreTests: XCTestCase {
             if offline {
                 throw URLError(.notConnectedToInternet)
             }
+            if request.url!.path == "/.well-known/jaz-server" {
+                XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"), "Discovery is read without the credential")
+                throw URLError(.unsupportedURL)
+            }
             XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer saved-token")
             return self.localVerifiedReply(request)
         }

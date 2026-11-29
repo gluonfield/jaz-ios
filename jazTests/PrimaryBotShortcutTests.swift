@@ -36,6 +36,8 @@ final class PrimaryBotShortcutTests: XCTestCase {
             let path = try XCTUnwrap(request.url?.path)
             paths.append(path)
             switch path {
+            case "/.well-known/jaz-server":
+                return (200, Self.localDiscovery)
             case "/health":
                 return (200, Data(#"{"ok":true,"auth_required":false}"#.utf8))
             case "/v1/bots":
@@ -53,7 +55,9 @@ final class PrimaryBotShortcutTests: XCTestCase {
         XCTAssertEqual(services.connection.status, .checking)
         _ = try await intent("  Take a note.\n", in: services).perform()
         XCTAssertEqual(services.connection.status, .connected)
-        XCTAssertEqual(paths, ["/health", "/v1/bots", "/v1/sessions/primary/agent/input"])
+        // Discovery is read beside health, in either order.
+        XCTAssertEqual(paths.prefix(2).sorted(), ["/.well-known/jaz-server", "/health"])
+        XCTAssertEqual(paths.dropFirst(2), ["/v1/bots", "/v1/sessions/primary/agent/input"])
         XCTAssertNil(services.navigation.route)
     }
 
@@ -92,6 +96,8 @@ final class PrimaryBotShortcutTests: XCTestCase {
         var lookups = 0
         ShortcutURLProtocol.handler = { request in
             switch request.url?.path {
+            case "/.well-known/jaz-server":
+                return (200, Self.localDiscovery)
             case "/health":
                 return (200, Data(#"{"ok":true,"auth_required":false}"#.utf8))
             case "/v1/bots":
@@ -129,6 +135,8 @@ final class PrimaryBotShortcutTests: XCTestCase {
         var writes = 0
         ShortcutURLProtocol.handler = { request in
             switch request.url?.path {
+            case "/.well-known/jaz-server":
+                return (200, Self.localDiscovery)
             case "/health":
                 return (200, Data(#"{"ok":true,"auth_required":false}"#.utf8))
             case "/v1/bots":
@@ -151,6 +159,8 @@ final class PrimaryBotShortcutTests: XCTestCase {
         let (release, continuation) = AsyncStream<Void>.makeStream()
         ShortcutURLProtocol.handler = { request in
             switch request.url?.path {
+            case "/.well-known/jaz-server":
+                return (200, Self.localDiscovery)
             case "/health":
                 return (200, Data(#"{"ok":true,"auth_required":false}"#.utf8))
             case "/v1/bots":
@@ -216,6 +226,8 @@ final class PrimaryBotShortcutTests: XCTestCase {
         var sends = 0
         ShortcutURLProtocol.handler = { request in
             switch request.url?.path {
+            case "/.well-known/jaz-server":
+                return (200, Self.localDiscovery)
             case "/health":
                 return (200, Data(#"{"ok":true,"auth_required":false}"#.utf8))
             case "/v1/bots":
@@ -246,6 +258,8 @@ final class PrimaryBotShortcutTests: XCTestCase {
         let services = prepareBothWorkspaces()
         ShortcutURLProtocol.handler = { request in
             switch request.url?.path {
+            case "/.well-known/jaz-server":
+                return (200, Self.localDiscovery)
             case "/health":
                 return (200, Data(#"{"ok":true,"auth_required":false}"#.utf8))
             case "/v1/bots":
@@ -319,6 +333,10 @@ final class PrimaryBotShortcutTests: XCTestCase {
         let signedOut = try await query.suggestedEntities()
         XCTAssertFalse(signedOut.contains(where: { $0.id == localBot.id }))
     }
+
+    private static let localDiscovery = Data(
+        #"{"mode":"local","auth":"none","capabilities":{"message_replies":true,"message_reactions":true}}"#.utf8
+    )
 
     private static let bots = Data(#"""
     {"bots":[
