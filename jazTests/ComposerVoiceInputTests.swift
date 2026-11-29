@@ -50,6 +50,47 @@ final class ComposerVoiceInputTests: XCTestCase {
         XCTAssertFalse(lines.contains { $0.text == "Private scratchpad" })
     }
 
+    func testSavedBotSpeechAppearsInBothHistoriesWithSpokenTimestamps() throws {
+        let snapshot = try JSONDecoder().decode(LiveVoiceSnapshot.self, from: Data("""
+        {
+          "session":{"id":"bot-1","title":"Prime","source_type":"bot"},
+          "messages":[
+            {"seq":1,"role":"user","content":"Morning","created_at":"2026-11-09T09:00:00Z"},
+            {"seq":2,"role":"user","content":"Delegation receipt","created_at":"2026-11-09T09:00:04Z",
+             "blocks":[{"type":"voice_context","id":"call-1","request_id":"request-1"}]},
+            {"seq":3,"role":"user","content":"Fallback receipt","created_at":"2026-11-09T09:00:05Z",
+             "blocks":[{"type":"voice_context","id":"call-2","request_id":"request-2"}]},
+            {"seq":4,"role":"assistant","content":"Private scratchpad","created_at":"2026-11-09T09:00:06Z"}
+          ],
+          "events":[
+            {"seq":5,"session_id":"bot-1","type":"voice_message","at":"2026-11-09T09:00:08Z",
+             "voice":{"id":"reply","call_id":"call-1","role":"assistant","text":"Checking","at":"2026-11-09T09:00:03Z"},
+             "projection_key":"voice:bot-1:call-1:reply","projection_op":"replace"},
+            {"seq":6,"session_id":"bot-1","type":"voice_message","at":"2026-11-09T09:00:09Z",
+             "voice":{"id":"question","call_id":"call-1","role":"user","text":"Any updates?","at":"2026-11-09T09:00:02Z"},
+             "projection_key":"voice:bot-1:call-1:question","projection_op":"replace"}
+          ]
+        }
+        """.utf8))
+        let history = try XCTUnwrap(snapshot.history)
+        let messages = try XCTUnwrap(history.messages)
+        let original = try XCTUnwrap(history.events)
+        var final = try XCTUnwrap(original.first)
+        final.seq = 7
+        final.voice?.text = "The schedule is clear."
+        let events = SessionEventLogic.merge(original, with: final)
+
+        let timeline = BotChatBuilder.build(messages: messages, events: events).entries
+        XCTAssertEqual(timeline.map(\.id), ["message:1", "voice:call-1:question", "voice:call-1:reply", "message:3"])
+        XCTAssertEqual(timeline.map(\.isFromUser), [true, true, false, true])
+        XCTAssertEqual(timeline.first { $0.id == "voice:call-1:reply" }?.content,
+                       .bot(botID: "bot-1", name: "", text: "The schedule is clear."))
+
+        let callHistory = LiveVoiceChatLine.botHistory(messages: messages, events: events)
+        XCTAssertEqual(callHistory.map(\.id), timeline.map(\.id))
+        XCTAssertEqual(callHistory.map(\.text), ["Morning", "Any updates?", "The schedule is clear.", "Fallback receipt"])
+    }
+
     // MARK: - IdleTimerGuard
 
     func testIdleTimerGuardReferenceCountsAndPreventsDoubleReleaseUnderflow() {

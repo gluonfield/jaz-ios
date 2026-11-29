@@ -17,8 +17,8 @@ final class LiveVoiceStore {
         let isPrimaryShortcut: Bool
 
         var history: [LiveVoiceChatLine] {
-            if let cachedHistory { return cachedHistory }
-            guard let snapshot = voice.initialHistory else { return [] }
+            if bot == nil, let cachedHistory { return cachedHistory }
+            guard let snapshot = voice.initialHistory else { return cachedHistory ?? [] }
             return bot == nil
                 ? LiveVoiceChatLine.threadHistory(messages: snapshot.messages ?? [])
                 : LiveVoiceChatLine.botHistory(messages: snapshot.messages ?? [], events: snapshot.events ?? [])

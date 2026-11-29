@@ -276,6 +276,8 @@ final class SystemIntegrationTests: XCTestCase {
 
     func testVoiceKeepsItsInitialHistoryWhenTheEngineRefreshesTheSnapshot() async throws {
         let repository = try XCTUnwrap(connection.repository as? RemoteSessionRepository)
+        await bots.refresh()
+        let bot = try XCTUnwrap(bots.bot("primary"))
         let peer = StubVoicePeerTransport()
         let voice = LiveVoiceSession(
             client: repository.client,
@@ -284,6 +286,12 @@ final class SystemIntegrationTests: XCTestCase {
             requestRecordPermission: { true }
         )
         defer { voice.dispose() }
+        let call = LiveVoiceStore.ActiveCall(
+            sessionID: "primary", bot: VoiceBot(bot), voice: voice,
+            repositoryID: ObjectIdentifier(repository),
+            cachedHistory: [LiveVoiceChatLine(id: "message:1", isUser: true, text: "Prior chat")],
+            isPrimaryShortcut: false
+        )
         let previous = try XCTUnwrap(StubBackendURLProtocol.handler)
         let initial = expectation(description: "Initial voice snapshot fetched")
         let refresh = expectation(description: "Voice snapshot refreshed")
@@ -300,7 +308,11 @@ final class SystemIntegrationTests: XCTestCase {
                 let message = reads == 1 ? "Prior chat" : "Already in the live transcript"
                 if reads == 1 { initial.fulfill() } else if reads == 2 { refresh.fulfill() }
                 let body = """
-                {"session":{"id":"primary","title":"Prime","status":"idle"},"messages":[{"seq":1,"role":"user","content":"\(message)","blocks":[],"created_at":"2026-10-20T10:00:00Z"}],"events":[],"latest_event_seq":0}
+                {"session":{"id":"primary","title":"Prime","status":"idle","source_type":"bot"},
+                 "messages":[{"seq":1,"role":"user","content":"\(message)","created_at":"2026-10-20T10:00:00Z"}],
+                 "events":[{"seq":2,"session_id":"primary","type":"voice_message","at":"2026-10-20T10:00:02Z",
+                 "voice":{"id":"reply","call_id":"previous","role":"assistant","text":"Prior spoken reply","at":"2026-10-20T10:00:01Z"}}],
+                 "latest_event_seq":2}
                 """
                 return (200, Data(body.utf8))
             case "/v1/sessions/primary/events":
@@ -310,12 +322,14 @@ final class SystemIntegrationTests: XCTestCase {
             }
         }
 
+        XCTAssertEqual(call.history.map(\.text), ["Prior chat"])
         voice.start()
         await fulfillment(of: [initial, refresh], timeout: 5)
         for _ in 0..<50 where voice.phase != .listening {
             try await Task.sleep(for: .milliseconds(20))
         }
         XCTAssertEqual(voice.initialHistory?.messages?.first?.content, "Prior chat")
+        XCTAssertEqual(call.history.map(\.text), ["Prior chat", "Prior spoken reply"])
     }
 
     func testVoiceStartupDistinguishesAMissingConversationFromAnEmptyHistory() async throws {

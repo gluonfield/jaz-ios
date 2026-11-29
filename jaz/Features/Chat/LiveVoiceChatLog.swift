@@ -18,7 +18,7 @@ struct LiveVoiceChatLine: Identifiable, Equatable {
         history + messages.map { LiveVoiceChatLine(id: $0.id, isUser: $0.role == "user", text: $0.text) }
     }
 
-    /// A bot's thread shows only what people typed and what the bot sent.
+    /// The visible conversation, including spoken turns from previous calls.
     static func botHistory(messages: [ChatMessage], events: [SessionEvent]) -> [LiveVoiceChatLine] {
         BotChatBuilder.build(messages: messages, events: events).entries.compactMap { entry in
             switch entry.content {

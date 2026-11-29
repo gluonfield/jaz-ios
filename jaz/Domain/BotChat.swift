@@ -158,8 +158,8 @@ struct BotChatLog: Hashable, Sendable {
 }
 
 // A bot's chat, read from its thread in one pass, as the desktop `botChat`:
-// what people typed, what bots sent with send_message, questions with their
-// answers, and activity rows. Narration, reasoning and tool calls stay private.
+// typed and spoken turns, messages sent with send_message, answered questions,
+// and activity rows. Narration, reasoning and tool calls stay private.
 enum BotChatBuilder {
     /// A time mark returns after half an hour without messages.
     static let pause: TimeInterval = 30 * 60
@@ -228,7 +228,8 @@ enum BotChatBuilder {
         sends: [LiveTurn] = [],
         sentIdentities: [Int: UUID] = [:],
         pending: [PendingGroupPost] = [],
-        hello: BotChatEntry? = nil
+        hello: BotChatEntry? = nil,
+        bot: Bot? = nil
     ) -> BotChatLog {
         enum Item {
             case message(ChatMessage)
@@ -241,7 +242,8 @@ enum BotChatBuilder {
             items.append((ISODate.parse(message.createdAt), items.count, .message(message)))
         }
         for event in events {
-            items.append((ISODate.parse(event.at), items.count, .event(event)))
+            let date = event.voice.flatMap { ISODate.parse($0.at) } ?? ISODate.parse(event.at)
+            items.append((date, items.count, .event(event)))
         }
         let latest = items.compactMap(\.date).max()
         let sent = sentEntries(sends: sends, pending: pending, after: latest)
@@ -260,10 +262,18 @@ enum BotChatBuilder {
         var questionIndexes: [String: Int] = [:]
         var answers: [String: ACPPermission] = [:]
         var turnActivity: BotActivityEvent?
+        let spokenCalls = Set(events.compactMap { event in
+            event.voice.flatMap { $0.role == "user" ? $0.callID : nil }
+        })
 
         for (date, _, item) in items {
             switch item {
             case let .message(message):
+                turnActivity = nil
+                // A delegated request is visible as a fallback until the call's speech arrives.
+                if message.blocks.contains(where: { $0.type == "voice_context" && $0.id.map(spokenCalls.contains) == true }) {
+                    continue
+                }
                 let id = entryID(message)
                 let sent = takenOver[id].flatMap { sentByID[$0] }
                 entries.append(BotChatEntry(
@@ -279,7 +289,6 @@ enum BotChatBuilder {
                     reply: message.reply ?? sent?.reply,
                     localSentAt: sent?.localSentAt
                 ))
-                turnActivity = nil
             case let .event(event):
                 let key = entryID(event)
                 if opensTurn(event) {
@@ -294,6 +303,11 @@ enum BotChatBuilder {
                         id: sent?.id ?? key, date: date, content: content, address: event.messageAddress,
                         localSentAt: sent?.localSentAt
                     ))
+                } else if let voice = event.voice {
+                    let content: BotChatEntry.Content = voice.role == "user"
+                        ? .user(text: voice.text, attachments: [])
+                        : .bot(botID: bot?.id ?? event.sessionID, name: bot?.name ?? "", text: voice.text)
+                    entries.append(BotChatEntry(id: "voice:\(voice.callID):\(voice.id)", date: date, content: content))
                 } else if let activity = event.botActivity {
                     let shown: BotChatActivity? = switch activity.kind {
                     case .messageSent: .messaged(activity.label)

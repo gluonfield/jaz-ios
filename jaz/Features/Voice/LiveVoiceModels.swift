@@ -40,7 +40,7 @@ nonisolated struct LiveVoiceSnapshot: Decodable, Sendable {
     }
 }
 
-nonisolated struct LiveVoiceMessage: Codable, Identifiable, Equatable, Sendable {
+nonisolated struct LiveVoiceMessage: Codable, Identifiable, Hashable, Sendable {
     var id: String
     var callID: String
     var role: String

@@ -201,6 +201,7 @@ struct SessionEvent: Codable, Identifiable, Hashable, Sendable {
     var botActivity: BotActivityEvent? = nil
     var loopCreated: LoopCreatedEvent? = nil
     var goal: ThreadGoal? = nil
+    var voice: LiveVoiceMessage? = nil
 
     enum CodingKeys: String, CodingKey {
         case seq
@@ -220,7 +221,7 @@ struct SessionEvent: Codable, Identifiable, Hashable, Sendable {
         case roomMessage = "room_message"
         case botActivity = "bot_activity"
         case loopCreated = "loop_created"
-        case goal
+        case goal, voice
     }
 
     var id: String {
