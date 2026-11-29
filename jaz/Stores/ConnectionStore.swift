@@ -173,11 +173,7 @@ final class ConnectionStore {
         guard status == .connected, repository != nil,
               let latest = await discoveredCapabilities(baseURL, mode: mode, token: token),
               isCurrent(operation), latest != capabilities else { return }
-        capabilities = latest
-        (repository as? CloudSessionRepository)?.updateCapabilities(latest)
-        if mode == .cloud && latest.voice == false {
-            settings.rememberVoiceSettings(nil, for: baseURL)
-        }
+        applyCapabilities(latest, for: baseURL, mode: mode)
     }
 
     func restoredRepository() async -> (any SessionRepository)? {
@@ -204,6 +200,18 @@ final class ConnectionStore {
         settings.rememberVoiceSettings(value, for: baseURL)
     }
 
+    /// Resolves Cloud capabilities if still unknown, then returns the voice backend for `repository`.
+    func resolveLiveVoiceBackend(for repository: any SessionRepository) async -> Result<LiveVoiceBackend, LiveVoiceError>? {
+        if repository is CloudSessionRepository {
+            await resolveCloudCapabilities()
+            if capabilities == nil {
+                await refreshCapabilities()
+            }
+        }
+        guard !Task.isCancelled, self.repository === repository else { return nil }
+        return liveVoiceBackend(for: repository)
+    }
+
     func liveVoiceBackend(for repository: any SessionRepository) -> Result<LiveVoiceBackend, LiveVoiceError> {
         if let local = repository as? RemoteSessionRepository {
             return .success(LiveVoiceBackend(client: local.client, endpoints: .local))
@@ -220,10 +228,21 @@ final class ConnectionStore {
             }
             return .success(LiveVoiceBackend(
                 client: cloud.client,
-                endpoints: .cloud(sseResume: effectiveCapabilities?.sseResume == true)
+                endpoints: .cloud(
+                    sseResume: effectiveCapabilities?.sseResume == true,
+                    serverBotContext: effectiveCapabilities?.serverBotContext == true
+                )
             ))
         }
         return .failure(LiveVoiceError("Voice mode is unavailable on this server."))
+    }
+
+    private func applyCapabilities(_ latest: HealthResponse.Capabilities?, for target: String, mode: ServerMode) {
+        capabilities = latest
+        (repository as? CloudSessionRepository)?.updateCapabilities(latest)
+        if mode == .cloud && latest?.voice == false {
+            settings.rememberVoiceSettings(nil, for: target)
+        }
     }
 
     var shortcutBotCache: ShortcutBotCache { settings.shortcutBotCache }
@@ -598,10 +617,7 @@ final class ConnectionStore {
         )
         self.mode = mode
         self.cloudProfile = mode == .cloud ? profile : nil
-        self.capabilities = capabilities
-        if mode == .cloud && capabilities?.voice == false {
-            settings.rememberVoiceSettings(nil, for: target)
-        }
+        applyCapabilities(capabilities, for: target, mode: mode)
         repository = makeRepository(baseURL: target, token: token, mode: mode, resourceTicket: resourceTicket)
         baseURL = target
         status = .connected
@@ -634,10 +650,7 @@ final class ConnectionStore {
         case let .success(verifiedMode, profile, verifiedCapabilities):
             let resolvedMode = verifiedMode ?? mode ?? .local
             if let verifiedCapabilities {
-                capabilities = verifiedCapabilities
-                if resolvedMode == .cloud && verifiedCapabilities.voice == false {
-                    settings.rememberVoiceSettings(nil, for: target)
-                }
+                applyCapabilities(verifiedCapabilities, for: target, mode: resolvedMode)
             }
             if resolvedMode == .cloud {
                 if let profile {

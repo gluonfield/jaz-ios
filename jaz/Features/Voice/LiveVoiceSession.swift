@@ -49,13 +49,13 @@ final class LiveVoiceSession {
         [connectionError, outbox.error].filter { !$0.isEmpty }.joined(separator: " ")
     }
 
-    @ObservationIgnored private let client: APIClient
+    @ObservationIgnored private let backend: LiveVoiceBackend
     @ObservationIgnored let sessionID: String
-    @ObservationIgnored let endpoints: LiveVoiceEndpoints
     @ObservationIgnored private let cachedHistory: ThreadDetail?
     @ObservationIgnored private let cachedSettings: LiveVoiceSettings?
-    @ObservationIgnored private let serverBotContextHint: Bool
     @ObservationIgnored private let onSettingsChanged: (@MainActor (LiveVoiceSettings?) -> Void)?
+
+    var endpoints: LiveVoiceEndpoints { backend.endpoints }
     @ObservationIgnored private let botName: String?
     @ObservationIgnored private let outbox: LiveVoiceTranscriptOutbox
     @ObservationIgnored private let diagnostics: LiveVoiceDiagnostics
@@ -103,19 +103,16 @@ final class LiveVoiceSession {
         botName: String? = nil,
         cachedHistory: ThreadDetail? = nil,
         cachedSettings: LiveVoiceSettings? = nil,
-        serverBotContextHint: Bool = false,
         onSettingsChanged: (@MainActor (LiveVoiceSettings?) -> Void)? = nil,
         idleTimerGuard: IdleTimerGuard? = nil,
         makeTransport: (@MainActor () -> any LiveVoicePeerTransport)? = nil,
         requestRecordPermission: (@MainActor () async -> Bool)? = nil
     ) {
-        self.client = client
+        self.backend = LiveVoiceBackend(client: client, endpoints: endpoints)
         self.sessionID = sessionID
-        self.endpoints = endpoints
         self.botName = botName
         self.cachedHistory = cachedHistory
         self.cachedSettings = cachedSettings
-        self.serverBotContextHint = serverBotContextHint
         self.onSettingsChanged = onSettingsChanged
         initialHistory = cachedHistory
         settings = cachedSettings
@@ -316,7 +313,7 @@ final class LiveVoiceSession {
         settingsError = ""
         defer { settingsBusy = false }
         do {
-            let loaded = try await fetchSettings()
+            let loaded = try await backend.fetchSettings()
             settings = loaded
             onSettingsChanged?(loaded)
         } catch {
@@ -325,21 +322,12 @@ final class LiveVoiceSession {
     }
 
     func updateSettings(provider: String, voice: String) async {
-        struct Update: Encodable {
-            var agent: String
-            var provider: String
-            var voice: String
-        }
         guard !settingsBusy else { return }
         settingsBusy = true
         settingsError = ""
         defer { settingsBusy = false }
         do {
-            let value: LiveVoiceSettings = try await client.put(
-                "/v1/settings/voice",
-                body: Update(agent: provider == "claude" ? "claude" : "openai", provider: provider, voice: voice)
-            )
-            let resolved = await resolveAvailability(value)
+            let resolved = try await backend.updateSettings(provider: provider, voice: voice)
             settings = resolved
             onSettingsChanged?(resolved)
         } catch {
@@ -397,16 +385,17 @@ final class LiveVoiceSession {
         }
         self.arbiter = callArbiter
 
-        let client = self.client
+        let backend = self.backend
         let sessionID = self.sessionID
-        let endpoints = self.endpoints
         let stream = LiveVoiceTaskStream(
             callID: callRecorder.callID,
             readSnapshot: { [weak self] initial in
-                try await Self.fetchSnapshot(
-                    client: client, sessionID: sessionID, endpoints: endpoints, initial: initial,
-                    owner: { [weak self] in self?.callGeneration == generation ? self : nil }
-                )
+                let result = try await backend.fetchSnapshot(sessionID: sessionID, initial: initial)
+                try Task.checkCancellation()
+                if let self, callGeneration == generation {
+                    publishInitialHistory(result.history)
+                }
+                return result.context
             },
             subscribeEvents: { [weak self] afterSeq, onEvent, onConnection in
                 guard let self else { return {} }
@@ -522,7 +511,7 @@ final class LiveVoiceSession {
             startupStep = .offer
             let offer = try await transport.createOffer(withDataChannel: provider != .claude)
             let startupContext: (text: String, botName: String?)
-            if (currentSettings.serverBotContext ?? serverBotContextHint) == true, let botName {
+            if (currentSettings.serverBotContext ?? endpoints.serverBotContext) == true, let botName {
                 startupContext = ("", botName)
             } else {
                 startupStep = .history
@@ -570,7 +559,7 @@ final class LiveVoiceSession {
             }
             if usedCachedSettings, shouldInvalidateCachedSettings(for: error) {
                 onSettingsChanged?(nil)
-                if let refreshed = try? await fetchSettings(trace: trace),
+                if let refreshed = try? await backend.fetchSettings(trace: trace),
                    !Task.isCancelled, !disposed, callGeneration == generation {
                     settings = refreshed
                     onSettingsChanged?(refreshed)
@@ -594,7 +583,7 @@ final class LiveVoiceSession {
            candidate.provider != "claude" {
             return .cached(candidate)
         }
-        return .fetching(Task { @MainActor in try await fetchSettings(trace: trace) })
+        return .fetching(Task { @MainActor in try await backend.fetchSettings(trace: trace) })
     }
 
     private func makeSignaling(
@@ -611,11 +600,11 @@ final class LiveVoiceSession {
             guard endpoints.supportsClaudeRelay else {
                 throw LiveVoiceError("Claude voice requires Jaz Desktop.")
             }
-            return ClaudeVoiceSignaling(peer: transport, client: client, onEvent: onEvent, trace: trace)
+            return ClaudeVoiceSignaling(peer: transport, client: backend.client, onEvent: onEvent, trace: trace)
         }
         return OpenAIVoiceSignaling(
             peer: transport,
-            client: client,
+            client: backend.client,
             provider: provider,
             expectedBotName: expectedBotName,
             onConnectMetadata: { [weak self] metadata in
@@ -769,42 +758,8 @@ final class LiveVoiceSession {
             await previous?.value
             guard let self, !Task.isCancelled, !disposed, callGeneration == generation else { return }
             recordTrace("admission_start", LiveVoiceTraceDetail(requestID: task.id, userTurnID: task.id, detail: "agent input"))
-            struct VoiceContextBlock: Encodable {
-                let type: String
-                let id: String
-                let request_id: String
-                let text: String
-            }
-            struct AgentInputRequest: Encodable {
-                let message: String
-                let contexts: [VoiceContextBlock]
-                let client_request_id: String?
-            }
-            let body = AgentInputRequest(
-                message: text,
-                contexts: [VoiceContextBlock(type: "voice", id: task.callID, request_id: task.id, text: context)],
-                client_request_id: endpoints.isCloud ? task.id : nil
-            )
-            let path = endpoints.agentInputPath(sessionID: sessionID)
             do {
-                var attempt = 0
-                while true {
-                    do {
-                        _ = try await client.postData(path, body: body)
-                        break
-                    } catch {
-                        let isClientError: Bool
-                        if case let APIError.http(status, _) = error, status < 500 {
-                            isClientError = true
-                        } else {
-                            isClientError = false
-                        }
-                        if attempt > 0 || Task.isCancelled || isClientError {
-                            throw error
-                        }
-                        attempt += 1
-                    }
-                }
+                try await backend.postAgentInput(sessionID: sessionID, task: task, text: text, context: context)
                 guard !Task.isCancelled, !disposed, callGeneration == generation else { return }
                 admission?.accepted(task.id)
                 recordTrace("admitted", LiveVoiceTraceDetail(requestID: task.id, userTurnID: task.id))
@@ -839,58 +794,6 @@ final class LiveVoiceSession {
 
     // MARK: - Networking & helpers
 
-    private func fetchSettings(trace: LiveVoiceTrace? = nil) async throws -> LiveVoiceSettings {
-        trace?("settings_started", LiveVoiceTraceDetail())
-        let value: LiveVoiceSettings = try await client.getFast(
-            "/v1/settings/voice",
-            timeout: 6,
-            onRetry: { error in
-                trace?("settings_socket_retry", LiveVoiceTraceDetail(detail: error.localizedDescription))
-            },
-            onResponse: { response in
-                if let trace {
-                    trace("settings_response", LiveVoiceTraceDetail())
-                    traceVoiceServerTiming(response, trace: trace)
-                }
-            }
-        )
-        return await resolveAvailability(value)
-    }
-
-    private func resolveAvailability(_ settings: LiveVoiceSettings) async -> LiveVoiceSettings {
-        var value = settings
-        if endpoints.supportsClaudeRelay,
-           value.provider == "claude",
-           let index = value.providers.firstIndex(where: { $0.id == "claude" }) {
-            do {
-                let status: LiveVoiceRelayStatus = try await client.getFast("/v1/voice/claude/status", timeout: 6)
-                value.providers[index].available = status.available
-                value.providers[index].reason = status.reason
-            } catch {
-                value.providers[index].available = false
-                value.providers[index].reason = error.localizedDescription
-            }
-        }
-        return value
-    }
-
-    private static func fetchSnapshot(
-        client: APIClient,
-        sessionID: String,
-        endpoints: LiveVoiceEndpoints,
-        initial: Bool,
-        owner: @escaping @MainActor () -> LiveVoiceSession?
-    ) async throws -> LiveVoiceContext.Snapshot {
-        let path = endpoints.snapshotPath(sessionID: sessionID)
-        if initial {
-            let snapshot: LiveVoiceSnapshot = try await client.get(path)
-            try Task.checkCancellation()
-            owner()?.publishInitialHistory(snapshot.history(isCloud: endpoints.isCloud))
-            return snapshot.context
-        }
-        return try await client.get(path)
-    }
-
     private func publishInitialHistory(_ history: ThreadDetail?) {
         guard phase == .connecting || phase == .listening, var history else { return }
         if let cachedHistory {
@@ -906,25 +809,17 @@ final class LiveVoiceSession {
         onConnection: @escaping @MainActor (Bool) -> Void
     ) -> () -> Void {
         let subscriptionID = UUID()
-        let client = self.client
+        let backend = self.backend
         let sessionID = self.sessionID
-        let endpoints = self.endpoints
         eventSubscriptions[subscriptionID] = Task { @MainActor [weak self] in
             var cursor = after
             while !Task.isCancelled {
                 guard self?.disposed == false else { return }
                 onConnection(true)
                 do {
-                    let path = endpoints.eventsPath(sessionID: sessionID, afterSeq: cursor)
-                    let replay = endpoints.sseResume
-                        ? SSEReplay<LiveVoiceContext.EventInfo>(afterSeq: cursor, sequence: { $0.seq })
-                        : nil
-                    let stream = client.streamGet(path, as: LiveVoiceContext.EventInfo.self, replay: replay)
-                    for try await rawEvent in stream {
+                    for try await rawEvent in backend.streamEvents(sessionID: sessionID, afterSeq: cursor) {
                         guard !Task.isCancelled, self?.disposed == false else { return }
-                        let event = endpoints.isCloud
-                            ? LiveVoiceContext.normalizeStreamedCloudEvent(rawEvent, sessionID: sessionID)
-                            : rawEvent
+                        let event = backend.normalizeEvent(rawEvent, sessionID: sessionID)
                         cursor = max(cursor, event.seq)
                         onEvent(event)
                     }

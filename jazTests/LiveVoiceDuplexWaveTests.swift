@@ -757,7 +757,6 @@ final class LiveVoiceDuplexWaveTests: XCTestCase {
             endpoints: .cloud(sseResume: true),
             botName: "Prime",
             cachedSettings: cached,
-            serverBotContextHint: true,
             onSettingsChanged: { savedSettings.append($0) },
             makeTransport: { peer },
             requestRecordPermission: { true }

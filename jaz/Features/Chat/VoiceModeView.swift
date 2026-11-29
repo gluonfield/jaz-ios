@@ -132,13 +132,7 @@ struct VoiceModeView: View {
             if !Task.isCancelled { launch = .unavailable(APIError.missingRepository.localizedDescription) }
             return
         }
-        if repository is CloudSessionRepository {
-            await connection.resolveCloudCapabilities()
-            if connection.capabilities == nil {
-                await connection.refreshCapabilities()
-            }
-        }
-        guard !Task.isCancelled, call == nil, connection.repository === repository else { return }
+        guard let resolvedBackend = await connection.resolveLiveVoiceBackend(for: repository), call == nil else { return }
         let sessionID: String
         let bot: VoiceBot?
         switch target {
@@ -162,7 +156,7 @@ struct VoiceModeView: View {
         }
         guard !Task.isCancelled, call == nil, connection.repository === repository else { return }
         let backend: LiveVoiceBackend
-        switch connection.liveVoiceBackend(for: repository) {
+        switch resolvedBackend {
         case let .success(resolved):
             backend = resolved
         case let .failure(error):

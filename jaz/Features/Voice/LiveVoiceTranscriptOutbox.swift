@@ -25,7 +25,7 @@ final class LiveVoiceTranscriptOutbox {
         endpoints: LiveVoiceEndpoints = .local
     ) -> LiveVoiceTranscriptOutbox {
         active = active.filter { $0.value.value != nil }
-        let key = "\(client.baseURL)\n\(endpoints.mode.rawValue)\n\(sessionID)"
+        let key = "\(client.baseURL)\n\(sessionID)"
         if let existing = active[key]?.value {
             existing.client = client
             existing.endpoints = endpoints

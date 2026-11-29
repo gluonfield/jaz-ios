@@ -77,17 +77,10 @@ final class LiveVoiceStore {
             try Task.checkCancellation()
             throw APIError.missingRepository
         }
-        if repository is CloudSessionRepository {
-            await connection.resolveCloudCapabilities()
-            if connection.capabilities == nil {
-                await connection.refreshCapabilities()
-            }
-        }
-        try Task.checkCancellation()
-        guard connection.repository === repository else {
+        guard let resolved = await connection.resolveLiveVoiceBackend(for: repository) else {
             throw CancellationError()
         }
-        let backend = try connection.liveVoiceBackend(for: repository).get()
+        let backend = try resolved.get()
         guard let bot = try await connection.primaryBotForVoice(from: repository) else {
             throw ShortcutBotError.noPrimaryBot
         }
@@ -212,7 +205,6 @@ final class LiveVoiceStore {
             botName: bot?.name,
             cachedHistory: cachedHistory,
             cachedSettings: connection.cachedVoiceSettings,
-            serverBotContextHint: connection.supportsServerBotContext,
             onSettingsChanged: { [weak self] updated in
                 self?.connection.rememberVoiceSettings(updated, from: repository)
             },

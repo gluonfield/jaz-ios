@@ -498,13 +498,13 @@ final class RemoteSessionRepository: SessionRepository {
 struct EmptyBody: Encodable, Sendable {}
 
 extension SessionRepository {
-    static func pathComponentPath(_ components: [String]) -> String {
+    nonisolated static func pathComponentPath(_ components: [String]) -> String {
         "/" + components
             .map { $0.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: "/"))) ?? $0 }
             .joined(separator: "/")
     }
 
-    static func queryPath(_ path: String, queryItems: [URLQueryItem]) -> String {
+    nonisolated static func queryPath(_ path: String, queryItems: [URLQueryItem]) -> String {
         var components = URLComponents()
         components.path = path
         components.queryItems = queryItems
