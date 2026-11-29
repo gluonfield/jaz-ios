@@ -162,17 +162,11 @@ struct VoiceModeView: View {
             }
             return
         }
-        let detail = sessions.details[sessionID]
-        let cachedHistory = (isPrimaryShortcut ? nil : detail).map { detail in
-            bot == nil
-                ? LiveVoiceChatLine.threadHistory(messages: detail.messages)
-                : LiveVoiceChatLine.botHistory(messages: detail.messages, events: detail.events)
-        }
         let active = liveVoice.attachOrStart(
             sessionID: sessionID,
             bot: bot,
             repository: local,
-            cachedHistory: cachedHistory,
+            cachedHistory: isPrimaryShortcut ? nil : sessions.details[sessionID],
             isPrimaryShortcut: isPrimaryShortcut
         )
         launch = .active(active)

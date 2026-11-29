@@ -36,7 +36,7 @@ final class LiveVoiceNativeTests: XCTestCase {
     func testBotConnectChecksEchoedIdentityWithoutUpdatingOrLoggingThePrompt() async throws {
         for (sessionID, botName, provider, role) in [
             ("prime-thread", "Prime", "openai", "the voice of this Jaz conversation."),
-            ("other-bot-thread", "Other Bot", "openai-api-key", "a natural, concise voice companion.")
+            ("other-bot-thread", "Other, Bot", "openai-api-key", "a natural, concise voice companion.")
         ] {
             let configuration = URLSessionConfiguration.ephemeral
             configuration.protocolClasses = [StubBackendURLProtocol.self]
@@ -87,7 +87,8 @@ final class LiveVoiceNativeTests: XCTestCase {
             try await waitUntil { peer.isDataChannelOpen }
             let instructions = "You are \(botName), \(role) Private fixture prompt."
             try peer.emitEvent(["type": "session.created", "session": ["instructions": instructions]])
-            try peer.emitEvent(["type": "session.updated", "session": ["instructions": "You are ChatGPT. \(instructions)"]])
+            let wrongName = provider == "openai" ? "ChatGPT" : "\(botName), Guest"
+            try peer.emitEvent(["type": "session.updated", "session": ["instructions": "You are \(wrongName), \(role) \(instructions)"]])
             XCTAssertEqual(session.phase, .connecting)
             try peer.emitEvent(["type": "session.started", "session": ["instructions": instructions]])
             XCTAssertEqual(session.phase, .listening)

@@ -15,7 +15,7 @@ struct LiveVoiceChatLine: Identifiable, Equatable {
 
     /// The chat so far, with every turn of the call in its normal place.
     static func conversation(history: [LiveVoiceChatLine], messages: [LiveVoiceMessage]) -> [LiveVoiceChatLine] {
-        history + messages.map { LiveVoiceChatLine(id: $0.id, isUser: $0.role == "user", text: $0.text) }
+        history + messages.map { LiveVoiceChatLine(id: $0.id, isUser: $0.isFromUser, text: $0.text) }
     }
 
     /// The visible conversation, including spoken turns from previous calls.

@@ -278,10 +278,24 @@ final class SystemIntegrationTests: XCTestCase {
         let repository = try XCTUnwrap(connection.repository as? RemoteSessionRepository)
         await bots.refresh()
         let bot = try XCTUnwrap(bots.bot("primary"))
+        let metadata = """
+        {"id":"primary","title":"Prime","slug":"prime","status":"idle","runtime":"acp","source_type":"bot",
+         "created_at":"2026-10-20T08:00:00Z","updated_at":"2026-10-20T10:00:04Z"}
+        """
+        let cached = try JSONDecoder().decode(SessionMessagesPayload.self, from: Data("""
+        {"session":\(metadata),"history_revision":1,
+         "messages":[
+            {"seq":1,"role":"user","content":"Earlier chat","created_at":"2026-10-20T09:00:00Z"},
+            {"seq":2,"role":"user","content":"Prior chat","created_at":"2026-10-20T10:00:00Z"}
+         ],
+         "events":[{"seq":3,"session_id":"primary","type":"voice_message","at":"2026-10-20T10:00:02Z",
+         "voice":{"id":"reply","call_id":"previous","role":"assistant","text":"Partial reply","at":"2026-10-20T10:00:01Z"}}]}
+        """.utf8))
         let peer = StubVoicePeerTransport()
         let voice = LiveVoiceSession(
             client: repository.client,
             sessionID: "primary",
+            cachedHistory: ThreadDetail(payload: cached),
             makeTransport: { peer },
             requestRecordPermission: { true }
         )
@@ -289,7 +303,6 @@ final class SystemIntegrationTests: XCTestCase {
         let call = LiveVoiceStore.ActiveCall(
             sessionID: "primary", bot: VoiceBot(bot), voice: voice,
             repositoryID: ObjectIdentifier(repository),
-            cachedHistory: [LiveVoiceChatLine(id: "message:1", isUser: true, text: "Prior chat")],
             isPrimaryShortcut: false
         )
         let previous = try XCTUnwrap(StubBackendURLProtocol.handler)
@@ -308,11 +321,11 @@ final class SystemIntegrationTests: XCTestCase {
                 let message = reads == 1 ? "Prior chat" : "Already in the live transcript"
                 if reads == 1 { initial.fulfill() } else if reads == 2 { refresh.fulfill() }
                 let body = """
-                {"session":{"id":"primary","title":"Prime","status":"idle","source_type":"bot"},
-                 "messages":[{"seq":1,"role":"user","content":"\(message)","created_at":"2026-10-20T10:00:00Z"}],
-                 "events":[{"seq":2,"session_id":"primary","type":"voice_message","at":"2026-10-20T10:00:02Z",
+                {"session":\(metadata),"history_revision":1,
+                 "messages":[{"seq":2,"role":"user","content":"\(message)","created_at":"2026-10-20T10:00:00Z"}],
+                 "events":[{"seq":4,"session_id":"primary","type":"voice_message","at":"2026-10-20T10:00:03Z",
                  "voice":{"id":"reply","call_id":"previous","role":"assistant","text":"Prior spoken reply","at":"2026-10-20T10:00:01Z"}}],
-                 "latest_event_seq":2}
+                 "latest_event_seq":4}
                 """
                 return (200, Data(body.utf8))
             case "/v1/sessions/primary/events":
@@ -322,14 +335,13 @@ final class SystemIntegrationTests: XCTestCase {
             }
         }
 
-        XCTAssertEqual(call.history.map(\.text), ["Prior chat"])
+        XCTAssertEqual(call.history.map(\.text), ["Earlier chat", "Prior chat", "Partial reply"])
         voice.start()
         await fulfillment(of: [initial, refresh], timeout: 5)
         for _ in 0..<50 where voice.phase != .listening {
             try await Task.sleep(for: .milliseconds(20))
         }
-        XCTAssertEqual(voice.initialHistory?.messages?.first?.content, "Prior chat")
-        XCTAssertEqual(call.history.map(\.text), ["Prior chat", "Prior spoken reply"])
+        XCTAssertEqual(call.history.map(\.text), ["Earlier chat", "Prior chat", "Prior spoken reply"])
     }
 
     func testVoiceStartupDistinguishesAMissingConversationFromAnEmptyHistory() async throws {

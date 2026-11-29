@@ -26,29 +26,11 @@ nonisolated struct LiveVoiceRelayStatus: Decodable, Sendable {
 }
 
 nonisolated struct LiveVoiceSnapshot: Decodable, Sendable {
-    struct History: Decodable, Sendable {
-        let messages: [ChatMessage]?
-        @ReadableElements var events: [SessionEvent]?
-    }
-
     let context: LiveVoiceContext.Snapshot
-    let history: History?
+    let history: ThreadDetail?
 
     init(from decoder: Decoder) throws {
         context = try LiveVoiceContext.Snapshot(from: decoder)
-        history = try? History(from: decoder)
-    }
-}
-
-nonisolated struct LiveVoiceMessage: Codable, Identifiable, Hashable, Sendable {
-    var id: String
-    var callID: String
-    var role: String
-    var text: String
-    var at: String
-
-    enum CodingKeys: String, CodingKey {
-        case id, role, text, at
-        case callID = "call_id"
+        history = (try? SessionMessagesPayload(from: decoder)).map(ThreadDetail.init(payload:))
     }
 }

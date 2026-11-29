@@ -49,6 +49,10 @@ nonisolated struct LiveVoiceContextEvent: Sendable {
 }
 
 nonisolated struct OpenAIWireEvent: Decodable, Sendable {
+    enum IdentityStatus: String {
+        case match, mismatch, missing
+    }
+
     struct Turn: Decodable, Sendable {
         var id: String?
         var role: String?
@@ -98,8 +102,7 @@ nonisolated struct OpenAIWireEvent: Decodable, Sendable {
         }
 
         init(from decoder: Decoder) {
-            let container = try? decoder.container(keyedBy: CodingKeys.self)
-            instructions = try? container?.decodeIfPresent(String.self, forKey: .instructions)
+            instructions = try? decoder.container(keyedBy: CodingKeys.self).decode(String.self, forKey: .instructions)
         }
     }
 
@@ -135,18 +138,18 @@ nonisolated struct OpenAIWireEvent: Decodable, Sendable {
             || type == "session.commentary.appended"
     }
 
-    func instructionsIdentityStatus(expectedBotName: String) -> String? {
+    func instructionsIdentityStatus(expectedBotName: String) -> IdentityStatus? {
         switch type {
         case "session.created", "session.started", "session.updated":
-            guard let instructions = session?.instructions, !instructions.trimmed.isEmpty else { return "missing" }
+            guard let instructions = session?.instructions, !instructions.trimmed.isEmpty else { return .missing }
             // Local's voice connect response omits the full prompt. Its leading
             // identity sentence can be checked against the bot's current title.
             let identity = "You are \(expectedBotName), "
-            guard instructions.hasPrefix(identity) else { return "mismatch" }
+            guard instructions.hasPrefix(identity) else { return .mismatch }
             let role = instructions.dropFirst(identity.count)
             let matches = role.hasPrefix("the voice of this Jaz conversation.")
                 || role.hasPrefix("a natural, concise voice companion.")
-            return matches ? "match" : "mismatch"
+            return matches ? .match : .mismatch
         default:
             return nil
         }

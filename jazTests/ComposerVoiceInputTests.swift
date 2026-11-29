@@ -53,7 +53,8 @@ final class ComposerVoiceInputTests: XCTestCase {
     func testSavedBotSpeechAppearsInBothHistoriesWithSpokenTimestamps() throws {
         let snapshot = try JSONDecoder().decode(LiveVoiceSnapshot.self, from: Data("""
         {
-          "session":{"id":"bot-1","title":"Prime","source_type":"bot"},
+          "session":{"id":"bot-1","slug":"prime","title":"Prime","status":"idle","runtime":"acp","source_type":"bot",
+                     "created_at":"2026-11-09T08:00:00Z","updated_at":"2026-11-09T09:00:10Z"},
           "messages":[
             {"seq":1,"role":"user","content":"Morning","created_at":"2026-11-09T09:00:00Z"},
             {"seq":2,"role":"user","content":"Delegation receipt","created_at":"2026-11-09T09:00:04Z",
@@ -73,8 +74,8 @@ final class ComposerVoiceInputTests: XCTestCase {
         }
         """.utf8))
         let history = try XCTUnwrap(snapshot.history)
-        let messages = try XCTUnwrap(history.messages)
-        let original = try XCTUnwrap(history.events)
+        let messages = history.messages
+        let original = history.events
         var final = try XCTUnwrap(original.first)
         final.seq = 7
         final.voice?.text = "The schedule is clear."

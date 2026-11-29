@@ -82,9 +82,9 @@ extension ThreadDetail {
 
     private mutating func preserveChatHistory(from previous: ThreadDetail) {
         guard let revision = historyRevision, revision == previous.historyRevision else { return }
-        let previousIDs = Set(previous.events.map(\.id))
+        let previousIDs = Set(previous.events.map(Self.pageEventID))
         let previousSequences = Set(previous.messages.map(\.seq))
-        let eventsOverlap = events.isEmpty || previous.events.isEmpty || events.contains { previousIDs.contains($0.id) }
+        let eventsOverlap = events.isEmpty || previous.events.isEmpty || events.contains { previousIDs.contains(Self.pageEventID($0)) }
         let messagesOverlap = messages.isEmpty || previous.messages.isEmpty || messages.contains { previousSequences.contains($0.seq) }
         guard eventsOverlap && messagesOverlap else { return }
         messages = Self.mergeMessages(previous.messages, messages)
@@ -97,14 +97,19 @@ extension ThreadDetail {
         var result: [SessionEvent] = []
         var indices: [String: Int] = [:]
         for event in earlier + later {
-            if let index = indices[event.id] {
+            let id = pageEventID(event)
+            if let index = indices[id] {
                 result[index] = event
             } else {
-                indices[event.id] = result.count
+                indices[id] = result.count
                 result.append(event)
             }
         }
         return result
+    }
+
+    private static func pageEventID(_ event: SessionEvent) -> String {
+        event.voice?.transcriptID ?? event.id
     }
 
     private static func mergeMessages(_ earlier: [ChatMessage], _ later: [ChatMessage]) -> [ChatMessage] {

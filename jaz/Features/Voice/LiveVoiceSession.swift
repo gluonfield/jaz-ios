@@ -23,7 +23,7 @@ final class LiveVoiceSession {
     /// `level` also carries the agent's playback; this is the user's voice alone.
     private(set) var microphoneLevel: Double = 0
     private(set) var messages: [LiveVoiceMessage] = []
-    private(set) var initialHistory: LiveVoiceSnapshot.History?
+    private(set) var initialHistory: ThreadDetail?
     private(set) var missingConversation = false
     private(set) var settings: LiveVoiceSettings?
     private(set) var settingsError = ""
@@ -35,6 +35,7 @@ final class LiveVoiceSession {
 
     @ObservationIgnored private let client: APIClient
     @ObservationIgnored let sessionID: String
+    @ObservationIgnored private let cachedHistory: ThreadDetail?
     @ObservationIgnored private let outbox: LiveVoiceTranscriptOutbox
     @ObservationIgnored private let idleTimerGuard: IdleTimerGuard
     @ObservationIgnored private let makeTransport: @MainActor () -> any LiveVoicePeerTransport
@@ -73,12 +74,15 @@ final class LiveVoiceSession {
     init(
         client: APIClient,
         sessionID: String,
+        cachedHistory: ThreadDetail? = nil,
         idleTimerGuard: IdleTimerGuard? = nil,
         makeTransport: (@MainActor () -> any LiveVoicePeerTransport)? = nil,
         requestRecordPermission: (@MainActor () async -> Bool)? = nil
     ) {
         self.client = client
         self.sessionID = sessionID
+        self.cachedHistory = cachedHistory
+        initialHistory = cachedHistory
         self.idleTimerGuard = idleTimerGuard ?? .shared
         self.makeTransport = makeTransport ?? { NativeWebRTCTransport() }
         self.requestRecordPermission = requestRecordPermission ?? {
@@ -158,7 +162,7 @@ final class LiveVoiceSession {
         let generation = UUID()
         callGeneration = generation
         endRequested = false
-        initialHistory = nil
+        initialHistory = cachedHistory
         missingConversation = false
         connectionError = ""
         followError = ""
@@ -403,17 +407,20 @@ final class LiveVoiceSession {
             let startupContext = try await contextResult
             guard !Task.isCancelled, !disposed, callGeneration == generation else { return }
 
+            let onEvent: (LiveVoiceEvent) -> Void = { [weak self] event in
+                self?.handleProviderEvent(event, generation: generation)
+            }
+            let trace: LiveVoiceTrace = { [weak self] stage, detail in
+                guard let self, callGeneration == generation else { return }
+                recordTrace(stage, detail)
+            }
             let adapter: any LiveVoiceSignaling
             if provider == .claude {
                 adapter = ClaudeVoiceSignaling(
                     peer: transport,
                     client: client,
-                    onEvent: { [weak self] event in
-                        self?.handleProviderEvent(event, generation: generation)
-                    },
-                    trace: { [weak self] stage, detail in
-                        self?.recordTrace(stage, detail)
-                    }
+                    onEvent: onEvent,
+                    trace: trace
                 )
             } else {
                 adapter = OpenAIVoiceSignaling(
@@ -421,12 +428,8 @@ final class LiveVoiceSession {
                     client: client,
                     provider: provider,
                     expectedBotName: startupContext.botName,
-                    onEvent: { [weak self] event in
-                        self?.handleProviderEvent(event, generation: generation)
-                    },
-                    trace: { [weak self] stage, detail in
-                        self?.recordTrace(stage, detail)
-                    }
+                    onEvent: onEvent,
+                    trace: trace
                 )
             }
             self.signaling = adapter
@@ -574,15 +577,13 @@ final class LiveVoiceSession {
         sessionID: String,
         owner: @escaping @MainActor () -> LiveVoiceSession?
     ) async throws -> LiveVoiceContext.Snapshot {
-        let captureHistory = owner()?.phase == .connecting && owner()?.initialHistory == nil
+        let captureHistory = owner()?.phase == .connecting
         let path = "/v1/sessions/\(sessionID)/messages?turns=14"
         do {
             if captureHistory {
                 let snapshot: LiveVoiceSnapshot = try await client.get(path)
                 try Task.checkCancellation()
-                if let current = owner(), current.phase == .connecting, current.initialHistory == nil {
-                    current.initialHistory = snapshot.history
-                }
+                owner()?.publishInitialHistory(snapshot.history)
                 return snapshot.context
             }
             let snapshot: LiveVoiceContext.Snapshot = try await client.get(path)
@@ -594,6 +595,15 @@ final class LiveVoiceSession {
             }
             throw error
         }
+    }
+
+    private func publishInitialHistory(_ history: ThreadDetail?) {
+        guard phase == .connecting, var history else { return }
+        if let cachedHistory {
+            guard history.session.sourceType == "bot" else { return }
+            history.preserveHistory(from: cachedHistory)
+        }
+        initialHistory = history
     }
 
     private func subscribeSessionEvents(

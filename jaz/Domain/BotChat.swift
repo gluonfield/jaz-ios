@@ -157,7 +157,7 @@ struct BotChatLog: Hashable, Sendable {
     var waiting = false
 }
 
-// A bot's chat, read from its thread in one pass, as the desktop `botChat`:
+// A bot's chat, projected from its thread like the desktop `botChat`:
 // typed and spoken turns, messages sent with send_message, answered questions,
 // and activity rows. Narration, reasoning and tool calls stay private.
 enum BotChatBuilder {
@@ -229,27 +229,39 @@ enum BotChatBuilder {
         sentIdentities: [Int: UUID] = [:],
         pending: [PendingGroupPost] = [],
         hello: BotChatEntry? = nil,
-        bot: Bot? = nil
+        botName: String = ""
     ) -> BotChatLog {
         enum Item {
             case message(ChatMessage)
             case event(SessionEvent)
-            case sent(BotChatEntry)
+            case entry(BotChatEntry)
         }
         let takenOver = copies(of: sends, pending: pending, messages: messages, events: events)
         var items: [(date: Date?, index: Int, item: Item)] = []
+        var spokenCalls: Set<String> = []
         for message in messages where message.role == "user" {
             items.append((ISODate.parse(message.createdAt), items.count, .message(message)))
         }
         for event in events {
-            let date = event.voice.flatMap { ISODate.parse($0.at) } ?? ISODate.parse(event.at)
-            items.append((date, items.count, .event(event)))
+            guard let voice = event.voice else {
+                items.append((ISODate.parse(event.at), items.count, .event(event)))
+                continue
+            }
+            if voice.isFromUser {
+                spokenCalls.insert(voice.callID)
+            }
+            let date = ISODate.parse(voice.at) ?? ISODate.parse(event.at)
+            let content: BotChatEntry.Content = voice.isFromUser
+                ? .user(text: voice.text, attachments: [])
+                : .bot(botID: event.sessionID, name: botName, text: voice.text)
+            let entry = BotChatEntry(id: voice.transcriptID, date: date, content: content)
+            items.append((date, items.count, .entry(entry)))
         }
         let latest = items.compactMap(\.date).max()
         let sent = sentEntries(sends: sends, pending: pending, after: latest)
         let sentByID = Dictionary(uniqueKeysWithValues: sent.map { ($0.id, $0) })
         for entry in sent where !takenOver.values.contains(entry.id) {
-            items.append((entry.date, items.count, .sent(entry)))
+            items.append((entry.date, items.count, .entry(entry)))
         }
         items.sort { lhs, rhs in
             let left = lhs.date ?? .distantPast
@@ -262,9 +274,6 @@ enum BotChatBuilder {
         var questionIndexes: [String: Int] = [:]
         var answers: [String: ACPPermission] = [:]
         var turnActivity: BotActivityEvent?
-        let spokenCalls = Set(events.compactMap { event in
-            event.voice.flatMap { $0.role == "user" ? $0.callID : nil }
-        })
 
         for (date, _, item) in items {
             switch item {
@@ -303,11 +312,6 @@ enum BotChatBuilder {
                         id: sent?.id ?? key, date: date, content: content, address: event.messageAddress,
                         localSentAt: sent?.localSentAt
                     ))
-                } else if let voice = event.voice {
-                    let content: BotChatEntry.Content = voice.role == "user"
-                        ? .user(text: voice.text, attachments: [])
-                        : .bot(botID: bot?.id ?? event.sessionID, name: bot?.name ?? "", text: voice.text)
-                    entries.append(BotChatEntry(id: "voice:\(voice.callID):\(voice.id)", date: date, content: content))
                 } else if let activity = event.botActivity {
                     let shown: BotChatActivity? = switch activity.kind {
                     case .messageSent: .messaged(activity.label)
@@ -339,7 +343,7 @@ enum BotChatBuilder {
                 } else if event.type == "agent_switch" {
                     entries.append(BotChatEntry(id: key, date: date, content: .activity(.switchedAgent(event.content ?? ""))))
                 }
-            case let .sent(entry):
+            case let .entry(entry):
                 entries.append(entry)
             }
         }

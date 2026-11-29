@@ -232,6 +232,22 @@ struct SessionEvent: Codable, Identifiable, Hashable, Sendable {
     }
 }
 
+nonisolated struct LiveVoiceMessage: Codable, Identifiable, Hashable, Sendable {
+    var id: String
+    var callID: String
+    var role: String
+    var text: String
+    var at: String
+
+    var isFromUser: Bool { role == "user" }
+    var transcriptID: String { "voice:\(callID):\(id)" }
+
+    enum CodingKeys: String, CodingKey {
+        case id, role, text, at
+        case callID = "call_id"
+    }
+}
+
 struct ACPEvent: Codable, Hashable, Sendable {
     var id: String
     var slug: String

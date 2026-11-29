@@ -193,10 +193,7 @@ nonisolated enum LiveVoiceContext {
         var roomSpeaker: String?
         var roomBotID: String?
         var roomText: String?
-        var voiceCallID: String?
-        var voiceRole: String?
-        var voiceText: String?
-        var voiceAt: String?
+        var voice: LiveVoiceMessage?
         var permission: PermissionInfo?
 
         private struct ACPPayload: Decodable {
@@ -224,18 +221,6 @@ nonisolated enum LiveVoiceContext {
             enum CodingKeys: String, CodingKey {
                 case speaker, text
                 case botID = "bot_id"
-            }
-        }
-
-        private struct VoicePayload: Decodable {
-            var callID: String?
-            var role: String?
-            var text: String?
-            var at: String?
-
-            enum CodingKeys: String, CodingKey {
-                case role, text, at
-                case callID = "call_id"
             }
         }
 
@@ -272,11 +257,7 @@ nonisolated enum LiveVoiceContext {
             roomBotID = room?.botID
             roomText = room?.text
 
-            let voice = try container.decodeIfPresent(VoicePayload.self, forKey: .voice)
-            voiceCallID = voice?.callID
-            voiceRole = voice?.role
-            voiceText = voice?.text
-            voiceAt = voice?.at
+            voice = try? container.decode(LiveVoiceMessage.self, forKey: .voice)
 
             let decodedPermission = try container.decodeIfPresent(PermissionInfo.self, forKey: .permission)
             permission = decodedPermission.flatMap { $0.id.isEmpty ? nil : $0 }
@@ -377,9 +358,8 @@ nonisolated enum LiveVoiceContext {
             entries.append(("assistant", reply.text, reply.event.at))
         }
         for event in events {
-            if let callID = event.voiceCallID, callID != activeCallID,
-               let role = event.voiceRole, let text = event.voiceText {
-                entries.append((role, text, event.voiceAt ?? event.at))
+            if let voice = event.voice, voice.callID != activeCallID {
+                entries.append((voice.role, voice.text, voice.at))
             }
         }
         entries.sort { timestamp($0.at) < timestamp($1.at) }

@@ -13,15 +13,13 @@ final class LiveVoiceStore {
         let bot: VoiceBot?
         let voice: LiveVoiceSession
         let repositoryID: ObjectIdentifier
-        let cachedHistory: [LiveVoiceChatLine]?
         let isPrimaryShortcut: Bool
 
         var history: [LiveVoiceChatLine] {
-            if bot == nil, let cachedHistory { return cachedHistory }
-            guard let snapshot = voice.initialHistory else { return cachedHistory ?? [] }
+            guard let history = voice.initialHistory else { return [] }
             return bot == nil
-                ? LiveVoiceChatLine.threadHistory(messages: snapshot.messages ?? [])
-                : LiveVoiceChatLine.botHistory(messages: snapshot.messages ?? [], events: snapshot.events ?? [])
+                ? LiveVoiceChatLine.threadHistory(messages: history.messages)
+                : LiveVoiceChatLine.botHistory(messages: history.messages, events: history.events)
         }
     }
 
@@ -111,7 +109,7 @@ final class LiveVoiceStore {
         sessionID: String,
         bot: VoiceBot?,
         repository: RemoteSessionRepository,
-        cachedHistory: [LiveVoiceChatLine]?,
+        cachedHistory: ThreadDetail?,
         isPrimaryShortcut: Bool
     ) -> ActiveCall {
         if let existing = activeCall,
@@ -186,12 +184,13 @@ final class LiveVoiceStore {
         sessionID: String,
         bot: VoiceBot?,
         repository: RemoteSessionRepository,
-        cachedHistory: [LiveVoiceChatLine]?,
+        cachedHistory: ThreadDetail?,
         isPrimaryShortcut: Bool
     ) -> ActiveCall {
         let voice = LiveVoiceSession(
             client: repository.client,
             sessionID: sessionID,
+            cachedHistory: cachedHistory,
             makeTransport: makeTransport,
             requestRecordPermission: requestRecordPermission
         )
@@ -206,7 +205,6 @@ final class LiveVoiceStore {
             bot: bot,
             voice: voice,
             repositoryID: ObjectIdentifier(repository),
-            cachedHistory: cachedHistory,
             isPrimaryShortcut: isPrimaryShortcut
         )
     }

@@ -47,7 +47,7 @@ struct BotChatLogView: View {
             sentIdentities: streams.sentIdentities(for: bot.id),
             pending: bots.pendingPosts[bot.id] ?? [],
             hello: hello,
-            bot: bot
+            botName: bot.name
         )
 
         let opening = opening(hasDetail: detail != nil, hello: hello, log: log)

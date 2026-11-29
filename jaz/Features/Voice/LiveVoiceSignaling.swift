@@ -223,7 +223,7 @@ final class OpenAIVoiceSignaling: LiveVoiceSignaling {
         }
 
         if let expectedBotName, let status = wire.instructionsIdentityStatus(expectedBotName: expectedBotName) {
-            trace("startup_instructions_identity", LiveVoiceTraceDetail(detail: "\(wire.type) \(status)"))
+            trace("startup_instructions_identity", LiveVoiceTraceDetail(detail: "\(wire.type) \(status.rawValue)"))
         }
 
         if wire.isAppendAck {
