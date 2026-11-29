@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import SwiftUI
 
 @Observable
 final class MessageReactionStore {
@@ -29,8 +30,12 @@ final class MessageReactionStore {
         record(reactions, sequence: event.seq, for: key)
     }
 
+    /// The change shows at once, from `snapshot` where the message has no
+    /// newer state here; the server's answer confirms it, or a failure takes
+    /// it back.
     func set(
-        threadID: String, messageID: String, emoji: String, action: MessageReactionAction, connection: ConnectionStore
+        threadID: String, messageID: String, emoji: String, action: MessageReactionAction,
+        snapshot: [MessageReaction], connection: ConnectionStore
     ) async throws {
         guard connection.supportsMessageReactions, connection.canWriteWorkspace,
               let repository = connection.repository else { return }
@@ -38,15 +43,24 @@ final class MessageReactionStore {
         guard pending[key] == nil else { return }
         let token = UUID()
         pending[key] = token
-        let before = revision
         defer {
             if pending[key] == token { pending[key] = nil }
         }
 
-        let response = try await repository.setMessageReaction(threadID: threadID, messageID: messageID, emoji: emoji, action: action)
-        let existing = updates[key]
-        guard connection.repository === repository, pending[key] == token, (existing?.revision ?? 0) <= before else { return }
-        record(response.reactions, sequence: existing?.sequence, for: key)
+        let prior = updates[key]
+        record((prior?.reactions ?? snapshot).applying(action, emoji: emoji), sequence: prior?.sequence, for: key)
+        let before = revision
+        do {
+            let response = try await repository.setMessageReaction(threadID: threadID, messageID: messageID, emoji: emoji, action: action)
+            let existing = updates[key]
+            guard connection.repository === repository, pending[key] == token, (existing?.revision ?? 0) <= before else { return }
+            record(response.reactions, sequence: existing?.sequence, for: key)
+        } catch {
+            if updates[key]?.revision == before {
+                withAnimation(MessageMotion.reaction) { updates[key] = prior }
+            }
+            throw error
+        }
     }
 
     /// Only this page's messages have received fresh reaction state. A newer
@@ -59,7 +73,8 @@ final class MessageReactionStore {
             if let id = address.reactionID { page[id] = address.reactions }
         }
         for (key, update) in updates where key.threadID == threadID {
-            guard let reactions = page[key.messageID], update.revision <= revision else { continue }
+            // A change still on its way to the server is newer than any page.
+            guard let reactions = page[key.messageID], update.revision <= revision, pending[key] == nil else { continue }
             if let sequence = update.sequence, sequence > (payload.checkpoint ?? 0) { continue }
             // A lifted bubble can still hold the original row after a refresh.
             // Keep its confirmed state available by ID until the thread resets.
@@ -77,6 +92,7 @@ final class MessageReactionStore {
 
     private func record(_ reactions: [MessageReaction], sequence: Int?, for key: Key) {
         revision += 1
-        updates[key] = Update(reactions: reactions, sequence: sequence, revision: revision)
+        let update = Update(reactions: reactions, sequence: sequence, revision: revision)
+        withAnimation(MessageMotion.reaction) { updates[key] = update }
     }
 }

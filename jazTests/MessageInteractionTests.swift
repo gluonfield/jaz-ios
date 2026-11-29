@@ -187,9 +187,11 @@ final class MessageInteractionTests: XCTestCase {
         let context = MessageInteractionContext(
             threadID: "thread", state: MessageInteractionState(), canReply: true,
             canReact: true, reactionStore: sessions.messageReactions
-        ) { id, emoji, action in
+        ) { id, emoji, action, snapshot in
             mutation = Task {
-                try await sessions.messageReactions.set(threadID: "thread", messageID: id, emoji: emoji, action: action, connection: connection)
+                try await sessions.messageReactions.set(
+                    threadID: "thread", messageID: id, emoji: emoji, action: action, snapshot: snapshot, connection: connection
+                )
             }
         }
         XCTAssertEqual(context.reactions(for: target), address.reactions)
@@ -296,35 +298,6 @@ final class MessageInteractionTests: XCTestCase {
         XCTAssertEqual(sessions.details["thread"]?.resumeSeq, 21)
     }
 
-    func testLiftRendersItsMessageAndActionsOnANarrowPhone() async throws {
-        let words = "The motor arrived on Tuesday."
-        let target = MessageInteractionTarget(
-            address: MessageAddress(replyAnchor: "m3", reactionID: "3"), role: .assistant, text: words
-        )
-        let lift = MessageInteractionState.Lift(
-            target: target, frame: CGRect(x: 14, y: 545, width: 254, height: 60),
-            preview: AnyView(Text(words).messageBubble(.received))
-        )
-        let root = ZStack {
-            JazTheme.bg
-            VStack(spacing: 24) {
-                Text("Monday inspection")
-                Text("Tuesday delivery")
-                Text("Wednesday review")
-            }
-            MessageActionOverlay(lift: lift, reactions: [], canReply: true, dismiss: {}, action: { _ in })
-        }
-        let (window, host) = try showInWindow(root, size: CGSize(width: 320, height: 640))
-        defer { window.isHidden = true }
-        let ready = await layoutSettles(host.view) { host.view.bounds.width > 0 }
-        XCTAssertTrue(ready)
-        let visible = try recognizedText(in: window, recognitionLanguages: ["en-US"])
-        for label in ["Reply", "Copy", "Select Text", "The motor arrived"] {
-            XCTAssertTrue(visible.contains(label), visible)
-        }
-        attachPicture(of: window, named: "Message actions on a narrow phone")
-    }
-
     func testUnsupportedReactionDoesNotSendARequest() async throws {
         let connection = try await connect(cloud: true) { request in
             XCTFail("Reaction should not call \(request.url?.path ?? "the server")")
@@ -332,7 +305,115 @@ final class MessageInteractionTests: XCTestCase {
         }
         defer { connection.signOut() }
         XCTAssertFalse(connection.supportsMessageReactions)
-        try await MessageReactionStore().set(threadID: "thread", messageID: "3", emoji: "👍", action: .add, connection: connection)
+        try await MessageReactionStore().set(
+            threadID: "thread", messageID: "3", emoji: "👍", action: .add, snapshot: [], connection: connection
+        )
+    }
+
+    func testASavedLocalServerOffersReactionsAfterRelaunch() async throws {
+        let connection = try await connect(cloud: false, reactions: true) { _ in throw URLError(.unsupportedURL) }
+        defer { connection.signOut() }
+        XCTAssertTrue(connection.supportsMessageReactions)
+        let relaunched = ConnectionStore(settings: BackendSettings(defaults: defaults), session: transport)
+        await relaunched.finishSavedConnectionVerification()
+        XCTAssertEqual(relaunched.status, .connected)
+        XCTAssertTrue(relaunched.supportsMessageReactions)
+    }
+
+    func testAServerUpdatedWhileTheAppIsOpenGainsReactionsOnReturn() async throws {
+        for cloud in [false, true] {
+            var updated = false
+            let connection = try await connect(cloud: cloud, reactions: updated) { _ in throw URLError(.unsupportedURL) }
+            XCTAssertFalse(connection.supportsMessageReactions)
+            updated = true
+            await connection.refreshCapabilities()
+            XCTAssertTrue(connection.supportsMessageReactions, cloud ? "Cloud" : "Local")
+            connection.signOut()
+        }
+    }
+
+    func testAReactionShowsBeforeTheServerAnswersAndIsTakenBackWhenItRefuses() async throws {
+        let answer = AsyncStream<Bool>.makeStream()
+        var asked = 0
+        let connection = try await connect(cloud: false, reactions: true) { request in
+            guard request.url?.path == "/v1/threads/thread/messages/3/reactions" else { throw URLError(.unsupportedURL) }
+            asked += 1
+            var answers = answer.stream.makeAsyncIterator()
+            guard await answers.next() == true else { return (500, "application/json", #"{"error":"unavailable"}"#) }
+            return self.json(#"{"message_id":"3","reactions":[{"emoji":"👍","count":1,"reacted_by_me":false},{"emoji":"❤️","count":1,"reacted_by_me":true}]}"#)
+        }
+        defer { connection.signOut() }
+        let store = MessageReactionStore()
+        let snapshot = [MessageReaction(emoji: "👍", count: 1, reactedByMe: false)]
+        let given = snapshot + [MessageReaction(emoji: "❤️", count: 1, reactedByMe: true)]
+        func shown() -> [MessageReaction] {
+            store.reactions(threadID: "thread", messageID: "3", snapshot: snapshot)
+        }
+        func give() -> Task<Void, Error> {
+            Task {
+                try await store.set(
+                    threadID: "thread", messageID: "3", emoji: "❤️", action: .add, snapshot: snapshot, connection: connection
+                )
+            }
+        }
+
+        let refused = give()
+        for _ in 0..<100 where asked < 1 {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(shown(), given, "The reaction waits on the server")
+        answer.continuation.yield(false)
+        do {
+            try await refused.value
+            XCTFail("A refused reaction must report its failure")
+        } catch {}
+        XCTAssertEqual(shown(), snapshot)
+
+        let accepted = give()
+        for _ in 0..<100 where asked < 2 {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(shown(), given)
+        answer.continuation.yield(true)
+        try await accepted.value
+        XCTAssertEqual(shown(), given)
+    }
+
+    func testPressingAndHoldingAMessageOpensTheSystemMenuOnlyWhereItHasActions() async throws {
+        let context = MessageInteractionContext(
+            threadID: "thread", state: MessageInteractionState(), canReply: true,
+            canReact: true, reactionStore: MessageReactionStore()
+        ) { _, _, _, _ in }
+        let root = VStack(alignment: .leading, spacing: 0) {
+            Text("Check the link")
+                .frame(width: 200, height: 60)
+                .messageInteractions(
+                    MessageInteractionTarget(
+                        address: MessageAddress(replyAnchor: "m3", reactionID: "3"), role: .assistant, text: "Check the link"
+                    ),
+                    lift: .bubble(.received)
+                )
+            Color.clear
+                .frame(width: 200, height: 60)
+                .messageInteractions(MessageInteractionTarget(role: .assistant, text: ""))
+            Spacer()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .environment(\.messageInteractions, context)
+        let (window, host) = try showInWindow(root, size: CGSize(width: 393, height: 852))
+        defer { window.isHidden = true }
+        let ready = await layoutSettles(host.view) {
+            host.view.interactions.contains { $0 is UIContextMenuInteraction }
+        }
+        XCTAssertTrue(ready)
+        let interaction = try XCTUnwrap(host.view.interactions.compactMap { $0 as? UIContextMenuInteraction }.first)
+        let delegate = try XCTUnwrap(interaction.delegate)
+        let top = host.view.safeAreaInsets.top
+        func menu(at y: CGFloat) -> UIContextMenuConfiguration? {
+            delegate.contextMenuInteraction(interaction, configurationForMenuAtLocation: CGPoint(x: 100, y: top + y))
+        }
+        XCTAssertNotNil(menu(at: 30), "A message with text has actions")
+        XCTAssertNil(menu(at: 90), "A message with neither text nor reactions has none")
     }
 
     func testSelectionSheetUsesOneNativeSelectableTextViewForTheWholeMessage() async throws {
@@ -352,18 +433,20 @@ final class MessageInteractionTests: XCTestCase {
         XCTAssertEqual(view.text(in: start), "with emoji 🧑🏽‍🔧")
     }
 
+    /// The server answers as a real one does: only discovery lists what it can
+    /// do with messages, and a Local server's health names file reading alone.
     private func connect(
         cloud: Bool,
-        reactions: Bool = false,
-        handler: @escaping @MainActor (URLRequest) throws -> (Int, String, String)
+        reactions: @autoclosure @escaping () -> Bool = false,
+        handler: @escaping @MainActor (URLRequest) async throws -> (Int, String, String)
     ) async throws -> ConnectionStore {
         CloudParityURLProtocol.handler = { request in
             switch request.url?.path {
             case "/.well-known/jaz-server":
                 let mode = cloud ? "cloud" : "local"
-                return self.json(#"{"mode":"\#(mode)","auth":"bearer","capabilities":{"pagination":true,"sse_resume":true,"message_replies":true,"message_reactions":\#(reactions)}}"#)
+                return self.json(#"{"mode":"\#(mode)","auth":"bearer","capabilities":{"pagination":true,"sse_resume":true,"message_replies":true,"message_reactions":\#(reactions())}}"#)
             case "/health":
-                return self.json(#"{"ok":true,"auth_required":true,"capabilities":{"message_reactions":\#(reactions)}}"#)
+                return self.json(#"{"ok":true,"auth_required":true,"capabilities":{"session_file_read":true}}"#)
             case "/v1/auth/check":
                 return self.json(#"{"ok":true,"auth_kind":"bearer"}"#)
             case "/v1/auth/me":
@@ -371,7 +454,7 @@ final class MessageInteractionTests: XCTestCase {
             case "/v1/auth/logout":
                 return self.json("{}")
             default:
-                return try handler(request)
+                return try await handler(request)
             }
         }
         let connection = ConnectionStore(settings: BackendSettings(defaults: defaults), session: transport)

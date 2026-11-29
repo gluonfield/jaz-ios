@@ -69,6 +69,12 @@ struct UserMessageView: View, Equatable {
             lhs.delivery == rhs.delivery
     }
 
+    /// The text bubble is all there is, so it lifts as itself.
+    private var bubbleOnly: Bool {
+        if case .failed = delivery?.state { return false }
+        return attachments.isEmpty && projectedImages.isEmpty
+    }
+
     var body: some View {
         let attachmentFindHighlight = findHighlight?.offset(
             by: TextFindHighlighter.occurrenceCount(in: text, highlight: findHighlight)
@@ -101,7 +107,8 @@ struct UserMessageView: View, Equatable {
                 }
             }
             .messageInteractions(
-                MessageInteractionTarget(address: address, role: .user, text: text), quote: reply
+                MessageInteractionTarget(address: address, role: .user, text: text), quote: reply,
+                lift: bubbleOnly ? .bubble(look) : .page
             )
             // The mark sits in the room beside the message, so its coming
             // and going moves nothing.

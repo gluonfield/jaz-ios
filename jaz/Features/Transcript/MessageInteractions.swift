@@ -26,12 +26,6 @@ final class MessageInteractionState {
         var reply: MessageReply
     }
 
-    struct Lift {
-        var target: MessageInteractionTarget
-        var frame: CGRect
-        var preview: AnyView
-    }
-
     enum Sheet: Identifiable {
         case selection(String)
         case emoji(MessageInteractionTarget)
@@ -45,14 +39,12 @@ final class MessageInteractionState {
     }
 
     var draft: Draft?
-    var lift: Lift?
     var sheet: Sheet?
     var jump: Request?
     var highlight: Request?
 
     func reset() {
         draft = nil
-        lift = nil
         sheet = nil
         jump = nil
         highlight = nil
@@ -65,7 +57,9 @@ struct MessageInteractionContext {
     var canReply: Bool
     var canReact: Bool
     var reactionStore: MessageReactionStore
-    var setReaction: (String, String, MessageReactionAction) -> Void
+    /// Gives or takes back an emoji on the message with this ID, whose
+    /// reactions were last seen as the list given.
+    var setReaction: (String, String, MessageReactionAction, [MessageReaction]) -> Void
 
     func canReact(to target: MessageInteractionTarget) -> Bool {
         canReact && target.address.reactionID != nil
@@ -75,10 +69,16 @@ struct MessageInteractionContext {
         guard let id = target.address.reactionID else { return [] }
         return reactionStore.reactions(threadID: threadID, messageID: id, snapshot: target.address.reactions)
     }
+
     func toggle(_ target: MessageInteractionTarget, _ emoji: String) {
         guard canReact, let id = target.address.reactionID else { return }
         let selected = reactions(for: target).contains { $0.emoji == emoji && $0.reactedByMe }
-        setReaction(id, emoji, selected ? .remove : .add)
+        setReaction(id, emoji, selected ? .remove : .add, target.address.reactions)
+    }
+
+    func reply(to target: MessageInteractionTarget) {
+        guard canReply, let reply = target.reply else { return }
+        withAnimation(MessageMotion.replyBar) { state.draft = .init(reply: reply) }
     }
 }
 
@@ -97,7 +97,6 @@ struct MessageInteractionHost: ViewModifier {
     @Environment(SessionStore.self) private var sessions
     @Environment(StreamCoordinator.self) private var streams
     @Environment(ToastStore.self) private var toasts: ToastStore?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
         @Bindable var state = state
@@ -112,20 +111,6 @@ struct MessageInteractionHost: ViewModifier {
         )
         content
             .environment(\.messageInteractions, context)
-            .accessibilityHidden(state.lift != nil)
-            .overlay {
-                if let lift = state.lift {
-                    MessageActionOverlay(
-                        lift: lift,
-                        reactions: context.canReact(to: lift.target) ? context.reactions(for: lift.target) : nil,
-                        canReply: context.canReply && lift.target.reply != nil,
-                        dismiss: close,
-                        action: { perform($0, on: lift.target, context: context) }
-                    )
-                    .transition(.opacity)
-                }
-            }
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: state.lift != nil)
             .sheet(item: $state.sheet) { sheet in
                 switch sheet {
                 case let .selection(text):
@@ -146,32 +131,13 @@ struct MessageInteractionHost: ViewModifier {
             }
     }
 
-    private func close() {
-        state.lift = nil
-    }
-
-    private func perform(_ action: MessageAction, on target: MessageInteractionTarget, context: MessageInteractionContext) {
-        close()
-        switch action {
-        case .reply:
-            if let reply = target.reply { state.draft = .init(reply: reply) }
-        case .copy:
-            UIPasteboard.general.string = target.text
-            toasts?.show("Copied message", style: .success)
-        case .selectText:
-            state.sheet = .selection(target.text)
-        case let .reaction(emoji):
-            context.toggle(target, emoji)
-        case .moreReactions:
-            state.sheet = .emoji(target)
-        }
-    }
-
-    private func setReaction(_ id: String, _ emoji: String, _ action: MessageReactionAction) {
+    private func setReaction(_ id: String, _ emoji: String, _ action: MessageReactionAction, _ snapshot: [MessageReaction]) {
         guard let connection else { return }
         Task {
             do {
-                try await sessions.messageReactions.set(threadID: threadID, messageID: id, emoji: emoji, action: action, connection: connection)
+                try await sessions.messageReactions.set(
+                    threadID: threadID, messageID: id, emoji: emoji, action: action, snapshot: snapshot, connection: connection
+                )
             } catch {
                 toasts?.show("Couldn’t update reaction", style: .danger, context: error.localizedDescription)
             }
@@ -179,23 +145,57 @@ struct MessageInteractionHost: ViewModifier {
     }
 }
 
-extension View {
-    func messageInteractions(_ target: MessageInteractionTarget, quote: MessageReply? = nil) -> some View {
-        modifier(MessageInteractionRow(target: target, quote: quote))
+/// What the system lifts off the page when a message is pressed and held.
+enum MessageLift: Equatable {
+    /// The message is a filled bubble, which lifts as it is.
+    case bubble(MessageBubbleLook)
+    /// The message sits bare on the page, so it lifts on a card of the page's colour.
+    case page
+
+    fileprivate var radius: CGFloat {
+        switch self {
+        case let .bubble(look): look.radius
+        case .page: 18
+        }
+    }
+
+    fileprivate var inset: CGFloat {
+        self == .page ? 12 : 0
     }
 }
 
-private struct MessageInteractionRow: ViewModifier {
+extension View {
+    func messageInteractions(
+        _ target: MessageInteractionTarget, quote: MessageReply? = nil, lift: MessageLift = .page
+    ) -> some View {
+        MessageInteractionRow(target: target, quote: quote, lift: lift, content: self)
+    }
+}
+
+/// A message with the quote it answers above it and its reactions below.
+/// Pressing and holding it opens the system's context menu: the message
+/// lifts over the blurred chat with its reactions and actions beside it.
+private struct MessageInteractionRow<Content: View>: View {
     var target: MessageInteractionTarget
     var quote: MessageReply?
+    var lift: MessageLift
+    var content: Content
 
     @Environment(\.messageInteractions) private var context
-    @State private var frame: CGRect = .zero
+    @Environment(ToastStore.self) private var toasts: ToastStore?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// The system draws the lifted message outside this hierarchy, where
+    /// none of the stores and settings its content reads would reach it.
+    @Environment(\.self) private var environment
+    @State private var size: CGSize = .zero
 
-    func body(content: Content) -> some View {
+    /// A long message lifts as its opening, so the menu keeps its room.
+    private static var liftHeight: CGFloat { 340 }
+
+    var body: some View {
         if let context {
-            let alignment: HorizontalAlignment = target.role == .user ? .trailing : .leading
-            VStack(alignment: alignment, spacing: 4) {
+            let trailing = target.role == .user
+            VStack(alignment: trailing ? .trailing : .leading, spacing: 4) {
                 if let quote {
                     Button {
                         context.state.jump = .init(anchor: quote.id)
@@ -206,13 +206,16 @@ private struct MessageInteractionRow: ViewModifier {
                     .disabled(quote.id.isEmpty)
                     .accessibilityHint("Jumps to the original message")
                 }
-                actionable(content, context: context)
+                actionable(context: context)
                     .modifier(MessageFocusHighlight(active: target.address.matches(context.state.highlight?.anchor)))
                 let reactions = context.reactions(for: target)
                 if !reactions.isEmpty {
-                    MessageReactionPills(reactions: reactions, canToggle: context.canReact(to: target), alignment: target.role == .user ? .trailing : .leading) {
+                    MessageReactionPills(
+                        reactions: reactions, canToggle: context.canReact(to: target), trailing: trailing
+                    ) {
                         context.toggle(target, $0)
                     }
+                    .transition(.messageReaction(anchor: trailing ? .topTrailing : .topLeading, reduceMotion: reduceMotion))
                 }
             }
         } else {
@@ -220,32 +223,47 @@ private struct MessageInteractionRow: ViewModifier {
         }
     }
 
-    private func actionable(_ content: Content, context: MessageInteractionContext) -> some View {
+    private func actionable(context: MessageInteractionContext) -> some View {
         let canOpen = !target.text.isEmpty || context.canReact(to: target)
+        let shape = RoundedRectangle(cornerRadius: lift.radius, style: .continuous)
         return content
             .environment(\.inlineMessageSelection, !canOpen)
-            .contentShape(Rectangle())
-            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame = $0 }
-            .simultaneousGesture(LongPressGesture(minimumDuration: 0.42).onEnded { _ in
-                if canOpen { lift(content, context: context) }
-            })
-            .accessibilityAction(named: Text("Message actions")) {
-                if canOpen { lift(content, context: context) }
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
+            .contentShape(.contextMenuPreview, shape)
+            .contextMenu {
+                if canOpen {
+                    MessageActionMenu(target: target, context: context) {
+                        toasts?.show("Copied message", style: .success)
+                    }
+                }
+            } preview: {
+                lifted
             }
     }
 
-    private func lift(_ content: Content, context: MessageInteractionContext) {
-        guard context.state.lift == nil, !frame.isEmpty else { return }
-        UIImpactFeedbackGenerator(style: .soft).impactOccurred()
-        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-        context.state.lift = .init(
-            target: target,
-            frame: frame,
-            preview: AnyView(content
-                .environment(\.messageInteractions, nil)
-                .environment(\.inlineMessageSelection, false)
-                .environment(\.transcriptSessionID, context.threadID))
-        )
+    /// The message as the system lifts it: the row's own width, and no
+    /// taller than leaves the menu its room.
+    private var lifted: some View {
+        let height = min(size.height, Self.liftHeight)
+        return content
+            .frame(width: size.width, height: size.height, alignment: .top)
+            .frame(height: height, alignment: .top)
+            .mask {
+                if size.height > height {
+                    LinearGradient(
+                        stops: [.init(color: .black, location: 0.82), .init(color: .clear, location: 1)],
+                        startPoint: .top, endPoint: .bottom
+                    )
+                } else {
+                    Rectangle()
+                }
+            }
+            .padding(lift.inset)
+            .background(lift == .page ? JazTheme.bg : .clear)
+            .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: lift.radius, style: .continuous))
+            .environment(\.self, environment)
+            .environment(\.messageInteractions, nil)
+            .environment(\.inlineMessageSelection, false)
     }
 }
 
@@ -271,19 +289,25 @@ struct MessageQuoteSnippet: View {
 private struct MessageReactionPills: View {
     var reactions: [MessageReaction]
     var canToggle: Bool
-    var alignment: FlowLayoutHorizontalAlignment
+    var trailing: Bool
     var toggle: (String) -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
-        FlowLayout(spacing: 4, horizontalAlignment: alignment) {
+        FlowLayout(spacing: 4, horizontalAlignment: trailing ? .trailing : .leading) {
             ForEach(reactions, id: \.emoji) { reaction in
                 Button {
                     toggle(reaction.emoji)
                 } label: {
                     HStack(spacing: 3) {
                         Text(reaction.emoji)
+                            .modifier(ReactionPop(given: reaction.reactedByMe, reduceMotion: reduceMotion))
                         if reaction.count > 1 {
-                            Text(reaction.count, format: .number).monospacedDigit()
+                            Text(reaction.count, format: .number)
+                                .monospacedDigit()
+                                .contentTransition(.numericText(value: Double(reaction.count)))
+                                .transition(.opacity.combined(with: .scale(scale: 0.6)))
                         }
                     }
                     .font(.caption.weight(.medium))
@@ -294,11 +318,27 @@ private struct MessageReactionPills: View {
                     .frame(minWidth: 40, minHeight: 40)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PressableButtonStyle())
                 .disabled(!canToggle)
                 .accessibilityLabel("\(reaction.emoji), \(reaction.count) reactions")
                 .accessibilityAddTraits(reaction.reactedByMe ? .isSelected : [])
+                .transition(.messageReaction(anchor: .center, reduceMotion: reduceMotion))
             }
+        }
+    }
+}
+
+/// The emoji jumps when the person gives it, as a tapback lands.
+private struct ReactionPop: ViewModifier {
+    var given: Bool
+    var reduceMotion: Bool
+
+    func body(content: Content) -> some View {
+        content.keyframeAnimator(initialValue: 1.0, trigger: given) { emoji, scale in
+            emoji.scaleEffect(reduceMotion ? 1 : scale)
+        } keyframes: { _ in
+            SpringKeyframe(given ? 1.35 : 0.85, duration: 0.14, spring: .snappy)
+            SpringKeyframe(1, duration: 0.36, spring: .bouncy)
         }
     }
 }

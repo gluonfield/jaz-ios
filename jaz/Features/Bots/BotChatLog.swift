@@ -513,7 +513,7 @@ private struct BotMessageBubble: View {
                     .environment(\.messageText, text)
                     .messageInteractions(
                         MessageInteractionTarget(address: entry.address, role: .assistant, text: text),
-                        quote: entry.reply
+                        quote: entry.reply, lift: .bubble(.received)
                     )
                 }
             }
