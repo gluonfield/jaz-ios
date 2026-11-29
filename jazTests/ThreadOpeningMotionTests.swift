@@ -53,6 +53,10 @@ final class ThreadOpeningMotionTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(alphas.filter { $0 > 0.05 && $0 < 0.95 }.count, 4, "The transcript popped in: \(alphas)")
         XCTAssertTrue(zip(alphas, alphas.dropFirst()).allSatisfy { $1 >= $0 - 0.01 }, "The transcript flickered: \(alphas)")
         XCTAssertGreaterThan(try XCTUnwrap(alphas.last), 0.99)
+        let transcript = try XCTUnwrap(window?.descendants(of: UIScrollView.self).first {
+            !($0 is UITextView) && $0.contentSize.height > $0.bounds.height
+        })
+        XCTAssertFalse(transcript.scrollsToTop)
     }
 
     /// A short thread already loaded is drawn with the view, so it opens as

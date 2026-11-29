@@ -336,11 +336,7 @@ private final class TranscriptSettleGlide {
     /// Draws the content `shift` points lower than it now sits and lets it
     /// rise into place. Glides still under way carry on beneath a new one.
     func start(from shift: CGFloat) {
-        var ancestor = anchor?.superview
-        while let view = ancestor, !(view is UIScrollView) {
-            ancestor = view.superview
-        }
-        guard let scrollView = ancestor else { return }
+        guard let scrollView = anchor?.enclosingScrollView else { return }
         let glide = CASpringAnimation(perceptualDuration: settleDuration, bounce: settleBounce)
         glide.keyPath = "bounds.origin.y"
         glide.isAdditive = true
@@ -351,7 +347,7 @@ private final class TranscriptSettleGlide {
     }
 }
 
-/// Reports the first presentation and locates the native scroll view.
+/// Reports the first presentation and configures the native scroll view.
 private struct TranscriptAppearance: UIViewControllerRepresentable {
     let glide: TranscriptSettleGlide
     let positionForOpening: () -> Void
@@ -366,11 +362,22 @@ private struct TranscriptAppearance: UIViewControllerRepresentable {
 
     func updateUIViewController(_ controller: Controller, context: Context) {
         controller.positionForOpening = positionForOpening
+        controller.disableStatusBarScrollToTop()
     }
 
     final class Controller: UIViewController {
         var positionForOpening: () -> Void = {}
         private var hasPresented = false
+
+        // SwiftUI can update the controller before attaching its view.
+        override func viewDidLayoutSubviews() {
+            super.viewDidLayoutSubviews()
+            disableStatusBarScrollToTop()
+        }
+
+        func disableStatusBarScrollToTop() {
+            view.enclosingScrollView?.scrollsToTop = false
+        }
 
         // The safe area is available during this callback, before the push
         // displays the transcript at its initial offset.
@@ -388,5 +395,14 @@ private struct TranscriptAppearance: UIViewControllerRepresentable {
             hasPresented = true
             positionForOpening()
         }
+    }
+}
+
+private extension UIView {
+    var enclosingScrollView: UIScrollView? {
+        sequence(first: self, next: \.superview)
+            .lazy
+            .compactMap { $0 as? UIScrollView }
+            .first
     }
 }

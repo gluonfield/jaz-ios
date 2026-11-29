@@ -567,6 +567,7 @@ final class BotChatScrollTests: XCTestCase {
                   scroll.bottomOffset > 150,
                   start.duration(to: .now) >= .seconds(duration * 0.75)
             else { continue }
+            XCTAssertFalse(scroll.scrollsToTop, "The transcript should ignore status-bar taps during the push")
             // Simulate the offset from the layout before the navigation and
             // home-indicator insets being replayed during the transition.
             scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: scroll.bottomOffset - 150), animated: false)
@@ -580,6 +581,7 @@ final class BotChatScrollTests: XCTestCase {
             host.view.transcriptScrollView?.isAtBottom == true
         }
         XCTAssertTrue(opened, host.view.transcriptScrollView?.geometryDescription ?? "no transcript")
+        XCTAssertFalse(try XCTUnwrap(host.view.transcriptScrollView).scrollsToTop)
         XCTAssertTrue(historyRequests.isEmpty)
     }
 

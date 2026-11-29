@@ -156,6 +156,7 @@ final class TranscriptScrollContainerTests: XCTestCase {
     func testViewportResizeKeepsTheBottomEdgeWhileReadingAndFollowing() async throws {
         let fixture = try await hostedTranscript()
         defer { fixture.close() }
+        XCTAssertFalse(fixture.scrollView.scrollsToTop)
         fixture.model.policy.stopFollowing()
         fixture.model.position.scrollTo(id: "row-7", anchor: .top)
         let reachedReadingPosition = await layoutSettles(fixture.host.view) {
@@ -199,6 +200,7 @@ final class TranscriptScrollContainerTests: XCTestCase {
         }
         XCTAssertTrue(resizedWhileFollowing, fixture.scrollView.geometryDescription)
         assertWithinScrollBounds(fixture.scrollView)
+        XCTAssertFalse(fixture.scrollView.scrollsToTop)
     }
 
     func testShortTranscriptStaysStillWhenContentArrivesBelow() async throws {
