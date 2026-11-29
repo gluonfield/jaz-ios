@@ -194,13 +194,15 @@ final class TranscriptScrollContainerTests: XCTestCase {
         let resumedFollowing = await layoutSettles(fixture.host.view) { fixture.scrollView.isAtBottom }
         XCTAssertTrue(resumedFollowing)
 
+        // If the native view is reconfigured, the next layout restores the transcript's setting.
+        fixture.scrollView.scrollsToTop = true
         fixture.model.viewportHeight = 390
         let resizedWhileFollowing = await layoutSettles(fixture.host.view) {
             abs((fixture.visibleBottom - fixture.visibleTop) - 390) <= 2 && fixture.scrollView.isAtBottom
         }
         XCTAssertTrue(resizedWhileFollowing, fixture.scrollView.geometryDescription)
         assertWithinScrollBounds(fixture.scrollView)
-        XCTAssertFalse(fixture.scrollView.scrollsToTop)
+        XCTAssertFalse(fixture.scrollView.scrollsToTop, "Resizing should restore the transcript's scroll-to-top setting")
     }
 
     func testShortTranscriptStaysStillWhenContentArrivesBelow() async throws {

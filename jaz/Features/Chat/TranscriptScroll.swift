@@ -362,6 +362,7 @@ private struct TranscriptAppearance: UIViewControllerRepresentable {
 
     func updateUIViewController(_ controller: Controller, context: Context) {
         controller.positionForOpening = positionForOpening
+        // The viewport can resize without laying out the content's controller.
         controller.disableStatusBarScrollToTop()
     }
 
@@ -369,7 +370,7 @@ private struct TranscriptAppearance: UIViewControllerRepresentable {
         var positionForOpening: () -> Void = {}
         private var hasPresented = false
 
-        // SwiftUI can update the controller before attaching its view.
+        // The first SwiftUI update can run before the view is attached.
         override func viewDidLayoutSubviews() {
             super.viewDidLayoutSubviews()
             disableStatusBarScrollToTop()
