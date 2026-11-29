@@ -8,7 +8,7 @@ a transport failure ends that activity and releases the audio session.
 
 `StartJazVoiceIntent` (App Shortcut / Action Button / Siri) and `TalkToJazIntent`
 (Control Center / saved shortcuts) request immediate foreground execution. They
-queue the same primary-bot voice route, which Jaz consumes when its scene is
+queue the same primary-bot voice route, which Jaz consumes when the app is
 active. `VoiceModeView` resolves the primary bot on the current connection and
 starts the same session used by the in-app voice button. A connected call can
 continue after Jaz leaves the foreground.

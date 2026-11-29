@@ -13,6 +13,7 @@ final class SystemIntegrationStore {
     private let preferences: AppPreferences
     private let defaults: UserDefaults
     private let replyOutbox: NotificationReplyOutbox
+    private let appIsActive: @MainActor () -> Bool
     private var generation = UUID()
     private var activationTask: Task<Void, Never>?
     private var actionID = UUID()
@@ -38,13 +39,22 @@ final class SystemIntegrationStore {
         Bundle.main.object(forInfoDictionaryKey: "JazAPNSEnvironment") as? String ?? "development"
     }
 
-    init(connection: ConnectionStore, navigation: NavigationStore, sessions: SessionStore, bots: BotStore, preferences: AppPreferences, defaults: UserDefaults = .standard) {
+    init(
+        connection: ConnectionStore,
+        navigation: NavigationStore,
+        sessions: SessionStore,
+        bots: BotStore,
+        preferences: AppPreferences,
+        defaults: UserDefaults = .standard,
+        appIsActive: @escaping @MainActor () -> Bool = { UIApplication.shared.applicationState == .active }
+    ) {
         self.connection = connection
         self.navigation = navigation
         self.sessions = sessions
         self.bots = bots
         self.preferences = preferences
         self.defaults = defaults
+        self.appIsActive = appIsActive
         replyOutbox = NotificationReplyOutbox(defaults: defaults)
         notificationsEnabled = defaults.object(forKey: "jaz.notificationsEnabled") as? Bool ?? true
         SystemAppDelegate.receiveToken = { [weak self] _ in
@@ -183,23 +193,12 @@ final class SystemIntegrationStore {
         return chats
     }
 
-    func openPendingAction(inForeground: Bool) async {
-        // A widget can queue the request before Jaz's scene becomes active.
-        guard inForeground else { return }
-        openPendingPrimaryVoice()
-        guard connection.repository != nil, let url = SystemActionStore.takeRequest() else {
-            return
-        }
-        await open(url)
-    }
-
-    private func openPendingPrimaryVoice() {
-        guard let url = SystemActionStore.takeRequest(matching: { url in
-            Self.isPrimaryVoice(URLComponents(url: url, resolvingAgainstBaseURL: false))
+    func openPendingAction() async {
+        guard appIsActive(), let url = SystemActionStore.takeRequest(matching: { url in
+            // The primary voice screen can present while Jaz restores the connection.
+            connection.repository != nil || Self.isPrimaryVoice(URLComponents(url: url, resolvingAgainstBaseURL: false))
         }) else { return }
-        let installation = URLComponents(url: url, resolvingAgainstBaseURL: false)?
-            .queryItems?.first(where: { $0.name == "installation" })?.value
-        openPrimaryVoice(installation: installation)
+        await open(url)
     }
 
     private static func isPrimaryVoice(_ components: URLComponents?) -> Bool {
@@ -208,7 +207,6 @@ final class SystemIntegrationStore {
     }
 
     private func openPrimaryVoice(installation: String?) {
-        actionID = UUID()
         if let installation,
            connection.baseURL.isEmpty || installation != currentInstallationID {
             error = "This conversation belongs to a different server."

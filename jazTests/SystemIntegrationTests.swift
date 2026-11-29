@@ -18,6 +18,7 @@ final class SystemIntegrationTests: XCTestCase {
     private var requests: [URLRequest] = []
     private var voiceAvailable = true
     private var rejectReplies = false
+    private var appIsActive = true
 
     override func setUp() async throws {
         defaults = try XCTUnwrap(UserDefaults(suiteName: "SystemIntegrationTests.\(UUID().uuidString)"))
@@ -56,7 +57,8 @@ final class SystemIntegrationTests: XCTestCase {
         bots = BotStore(connection: connection, sessions: sessions, toasts: ToastStore())
         system = SystemIntegrationStore(
             connection: connection, navigation: navigation, sessions: sessions,
-            bots: bots, preferences: preferences, defaults: defaults
+            bots: bots, preferences: preferences, defaults: defaults,
+            appIsActive: { [unowned self] in appIsActive }
         )
     }
 
@@ -72,37 +74,47 @@ final class SystemIntegrationTests: XCTestCase {
         _ = SystemActionStore.takeRequest()
     }
 
-    func testActionButtonWaitsForTheActiveSceneAndOpensPrimaryVoiceOnce() async throws {
+    func testActionButtonWaitsForTheActiveAppAndOpensPrimaryVoiceOnce() async throws {
+        appIsActive = false
         _ = try await StartJazVoiceIntent().perform()
         let requestCount = requests.count
-        await system.openPendingAction(inForeground: false)
+        await system.openPendingAction()
         XCTAssertNil(navigation.primaryVoice)
 
-        await system.openPendingAction(inForeground: true)
+        appIsActive = true
+        await system.openPendingAction()
         let launch = try XCTUnwrap(navigation.primaryVoice)
         XCTAssertNil(navigation.route)
         XCTAssertFalse(navigation.takePendingVoice(for: "primary"))
         XCTAssertEqual(requests.count, requestCount)
 
         navigation.closePrimaryVoice(launch.id, returnTo: nil)
-        await system.openPendingAction(inForeground: true)
+        await system.openPendingAction()
         XCTAssertNil(navigation.primaryVoice)
     }
 
     func testControlCenterOpensTheSamePrimaryVoiceRoute() async throws {
         await bots.refresh()
         _ = try await TalkToJazIntent().perform()
-        await system.openPendingAction(inForeground: true)
+        await system.openPendingAction()
         XCTAssertEqual(navigation.primaryVoice?.botID, "primary")
         XCTAssertNil(navigation.route)
     }
 
     func testShortcutLeavesAnExistingMicrophoneSessionInPlace() async throws {
-        let lease = IdleTimerGuard.shared.acquire()
-        defer { lease.invalidate() }
+        let repository = try XCTUnwrap(connection.repository as? RemoteSessionRepository)
+        let voice = LiveVoiceSession(
+            client: repository.client,
+            sessionID: "current",
+            makeTransport: { StubVoicePeerTransport() },
+            requestRecordPermission: { true }
+        )
+        voice.start()
+        defer { voice.dispose() }
         _ = try await StartJazVoiceIntent().perform()
-        await system.openPendingAction(inForeground: true)
+        await system.openPendingAction()
         XCTAssertNil(navigation.primaryVoice)
+        XCTAssertEqual(voice.phase, .connecting)
     }
 
     func testAssistantVoiceLinkOpensPrimaryVoice() async throws {
@@ -139,7 +151,7 @@ final class SystemIntegrationTests: XCTestCase {
         }
 
         SystemActionStore.request(conversation: nil, voice: true)
-        await cold.system.openPendingAction(inForeground: true)
+        await cold.system.openPendingAction()
         XCTAssertEqual(cold.navigation.primaryVoice?.botID, "primary")
         let hosted = try showInWindow(voiceRoot(cold), size: CGSize(width: 402, height: 874))
         defer { hosted.window.isHidden = true }
@@ -168,7 +180,7 @@ final class SystemIntegrationTests: XCTestCase {
         }
 
         SystemActionStore.request(conversation: nil, voice: true)
-        await cold.system.openPendingAction(inForeground: true)
+        await cold.system.openPendingAction()
         let hosted = try showInWindow(voiceRoot(cold), size: CGSize(width: 402, height: 874))
         defer { hosted.window.isHidden = true }
         await fulfillment(of: [lookupStarted], timeout: 5)
@@ -394,7 +406,7 @@ final class SystemIntegrationTests: XCTestCase {
             var intent = TalkToConversationIntent()
             intent.target = ConversationEntity(conversationID: "selected", title: "Selected", kind: kind, installationID: system.currentInstallationID)
             _ = try await intent.perform()
-            await system.openPendingAction(inForeground: true)
+            await system.openPendingAction()
             XCTAssertEqual(navigation.route, kind == "bot" ? .bot("selected") : .session("selected"))
             XCTAssertTrue(navigation.takePendingVoice(for: "selected"))
 
@@ -424,7 +436,7 @@ final class SystemIntegrationTests: XCTestCase {
         var intent = TalkToConversationIntent()
         intent.target = original
         _ = try await intent.perform()
-        await system.openPendingAction(inForeground: true)
+        await system.openPendingAction()
         XCTAssertNil(navigation.route)
         XCTAssertTrue(system.error.contains("different server"))
     }

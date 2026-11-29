@@ -16,7 +16,6 @@ final class NativeWebRTCTransport: LiveVoicePeerTransport {
         configuration.mode = AVAudioSession.Mode.voiceChat.rawValue
         configuration.categoryOptions = audioOptions
         RTCAudioSessionConfiguration.setWebRTC(configuration)
-        RTCAudioSession.sharedInstance().useManualAudio = true
         return RTCPeerConnectionFactory()
     }()
 
@@ -43,7 +42,6 @@ final class NativeWebRTCTransport: LiveVoicePeerTransport {
     private var iceWaiter: CheckedContinuation<Void, Never>?
     private var iceTimer: Task<Void, Never>?
     private var levelTimer: Task<Void, Never>?
-    private var audioSessionActivated = false
     private var microphoneMuted = false
     private var speakerMuted = false
     private var closed = false
@@ -52,7 +50,7 @@ final class NativeWebRTCTransport: LiveVoicePeerTransport {
         close()
     }
 
-    private func prepareAudioSession() throws {
+    private func activateAudioSession() throws {
         let rtcSession = RTCAudioSession.sharedInstance()
         rtcSession.lockForConfiguration()
         defer { rtcSession.unlockForConfiguration() }
@@ -66,18 +64,11 @@ final class NativeWebRTCTransport: LiveVoicePeerTransport {
         } catch {
             throw LiveVoiceError("The microphone could not open: \(SystemErrorText.describing(error))")
         }
-        audioSessionActivated = true
     }
 
     func createOffer(withDataChannel: Bool) async throws -> String {
-        // Permission or network discovery can suspend through a scene transition.
-        if UIApplication.shared.applicationState != .active {
-            for await _ in NotificationCenter.default.notifications(named: UIApplication.didBecomeActiveNotification) {
-                if UIApplication.shared.applicationState == .active { break }
-            }
-        }
-        try Task.checkCancellation()
-        guard !closed else { throw CancellationError() }
+        try await waitForForeground()
+        guard peer == nil else { throw LiveVoiceError("This voice connection already has an offer.") }
 
         let factory = Self.sharedFactory
         let configuration = RTCConfiguration()
@@ -88,14 +79,17 @@ final class NativeWebRTCTransport: LiveVoicePeerTransport {
         guard let peer = factory.peerConnection(with: configuration, constraints: peerConstraints, delegate: proxy) else {
             throw LiveVoiceError("Could not prepare the microphone connection.")
         }
+        do {
+            try activateAudioSession()
+        } catch {
+            peer.close()
+            throw error
+        }
         self.delegateProxy = proxy
+        // A stored peer owns one balanced audio activation. WebRTC starts and
+        // recovers its own audio unit as tracks become ready.
         self.peer = peer
-        try prepareAudioSession()
-        let rtcSession = RTCAudioSession.sharedInstance()
-        rtcSession.add(proxy)
-        // WebRTC owns interruption recovery. Keep the audio unit permitted for
-        // this call and use the local track for user mute.
-        rtcSession.isAudioEnabled = true
+        RTCAudioSession.sharedInstance().add(proxy)
 
         let audioConstraints = RTCMediaConstraints(
             mandatoryConstraints: nil,
@@ -109,7 +103,9 @@ final class NativeWebRTCTransport: LiveVoicePeerTransport {
         let track = factory.audioTrack(with: source, trackId: "audio0")
         track.isEnabled = !microphoneMuted
         self.localAudioTrack = track
-        peer.add(track, streamIds: ["stream0"])
+        guard peer.add(track, streamIds: ["stream0"]) != nil else {
+            throw LiveVoiceError("Could not attach the microphone to the voice connection.")
+        }
 
         if withDataChannel {
             let dcConfig = RTCDataChannelConfiguration()
@@ -140,7 +136,8 @@ final class NativeWebRTCTransport: LiveVoicePeerTransport {
     }
 
     func setRemoteAnswer(_ sdp: String) async throws {
-        guard !closed, let peer else { throw CancellationError() }
+        try await waitForForeground()
+        guard let peer else { throw CancellationError() }
         let description = RTCSessionDescription(type: .answer, sdp: sdp)
         try await applyRemoteDescription(description, on: peer)
         guard !closed else { return }
@@ -191,14 +188,14 @@ final class NativeWebRTCTransport: LiveVoicePeerTransport {
         dataChannel?.delegate = nil
         dataChannel?.close()
         dataChannel = nil
-        peer?.delegate = nil
-        peer?.close()
-        peer = nil
-        if audioSessionActivated {
-            audioSessionActivated = false
+        if let peer {
+            peer.delegate = nil
+            peer.close()
+            self.peer = nil
             let rtcSession = RTCAudioSession.sharedInstance()
-            if let delegateProxy { rtcSession.remove(delegateProxy) }
-            rtcSession.isAudioEnabled = false
+            if let delegateProxy {
+                rtcSession.remove(delegateProxy)
+            }
             rtcSession.lockForConfiguration()
             defer { rtcSession.unlockForConfiguration() }
             try? rtcSession.setActive(false)
@@ -248,6 +245,18 @@ final class NativeWebRTCTransport: LiveVoicePeerTransport {
     }
 
     // MARK: - Helpers
+
+    private func waitForForeground() async throws {
+        guard !closed else { throw CancellationError() }
+        // Settings, permission prompts and signaling may suspend through a scene transition.
+        if UIApplication.shared.applicationState != .active {
+            let activations = NotificationCenter.default.notifications(named: UIApplication.didBecomeActiveNotification)
+                .makeAsyncIterator()
+            while UIApplication.shared.applicationState != .active, await activations.next() != nil {}
+        }
+        try Task.checkCancellation()
+        guard !closed else { throw CancellationError() }
+    }
 
     private func waitForFastICE(on peer: RTCPeerConnection) async {
         if peer.iceGatheringState == .complete || closed {

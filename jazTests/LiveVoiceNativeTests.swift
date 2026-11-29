@@ -18,6 +18,13 @@ final class LiveVoiceNativeTests: XCTestCase {
         XCTAssertTrue(sdp.hasPrefix("v=0"))
         XCTAssertTrue(sdp.contains("m=audio"), "Offer must include an audio media section")
         XCTAssertTrue(sdp.contains("m=application"), "OpenAI offer must include the oai-events data channel")
+
+        do {
+            _ = try await transport.createOffer(withDataChannel: true)
+            XCTFail("A second offer must not replace the active peer or its audio activation.")
+        } catch let error as LiveVoiceError {
+            XCTAssertEqual(error.localizedDescription, "This voice connection already has an offer.")
+        }
     }
 
     func testConnectRunsSettingsAndSnapshotInParallelAndSendsNativeSessionIdentity() async throws {
