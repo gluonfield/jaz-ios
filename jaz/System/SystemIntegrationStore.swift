@@ -294,8 +294,12 @@ final class SystemIntegrationStore {
     }
 
     private func voiceConfigured(_ repository: any SessionRepository) async -> Bool {
-        guard let local = repository as? RemoteSessionRepository,
-              let settings: LiveVoiceSettings = try? await local.client.getFast("/v1/settings/voice") else {
+        if repository is CloudSessionRepository {
+            await connection.resolveCloudCapabilities()
+        }
+        guard connection.repository === repository,
+              case let .success(backend) = connection.liveVoiceBackend(for: repository),
+              let settings: LiveVoiceSettings = try? await backend.client.getFast("/v1/settings/voice") else {
             return false
         }
         connection.rememberVoiceSettings(settings, from: repository)

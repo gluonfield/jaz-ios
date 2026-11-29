@@ -131,11 +131,14 @@ final class LiveVoiceTaskStream {
               event.acpID == nil || event.acpID == "" || event.acpID == event.sessionID
         else { return }
 
-        if event.type == "session" || event.type == "assistant" {
+        if event.type == "session" || event.type == "assistant" || event.type == "user_message" {
             if !tasks.isEmpty {
                 refresh()
             }
             return
+        }
+        if event.roomSpeaker == "user", tasks.contains(where: { $0.userMessageSeq == nil }) {
+            refresh()
         }
         guard event.type.hasPrefix("acp") || event.roomText != nil || event.permission != nil else { return }
 

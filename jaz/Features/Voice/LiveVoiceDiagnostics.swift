@@ -5,14 +5,16 @@ import Foundation
 final class LiveVoiceDiagnostics {
     private let client: APIClient
     private let sessionID: String
+    private let endpoints: LiveVoiceEndpoints
     private var startedAt: ContinuousClock.Instant = .now
     private var callID: String?
     private var queue: [LiveVoiceDiagnostic] = []
     private var flushTask: Task<Void, Never>?
 
-    init(client: APIClient, sessionID: String) {
+    init(client: APIClient, sessionID: String, endpoints: LiveVoiceEndpoints = .local) {
         self.client = client
         self.sessionID = sessionID
+        self.endpoints = endpoints
     }
 
     func beginCall(callID: String, startedAt: ContinuousClock.Instant) {
@@ -80,7 +82,7 @@ final class LiveVoiceDiagnostics {
             batches.append(batch)
         }
         let client = self.client
-        let path = "/v1/sessions/\(sessionID)/voice/diagnostics"
+        let path = endpoints.diagnosticsPath(sessionID: sessionID)
         Task {
             for batch in batches {
                 _ = try? await client.postData(path, body: batch)

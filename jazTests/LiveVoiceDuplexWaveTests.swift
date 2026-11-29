@@ -1,3 +1,4 @@
+import AppIntents
 import AudioToolbox
 import AVFAudio
 import Foundation
@@ -12,6 +13,18 @@ private final class ConnectMetadataURLProtocol: StubBackendURLProtocol, @uncheck
             "X-Jaz-Voice-Provider": "openai-api-key",
             "X-Jaz-Voice-Name": "cedar"
         ]
+    }
+}
+
+private final class CloudVoiceURLProtocol: StubBackendURLProtocol, @unchecked Sendable {
+    override class func response(to request: URLRequest) async throws -> (Int, Data) {
+        if request.url?.path == "/v1/auth/logout" {
+            return (204, Data())
+        }
+        if handler == nil, request.url?.path.hasSuffix("/voice/diagnostics") == true {
+            return (204, Data())
+        }
+        return try await XCTUnwrap(handler)(request)
     }
 }
 
@@ -623,6 +636,320 @@ final class LiveVoiceDuplexWaveTests: XCTestCase {
         XCTAssertTrue(diagnostics.contains { $0["stage"] as? String == "barge_in_started" })
         let overlap = diagnostics.first { $0["stage"] as? String == "barge_in_overlap" }
         XCTAssertEqual(overlap?["detail"] as? String, "42 ms")
+    }
+
+    // MARK: - Cloud Voice Wave 2
+
+    func testCloudVoiceConnectSettingsDelegationTranscriptAndSSEResume() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ConnectMetadataURLProtocol.self]
+        let client = APIClient(baseURL: "https://cloud-voice.invalid", token: "cloud-jwt", session: URLSession(configuration: configuration))
+        let peer = StubVoicePeerTransport()
+        peer.autoStartOnAnswer = false
+
+        let cached = LiveVoiceSettings(
+            agent: "openai",
+            provider: "openai",
+            voice: "cove",
+            voices: ["cove", "cedar"],
+            providers: [
+                .init(id: "openai", label: "OpenAI Account", available: true),
+                .init(id: "openai-api-key", label: "OpenAI API", available: true),
+                .init(id: "claude", label: "Claude Account", available: false, reason: "Claude voice requires Jaz Desktop.")
+            ],
+            serverBotContext: true
+        )
+
+        var settingsGets = 0
+        var transcriptBatches: [[[String: Any]]] = []
+        var agentInputs: [[String: Any]] = []
+        var diagnosticStages: [String] = []
+        var sseQueries: [String?] = []
+        var sseLastEventIDs: [String?] = []
+        var snapshotReads = 0
+        var lastRequestID: String?
+        var lastCallID: String?
+        var sseAttempt = 0
+        let (holdSSE, releaseSSE) = AsyncStream<Void>.makeStream()
+        defer { releaseSSE.finish() }
+
+        StubBackendURLProtocol.handler = { request in
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer cloud-jwt")
+            let path = request.url?.path ?? ""
+            XCTAssertFalse(path.contains("/v1/sessions/"), "Cloud voice must use canonical /v1/threads/ routes, got \(path)")
+            XCTAssertNotEqual(path, "/v1/voice/claude/status", "Cloud voice must never probe local Claude relay status")
+
+            switch path {
+            case "/v1/settings/voice":
+                settingsGets += 1
+                return (200, Data(#"""
+                {"agent":"openai","provider":"openai-api-key","voice":"cedar","voices":["cedar"],
+                 "server_bot_context":true,
+                 "providers":[
+                   {"id":"openai","label":"OpenAI Account","available":true},
+                   {"id":"openai-api-key","label":"OpenAI API","available":true},
+                   {"id":"claude","label":"Claude Account","available":false,"reason":"Claude voice requires Jaz Desktop."}
+                 ]}
+                """#.utf8))
+            case "/v1/voice/connect":
+                let body = try XCTUnwrap(JSONSerialization.jsonObject(with: request.bodyData()) as? [String: Any])
+                XCTAssertEqual(body["session_id"] as? String, "bot_cloud_1")
+                XCTAssertEqual(body["context"] as? String, "")
+                return (201, Data(#"{"provider":"openai-api-key","voice":"cedar","sdp":"v=0\r\nanswer"}"#.utf8))
+            case "/v1/threads/bot_cloud_1/messages":
+                XCTAssertEqual(request.url?.query, "limit=200")
+                snapshotReads += 1
+                if let reqID = lastRequestID, let callID = lastCallID {
+                    return (200, Data("""
+                    {"session":{"id":"bot_cloud_1","title":"Prime","slug":"prime","status":"idle","runtime":"acp","source_type":"bot",
+                      "created_at":"2026-11-29T10:00:00Z","updated_at":"2026-11-29T10:05:00Z"},
+                     "messages":[{"seq":12,"role":"user","content":"Check staging pods","created_at":"2026-11-29T10:05:00Z",
+                      "blocks":[{"type":"voice_context","id":"\(callID)","request_id":"\(reqID)"}]}],
+                     "events":[{"seq":13,"session_id":"bot_cloud_1","type":"room_message","at":"2026-11-29T10:05:03Z",
+                      "room_message":{"speaker":"bot","bot_id":"bot_cloud_1","name":"Prime","text":"Staging pods are all healthy."}}],
+                     "latest_event_seq":13}
+                    """.utf8))
+                }
+                return (200, Data(#"""
+                {"session":{"id":"bot_cloud_1","title":"Prime","slug":"prime","status":"idle","runtime":"acp","source_type":"bot",
+                  "created_at":"2026-11-29T10:00:00Z","updated_at":"2026-11-29T10:00:00Z"},
+                 "messages":[],"events":[],"latest_event_seq":11}
+                """#.utf8))
+            case "/v1/threads/bot_cloud_1/events":
+                sseQueries.append(request.url?.query)
+                sseLastEventIDs.append(request.value(forHTTPHeaderField: "Last-Event-ID"))
+                sseAttempt += 1
+                if sseAttempt == 1 {
+                    let frame = ": connected\n\n"
+                        + "id: 12\n"
+                        + "event: room_message\n"
+                        + #"data: {"seq":12,"session_id":"bot_cloud_1","type":"room_message","at":"2026-11-29T10:05:00Z","room_message":{"speaker":"user","text":"Check staging pods"}}"#
+                        + "\n\n"
+                    return (200, Data(frame.utf8))
+                }
+                for await _ in holdSSE {}
+                return (200, Data())
+            case "/v1/threads/bot_cloud_1/voice/transcript":
+                let batch = try XCTUnwrap(JSONSerialization.jsonObject(with: request.bodyData()) as? [[String: Any]])
+                transcriptBatches.append(batch)
+                return (204, Data())
+            case "/v1/threads/bot_cloud_1/voice/diagnostics":
+                let batch = try XCTUnwrap(JSONSerialization.jsonObject(with: request.bodyData()) as? [[String: Any]])
+                diagnosticStages.append(contentsOf: batch.compactMap { $0["stage"] as? String })
+                return (204, Data())
+            case "/v1/threads/bot_cloud_1/agent/input":
+                let body = try XCTUnwrap(JSONSerialization.jsonObject(with: request.bodyData()) as? [String: Any])
+                agentInputs.append(body)
+                lastRequestID = body["client_request_id"] as? String
+                if let contexts = body["contexts"] as? [[String: Any]] {
+                    lastCallID = contexts.first?["id"] as? String
+                }
+                return (201, Data(#"{"action":"dispatched"}"#.utf8))
+            default:
+                return (204, Data())
+            }
+        }
+
+        var savedSettings: [LiveVoiceSettings?] = []
+        let session = LiveVoiceSession(
+            client: client,
+            sessionID: "bot_cloud_1",
+            endpoints: .cloud(sseResume: true),
+            botName: "Prime",
+            cachedSettings: cached,
+            serverBotContextHint: true,
+            onSettingsChanged: { savedSettings.append($0) },
+            makeTransport: { peer },
+            requestRecordPermission: { true }
+        )
+        defer { session.dispose() }
+
+        session.start()
+        try await waitUntil { peer.isDataChannelOpen }
+        XCTAssertEqual(settingsGets, 0, "Cached Cloud voice settings must skip GET /v1/settings/voice on connect")
+        XCTAssertEqual(session.settings?.provider, "openai-api-key")
+        XCTAssertEqual(session.settings?.voice, "cedar")
+        XCTAssertEqual(savedSettings.last??.voice, "cedar")
+
+        peer.emitDataChannelMessage(#"{"type":"session.started"}"#)
+        try await waitUntil { session.phase == .listening }
+        XCTAssertEqual(peer.readyChimeCount, 1)
+        try await waitUntil { sseAttempt >= 2 }
+        XCTAssertEqual(sseQueries.first, "format=session&after_seq=11")
+        XCTAssertEqual(sseLastEventIDs.first, "11")
+        XCTAssertEqual(sseQueries.dropFirst().first, "format=session&after_seq=12")
+        XCTAssertEqual(sseLastEventIDs.dropFirst().first, "12")
+
+        // Partial transcript must NOT persist; finalized transcript persists to canonical Cloud route.
+        try peer.emitEvent(["type": "turn.created", "turn": ["id": "u1", "role": "user"]])
+        try peer.emitEvent([
+            "type": "input_transcript.added",
+            "item": ["text": "Check", "user_bidi_turn_id": "u1"]
+        ])
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertTrue(transcriptBatches.isEmpty, "Partial transcripts must not post to Cloud before finalization")
+
+        try peer.emitEvent([
+            "type": "turn.done",
+            "turn": ["id": "u1", "role": "user", "transcript": "Check staging pods"]
+        ])
+        try await waitUntil { transcriptBatches.count == 1 }
+        XCTAssertEqual(transcriptBatches[0].first?["text"] as? String, "Check staging pods")
+
+        // Provider delegation posts to /v1/threads/{id}/agent/input with client_request_id and receives bot result.
+        try peer.emitEvent([
+            "type": "delegation.created",
+            "item": [
+                "id": "del-cloud-1",
+                "target": "client",
+                "user_bidi_turn_id": "u1",
+                "content": [["type": "input_text", "text": "Check staging pods"]]
+            ]
+        ])
+        try await waitUntil { agentInputs.count == 1 }
+        XCTAssertEqual(agentInputs[0]["message"] as? String, "Check staging pods")
+        XCTAssertEqual(agentInputs[0]["client_request_id"] as? String, "u1")
+        try await waitUntil { peer.sentMessages.contains { $0.contains("Staging pods are all healthy.") } }
+        XCTAssertTrue(diagnosticStages.contains("provider_ready"))
+
+        // loadSettings works on Cloud and never hits local /v1/voice/claude/status.
+        await session.loadSettings()
+        XCTAssertEqual(settingsGets, 1)
+        XCTAssertEqual(session.settings?.provider, "openai-api-key")
+    }
+
+    func testCloudNormalThreadStreamedACPEventNormalizesAssistantReply() throws {
+        let rawJSON = Data(#"""
+        {"seq":21,"session_id":"thr_9","type":"acp","at":"2026-11-29T10:10:00Z",
+         "acp":{"id":"thr_9","state":"running","assistant":"Revenue grew 18% YoY."}}
+        """#.utf8)
+        let decoded = try JSONDecoder().decode(LiveVoiceContext.EventInfo.self, from: rawJSON)
+        let normalized = LiveVoiceContext.normalizeStreamedCloudEvent(decoded, sessionID: "thr_9")
+        XCTAssertEqual(normalized.type, "acp_message")
+        XCTAssertEqual(normalized.content, "Revenue grew 18% YoY.")
+        XCTAssertEqual(normalized.projectionKey, "acp_text:thr_9:live")
+        XCTAssertEqual(normalized.projectionOp, "replace")
+    }
+
+    func testCloudActionButtonStaysBackgroundOnlyAndRespectsVoiceCapability() async throws {
+        // Hard requirement: Action Button / Control Center intents must remain strictly background-only.
+        XCTAssertFalse(StartJazVoiceIntent.openAppWhenRun)
+        XCTAssertFalse(TalkToJazIntent.openAppWhenRun)
+
+        let suiteName = "CloudVoiceActionButtonTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [CloudVoiceURLProtocol.self]
+        let transport = URLSession(configuration: configuration)
+
+        let enabledTarget = "https://cloud-voice-on.invalid"
+        let disabledTarget = "https://cloud-voice-off.invalid"
+        let settings = BackendSettings(defaults: defaults)
+        settings.setToken("cloud-tok", for: enabledTarget)
+        settings.upsertEndpoint(url: enabledTarget, label: "CAS Cloud", mode: .cloud)
+        settings.setToken("cloud-tok-off", for: disabledTarget)
+        settings.upsertEndpoint(url: disabledTarget, label: "No Voice Cloud", mode: .cloud)
+        defer {
+            settings.setToken(nil, for: enabledTarget)
+            settings.setToken(nil, for: disabledTarget)
+        }
+
+        let (holdSSE, releaseSSE) = AsyncStream<Void>.makeStream()
+        defer { releaseSSE.finish() }
+
+        StubBackendURLProtocol.handler = { request in
+            let host = request.url?.host ?? ""
+            let path = request.url?.path ?? ""
+            let voiceCap = host == "cloud-voice-on.invalid"
+            switch path {
+            case "/v1/auth/me":
+                return (200, Data(#"{"ok":true,"user_id":"u1","org_id":"o1","role":"member"}"#.utf8))
+            case "/.well-known/jaz-server":
+                XCTAssertNotNil(request.value(forHTTPHeaderField: "Authorization"))
+                return (200, Data("""
+                {"ok":true,"mode":"cloud","auth":"oidc","capabilities":{"voice":\(voiceCap),"server_bot_context":\(voiceCap),"sse_resume":true}}
+                """.utf8))
+            case "/v1/bots":
+                return (200, Data(#"""
+                {"bots":[{"id":"bot_prime","name":"Prime","kind":"bot","main":true,"avatar":{"shape":"circle","color":"white"},"unread":false,"status":"idle","updated_at":"2026-11-29T10:00:00Z"}]}
+                """#.utf8))
+            case "/v1/settings/voice":
+                return (200, Data(#"""
+                {"agent":"openai","provider":"openai","voice":"cove","voices":["cove"],"server_bot_context":true,
+                 "providers":[{"id":"openai","label":"OpenAI Account","available":true}]}
+                """#.utf8))
+            case "/v1/voice/connect":
+                return (201, Data(#"{"provider":"openai","voice":"cove","sdp":"v=0\r\nanswer"}"#.utf8))
+            case "/v1/threads/bot_prime/messages":
+                return (200, Data(#"{"session":{"id":"bot_prime","title":"Prime","source_type":"bot","status":"idle"},"messages":[],"events":[],"latest_event_seq":4}"#.utf8))
+            case "/v1/threads/bot_prime/events":
+                for await _ in holdSSE {}
+                return (200, Data())
+            case "/v1/auth/logout":
+                return (204, Data())
+            default:
+                return (204, Data())
+            }
+        }
+
+        let connection = ConnectionStore(settings: settings, session: transport)
+        let navigation = NavigationStore(defaults: defaults)
+        let preferences = AppPreferences(defaults: defaults)
+        let sessions = SessionStore(connection: connection, cache: InMemoryThreadCache())
+        let bots = BotStore(connection: connection, sessions: sessions, toasts: ToastStore())
+        let system = SystemIntegrationStore(
+            connection: connection, navigation: navigation, sessions: sessions,
+            bots: bots, preferences: preferences, defaults: defaults, appIsActive: { false }
+        )
+
+        let peer = StubVoicePeerTransport()
+        let liveVoice = LiveVoiceStore(
+            connection: connection, navigation: navigation, sessions: sessions, system: system,
+            makeTransport: { peer },
+            requestRecordPermission: { true },
+            hasRecordPermission: { true },
+            cleanStaleActivities: false
+        )
+        let previousStartVoice = TalkToJazIntent.startVoice
+        TalkToJazIntent.startVoice = { try await liveVoice.startPrimaryBot(intentStartedAt: $0) }
+        defer {
+            liveVoice.endActiveCall()
+            TalkToJazIntent.startVoice = previousStartVoice
+        }
+
+        // 1) Cloud workspace with voice: true -> background Action Button connects cleanly.
+        let connectErr = await connection.connect(rawURL: enabledTarget)
+        XCTAssertNil(connectErr)
+        XCTAssertTrue(connection.supportsVoice)
+        _ = try await StartJazVoiceIntent().perform()
+        XCTAssertEqual(liveVoice.activeCall?.sessionID, "bot_prime")
+        XCTAssertEqual(liveVoice.activeCall?.voice.phase, .listening)
+        XCTAssertEqual(liveVoice.activeCall?.voice.endpoints, .cloud(sseResume: true))
+        XCTAssertEqual(connection.cachedPrimaryVoiceBot?.id, "bot_prime")
+        XCTAssertEqual(connection.cachedVoiceSettings?.provider, "openai")
+        XCTAssertNil(navigation.primaryVoice, "Background Action Button must never queue foreground navigation")
+        XCTAssertNil(navigation.route)
+
+        liveVoice.endActiveCall()
+        try await waitUntil { !IdleTimerGuard.shared.isIdleTimerDisabled }
+
+        // 2) Cloud workspace with voice: false -> Action Button fails cleanly without starting WebRTC or opening UI.
+        let disabledErr = await connection.connect(rawURL: disabledTarget)
+        XCTAssertNil(disabledErr)
+        XCTAssertFalse(connection.supportsVoice)
+        let offerCountBefore = peer.createOfferCalls.count
+        do {
+            _ = try await StartJazVoiceIntent().perform()
+            XCTFail("Expected Action Button to reject Cloud workspace with voice: false")
+        } catch let error as LiveVoiceError {
+            XCTAssertTrue(error.localizedDescription.contains("Voice isn’t enabled"))
+        }
+        XCTAssertNil(liveVoice.activeCall)
+        XCTAssertEqual(peer.createOfferCalls.count, offerCountBefore)
+        XCTAssertNil(navigation.primaryVoice)
+        await connection.signOut().value
     }
 
     // MARK: - Helpers

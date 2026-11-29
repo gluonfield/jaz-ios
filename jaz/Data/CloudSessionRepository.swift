@@ -50,6 +50,15 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         state.withLock { $0.capabilities = capabilities }
     }
 
+    @MainActor
+    func makeLiveVoiceSession(sessionID: String) -> LiveVoiceSession {
+        LiveVoiceSession(
+            client: client,
+            sessionID: sessionID,
+            endpoints: .cloud(sseResume: capabilities?.sseResume == true)
+        )
+    }
+
     func updateResourceTicket(_ ticket: AuthResourceTicket?) {
         guard let ticket, !ticket.token.trimmed.isEmpty else { return }
         state.withLock { $0.resourceTicket = ticket }

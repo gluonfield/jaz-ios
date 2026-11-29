@@ -45,6 +45,8 @@ final class ConnectionStore {
     var supportsMessageReplies: Bool { !isCloud || capabilities?.messageReplies == true }
     var supportsMessageReactions: Bool { capabilities?.messageReactions == true }
     var supportsFeed: Bool { !isCloud || capabilities?.feed == true }
+    var supportsVoice: Bool { canWriteWorkspace && (!isCloud || capabilities?.voice == true) }
+    var supportsServerBotContext: Bool { capabilities?.serverBotContext == true }
     var supportsPluginPages: Bool { !isCloud }
     var supportsPluginViews: Bool { !isCloud }
 
@@ -167,11 +169,15 @@ final class ConnectionStore {
     func refreshCapabilities() async {
         await finishSavedConnectionVerification()
         let operation = operationID
+        let token = mode == .cloud ? settings.token(for: baseURL) : ""
         guard status == .connected, repository != nil,
-              let latest = await discoveredCapabilities(baseURL, mode: mode),
+              let latest = await discoveredCapabilities(baseURL, mode: mode, token: token),
               isCurrent(operation), latest != capabilities else { return }
         capabilities = latest
         (repository as? CloudSessionRepository)?.updateCapabilities(latest)
+        if mode == .cloud && latest.voice == false {
+            settings.rememberVoiceSettings(nil, for: baseURL)
+        }
     }
 
     func restoredRepository() async -> (any SessionRepository)? {
@@ -184,18 +190,40 @@ final class ConnectionStore {
     }
 
     var cachedPrimaryVoiceBot: VoiceBot? {
-        guard mode == .local else { return nil }
+        guard !baseURL.isEmpty else { return nil }
         return settings.cachedPrimaryVoiceBot(for: baseURL)
     }
 
     var cachedVoiceSettings: LiveVoiceSettings? {
-        guard mode == .local, !baseURL.isEmpty else { return nil }
+        guard supportsVoice, !baseURL.isEmpty else { return nil }
         return settings.cachedVoiceSettings(for: baseURL)
     }
 
     func rememberVoiceSettings(_ value: LiveVoiceSettings?, from repository: any SessionRepository) {
-        guard self.repository === repository, mode == .local, !baseURL.isEmpty else { return }
+        guard self.repository === repository, !baseURL.isEmpty else { return }
         settings.rememberVoiceSettings(value, for: baseURL)
+    }
+
+    func liveVoiceBackend(for repository: any SessionRepository) -> Result<LiveVoiceBackend, LiveVoiceError> {
+        if let local = repository as? RemoteSessionRepository {
+            return .success(LiveVoiceBackend(client: local.client, endpoints: .local))
+        }
+        if let cloud = repository as? CloudSessionRepository {
+            guard canWriteWorkspace else {
+                return .failure(LiveVoiceError(Self.viewerReadOnlyMessage))
+            }
+            let effectiveCapabilities = cloud.capabilities ?? capabilities
+            guard effectiveCapabilities?.voice == true else {
+                return .failure(LiveVoiceError(
+                    "Voice isn’t enabled in this Jaz Cloud workspace. Configure Codex in Settings → Agents or an OpenAI API key in Org Admin → API Keys."
+                ))
+            }
+            return .success(LiveVoiceBackend(
+                client: cloud.client,
+                endpoints: .cloud(sseResume: effectiveCapabilities?.sseResume == true)
+            ))
+        }
+        return .failure(LiveVoiceError("Voice mode is unavailable on this server."))
     }
 
     var shortcutBotCache: ShortcutBotCache { settings.shortcutBotCache }
@@ -220,7 +248,7 @@ final class ConnectionStore {
     }
 
     func rememberPrimaryVoiceBot(_ bot: VoiceBot?, from repository: any SessionRepository) {
-        guard self.repository === repository, mode == .local else { return }
+        guard self.repository === repository, !baseURL.isEmpty else { return }
         settings.rememberPrimaryVoiceBot(bot, for: baseURL)
     }
 
@@ -513,7 +541,9 @@ final class ConnectionStore {
         retainTokenOnTransientFailure: Bool,
         operation: UUID
     ) async -> String? {
-        let outcome = await verify(target: target, token: token, mode: mode, fetchCapabilities: false)
+        // Cloud discovery varies by Authorization (per-actor voice availability),
+        // so refresh it once the OIDC token is established.
+        let outcome = await verify(target: target, token: token, mode: mode, fetchCapabilities: mode == .cloud)
         guard isCurrent(operation) else { return nil }
         switch outcome {
         case let .success(verifiedMode, profile, verifiedCapabilities):
@@ -569,6 +599,9 @@ final class ConnectionStore {
         self.mode = mode
         self.cloudProfile = mode == .cloud ? profile : nil
         self.capabilities = capabilities
+        if mode == .cloud && capabilities?.voice == false {
+            settings.rememberVoiceSettings(nil, for: target)
+        }
         repository = makeRepository(baseURL: target, token: token, mode: mode, resourceTicket: resourceTicket)
         baseURL = target
         status = .connected
@@ -602,6 +635,9 @@ final class ConnectionStore {
             let resolvedMode = verifiedMode ?? mode ?? .local
             if let verifiedCapabilities {
                 capabilities = verifiedCapabilities
+                if resolvedMode == .cloud && verifiedCapabilities.voice == false {
+                    settings.rememberVoiceSettings(nil, for: target)
+                }
             }
             if resolvedMode == .cloud {
                 if let profile {
@@ -685,7 +721,7 @@ final class ConnectionStore {
         do {
             let data = try await client.getData("/v1/auth/me", accept: "application/json")
             let profile = try? JSONDecoder().decode(CloudProfile.self, from: data)
-            let capabilities = fetchCapabilities ? await discoveredCapabilities(target, mode: .cloud) : nil
+            let capabilities = fetchCapabilities ? await discoveredCapabilities(target, mode: .cloud, token: token) : nil
             return .success(.cloud, profile: profile, capabilities: capabilities)
         } catch let error as APIError {
             if case let .http(status, _) = error {
@@ -704,8 +740,12 @@ final class ConnectionStore {
 
     /// What the server says it can do. Local and Cloud both list it in
     /// discovery; a Local server's `/health` names only a part of it.
-    private func discoveredCapabilities(_ target: String, mode: ServerMode) async -> HealthResponse.Capabilities? {
-        let client = APIClient(baseURL: target, token: "", session: session, timeoutSeconds: 10)
+    private func discoveredCapabilities(
+        _ target: String,
+        mode: ServerMode,
+        token: String = ""
+    ) async -> HealthResponse.Capabilities? {
+        let client = APIClient(baseURL: target, token: token, session: session, timeoutSeconds: 10)
         guard let discovery: ServerDiscovery = try? await client.get("/.well-known/jaz-server"),
               discovery.ok,
               discovery.mode == mode else { return nil }

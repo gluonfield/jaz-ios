@@ -11,6 +11,7 @@ final class LiveVoiceTranscriptOutbox {
     private static var active: [String: WeakOutbox] = [:]
     @ObservationIgnored private var client: APIClient
     @ObservationIgnored private let sessionID: String
+    @ObservationIgnored private var endpoints: LiveVoiceEndpoints
     @ObservationIgnored private let journalURL: URL
     @ObservationIgnored private var pending: [LiveVoiceMessage] = []
     @ObservationIgnored private var saving: Task<Void, Error>?
@@ -18,14 +19,19 @@ final class LiveVoiceTranscriptOutbox {
     @ObservationIgnored private var retryDelay: Double = 1
     @ObservationIgnored private var automaticRetryBlocked = false
 
-    static func shared(client: APIClient, sessionID: String) -> LiveVoiceTranscriptOutbox {
+    static func shared(
+        client: APIClient,
+        sessionID: String,
+        endpoints: LiveVoiceEndpoints = .local
+    ) -> LiveVoiceTranscriptOutbox {
         active = active.filter { $0.value.value != nil }
-        let key = "\(client.baseURL)\n\(sessionID)"
+        let key = "\(client.baseURL)\n\(endpoints.mode.rawValue)\n\(sessionID)"
         if let existing = active[key]?.value {
             existing.client = client
+            existing.endpoints = endpoints
             return existing
         }
-        let outbox = LiveVoiceTranscriptOutbox(client: client, sessionID: sessionID)
+        let outbox = LiveVoiceTranscriptOutbox(client: client, sessionID: sessionID, endpoints: endpoints)
         active[key] = WeakOutbox(value: outbox)
         return outbox
     }
@@ -34,9 +40,15 @@ final class LiveVoiceTranscriptOutbox {
         weak var value: LiveVoiceTranscriptOutbox?
     }
 
-    init(client: APIClient, sessionID: String, directory: URL? = nil) {
+    init(
+        client: APIClient,
+        sessionID: String,
+        endpoints: LiveVoiceEndpoints = .local,
+        directory: URL? = nil
+    ) {
         self.client = client
         self.sessionID = sessionID
+        self.endpoints = endpoints
         let identity = Data("\(client.baseURL)\n\(sessionID)".utf8)
         let key = SHA256.hash(data: identity).map { String(format: "%02x", $0) }.joined()
         let directory = directory ?? URL.applicationSupportDirectory.appending(path: "VoiceTranscripts", directoryHint: .isDirectory)
@@ -92,7 +104,7 @@ final class LiveVoiceTranscriptOutbox {
                         batch.append(message)
                         bytes += size
                     }
-                    _ = try await client.postData("/v1/sessions/\(sessionID)/voice/transcript", body: batch)
+                    _ = try await client.postData(endpoints.transcriptPath(sessionID: sessionID), body: batch)
                     pending.removeAll { batch.contains($0) }
                     try journal()
                 }

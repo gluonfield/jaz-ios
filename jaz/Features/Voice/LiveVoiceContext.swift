@@ -186,6 +186,7 @@ nonisolated enum LiveVoiceContext {
         var acpState: String?
         var acpError: String?
         var acpOrigin: String?
+        var acpAssistant: String?
         var acpThought: String?
         var acpTextRunID: String?
         var acpToolCalls: [ToolCallInfo]
@@ -201,13 +202,14 @@ nonisolated enum LiveVoiceContext {
             var state: String?
             var error: String?
             var origin: String?
+            var assistant: String?
             var thought: String?
             var textRunID: String?
             var toolCalls: [ToolCallInfo]?
             var permissions: [PermissionInfo]?
 
             enum CodingKeys: String, CodingKey {
-                case id, state, error, origin, thought, permissions
+                case id, state, error, origin, assistant, thought, permissions
                 case textRunID = "text_run_id"
                 case toolCalls = "tool_calls"
             }
@@ -247,6 +249,7 @@ nonisolated enum LiveVoiceContext {
             acpState = acp?.state
             acpError = acp?.error
             acpOrigin = acp?.origin
+            acpAssistant = acp?.assistant
             acpThought = acp?.thought
             acpTextRunID = acp?.textRunID
             acpToolCalls = (acp?.toolCalls ?? []).filter { !$0.id.isEmpty }
@@ -387,8 +390,27 @@ nonisolated enum LiveVoiceContext {
         return String(lines.joined(separator: "\n").prefix(16_000))
     }
 
+    static func normalizeStreamedCloudEvent(_ event: EventInfo, sessionID: String) -> EventInfo {
+        if event.type == "acp",
+           event.content?.isEmpty != false,
+           let assistant = event.acpAssistant,
+           !assistant.isEmpty {
+            var normalized = event
+            normalized.type = "acp_message"
+            normalized.content = assistant
+            if normalized.projectionKey == nil {
+                normalized.projectionKey = "acp_text:\(sessionID):live"
+                normalized.projectionOp = "replace"
+            }
+            return normalized
+        }
+        return event
+    }
+
     static func agentRunning(in snapshot: Snapshot) -> Bool {
-        snapshot.session.status == "running" || snapshot.acpState == "running" || snapshot.acpState == "starting"
+        let status = snapshot.session.status
+        return status == "running" || status == "queued" || status == "starting"
+            || snapshot.acpState == "running" || snapshot.acpState == "starting"
     }
 
     static func taskActivity(for task: LiveVoiceTask, in snapshot: Snapshot) -> String {
@@ -431,10 +453,10 @@ nonisolated enum LiveVoiceContext {
             }
         }
         guard let userSeq = task.userMessageSeq, let userAt = task.userCreatedAt else {
-            if snapshot.session.status == "interrupted" {
+            if snapshot.session.status == "interrupted" || snapshot.session.status == "cancelled" || snapshot.session.status == "canceled" {
                 return TaskUpdate(state: "cancelled", text: "The agent task was cancelled.")
             }
-            if snapshot.session.status == "error" {
+            if snapshot.session.status == "error" || snapshot.session.status == "failed" {
                 return TaskUpdate(state: "failed", text: snapshot.acpError?.nilIfEmpty ?? snapshot.session.error?.nilIfEmpty ?? "The agent could not start the request.")
             }
             if snapshot.session.status == "idle" && (snapshot.session.pendingSteerMessage?.isEmpty ?? true) {

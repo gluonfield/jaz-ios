@@ -132,6 +132,13 @@ struct VoiceModeView: View {
             if !Task.isCancelled { launch = .unavailable(APIError.missingRepository.localizedDescription) }
             return
         }
+        if repository is CloudSessionRepository {
+            await connection.resolveCloudCapabilities()
+            if connection.capabilities == nil {
+                await connection.refreshCapabilities()
+            }
+        }
+        guard !Task.isCancelled, call == nil, connection.repository === repository else { return }
         let sessionID: String
         let bot: VoiceBot?
         switch target {
@@ -154,18 +161,23 @@ struct VoiceModeView: View {
             sessionID = bot.id
         }
         guard !Task.isCancelled, call == nil, connection.repository === repository else { return }
-        guard let local = repository as? RemoteSessionRepository else {
+        let backend: LiveVoiceBackend
+        switch connection.liveVoiceBackend(for: repository) {
+        case let .success(resolved):
+            backend = resolved
+        case let .failure(error):
             if isPrimaryShortcut {
                 onExit(bot?.id)
             } else {
-                launch = .unavailable("Voice mode requires a local Jaz server.")
+                launch = .unavailable(error.localizedDescription)
             }
             return
         }
         let active = liveVoice.attachOrStart(
             sessionID: sessionID,
             bot: bot,
-            repository: local,
+            repository: repository,
+            backend: backend,
             cachedHistory: isPrimaryShortcut ? nil : sessions.details[sessionID],
             isPrimaryShortcut: isPrimaryShortcut
         )

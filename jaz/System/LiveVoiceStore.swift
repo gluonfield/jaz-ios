@@ -77,9 +77,17 @@ final class LiveVoiceStore {
             try Task.checkCancellation()
             throw APIError.missingRepository
         }
-        guard let local = repository as? RemoteSessionRepository else {
-            throw LiveVoiceError("Voice mode requires a local Jaz server.")
+        if repository is CloudSessionRepository {
+            await connection.resolveCloudCapabilities()
+            if connection.capabilities == nil {
+                await connection.refreshCapabilities()
+            }
         }
+        try Task.checkCancellation()
+        guard connection.repository === repository else {
+            throw CancellationError()
+        }
+        let backend = try connection.liveVoiceBackend(for: repository).get()
         guard let bot = try await connection.primaryBotForVoice(from: repository) else {
             throw ShortcutBotError.noPrimaryBot
         }
@@ -90,7 +98,12 @@ final class LiveVoiceStore {
 
         endActiveCall()
         let call = createCall(
-            sessionID: bot.id, bot: bot, repository: local, cachedHistory: nil, isPrimaryShortcut: true
+            sessionID: bot.id,
+            bot: bot,
+            repository: repository,
+            backend: backend,
+            cachedHistory: nil,
+            isPrimaryShortcut: true
         )
         activeCall = call
         do {
@@ -110,7 +123,8 @@ final class LiveVoiceStore {
     func attachOrStart(
         sessionID: String,
         bot: VoiceBot?,
-        repository: RemoteSessionRepository,
+        repository: any SessionRepository,
+        backend: LiveVoiceBackend,
         cachedHistory: ThreadDetail?,
         isPrimaryShortcut: Bool
     ) -> ActiveCall {
@@ -125,6 +139,7 @@ final class LiveVoiceStore {
             sessionID: sessionID,
             bot: bot,
             repository: repository,
+            backend: backend,
             cachedHistory: cachedHistory,
             isPrimaryShortcut: isPrimaryShortcut
         )
@@ -185,16 +200,19 @@ final class LiveVoiceStore {
     private func createCall(
         sessionID: String,
         bot: VoiceBot?,
-        repository: RemoteSessionRepository,
+        repository: any SessionRepository,
+        backend: LiveVoiceBackend,
         cachedHistory: ThreadDetail?,
         isPrimaryShortcut: Bool
     ) -> ActiveCall {
         let voice = LiveVoiceSession(
-            client: repository.client,
+            client: backend.client,
             sessionID: sessionID,
+            endpoints: backend.endpoints,
             botName: bot?.name,
             cachedHistory: cachedHistory,
             cachedSettings: connection.cachedVoiceSettings,
+            serverBotContextHint: connection.supportsServerBotContext,
             onSettingsChanged: { [weak self] updated in
                 self?.connection.rememberVoiceSettings(updated, from: repository)
             },

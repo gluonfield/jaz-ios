@@ -455,6 +455,7 @@ struct HealthResponse: Decodable, Sendable {
         var gitDiff: Bool?
         var push: Bool?
         var voice: Bool?
+        var serverBotContext: Bool?
         var environments: Bool?
         var memory: Bool?
         var feed: Bool?
@@ -471,6 +472,7 @@ struct HealthResponse: Decodable, Sendable {
             case widgets
             case threadControls = "thread_controls"
             case pagination, push, voice, environments, memory, feed
+            case serverBotContext = "server_bot_context"
             case sseResume = "sse_resume"
             case createWithInitialMessage = "create_with_initial_message"
             case queueMutations = "queue_mutations"

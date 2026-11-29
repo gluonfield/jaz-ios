@@ -268,6 +268,7 @@ final class ConnectionStoreTests: XCTestCase {
         let target = freshTarget()
         var paths: [String] = []
         var capturedChallenge: String?
+        var discoveryCalls = 0
         ConnectionURLProtocol.handler = { request in
             let path = try XCTUnwrap(request.url?.path)
             if path == "/v1/auth/logout" {
@@ -276,7 +277,12 @@ final class ConnectionStoreTests: XCTestCase {
             paths.append(path)
             switch path {
             case "/.well-known/jaz-server":
-                XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+                discoveryCalls += 1
+                if discoveryCalls == 1 {
+                    XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+                } else {
+                    XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer exchanged-jwt-999")
+                }
                 return (200, """
                 {
                   "ok": true,
@@ -334,7 +340,7 @@ final class ConnectionStoreTests: XCTestCase {
         XCTAssertTrue(store.repository is CloudSessionRepository)
         XCTAssertEqual(store.cloudProfile?.email, "member@example.invalid")
         XCTAssertNotNil(store.repository)
-        XCTAssertEqual(paths, ["/.well-known/jaz-server", "/v1/auth/exchange", "/v1/auth/me"])
+        XCTAssertEqual(paths, ["/.well-known/jaz-server", "/v1/auth/exchange", "/v1/auth/me", "/.well-known/jaz-server"])
         XCTAssertEqual(settings.token(for: target), "exchanged-jwt-999")
         XCTAssertEqual(settings.storedBaseURL(), target)
         XCTAssertEqual(settings.endpoint(for: target)?.mode, .cloud)
@@ -380,7 +386,7 @@ final class ConnectionStoreTests: XCTestCase {
         let error = await store.connect(rawURL: target)
         XCTAssertNil(error)
         XCTAssertEqual(store.status, .connected)
-        XCTAssertEqual(paths, ["/.well-known/jaz-server", "/v1/auth/me"])
+        XCTAssertEqual(paths, ["/.well-known/jaz-server", "/v1/auth/me", "/.well-known/jaz-server"])
         XCTAssertEqual(settings.token(for: target), "cloud-jwt-123")
         await store.signOut().value
     }
@@ -461,7 +467,7 @@ final class ConnectionStoreTests: XCTestCase {
         let error = await store.connect(rawURL: target)
         XCTAssertNil(error)
         XCTAssertEqual(store.status, .connected)
-        XCTAssertEqual(paths, ["/v1/auth/me", "/.well-known/jaz-server", "/v1/auth/me"])
+        XCTAssertEqual(paths, ["/v1/auth/me", "/.well-known/jaz-server", "/v1/auth/me", "/.well-known/jaz-server"])
         XCTAssertEqual(settings.token(for: target), "fresh-jwt")
         XCTAssertEqual(settings.endpoint(for: target)?.label, "CAS Cloud")
         await store.signOut().value
@@ -537,6 +543,108 @@ final class ConnectionStoreTests: XCTestCase {
         XCTAssertNil(retryError)
         XCTAssertEqual(store.status, .connected)
         XCTAssertEqual(browserCalls, 1)
+        await store.signOut().value
+    }
+
+    func testCloudDiscoverySendsBearerAuthForPerActorVoiceAndClearsCacheWhenDisabled() async throws {
+        let target = freshTarget()
+        var actorVoiceEnabled = true
+        var discoveryAuthHeaders: [String?] = []
+        ConnectionURLProtocol.handler = { request in
+            switch request.url!.path {
+            case "/.well-known/jaz-server":
+                let auth = request.value(forHTTPHeaderField: "Authorization")
+                discoveryAuthHeaders.append(auth)
+                let voice = auth == "Bearer actor-jwt" ? actorVoiceEnabled : false
+                return (200, """
+                {
+                  "ok": true,
+                  "mode": "cloud",
+                  "auth": "oidc",
+                  "capabilities": {
+                    "voice": \(voice),
+                    "server_bot_context": \(voice),
+                    "sse_resume": true
+                  }
+                }
+                """)
+            case "/v1/auth/me":
+                return (200, #"{"ok":true,"user_id":"u1","org_id":"org1","role":"member","email":"member@example.invalid"}"#)
+            case "/v1/auth/logout":
+                return (204, "")
+            default:
+                throw URLError(.badURL)
+            }
+        }
+        browserAuth.handler = { url, _ in
+            let state = try self.queryValue("state", in: url)
+            return try XCTUnwrap(URL(string: "jaz://auth/callback#token=actor-jwt&state=\(state)"))
+        }
+
+        let store = makeStore()
+        let error = await store.connect(rawURL: target)
+        XCTAssertNil(error)
+        XCTAssertEqual(discoveryAuthHeaders, [nil, "Bearer actor-jwt"])
+        XCTAssertTrue(store.supportsVoice)
+        XCTAssertTrue(store.supportsServerBotContext)
+        let repository = try XCTUnwrap(store.repository)
+        let backend = try store.liveVoiceBackend(for: repository).get()
+        XCTAssertEqual(backend.endpoints, .cloud(sseResume: true))
+
+        // Cache voice settings on Cloud endpoint and verify refresh with voice: false clears them.
+        let cached = LiveVoiceSettings(
+            agent: "openai",
+            provider: "openai",
+            voice: "cove",
+            voices: ["cove"],
+            providers: [.init(id: "openai", label: "OpenAI Account", available: true)],
+            serverBotContext: true
+        )
+        store.rememberVoiceSettings(cached, from: repository)
+        XCTAssertEqual(store.cachedVoiceSettings, cached)
+
+        actorVoiceEnabled = false
+        await store.refreshCapabilities()
+        XCTAssertEqual(discoveryAuthHeaders, [nil, "Bearer actor-jwt", "Bearer actor-jwt"])
+        XCTAssertFalse(store.supportsVoice)
+        XCTAssertFalse(store.supportsServerBotContext)
+        XCTAssertNil(store.cachedVoiceSettings)
+        XCTAssertNil(settings.cachedVoiceSettings(for: target))
+        if case .success = store.liveVoiceBackend(for: repository) {
+            XCTFail("Expected Cloud voice backend to be rejected when voice capability is false")
+        }
+        await store.signOut().value
+    }
+
+    func testCloudViewerCannotUseVoiceEvenWhenWorkspaceAdvertisesVoice() async throws {
+        let target = freshTarget()
+        settings.setToken("viewer-jwt", for: target)
+        settings.upsertEndpoint(url: target, label: "Viewer Cloud", mode: .cloud)
+        ConnectionURLProtocol.handler = { request in
+            switch request.url!.path {
+            case "/v1/auth/me":
+                return (200, #"{"ok":true,"user_id":"v1","org_id":"org1","role":"viewer"}"#)
+            case "/.well-known/jaz-server":
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer viewer-jwt")
+                return (200, #"{"ok":true,"mode":"cloud","auth":"oidc","capabilities":{"voice":true,"server_bot_context":true,"sse_resume":true}}"#)
+            case "/v1/auth/logout":
+                return (204, "")
+            default:
+                throw URLError(.badURL)
+            }
+        }
+
+        let store = makeStore()
+        let error = await store.connect(rawURL: target)
+        XCTAssertNil(error)
+        XCTAssertTrue(store.isCloudViewer)
+        XCTAssertFalse(store.supportsVoice)
+        let repository = try XCTUnwrap(store.repository)
+        if case let .failure(voiceError) = store.liveVoiceBackend(for: repository) {
+            XCTAssertEqual(voiceError.localizedDescription, ConnectionStore.viewerReadOnlyMessage)
+        } else {
+            XCTFail("Read-only viewer must not be allowed to start Cloud voice")
+        }
         await store.signOut().value
     }
 

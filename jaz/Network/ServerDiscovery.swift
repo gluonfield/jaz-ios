@@ -212,8 +212,8 @@ struct ServerDiscovery: Decodable, Equatable, Sendable {
         capabilities = try values.decodeIfPresent(HealthResponse.Capabilities.self, forKey: .capabilities)
     }
 
-    static func fetch(from baseURL: String, session: URLSession? = nil) async throws -> ServerDiscovery {
-        let client = APIClient(baseURL: baseURL, token: "", session: session, timeoutSeconds: 10)
+    static func fetch(from baseURL: String, token: String = "", session: URLSession? = nil) async throws -> ServerDiscovery {
+        let client = APIClient(baseURL: baseURL, token: token, session: session, timeoutSeconds: 10)
         do {
             let discovery: ServerDiscovery = try await client.get("/.well-known/jaz-server")
             guard discovery.ok else {

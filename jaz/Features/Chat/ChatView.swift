@@ -253,7 +253,7 @@ struct ChatView: View {
     }
 
     private var voiceAvailable: Bool {
-        guard !connection.isCloud, connection.canWriteWorkspace, let session else { return false }
+        guard connection.supportsVoice, let session else { return false }
         return session.archived != true
     }
 

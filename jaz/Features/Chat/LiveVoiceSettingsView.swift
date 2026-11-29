@@ -20,6 +20,7 @@ struct LiveVoiceSettingsView: View {
                 }
 
                 if let settings = voice.settings {
+                    let allowClaude = voice.endpoints.supportsClaudeRelay
                     Section {
                         Picker("Connection", selection: Binding(
                             get: { settings.provider },
@@ -27,10 +28,10 @@ struct LiveVoiceSettingsView: View {
                                 save(provider: provider, voiceName: "")
                             }
                         )) {
-                            ForEach(settings.providers.filter { $0.available || $0.id == "claude" || $0.id == settings.provider }) { provider in
+                            ForEach(settings.providers.filter { $0.available || (allowClaude && $0.id == "claude") || $0.id == settings.provider }) { provider in
                                 Text(provider.label)
                                     .tag(provider.id)
-                                    .disabled(!provider.available && provider.id != "claude")
+                                    .disabled(!provider.available && !(allowClaude && provider.id == "claude"))
                             }
                         }
                         .disabled(voice.settingsBusy)
@@ -43,7 +44,9 @@ struct LiveVoiceSettingsView: View {
                     } header: {
                         Text("Voice connection")
                     } footer: {
-                        Text("Shared by all apps on this backend. Claude uses the sign-in on your connected Jaz desktop app. Configure OpenAI Account in backend Settings → Agents → Codex, or OpenAI API in Settings → Model Providers.")
+                        Text(voice.endpoints.isCloud
+                             ? "Shared across your Jaz Cloud devices. Configure OpenAI Account in Settings → Agents → Codex, or OpenAI API in Org Admin → API Keys."
+                             : "Shared by all apps on this backend. Claude uses the sign-in on your connected Jaz desktop app. Configure OpenAI Account in backend Settings → Agents → Codex, or OpenAI API in Settings → Model Providers.")
                     }
 
                     if settings.unavailableReason == nil {

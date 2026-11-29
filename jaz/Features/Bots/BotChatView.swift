@@ -135,7 +135,7 @@ struct BotChatView: View {
     }
 
     private func consumePendingVoice() {
-        if navigation.takePendingVoice(for: botID), bot?.isGroup != true {
+        if navigation.takePendingVoice(for: botID), bot?.isGroup != true, connection?.supportsVoice == true {
             voiceMode = true
         }
     }
@@ -217,9 +217,9 @@ struct BotChatView: View {
                     onSend: { text, _, attachments, reply in
                         send(bot, text: text, attachments: attachments, reply: reply)
                     },
-                    // A bot can be talked to on local servers; a group, which runs no
-                    // turns of its own, or a Cloud bot cannot start local voice mode.
-                    onVoice: (bot.isGroup || connection?.isCloud == true) ? nil : { voiceMode = true }
+                    // A bot can be talked to when voice is enabled on the backend; a group,
+                    // which runs no turns of its own, cannot start voice mode.
+                    onVoice: (bot.isGroup || connection?.supportsVoice != true) ? nil : { voiceMode = true }
                 )
                 .id(bot.id)
                 .padding(.bottom, 8)
