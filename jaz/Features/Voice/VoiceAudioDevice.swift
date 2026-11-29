@@ -9,14 +9,17 @@ import Synchronization
 nonisolated final class VoiceAudioDevice: NSObject, RTCAudioDevice, @unchecked Sendable {
     typealias StartUnit = @Sendable (_ unit: AudioUnit, _ subtype: OSType) -> OSStatus
 
+    private struct Capture {
+        let unit: VoiceAudioUnit
+        let sampleRate: Double
+        let bufferDuration: TimeInterval
+        let inputLatency: TimeInterval
+        let outputLatency: TimeInterval
+    }
+
     private let startUnit: StartUnit
     private let io = VoiceAudioIOState()
-    private var driver: VoiceAudioUnit?
-    private var sessionActive = false
-    private(set) var deviceInputSampleRate: Double = 0
-    private(set) var inputIOBufferDuration: TimeInterval = 0
-    private(set) var inputLatency: TimeInterval = 0
-    private(set) var outputLatency: TimeInterval = 0
+    private var capture: Capture?
     private let control = Mutex<(any RTCAudioDeviceDelegate)?>(nil)
 
     var inputFailure: String? {
@@ -27,30 +30,26 @@ nonisolated final class VoiceAudioDevice: NSObject, RTCAudioDevice, @unchecked S
     var isRecording: Bool { io.recording.load(ordering: .relaxed) }
     var inputNumberOfChannels: Int { 1 }
     var outputNumberOfChannels: Int { 1 }
+    var deviceInputSampleRate: Double { capture?.sampleRate ?? 0 }
     var deviceOutputSampleRate: Double { deviceInputSampleRate }
+    var inputIOBufferDuration: TimeInterval { capture?.bufferDuration ?? 0 }
     var outputIOBufferDuration: TimeInterval { inputIOBufferDuration }
+    var inputLatency: TimeInterval { capture?.inputLatency ?? 0 }
+    var outputLatency: TimeInterval { capture?.outputLatency ?? 0 }
     var isInitialized: Bool { control.withLock { $0 != nil } }
-    var isPlayoutInitialized: Bool { driver != nil }
-    var isRecordingInitialized: Bool { driver != nil }
+    var isPlayoutInitialized: Bool { capture != nil }
+    var isRecordingInitialized: Bool { capture != nil }
 
     init(startUnit: @escaping StartUnit = { unit, _ in AudioOutputUnitStart(unit) }) {
         self.startUnit = startUnit
     }
 
+    @MainActor
     func prepare() throws {
-        guard driver == nil else { return }
-        let session = AVAudioSession.sharedInstance()
+        guard capture == nil else { return }
         do {
-            driver = try open(session, processing: .voice)
-        } catch let original as VoiceAudioUnitFailure where original.canUseRemoteIO {
-            do {
-                driver = try open(session, processing: .remote)
-            } catch {
-                stopIO()
-                throw LiveVoiceError("The microphone could not start: \(error.localizedDescription) Initial attempt: \(original.localizedDescription)")
-            }
+            capture = try open(AVAudioSession.sharedInstance())
         } catch {
-            stopIO()
             throw LiveVoiceError("The microphone could not start: \(error.localizedDescription)")
         }
     }
@@ -58,50 +57,64 @@ nonisolated final class VoiceAudioDevice: NSObject, RTCAudioDevice, @unchecked S
     func initialize(with delegate: any RTCAudioDeviceDelegate) -> Bool {
         // Hardware startup is checked before factory initialization. M158
         // treats a failure to bind the ADM as fatal.
+        capture?.unit.bind(to: delegate)
         control.withLock { $0 = delegate }
-        driver?.bind(to: delegate)
         return true
     }
 
-    private func open(
-        _ session: AVAudioSession,
-        processing: VoiceAudioUnit.Processing
-    ) throws -> VoiceAudioUnit {
+    private func open(_ session: AVAudioSession) throws -> Capture {
+        try configure(session, processing: .voice)
         do {
-            // Keep iOS's negotiated route and hardware preferences. The unit
-            // uses the active sample rate instead of requesting 48 kHz.
+            try session.setActive(true)
+        } catch {
+            throw LiveVoiceError("VoiceProcessingIO AVAudioSession.setActive(true) failed: \(SystemErrorText.describing(error))")
+        }
+        do {
+            return try startCapture(session)
+        } catch {
+            deactivate(session)
+            throw error
+        }
+    }
+
+    private func startCapture(_ session: AVAudioSession) throws -> Capture {
+        do {
+            return try startUnit(.voice, session: session)
+        } catch let failure as VoiceAudioUnitFailure
+            where failure.step == .start && failure.status == AVAudioSession.ErrorCode.unspecified.rawValue {
+            do {
+                try configure(session, processing: .remote)
+                return try startUnit(.remote, session: session)
+            } catch {
+                throw LiveVoiceError("\(error.localizedDescription) Initial attempt: \(failure.localizedDescription)")
+            }
+        }
+    }
+
+    private func configure(_ session: AVAudioSession, processing: VoiceAudioUnit.Processing) throws {
+        do {
             try session.setCategory(.playAndRecord, mode: processing.mode, options: [.allowBluetoothHFP])
         } catch {
             throw LiveVoiceError("\(processing.rawValue) AVAudioSession.setCategory failed: \(SystemErrorText.describing(error))")
         }
-        if !sessionActive {
-            do {
-                try session.setActive(true)
-                sessionActive = true
-            } catch {
-                throw LiveVoiceError("\(processing.rawValue) AVAudioSession.setActive(true) failed: \(SystemErrorText.describing(error))")
-            }
-        }
+    }
+
+    private func startUnit(_ processing: VoiceAudioUnit.Processing, session: AVAudioSession) throws -> Capture {
         // Use speakerphone when iOS picked the receiver. The override resets
         // on route changes so an attached headset can take over.
         if session.currentRoute.outputs.contains(where: { $0.portType == .builtInReceiver }) {
             try? session.overrideOutputAudioPort(.speaker)
         }
-        guard session.isInputAvailable, session.sampleRate > 0 else {
+        let sampleRate = session.sampleRate
+        guard session.isInputAvailable, sampleRate > 0 else {
             throw LiveVoiceError("\(processing.rawValue) AVAudioSession input route is unavailable.")
         }
-        deviceInputSampleRate = session.sampleRate
-        inputIOBufferDuration = session.ioBufferDuration
-        inputLatency = session.inputLatency
-        outputLatency = session.outputLatency
         let audioUnit = try VoiceAudioUnit(processing: processing, io: io)
-        do {
-            try audioUnit.start(sampleRate: deviceInputSampleRate, using: startUnit)
-        } catch {
-            audioUnit.stop()
-            throw error
-        }
-        return audioUnit
+        try audioUnit.start(sampleRate: sampleRate, using: startUnit)
+        return Capture(
+            unit: audioUnit, sampleRate: sampleRate, bufferDuration: session.ioBufferDuration,
+            inputLatency: session.inputLatency, outputLatency: session.outputLatency
+        )
     }
 
     func terminateDevice() -> Bool {
@@ -110,6 +123,7 @@ nonisolated final class VoiceAudioDevice: NSObject, RTCAudioDevice, @unchecked S
         return true
     }
 
+    @MainActor
     func close() {
         if let delegate = control.withLock({ $0 }) {
             delegate.dispatchSync { self.stopIO() }
@@ -119,14 +133,16 @@ nonisolated final class VoiceAudioDevice: NSObject, RTCAudioDevice, @unchecked S
     }
 
     private func stopIO() {
+        guard let capture else { return }
         io.playing.store(false, ordering: .relaxed)
         io.recording.store(false, ordering: .relaxed)
-        driver?.stop()
-        driver = nil
-        if sessionActive {
-            sessionActive = false
-            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-        }
+        capture.unit.stop()
+        self.capture = nil
+        deactivate(AVAudioSession.sharedInstance())
+    }
+
+    private func deactivate(_ session: AVAudioSession) {
+        try? session.setActive(false, options: .notifyOthersOnDeactivation)
     }
 
     func initializePlayout() -> Bool { isPlayoutInitialized }
@@ -162,17 +178,24 @@ private nonisolated final class VoiceAudioIOState: Sendable {
 }
 
 private nonisolated struct VoiceAudioUnitFailure: LocalizedError {
-    let unit: String
-    let step: String
-    let status: OSStatus
+    enum Step: Equatable {
+        case setup(String)
+        case start
 
-    var canUseRemoteIO: Bool {
-        unit == "VoiceProcessingIO" && step == "AudioOutputUnitStart"
-            && status == AVAudioSession.ErrorCode.unspecified.rawValue
+        var name: String {
+            switch self {
+            case .setup(let name): name
+            case .start: "AudioOutputUnitStart"
+            }
+        }
     }
 
+    let unit: VoiceAudioUnit.Processing
+    let step: Step
+    let status: OSStatus
+
     var errorDescription: String? {
-        "\(unit) \(step) failed (\(SystemErrorText.audioStatus(status)))."
+        "\(unit.rawValue) \(step.name) failed (\(SystemErrorText.audioStatus(status)))."
     }
 }
 
@@ -210,7 +233,7 @@ private nonisolated final class VoiceAudioUnit {
         var instance: AudioUnit?
         let status = AudioComponentInstanceNew(component, &instance)
         guard status == noErr, let instance else {
-            throw VoiceAudioUnitFailure(unit: processing.rawValue, step: "AudioComponentInstanceNew", status: status)
+            throw VoiceAudioUnitFailure(unit: processing, step: .setup("AudioComponentInstanceNew"), status: status)
         }
         unit = instance
     }
@@ -222,9 +245,13 @@ private nonisolated final class VoiceAudioUnit {
 
     func start(sampleRate: Double, using startUnit: VoiceAudioDevice.StartUnit) throws {
         try configure(sampleRate: sampleRate)
-        try check(AudioUnitInitialize(unit), "AudioUnitInitialize")
+        try check(AudioUnitInitialize(unit), .setup("AudioUnitInitialize"))
         initialized = true
-        try check(startUnit(unit, processing.subtype), "AudioOutputUnitStart")
+        let status = startUnit(unit, processing.subtype)
+        guard status == noErr else {
+            stop()
+            throw VoiceAudioUnitFailure(unit: processing, step: .start, status: status)
+        }
     }
 
     func stop() {
@@ -294,13 +321,13 @@ private nonisolated final class VoiceAudioUnit {
     ) throws {
         try withUnsafePointer(to: value) {
             try check(AudioUnitSetProperty(unit, property, scope, bus, $0, UInt32(MemoryLayout<T>.size)),
-                      "AudioUnitSetProperty(\(name))")
+                      .setup("AudioUnitSetProperty(\(name))"))
         }
     }
 
-    private func check(_ status: OSStatus, _ step: String) throws {
+    private func check(_ status: OSStatus, _ step: VoiceAudioUnitFailure.Step) throws {
         guard status == noErr else {
-            throw VoiceAudioUnitFailure(unit: processing.rawValue, step: step, status: status)
+            throw VoiceAudioUnitFailure(unit: processing, step: step, status: status)
         }
     }
 }

@@ -30,8 +30,6 @@ final class NativeWebRTCTransport: LiveVoicePeerTransport {
     private var localAudioTrack: RTCAudioTrack?
     private var remoteAudioTracks: [RTCAudioTrack] = []
     private var dataChannel: RTCDataChannel?
-    private var iceWaiter: CheckedContinuation<Void, Never>?
-    private var iceTimer: Task<Void, Never>?
     private var levelTimer: Task<Void, Never>?
     private var microphoneMuted = false
     private var speakerMuted = false
@@ -42,6 +40,7 @@ final class NativeWebRTCTransport: LiveVoicePeerTransport {
     }
 
     func prepareAudio() throws {
+        guard !closed else { throw CancellationError() }
         try audioDevice.prepare()
     }
 
@@ -51,7 +50,6 @@ final class NativeWebRTCTransport: LiveVoicePeerTransport {
 
     func createOffer(withDataChannel: Bool) async throws -> String {
         try Task.checkCancellation()
-        guard !closed else { throw CancellationError() }
         guard peer == nil else { throw LiveVoiceError("This voice connection already has an offer.") }
 
         try prepareAudio()
@@ -103,7 +101,7 @@ final class NativeWebRTCTransport: LiveVoicePeerTransport {
         try await applyLocalDescription(offer, on: peer)
         try Task.checkCancellation()
         guard !closed else { throw CancellationError() }
-        await waitForICEGathering(on: peer)
+        try await waitForICEGathering(on: peer)
         try Task.checkCancellation()
         guard !closed else { throw CancellationError() }
 
@@ -147,9 +145,6 @@ final class NativeWebRTCTransport: LiveVoicePeerTransport {
     func close() {
         guard !closed else { return }
         closed = true
-        iceTimer?.cancel()
-        iceTimer = nil
-        resumeICEWaiter()
         levelTimer?.cancel()
         levelTimer = nil
         onDataChannelMessage = nil
@@ -178,13 +173,6 @@ final class NativeWebRTCTransport: LiveVoicePeerTransport {
     }
 
     // MARK: - Delegate callbacks (MainActor)
-
-    fileprivate func handleICEGatheringState(_ state: RTCIceGatheringState) {
-        guard !closed else { return }
-        if state == .complete {
-            resumeICEWaiter()
-        }
-    }
 
     fileprivate func handleConnectionState(_ state: RTCPeerConnectionState) {
         guard !closed else { return }
@@ -218,35 +206,14 @@ final class NativeWebRTCTransport: LiveVoicePeerTransport {
 
     // MARK: - Helpers
 
-    private func waitForICEGathering(on peer: RTCPeerConnection) async {
-        if peer.iceGatheringState == .complete || closed {
-            return
+    private func waitForICEGathering(on peer: RTCPeerConnection) async throws {
+        let clock = ContinuousClock()
+        let deadline = clock.now + Self.iceGatheringWindow
+        while !closed, peer.iceGatheringState != .complete {
+            let now = clock.now
+            guard now < deadline else { return }
+            try await clock.sleep(until: min(deadline, now + .milliseconds(50)))
         }
-        await withTaskCancellationHandler {
-            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                if peer.iceGatheringState == .complete || closed {
-                    continuation.resume()
-                    return
-                }
-                iceWaiter = continuation
-                iceTimer?.cancel()
-                iceTimer = Task { @MainActor [weak self] in
-                    try? await Task.sleep(for: Self.iceGatheringWindow)
-                    self?.resumeICEWaiter()
-                }
-            }
-        } onCancel: {
-            Task { @MainActor [weak self] in
-                self?.resumeICEWaiter()
-            }
-        }
-    }
-
-    private func resumeICEWaiter() {
-        iceTimer?.cancel()
-        iceTimer = nil
-        iceWaiter?.resume()
-        iceWaiter = nil
     }
 
     private func startLevelPolling() {
@@ -369,11 +336,7 @@ private nonisolated final class PeerDelegateProxy: NSObject, RTCPeerConnectionDe
     func peerConnectionShouldNegotiate(_ peerConnection: RTCPeerConnection) {}
     func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceConnectionState) {}
 
-    func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceGatheringState) {
-        Task { @MainActor [weak owner] in
-            owner?.handleICEGatheringState(newState)
-        }
-    }
+    func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceGatheringState) {}
 
     func peerConnection(_ peerConnection: RTCPeerConnection, didGenerate candidate: RTCIceCandidate) {}
     func peerConnection(_ peerConnection: RTCPeerConnection, didRemove candidates: [RTCIceCandidate]) {}

@@ -7,8 +7,7 @@ nonisolated struct VoiceCaptureWatchdog {
     }
 
     private static let timeout: Duration = .seconds(6)
-    private var connectedSince: ContinuousClock.Instant?
-    private var lastProgress: ContinuousClock.Instant?
+    private var deadline: ContinuousClock.Instant?
     private var lastDuration: Double = 0
     private var started = false
 
@@ -16,33 +15,31 @@ nonisolated struct VoiceCaptureWatchdog {
         connected: Bool, muted: Bool, duration: Double, packets: UInt64, now: ContinuousClock.Instant
     ) -> Event {
         guard connected else {
-            connectedSince = nil
-            lastProgress = nil
+            deadline = nil
             return .waiting
         }
-        let connectionStart = connectedSince ?? now
-        connectedSince = connectionStart
-        if muted || duration > lastDuration {
-            lastProgress = now
-        }
-        lastDuration = duration
+        let expires = deadline ?? now + Self.timeout
+        deadline = expires
+        defer { lastDuration = duration }
 
         if started {
-            if now - (lastProgress ?? connectionStart) >= Self.timeout {
+            if muted || duration > lastDuration {
+                deadline = now + Self.timeout
+            } else if now >= expires {
                 return .failed("The microphone stopped capturing audio.")
             }
-        } else {
-            // Duration and outbound packets also count during silence.
-            if duration > 0, packets > 0 {
-                started = true
-                return .started
-            }
-            if now - connectionStart >= Self.timeout {
-                return .failed(duration == 0
-                    ? "No microphone audio was captured."
-                    : "Microphone audio could not reach the voice connection.")
-            }
+            return .waiting
         }
-        return .waiting
+
+        // Duration and outbound packets also count during silence.
+        if duration > 0, packets > 0 {
+            started = true
+            deadline = now + Self.timeout
+            return .started
+        }
+        guard now >= expires else { return .waiting }
+        return .failed(duration == 0
+            ? "No microphone audio was captured."
+            : "Microphone audio could not reach the voice connection.")
     }
 }

@@ -26,6 +26,11 @@ final class LiveVoiceNativeTests: XCTestCase {
         } catch let error as LiveVoiceError {
             XCTAssertEqual(error.localizedDescription, "This voice connection already has an offer.")
         }
+
+        transport.close()
+        XCTAssertThrowsError(try transport.prepareAudio()) { error in
+            XCTAssertTrue(error is CancellationError)
+        }
     }
 
     func testConnectRunsSettingsAndSnapshotInParallelAndSendsNativeSessionIdentity() async throws {
@@ -453,11 +458,12 @@ final class LiveVoiceNativeTests: XCTestCase {
             XCTAssertTrue(reason.contains("VoiceProcessingIO AudioOutputUnitStart failed (2003329396 'what')"), reason)
         }
         XCTAssertEqual(session.phase, .error)
-        let activity = try XCTUnwrap(Activity<ConversationActivity>.activities.first {
-            $0.attributes.conversationID == sessionID
-        })
-        XCTAssertEqual(activity.content.state.status, .error)
-        XCTAssertEqual(activity.content.state.detail, reason)
+        func activity() -> Activity<ConversationActivity>? {
+            Activity<ConversationActivity>.activities.first { $0.attributes.conversationID == sessionID }
+        }
+        try await waitUntil { activity()?.content.state.status == .error }
+        let failureActivity = try XCTUnwrap(activity())
+        XCTAssertEqual(failureActivity.content.state.detail, reason)
     }
 
     func testRealMicrophoneAndRemoteAudioStayConnectedUntilExplicitEnd() async throws {
