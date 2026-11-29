@@ -1,29 +1,17 @@
-import AVFoundation
 import Foundation
 @preconcurrency import WebRTC
 
 /// Native iOS WebRTC peer and audio-session transport backed by `stasel/WebRTC`.
 @MainActor
 final class NativeWebRTCTransport: LiveVoicePeerTransport {
-    private static let audioOptions: AVAudioSession.CategoryOptions = [
-        .allowBluetoothHFP, .allowBluetoothA2DP, .defaultToSpeaker
-    ]
-    private static let sharedFactory: RTCPeerConnectionFactory = {
+    private static let initializedSSL: Void = {
         RTCInitializeSSL()
-        let configuration = RTCAudioSessionConfiguration.webRTC()
-        configuration.category = AVAudioSession.Category.playAndRecord.rawValue
-        configuration.mode = AVAudioSession.Mode.voiceChat.rawValue
-        configuration.categoryOptions = audioOptions
-        RTCAudioSessionConfiguration.setWebRTC(configuration)
-        return RTCPeerConnectionFactory()
     }()
 
-    /// Bounded fast ICE wait: OpenAI and Claude answer with public ICE-lite
-    /// candidates, so waiting for every Wi-Fi/Cellular/VPN/mDNS interface to
-    /// finish gathering adds seconds of dead time for no gain.
-    private static let fastICEWindow: Duration = .milliseconds(120)
+    /// Signaling sends SDP once, so give the active interface time to provide
+    /// its candidates. ICE-lite can still discover candidates during checks.
+    private static let iceGatheringWindow: Duration = .seconds(2)
     private static let levelPollInterval: Duration = .milliseconds(80)
-    private static let captureTimeout: Duration = .seconds(6)
 
     var onDataChannelMessage: ((String) -> Void)?
     var onDataChannelClose: (() -> Void)?
@@ -35,6 +23,8 @@ final class NativeWebRTCTransport: LiveVoicePeerTransport {
         dataChannel?.readyState == .open
     }
 
+    private let audioDevice: VoiceAudioDevice
+    private var factory: RTCPeerConnectionFactory?
     private var peer: RTCPeerConnection?
     private var delegateProxy: PeerDelegateProxy?
     private var localAudioTrack: RTCAudioTrack?
@@ -47,24 +37,16 @@ final class NativeWebRTCTransport: LiveVoicePeerTransport {
     private var speakerMuted = false
     private var closed = false
 
-    isolated deinit {
-        close()
+    init(audioDevice: VoiceAudioDevice = VoiceAudioDevice()) {
+        self.audioDevice = audioDevice
     }
 
-    private func activateAudioSession() throws {
-        let rtcSession = RTCAudioSession.sharedInstance()
-        rtcSession.lockForConfiguration()
-        defer { rtcSession.unlockForConfiguration() }
-        do {
-            try rtcSession.setCategory(
-                .playAndRecord,
-                mode: .voiceChat,
-                options: Self.audioOptions
-            )
-            try rtcSession.setActive(true)
-        } catch {
-            throw LiveVoiceError("The microphone could not open: \(SystemErrorText.describing(error))")
-        }
+    func prepareAudio() throws {
+        try audioDevice.prepare()
+    }
+
+    isolated deinit {
+        close()
     }
 
     func createOffer(withDataChannel: Bool) async throws -> String {
@@ -72,7 +54,10 @@ final class NativeWebRTCTransport: LiveVoicePeerTransport {
         guard !closed else { throw CancellationError() }
         guard peer == nil else { throw LiveVoiceError("This voice connection already has an offer.") }
 
-        let factory = Self.sharedFactory
+        try prepareAudio()
+        _ = Self.initializedSSL
+        let factory = RTCPeerConnectionFactory(encoderFactory: nil, decoderFactory: nil, audioDevice: audioDevice)
+        self.factory = factory
         let configuration = RTCConfiguration()
         configuration.sdpSemantics = .unifiedPlan
         configuration.iceServers = []
@@ -81,17 +66,8 @@ final class NativeWebRTCTransport: LiveVoicePeerTransport {
         guard let peer = factory.peerConnection(with: configuration, constraints: peerConstraints, delegate: proxy) else {
             throw LiveVoiceError("Could not prepare the microphone connection.")
         }
-        do {
-            try activateAudioSession()
-        } catch {
-            peer.close()
-            throw error
-        }
         self.delegateProxy = proxy
-        // A stored peer owns one balanced audio activation. WebRTC starts and
-        // recovers its own audio unit as tracks become ready.
         self.peer = peer
-        RTCAudioSession.sharedInstance().add(proxy)
 
         let audioConstraints = RTCMediaConstraints(
             mandatoryConstraints: nil,
@@ -127,7 +103,7 @@ final class NativeWebRTCTransport: LiveVoicePeerTransport {
         try await applyLocalDescription(offer, on: peer)
         try Task.checkCancellation()
         guard !closed else { throw CancellationError() }
-        await waitForFastICE(on: peer)
+        await waitForICEGathering(on: peer)
         try Task.checkCancellation()
         guard !closed else { throw CancellationError() }
 
@@ -194,15 +170,10 @@ final class NativeWebRTCTransport: LiveVoicePeerTransport {
         if let peer {
             peer.delegate = nil
             peer.close()
-            self.peer = nil
-            let rtcSession = RTCAudioSession.sharedInstance()
-            if let delegateProxy {
-                rtcSession.remove(delegateProxy)
-            }
-            rtcSession.lockForConfiguration()
-            defer { rtcSession.unlockForConfiguration() }
-            try? rtcSession.setActive(false)
         }
+        audioDevice.close()
+        peer = nil
+        factory = nil
         delegateProxy = nil
     }
 
@@ -218,13 +189,11 @@ final class NativeWebRTCTransport: LiveVoicePeerTransport {
     fileprivate func handleConnectionState(_ state: RTCPeerConnectionState) {
         guard !closed else { return }
         if state == .failed {
-            onConnectionFailed?("Voice disconnected. Start voice again to reconnect.")
+            let message = peer?.iceConnectionState == .failed
+                ? "Voice could not establish a media connection (WebRTC ICE failed)."
+                : "Voice media transport failed (WebRTC peer connection failed)."
+            onConnectionFailed?(message)
         }
-    }
-
-    fileprivate func handleAudioStartFailure(_ error: String) {
-        guard !closed else { return }
-        onConnectionFailed?("The microphone could not start: \(error)")
     }
 
     fileprivate func handleRemoteAudioTrack(_ track: RTCAudioTrack) {
@@ -249,7 +218,7 @@ final class NativeWebRTCTransport: LiveVoicePeerTransport {
 
     // MARK: - Helpers
 
-    private func waitForFastICE(on peer: RTCPeerConnection) async {
+    private func waitForICEGathering(on peer: RTCPeerConnection) async {
         if peer.iceGatheringState == .complete || closed {
             return
         }
@@ -262,7 +231,7 @@ final class NativeWebRTCTransport: LiveVoicePeerTransport {
                 iceWaiter = continuation
                 iceTimer?.cancel()
                 iceTimer = Task { @MainActor [weak self] in
-                    try? await Task.sleep(for: Self.fastICEWindow)
+                    try? await Task.sleep(for: Self.iceGatheringWindow)
                     self?.resumeICEWaiter()
                 }
             }
@@ -283,34 +252,22 @@ final class NativeWebRTCTransport: LiveVoicePeerTransport {
     private func startLevelPolling() {
         levelTimer?.cancel()
         levelTimer = Task { @MainActor [weak self] in
-            let startupDeadline = ContinuousClock.now + Self.captureTimeout
-            var lastCapture = ContinuousClock.now
-            var lastDuration: Double = 0
-            var captureStarted = false
+            var capture = VoiceCaptureWatchdog()
             while !Task.isCancelled {
                 try? await Task.sleep(for: Self.levelPollInterval)
                 guard let self, !Task.isCancelled, !closed, let peer else { return }
                 let stats = await readAudioStats(from: peer)
                 guard !Task.isCancelled, !closed else { return }
-                let now = ContinuousClock.now
-                if microphoneMuted || stats.captureDuration > lastDuration {
-                    lastCapture = now
-                }
-                lastDuration = stats.captureDuration
-                if !captureStarted {
-                    // Signal level can be zero even when the microphone is capturing silence.
-                    if stats.captureDuration > 0, stats.sentPackets > 0 {
-                        captureStarted = true
-                        onMicrophoneStarted?()
-                    } else if now >= startupDeadline {
-                        let message = stats.captureDuration == 0
-                            ? "No microphone audio was captured."
-                            : "Microphone audio could not reach the voice connection."
-                        onConnectionFailed?(message)
-                        return
-                    }
-                } else if now - lastCapture >= Self.captureTimeout {
-                    onConnectionFailed?("The microphone stopped capturing audio.")
+                switch capture.observe(
+                    connected: peer.connectionState == .connected,
+                    muted: microphoneMuted, duration: stats.captureDuration, packets: stats.sentPackets, now: .now
+                ) {
+                case .waiting:
+                    break
+                case .started:
+                    onMicrophoneStarted?()
+                case let .failed(message):
+                    onConnectionFailed?(audioDevice.inputFailure ?? message)
                     return
                 }
                 let mic = microphoneMuted ? 0 : stats.microphone
@@ -392,18 +349,11 @@ final class NativeWebRTCTransport: LiveVoicePeerTransport {
 
 /// Nonisolated WebRTC delegate bridge: WebRTC delivers callbacks on its internal
 /// signaling thread, so this proxy never assumes MainActor isolation directly.
-private nonisolated final class PeerDelegateProxy: NSObject, RTCPeerConnectionDelegate, RTCDataChannelDelegate, RTCAudioSessionDelegate, @unchecked Sendable {
+private nonisolated final class PeerDelegateProxy: NSObject, RTCPeerConnectionDelegate, RTCDataChannelDelegate, @unchecked Sendable {
     private weak var owner: NativeWebRTCTransport?
 
     init(owner: NativeWebRTCTransport) {
         self.owner = owner
-    }
-
-    func audioSession(_ audioSession: RTCAudioSession, audioUnitStartFailedWithError error: any Error) {
-        let message = SystemErrorText.describing(error)
-        Task { @MainActor [weak owner] in
-            owner?.handleAudioStartFailure(message)
-        }
     }
 
     func peerConnection(_ peerConnection: RTCPeerConnection, didChange stateChanged: RTCSignalingState) {}

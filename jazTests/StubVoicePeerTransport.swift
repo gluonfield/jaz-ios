@@ -26,6 +26,8 @@ final class StubVoicePeerTransport: LiveVoicePeerTransport {
     private(set) var speakerMuted = false
     private(set) var closed = false
 
+    func prepareAudio() throws {}
+
     func createOffer(withDataChannel: Bool) async throws -> String {
         createOfferCalls.append(withDataChannel)
         if let offerError {

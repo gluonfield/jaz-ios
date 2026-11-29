@@ -105,7 +105,14 @@ final class LiveVoiceSession {
             throw LiveVoiceError("The Live Activity could not start: \(SystemErrorText.describing(error))")
         }
         if hasRecordPermission {
-            beginConnection(permission: { true }, timeout: .seconds(20))
+            let transport = makeTransport()
+            do {
+                try transport.prepareAudio()
+                beginConnection(transport: transport, permission: { true }, timeout: .seconds(25))
+            } catch {
+                transport.close()
+                fail(error.localizedDescription)
+            }
         } else {
             fail("Allow Jaz to use the microphone in iPhone Settings.")
         }
@@ -132,7 +139,11 @@ final class LiveVoiceSession {
     func start() {
         guard canStart else { return }
         try? activity.start(sessionID: sessionID)
-        beginConnection(permission: requestRecordPermission, timeout: .seconds(45))
+        beginConnection(
+            transport: makeTransport(),
+            permission: requestRecordPermission,
+            timeout: .seconds(45)
+        )
     }
 
     private var canStart: Bool {
@@ -140,6 +151,7 @@ final class LiveVoiceSession {
     }
 
     private func beginConnection(
+        transport: any LiveVoicePeerTransport,
         permission: @escaping @MainActor () async -> Bool,
         timeout: Duration
     ) {
@@ -158,7 +170,6 @@ final class LiveVoiceSession {
         pendingStartup = [.provider, .microphone]
         startedAt = .now
 
-        let transport = makeTransport()
         peer = transport
         idleTimerLease = idleTimerGuard.acquire()
         phase = .connecting
@@ -300,10 +311,11 @@ final class LiveVoiceSession {
         permission: @escaping @MainActor () async -> Bool,
         timeout: Duration
     ) async {
+        var step = "checking voice settings"
         connectTimeoutTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: timeout)
             guard let self, !Task.isCancelled, callGeneration == generation, phase == .connecting else { return }
-            fail("Connecting voice timed out. Please try again.")
+            fail("Voice timed out while \(step). Please try again.")
         }
 
         let callRecorder = LiveVoiceRecorder()
@@ -375,6 +387,7 @@ final class LiveVoiceSession {
                 return
             }
 
+            step = "checking microphone permission"
             let permitted = await permissionResult
             guard !Task.isCancelled, !disposed, callGeneration == generation else { return }
             guard permitted else {
@@ -411,11 +424,15 @@ final class LiveVoiceSession {
             self.signaling = adapter
 
             // Build the SDP offer in parallel while the context snapshot finishes.
+            step = "preparing audio and gathering WebRTC ICE candidates"
             let offer = try await transport.createOffer(withDataChannel: provider != .claude)
+            step = "loading conversation history"
             let chatContext = try await contextResult
             guard !Task.isCancelled, !disposed, callGeneration == generation else { return }
 
+            step = "exchanging WebRTC session descriptions with the voice provider"
             try await adapter.start(sessionID: sessionID, sdp: offer, context: chatContext)
+            step = "waiting for WebRTC media and provider readiness"
             if callGeneration == generation {
                 startTask = nil
             }

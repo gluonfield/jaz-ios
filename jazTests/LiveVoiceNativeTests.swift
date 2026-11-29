@@ -1,4 +1,5 @@
 import ActivityKit
+import AudioToolbox
 import AVFoundation
 import Observation
 import XCTest
@@ -123,6 +124,9 @@ final class LiveVoiceNativeTests: XCTestCase {
         var desktopAvailable = false
         var rejectAdditionalReads = false
         StubBackendURLProtocol.handler = { request in
+            if request.url?.path.hasSuffix("/voice/diagnostics") == true {
+                return (204, Data())
+            }
             paths.append(request.url?.path ?? "")
             if request.url?.path == "/v1/voice/claude/status" {
                 return (200, try JSONSerialization.data(withJSONObject: ["available": desktopAvailable, "reason": "Connect your Jaz desktop app to use Claude voice."]))
@@ -289,6 +293,7 @@ final class LiveVoiceNativeTests: XCTestCase {
         try fixture.peer.emitEvent(["type": "input_transcript.added", "item": ["text": "One last partial"]])
         fixture.session.end()
         await fulfillment(of: [closeSaved], timeout: 0.5)
+        try await fixture.outbox.flush()
         XCTAssertEqual(writes.last?.first?.text, "One last partial")
         XCTAssertEqual(writes.count, 3)
     }
@@ -314,6 +319,7 @@ final class LiveVoiceNativeTests: XCTestCase {
         let accepted = await fixture.session.sendText("  Include these typed words.  ")
         XCTAssertTrue(accepted)
         await fulfillment(of: [saved, admitted], timeout: 3)
+        try await fixture.outbox.flush()
         XCTAssertEqual(message?.text, "Include these typed words.")
         XCTAssertEqual(context?["type"] as? String, "voice")
         XCTAssertEqual(context?["id"] as? String, message?.callID)
@@ -426,6 +432,34 @@ final class LiveVoiceNativeTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), [])
     }
 
+    func testShortcutReportsTheExactStepsWhenBothAudioUnitsFailToStart() async throws {
+        guard AVAudioApplication.shared.recordPermission == .granted else {
+            throw XCTSkip("Grant microphone access to exercise audio-unit startup.")
+        }
+        let device = VoiceAudioDevice { _, _ in OSStatus(AVAudioSession.ErrorCode.unspecified.rawValue) }
+        let sessionID = UUID().uuidString
+        let client = APIClient(baseURL: "https://voice.invalid", token: "fixture")
+        let session = LiveVoiceSession(client: client, sessionID: sessionID, makeTransport: {
+            NativeWebRTCTransport(audioDevice: device)
+        })
+        defer { session.dispose() }
+        var reason = ""
+        do {
+            try await session.startFromShortcut(hasRecordPermission: true)
+            XCTFail("Audio-unit startup failure was ignored")
+        } catch {
+            reason = error.localizedDescription
+            XCTAssertTrue(reason.contains("RemoteIO AudioOutputUnitStart failed (2003329396 'what')"), reason)
+            XCTAssertTrue(reason.contains("VoiceProcessingIO AudioOutputUnitStart failed (2003329396 'what')"), reason)
+        }
+        XCTAssertEqual(session.phase, .error)
+        let activity = try XCTUnwrap(Activity<ConversationActivity>.activities.first {
+            $0.attributes.conversationID == sessionID
+        })
+        XCTAssertEqual(activity.content.state.status, .error)
+        XCTAssertEqual(activity.content.state.detail, reason)
+    }
+
     func testRealMicrophoneAndRemoteAudioStayConnectedUntilExplicitEnd() async throws {
         guard let peerAddress = ProcessInfo.processInfo.environment["JAZ_VOICE_TEST_PEER_URL"],
               let peerURL = URL(string: peerAddress) else {
@@ -448,15 +482,24 @@ final class LiveVoiceNativeTests: XCTestCase {
             decoder.keyDecodingStrategy = .convertFromSnakeCase
             return try decoder.decode(PeerStatus.self, from: data)
         }
-        let priorCalls = try await peerStatus().events.count
         var offerURL = peerURL
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [StubBackendURLProtocol.self]
         let transportSession = URLSession(configuration: configuration)
         let client = APIClient(baseURL: "https://voice.invalid", token: "fixture", session: transportSession)
         let session = LiveVoiceSession(client: client, sessionID: "connected-media")
+        let fallback = LiveVoiceSession(client: client, sessionID: "connected-media", makeTransport: {
+            let device = VoiceAudioDevice { unit, subtype in
+                if subtype == kAudioUnitSubType_VoiceProcessingIO {
+                    return OSStatus(AVAudioSession.ErrorCode.unspecified.rawValue)
+                }
+                return AudioOutputUnitStart(unit)
+            }
+            return NativeWebRTCTransport(audioDevice: device)
+        })
         defer {
             session.dispose()
+            fallback.dispose()
             transportSession.invalidateAndCancel()
         }
         StubBackendURLProtocol.handler = { request in
@@ -479,37 +522,59 @@ final class LiveVoiceNativeTests: XCTestCase {
             }
             return (200, Data())
         }
-        try await session.startFromShortcut(hasRecordPermission: true)
-        XCTAssertEqual(session.phase, .listening, session.error)
-        let deadline = ContinuousClock.now + .seconds(5)
-        var receivedMicrophoneFrames = false
-        while ContinuousClock.now < deadline {
-            receivedMicrophoneFrames = try await peerStatus().events.dropFirst(priorCalls).joined().contains {
-                ($0.microphoneFramesReceived ?? 0) > 0
+        for (call, background) in [(session, true), (fallback, true), (session, false), (fallback, false)] {
+            let priorCalls = try await peerStatus().events.count
+            if background {
+                try await call.startFromShortcut(hasRecordPermission: true)
+            } else {
+                call.start()
+                try await waitUntil(timeout: .seconds(8)) { call.phase != .connecting }
             }
-            if receivedMicrophoneFrames { break }
-            try await Task.sleep(for: .milliseconds(50))
+            XCTAssertEqual(call.phase, .listening, call.error)
+            let deadline = ContinuousClock.now + .seconds(5)
+            var receivedMicrophoneFrames = false
+            while ContinuousClock.now < deadline {
+                receivedMicrophoneFrames = try await peerStatus().events.dropFirst(priorCalls).joined().contains {
+                    ($0.microphoneFramesReceived ?? 0) > 0
+                }
+                if receivedMicrophoneFrames { break }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            XCTAssertTrue(receivedMicrophoneFrames, "The peer must receive microphone audio before the call ends.")
+            call.toggleMute()
+            XCTAssertTrue(call.muted)
+            call.toggleMute()
+            XCTAssertFalse(call.muted)
+            call.toggleSpeaker()
+            XCTAssertTrue(call.speakerMuted)
+            call.toggleSpeaker()
+            XCTAssertFalse(call.speakerMuted)
+            call.end()
+            try await waitUntil { call.phase == .off }
         }
-        XCTAssertTrue(receivedMicrophoneFrames, "The peer must receive microphone audio before the call ends.")
-        session.toggleMute()
-        XCTAssertTrue(session.muted)
-        session.toggleMute()
-        XCTAssertFalse(session.muted)
-        session.toggleSpeaker()
-        XCTAssertTrue(session.speakerMuted)
-        session.toggleSpeaker()
-        XCTAssertFalse(session.speakerMuted)
-        session.end()
-        try await waitUntil { session.phase == .off }
 
         offerURL = peerURL.appending(queryItems: [URLQueryItem(name: "microphone", value: "off")])
         do {
-            try await session.startFromShortcut(hasRecordPermission: true)
+            try await fallback.startFromShortcut(hasRecordPermission: true)
             XCTFail("The provider reported ready without a negotiated microphone stream")
         } catch {
             XCTAssertEqual(error.localizedDescription, "No microphone audio was captured.")
         }
-        XCTAssertEqual(session.phase, .error)
+        XCTAssertEqual(fallback.phase, .error)
+    }
+
+    func testCaptureWatchdogAllowsSlowICEAndAReconnect() {
+        var watchdog = VoiceCaptureWatchdog()
+        let start = ContinuousClock.now
+        XCTAssertEqual(watchdog.observe(connected: false, muted: false, duration: 0, packets: 0, now: start), .waiting)
+        XCTAssertEqual(watchdog.observe(connected: true, muted: false, duration: 0, packets: 0, now: start + .seconds(10)), .waiting)
+        XCTAssertEqual(watchdog.observe(connected: true, muted: false, duration: 1, packets: 1, now: start + .seconds(14)), .started)
+        XCTAssertEqual(watchdog.observe(connected: false, muted: false, duration: 1, packets: 1, now: start + .seconds(22)), .waiting)
+        XCTAssertEqual(watchdog.observe(connected: true, muted: false, duration: 1, packets: 1, now: start + .seconds(25)), .waiting)
+        XCTAssertEqual(
+            watchdog.observe(connected: true, muted: false, duration: 1, packets: 1, now: start + .seconds(31)),
+            .failed("The microphone stopped capturing audio.")
+        )
     }
 
     // MARK: - Helpers
@@ -517,6 +582,7 @@ final class LiveVoiceNativeTests: XCTestCase {
     private struct ConnectedFixture {
         let session: LiveVoiceSession
         let peer: StubVoicePeerTransport
+        let outbox: LiveVoiceTranscriptOutbox
         let transportSession: URLSession
 
         @MainActor func dispose() {
@@ -567,7 +633,12 @@ final class LiveVoiceNativeTests: XCTestCase {
         )
         session.start()
         try await waitUntil { session.phase == .listening }
-        return ConnectedFixture(session: session, peer: peer, transportSession: transportSession)
+        return ConnectedFixture(
+            session: session,
+            peer: peer,
+            outbox: LiveVoiceTranscriptOutbox.shared(client: client, sessionID: sessionID),
+            transportSession: transportSession
+        )
     }
 
     private func waitUntil(timeout: Duration = .seconds(3), _ condition: @MainActor () -> Bool) async throws {

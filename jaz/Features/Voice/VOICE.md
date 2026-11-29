@@ -15,11 +15,13 @@ Microphone access must already be granted. Tapping the activity opens the
 running call in `VoiceModeView`.
 
 `LiveVoiceSession` orchestrates the native Swift voice engine:
-- `NativeWebRTCTransport`: holds a balanced `RTCAudioSession` activation
-  (`.playAndRecord`, `.voiceChat`, hardware AEC) while WebRTC owns the
-  VoiceProcessingIO unit. It confirms microphone startup using captured sample
-  duration and outbound audio RTP packets. The same stats track audio levels
-  and detect stalled capture, including when input is silent.
+- Both entry points supply `VoiceAudioDevice` to WebRTC and start full-duplex
+  audio using the active Core Audio route and sample rate. If VoiceProcessingIO's
+  `AudioOutputUnitStart` returns `'what'`, the device keeps the audio session
+  active and tries RemoteIO. The shortcut starts the unit inside `perform()`,
+  before loading settings or negotiating SDP.
+- Listening requires captured sample duration and outbound audio RTP packets.
+  Those stats track audio levels and detect stalled capture even during silence.
 - `LiveVoiceSignaling`: `OpenAIVoiceSignaling` (`POST /v1/voice/connect` +
   `oai-events` data channel) and `ClaudeVoiceSignaling` (direct WebSocket relay
   to `/v1/sessions/{session}/voice/claude`, skipping redundant `/v1/voice/connect`
@@ -33,9 +35,9 @@ running call in `VoiceModeView`.
 
 Connect waterfall optimizations:
 - `GET /v1/settings/voice`, `GET /v1/sessions/{session}/messages?turns=14`, and
-  microphone permission run in parallel; SDP offer creation overlaps snapshot
-  loading and sends after a bounded fast-ICE window (≤ 120 ms) rather than
-  waiting up to 10 seconds for full multi-interface ICE completion.
+  microphone permission run in parallel in the app. SDP offer creation overlaps
+  snapshot loading and gives ICE up to two seconds to gather. The microphone
+  watchdog starts when WebRTC connects and pauses if the media path drops.
 
 Run `LiveVoiceNativeTests`, `LiveVoiceRelayTransportTests`, `SystemIntegrationTests`,
 and `AppShortcutsMetadataTests` on an iOS simulator. For the live connected-media

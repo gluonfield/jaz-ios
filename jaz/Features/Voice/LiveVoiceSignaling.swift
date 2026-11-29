@@ -10,7 +10,10 @@ protocol LiveVoicePeerTransport: AnyObject {
 
     var isDataChannelOpen: Bool { get }
 
-    /// Prepares audio capture, optional data channel, and SDP offer with fast ICE.
+    /// Starts capture while the recording intent still has control.
+    func prepareAudio() throws
+
+    /// Prepares the audio track, optional data channel, and SDP offer with ICE candidates.
     func createOffer(withDataChannel: Bool) async throws -> String
 
     func setRemoteAnswer(_ sdp: String) async throws
@@ -266,7 +269,9 @@ final class OpenAIVoiceSignaling: LiveVoiceSignaling {
             dispose()
             onEvent(.closed)
         } else {
-            fail("Voice disconnected. Start voice again to reconnect.")
+            fail(ready
+                ? "The voice provider’s WebRTC data channel closed."
+                : "The WebRTC data channel closed before the voice provider was ready.")
         }
     }
 
