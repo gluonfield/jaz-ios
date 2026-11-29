@@ -890,7 +890,7 @@ final class CloudLocalParityTests: XCTestCase {
             request: SendMessageRequest(message: "Check photo", attachmentIDs: ["inp_42"], planRequested: nil, voice: nil)
         ) {}
         let uploads = try XCTUnwrap(turnPayload["uploads"] as? [[String: String]])
-        XCTAssertEqual(uploads, [["id": "inp_42"]], "Cloud turns must send uploads array for persisted attachment history")
+        XCTAssertEqual(uploads, [["id": "inp_42", "path": "uploads/photo.jpg", "name": "photo.jpg"]])
 
         let botPayload = try await repo.sessionMessages(id: "bot_v57")
         let botLog = BotChatBuilder.build(messages: botPayload.messages ?? [], events: botPayload.events ?? [])

@@ -204,14 +204,13 @@ struct ChatView: View {
             let priorUpdatedAt = detail?.session.updatedAt
             let priorLatestEventSeq = detail?.latestEventSeq
             loading = true
-            await sessionStore.loadThread(id: sessionID)
+            await streams.openThread(sessionID)
             guard !Task.isCancelled else { return }
             if hadDetailBeforeLoad,
                detail?.session.updatedAt != priorUpdatedAt || detail?.latestEventSeq != priorLatestEventSeq {
                 TranscriptImageStore.shared.forgetSessionFiles(sessionID: sessionID)
                 imageRefreshGeneration += 1
             }
-            streams.subscribeEvents(for: sessionID, afterSeq: detail?.resumeSeq)
             let loadMS = chatElapsedMilliseconds(since: loadStart)
             chatPerformanceLog.info(
                 "thread_open_load session=\(sessionID, privacy: .public) had_detail_before_load=\(hadDetailBeforeLoad, privacy: .public) elapsed_ms=\(loadMS, privacy: .public)"
@@ -243,10 +242,12 @@ struct ChatView: View {
     }
 
     private var steerDisabled: Bool {
-        runPolicy.showsCurrentWork && session?.isACP != true
+        if connection.isCloud { return !runPolicy.running }
+        return runPolicy.showsCurrentWork && session?.isACP != true
     }
 
     private var planAvailable: Bool {
+        guard !connection.isCloud else { return false }
         guard let detail else { return true }
         guard detail.session.isACP else { return true }
         let modes = detail.acpModes
@@ -323,8 +324,9 @@ struct ChatView: View {
                 }
 
                 QueuedPromptListView(
-                    prompts: queuedPrompts,
+                    prompts: connection.supportsQueueControls ? queuedPrompts : [],
                     steerDisabled: steerDisabled,
+                    textOnlySteer: connection.isCloud,
                     onSteer: { id in
                         await applyQueueMutation { await sessionStore.steerQueuedPrompt(sessionID: sessionID, id: id) }
                     },
@@ -350,7 +352,9 @@ struct ChatView: View {
                     stopping: cancelling,
                     planAvailable: planAvailable,
                     onSend: { sendComposerMessage($0, $1, $2) },
-                    onSendNow: steerDisabled ? nil : { sendComposerMessage($0, $1, $2, now: true) },
+                    onSendNow: connection.supportsQueueControls && !steerDisabled
+                        ? { sendComposerMessage($0, $1, $2, now: true) } : nil,
+                    textOnlySteer: connection.isCloud,
                     onVoice: voiceAvailable ? { voiceMode = true } : nil,
                     onCancel: {
                         Task { await streams.cancel(sessionID: sessionID) }
@@ -473,6 +477,7 @@ struct ChatView: View {
     }
 
     private var fileMentionRoot: String? {
+        guard !connection.isCloud else { return nil }
         if let cwd = session?.runtimeRef?.cwd?.trimmed, !cwd.isEmpty {
             return cwd
         }
@@ -732,7 +737,7 @@ struct ChatView: View {
                             EmptyThreadView()
                         }
 
-                        if detail.hasEarlier && hiddenHistoryCount == 0 {
+                        if connection.supportsPagination && detail.hasEarlier && hiddenHistoryCount == 0 {
                             Button {
                                 transcriptScrollPolicy.stopFollowing()
                                 historyPrependAnchor = firstVisibleHistoryAnchorID(

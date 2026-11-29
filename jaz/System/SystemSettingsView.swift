@@ -27,9 +27,7 @@ struct SystemSettingsView: View {
                                 .foregroundStyle(.secondary)
                         }
                     } else {
-                        Text(system.isCloud
-                             ? "Push notifications aren’t available for Cloud workspaces yet."
-                             : "Push notifications aren’t supported by this server.")
+                        Text("Push notifications aren’t supported by this server.")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }

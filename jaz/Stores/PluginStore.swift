@@ -16,7 +16,7 @@ final class PluginStore {
     }
 
     func refresh() async {
-        guard let repository = connection.repository else { return }
+        guard connection.supportsPluginPages, let repository = connection.repository else { return }
         // A failed refresh, or a server from before plugins, keeps the last list.
         if let plugins = try? await repository.plugins() {
             pages = plugins.filter { $0.page != nil }

@@ -70,6 +70,7 @@ struct QueuedMessage: Codable, Hashable, Sendable {
     var contexts: [JSONValue]?
     var quotes: [String]?
     var goalRequested: Bool?
+    var clientRequestID: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -78,6 +79,7 @@ struct QueuedMessage: Codable, Hashable, Sendable {
         case planRequested = "plan_requested"
         case action, contexts, quotes
         case goalRequested = "goal_requested"
+        case clientRequestID = "client_request_id"
     }
 }
 
@@ -115,6 +117,11 @@ enum QueueMutationRequest: Encodable, Sendable {
     case reorder(ids: [String])
     case steer(id: String)
 
+    var requiresQueueControls: Bool {
+        if case .append = self { return false }
+        return true
+    }
+
     private enum CodingKeys: String, CodingKey {
         case op, id, ids, message
     }
@@ -146,6 +153,9 @@ enum QueueMutationRequest: Encodable, Sendable {
     func isApplied(to previous: [QueuedMessage], in queue: [QueuedMessage]) -> Bool {
         switch self {
         case let .append(message):
+            if let requestID = message.clientRequestID {
+                return queue.contains { $0.clientRequestID == requestID }
+            }
             let previousIDs = Set(previous.compactMap(\.id))
             return queue.contains { entry in
                 guard let id = entry.id, !previousIDs.contains(id) else {
@@ -194,6 +204,7 @@ struct JazSession: Codable, Identifiable, Hashable, Sendable {
     var visibility: String? = nil
     /// Cloud sandbox run identifier, when present on projected Cloud threads.
     var runID: String? = nil
+    var openingTurnID: String? = nil
     /// A prompt sent into the running turn that its agent has not taken yet.
     var pendingSteerMessage: QueuedMessage? = nil
     /// The goal the thread's agent keeps working towards, as last recorded.
@@ -224,6 +235,7 @@ struct JazSession: Codable, Identifiable, Hashable, Sendable {
         case spaceID = "space_id"
         case visibility
         case runID = "run_id"
+        case openingTurnID = "opening_turn_id"
         case pendingSteerMessage = "pending_steer_message"
         case goal
     }
@@ -281,6 +293,39 @@ nonisolated enum SessionTitleFormatter {
             return "Chat \(date.formatted(.dateTime.month(.abbreviated).day()))"
         }
         return "New chat"
+    }
+}
+
+extension JazSession {
+    nonisolated init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(String.self, forKey: .id)
+        slug = try values.decode(String.self, forKey: .slug)
+        title = try values.decodeIfPresent(String.self, forKey: .title)
+        parentID = try values.decodeIfPresent(String.self, forKey: .parentID)
+        status = try values.decode(String.self, forKey: .status)
+        error = try values.decodeIfPresent(String.self, forKey: .error)
+        archived = try values.decodeIfPresent(Bool.self, forKey: .archived)
+        pinned = try values.decodeIfPresent(Bool.self, forKey: .pinned)
+        unread = try values.decodeIfPresent(Bool.self, forKey: .unread)
+        runtime = try values.decode(String.self, forKey: .runtime)
+        runtimeRef = try values.decodeIfPresent(RuntimeRef.self, forKey: .runtimeRef)
+        modelProvider = try values.decodeIfPresent(String.self, forKey: .modelProvider)
+        model = try values.decodeIfPresent(String.self, forKey: .model)
+        reasoningEffort = try values.decodeIfPresent(String.self, forKey: .reasoningEffort)
+        usage = try values.decodeIfPresent(Usage.self, forKey: .usage)
+        queuedMessages = try values.decodeIfPresent([QueuedMessage].self, forKey: .queuedMessages)
+        createdAt = try values.decode(String.self, forKey: .createdAt)
+        completedAt = try values.decodeIfPresent(String.self, forKey: .completedAt)
+        updatedAt = try values.decode(String.self, forKey: .updatedAt)
+        lastAttentionAt = try values.decodeIfPresent(String.self, forKey: .lastAttentionAt) ?? updatedAt
+        sourceType = try values.decodeIfPresent(String.self, forKey: .sourceType)
+        spaceID = try values.decodeIfPresent(String.self, forKey: .spaceID)
+        visibility = try values.decodeIfPresent(String.self, forKey: .visibility)
+        runID = try values.decodeIfPresent(String.self, forKey: .runID)
+        openingTurnID = try values.decodeIfPresent(String.self, forKey: .openingTurnID)
+        pendingSteerMessage = try values.decodeIfPresent(QueuedMessage.self, forKey: .pendingSteerMessage)
+        goal = try values.decodeIfPresent(ThreadGoal.self, forKey: .goal)
     }
 }
 
@@ -402,6 +447,16 @@ struct HealthResponse: Decodable, Sendable {
         var loops: Bool?
         var widgets: Bool?
         var threadControls: Bool?
+        var pagination: Bool?
+        var sseResume: Bool?
+        var createWithInitialMessage: Bool?
+        var queueMutations: Bool?
+        var gitDiff: Bool?
+        var push: Bool?
+        var voice: Bool?
+        var environments: Bool?
+        var memory: Bool?
+        var feed: Bool?
 
         enum CodingKeys: String, CodingKey {
             case sessionFileRead = "session_file_read"
@@ -412,6 +467,11 @@ struct HealthResponse: Decodable, Sendable {
             case loops
             case widgets
             case threadControls = "thread_controls"
+            case pagination, push, voice, environments, memory, feed
+            case sseResume = "sse_resume"
+            case createWithInitialMessage = "create_with_initial_message"
+            case queueMutations = "queue_mutations"
+            case gitDiff = "git_diff"
         }
     }
 }
@@ -445,9 +505,12 @@ struct RepoInfo: Codable, Hashable, Sendable {
     var worktreeMissing: Bool? = nil
     var worktreeRestorable: Bool? = nil
     var worktreeBranch: String? = nil
+    var head: String? = nil
+    var attached: Bool? = nil
+    var repos: [RepoAttachment]? = nil
 
     enum CodingKeys: String, CodingKey {
-        case git
+        case git, head, attached, repos
         case branch
         case defaultBranch = "default_branch"
         case remoteURL = "remote_url"
@@ -503,17 +566,34 @@ struct RepoFileChange: Codable, Identifiable, Hashable, Sendable {
     }
 }
 
+struct RepoAttachment: Codable, Hashable, Sendable {
+    var repo: String
+    var baseBranch: String?
+    var branch: String?
+    var mountDir: String?
+
+    enum CodingKeys: String, CodingKey {
+        case repo, branch
+        case baseBranch = "base_branch"
+        case mountDir = "mount_dir"
+    }
+
+    var selector: String { mountDir?.nilIfEmpty ?? repo }
+}
+
 struct RepoChanges: Codable, Hashable, Sendable {
     var base: String?
     var files: [RepoFileChange]
     var totalAdded: Int
     var totalDeleted: Int
+    var baseKind: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case base
         case files
         case totalAdded = "total_added"
         case totalDeleted = "total_deleted"
+        case baseKind = "base_kind"
     }
 }
 
@@ -522,6 +602,7 @@ struct RepoFilePatch: Codable, Hashable, Sendable {
     var patch: String
     var binary: Bool?
     var truncated: Bool?
+    var available: Bool? = nil
 }
 
 struct SessionFileRead: Codable, Hashable, Sendable {

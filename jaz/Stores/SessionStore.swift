@@ -209,6 +209,11 @@ final class SessionStore {
     }
 
     private func loadProjects(repository: any SessionRepository) async {
+        if connection.isCloud {
+            projects = []
+            hasLoadedProjects = true
+            return
+        }
         do {
             let loaded = try await repository.projects()
             guard !Task.isCancelled else { return }
@@ -253,12 +258,22 @@ final class SessionStore {
         return project
     }
 
+    /// Restores a transcript only when it has a checkpoint the server can replay.
+    func restoreCheckpointedThread(id: String) -> Int? {
+        guard connection.supportsSSECheckpoint,
+              let detail = details[id] ?? cache.detail(for: id),
+              let replayCursor = detail.replayCursor else { return nil }
+        if details[id] == nil { setDetail(detail, for: id) }
+        return replayCursor
+    }
+
     /// Loads the thread's latest page. False when it could not be read, and
     /// the thread still shows what it had.
     @discardableResult
     func loadThread(id: String, force: Bool = false) async -> Bool {
         let overallStart = Date()
-        guard let repository = connection.repository else {
+        await connection.resolveCloudCapabilities()
+        guard !Task.isCancelled, let repository = connection.repository else {
             detailErrors[id] = APIError.missingRepository.localizedDescription
             return false
         }
@@ -275,7 +290,7 @@ final class SessionStore {
             var detail = await Task.detached(priority: .userInitiated) {
                 ThreadDetail(payload: payload)
             }.value
-            guard !Task.isCancelled else { return false }
+            guard !Task.isCancelled, connection.repository === repository else { return false }
             // A later load already answered: the thread shows newer messages.
             guard threadLoads.isNewest(load, of: id) else { return true }
             if let previous = details[id] {
@@ -295,7 +310,7 @@ final class SessionStore {
             )
             return true
         } catch {
-            guard !Task.isCancelled else { return false }
+            guard !Task.isCancelled, connection.repository === repository else { return false }
             detailErrors[id] = error.localizedDescription
             let totalMS = elapsedMilliseconds(since: overallStart)
             sessionStorePerformanceLog.error(
@@ -306,7 +321,7 @@ final class SessionStore {
     }
 
     func loadEarlierMessages(id: String) async {
-        guard let repository = connection.repository,
+        guard connection.supportsPagination, let repository = connection.repository,
               let cursor = details[id]?.historyCursor,
               !loadingEarlierMessages.contains(id)
         else { return }
@@ -315,18 +330,26 @@ final class SessionStore {
         defer { loadingEarlierMessages.remove(id) }
         do {
             let payload = try await repository.sessionMessages(id: id, before: cursor)
-            guard var detail = details[id],
+            guard !Task.isCancelled, connection.repository === repository,
+                  var detail = details[id],
                   detail.historyCursor == cursor,
-                  detail.historyRevision == payload.historyRevision
+                  cursor.historyRevision == payload.historyRevision
             else { return }
             detail.prependHistory(payload)
             setDetail(detail, for: id)
         } catch APIError.http(status: 409, message: _) {
+            guard !Task.isCancelled, connection.repository === repository else { return }
             await loadThread(id: id, force: true)
             historyErrors[id] = "The conversation changed. Try loading earlier messages again."
         } catch {
+            guard !Task.isCancelled, connection.repository === repository else { return }
             historyErrors[id] = error.localizedDescription
         }
+    }
+
+    func supportsOpeningTurn() async -> Bool {
+        await connection.resolveCloudCapabilities()
+        return connection.supportsOpeningTurn
     }
 
     func createSession(
@@ -337,44 +360,30 @@ final class SessionStore {
         modelProvider: String? = nil,
         model: String? = nil,
         reasoningEffort: String? = nil,
-        spaceID: String? = nil
+        spaceID: String? = nil,
+        openingTurn: OpeningTurn? = nil,
+        creationID: String? = nil
     ) async throws -> JazSession {
         guard connection.canWriteWorkspace else {
             throw ConnectionStore.viewerReadOnlyError
         }
         guard let repository = connection.repository else { throw APIError.missingRepository }
-        let title = normalizedOverride(title)
-        let model = normalizedOverride(model)
-        let reasoningEffort = normalizedOverride(reasoningEffort)
-        let spaceID = normalizedOverride(spaceID)
-        let request: CreateSessionRequest
-        if let agent, !agent.isEmpty {
-            request = CreateSessionRequest(
-                title: title,
-                runtime: "acp",
-                agent: agent,
-                directory: project?.path,
-                worktree: worktree ? true : nil,
-                modelProvider: nil,
-                model: model,
-                reasoningEffort: reasoningEffort,
-                spaceID: spaceID
-            )
-        } else {
-            let modelProvider = normalizedOverride(modelProvider)
-            request = CreateSessionRequest(
-                title: title,
-                runtime: nil,
-                agent: nil,
-                directory: project?.path,
-                worktree: worktree ? true : nil,
-                modelProvider: modelProvider,
-                model: model,
-                reasoningEffort: reasoningEffort,
-                spaceID: spaceID
-            )
-        }
+        let agent = agent?.nilIfEmpty
+        let request = CreateSessionRequest(
+            title: normalizedOverride(title),
+            runtime: agent == nil ? nil : "acp",
+            agent: agent,
+            directory: project?.path,
+            worktree: worktree ? true : nil,
+            modelProvider: agent == nil ? normalizedOverride(modelProvider) : nil,
+            model: normalizedOverride(model),
+            reasoningEffort: normalizedOverride(reasoningEffort),
+            spaceID: normalizedOverride(spaceID),
+            openingTurn: openingTurn,
+            creationID: creationID
+        )
         let session = try await repository.createSession(request)
+        guard connection.repository === repository else { throw CancellationError() }
         upsertSession(session)
         return session
     }
@@ -472,13 +481,15 @@ final class SessionStore {
         sessionID: String,
         text: String,
         planRequested: Bool,
-        attachments: [AttachmentUpload]
+        attachments: [AttachmentUpload],
+        clientRequestID: String? = nil
     ) async -> String? {
         if case let .failed(message) = await appendPrompt(
             sessionID: sessionID,
             text: text,
             planRequested: planRequested,
-            attachments: attachments
+            attachments: attachments,
+            clientRequestID: clientRequestID
         ) {
             return message
         }
@@ -495,13 +506,15 @@ final class SessionStore {
         text: String,
         planRequested: Bool,
         attachments: [AttachmentUpload],
-        at: Date
+        at: Date,
+        clientRequestID: String? = nil
     ) async -> String? {
         switch await appendPrompt(
             sessionID: sessionID,
             text: text,
             planRequested: planRequested,
-            attachments: attachments
+            attachments: attachments,
+            clientRequestID: clientRequestID
         ) {
         case let .failed(message):
             return message
@@ -556,7 +569,8 @@ final class SessionStore {
         sessionID: String,
         text: String,
         planRequested: Bool,
-        attachments: [AttachmentUpload]
+        attachments: [AttachmentUpload],
+        clientRequestID: String?
     ) async -> PromptAppend {
         guard connection.canWriteWorkspace else {
             return .failed(ConnectionStore.viewerReadOnlyMessage)
@@ -574,7 +588,8 @@ final class SessionStore {
                   let prompt = QueuedMessage(
                       text: trimmed,
                       attachmentIDs: uploaded.map(\.id),
-                      planRequested: planRequested
+                      planRequested: planRequested,
+                      clientRequestID: connection.isCloud ? clientRequestID : nil
                   ).normalized
             else { return .skipped }
             if let error = await mutateQueue(sessionID: sessionID, mutation: .append(prompt)) {
@@ -585,9 +600,6 @@ final class SessionStore {
             return .failed(error.localizedDescription)
         }
     }
-
-    private static let queueIdMissingMessage = "Queued prompt is still syncing — try again in a moment."
-    private static let queueChangedMessage = "Queued prompts changed — refresh and try again."
 
     func deleteQueuedPrompt(sessionID: String, id: String) async -> String? {
         await mutateQueue(sessionID: sessionID, mutation: .delete(id: id))
@@ -615,12 +627,13 @@ final class SessionStore {
         sessionID: String,
         text: String,
         planRequested: Bool,
-        attachments: [AttachmentUpload]
+        attachments: [AttachmentUpload],
+        clientRequestID: String? = nil
     ) async -> String? {
         guard connection.canWriteWorkspace else {
             return ConnectionStore.viewerReadOnlyMessage
         }
-        if let cloudRepo = connection.cloudRepository, attachments.isEmpty {
+        if let cloudRepo = connection.cloudRepository, !connection.supportsQueueControls, attachments.isEmpty {
             let trimmed = text.trimmed
             guard !trimmed.isEmpty else { return nil }
             do {
@@ -636,14 +649,19 @@ final class SessionStore {
             sessionID: sessionID,
             text: text,
             planRequested: planRequested,
-            attachments: attachments
+            attachments: attachments,
+            clientRequestID: clientRequestID
         ) {
             return error
         }
         // No new entry means the finished turn already took it from the queue.
-        guard let id = queuedMessages(for: sessionID).compactMap(\.id).last(where: { !existing.contains($0) }) else {
-            return nil
+        let queue = queuedMessages(for: sessionID)
+        let id = if connection.isCloud, let clientRequestID {
+            queue.first { $0.clientRequestID == clientRequestID }?.id
+        } else {
+            queue.compactMap(\.id).last { !existing.contains($0) }
         }
+        guard let id else { return nil }
         return await steerQueuedPrompt(sessionID: sessionID, id: id)
     }
 
@@ -710,7 +728,7 @@ final class SessionStore {
     func refreshSession(id: String) async {
         guard let repository = connection.repository,
               let session = try? await repository.session(id: id),
-              connection.repository?.baseURL == repository.baseURL,
+              connection.repository === repository,
               !showsNewerSnapshot(than: session)
         else { return }
         applySessionUpdate(session)
@@ -793,6 +811,9 @@ final class SessionStore {
         guard let repository = connection.repository else {
             return APIError.missingRepository.localizedDescription
         }
+        if !connection.supportsQueueControls, mutation.requiresQueueControls {
+            return "Queue controls are unavailable on this server."
+        }
         let previous = queueMutations[sessionID]?.task
         let generation = queueGeneration
         let operationID = UUID()
@@ -823,38 +844,11 @@ final class SessionStore {
         generation: UUID
     ) async -> String? {
         let previous = queuedMessages(for: sessionID)
-        var optimistic = previous
-        switch mutation {
-        case let .append(message):
-            optimistic.append(message)
-        case let .reorder(ids):
-            let currentIDs = previous.compactMap(\.id)
-            guard currentIDs.count == previous.count, !currentIDs.contains("") else {
-                return Self.queueIdMissingMessage
-            }
-            guard ids.count == currentIDs.count,
-                  Set(ids).count == ids.count,
-                  Set(ids) == Set(currentIDs)
-            else {
-                return Self.queueChangedMessage
-            }
-            if ids == currentIDs {
-                return nil
-            }
-            let byID = Dictionary(uniqueKeysWithValues: zip(currentIDs, previous))
-            optimistic = ids.compactMap { byID[$0] }
-        case let .delete(id), let .steer(id), let .edit(id, _):
-            guard !id.isEmpty else {
-                return Self.queueIdMissingMessage
-            }
-            guard let index = previous.firstIndex(where: { $0.id == id }) else {
-                return Self.queueChangedMessage
-            }
-            if case let .edit(_, text) = mutation {
-                optimistic[index].text = text
-            } else {
-                optimistic.remove(at: index)
-            }
+        let optimistic: [QueuedMessage]
+        switch mutation.preview(in: previous) {
+        case let .update(queue): optimistic = queue
+        case let .invalid(message): return message
+        case .unchanged: return nil
         }
         setQueuedMessages(optimistic, for: sessionID)
         let optimisticSession = queueSession(sessionID)
@@ -931,7 +925,7 @@ final class SessionStore {
     }
 
     private func queueIsCurrent(_ generation: UUID, repository: any SessionRepository) -> Bool {
-        generation == queueGeneration && !Task.isCancelled && connection.repository?.baseURL == repository.baseURL
+        generation == queueGeneration && !Task.isCancelled && connection.repository === repository
     }
 
     /// Reloads the thread to show a steered prompt in its turn, unless live

@@ -21,6 +21,12 @@ struct SessionMessagesPayload: Codable, Sendable {
     var beforeEventSeq: Int?
     var historyRevision: Int?
     var latestEventSeq: Int?
+    var oldestSeq: Int?
+    var serverHead: Int?
+    var replayCursor: Int?
+    var lastSeq: Int?
+
+    nonisolated var checkpoint: Int? { replayCursor ?? lastSeq ?? latestEventSeq }
 
     enum CodingKeys: String, CodingKey {
         case session
@@ -43,6 +49,10 @@ struct SessionMessagesPayload: Codable, Sendable {
         case beforeEventSeq = "before_event_seq"
         case historyRevision = "history_revision"
         case latestEventSeq = "latest_event_seq"
+        case oldestSeq = "oldest_seq"
+        case serverHead = "server_head"
+        case replayCursor = "replay_cursor"
+        case lastSeq = "last_seq"
     }
 }
 
@@ -733,6 +743,9 @@ struct CreateSessionRequest: Encodable, Sendable {
     var model: String?
     var reasoningEffort: String?
     var spaceID: String?
+    // Only the canonical Cloud create endpoint encodes these options.
+    var openingTurn: OpeningTurn? = nil
+    var creationID: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case title
@@ -744,6 +757,27 @@ struct CreateSessionRequest: Encodable, Sendable {
         case model
         case reasoningEffort = "reasoning_effort"
         case spaceID = "space_id"
+    }
+}
+
+struct OpeningTurn: Encodable, Sendable {
+    var text: String
+    var images: [Image]?
+    var requireSandbox: Bool? = nil
+
+    struct Image: Encodable, Sendable {
+        var mediaType: String
+        var base64: Data
+
+        enum CodingKeys: String, CodingKey {
+            case mediaType = "media_type"
+            case base64
+        }
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case text, images
+        case requireSandbox = "require_sandbox"
     }
 }
 

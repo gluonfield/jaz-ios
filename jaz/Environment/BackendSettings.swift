@@ -30,8 +30,12 @@ final class BackendSettings {
     private(set) var savedEndpoints: [SavedEndpoint] = []
     private var savedVoiceBot: SavedVoiceBot?
 
+    var cloudEndpoints: [SavedEndpoint] {
+        savedEndpoints.filter { $0.mode == .cloud }
+    }
+
     var cloudEndpoint: SavedEndpoint? {
-        savedEndpoints.first { $0.mode == .cloud }
+        cloudEndpoints.first { $0.url == storedBaseURL() } ?? cloudEndpoints.first
     }
 
     var localEndpoints: [SavedEndpoint] {
@@ -45,7 +49,6 @@ final class BackendSettings {
             savedVoiceBot = try? JSONDecoder().decode(SavedVoiceBot.self, from: data)
         }
         savedEndpoints = loadEndpoints()
-        pruneExtraCloudEndpoints()
         if let legacy = storedBaseURL(), !legacy.isEmpty {
             let normalized = Self.normalizeBaseURL(legacy)
             if !savedEndpoints.contains(where: { $0.url == normalized }) {
@@ -168,15 +171,6 @@ final class BackendSettings {
         } else {
             resolvedLabel = defaultHostLabel
         }
-        // iOS connects to at most one Cloud workspace at a time: saving a new
-        // Cloud URL replaces any previous Cloud workspace and wipes its token.
-        if mode == .cloud {
-            let displaced = savedEndpoints.filter { $0.mode == .cloud && $0.url != normalized }
-            for previous in displaced {
-                setToken(nil, for: previous.url)
-            }
-            savedEndpoints.removeAll { $0.mode == .cloud && $0.url != normalized }
-        }
         let endpoint = SavedEndpoint(
             id: normalized,
             url: normalized,
@@ -192,18 +186,6 @@ final class BackendSettings {
         sortEndpoints()
         persistEndpoints()
         return endpoint
-    }
-
-    private func pruneExtraCloudEndpoints() {
-        let clouds = savedEndpoints.filter { $0.mode == .cloud }
-        guard clouds.count > 1 else { return }
-        let stored = storedBaseURL().map(Self.normalizeBaseURL)
-        let keepURL = clouds.first(where: { $0.url == stored })?.url ?? clouds[0].url
-        for extra in clouds where extra.url != keepURL {
-            setToken(nil, for: extra.url)
-        }
-        savedEndpoints.removeAll { $0.mode == .cloud && $0.url != keepURL }
-        persistEndpoints()
     }
 
     func renameEndpoint(url: String, label: String) {

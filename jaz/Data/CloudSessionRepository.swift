@@ -18,9 +18,10 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
     }
 
     private struct MutableState: Sendable {
+        var capabilities: HealthResponse.Capabilities?
         var resourceTicket: AuthResourceTicket?
         var modelCatalog = CloudModelCatalogIndex()
-        var latestSeqByThread: [String: Int] = [:]
+        var serverHeadByThread: [String: Int] = [:]
         var statusByThread: [String: String] = [:]
         var runIDByThread: [String: String] = [:]
         var attachmentRelpathByID: [String: String] = [:]
@@ -34,9 +35,19 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
 
     private let state: OSAllocatedUnfairLock<MutableState>
 
-    init(client: APIClient, initialTicket: AuthResourceTicket? = nil) {
+    init(
+        client: APIClient,
+        initialTicket: AuthResourceTicket? = nil,
+        capabilities: HealthResponse.Capabilities? = nil
+    ) {
         self.client = client
-        self.state = OSAllocatedUnfairLock(initialState: MutableState(resourceTicket: initialTicket))
+        self.state = OSAllocatedUnfairLock(initialState: MutableState(capabilities: capabilities, resourceTicket: initialTicket))
+    }
+
+    var capabilities: HealthResponse.Capabilities? { state.withLock { $0.capabilities } }
+
+    func updateCapabilities(_ capabilities: HealthResponse.Capabilities?) {
+        state.withLock { $0.capabilities = capabilities }
     }
 
     func updateResourceTicket(_ ticket: AuthResourceTicket?) {
@@ -48,7 +59,7 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
 
     func health() async throws -> HealthResponse {
         let _: OKResponse = try await client.get("/healthz")
-        return HealthResponse(ok: true, authRequired: true, capabilities: nil)
+        return HealthResponse(ok: true, authRequired: true, capabilities: capabilities)
     }
 
     func authCheck() async throws -> AuthCheckResponse {
@@ -67,15 +78,15 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
     // MARK: - Projects & Filesystem (Cloud uses Spaces, not Mac folders)
 
     func projects() async throws -> [Project] {
-        []
+        throw APIError.unsupported("Use Spaces to organise Cloud threads.")
     }
 
     func addProject(path: String) async throws -> Project {
-        throw APIError.http(status: 501, message: "Local projects aren't used in Cloud workspaces.")
+        throw APIError.unsupported("Local projects aren't used in Cloud workspaces.")
     }
 
     func filesystemDirs(path: String) async throws -> FilesystemDirs {
-        FilesystemDirs(path: path, parent: "", git: false, dirs: [])
+        throw APIError.unsupported("Local folder browsing is unavailable on this server.")
     }
 
     // MARK: - Threads
@@ -99,7 +110,11 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
     }
 
     func listFeed() async throws -> [FeedItem] {
-        []
+        guard capabilities?.feed == true else {
+            throw APIError.unsupported("The feed is unavailable on this server.")
+        }
+        let response: FeedResponse = try await client.get("/v1/feed")
+        return response.items ?? []
     }
 
     func searchSessions(query: String, limit: Int, includeArchived: Bool) async throws -> [ThreadSearchResult] {
@@ -138,6 +153,12 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
     }
 
     func createSession(_ request: CreateSessionRequest) async throws -> JazSession {
+        if request.openingTurn != nil {
+            guard capabilities?.createWithInitialMessage == true else {
+                throw APIError.unsupported("Opening turns are unavailable on this server.")
+            }
+            guard request.creationID?.nilIfEmpty != nil else { throw APIError.invalidResponse }
+        }
         let resolvedModel = request.model?.trimmed.nilIfEmpty
         let profileID = state.withLock {
             $0.modelCatalog.resolveProfileID(
@@ -152,29 +173,53 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
             spaceID: spaceID,
             modelProfileID: profileID,
             model: resolvedModel,
-            reasoningEffort: request.reasoningEffort?.trimmed.nilIfEmpty
+            reasoningEffort: request.reasoningEffort?.trimmed.nilIfEmpty,
+            initialMessage: request.openingTurn,
+            idempotencyKey: request.creationID,
+            clientMessageID: request.openingTurn == nil ? nil : request.creationID
         )
         let created: CloudThread = try await client.post("/v1/threads", body: body)
+        guard request.openingTurn == nil || created.openingTurnID?.isEmpty == false else {
+            throw APIError.invalidResponse
+        }
         recordThreadState(created)
         return CloudEventMapper.session(from: created)
     }
 
     func session(id: String) async throws -> JazSession {
-        let detail: CloudThreadDetailResponse = try await client.get(Self.pathComponentPath(["v1", "threads", id]))
+        async let queue = loadQueue(id: id)
+        var session = try await sessionRecord(id: id)
+        session.queuedMessages = try await queue
+        return session
+    }
+
+    private func sessionRecord(id: String) async throws -> JazSession {
+        let detail: CloudThreadDetailResponse = try await client.get(Self.threadPath(id))
         recordThreadState(detail.thread)
         return CloudEventMapper.session(from: detail.thread)
     }
 
     func sessionMessages(id: String) async throws -> SessionMessagesPayload {
-        let messagesPath = Self.pathComponentPath(["v1", "threads", id, "messages"])
+        async let queue = loadQueue(id: id)
+        var payload: SessionMessagesPayload
         do {
-            let payload: SessionMessagesPayload = try await client.get(messagesPath)
-            let normalized = CloudEventMapper.normalizeMessagesPayload(payload)
-            recordPayloadState(normalized, threadID: id)
-            return normalized
-        } catch let error as APIError where Self.isMissingRoute(error) {
-            return try await legacySessionMessages(id: id)
+            let path = capabilities?.pagination == true ? historyPath(id: id) : Self.threadPath(id, "messages")
+            payload = try await client.get(path)
+            payload = CloudEventMapper.normalizeMessagesPayload(payload)
+        } catch let error as APIError where capabilities?.pagination != true && Self.isMissingRoute(error) {
+            payload = try await legacySessionMessages(id: id)
         }
+        payload.session.queuedMessages = try await queue
+        recordPayloadState(payload, threadID: id)
+        return payload
+    }
+
+    private func historyPath(id: String, beforeSeq: Int? = nil) -> String {
+        var query = [URLQueryItem(name: "limit", value: "200")]
+        if let beforeSeq {
+            query.append(URLQueryItem(name: "before_seq", value: String(beforeSeq)))
+        }
+        return Self.queryPath(Self.threadPath(id, "messages"), queryItems: query)
     }
 
     private func legacySessionMessages(id: String) async throws -> SessionMessagesPayload {
@@ -195,14 +240,15 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
             events = CloudEventMapper.parseSSEEvents(from: raw)
         }
         recordThreadState(detail.thread)
-        if let maxSeq = events.map(\.seq).max() {
-            recordSeq(maxSeq, for: id)
-        }
         return CloudEventMapper.projectSnapshot(thread: detail.thread, events: events)
     }
 
     func sessionMessages(id: String, before cursor: TranscriptHistoryCursor) async throws -> SessionMessagesPayload {
-        try await sessionMessages(id: id)
+        guard capabilities?.pagination == true, let beforeSeq = cursor.beforeSeq else {
+            throw APIError.unsupported("Earlier history is unavailable on this server.")
+        }
+        let page: SessionMessagesPayload = try await client.get(historyPath(id: id, beforeSeq: beforeSeq))
+        return CloudEventMapper.normalizeMessagesPayload(page)
     }
 
     func setSessionArchived(id: String, archived: Bool) async throws -> JazSession {
@@ -226,7 +272,7 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
     }
 
     func markThreadSeen(id: String) async throws -> JazSession {
-        let lastSeq = state.withLock { $0.latestSeqByThread[id] ?? 0 }
+        let lastSeq = state.withLock { $0.serverHeadByThread[id] ?? 0 }
         let _: CloudThreadUserState = try await client.put(
             Self.pathComponentPath(["v1", "threads", id, "user-state"]),
             body: CloudUserStateUpdateRequest(lastReadSeq: lastSeq)
@@ -244,31 +290,35 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         setStatus("interrupted", for: id)
     }
 
+    private func loadQueue(id: String) async throws -> [QueuedMessage]? {
+        guard capabilities?.queueMutations == true else { return nil }
+        let response: CloudThreadQueue = try await client.get(Self.threadPath(id, "queue"))
+        return response.prompts
+    }
+
     func mutateQueue(sessionID: String, mutation: QueueMutationRequest) async throws -> JazSession {
-        switch mutation {
-        case let .append(message):
-            let text = effectivePromptText(message.text, attachmentIDs: message.attachmentIDs, sessionID: sessionID)
-            guard !text.isEmpty else {
-                return try await session(id: sessionID)
-            }
-            if threadStatus(for: sessionID) == "running" {
-                try await steerThread(id: sessionID, text: text, mode: .queue)
-            } else {
-                let uploads = Self.turnUploads(from: message.attachmentIDs)
-                let _: CloudCreateTurnResponse = try await client.post(
-                    Self.pathComponentPath(["v1", "threads", sessionID, "turns"]),
-                    body: CloudCreateTurnRequest(text: text, clientRequestID: UUID().uuidString, uploads: uploads)
-                )
-                setStatus("running", for: sessionID)
-            }
-            var updated = try await session(id: sessionID)
-            if updated.status == "idle" {
-                updated.status = "running"
-            }
-            return updated
-        case .delete, .edit, .reorder, .steer:
+        if case let .append(message) = mutation {
+            let request = turnRequest(
+                text: message.text, attachmentIDs: message.attachmentIDs,
+                sessionID: sessionID, requestID: message.clientRequestID ?? UUID().uuidString
+            )
+            let _: CloudCreateTurnResponse = try await client.post(Self.threadPath(sessionID, "turns"), body: request)
             return try await session(id: sessionID)
         }
+
+        guard capabilities?.queueMutations == true else {
+            throw APIError.unsupported("Queue controls are unavailable on this server.")
+        }
+        let path = Self.threadPath(sessionID, "queue")
+        if case .steer = mutation {
+            try await client.send(path, method: "POST", body: mutation)
+            // The workflow consumes the item after HTTP 202 and emits queue_updated.
+            return try await session(id: sessionID)
+        }
+        let response: CloudThreadQueue = try await client.post(path, body: mutation)
+        var session = try await sessionRecord(id: sessionID)
+        session.queuedMessages = response.prompts
+        return session
     }
 
     func steerThread(id: String, text: String, mode: CloudSteerMode) async throws {
@@ -280,33 +330,36 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
     }
 
     func sendBackgroundMessage(sessionID: String, text: String) async throws {
-        try await steerThread(id: sessionID, text: text, mode: .queue)
+        if capabilities?.queueMutations == true {
+            let request = CloudCreateTurnRequest(text: text, clientRequestID: UUID().uuidString)
+            let _: CloudCreateTurnResponse = try await client.post(Self.threadPath(sessionID, "turns"), body: request)
+        } else {
+            try await steerThread(id: sessionID, text: text, mode: .queue)
+        }
     }
 
     func streamMessage(sessionID: String, request: SendMessageRequest) -> AsyncThrowingStream<AgentStreamEvent, Error> {
         let (startAfterSeq, currentlyRunning) = state.withLock { state in
-            (state.latestSeqByThread[sessionID] ?? 0, state.statusByThread[sessionID] == "running")
+            (state.serverHeadByThread[sessionID] ?? 0, state.statusByThread[sessionID] == "running")
         }
-        let messageText = effectivePromptText(request.message, attachmentIDs: request.attachmentIDs, sessionID: sessionID)
-        // The same send tried again names itself the same way, so a message
-        // whose answer was lost is not recorded twice.
         let requestID = request.clientRequestID ?? UUID().uuidString
+        let turn = turnRequest(text: request.message, attachmentIDs: request.attachmentIDs, sessionID: sessionID, requestID: requestID)
+        let messageText = turn.text
         let client = self.client
         return AsyncThrowingStream { continuation in
             let task = Task { [weak self] in
                 do {
                     var reply: CloudReplyWindow
-                    if currentlyRunning {
+                    if currentlyRunning && turn.uploads == nil && self?.capabilities?.queueMutations != true {
                         let response: CloudSteerResponse = try await client.post(
                             Self.pathComponentPath(["v1", "threads", sessionID, "steer"]),
                             body: CloudSteerRequest(text: messageText, mode: .steer, clientRequestID: requestID)
                         )
                         reply = CloudReplyWindow(turn: response.turn, replayed: response.replayed == true, text: messageText)
                     } else {
-                        let uploads = Self.turnUploads(from: request.attachmentIDs)
                         let response: CloudCreateTurnResponse = try await client.post(
                             Self.pathComponentPath(["v1", "threads", sessionID, "turns"]),
-                            body: CloudCreateTurnRequest(text: messageText, clientRequestID: requestID, uploads: uploads)
+                            body: turn
                         )
                         reply = CloudReplyWindow(turn: response.turn, replayed: response.replayed == true, text: messageText)
                     }
@@ -324,7 +377,7 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
                     var tracker = CloudToolTracker()
                     for try await cloudEvent in client.streamGet(eventsPath, as: CloudSessionEvent.self) {
                         if Task.isCancelled { break }
-                        self?.recordSeq(cloudEvent.seq, for: sessionID)
+                        self?.recordHead(cloudEvent.seq, for: sessionID)
                         guard reply.includes(cloudEvent) else { continue }
                         switch CloudEventMapper.projectAgentStreamEvent(cloudEvent, tracker: &tracker) {
                         case let .emit(mapped):
@@ -360,25 +413,25 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         if let afterSeq {
             queryItems.append(URLQueryItem(name: "after_seq", value: String(afterSeq)))
         }
-        let basePath = Self.pathComponentPath(["v1", "threads", sessionID, "events"])
+        let basePath = Self.threadPath(sessionID, "events")
         let path = Self.queryPath(basePath, queryItems: queryItems)
         let client = self.client
+        let checkpoint = capabilities?.sseResume == true ? (afterSeq ?? 0) : nil
         return AsyncThrowingStream { continuation in
             let task = Task { [weak self] in
                 do {
-                    for try await rawEvent in client.streamGet(path, as: SessionEvent.self) {
+                    let stream = client.streamGet(path, as: SessionEvent.self, checkpoint: checkpoint, sequence: { $0.seq })
+                    for try await rawEvent in stream {
                         if Task.isCancelled { break }
                         if let seq = rawEvent.seq {
-                            self?.recordSeq(seq, for: sessionID)
+                            self?.recordHead(seq, for: sessionID)
                         }
                         if rawEvent.type == "user_message" {
                             self?.setStatus("running", for: sessionID)
                         } else if let state = rawEvent.acp?.state.trimmed, !state.isEmpty {
                             self?.setStatus(CloudEventMapper.normalizeThreadStatus(state), for: sessionID)
                         }
-                        if let mapped = CloudEventMapper.normalizeStreamedSessionEvent(rawEvent, threadID: sessionID) {
-                            continuation.yield(mapped)
-                        }
+                        continuation.yield(CloudEventMapper.normalizeStreamedSessionEvent(rawEvent, threadID: sessionID))
                     }
                     continuation.finish()
                 } catch {
@@ -660,57 +713,73 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
     }
 
     func plugins() async throws -> [Plugin] {
-        []
+        throw APIError.unsupported("Plugin pages are unavailable on this server.")
     }
 
     func pluginPage(name: String) async throws -> PluginPage {
-        throw APIError.http(status: 501, message: "Plugin pages are not available in Cloud mode on iOS.")
+        throw APIError.unsupported("Plugin pages are not available in Cloud mode on iOS.")
     }
 
     func sessionPluginViews(sessionID: String) async throws -> [PluginView] {
-        []
+        throw APIError.unsupported("Plugin views are unavailable on this server.")
     }
 
     func openPluginView(sessionID: String, request: OpenPluginViewRequest) async throws -> PluginView {
-        throw APIError.http(status: 501, message: "Plugin views are not available in Cloud mode on iOS.")
+        throw APIError.unsupported("Plugin views are not available in Cloud mode on iOS.")
     }
 
     func pluginViewState(sessionID: String, view: PluginView) async throws -> JSONValue {
-        .null
+        throw APIError.unsupported("Plugin views are unavailable on this server.")
     }
 
-    func savePluginViewState(sessionID: String, view: PluginView, state: JSONValue) async throws {}
+    func savePluginViewState(sessionID: String, view: PluginView, state: JSONValue) async throws {
+        throw APIError.unsupported("Plugin views are unavailable on this server.")
+    }
 
     func repoInfo(sessionID: String) async throws -> RepoInfo {
-        RepoInfo(git: false)
+        try await repoRead(sessionID, "repo")
     }
 
-    func repoChanges(sessionID: String) async throws -> RepoChanges {
-        RepoChanges(base: nil, files: [], totalAdded: 0, totalDeleted: 0)
+    func repoChanges(sessionID: String, repo: String?) async throws -> RepoChanges {
+        let query = repo.map { [URLQueryItem(name: "repo", value: $0)] } ?? []
+        return try await repoRead(sessionID, "repo", "changes", query: query)
     }
 
-    func repoFileDiff(sessionID: String, file: RepoFileChange, base: String?) async throws -> RepoFilePatch {
-        throw APIError.http(status: 501, message: "Git diffs aren't available on Cloud threads.")
+    func repoFileDiff(sessionID: String, file: RepoFileChange, base: String?, repo: String?) async throws -> RepoFilePatch {
+        var query = [URLQueryItem(name: "path", value: file.path)]
+        if let repo { query.append(URLQueryItem(name: "repo", value: repo)) }
+        if let oldPath = file.oldPath { query.append(URLQueryItem(name: "old_path", value: oldPath)) }
+        if let base = base?.nilIfEmpty { query.append(URLQueryItem(name: "base", value: base)) }
+        if file.status == "untracked" || file.status == "?" { query.append(URLQueryItem(name: "untracked", value: "1")) }
+        return try await repoRead(sessionID, "repo", "diff", query: query)
+    }
+
+    private func repoRead<Value: Decodable>(_ id: String, _ suffix: String..., query: [URLQueryItem] = []) async throws -> Value {
+        guard capabilities?.gitDiff == true else {
+            throw APIError.unsupported("Git changes are unavailable on this server.")
+        }
+        let path = Self.pathComponentPath(["v1", "threads", id] + suffix)
+        return try await client.get(Self.queryPath(path, queryItems: query))
     }
 
     func pushRepoBranch(sessionID: String) async throws -> RepoInfo {
-        throw APIError.http(status: 501, message: "Git actions aren't available on Cloud threads.")
+        throw APIError.unsupported("Git actions aren't available on Cloud threads.")
     }
 
     func commitRepo(sessionID: String, message: String?) async throws -> RepoInfo {
-        throw APIError.http(status: 501, message: "Git actions aren't available on Cloud threads.")
+        throw APIError.unsupported("Git actions aren't available on Cloud threads.")
     }
 
     func mergeRepo(sessionID: String) async throws -> RepoMergeResult {
-        throw APIError.http(status: 501, message: "Git actions aren't available on Cloud threads.")
+        throw APIError.unsupported("Git actions aren't available on Cloud threads.")
     }
 
     func mergeRepoFromMain(sessionID: String) async throws -> RepoInfo {
-        throw APIError.http(status: 501, message: "Git actions aren't available on Cloud threads.")
+        throw APIError.unsupported("Git actions aren't available on Cloud threads.")
     }
 
     func restoreRepoWorktree(sessionID: String) async throws -> RepoInfo {
-        throw APIError.http(status: 501, message: "Git actions aren't available on Cloud threads.")
+        throw APIError.unsupported("Git actions aren't available on Cloud threads.")
     }
 
     func previewURL(for url: URL) async throws -> URL {
@@ -718,17 +787,19 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
     }
 
     func workspaceFiles(path: String) async throws -> WorkspaceFileIndex {
-        WorkspaceFileIndex(root: path, entries: [], truncated: false)
+        throw APIError.unsupported("Local workspace indexing is unavailable on this server.")
     }
 
     func answerInteractive(sessionID: String, request: InteractiveResponseRequest) async throws {
         let text = request.text?.trimmed ?? ""
-        guard !text.isEmpty else { return }
+        guard !text.isEmpty, request.requestID == nil, request.optionID == nil, request.answers == nil else {
+            throw APIError.unsupported("This server only accepts text replies to an active turn.")
+        }
         try await steerThread(id: sessionID, text: text, mode: .steer)
     }
 
     func terminalWebSocket(sessionID: String, cols: Int, rows: Int) async throws -> URLSessionWebSocketTask {
-        throw APIError.http(status: 501, message: "Interactive terminals aren't available on Cloud threads.")
+        throw APIError.unsupported("Interactive terminals aren't available on Cloud threads.")
     }
 
     // MARK: - Helpers
@@ -802,12 +873,20 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         "\(sessionID)|\(attachmentID)"
     }
 
-    private static func turnUploads(from attachmentIDs: [String]?) -> [CloudTurnUploadInput]? {
-        let items = (attachmentIDs ?? [])
-            .map(\.trimmed)
-            .filter { !$0.isEmpty }
-            .map(CloudTurnUploadInput.init(id:))
-        return items.isEmpty ? nil : items
+    private func turnRequest(text: String, attachmentIDs: [String]?, sessionID: String, requestID: String) -> CloudCreateTurnRequest {
+        let uploads = (attachmentIDs ?? []).map(\.trimmed).filter { !$0.isEmpty }.map { id in
+            let path = attachmentRelpath(for: sessionID, attachmentID: id)
+            return CloudTurnUploadInput(id: id, path: path, name: path?.split(separator: "/").last.map(String.init))
+        }
+        return CloudCreateTurnRequest(
+            text: effectivePromptText(text, attachmentIDs: attachmentIDs, sessionID: sessionID),
+            clientRequestID: requestID,
+            uploads: uploads.isEmpty ? nil : uploads
+        )
+    }
+
+    static func threadPath(_ id: String, _ suffix: String...) -> String {
+        pathComponentPath(["v1", "threads", id] + suffix)
     }
 
     private func recordPayloadState(_ payload: SessionMessagesPayload, threadID: String) {
@@ -819,8 +898,8 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
             } else if state.runIDByThread[threadID] == nil {
                 state.runIDByThread[threadID] = threadID
             }
-            if let seq = payload.latestEventSeq, seq > (state.latestSeqByThread[threadID] ?? 0) {
-                state.latestSeqByThread[threadID] = seq
+            if let seq = payload.serverHead ?? payload.checkpoint, seq > (state.serverHeadByThread[threadID] ?? 0) {
+                state.serverHeadByThread[threadID] = seq
             }
             let effectiveRunID = resolvedRunID ?? state.runIDByThread[threadID]
             for message in payload.messages ?? [] {
@@ -841,8 +920,8 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
             for thread in threads {
                 state.statusByThread[thread.id] = CloudEventMapper.normalizeThreadStatus(thread.status)
                 state.runIDByThread[thread.id] = thread.runID?.trimmed.nilIfEmpty ?? thread.id
-                if let seq = thread.effectiveLastSeq, seq > (state.latestSeqByThread[thread.id] ?? 0) {
-                    state.latestSeqByThread[thread.id] = seq
+                if let seq = thread.effectiveLastSeq, seq > (state.serverHeadByThread[thread.id] ?? 0) {
+                    state.serverHeadByThread[thread.id] = seq
                 }
             }
         }
@@ -852,10 +931,10 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         recordThreadStates([thread])
     }
 
-    private func recordSeq(_ seq: Int, for threadID: String) {
+    private func recordHead(_ seq: Int, for threadID: String) {
         state.withLock { state in
-            if seq > (state.latestSeqByThread[threadID] ?? 0) {
-                state.latestSeqByThread[threadID] = seq
+            if seq > (state.serverHeadByThread[threadID] ?? 0) {
+                state.serverHeadByThread[threadID] = seq
             }
         }
     }

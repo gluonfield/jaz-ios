@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 
 struct ThreadOverviewView: View {
+    @Environment(ConnectionStore.self) private var connection
     @Environment(SessionStore.self) private var sessionStore
     @Environment(ThreadContextStore.self) private var contextStore
     @Environment(NavigationStore.self) private var navigation
@@ -57,10 +58,20 @@ struct ThreadOverviewView: View {
                         refresh: {
                             Task { await contextStore.loadRepoContext(sessionID: sessionID, force: true) }
                         },
+                        allowsActions: connection.supportsGitActions,
                         runAction: runRepoAction,
                         openURL: { openURL($0) }
                     )
                 }
+                if connection.supportsGitChanges, let repoInfo, repoInfo.git {
+                    NavigationLink {
+                        RepoChangesView(sessionID: sessionID, repos: repoInfo.repos ?? [])
+                    } label: {
+                        Label("Git changes", systemImage: "arrow.left.arrow.right")
+                    }
+                    .buttonStyle(.bordered)
+                }
+
                 if let session {
                     ThreadManageSection(
                         session: session,
@@ -79,7 +90,7 @@ struct ThreadOverviewView: View {
         }
         .background(JazTheme.bg)
         .navigationTitle("Overview")
-        .task(id: sessionID) {
+        .task(id: RepoTaskKey(sessionID: sessionID, changesAvailable: connection.supportsGitChanges)) {
             await contextStore.loadRepoContext(sessionID: sessionID)
         }
         .shimmerRefreshable {
@@ -87,7 +98,13 @@ struct ThreadOverviewView: View {
         }
     }
 
+    private struct RepoTaskKey: Hashable {
+        var sessionID: String
+        var changesAvailable: Bool
+    }
+
     private var showRepoSection: Bool {
+        if connection.supportsGitChanges { return true }
         // Mirrors frontend `showGit = Boolean(repo.cwd && (repo.info?.git || repo.info?.worktree_missing))`.
         guard let repo = repoInfo else { return false }
         let hasCwd = session?.runtimeRef?.cwd?.trimmed.isEmpty == false
@@ -419,12 +436,13 @@ private struct RepoOverviewSection: View {
     var actionError: String?
     var actionMessage: String?
     var refresh: () -> Void
+    var allowsActions: Bool
     var runAction: (RepoActionKind) -> Void
     var openURL: (URL) -> Void
 
     var body: some View {
         ContextSection(title: "Repository") {
-            if loading && repo == nil {
+            if repo == nil && (loading || error == nil) {
                 SkeletonRows(count: 3)
             } else if let repo, repo.git || repo.worktreeMissing == true {
                 VStack(alignment: .leading, spacing: 10) {
@@ -437,12 +455,18 @@ private struct RepoOverviewSection: View {
                         InfoRow(label: "Status", value: repoStatus(repo))
                         InfoRow(label: "Remote", value: repo.remoteURL ?? repo.webURL ?? "")
                     }
-                    RepoActionControls(
-                        repo: repo,
-                        busy: actionBusy,
-                        runAction: runAction,
-                        openURL: openURL
-                    )
+                    if allowsActions {
+                        RepoActionControls(
+                            repo: repo,
+                            busy: actionBusy,
+                            runAction: runAction,
+                            openURL: openURL
+                        )
+                    } else if let url = repo.webURL.flatMap(URL.init(string:)) {
+                        Link(destination: url) {
+                            Label("Open repository", systemImage: "safari")
+                        }
+                    }
                     RepoActionFeedback(error: actionError, message: actionMessage)
                     if let error {
                         Text(error)
@@ -452,7 +476,8 @@ private struct RepoOverviewSection: View {
                 }
             } else {
                 VStack(alignment: .leading, spacing: 9) {
-                    Text(session?.runtimeRef?.cwd?.isEmpty == false ? "No git repository detected." : "This thread has no working directory.")
+                    Text(error ?? (!allowsActions || session?.runtimeRef?.cwd?.isEmpty == false
+                         ? "No Git repository detected." : "This thread has no working directory."))
                         .font(JazFont.ui(13))
                         .foregroundStyle(JazTheme.ink2)
                     Button(action: refresh) {

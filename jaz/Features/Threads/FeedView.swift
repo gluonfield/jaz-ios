@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct FeedView: View {
+    @Environment(ConnectionStore.self) private var connection
     @Environment(FeedStore.self) private var feedStore
     @Environment(SessionStore.self) private var sessionStore
     @Environment(StreamCoordinator.self) private var streams
@@ -15,7 +16,7 @@ struct FeedView: View {
             .navigationTitle("Feed")
             .navigationBarTitleDisplayMode(.inline)
             .task {
-                if feedStore.items.isEmpty {
+                if connection.supportsFeed && feedStore.items.isEmpty {
                     await feedStore.refresh()
                 }
             }
@@ -35,7 +36,9 @@ struct FeedView: View {
 
     @ViewBuilder
     private var content: some View {
-        if feedStore.isLoading && feedStore.items.isEmpty {
+        if !connection.supportsFeed {
+            ContentUnavailableView("Feed unavailable", systemImage: "bell.slash")
+        } else if feedStore.isLoading && feedStore.items.isEmpty {
             ScrollView {
                 SkeletonRows(count: 5)
                     .padding(18)

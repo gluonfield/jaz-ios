@@ -112,12 +112,22 @@ final class StreamCoordinator {
         cancellingSessionIDs.contains(sessionID)
     }
 
+    func openThread(_ sessionID: String) async {
+        if let cursor = sessionStore.restoreCheckpointedThread(id: sessionID) {
+            subscribeEvents(for: sessionID, afterSeq: cursor)
+            return
+        }
+        await sessionStore.loadThread(id: sessionID)
+        subscribeEvents(for: sessionID, afterSeq: sessionStore.details[sessionID]?.resumeSeq)
+    }
+
     func subscribeEvents(for sessionID: String, afterSeq: Int?) {
         guard !Task.isCancelled,
               eventSubscriptions[sessionID] == nil,
               let repository = connection.repository
         else { return }
         let token = UUID()
+        let checkpointed = connection.supportsSSECheckpoint
         let task = Task { [weak self] in
             var reconnectDelay = eventReconnectInitialDelay
             var lastSeenSeq = afterSeq
@@ -127,16 +137,17 @@ final class StreamCoordinator {
                     for try await event in repository.streamEvents(sessionID: sessionID, afterSeq: lastSeenSeq) {
                         if Task.isCancelled { break }
                         reconnectDelay = eventReconnectInitialDelay
+                        if checkpointed, let seq = event.seq, seq <= (lastSeenSeq ?? 0) { continue }
+                        await self?.handleSessionEvent(event, sessionID: sessionID)
                         if let seq = event.seq {
                             lastSeenSeq = max(lastSeenSeq ?? 0, seq)
                         }
-                        await self?.handleSessionEvent(event, sessionID: sessionID)
                     }
                     if Task.isCancelled { break }
-                    await self?.reconcileSession(sessionID)
+                    if !checkpointed { await self?.reconcileSession(sessionID) }
                 } catch {
                     if Task.isCancelled { break }
-                    await self?.reconcileSession(sessionID)
+                    if !checkpointed { await self?.reconcileSession(sessionID) }
                 }
 
                 do {
@@ -281,15 +292,15 @@ final class StreamCoordinator {
         }
         defer { reveal.cancel() }
         let deliver = now ? sessionStore.sendPromptNow : sessionStore.queuePrompt
-        let error = await deliver(sessionID, turn.user, payload.planRequested, payload.attachments)
-        if error == nil, !connection.isCloud {
+        let requestID = turn.sendID.uuidString
+        let error = await deliver(sessionID, turn.user, payload.planRequested, payload.attachments, requestID)
+        let inQueue = sessionStore.queuedMessages(for: sessionID).contains { $0.clientRequestID == requestID }
+        if error == nil, !connection.isCloud || inQueue {
             // The thread's queue shows it from here.
             remove(turn)
             return nil
         }
-        // A prompt the server never took stays in the chat, not sent. One
-        // Jaz Cloud took stays too, until the thread records it: Cloud
-        // lists no queue.
+        // A sent prompt that skipped the waiting queue stays until the transcript records it.
         update(turn) { $0.end(failure: error) }
         if error == nil {
             await reconcileSession(sessionID)
@@ -527,11 +538,16 @@ final class StreamCoordinator {
     private func handleSessionEvent(_ event: SessionEvent, sessionID: String) async {
         notifySessionEventError(event, sessionID: sessionID)
 
+        if event.type == "queue_updated" {
+            refreshRecord(sessionID)
+            return
+        }
         if event.type == "session" {
             refreshRecord(sessionID)
             // Jaz Cloud reports a message it recorded this way. One sent from
             // here and waiting on its copy loads the thread to find it.
-            if connection.isCloud, outbox.turns(in: sessionID).contains(where: { $0.ended && $0.delivery == .accepted }) {
+            if connection.supportsSSECheckpoint ||
+                (connection.isCloud && outbox.turns(in: sessionID).contains(where: { $0.ended && $0.delivery == .accepted })) {
                 Task { await reconcileSession(sessionID) }
             }
             return

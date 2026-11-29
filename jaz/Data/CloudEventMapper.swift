@@ -49,7 +49,7 @@ enum CloudEventMapper {
         var projectedEvents: [SessionEvent] = []
         var toolTracker = CloudToolTracker()
         var lastError: String?
-        var latestSeq = thread.lastSeq ?? 0
+        var latestSeq = 0
         var lastTerminalState: String?
 
         // Bot threads render assistant replies via `room_message` events in `BotChatBuilder`.
@@ -261,11 +261,13 @@ enum CloudEventMapper {
             acpPermissions: nil,
             acpError: lastError,
             acpChildren: nil,
-            hasEarlier: false,
+            hasEarlier: nil,
             beforeMessageSeq: nil,
             beforeEventSeq: nil,
             historyRevision: nil,
-            latestEventSeq: latestSeq > 0 ? latestSeq : nil
+            latestEventSeq: latestSeq,
+            serverHead: max(thread.effectiveLastSeq ?? 0, latestSeq),
+            replayCursor: latestSeq
         )
     }
 

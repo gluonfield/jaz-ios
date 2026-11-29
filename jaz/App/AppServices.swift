@@ -130,8 +130,8 @@ final class AppServices {
 
     @discardableResult
     func signOut() -> Task<Void, Never> {
-        resetSessionState()
-        return connection.signOut()
+        let cleanup = resetSessionState()
+        return connection.signOut(after: cleanup)
     }
 
     @discardableResult
@@ -149,8 +149,9 @@ final class AppServices {
         connection.removeEndpoint(url: endpoint.url)
     }
 
-    private func resetSessionState() {
-        system.reset()
+    @discardableResult
+    private func resetSessionState() -> Task<Void, Never> {
+        let cleanup = system.reset()
         dictation.cancel()
         liveVoice.endActiveCall()
         streams.clear()
@@ -166,5 +167,6 @@ final class AppServices {
         plugins.reset()
         bots.reset()
         navigation.clear()
+        return cleanup
     }
 }

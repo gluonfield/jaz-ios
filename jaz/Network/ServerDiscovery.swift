@@ -184,6 +184,30 @@ struct ServerDiscovery: Decodable, Equatable, Sendable {
         case capabilities
     }
 
+    init(
+        ok: Bool, mode: ServerMode, auth: ServerAuthMethod, oidcLoginURL: String? = nil,
+        oidcIssuer: String? = nil, publicURL: String? = nil, capabilities: HealthResponse.Capabilities? = nil
+    ) {
+        self.ok = ok
+        self.mode = mode
+        self.auth = auth
+        self.oidcLoginURL = oidcLoginURL
+        self.oidcIssuer = oidcIssuer
+        self.publicURL = publicURL
+        self.capabilities = capabilities
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        mode = try values.decode(ServerMode.self, forKey: .mode)
+        ok = try values.decodeIfPresent(Bool.self, forKey: .ok) ?? true
+        auth = try values.decodeIfPresent(ServerAuthMethod.self, forKey: .auth) ?? (mode == .cloud ? .oidc : .bearer)
+        oidcLoginURL = try values.decodeIfPresent(String.self, forKey: .oidcLoginURL)
+        oidcIssuer = try values.decodeIfPresent(String.self, forKey: .oidcIssuer)
+        publicURL = try values.decodeIfPresent(String.self, forKey: .publicURL)
+        capabilities = try values.decodeIfPresent(HealthResponse.Capabilities.self, forKey: .capabilities)
+    }
+
     static func fetch(from baseURL: String, session: URLSession? = nil) async throws -> ServerDiscovery {
         let client = APIClient(baseURL: baseURL, token: "", session: session, timeoutSeconds: 10)
         do {

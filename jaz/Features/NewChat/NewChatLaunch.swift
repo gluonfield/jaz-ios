@@ -22,6 +22,22 @@ struct NewChatSubmission: Equatable {
 
     var voice: Bool { intent == .voice }
 
+    var openingTurn: OpeningTurn? {
+        guard let text = initialMessage, !text.trimmed.isEmpty || !attachments.isEmpty,
+              attachments.count <= 5,
+              attachments.reduce(0, { $0 + $1.data.count }) <= 8 * 1024 * 1024 else { return nil }
+
+        let imageTypes = ["image/png", "image/jpeg", "image/gif", "image/webp"]
+        let images = attachments.compactMap { attachment -> OpeningTurn.Image? in
+            guard let type = attachment.mimeType, imageTypes.contains(type),
+                  !attachment.data.isEmpty, attachment.data.count <= 3 * 1024 * 1024 else { return nil }
+            return OpeningTurn.Image(mediaType: type, base64: attachment.data)
+        }
+        // Arbitrary files require a run ID for uploading.
+        guard images.count == attachments.count else { return nil }
+        return OpeningTurn(text: text, images: images.isEmpty ? nil : images)
+    }
+
     var initialMessage: String? {
         guard case let .message(text) = intent else { return nil }
         return text
@@ -34,7 +50,11 @@ final class NewChatLaunch {
     /// When the message was sent; the thread shows it from this moment.
     let startedAt: Date
     private let route: NavigationStore.Route?
-    private(set) var sessionID: String?
+    private let submissionID = UUID().uuidString
+    private var usesCanonicalCreate: Bool?
+    private var createdSession: JazSession?
+    var sessionID: String? { createdSession?.id }
+
     private var active = true
 
     init(submission: NewChatSubmission, route: NavigationStore.Route?, startedAt: Date = .now) {
@@ -54,25 +74,34 @@ final class NewChatLaunch {
     func perform(store: SessionStore) async -> String? {
         guard active else { return nil }
         do {
-            if sessionID == nil {
-                let session = try await store.createSession(
+            if createdSession == nil {
+                if usesCanonicalCreate == nil {
+                    usesCanonicalCreate = await store.supportsOpeningTurn()
+                }
+                guard active, !Task.isCancelled else { return nil }
+                let canonical = usesCanonicalCreate == true
+                let openingTurn = canonical ? submission.openingTurn : nil
+                createdSession = try await store.createSession(
                     agent: submission.agent,
                     project: submission.project,
                     title: submission.initialMessage,
                     worktree: submission.worktree,
                     model: submission.model,
                     reasoningEffort: submission.reasoningEffort,
-                    spaceID: submission.spaceID
+                    spaceID: submission.spaceID,
+                    openingTurn: openingTurn,
+                    creationID: canonical ? submissionID : nil
                 )
-                sessionID = session.id
             }
-            guard active, let sessionID, case let .message(message) = submission.intent else { return nil }
+            guard active, let createdSession, createdSession.openingTurnID == nil,
+                  case let .message(message) = submission.intent else { return nil }
             return await store.startThread(
-                sessionID: sessionID,
+                sessionID: createdSession.id,
                 text: message,
                 planRequested: submission.planRequested,
                 attachments: submission.attachments,
-                at: startedAt
+                at: startedAt,
+                clientRequestID: submissionID
             )
         } catch {
             return error.localizedDescription

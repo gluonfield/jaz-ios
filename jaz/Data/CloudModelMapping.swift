@@ -88,7 +88,8 @@ extension CloudEventMapper {
             sourceType: thread.sourceType?.isEmpty == false ? thread.sourceType : nil,
             spaceID: thread.spaceID,
             visibility: thread.visibility,
-            runID: thread.runID?.trimmed.nilIfEmpty
+            runID: thread.runID?.trimmed.nilIfEmpty,
+            openingTurnID: thread.openingTurnID
         )
     }
 
@@ -257,19 +258,11 @@ extension CloudEventMapper {
 
     /// Normalizes a `SessionEvent` emitted by Jaz Cloud's `GET /v1/threads/{id}/events?format=session`
     /// so live assistant streaming text and user-message outbox settlement match Local SSE behavior.
-    static func normalizeStreamedSessionEvent(_ event: SessionEvent, threadID: String) -> SessionEvent? {
-        if event.type == "user_message" {
-            return SessionEvent(
-                seq: event.seq,
-                sessionID: threadID,
-                type: "session",
-                content: nil,
-                acp: nil,
-                plan: nil,
-                permission: nil,
-                presentation: nil,
-                at: event.at
-            )
+    static func normalizeStreamedSessionEvent(_ event: SessionEvent, threadID: String) -> SessionEvent {
+        if ["user_message", "turn_queued", "turn.queued"].contains(event.type) {
+            var normalized = event
+            normalized.type = event.type == "user_message" ? "session" : "queue_updated"
+            return normalized
         }
         if event.type == "acp",
            event.content?.isEmpty != false,

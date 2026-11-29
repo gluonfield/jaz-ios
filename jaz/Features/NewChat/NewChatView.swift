@@ -163,12 +163,12 @@ struct NewChatView: View {
                     HStack(spacing: 16) {
                         agentSelectionButton
                             .frame(maxWidth: 180)
-                        spaceSelectionButton
+                        if connection.supportsSpaces { spaceSelectionButton }
                     }
                 } else {
                     VStack(alignment: .leading, spacing: 2) {
                         agentSelectionButton
-                        spaceSelectionButton
+                        if connection.supportsSpaces { spaceSelectionButton }
                     }
                 }
             } else if verticalSizeClass == .compact {
@@ -367,12 +367,14 @@ struct NewChatView: View {
                 HStack(spacing: 4) {
                     Menu {
                         AttachmentSourceButtons(source: $attachmentSource)
-                        Toggle(isOn: $planRequested) {
-                            Label("Plan Mode", systemImage: "list.bullet.clipboard")
-                        }
-                        if !connection.isCloud && configuration.canUseWorktree {
-                            Toggle(isOn: $configuration.worktreeRequested) {
-                                Label("Worktree", systemImage: "arrow.triangle.branch")
+                        if !connection.isCloud {
+                            Toggle(isOn: $planRequested) {
+                                Label("Plan Mode", systemImage: "list.bullet.clipboard")
+                            }
+                            if configuration.canUseWorktree {
+                                Toggle(isOn: $configuration.worktreeRequested) {
+                                    Label("Worktree", systemImage: "arrow.triangle.branch")
+                                }
                             }
                         }
                     } label: {
@@ -501,6 +503,7 @@ struct NewChatView: View {
     }
 
     private var normalizedFileRoot: String? {
+        guard !connection.isCloud else { return nil }
         let root = configuration.selectedProjectPath.trimmed
         return root.isEmpty ? nil : root
     }
@@ -585,14 +588,14 @@ struct NewChatView: View {
         NewChatSubmission(
             agent: configuration.selectedAgent,
             project: connection.isCloud ? nil : configuration.selectedProject,
-            spaceID: connection.isCloud ? configuration.selectedSpaceID : nil,
+            spaceID: connection.supportsSpaces ? configuration.selectedSpaceID : nil,
             worktree: !connection.isCloud && configuration.canUseWorktree && configuration.worktreeRequested,
             model: configuration.selectedModel,
             reasoningEffort: configuration.reasoningEffortToSend,
             prompt: prompt,
             mentionTokens: mentionTokens,
             attachments: attachments,
-            planRequested: planRequested,
+            planRequested: !connection.isCloud && planRequested,
             intent: voice ? .voice : .message(MentionCodec.expandMentions(
                 in: prompt.trimmed,
                 insertedTokens: mentionTokens,

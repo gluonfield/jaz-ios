@@ -51,6 +51,7 @@ struct ChatComposer: View {
     var onSend: (String, Bool, [AttachmentUpload]) -> Void
     /// Delivers into the running turn instead of queueing; nil when it can't be steered.
     var onSendNow: ((String, Bool, [AttachmentUpload]) -> Void)? = nil
+    var textOnlySteer = false
     var onVoice: (() -> Void)? = nil
     /// Stops the running turn.
     var onCancel: () -> Void = {}
@@ -260,6 +261,7 @@ struct ChatComposer: View {
                             Button("Send now", systemImage: "arrow.up") {
                                 submit(via: onSendNow)
                             }
+                            .disabled(textOnlySteer && !attachments.isEmpty)
                             Button("Add to queue", systemImage: "text.badge.plus", action: submitComposer)
                         }
                     }

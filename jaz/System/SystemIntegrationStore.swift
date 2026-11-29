@@ -28,7 +28,7 @@ final class SystemIntegrationStore {
     }
 
     var supportsPush: Bool {
-        !connection.isCloud && pushSupported
+        pushSupported && (!connection.isCloud || connection.capabilities?.push == true)
     }
 
     var notificationsEnabled: Bool {
@@ -68,11 +68,13 @@ final class SystemIntegrationStore {
     }
 
     private var pushClient: APIClient? {
-        guard !connection.isCloud else { return nil }
-        return (connection.repository as? RemoteSessionRepository)?.client
+        if let local = connection.repository as? RemoteSessionRepository { return local.client }
+        guard connection.capabilities?.push == true else { return nil }
+        return (connection.repository as? CloudSessionRepository)?.client
     }
 
     func activate() async {
+        await connection.resolveCloudCapabilities()
         let baseURL = connection.baseURL
         guard !baseURL.isEmpty, connection.repository != nil else {
             return
@@ -100,6 +102,7 @@ final class SystemIntegrationStore {
     }
 
     private func activate(client: APIClient, operation: UUID) async {
+        let api = pushAPI(client)
         error = ""
         let center = UNUserNotificationCenter.current()
         notificationStatus = await center.notificationSettings().authorizationStatus
@@ -118,25 +121,22 @@ final class SystemIntegrationStore {
         if notificationsEnabled && (notificationStatus == .authorized || notificationStatus == .provisional) {
             UIApplication.shared.registerForRemoteNotifications()
             if let token = SystemAppDelegate.token {
-                await register(token: token, client: client, operation: operation)
+                await register(token: token, api: api, operation: operation)
             }
         } else {
-            try? await client.send("/v1/mobile/push", method: "DELETE", body: Optional<String>.none)
+            try? await api.unregister()
         }
         guard operation == generation, self.pushClient?.baseURL == client.baseURL else {
             return
         }
         if pushSupported {
             do {
-                struct Status: Decodable {
-                    var configured: Bool
-                }
-                let status: Status = try await client.get("/v1/mobile/push")
+                let configured = try await api.configured()
                 guard operation == generation else {
                     return
                 }
                 pushSupported = true
-                serverConfigured = status.configured
+                serverConfigured = configured
             } catch let apiError as APIError where Self.isUnsupportedPushError(apiError) {
                 guard operation == generation else {
                     return
@@ -259,22 +259,25 @@ final class SystemIntegrationStore {
         }
     }
 
-    func reset() {
+    @discardableResult
+    func reset() -> Task<Void, Never> {
         generation = UUID()
         actionID = UUID()
-        let previousClient = pushClient
+        let previousAPI = pushClient.map(pushAPI)
         let previous = activationTask
-        activationTask = Task {
+        let cleanup = Task {
             await previous?.value
-            try? await previousClient?.send("/v1/mobile/push", method: "DELETE", body: Optional<String>.none)
+            try? await previousAPI?.unregister()
         }
+        activationTask = cleanup
         SystemActionStore.conversations = []
         _ = SystemActionStore.takeRequest()
         SystemAppDelegate.pendingNotifications = []
         SystemVisibility.conversationID = nil
         serverConfigured = false
-        pushSupported = !connection.isCloud
+        pushSupported = true
         error = ""
+        return cleanup
     }
 
     func registrationFailed(_ message: String) {
@@ -297,16 +300,14 @@ final class SystemIntegrationStore {
         return baseURL.isEmpty ? "" : installationID(forBaseURL: baseURL)
     }
 
-    private func register(token: String, client: APIClient, operation: UUID) async {
-        struct Registration: Encodable {
-            var token: String
-            var environment: String
-            var installation_id: String
-        }
+    private func pushAPI(_ client: APIClient) -> PushRegistrationAPI {
+        PushRegistrationAPI(client: client, mode: connection.mode, installationID: installationID(forBaseURL: client.baseURL))
+    }
+
+    private func register(token: String, api: PushRegistrationAPI, operation: UUID) async {
+        let client = api.client
         do {
-            try await client.send("/v1/mobile/push", method: "PUT", body: Registration(
-                token: token, environment: Self.environment, installation_id: installationID(forBaseURL: client.baseURL)
-            ))
+            try await api.register(token: token, environment: Self.environment)
         } catch let apiError as APIError where Self.isUnsupportedPushError(apiError) {
             if operation == generation, self.pushClient?.baseURL == client.baseURL {
                 pushSupported = false
@@ -336,15 +337,24 @@ final class SystemIntegrationStore {
     }
 
     func receive(_ notification: ConversationNotification) async {
-        guard let client = pushClient else {
-            guard !connection.isCloud else { return }
+        guard let repository = connection.repository else {
             SystemAppDelegate.pendingNotifications.append(notification)
             return
         }
-        guard notification.installationID == installationID(forBaseURL: client.baseURL) else {
+        guard notification.installationID == installationID(forBaseURL: repository.baseURL) else {
             error = "This notification belongs to a different server."
             return
         }
+        if connection.isCloud {
+            // Cloud notifications identify the thread, including bot side chats.
+            if let bot = bots.bots.first(where: { $0.id == notification.sessionID }) {
+                navigation.showBot(bot.id)
+            } else {
+                navigation.selectSession(notification.sessionID)
+            }
+            return
+        }
+        guard let client = pushClient else { return }
         if let reply = notification.reply, !reply.trimmed.isEmpty {
             let operation = generation
             let replyID = replyOutbox.begin(server: client.baseURL, sessionID: notification.sessionID, text: reply)

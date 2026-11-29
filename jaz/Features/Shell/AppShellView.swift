@@ -33,7 +33,7 @@ struct AppShellView: View {
             }
             await sessionStore.pollSessionsUntilCancelled()
         }
-        .task(id: "\(connection.baseURL):\(connection.isCloud)") {
+        .task(id: connection.capabilities) {
             async let spaces: Void = cloudWorkspace.refreshSpaces()
             async let apps: Void = library.refresh()
             _ = await (spaces, apps)
@@ -44,13 +44,14 @@ struct AppShellView: View {
         .task {
             await apps.refresh()
         }
-        .task {
+        .task(id: connection.supportsPluginPages) {
             await plugins.refresh()
         }
         .task(id: bots.anyWorking) {
             await bots.keepCurrent(every: bots.anyWorking ? 3 : 15)
         }
-        .task {
+        .task(id: connection.supportsFeed) {
+            guard connection.supportsFeed else { return }
             await feedStore.refresh()
             await feedStore.pollUntilCancelled()
         }

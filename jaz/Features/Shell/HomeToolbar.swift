@@ -2,12 +2,16 @@ import SwiftUI
 
 /// The root's left side, the same in Chats and Bots: the menu and the feed.
 struct HomeLeadingToolbar: ToolbarContent {
+    @Environment(ConnectionStore.self) private var connection
+
     var body: some ToolbarContent {
         ToolbarItem(placement: .topBarLeading) {
             HomeMenu()
         }
-        ToolbarItem(placement: .topBarLeading) {
-            HomeFeedButton()
+        if connection.supportsFeed {
+            ToolbarItem(placement: .topBarLeading) {
+                HomeFeedButton()
+            }
         }
     }
 }

@@ -15,10 +15,12 @@ struct ServersSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                if let cloud = connection.cloudEndpoint {
-                    Section("Cloud Workspace") {
-                        cloudWorkspaceRow(cloud)
-                        if connection.isCloud, cloud.url == connection.baseURL {
+                if !connection.cloudEndpoints.isEmpty {
+                    Section("Cloud Workspaces") {
+                        ForEach(connection.cloudEndpoints) { endpoint in
+                            cloudWorkspaceRow(endpoint)
+                        }
+                        if connection.isCloud, connection.activeEndpoint != nil {
                             Button("Sign out of \(connection.workspaceDisplayName)", role: .destructive) {
                                 dismiss()
                                 services.signOut()
@@ -55,7 +57,7 @@ struct ServersSheet: View {
                 } header: {
                     Text(connection.savedEndpoints.isEmpty ? "Connect" : "Change Server")
                 } footer: {
-                    Text("iOS connects to one Cloud workspace at a time. Connecting a different Cloud URL signs out and replaces the previous workspace. Local Mac servers use a bearer token or QR code.")
+                    Text("Saved Cloud workspaces use browser sign-in. Local Mac servers use a bearer token or QR code.")
                 }
 
                 if let actionError {

@@ -1,0 +1,333 @@
+import XCTest
+@testable import jaz
+
+@MainActor
+final class CanonicalCloudThreadsTests: XCTestCase {
+    private var transport: URLSession!
+    private var defaults: UserDefaults!
+    private var suite: String!
+    private var endpoint: String!
+
+    override func setUp() async throws {
+        suite = "CanonicalCloudThreadsTests.\(UUID().uuidString)"
+        defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        endpoint = "https://\(UUID().uuidString.lowercased()).canonical.invalid"
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [CloudParityURLProtocol.self]
+        transport = URLSession(configuration: configuration)
+    }
+
+    override func tearDown() async throws {
+        BackendSettings(defaults: defaults).setToken(nil, for: endpoint)
+        defaults.removePersistentDomain(forName: suite)
+        transport.invalidateAndCancel()
+        CloudParityURLProtocol.handler = nil
+    }
+
+    func testWarmOpenResumesFromPageAndLoadsEarlierHistoryWithoutMovingTheCheckpoint() async throws {
+        var historyRequests: [String?] = []
+        var replayHeaders: [String?] = []
+        var replayQueries: [String?] = []
+        let connection = try await connect(#"{"pagination":true,"sse_resume":true}"#) { request in
+            switch request.url?.path {
+            case "/v1/threads/thread/messages":
+                let query = request.url?.query
+                historyRequests.append(query)
+                if query == "limit=200&before_seq=12" {
+                    return Self.json(Self.history(sequence: 4, oldest: 1, checkpoint: 11, earlier: false))
+                }
+                return Self.json(Self.history(sequence: 15, oldest: 12, checkpoint: 20, earlier: true))
+            case "/v1/threads/thread/events":
+                replayHeaders.append(request.value(forHTTPHeaderField: "Last-Event-ID"))
+                replayQueries.append(request.url?.query)
+                let frames = if replayHeaders.count == 1 {
+                    Self.frame(20) + Self.frame(21) + Self.frame(22).trimmingCharacters(in: .newlines)
+                } else {
+                    Self.frame(22)
+                }
+                return (200, "text/event-stream", ": connected\r\n\r\n" + frames)
+            default:
+                throw URLError(.unsupportedURL)
+            }
+        }
+        let sessions = SessionStore(connection: connection, cache: InMemoryThreadCache())
+        let streams = StreamCoordinator(connection: connection, sessionStore: sessions, toastStore: ToastStore())
+        defer { streams.clear() }
+
+        let loaded = await sessions.loadThread(id: "thread")
+        XCTAssertTrue(loaded)
+        XCTAssertEqual(sessions.details["thread"]?.serverHead, 40)
+        XCTAssertEqual(sessions.details["thread"]?.resumeSeq, 20)
+        await sessions.loadEarlierMessages(id: "thread")
+        XCTAssertEqual(sessions.details["thread"]?.messages.map(\.seq), [4, 15])
+        XCTAssertEqual(sessions.details["thread"]?.resumeSeq, 20)
+        XCTAssertEqual(sessions.details["thread"]?.hasEarlier, false)
+
+        await streams.openThread("thread")
+        for _ in 0..<100 where streams.events(for: "thread").last?.seq != 22 {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(historyRequests, ["limit=200", "limit=200&before_seq=12"])
+        XCTAssertEqual(Array(replayHeaders.prefix(2)), ["20", "21"])
+        XCTAssertEqual(Array(replayQueries.prefix(2)), ["format=session&after_seq=20", "format=session&after_seq=21"])
+        XCTAssertEqual(streams.events(for: "thread").map(\.seq), [21, 22])
+    }
+
+    func testQueueShowsServerOrderAndSendsEveryOperationIncludingAcceptedSteer() async throws {
+        var queued = ["one", "two"]
+        var firstText = "Original"
+        var mutations: [String] = []
+        var steerPending = false
+        let connection = try await connect(#"{"queue_mutations":true}"#) { request in
+            switch (request.httpMethod, request.url?.path) {
+            case ("POST", "/v1/threads/thread/turns"):
+                let body = try Self.body(request)
+                XCTAssertEqual(body["client_request_id"] as? String, "send-three")
+                XCTAssertEqual(body["text"] as? String, "Third")
+                queued.append("three")
+                return Self.json(#"{"turn":{"id":"three","thread_id":"thread","turn_epoch":0,"status":"queued"},"queued":true,"replayed":false}"#, status: 202)
+            case ("GET", "/v1/threads/thread"):
+                return Self.json(Self.thread)
+            case ("GET", "/v1/threads/thread/queue"):
+                return Self.json(Self.queue(queued, firstText: firstText))
+            case ("POST", "/v1/threads/thread/queue"):
+                let body = try Self.body(request)
+                let op = try XCTUnwrap(body["op"] as? String)
+                mutations.append(op)
+                switch op {
+                case "edit":
+                    XCTAssertEqual(body["id"] as? String, "one")
+                    firstText = try XCTUnwrap((body["message"] as? [String: String])?["text"])
+                case "reorder":
+                    queued = try XCTUnwrap(body["ids"] as? [String])
+                case "delete":
+                    let id = try XCTUnwrap(body["id"] as? String)
+                    queued.removeAll { $0 == id }
+                case "steer":
+                    XCTAssertEqual(body["id"] as? String, "one")
+                    steerPending = true
+                    return Self.json("", status: 202)
+                default:
+                    XCTFail("Unexpected mutation \(op)")
+                }
+                return Self.json(Self.queue(queued, firstText: firstText))
+            default:
+                throw URLError(.unsupportedURL)
+            }
+        }
+        let repo = try XCTUnwrap(connection.repository)
+        let original = try await repo.session(id: "thread")
+        XCTAssertEqual(original.queuedMessages?.map(\.id), ["one", "two"])
+        let edited = try await repo.mutateQueue(sessionID: "thread", mutation: .edit(id: "one", text: "Edited"))
+        XCTAssertEqual(edited.queuedMessages?.first?.text, "Edited")
+        let appended = try await repo.mutateQueue(sessionID: "thread", mutation: .append(
+            QueuedMessage(text: "Third", clientRequestID: "send-three")
+        ))
+        XCTAssertEqual(appended.queuedMessages?.map(\.id), ["one", "two", "three"])
+        let reordered = try await repo.mutateQueue(sessionID: "thread", mutation: .reorder(ids: ["two", "one", "three"]))
+        XCTAssertEqual(reordered.queuedMessages?.map(\.id), ["two", "one", "three"])
+        let removed = try await repo.mutateQueue(sessionID: "thread", mutation: .delete(id: "two"))
+        XCTAssertEqual(removed.queuedMessages?.map(\.id), ["one", "three"])
+        let accepted = try await repo.mutateQueue(sessionID: "thread", mutation: .steer(id: "one"))
+        XCTAssertTrue(steerPending)
+        XCTAssertEqual(accepted.queuedMessages?.map(\.id), ["one", "three"])
+        queued.removeFirst()
+        let consumed = try await repo.session(id: "thread")
+        XCTAssertEqual(consumed.queuedMessages?.map(\.id), ["three"])
+        XCTAssertEqual(mutations, ["edit", "reorder", "delete", "steer"])
+    }
+
+    func testOpeningTurnRetryReusesTheEntireRequestAndDoesNotSendAnotherTurn() async throws {
+        var posted: [NSDictionary] = []
+        let connection = try await connect(#"{"create_with_initial_message":true}"#) { request in
+            guard request.httpMethod == "POST", request.url?.path == "/v1/threads" else {
+                XCTFail("Unexpected follow-up request")
+                throw URLError(.unsupportedURL)
+            }
+            let body = try Self.body(request)
+            posted.append(body as NSDictionary)
+            XCTAssertEqual(body["idempotency_key"] as? String, body["client_message_id"] as? String)
+            return posted.count == 1
+                ? Self.json(#"{"error":"dispatch retry"}"#, status: 503)
+                : Self.json(#"{"id":"created","status":"running","opening_turn_id":"turn","created_at":"2026-11-29T01:00:00Z","updated_at":"2026-11-29T01:00:00Z"}"#)
+        }
+        let store = SessionStore(connection: connection, cache: InMemoryThreadCache())
+        let message = "Open with a photo"
+        let data = Data([0x89, 0x50, 0x4E, 0x47])
+        let launch = NewChatLaunch(submission: NewChatSubmission(
+            agent: "fixture", project: nil, worktree: false, model: "fixture-model",
+            reasoningEffort: "", prompt: message, mentionTokens: [:],
+            attachments: [AttachmentUpload(name: "test.png", mimeType: "image/png", size: data.count, data: data)],
+            planRequested: false, intent: .message(message)
+        ), route: nil)
+        let failure = await launch.perform(store: store)
+        XCTAssertEqual(failure, "dispatch retry")
+        let result = await launch.perform(store: store)
+        XCTAssertNil(result)
+        XCTAssertEqual(launch.sessionID, "created")
+        XCTAssertEqual(store.sessions.first?.openingTurnID, "turn")
+        let duplicate = await launch.perform(store: store)
+        XCTAssertNil(duplicate)
+        XCTAssertEqual(posted.count, 2)
+        XCTAssertEqual(posted.first, posted.last)
+        XCTAssertNotNil(posted.first?["idempotency_key"] as? String)
+        let opening = try XCTUnwrap(posted.first?["initial_message"] as? [String: Any])
+        XCTAssertEqual(opening["text"] as? String, message)
+        let images = try XCTUnwrap(opening["images"] as? [[String: String]])
+        XCTAssertEqual(images, [["media_type": "image/png", "base64": data.base64EncodedString()]])
+    }
+
+    func testCanonicalGitPreservesRepoSelectorRenameAndUnavailablePatch() async throws {
+        let connection = try await connect(#"{"git_diff":true}"#) { request in
+            switch request.url?.path {
+            case "/v1/threads/thread/repo":
+                return Self.json(#"{"git":true,"dirty":true,"head":"abcdef0","branch":"work","repos":[{"repo":"org/example","mount_dir":"app"}]}"#)
+            case "/v1/threads/thread/repo/changes":
+                XCTAssertEqual(Self.query(request)["repo"], "app")
+                return Self.json(#"{"base":"abcdef0","files":[{"path":"new file.swift","old_path":"old+file.swift","status":"renamed","added":3,"deleted":1}],"total_added":3,"total_deleted":1}"#)
+            case "/v1/threads/thread/repo/diff":
+                XCTAssertEqual(Self.query(request), [
+                    "repo": "app", "path": "new file.swift", "old_path": "old+file.swift", "base": "abcdef0",
+                ])
+                return Self.json(#"{"path":"new file.swift","patch":"","available":false}"#)
+            default:
+                throw URLError(.unsupportedURL)
+            }
+        }
+        let repo = try XCTUnwrap(connection.repository as? CloudSessionRepository)
+        let info = try await repo.repoInfo(sessionID: "thread")
+        XCTAssertTrue(info.git)
+        XCTAssertEqual(info.head, "abcdef0")
+        let selector = try XCTUnwrap(info.repos?.first?.selector)
+        let changes = try await repo.repoChanges(sessionID: "thread", repo: selector)
+        XCTAssertEqual(changes.totalAdded, 3)
+        let file = try XCTUnwrap(changes.files.first)
+        let patch = try await repo.repoFileDiff(sessionID: "thread", file: file, base: changes.base, repo: selector)
+        XCTAssertEqual(patch.available, false)
+    }
+
+    func testPushRegistrationUsesCloudMethodsAndInstallationID() async throws {
+        var calls: [String] = []
+        let connection = try await connect(#"{"push":true}"#) { request in
+            guard request.url?.path == "/v1/devices/push", let method = request.httpMethod else {
+                throw URLError(.unsupportedURL)
+            }
+            calls.append(method)
+            switch method {
+            case "GET":
+                return Self.json(#"{"configured":true}"#)
+            case "POST":
+                let body = try Self.body(request)
+                XCTAssertEqual(body["installation_id"] as? String, "installation")
+                XCTAssertEqual(body["environment"] as? String, "development")
+                XCTAssertEqual(body["token"] as? String, String(repeating: "ab", count: 32))
+            case "DELETE":
+                XCTAssertNotNil(Self.query(request)["installation_id"]?.nilIfEmpty)
+            default:
+                XCTFail("Unexpected push method \(method)")
+            }
+            return Self.json("", status: 204)
+        }
+        let sessions = SessionStore(connection: connection, cache: InMemoryThreadCache())
+        let system = SystemIntegrationStore(
+            connection: connection, navigation: NavigationStore(), sessions: sessions,
+            bots: BotStore(connection: connection, sessions: sessions, toasts: ToastStore()),
+            preferences: AppPreferences(defaults: defaults), defaults: defaults
+        )
+        system.notificationsEnabled = false
+        XCTAssertTrue(system.supportsPush)
+        await system.activate()
+        XCTAssertTrue(system.serverConfigured)
+
+        let repo = try XCTUnwrap(connection.repository as? CloudSessionRepository)
+        let api = PushRegistrationAPI(client: repo.client, mode: .cloud, installationID: "installation")
+        try await api.register(token: String(repeating: "ab", count: 32), environment: "development")
+        try await api.unregister()
+        XCTAssertEqual(calls, ["DELETE", "GET", "POST", "DELETE"])
+    }
+
+    func testMissingOptionalCapabilitiesSendNoRequests() async throws {
+        let connection = try await connect("{}") { _ in
+            XCTFail("Unavailable feature attempted an HTTP request")
+            throw URLError(.unsupportedURL)
+        }
+        XCTAssertFalse(connection.supportsFeed)
+        XCTAssertFalse(connection.supportsGitChanges)
+        XCTAssertFalse(connection.supportsQueueControls)
+        XCTAssertFalse(connection.supportsSSECheckpoint)
+        let repo = try XCTUnwrap(connection.repository)
+        do {
+            _ = try await repo.listFeed()
+            XCTFail("Unavailable feed returned an empty inbox")
+        } catch APIError.unsupported { }
+        do {
+            _ = try await repo.repoInfo(sessionID: "thread")
+            XCTFail("Unavailable Git returned a fake status")
+        } catch APIError.unsupported { }
+        do {
+            _ = try await repo.mutateQueue(sessionID: "thread", mutation: .delete(id: "one"))
+            XCTFail("Unavailable queue edit reported success")
+        } catch APIError.unsupported { }
+    }
+
+    private func connect(
+        _ features: String,
+        handler: @escaping (URLRequest) async throws -> (Int, String, String)
+    ) async throws -> ConnectionStore {
+        CloudParityURLProtocol.handler = { request in
+            switch request.url?.path {
+            case "/.well-known/jaz-server":
+                return Self.json(#"{"mode":"cloud","auth":"bearer","capabilities":\#(features)}"#)
+            case "/v1/auth/me":
+                return Self.json(#"{"role":"member"}"#)
+            default:
+                return try await handler(request)
+            }
+        }
+        let connection = ConnectionStore(settings: BackendSettings(defaults: defaults), session: transport)
+        let error = await connection.connect(rawURL: endpoint, bearerToken: "fixture")
+        XCTAssertNil(error)
+        XCTAssertTrue(connection.isCloud)
+        return connection
+    }
+
+    private static let thread = #"{"id":"thread","status":"running","latest_event_seq":40,"created_at":"2026-11-29T01:00:00Z","updated_at":"2026-11-29T01:00:00Z"}"#
+
+    private static func json(_ data: String, status: Int = 200) -> (Int, String, String) {
+        (status, "application/json", data)
+    }
+
+    private static func body(_ request: URLRequest) throws -> [String: Any] {
+        try XCTUnwrap(JSONSerialization.jsonObject(with: request.bodyData()) as? [String: Any])
+    }
+
+    private static func query(_ request: URLRequest) -> [String: String] {
+        let items = request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false)?.queryItems } ?? []
+        return Dictionary(uniqueKeysWithValues: items.compactMap { item in item.value.map { (item.name, $0) } })
+    }
+
+    private static func history(sequence: Int, oldest: Int, checkpoint: Int, earlier: Bool) -> String {
+        #"""
+        {"session":{"id":"thread","slug":"thread","status":"idle","runtime":"acp","backend":"cloud",
+        "created_at":"2026-11-29T01:00:00Z","updated_at":"2026-11-29T01:00:00Z"},
+        "messages":[{"seq":\#(sequence),"role":"user","content":"Message","created_at":"2026-11-29T01:00:00Z"}],
+        "events":[],"has_earlier":\#(earlier),"oldest_seq":\#(oldest),"server_head":40,
+        "replay_cursor":\#(checkpoint),"last_seq":\#(checkpoint),"latest_event_seq":\#(checkpoint),
+        "history_revision":0,"acp_state":"idle"}
+        """#
+    }
+
+    private static func frame(_ sequence: Int) -> String {
+        "id: \(sequence)\r\nevent: acp_thought\r\n"
+            + #"data: {"seq":\#(sequence),"session_id":"thread","type":"acp_thought","at":"2026-11-29T01:00:00Z"}"#
+            + "\r\n\r\n"
+    }
+
+    private static func queue(_ ids: [String], firstText: String) -> String {
+        let items = ids.map { id in
+            let text = id == "one" ? firstText : id
+            return #"{"id":"\#(id)","message":{"text":"\#(text)"}}"#
+        }
+        return #"{"queue":[\#(items.joined(separator: ","))]}"#
+    }
+}

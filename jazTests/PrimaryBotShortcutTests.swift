@@ -60,6 +60,9 @@ final class PrimaryBotShortcutTests: XCTestCase {
     func testColdCloudShortcutUsesSavedCredentialAndQueuesWithoutStreaming() async throws {
         var writes = 0
         ShortcutURLProtocol.handler = { request in
+            if request.url?.path == "/.well-known/jaz-server" {
+                return (200, Data(#"{"mode":"cloud","capabilities":{}}"#.utf8))
+            }
             XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer fixture")
             switch request.url?.path {
             case "/v1/auth/me":
@@ -108,8 +111,15 @@ final class PrimaryBotShortcutTests: XCTestCase {
 
     func testCloudViewerCannotSendFromAShortcut() async {
         ShortcutURLProtocol.handler = { request in
-            XCTAssertEqual(request.url?.path, "/v1/auth/me")
-            return (200, Data(#"{"role":"viewer"}"#.utf8))
+            switch request.url?.path {
+            case "/v1/auth/me":
+                return (200, Data(#"{"role":"viewer"}"#.utf8))
+            case "/.well-known/jaz-server":
+                return (200, Data(#"{"mode":"cloud","capabilities":{}}"#.utf8))
+            default:
+                XCTFail("Read-only shortcut requested \(request.url?.path ?? "")")
+                throw URLError(.unsupportedURL)
+            }
         }
         let viewer = coldLaunch(mode: .cloud, token: "fixture", role: "viewer")
         await assertFailure("A note", in: viewer, message: ConnectionStore.viewerReadOnlyMessage)
@@ -279,6 +289,8 @@ final class PrimaryBotShortcutTests: XCTestCase {
                 return (200, Data(#"{"ok":true,"auth_required":false}"#.utf8))
             case "/v1/auth/me":
                 return (200, Data(#"{"role":"member"}"#.utf8))
+            case "/.well-known/jaz-server":
+                return (200, Data(#"{"mode":"cloud","capabilities":{}}"#.utf8))
             case "/v1/bots":
                 return (200, Self.bots)
             case "/v1/sessions/other/agent/input":

@@ -22,8 +22,8 @@ protocol SessionRepository: AnyObject {
     ) async throws -> Attachment
     func mutateQueue(sessionID: String, mutation: QueueMutationRequest) async throws -> JazSession
     func repoInfo(sessionID: String) async throws -> RepoInfo
-    func repoChanges(sessionID: String) async throws -> RepoChanges
-    func repoFileDiff(sessionID: String, file: RepoFileChange, base: String?) async throws -> RepoFilePatch
+    func repoChanges(sessionID: String, repo: String?) async throws -> RepoChanges
+    func repoFileDiff(sessionID: String, file: RepoFileChange, base: String?, repo: String?) async throws -> RepoFilePatch
     func pushRepoBranch(sessionID: String) async throws -> RepoInfo
     func commitRepo(sessionID: String, message: String?) async throws -> RepoInfo
     func mergeRepo(sessionID: String) async throws -> RepoMergeResult
@@ -76,6 +76,14 @@ protocol SessionRepository: AnyObject {
 }
 
 extension SessionRepository {
+    func repoChanges(sessionID: String) async throws -> RepoChanges {
+        try await repoChanges(sessionID: sessionID, repo: nil)
+    }
+
+    func repoFileDiff(sessionID: String, file: RepoFileChange, base: String?) async throws -> RepoFilePatch {
+        try await repoFileDiff(sessionID: sessionID, file: file, base: base, repo: nil)
+    }
+
     func primaryBot() async throws -> Bot? {
         try await BotDirectory.primary(in: listBots())
     }
@@ -203,11 +211,11 @@ final class RemoteSessionRepository: SessionRepository {
         try await client.get("/v1/sessions/\(sessionID)/repo")
     }
 
-    func repoChanges(sessionID: String) async throws -> RepoChanges {
+    func repoChanges(sessionID: String, repo: String?) async throws -> RepoChanges {
         try await client.get("/v1/sessions/\(sessionID)/repo/changes")
     }
 
-    func repoFileDiff(sessionID: String, file: RepoFileChange, base: String?) async throws -> RepoFilePatch {
+    func repoFileDiff(sessionID: String, file: RepoFileChange, base: String?, repo: String?) async throws -> RepoFilePatch {
         var queryItems = [URLQueryItem(name: "path", value: file.path)]
         if let oldPath = file.oldPath {
             queryItems.append(URLQueryItem(name: "old_path", value: oldPath))
@@ -612,6 +620,8 @@ nonisolated struct ThreadDetail: Hashable, Sendable {
     var historyCursor: TranscriptHistoryCursor?
     var historyRevision: Int?
     var latestEventSeq: Int?
+    var serverHead: Int?
+    var replayCursor: Int?
     var latestPageEventBoundary: Int
 
     /// A compaction the backend runs for the thread, such as one the user asked for.
@@ -622,7 +632,7 @@ nonisolated struct ThreadDetail: Hashable, Sendable {
     /// The event a live stream picks up after: the thread's latest, or the
     /// newest loaded when the server gives none.
     var resumeSeq: Int? {
-        latestEventSeq ?? events.compactMap(\.seq).max()
+        replayCursor ?? latestEventSeq ?? events.compactMap(\.seq).max()
     }
 
     init(payload: SessionMessagesPayload) {
@@ -647,7 +657,9 @@ nonisolated struct ThreadDetail: Hashable, Sendable {
         historyCursor = TranscriptHistoryCursor(payload: payload)
         historyRevision = payload.historyRevision
         latestEventSeq = payload.latestEventSeq
-        latestPageEventBoundary = payload.beforeEventSeq ?? 0
+        serverHead = payload.serverHead
+        replayCursor = payload.replayCursor ?? payload.lastSeq
+        latestPageEventBoundary = payload.oldestSeq ?? payload.beforeEventSeq ?? 0
     }
 
     var ownACPSnapshot: ACPJobSnapshot? {

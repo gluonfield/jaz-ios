@@ -348,13 +348,7 @@ final class SystemIntegrationTests: XCTestCase {
 
     private func voiceRoot(_ services: AppServices) -> some View {
         RootView()
-            .environment(services)
-            .environment(services.connection)
-            .environment(services.sessions)
-            .environment(services.sessions.uploads)
-            .environment(services.system)
-            .environment(services.toasts)
-            .environment(services.liveVoice)
+            .environment(services: services)
             .preferredColorScheme(.dark)
     }
 

@@ -36,6 +36,7 @@ nonisolated struct CloudThread: Decodable, Equatable, Sendable {
     var title: String
     var status: String
     var turnEpoch: Int?
+    var openingTurnID: String?
     var lastSeq: Int?
     var latestEventSeq: Int?
     var modelProfileID: String?
@@ -64,6 +65,7 @@ nonisolated struct CloudThread: Decodable, Equatable, Sendable {
         case title
         case status
         case turnEpoch = "turn_epoch"
+        case openingTurnID = "opening_turn_id"
         case lastSeq = "last_seq"
         case latestEventSeq = "latest_event_seq"
         case modelProfileID = "model_profile_id"
@@ -95,6 +97,7 @@ nonisolated struct CloudThread: Decodable, Equatable, Sendable {
         title = try container.decodeIfPresent(String.self, forKey: .title) ?? ""
         status = try container.decodeIfPresent(String.self, forKey: .status) ?? "idle"
         turnEpoch = try container.decodeIfPresent(Int.self, forKey: .turnEpoch)
+        openingTurnID = try container.decodeIfPresent(String.self, forKey: .openingTurnID)
         lastSeq = try container.decodeIfPresent(Int.self, forKey: .lastSeq)
         latestEventSeq = try container.decodeIfPresent(Int.self, forKey: .latestEventSeq)
         modelProfileID = try container.decodeIfPresent(String.self, forKey: .modelProfileID)
@@ -185,9 +188,15 @@ nonisolated struct CloudCreateThreadRequest: Encodable, Sendable {
     var modelProfileID: String?
     var model: String?
     var reasoningEffort: String?
+    var initialMessage: OpeningTurn? = nil
+    var idempotencyKey: String? = nil
+    var clientMessageID: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case title
+        case initialMessage = "initial_message"
+        case idempotencyKey = "idempotency_key"
+        case clientMessageID = "client_message_id"
         case spaceID = "space_id"
         case modelProfileID = "model_profile_id"
         case model
@@ -221,6 +230,8 @@ nonisolated struct CloudTurn: Decodable, Equatable, Sendable {
 
 nonisolated struct CloudTurnUploadInput: Encodable, Equatable, Sendable {
     var id: String
+    var path: String? = nil
+    var name: String? = nil
 }
 
 nonisolated struct CloudCreateTurnRequest: Encodable, Sendable {
@@ -238,6 +249,36 @@ nonisolated struct CloudCreateTurnRequest: Encodable, Sendable {
 nonisolated struct CloudCreateTurnResponse: Decodable, Equatable, Sendable {
     var turn: CloudTurn
     var replayed: Bool?
+    var queued: Bool?
+}
+
+nonisolated struct CloudThreadQueue: Decodable, Sendable {
+    var queue: [Item]
+
+    struct Item: Decodable, Sendable {
+        var id: String
+        var message: Message
+        var clientRequestID: String?
+
+        enum CodingKeys: String, CodingKey {
+            case id, message
+            case clientRequestID = "client_request_id"
+        }
+
+        struct Message: Decodable, Sendable {
+            var text: String?
+            var attachments: [Attachment]?
+        }
+
+        var prompt: QueuedMessage? {
+            QueuedMessage(
+                id: id, text: message.text ?? "", attachmentIDs: message.attachments?.map(\.id),
+                clientRequestID: clientRequestID
+            ).normalized
+        }
+    }
+
+    var prompts: [QueuedMessage] { queue.compactMap(\.prompt) }
 }
 
 nonisolated struct CloudSteerRequest: Encodable, Sendable {

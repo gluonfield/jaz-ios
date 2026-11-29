@@ -67,7 +67,8 @@ final class ThreadContextStore {
     }
 
     func loadRepoContext(sessionID: String, force: Bool = false) async {
-        guard force || repoInfo[sessionID] == nil else { return }
+        guard connection.supportsGitActions || connection.supportsGitChanges,
+              force || repoInfo[sessionID] == nil else { return }
         guard let repository = connection.repository else {
             repoErrors[sessionID] = APIError.missingRepository.localizedDescription
             return
@@ -77,11 +78,11 @@ final class ThreadContextStore {
         repoErrors[sessionID] = nil
 
         do {
-            repoInfo[sessionID] = try await repository.repoInfo(sessionID: sessionID)
+            let info = try await repository.repoInfo(sessionID: sessionID)
+            guard !Task.isCancelled, connection.repository === repository else { return }
+            repoInfo[sessionID] = info
         } catch {
-            if repoInfo[sessionID] == nil {
-                repoInfo[sessionID] = RepoInfo(git: false)
-            }
+            guard !Task.isCancelled, connection.repository === repository else { return }
             repoErrors[sessionID] = error.localizedDescription
         }
     }
@@ -107,7 +108,7 @@ final class ThreadContextStore {
 
     /// A failed read, or a server without plugin views, keeps the last list.
     func loadPluginViews(sessionID: String) async {
-        guard let repository = connection.repository,
+        guard connection.supportsPluginViews, let repository = connection.repository,
               let views = try? await repository.sessionPluginViews(sessionID: sessionID)
         else { return }
         pluginViews[sessionID] = views
@@ -119,7 +120,7 @@ final class ThreadContextStore {
     }
 
     func runRepoAction(_ action: RepoActionKind, sessionID: String, message: String? = nil) async -> RepoActionResult? {
-        guard repoActionBusy[sessionID] == nil else { return nil }
+        guard connection.supportsGitActions, repoActionBusy[sessionID] == nil else { return nil }
         guard let repository = connection.repository else {
             repoActionErrors[sessionID] = APIError.missingRepository.localizedDescription
             return nil

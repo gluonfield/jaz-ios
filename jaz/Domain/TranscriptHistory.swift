@@ -4,18 +4,20 @@ struct TranscriptHistoryCursor: Hashable, Sendable {
     var beforeMessageSeq: Int
     var beforeEventSeq: Int
     var historyRevision: Int
+    var beforeSeq: Int?
 
     init?(payload: SessionMessagesPayload) {
         guard payload.hasEarlier == true,
               let revision = payload.historyRevision,
-              revision > 0,
-              (payload.beforeMessageSeq ?? 0) > 0 || (payload.beforeEventSeq ?? 0) > 0
+              (payload.oldestSeq ?? 0) > 0 ||
+                (revision > 0 && ((payload.beforeMessageSeq ?? 0) > 0 || (payload.beforeEventSeq ?? 0) > 0))
         else {
             return nil
         }
         beforeMessageSeq = payload.beforeMessageSeq ?? 0
         beforeEventSeq = payload.beforeEventSeq ?? 0
         historyRevision = revision
+        beforeSeq = payload.oldestSeq
     }
 }
 
@@ -31,6 +33,10 @@ extension ThreadDetail {
     }
 
     mutating func preserveHistory(from previous: ThreadDetail) {
+        if replayCursor != nil, previous.replayCursor != nil {
+            preserveCheckpointedHistory(from: previous)
+            return
+        }
         // Bot chat events are individual records, unlike a worker's projected
         // text runs. Their page boundary moves as new posts arrive and there
         // may be no user-message rows at all.
@@ -56,6 +62,19 @@ extension ThreadDetail {
             guard let sequence = $0.seq else { return false }
             return sequence < latestPageEventBoundary
         }
+        events = Self.mergeEventPages(earlierEvents, events)
+        hasEarlier = previous.hasEarlier
+        historyCursor = previous.historyCursor
+    }
+
+    private mutating func preserveCheckpointedHistory(from previous: ThreadDetail) {
+        guard let checkpoint = previous.replayCursor,
+              let revision = historyRevision, revision == previous.historyRevision,
+              previous.latestPageEventBoundary > 0,
+              latestPageEventBoundary >= previous.latestPageEventBoundary,
+              latestPageEventBoundary - 1 <= checkpoint else { return }
+        messages = Self.mergeMessages(previous.messages, messages)
+        let earlierEvents = previous.events.filter { ($0.seq ?? Int.max) < latestPageEventBoundary }
         events = Self.mergeEventPages(earlierEvents, events)
         hasEarlier = previous.hasEarlier
         historyCursor = previous.historyCursor

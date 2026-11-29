@@ -28,9 +28,9 @@ final class CloudWorkspaceTests: XCTestCase {
         defaults.removePersistentDomain(forName: suiteName)
     }
 
-    // MARK: - Single Cloud Workspace Semantics
+    // MARK: - Saved Cloud Workspaces
 
-    func testBackendSettingsReplacesPreviousCloudEndpointAndClearsItsToken() throws {
+    func testBackendSettingsPreservesBothCloudEndpointsAndTokens() throws {
         let cloudA = freshTarget()
         let cloudB = freshTarget()
         let localMac = freshTarget()
@@ -47,17 +47,16 @@ final class CloudWorkspaceTests: XCTestCase {
         settings.setToken("token-b", for: cloudB)
         settings.upsertEndpoint(url: cloudB, label: "Cloud B", mode: .cloud, orgName: "Org B", userEmail: "b@example.invalid")
 
-        XCTAssertEqual(settings.cloudEndpoint?.url, cloudB)
-        XCTAssertEqual(settings.cloudEndpoint?.orgName, "Org B")
-        XCTAssertEqual(settings.cloudEndpoint?.userEmail, "b@example.invalid")
-        XCTAssertEqual(settings.savedEndpoints.filter { $0.mode == .cloud }.count, 1)
-        XCTAssertNil(settings.endpoint(for: cloudA))
-        XCTAssertEqual(settings.token(for: cloudA), "")
+        XCTAssertEqual(settings.endpoint(for: cloudB)?.orgName, "Org B")
+        XCTAssertEqual(settings.endpoint(for: cloudB)?.userEmail, "b@example.invalid")
+        XCTAssertEqual(Set(settings.cloudEndpoints.map(\.url)), Set([cloudA, cloudB]))
+        XCTAssertEqual(settings.endpoint(for: cloudA)?.orgName, "Org A")
+        XCTAssertEqual(settings.token(for: cloudA), "token-a")
         XCTAssertEqual(settings.token(for: cloudB), "token-b")
         XCTAssertEqual(settings.token(for: localMac), "token-local")
     }
 
-    func testBackendSettingsPrunesLegacyDuplicateCloudEndpointsOnInit() throws {
+    func testBackendSettingsReloadPreservesSavedCloudEndpoints() throws {
         let cloudOld = freshTarget()
         let cloudActive = freshTarget()
         let localMac = freshTarget()
@@ -74,9 +73,9 @@ final class CloudWorkspaceTests: XCTestCase {
 
         let reloaded = BackendSettings(defaults: defaults)
         XCTAssertEqual(reloaded.cloudEndpoint?.url, cloudActive)
-        XCTAssertEqual(reloaded.savedEndpoints.filter { $0.mode == .cloud }.count, 1)
+        XCTAssertEqual(Set(reloaded.cloudEndpoints.map(\.url)), Set([cloudOld, cloudActive]))
         XCTAssertEqual(reloaded.localEndpoints.map(\.url), [localMac])
-        XCTAssertEqual(reloaded.token(for: cloudOld), "")
+        XCTAssertEqual(reloaded.token(for: cloudOld), "old-tok")
         XCTAssertEqual(reloaded.token(for: cloudActive), "active-tok")
     }
 
@@ -931,6 +930,14 @@ final class CloudWorkspaceTests: XCTestCase {
     }
 
     private func connectedLibrary(at baseURL: String) async -> AppLibraryStore {
+        let handler = CloudWorkspaceURLProtocol.handler
+        CloudWorkspaceURLProtocol.handler = { request in
+            if request.url?.path == "/.well-known/jaz-server" {
+                return (200, "application/json", #"{"mode":"cloud","capabilities":{"apps":true,"boards":true}}"#)
+            }
+            guard let handler else { throw URLError(.unsupportedURL) }
+            return try await handler(request)
+        }
         settings.setToken("cloud-jwt", for: baseURL)
         settings.upsertEndpoint(url: baseURL, label: "Cloud", mode: .cloud)
         let connection = ConnectionStore(settings: settings, session: session)

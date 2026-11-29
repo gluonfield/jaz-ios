@@ -37,7 +37,7 @@ final class CloudWorkspaceStore {
     }
 
     func refreshSpaces() async {
-        guard let repo = connection.cloudRepository else { return }
+        guard connection.supportsSpaces, let repo = connection.cloudRepository else { return }
         guard !isLoadingSpaces else { return }
         isLoadingSpaces = true
         spacesError = nil

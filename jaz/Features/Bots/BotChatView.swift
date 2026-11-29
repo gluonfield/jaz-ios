@@ -89,8 +89,7 @@ struct BotChatView: View {
             if navigation.takePendingNaming(for: botID) {
                 openDetails(focusingName: true)
             }
-            await sessionStore.loadThread(id: botID)
-            streams.subscribeEvents(for: botID, afterSeq: sessionStore.details[botID]?.resumeSeq)
+            await streams.openThread(botID)
             // Reading back follows the first page at once, so the opening
             // outline holds through both.
             await loadUntilConversation()

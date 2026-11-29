@@ -34,6 +34,18 @@ final class ConnectionStore {
         settings.cloudEndpoint
     }
 
+    var cloudEndpoints: [SavedEndpoint] { settings.cloudEndpoints }
+
+    var supportsPagination: Bool { !isCloud || capabilities?.pagination == true }
+    var supportsSSECheckpoint: Bool { isCloud && capabilities?.sseResume == true }
+    var supportsOpeningTurn: Bool { isCloud && capabilities?.createWithInitialMessage == true }
+    var supportsQueueControls: Bool { !isCloud || capabilities?.queueMutations == true }
+    var supportsGitChanges: Bool { isCloud && capabilities?.gitDiff == true }
+    var supportsGitActions: Bool { !isCloud }
+    var supportsFeed: Bool { !isCloud || capabilities?.feed == true }
+    var supportsPluginPages: Bool { !isCloud }
+    var supportsPluginViews: Bool { !isCloud }
+
     var localEndpoints: [SavedEndpoint] {
         settings.localEndpoints
     }
@@ -75,12 +87,12 @@ final class ConnectionStore {
     /// Whether the server says it has an app library. A local server does not
     /// say: it answers when its library is first read.
     var declaresAppLibrary: Bool? {
-        guard isCloud else { return nil }
-        return capabilities?.apps == true || capabilities?.boards != false
+        guard isCloud, let capabilities else { return nil }
+        return capabilities.apps == true || capabilities.boards == true
     }
 
     var supportsSpaces: Bool {
-        isCloud && (capabilities?.spaces ?? true)
+        isCloud && (capabilities == nil || capabilities?.spaces == true)
     }
 
     var workspaceDisplayName: String {
@@ -140,6 +152,12 @@ final class ConnectionStore {
 
     func finishSavedConnectionVerification() async {
         await savedConnectionVerification?.value
+    }
+
+    func resolveCloudCapabilities() async {
+        if isCloud && capabilities == nil {
+            await finishSavedConnectionVerification()
+        }
     }
 
     func restoredRepository() async -> (any SessionRepository)? {
@@ -237,6 +255,7 @@ final class ConnectionStore {
         status = .checking
         baseURL = target
         repository = nil
+        capabilities = nil
 
         let existingMode = settings.endpoint(for: target)?.mode
         let stored = settings.token(for: target)
@@ -313,7 +332,7 @@ final class ConnectionStore {
     }
 
     @discardableResult
-    func signOut() -> Task<Void, Never> {
+    func signOut(after cleanup: Task<Void, Never>? = nil) -> Task<Void, Never> {
         let current = baseURL
         let wasCloud = mode == .cloud || (!current.isEmpty && settings.endpoint(for: current)?.mode == .cloud)
         let token = current.isEmpty ? "" : settings.token(for: current)
@@ -328,7 +347,9 @@ final class ConnectionStore {
         guard !current.isEmpty else {
             return Task {}
         }
-        let logoutTask = wasCloud ? revokeRemoteSession(target: current, token: token) : Task {}
+        let logoutTask = wasCloud ? revokeRemoteSession(target: current, token: token, after: cleanup) : Task {
+            await cleanup?.value
+        }
         TeleportAuthentication.shared.clear(for: current)
         settings.setToken(nil, for: current)
         return logoutTask
@@ -369,7 +390,7 @@ final class ConnectionStore {
 
     // MARK: - OIDC & verification
 
-    private func revokeRemoteSession(target: String, token: String) -> Task<Void, Never> {
+    private func revokeRemoteSession(target: String, token: String, after cleanup: Task<Void, Never>? = nil) -> Task<Void, Never> {
         guard !token.isEmpty, BackendSettings.isSecureConnection(target) else {
             return Task {}
         }
@@ -392,8 +413,9 @@ final class ConnectionStore {
             }
             continuation.finish()
         }
-        dataTask.resume()
         return Task {
+            await cleanup?.value
+            dataTask.resume()
             for await _ in stream {}
         }
     }
@@ -467,7 +489,7 @@ final class ConnectionStore {
         retainTokenOnTransientFailure: Bool,
         operation: UUID
     ) async -> String? {
-        let outcome = await verify(target: target, token: token, mode: mode)
+        let outcome = await verify(target: target, token: token, mode: mode, fetchCloudCapabilities: false)
         guard isCurrent(operation) else { return nil }
         switch outcome {
         case let .success(verifiedMode, profile, verifiedCapabilities):
@@ -501,15 +523,6 @@ final class ConnectionStore {
         capabilities: HealthResponse.Capabilities?,
         resourceTicket: AuthResourceTicket?
     ) {
-        // iOS connects to at most one Cloud workspace at a time. Connecting a
-        // new Cloud URL revokes and removes any previously connected Cloud workspace.
-        if mode == .cloud,
-           let displaced = settings.cloudEndpoint,
-           displaced.url != target {
-            let previousToken = settings.token(for: displaced.url)
-            _ = revokeRemoteSession(target: displaced.url, token: previousToken)
-            TeleportAuthentication.shared.clear(for: displaced.url)
-        }
         let orgName = profile?.orgName?.trimmed.nilIfEmpty
         let userEmail = profile?.email?.trimmed.nilIfEmpty
         let userRole = profile?.role?.trimmed.lowercased().nilIfEmpty
@@ -547,7 +560,7 @@ final class ConnectionStore {
         let client = APIClient(baseURL: baseURL, token: token, session: session, timeoutSeconds: timeoutSeconds)
         switch mode {
         case .cloud:
-            return CloudSessionRepository(client: client, initialTicket: resourceTicket)
+            return CloudSessionRepository(client: client, initialTicket: resourceTicket, capabilities: capabilities)
         case .local:
             return RemoteSessionRepository(client: client)
         }
@@ -580,6 +593,7 @@ final class ConnectionStore {
                     )
                 } else {
                     cloudRepository?.updateResourceTicket(profile?.resourceTicket)
+                    (repository as? CloudSessionRepository)?.updateCapabilities(capabilities)
                 }
             } else if repository == nil {
                 repository = makeRepository(baseURL: target, token: token, mode: .local, resourceTicket: nil)
@@ -620,10 +634,12 @@ final class ConnectionStore {
         case failure(String, invalidToken: Bool = false)
     }
 
-    private func verify(target: String, token: String, mode: ServerMode?) async -> VerifyOutcome {
+    private func verify(
+        target: String, token: String, mode: ServerMode?, fetchCloudCapabilities: Bool = true
+    ) async -> VerifyOutcome {
         switch mode {
         case .cloud:
-            return await verifyCloud(target: target, token: token)
+            return await verifyCloud(target: target, token: token, fetchCapabilities: fetchCloudCapabilities)
         case .local:
             return await verifyLocal(target: target, token: token, fallbackToCloudOn404: false)
         case nil:
@@ -631,7 +647,7 @@ final class ConnectionStore {
         }
     }
 
-    private func verifyCloud(target: String, token: String) async -> VerifyOutcome {
+    private func verifyCloud(target: String, token: String, fetchCapabilities: Bool = true) async -> VerifyOutcome {
         guard !token.trimmed.isEmpty else {
             return .failure("Sign in to Jaz Cloud to continue.", invalidToken: true)
         }
@@ -639,7 +655,8 @@ final class ConnectionStore {
         do {
             let data = try await client.getData("/v1/auth/me", accept: "application/json")
             let profile = try? JSONDecoder().decode(CloudProfile.self, from: data)
-            return .success(.cloud, profile: profile, capabilities: nil)
+            let capabilities = fetchCapabilities ? await cloudDiscovery(target) : nil
+            return .success(.cloud, profile: profile, capabilities: capabilities)
         } catch let error as APIError {
             if case let .http(status, _) = error {
                 if status == 401 || status == 403 {
@@ -653,6 +670,14 @@ final class ConnectionStore {
         } catch {
             return .failure(error.localizedDescription)
         }
+    }
+
+    private func cloudDiscovery(_ target: String) async -> HealthResponse.Capabilities? {
+        let client = APIClient(baseURL: target, token: "", session: session, timeoutSeconds: 10)
+        guard let discovery: ServerDiscovery = try? await client.get("/.well-known/jaz-server"),
+              discovery.ok,
+              discovery.mode == .cloud else { return nil }
+        return discovery.capabilities
     }
 
     private func verifyCloudHealthzAndAuthCheck(client: APIClient) async -> VerifyOutcome {

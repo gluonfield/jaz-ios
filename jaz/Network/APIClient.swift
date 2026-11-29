@@ -13,6 +13,7 @@ enum APIError: LocalizedError, Equatable {
     case invalidResponse
     case http(status: Int, message: String)
     case decoding(String)
+    case unsupported(String)
     case missingRepository
 
     var errorDescription: String? {
@@ -25,6 +26,8 @@ enum APIError: LocalizedError, Equatable {
             message
         case let .decoding(message):
             "Could not read backend response: \(message)"
+        case let .unsupported(message):
+            message
         case .missingRepository:
             "Connect to a Jaz backend first."
         }
@@ -240,8 +243,13 @@ final class APIClient {
         }
     }
 
-    func streamGet<T: Decodable>(_ path: String, as type: T.Type) -> AsyncThrowingStream<T, Error> {
-        stream(path: path, method: "GET", body: nil, as: type)
+    func streamGet<T: Decodable>(
+        _ path: String,
+        as type: T.Type,
+        checkpoint: Int? = nil,
+        sequence: (@Sendable (T) -> Int?)? = nil
+    ) -> AsyncThrowingStream<T, Error> {
+        stream(path: path, method: "GET", body: nil, as: type, checkpoint: checkpoint, sequence: sequence)
     }
 
     func streamPost<T: Decodable, Body: Encodable>(_ path: String, body: Body, as type: T.Type) -> AsyncThrowingStream<T, Error> {
@@ -391,11 +399,22 @@ final class APIClient {
         }
     }
 
-    private func stream<T: Decodable>(path: String, method: String, body: Data?, as type: T.Type) -> AsyncThrowingStream<T, Error> {
+    private func stream<T: Decodable>(
+        path: String,
+        method: String,
+        body: Data?,
+        as type: T.Type,
+        checkpoint: Int? = nil,
+        sequence: (@Sendable (T) -> Int?)? = nil
+    ) -> AsyncThrowingStream<T, Error> {
         let session = streamingSession
         let request: URLRequest
         do {
-            request = try makeRequest(path: path, method: method, body: body, accept: "text/event-stream")
+            var streamRequest = try makeRequest(path: path, method: method, body: body, accept: "text/event-stream")
+            if let checkpoint {
+                streamRequest.setValue(String(checkpoint), forHTTPHeaderField: "Last-Event-ID")
+            }
+            request = streamRequest
         } catch {
             return AsyncThrowingStream { continuation in
                 continuation.finish(throwing: error)
@@ -421,6 +440,21 @@ final class APIClient {
                             }
                         }
                         throw APIError.http(status: http.statusCode, message: namedError(in: Data(detail.utf8)) ?? detail)
+                    }
+
+                    if let checkpoint, let sequence {
+                        var frame = SSEFrame()
+                        var lastSequence = checkpoint
+                        for try await byte in bytes {
+                            if Task.isCancelled { break }
+                            guard let message = try frame.consume(byte), message.id > lastSequence else { continue }
+                            let event = try decoder.decode(T.self, from: Data(message.data.utf8))
+                            guard sequence(event) == message.id else { throw APIError.invalidResponse }
+                            continuation.yield(event)
+                            lastSequence = message.id
+                        }
+                        continuation.finish()
+                        return
                     }
 
                     for try await line in bytes.lines {

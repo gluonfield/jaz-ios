@@ -3,6 +3,7 @@ import SwiftUI
 struct QueuedPromptListView: View {
     var prompts: [QueuedMessage]
     var steerDisabled: Bool
+    var textOnlySteer: Bool
     var onSteer: (String) async -> String?
     var onDelete: (String) async -> String?
     var onEdit: (String, String) async -> String?
@@ -24,6 +25,7 @@ struct QueuedPromptListView: View {
     init(
         prompts: [QueuedMessage],
         steerDisabled: Bool,
+        textOnlySteer: Bool = false,
         onSteer: @escaping (String) async -> String?,
         onDelete: @escaping (String) async -> String?,
         onEdit: @escaping (String, String) async -> String?,
@@ -31,6 +33,7 @@ struct QueuedPromptListView: View {
     ) {
         self.prompts = prompts
         self.steerDisabled = steerDisabled
+        self.textOnlySteer = textOnlySteer
         self.onSteer = onSteer
         self.onDelete = onDelete
         self.onEdit = onEdit
@@ -158,7 +161,7 @@ struct QueuedPromptListView: View {
                     } label: {
                         Label("Send now", systemImage: "arrow.turn.up.right")
                     }
-                    .disabled(steerDisabled)
+                    .disabled(steerDisabled || (textOnlySteer && row.prompt.attachmentIDs?.isEmpty == false))
                     Button {
                         editing = row
                     } label: {
