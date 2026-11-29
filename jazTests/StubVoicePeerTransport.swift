@@ -82,9 +82,11 @@ final class StubVoicePeerTransport: LiveVoicePeerTransport {
         speakerMuted = muted
     }
 
-    func close() {
+    @discardableResult
+    func close() -> Task<Void, Never>? {
         closed = true
         isDataChannelOpen = false
+        return nil
     }
 
     func emitDataChannelMessage(_ text: String) {

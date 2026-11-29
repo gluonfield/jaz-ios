@@ -21,7 +21,8 @@ protocol LiveVoicePeerTransport: AnyObject {
     func sendDataChannelMessage(_ text: String) throws
     func setMicrophoneMuted(_ muted: Bool)
     func setSpeakerMuted(_ muted: Bool)
-    func close()
+    /// Returns outstanding microphone cleanup when capture has yet to attach to WebRTC.
+    @discardableResult func close() -> Task<Void, Never>?
 }
 
 @MainActor

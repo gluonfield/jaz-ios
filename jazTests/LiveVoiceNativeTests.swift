@@ -22,6 +22,7 @@ final class LiveVoiceNativeTests: XCTestCase {
     func testNativeWebRTCTransportProducesRealAudioAndDataSDPWithoutWebView() async throws {
         let transport = NativeWebRTCTransport()
         defer { transport.close() }
+        try await transport.prepareAudio()
         let sdp = try await transport.createOffer(withDataChannel: true)
         XCTAssertTrue(sdp.hasPrefix("v=0"))
         XCTAssertTrue(sdp.contains("m=audio"), "Offer must include an audio media section")
@@ -63,6 +64,43 @@ final class LiveVoiceNativeTests: XCTestCase {
         try await transport.prepareAudio()
         XCTAssertEqual(preparedUnit, "RemoteIO")
         XCTAssertTrue(device.isRecordingInitialized)
+        await transport.close()?.value
+    }
+
+    func testCancellingAudioPreparationKeepsTheLeaseUntilHardwareStops() async throws {
+        guard AVAudioApplication.shared.recordPermission == .granted else {
+            throw XCTSkip("Grant microphone access to exercise audio teardown.")
+        }
+        let entered = expectation(description: "Audio hardware work entered")
+        let release = DispatchSemaphore(value: 0)
+        let device = VoiceAudioDevice { unit, subtype in
+            if subtype == kAudioUnitSubType_VoiceProcessingIO {
+                entered.fulfill()
+                guard release.wait(timeout: .now() + 3) == .success else {
+                    return kAudioUnitErr_CannotDoInCurrentContext
+                }
+            }
+            return AudioOutputUnitStart(unit)
+        }
+        let idleTimer = IdleTimerGuard { _ in }
+        let client = APIClient(baseURL: "https://voice.invalid", token: "")
+        let call = LiveVoiceSession(
+            client: client, sessionID: "cancel-capture", idleTimerGuard: idleTimer,
+            makeTransport: { NativeWebRTCTransport(audioDevice: device) }, requestRecordPermission: { true }
+        )
+        defer {
+            release.signal()
+            call.dispose()
+        }
+
+        call.start()
+        await fulfillment(of: [entered], timeout: 3)
+        call.dispose()
+        XCTAssertEqual(call.phase, .off)
+        XCTAssertEqual(idleTimer.activeCount, 1)
+        release.signal()
+        try await waitUntil { idleTimer.activeCount == 0 }
+        XCTAssertFalse(device.isRecordingInitialized)
     }
 
     func testBotConnectChecksEchoedIdentityWithoutUpdatingOrLoggingThePrompt() async throws {
@@ -178,6 +216,7 @@ final class LiveVoiceNativeTests: XCTestCase {
                 if snapshotReads == 1 {
                     snapshotRequested.fulfill()
                     for await _ in snapshotGate {}
+                    return (503, Data())
                 }
                 return (200, Data(#"""
                 {"session":{"id":"fast-bot","title":"Prime","slug":"prime","runtime":"acp","status":"idle",
@@ -216,6 +255,7 @@ final class LiveVoiceNativeTests: XCTestCase {
         await fulfillment(of: [replayStarted], timeout: 3)
         XCTAssertEqual(replayAfter, "after_seq=40")
         XCTAssertEqual(voice.initialHistory?.session.id, "fast-bot")
+        XCTAssertTrue(peer.sentMessages.isEmpty, "Recovering the snapshot must not resend the server's startup context")
 
         try await waitUntil { diagnostics.contains { $0["stage"] as? String == "provider_ready" } }
         for stage in ["audio_prepared", "sdp_post_started", "sdp_response", "first_outbound_rtp", "provider_ready"] {
@@ -229,7 +269,7 @@ final class LiveVoiceNativeTests: XCTestCase {
 
     func testEarlyOfferRequiresAUsableBundledAudioCandidate() {
         let base = "v=0\r\na=group:BUNDLE 0 1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=mid:0\r\n"
-        for address in ["10.0.0.2", "2001:db8::2", "fd00::2"] {
+        for address in ["10.0.0.2", "2001:db8::2"] {
             XCTAssertTrue(NativeWebRTCTransport.hasViableBundledAudioCandidate(
                 base + "a=candidate:1 1 UDP 123 \(address) 4321 typ host\r\n"
             ))
@@ -237,7 +277,7 @@ final class LiveVoiceNativeTests: XCTestCase {
         XCTAssertTrue(NativeWebRTCTransport.hasViableBundledAudioCandidate(
             base + "a=candidate:1 1 udp 123 198.51.100.4 4321 typ srflx\r\n"
         ))
-        for address in ["127.0.0.1", "169.254.1.1", "0.0.0.0", "fe80::1", "::1", "hidden.local"] {
+        for address in ["127.0.0.1", "169.254.1.1", "0.0.0.0", "fe80::1", "fd00::2", "::1", "hidden.local"] {
             XCTAssertFalse(NativeWebRTCTransport.hasViableBundledAudioCandidate(
                 base + "a=candidate:1 1 UDP 123 \(address) 4321 typ host\r\n"
             ))

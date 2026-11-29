@@ -5,6 +5,12 @@ import Network
 /// Native iOS WebRTC peer and audio-session transport backed by `stasel/WebRTC`.
 @MainActor
 final class NativeWebRTCTransport: LiveVoicePeerTransport {
+    private enum AudioPreparation {
+        case idle
+        case starting(Task<String, Error>)
+        case ready
+    }
+
     private static let initializedSSL: Void = {
         RTCInitializeSSL()
     }()
@@ -14,6 +20,7 @@ final class NativeWebRTCTransport: LiveVoicePeerTransport {
     private static let iceGatheringWindow: Duration = .seconds(2)
     private static let candidateSettleWindow: Duration = .milliseconds(200)
     private static let levelPollInterval: Duration = .milliseconds(80)
+    private static var releasingAudio: Task<Void, Never>?
 
     var onDataChannelMessage: ((String) -> Void)?
     var onDataChannelClose: (() -> Void)?
@@ -27,7 +34,7 @@ final class NativeWebRTCTransport: LiveVoicePeerTransport {
     }
 
     private let audioDevice: VoiceAudioDevice
-    private var audioPreparation: Task<String, Error>?
+    private var audioPreparation: AudioPreparation = .idle
     private var factory: RTCPeerConnectionFactory?
     private var peer: RTCPeerConnection?
     private var delegateProxy: PeerDelegateProxy?
@@ -44,22 +51,31 @@ final class NativeWebRTCTransport: LiveVoicePeerTransport {
     }
 
     func prepareAudio() async throws {
+        await Self.releasingAudio?.value
+        try Task.checkCancellation()
         guard !closed else { throw CancellationError() }
-        if let audioPreparation {
-            _ = try await audioPreparation.value
+        let preparation: Task<String, Error>
+        switch audioPreparation {
+        case .ready:
             return
+        case let .starting(task):
+            preparation = task
+        case .idle:
+            startupTrace?("audio_preparation_started", LiveVoiceTraceDetail())
+            preparation = Task.detached(priority: .userInitiated) { [audioDevice] in
+                try Task.checkCancellation()
+                return try audioDevice.prepare()
+            }
+            audioPreparation = .starting(preparation)
+            _ = Self.initializedSSL
         }
-        startupTrace?("audio_preparation_started", LiveVoiceTraceDetail())
-        let preparation = Task.detached(priority: .userInitiated) { [audioDevice] in
-            try Task.checkCancellation()
-            return try audioDevice.prepare()
-        }
-        audioPreparation = preparation
-        _ = Self.initializedSSL
         let unit = try await preparation.value
         try Task.checkCancellation()
         guard !closed else { throw CancellationError() }
-        startupTrace?("audio_prepared", LiveVoiceTraceDetail(detail: unit))
+        if case .starting = audioPreparation {
+            audioPreparation = .ready
+            startupTrace?("audio_prepared", LiveVoiceTraceDetail(detail: unit))
+        }
     }
 
     isolated deinit {
@@ -70,9 +86,10 @@ final class NativeWebRTCTransport: LiveVoicePeerTransport {
         try Task.checkCancellation()
         guard peer == nil else { throw LiveVoiceError("This voice connection already has an offer.") }
 
-        try await prepareAudio()
-        try Task.checkCancellation()
         guard !closed else { throw CancellationError() }
+        guard case .ready = audioPreparation else {
+            throw LiveVoiceError("Voice audio must be prepared before creating the WebRTC offer.")
+        }
         let factory = RTCPeerConnectionFactory(encoderFactory: nil, decoderFactory: nil, audioDevice: audioDevice)
         self.factory = factory
         let configuration = RTCConfiguration()
@@ -163,13 +180,14 @@ final class NativeWebRTCTransport: LiveVoicePeerTransport {
         }
     }
 
-    func close() {
-        guard !closed else { return }
+    @discardableResult
+    func close() -> Task<Void, Never>? {
+        guard !closed else { return nil }
         closed = true
         levelTimer?.cancel()
         levelTimer = nil
-        audioPreparation?.cancel()
-        audioPreparation = nil
+        let preparation = audioPreparation
+        audioPreparation = .idle
         onDataChannelMessage = nil
         onDataChannelClose = nil
         onConnectionFailed = nil
@@ -190,10 +208,33 @@ final class NativeWebRTCTransport: LiveVoicePeerTransport {
             peer.delegate = nil
             peer.close()
         }
-        audioDevice.close()
+        let attached = factory != nil
+        if attached {
+            audioDevice.close()
+        }
         peer = nil
         factory = nil
         delegateProxy = nil
+        if attached { return nil }
+        switch preparation {
+        case .idle:
+            return nil
+        case let .starting(task):
+            task.cancel()
+            return releaseUnattachedAudio(after: task)
+        case .ready:
+            return releaseUnattachedAudio()
+        }
+    }
+
+    private func releaseUnattachedAudio(after preparation: Task<String, Error>? = nil) -> Task<Void, Never> {
+        let cleanup = Task.detached(priority: .userInitiated) { [audioDevice] in
+            // Join startup off the main actor before touching AVAudioSession.
+            _ = await preparation?.result
+            audioDevice.close()
+        }
+        Self.releasingAudio = cleanup
+        return cleanup
     }
 
     // MARK: - Delegate callbacks (MainActor)
@@ -272,7 +313,7 @@ final class NativeWebRTCTransport: LiveVoicePeerTransport {
                 if bytes[0] > 0, bytes[0] < 224, bytes[0] != 127, bytes.prefix(2) != Data([169, 254]) { return true }
             } else if let ipv6 = IPv6Address(address) {
                 let bytes = ipv6.rawValue
-                if (bytes[0] & 0xe0) == 0x20 || (bytes[0] & 0xfe) == 0xfc { return true }
+                if (bytes[0] & 0xe0) == 0x20 { return true }
             }
         }
         return false

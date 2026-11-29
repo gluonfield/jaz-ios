@@ -55,6 +55,7 @@ final class LiveVoiceSession {
     @ObservationIgnored private var startTask: Task<Void, Never>?
     @ObservationIgnored private var connectTimeoutTask: Task<Void, Never>?
     @ObservationIgnored private var peer: (any LiveVoicePeerTransport)?
+    @ObservationIgnored private var audioRelease: Task<Void, Never>?
     @ObservationIgnored private var signaling: (any LiveVoiceSignaling)?
     @ObservationIgnored private var recorder: LiveVoiceRecorder?
     @ObservationIgnored private var admission: LiveVoiceAdmission?
@@ -137,15 +138,19 @@ final class LiveVoiceSession {
                 return
             case .error:
                 let reason = error
+                await audioRelease?.value
                 await activity.waitForFailurePresentation()
                 throw LiveVoiceError(reason)
             case .off, .ending:
+                finishCall()
+                await audioRelease?.value
                 throw CancellationError()
             case .connecting:
                 break
             }
         }
         finishCall()
+        await audioRelease?.value
         throw CancellationError()
     }
 
@@ -735,9 +740,15 @@ final class LiveVoiceSession {
         cancelEventSubscriptions()
         signaling?.dispose()
         signaling = nil
-        peer?.close()
+        if let release = peer?.close() {
+            audioRelease = Task { @MainActor [lease = idleTimerLease] in
+                await release.value
+                lease?.invalidate()
+            }
+        } else {
+            idleTimerLease?.invalidate()
+        }
         peer = nil
-        idleTimerLease?.invalidate()
         idleTimerLease = nil
         recorder = nil
         admission = nil

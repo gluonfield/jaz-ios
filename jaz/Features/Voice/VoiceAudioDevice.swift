@@ -21,7 +21,6 @@ nonisolated final class VoiceAudioDevice: NSObject, RTCAudioDevice, @unchecked S
     private let startUnit: StartUnit
     private let io = VoiceAudioIOState()
     private var capture: Capture?
-    private let preparationClosed = Mutex(false)
     private let control = Mutex<(any RTCAudioDeviceDelegate)?>(nil)
 
     var inputFailure: String? {
@@ -47,16 +46,12 @@ nonisolated final class VoiceAudioDevice: NSObject, RTCAudioDevice, @unchecked S
     }
 
     func prepare() throws -> String {
-        try preparationClosed.withLock { closed in
-            guard !closed else { throw CancellationError() }
-            if let capture { return capture.processing.rawValue }
-            do {
-                let prepared = try open(AVAudioSession.sharedInstance())
-                capture = prepared
-                return prepared.processing.rawValue
-            } catch {
-                throw LiveVoiceError("The microphone could not start: \(error.localizedDescription)")
-            }
+        do {
+            let prepared = try open(AVAudioSession.sharedInstance())
+            capture = prepared
+            return prepared.processing.rawValue
+        } catch {
+            throw LiveVoiceError("The microphone could not start: \(error.localizedDescription)")
         }
     }
 
@@ -129,10 +124,7 @@ nonisolated final class VoiceAudioDevice: NSObject, RTCAudioDevice, @unchecked S
         return true
     }
 
-    @MainActor
     func close() {
-        // Wait for an in-progress AudioUnitStart before another call can own AVAudioSession.
-        preparationClosed.withLock { $0 = true }
         if let delegate = control.withLock({ $0 }) {
             delegate.dispatchSync { self.stopIO() }
         } else {
