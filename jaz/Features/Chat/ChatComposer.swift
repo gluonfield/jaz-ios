@@ -37,7 +37,6 @@ struct ChatComposer: View {
     @Environment(AttachmentUploadStore.self) private var uploads
     @Environment(BotDictationStore.self) private var botDictation: BotDictationStore?
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var sessionID: String
     var fileRoot: String?
     /// A turn is running: the draft queues behind it and the empty composer stops it.
@@ -149,7 +148,7 @@ struct ChatComposer: View {
                     MessageQuoteSnippet(reply: draft.reply)
                         // A new quote takes the old one's place inside the bar.
                         .id(draft.id)
-                        .transition(.opacity.combined(with: .offset(y: reduceMotion ? 0 : 6)))
+                        .transition(.replyQuote)
                     Spacer(minLength: 0)
                     Button {
                         withAnimation(MessageMotion.replyBar) { reply.wrappedValue = nil }
@@ -164,7 +163,7 @@ struct ChatComposer: View {
                     .accessibilityLabel("Cancel reply")
                 }
                 .padding(.leading, 6)
-                .transition(.replyBar(reduceMotion: reduceMotion))
+                .transition(.replyBar)
             }
             DraftAttachmentTiles(attachments: attachments, uploads: uploads, onRemove: removeAttachment)
                 .padding([.horizontal, .top], 4)

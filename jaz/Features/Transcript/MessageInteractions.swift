@@ -26,26 +26,20 @@ final class MessageInteractionState {
         var reply: MessageReply
     }
 
-    enum Sheet: Identifiable {
-        case selection(String)
-        case emoji(MessageInteractionTarget)
-
-        var id: String {
-            switch self {
-            case .selection: "selection"
-            case .emoji: "emoji"
-            }
-        }
+    /// A message's words, opened for selecting.
+    struct Selection: Identifiable {
+        var id = UUID()
+        var text: String
     }
 
     var draft: Draft?
-    var sheet: Sheet?
+    var selection: Selection?
     var jump: Request?
     var highlight: Request?
 
     func reset() {
         draft = nil
-        sheet = nil
+        selection = nil
         jump = nil
         highlight = nil
     }
@@ -111,13 +105,8 @@ struct MessageInteractionHost: ViewModifier {
         )
         content
             .environment(\.messageInteractions, context)
-            .sheet(item: $state.sheet) { sheet in
-                switch sheet {
-                case let .selection(text):
-                    MessageSelectionSheet(text: text)
-                case let .emoji(target):
-                    MessageEmojiSheet { context.toggle(target, $0) }
-                }
+            .sheet(item: $state.selection) { selection in
+                MessageSelectionSheet(text: selection.text)
             }
             .onChange(of: threadID) { state.reset() }
             .task(id: sessions.details[threadID] == nil ? nil : state.jump?.id) {
@@ -152,15 +141,17 @@ enum MessageLift: Equatable {
     /// The message sits bare on the page, so it lifts on a card of the page's colour.
     case page
 
-    fileprivate var radius: CGFloat {
-        switch self {
+    fileprivate var shape: RoundedRectangle {
+        let radius: CGFloat = switch self {
         case let .bubble(look): look.radius
         case .page: 18
         }
+        return RoundedRectangle(cornerRadius: radius, style: .continuous)
     }
 
-    fileprivate var inset: CGFloat {
-        self == .page ? 12 : 0
+    /// The card's margin around a bare message, and its colour.
+    fileprivate var card: (inset: CGFloat, fill: Color) {
+        self == .page ? (12, JazTheme.bg) : (0, .clear)
     }
 }
 
@@ -174,7 +165,7 @@ extension View {
 
 /// A message with the quote it answers above it and its reactions below.
 /// Pressing and holding it opens the system's context menu: the message
-/// lifts over the blurred chat with its reactions and actions beside it.
+/// lifts over the dimmed chat with its reactions and actions beside it.
 private struct MessageInteractionRow<Content: View>: View {
     var target: MessageInteractionTarget
     var quote: MessageReply?
@@ -183,7 +174,6 @@ private struct MessageInteractionRow<Content: View>: View {
 
     @Environment(\.messageInteractions) private var context
     @Environment(ToastStore.self) private var toasts: ToastStore?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// The system draws the lifted message outside this hierarchy, where
     /// none of the stores and settings its content reads would reach it.
     @Environment(\.self) private var environment
@@ -215,7 +205,7 @@ private struct MessageInteractionRow<Content: View>: View {
                     ) {
                         context.toggle(target, $0)
                     }
-                    .transition(.messageReaction(anchor: trailing ? .topTrailing : .topLeading, reduceMotion: reduceMotion))
+                    .transition(.messageReaction(anchor: trailing ? .topTrailing : .topLeading))
                 }
             }
         } else {
@@ -224,17 +214,16 @@ private struct MessageInteractionRow<Content: View>: View {
     }
 
     private func actionable(context: MessageInteractionContext) -> some View {
+        // The menu is empty for a message with neither words nor reactions,
+        // and the system then opens nothing.
         let canOpen = !target.text.isEmpty || context.canReact(to: target)
-        let shape = RoundedRectangle(cornerRadius: lift.radius, style: .continuous)
         return content
             .environment(\.inlineMessageSelection, !canOpen)
             .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
-            .contentShape(.contextMenuPreview, shape)
+            .contentShape(.contextMenuPreview, lift.shape)
             .contextMenu {
-                if canOpen {
-                    MessageActionMenu(target: target, context: context) {
-                        toasts?.show("Copied message", style: .success)
-                    }
+                MessageActionMenu(target: target, context: context) {
+                    toasts?.show("Copied message", style: .success)
                 }
             } preview: {
                 lifted
@@ -258,9 +247,9 @@ private struct MessageInteractionRow<Content: View>: View {
                     Rectangle()
                 }
             }
-            .padding(lift.inset)
-            .background(lift == .page ? JazTheme.bg : .clear)
-            .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: lift.radius, style: .continuous))
+            .padding(lift.card.inset)
+            .background(lift.card.fill)
+            .contentShape(.contextMenuPreview, lift.shape)
             .environment(\.self, environment)
             .environment(\.messageInteractions, nil)
             .environment(\.inlineMessageSelection, false)
@@ -292,8 +281,6 @@ private struct MessageReactionPills: View {
     var trailing: Bool
     var toggle: (String) -> Void
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
     var body: some View {
         FlowLayout(spacing: 4, horizontalAlignment: trailing ? .trailing : .leading) {
             ForEach(reactions, id: \.emoji) { reaction in
@@ -302,7 +289,7 @@ private struct MessageReactionPills: View {
                 } label: {
                     HStack(spacing: 3) {
                         Text(reaction.emoji)
-                            .modifier(ReactionPop(given: reaction.reactedByMe, reduceMotion: reduceMotion))
+                            .modifier(ReactionPop(given: reaction.reactedByMe))
                         if reaction.count > 1 {
                             Text(reaction.count, format: .number)
                                 .monospacedDigit()
@@ -322,7 +309,7 @@ private struct MessageReactionPills: View {
                 .disabled(!canToggle)
                 .accessibilityLabel("\(reaction.emoji), \(reaction.count) reactions")
                 .accessibilityAddTraits(reaction.reactedByMe ? .isSelected : [])
-                .transition(.messageReaction(anchor: .center, reduceMotion: reduceMotion))
+                .transition(.messageReaction(anchor: .center))
             }
         }
     }
@@ -331,11 +318,10 @@ private struct MessageReactionPills: View {
 /// The emoji jumps when the person gives it, as a tapback lands.
 private struct ReactionPop: ViewModifier {
     var given: Bool
-    var reduceMotion: Bool
 
     func body(content: Content) -> some View {
         content.keyframeAnimator(initialValue: 1.0, trigger: given) { emoji, scale in
-            emoji.scaleEffect(reduceMotion ? 1 : scale)
+            emoji.scaleEffect(MessageMotion.reduced ? 1 : scale)
         } keyframes: { _ in
             SpringKeyframe(given ? 1.35 : 0.85, duration: 0.14, spring: .snappy)
             SpringKeyframe(1, duration: 0.36, spring: .bouncy)

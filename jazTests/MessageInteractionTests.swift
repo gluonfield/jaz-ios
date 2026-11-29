@@ -435,6 +435,7 @@ final class MessageInteractionTests: XCTestCase {
 
     /// The server answers as a real one does: only discovery lists what it can
     /// do with messages, and a Local server's health names file reading alone.
+    /// `reactions` is read at each discovery request, so a test can change it.
     private func connect(
         cloud: Bool,
         reactions: @autoclosure @escaping () -> Bool = false,
