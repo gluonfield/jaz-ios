@@ -18,6 +18,8 @@ struct BotChatLogView: View {
     var onOpenFile: (FileReference) -> Void
     var onOpenRoutines: () -> Void
     var onStarter: (String) -> Void
+    /// Sends what an artifact in the chat asks the bot.
+    var onArtifactPrompt: (String) -> Void = { _ in }
     var loadsHistoryOnScroll = false
     var onBrowseHistory: () -> Void = {}
     var onHistoryWindowChange: (BotChatWindow) -> Void = { _ in }
@@ -26,6 +28,7 @@ struct BotChatLogView: View {
     @Environment(SessionStore.self) private var sessionStore
     @Environment(StreamCoordinator.self) private var streams
     @Environment(BotStore.self) private var bots
+    @Environment(AppLibraryStore.self) private var library: AppLibraryStore?
     @Environment(\.messageInteractions) private var messageActions
 
     /// Entries newer than the open chat arrive; the rest are simply there.
@@ -46,6 +49,9 @@ struct BotChatLogView: View {
             sends: streams.sends(for: bot.id),
             sentIdentities: streams.sentIdentities(for: bot.id),
             pending: bots.pendingPosts[bot.id] ?? [],
+            // The chat's own page sets where it opens; its apps join it there.
+            apps: detail == nil ? [] : library?.apps(savedFrom: bot.id) ?? [],
+            savedDrafts: library?.savedDrafts.mapValues(\.id) ?? [:],
             hello: hello,
             botName: bot.name
         )
@@ -80,7 +86,14 @@ struct BotChatLogView: View {
                     ErrorNotice(message: "Couldn't load this chat", context: error)
                 }
                 ForEach(shown) { entry in
-                    BotChatEntryView(entry: entry, bot: bot, onOpenURL: onOpenURL, onOpenFile: onOpenFile, onOpenRoutines: onOpenRoutines)
+                    BotChatEntryView(
+                        entry: entry,
+                        bot: bot,
+                        onOpenURL: onOpenURL,
+                        onOpenFile: onOpenFile,
+                        onOpenRoutines: onOpenRoutines,
+                        onArtifactPrompt: onArtifactPrompt
+                    )
                         .arriving(entry, after: openedAt)
                         .id(entry.id)
                         .background(BotChatHistoryMarker(anchor: historyAnchor))
@@ -407,6 +420,7 @@ private struct BotChatEntryView: View {
     var onOpenURL: (URL) -> Void
     var onOpenFile: (FileReference) -> Void
     var onOpenRoutines: () -> Void
+    var onArtifactPrompt: (String) -> Void
 
     @Environment(BotStore.self) private var bots
 
@@ -459,6 +473,19 @@ private struct BotChatEntryView: View {
                 PermissionCard(event: event, permission: permission, resolution: answer)
                     .padding(.vertical, 4)
             }
+        case let .presented(presentation):
+            if let surface = presentation.surface {
+                PresentedSurfaceView(
+                    surface: surface,
+                    onOpenFileReference: onOpenFile,
+                    onOpenWebURL: onOpenURL,
+                    onArtifactPrompt: onArtifactPrompt
+                )
+                .padding(.vertical, 4)
+            }
+        case let .app(deliverable):
+            AppDeliverableCard(deliverable: deliverable)
+                .padding(.vertical, 4)
         }
     }
 }

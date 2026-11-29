@@ -9,6 +9,8 @@ struct DocumentReaderView: View {
     var reference: FileReference
     var onOpenFile: (FileReference) -> Void
     var onOpenWebURL: (URL) -> Void
+    /// Opens the app a document was saved as.
+    var onOpenApp: (String) -> Void = { _ in }
 
     @State private var showsSource = false
     @State private var reloadVersion = 0
@@ -29,6 +31,14 @@ struct DocumentReaderView: View {
 
     private var isOffice: Bool {
         DocumentFileResolver.isSpreadsheet(reference.path) || DocumentFileResolver.isWord(reference.path)
+    }
+
+    /// A Markdown document read in full, as an app to save it as.
+    private var appBundle: AppBundleInput? {
+        guard isMarkdown, let file, file.binary != true, file.truncated != true,
+              let content = file.content, !content.trimmed.isEmpty
+        else { return nil }
+        return .document(markdown: content, path: file.path, sourceThreadID: sessionID)
     }
 
     /// PDFs, spreadsheets and Word documents read their own untruncated bytes.
@@ -120,6 +130,7 @@ struct DocumentReaderView: View {
                 .accessibilityLabel("Document actions")
             }
         }
+        .savesAsApp(appBundle, onOpen: onOpenApp)
         .task(id: reference) {
             showsSource = reference.line != nil
             guard !readsOwnBytes else { return }

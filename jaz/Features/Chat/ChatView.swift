@@ -148,6 +148,7 @@ struct ChatView: View {
                 )
             }
             .environment(\.openPluginView, OpenPluginViewAction(sessionID: sessionID) { contentDestination = .view($0) })
+            .environment(\.openPublishedApp, OpenPublishedAppAction(sessionID: sessionID) { contentDestination = .app($0) })
             .safeAreaBar(edge: .top, spacing: 0) {
                 if findOpen {
                     findBar
@@ -1132,7 +1133,7 @@ struct ChatView: View {
                 onArtifactPrompt: sendArtifactPrompt
             )
             .modifier(FindMatchHighlight(state: findState))
-        case .event, .tools, .compaction:
+        case .event, .tools, .app, .compaction:
             EventRow(
                 item: item,
                 timeline: timeline,

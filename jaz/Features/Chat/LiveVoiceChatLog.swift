@@ -26,7 +26,7 @@ struct LiveVoiceChatLine: Identifiable, Equatable {
                 LiveVoiceChatLine(id: entry.id, isUser: true, text: text)
             case let .bot(_, _, text):
                 LiveVoiceChatLine(id: entry.id, isUser: false, text: text)
-            case .activity, .question:
+            case .activity, .question, .presented, .app:
                 nil
             }
         }

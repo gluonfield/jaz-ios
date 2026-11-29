@@ -501,7 +501,7 @@ private struct FeedPreviewTimelineItem: View {
                 onOpenWebURL: { _ in onOpenThread() },
                 onArtifactPrompt: onArtifactPrompt
             )
-        case .event, .tools, .compaction:
+        case .event, .tools, .app, .compaction:
             EventRow(
                 item: item,
                 timeline: timeline,

@@ -47,6 +47,44 @@ struct PublishedAppsAPI {
         return response.apps
     }
 
+    /// The person's apps saved from one thread. An older server answers
+    /// with all of them, so the thread is checked here too.
+    func list(savedFrom threadID: String) async throws -> [PublishedApp] {
+        let response: PublishedAppList = try await client.get(Self.queryPath("/v1/apps", queryItems: [
+            URLQueryItem(name: "scope", value: "mine"),
+            URLQueryItem(name: "source_thread_id", value: threadID)
+        ]))
+        return response.apps.filter { $0.sourceThreadID == threadID && $0.status != "deleting" }
+    }
+
+    /// Saves an artifact or a document as a private app in one request.
+    func save(_ bundle: AppBundleInput) async throws -> PublishedApp {
+        let response: PublishedAppResponse = try await client.post("/v1/apps", body: bundle)
+        return response.app
+    }
+
+    /// Saves a staged draft the person approved, as a private app or as the
+    /// next version of its target, which keeps the sharing it already has.
+    func save(draft: PendingAppDraft) async throws -> PublishedApp {
+        struct Request: Encodable {
+            var draftID: String
+            var bundleSHA256: String
+
+            enum CodingKeys: String, CodingKey {
+                case draftID = "draft_id"
+                case bundleSHA256 = "bundle_sha256"
+            }
+        }
+
+        let body = Request(draftID: draft.draftID, bundleSHA256: draft.bundleSHA256)
+        let response: PublishedAppResponse = if let target = draft.targetAppID {
+            try await client.put(Self.path(target), body: body)
+        } else {
+            try await client.post("/v1/apps", body: body)
+        }
+        return response.app
+    }
+
     func app(id: String) async throws -> PublishedApp {
         let response: PublishedAppResponse = try await client.get(Self.path(id))
         return response.app

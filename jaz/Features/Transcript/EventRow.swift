@@ -36,6 +36,10 @@ struct EventRow: View {
                 findHighlight: findHighlight,
                 onOpenWebURL: onOpenWebURL
             )
+        case let .app(call, _, _):
+            if let deliverable = AppTool.deliverable(for: call) {
+                AppDeliverableCard(deliverable: deliverable, findHighlight: findHighlight)
+            }
         case let .compaction(compaction, _, _):
             ContextCompactionDivider(compaction: compaction, active: active)
         case .message:
@@ -70,21 +74,13 @@ struct EventRow: View {
                 onOpenWebURL: onOpenWebURL
             )
         } else if event.type == "artifact", let surface = event.presentation?.surface {
-            switch surface {
-            case let .artifact(artifact):
-                ArtifactCard(
-                    artifact: artifact,
-                    onOpenURL: onOpenWebURL,
-                    onSendPrompt: onArtifactPrompt,
-                    findHighlight: findHighlight
-                )
-            case let .view(view):
-                PresentedViewRow(view: view)
-            case .canvas:
-                PresentedPanelRow(title: "Canvas", hint: "Opens on desktop")
-            case let .map(map):
-                PlaceMapView(map: map, findHighlight: findHighlight)
-            }
+            PresentedSurfaceView(
+                surface: surface,
+                onOpenFileReference: onOpenFileReference,
+                onOpenWebURL: onOpenWebURL,
+                onArtifactPrompt: onArtifactPrompt,
+                findHighlight: findHighlight
+            )
         } else if event.type == "acp_thought", let thought = event.acp?.thought {
             // An event's ACP state is the job's state when it was recorded, so
             // every thought of a running turn reads "running". As on desktop,
@@ -166,6 +162,36 @@ struct OpenPluginViewAction: Equatable {
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.sessionID == rhs.sessionID
+    }
+}
+
+/// What Jaz showed in a thread or a bot's chat, as desktop's
+/// `PresentedContent`: an artifact or a map inline, a plugin's view or the
+/// canvas by name.
+struct PresentedSurfaceView: View {
+    var surface: PresentationEvent.Surface
+    var onOpenFileReference: (FileReference) -> Void = { _ in }
+    var onOpenWebURL: (URL) -> Void = { _ in }
+    var onArtifactPrompt: (String) -> Void = { _ in }
+    var findHighlight: TextFindHighlight?
+
+    var body: some View {
+        switch surface {
+        case let .artifact(artifact):
+            ArtifactCard(
+                artifact: artifact,
+                onOpenFileReference: onOpenFileReference,
+                onOpenURL: onOpenWebURL,
+                onSendPrompt: onArtifactPrompt,
+                findHighlight: findHighlight
+            )
+        case let .view(view):
+            PresentedViewRow(view: view)
+        case .canvas:
+            PresentedPanelRow(title: "Canvas", hint: "Opens on desktop")
+        case let .map(map):
+            PlaceMapView(map: map, findHighlight: findHighlight)
+        }
     }
 }
 

@@ -75,7 +75,7 @@ nonisolated enum TranscriptRhythm {
         switch item {
         case .tools:
             return true
-        case .message, .compaction:
+        case .message, .app, .compaction:
             return false
         case let .event(event, _):
             if event.type == "acp_thought" {

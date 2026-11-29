@@ -10,6 +10,7 @@ struct BotChatView: View {
     @Environment(SessionStore.self) private var sessionStore
     @Environment(StreamCoordinator.self) private var streams
     @Environment(NavigationStore.self) private var navigation
+    @Environment(AppLibraryStore.self) private var library: AppLibraryStore?
     @Environment(BotDictationStore.self) private var dictation: BotDictationStore?
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
@@ -77,6 +78,8 @@ struct BotChatView: View {
                 }
             }
         }
+        .environment(\.openPluginView, OpenPluginViewAction(sessionID: botID) { contentDestination = .view($0) })
+        .environment(\.openPublishedApp, OpenPublishedAppAction(sessionID: botID) { contentDestination = .app($0) })
         .sheet(item: $contentDestination) { destination in
             ThreadContentSheet(sessionID: botID, destination: destination)
                 .presentationDetents([.large])
@@ -106,6 +109,12 @@ struct BotChatView: View {
         .task(id: scenePhase == .active ? botID : nil) {
             guard scenePhase == .active, bot?.isGroup != true else { return }
             await bots.loadSideChats(of: botID)
+        }
+        // The apps a bot published stay in its chat after their calls have
+        // left its history, so they are read with it and after time away.
+        .task(id: scenePhase == .active ? botID : nil) {
+            guard scenePhase == .active else { return }
+            await library?.loadApps(savedFrom: botID)
         }
         .task(id: bot?.isGroup) {
             // A group runs no turns itself; who is working comes from the list.
@@ -150,6 +159,7 @@ struct BotChatView: View {
                             onOpenFile: { contentDestination = .file($0) },
                             onOpenRoutines: { openDetails() },
                             onStarter: { send(bot, text: $0, attachments: []) },
+                            onArtifactPrompt: { send(bot, text: $0, attachments: []) },
                             loadsHistoryOnScroll: !scrollPolicy.isFollowing,
                             onBrowseHistory: { scrollPolicy.stopFollowing() },
                             onHistoryWindowChange: { historyWindow = $0 },

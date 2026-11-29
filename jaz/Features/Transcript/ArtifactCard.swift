@@ -130,6 +130,7 @@ struct ArtifactCard: View {
             ArtifactPreviewSheet(
                 artifact: artifact,
                 initialTab: shouldOpenSource ? .source : .preview,
+                canSave: !pending && !shouldOpenSource,
                 onOpenLink: openLink,
                 onSendPrompt: onSendPrompt,
                 findHighlight: findHighlight
@@ -201,23 +202,29 @@ private enum ArtifactPreviewTab: String, CaseIterable, Identifiable {
 private struct ArtifactPreviewSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(ToastStore.self) private var toastStore
+    @Environment(\.transcriptSessionID) private var sessionID
 
     var artifact: ArtifactEvent
+    /// An artifact that drew is one worth keeping as an app.
+    var canSave: Bool
     var onOpenLink: (String) -> Bool
     var onSendPrompt: (String) -> Void
     var findHighlight: TextFindHighlight?
 
     @State private var tab: ArtifactPreviewTab
     @State private var error: String?
+    @State private var openedApp: String?
 
     init(
         artifact: ArtifactEvent,
         initialTab: ArtifactPreviewTab = .preview,
+        canSave: Bool = false,
         onOpenLink: @escaping (String) -> Bool = { _ in false },
         onSendPrompt: @escaping (String) -> Void = { _ in },
         findHighlight: TextFindHighlight? = nil
     ) {
         self.artifact = artifact
+        self.canSave = canSave
         self.onOpenLink = onOpenLink
         self.onSendPrompt = onSendPrompt
         self.findHighlight = findHighlight
@@ -304,6 +311,10 @@ private struct ArtifactPreviewSheet: View {
                         .font(JazFont.ui(14, weight: .semibold))
                         .frame(minHeight: 40)
                 }
+            }
+            .savesAsApp(canSave ? .artifact(artifact, sourceThreadID: sessionID) : nil) { openedApp = $0 }
+            .navigationDestination(item: $openedApp) { appID in
+                PublishedAppView(appID: appID)
             }
             .onChange(of: renderable) { _, next in
                 if !next { tab = .source }

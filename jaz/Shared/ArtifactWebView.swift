@@ -267,10 +267,16 @@ struct ArtifactWebView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-            self.error = error.localizedDescription
+            report(error)
         }
 
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            report(error)
+        }
+
+        /// A load a newer one replaced did not fail.
+        private func report(_ error: Error) {
+            guard (error as? URLError)?.code != .cancelled else { return }
             self.error = error.localizedDescription
         }
     }

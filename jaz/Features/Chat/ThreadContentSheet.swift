@@ -6,6 +6,8 @@ enum ThreadContentDestination: Hashable, Identifiable {
     case file(FileReference)
     case preview(URL?)
     case view(PluginView)
+    /// A published app, by its id.
+    case app(String)
 
     var id: Self { self }
 }
@@ -45,7 +47,8 @@ struct ThreadContentSheet: View {
                     sessionID: sessionID,
                     reference: reference,
                     onOpenFile: openFile,
-                    onOpenWebURL: openWebURL
+                    onOpenWebURL: openWebURL,
+                    onOpenApp: { path.append(.app($0)) }
                 )
             case let .preview(url):
                 ThreadWebPreviewView(sessionID: sessionID, initialURL: url)
@@ -59,6 +62,8 @@ struct ThreadContentSheet: View {
                     onOpenView: openView,
                     onSendPrompt: onSendPrompt
                 )
+            case let .app(appID):
+                PublishedAppView(appID: appID)
             }
         }
         .navigationBarTitleDisplayMode(.inline)

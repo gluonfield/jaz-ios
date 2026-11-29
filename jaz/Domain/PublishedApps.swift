@@ -30,6 +30,10 @@ nonisolated struct PublishedApp: Decodable, Identifiable, Hashable, Sendable {
     var canEdit: Bool?
     var capabilities: [String]?
     var allowedTools: [String]?
+    /// The thread the app was saved from.
+    var sourceThreadID: String?
+    var status: String?
+    var createdAt: String?
     var updatedAt: String?
 
     /// An app saved before kinds existed is one that runs.
@@ -68,6 +72,9 @@ nonisolated struct PublishedApp: Decodable, Identifiable, Hashable, Sendable {
         case canEdit = "can_edit"
         case capabilities
         case allowedTools = "allowed_tools"
+        case sourceThreadID = "source_thread_id"
+        case status
+        case createdAt = "created_at"
         case updatedAt = "updated_at"
     }
 }

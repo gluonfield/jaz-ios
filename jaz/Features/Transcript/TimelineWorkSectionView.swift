@@ -61,7 +61,7 @@ struct WorkSectionView: View {
                                 )
                                 .modifier(FindMatchHighlight(state: findState(for: item.id)))
                                 .id(item.id)
-                            case .event, .tools, .compaction:
+                            case .event, .tools, .app, .compaction:
                                 EventRow(
                                     item: item,
                                     timeline: timeline,

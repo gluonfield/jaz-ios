@@ -39,11 +39,14 @@ enum ToolRendering {
     enum DisplayGroup<Element>: Identifiable {
         case run(id: String, items: [Element])
         case artifact(id: String, item: Element)
+        /// An app `publish_app` saved or holds for approval.
+        case app(id: String, item: Element)
 
         var id: String {
             switch self {
             case let .run(id, _): "run:\(id)"
             case let .artifact(id, _): "artifact:\(id)"
+            case let .app(id, _): "app:\(id)"
             }
         }
     }
@@ -140,7 +143,8 @@ enum ToolRendering {
     static func displayGroups<Element>(
         _ items: [Element],
         id: (Element) -> String,
-        toolName: (Element) -> String?
+        toolName: (Element) -> String?,
+        isApp: (Element) -> Bool = { _ in false }
     ) -> [DisplayGroup<Element>] {
         var groups: [DisplayGroup<Element>] = []
         var run: [Element] = []
@@ -155,6 +159,9 @@ enum ToolRendering {
             if isArtifactToolName(toolName(item)) {
                 flushRun()
                 groups.append(.artifact(id: id(item), item: item))
+            } else if isApp(item) {
+                flushRun()
+                groups.append(.app(id: id(item), item: item))
             } else {
                 run.append(item)
             }
@@ -326,7 +333,7 @@ enum ToolRendering {
         return .tool
     }
 
-    static func isRunningToolStatus(_ status: String?) -> Bool {
+    nonisolated static func isRunningToolStatus(_ status: String?) -> Bool {
         ["pending", "in_progress", "in-progress", "running"].contains(normalized(status))
     }
 
@@ -454,7 +461,7 @@ enum ToolRendering {
         (name ?? "").lowercased().filter { !$0.isWhitespace && $0 != "_" && $0 != "-" }
     }
 
-    private static func normalized(_ value: String?) -> String {
+    nonisolated private static func normalized(_ value: String?) -> String {
         (value ?? "").trimmed.lowercased()
     }
 

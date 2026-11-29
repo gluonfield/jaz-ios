@@ -628,12 +628,16 @@ struct PresentationEvent: Codable, Hashable, Sendable {
     }
 
     var kind: String
+    /// Jaz accepted it for the person's chat. A bot's chat shows only these;
+    /// what a bot showed while answering another bot stays out.
+    var presented: Bool?
     var artifact: ArtifactEvent?
     var view: PluginView?
     var map: PlaceMap?
 
     enum CodingKeys: String, CodingKey {
         case kind
+        case presented
         case artifact
         case view
         case map
@@ -658,6 +662,7 @@ extension PresentationEvent {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        presented = try? container.decodeIfPresent(Bool.self, forKey: .presented)
         if let kind = try container.decodeIfPresent(String.self, forKey: .kind) {
             // Only the kind's own payload is read, and one this build cannot
             // read leaves the presentation without a surface. A kind from a

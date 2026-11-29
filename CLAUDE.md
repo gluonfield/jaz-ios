@@ -44,6 +44,11 @@ This is the iOS client for jaz (sibling backend + Electron frontend live at `../
   viewer (`PublishedAppView`): a page runs in `ArtifactWebView` with
   `AppBridgeHost` answering its `window.jaz`, a document reads natively, and a
   board opens `Boards/BoardDetailView`. `AppLibraryStore` holds all three.
+  `Transcript/AppDeliverableCard` is the card `publish_app` leaves in a thread
+  and in a bot's chat (Show App, or the approval a held draft waits for;
+  `Domain/AppDeliverable` reads the call as desktop's `appTool.ts` does), and
+  `Apps/Library/SaveAsApp` adds Save as app to the artifact sheet and the
+  Markdown reader.
   `Chat` draws spreadsheets and
   Word documents with desktop's views through `document-viewer.html`;
   regenerate it with `bun jaz/Features/Chat/Web/build.mjs` after desktop

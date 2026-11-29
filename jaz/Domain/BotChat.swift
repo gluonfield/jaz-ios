@@ -82,6 +82,10 @@ struct BotChatEntry: Identifiable, Hashable, Sendable {
         case bot(botID: String?, name: String, text: String)
         case activity(BotChatActivity)
         case question(event: SessionEvent, answer: ACPPermission?)
+        /// An artifact, a map or a view Jaz showed in the chat.
+        case presented(PresentationEvent)
+        /// An app the bot published, or holds for the person's approval.
+        case app(AppDeliverable)
     }
 
     var id: String
@@ -158,8 +162,9 @@ struct BotChatLog: Hashable, Sendable {
 }
 
 // A bot's chat, projected from its thread like the desktop `botChat`:
-// typed and spoken turns, messages sent with send_message, answered questions,
-// and activity rows. Narration, reasoning and tool calls stay private.
+// typed and spoken turns, messages sent with send_message, what Jaz showed
+// there, answered questions, and activity rows. Narration, reasoning and tool
+// calls stay private, except the apps the bot published.
 enum BotChatBuilder {
     /// A time mark returns after half an hour without messages.
     static let pause: TimeInterval = 30 * 60
@@ -222,12 +227,18 @@ enum BotChatBuilder {
     /// copy then takes over that entry, so the message neither moves nor
     /// shows twice. `sentIdentities` names the send each stored message
     /// came from, so the entry stays the same row after the send is over.
+    /// `apps` are the apps saved from this chat, as the server lists them:
+    /// a local server keeps a bot's tool calls out of its chat's history, so
+    /// they are what shows a published app once its call has scrolled away.
+    /// `savedDrafts` names the app each approved draft became.
     static func build(
         messages: [ChatMessage],
         events: [SessionEvent],
         sends: [LiveTurn] = [],
         sentIdentities: [Int: UUID] = [:],
         pending: [PendingGroupPost] = [],
+        apps: [PublishedApp] = [],
+        savedDrafts: [String: String] = [:],
         hello: BotChatEntry? = nil,
         botName: String = ""
     ) -> BotChatLog {
@@ -263,6 +274,16 @@ enum BotChatBuilder {
         for entry in sent where !takenOver.values.contains(entry.id) {
             items.append((entry.date, items.count, .entry(entry)))
         }
+        // An app whose call the chat still holds shows where it was published.
+        let published = Set(events.flatMap { appDeliverables($0) }.compactMap { _, app -> String? in
+            if case let .pending(draft) = app { return savedDrafts[draft.draftID] }
+            return app.savedAppID
+        })
+        for app in apps where !published.contains(app.id) {
+            let date = ISODate.parse(app.createdAt ?? app.updatedAt ?? "")
+            let entry = BotChatEntry(id: "app:\(app.id)", date: date, content: .app(AppDeliverable(app: app)))
+            items.append((date, items.count, .entry(entry)))
+        }
         items.sort { lhs, rhs in
             let left = lhs.date ?? .distantPast
             let right = rhs.date ?? .distantPast
@@ -272,6 +293,7 @@ enum BotChatBuilder {
 
         var entries: [BotChatEntry] = hello.map { [$0] } ?? []
         var questionIndexes: [String: Int] = [:]
+        var appIndexes: [String: Int] = [:]
         var answers: [String: ACPPermission] = [:]
         var turnActivity: BotActivityEvent?
 
@@ -322,6 +344,10 @@ enum BotChatBuilder {
                     if let shown {
                         entries.append(BotChatEntry(id: key, date: date, content: .activity(shown)))
                     }
+                } else if event.type == "artifact" {
+                    if let presentation = event.presentation, presentation.presented == true, presentation.surface != nil {
+                        entries.append(BotChatEntry(id: key, date: date, content: .presented(presentation)))
+                    }
                 } else if event.type == "permission_request",
                           let permission = event.permission,
                           SessionEventLogic.hasPermissionSurface(permission) {
@@ -342,6 +368,16 @@ enum BotChatBuilder {
                     entries.append(BotChatEntry(id: key, date: date, content: .activity(.createdRoutine(created.loopName))))
                 } else if event.type == "agent_switch" {
                     entries.append(BotChatEntry(id: key, date: date, content: .activity(.switchedAgent(event.content ?? ""))))
+                } else {
+                    // A call reported again updates its card where it stands.
+                    for (callID, app) in appDeliverables(event) {
+                        if let index = appIndexes[callID] {
+                            entries[index].content = .app(app)
+                        } else {
+                            appIndexes[callID] = entries.count
+                            entries.append(BotChatEntry(id: "app:\(callID)", date: date, content: .app(app)))
+                        }
+                    }
                 }
             case let .entry(entry):
                 entries.append(entry)
@@ -364,6 +400,18 @@ enum BotChatBuilder {
         default: nil
         }
         return BotChatLog(entries: entries, doing: doing, waiting: waiting)
+    }
+
+    /// The apps the bot's own run published in an event, by the call that
+    /// made each. A side chat's apps belong to its own thread.
+    private static func appDeliverables(_ event: SessionEvent) -> [(callID: String, app: AppDeliverable)] {
+        guard event.type == "acp_tool" || event.type == "acp",
+              let acp = event.acp,
+              acp.id == event.sessionID
+        else { return [] }
+        return (acp.toolCalls ?? []).compactMap { call in
+            AppTool.deliverable(for: call).map { (call.id, $0) }
+        }
     }
 
     /// The messages on their way, as entries. A send is dated when it was

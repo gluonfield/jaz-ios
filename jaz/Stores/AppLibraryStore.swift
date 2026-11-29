@@ -31,6 +31,10 @@ final class AppLibraryStore {
         var boardLoads: [String: Task<BoardView, Error>] = [:]
         var contents: [AppContentSource: ContentState] = [:]
         var runningLoopIDs: Set<String> = []
+        /// The apps saved from each thread whose chat asked for them.
+        var threadApps: [String: [PublishedApp]] = [:]
+        /// The app each approved draft became, by the draft's id.
+        var savedDrafts: [String: PublishedApp] = [:]
 
         init(repository: any AppLibraryRepository) {
             self.repository = repository
@@ -83,6 +87,14 @@ final class AppLibraryStore {
     var boards: [String: BoardView] { currentLibrary?.boards ?? [:] }
     var contents: [AppContentSource: ContentState] { currentLibrary?.contents ?? [:] }
     var runningLoopIDs: Set<String> { currentLibrary?.runningLoopIDs ?? [] }
+    /// The app each approved draft became, by the draft's id.
+    var savedDrafts: [String: PublishedApp] { currentLibrary?.savedDrafts ?? [:] }
+
+    /// Whether the person can save an app here: the server has a library, or
+    /// may have one, and they are not a viewer.
+    var canSaveApps: Bool {
+        connection.appLibraryRepository != nil && connection.declaresAppLibrary != false && connection.canWriteWorkspace
+    }
 
     /// Whether the connected server has a library to show. Cloud says so
     /// itself; a local server is known by having answered.
@@ -165,6 +177,52 @@ final class AppLibraryStore {
         library.upsert(created)
         library.listLoad?.created.append(created)
         return created
+    }
+
+    /// The apps saved from a thread, once its chat has read them.
+    func apps(savedFrom threadID: String) -> [PublishedApp] {
+        currentLibrary?.threadApps[threadID] ?? []
+    }
+
+    /// Reads the apps saved from a thread. A chat shows what it already has
+    /// when the read fails, so a failure is not reported.
+    func loadApps(savedFrom threadID: String) async {
+        guard let repo = connection.appLibraryRepository, connection.declaresAppLibrary != false else { return }
+        let library = library(for: repo)
+        guard let found = try? await repo.publishedApps.list(savedFrom: threadID), currentLibrary === library else { return }
+        library.threadApps[threadID] = found
+    }
+
+    /// Saves an artifact or a document to the person's Apps in one step.
+    @discardableResult
+    func saveApp(_ bundle: AppBundleInput) async throws -> PublishedApp {
+        let saved = try await save { try await $0.publishedApps.save(bundle) }
+        if let threadID = bundle.sourceThreadID, let library = currentLibrary {
+            library.threadApps[threadID, default: []].append(saved)
+        }
+        return saved
+    }
+
+    /// Saves a draft `publish_app` staged, which is the person's approval of
+    /// what it asks for.
+    @discardableResult
+    func saveDraft(_ draft: PendingAppDraft) async throws -> PublishedApp {
+        let saved = try await save { try await $0.publishedApps.save(draft: draft) }
+        currentLibrary?.savedDrafts[draft.draftID] = saved
+        return saved
+    }
+
+    private func save(_ request: (any AppLibraryRepository) async throws -> PublishedApp) async throws -> PublishedApp {
+        guard connection.canWriteWorkspace else {
+            throw ConnectionStore.viewerReadOnlyError
+        }
+        guard let repo = connection.appLibraryRepository else { throw APIError.missingRepository }
+        let library = library(for: repo)
+        let saved = try await request(repo)
+        guard currentLibrary === library else { throw CancellationError() }
+        library.upsert(saved)
+        library.listLoad?.created.append(saved)
+        return saved
     }
 
     func isLoadingBoard(id: String) -> Bool {
