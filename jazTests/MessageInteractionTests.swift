@@ -185,8 +185,8 @@ final class MessageInteractionTests: XCTestCase {
         let target = MessageInteractionTarget(address: address, role: .assistant, text: "Check the link")
         var mutation: Task<Void, Error>?
         let context = MessageInteractionContext(
-            threadID: "thread", state: MessageInteractionState(), canReply: true,
-            canReact: true, reactionStore: sessions.messageReactions
+            threadID: "thread", state: MessageInteractionState(), scope: .botChat,
+            supportsReplies: true, supportsReactions: true, reactionStore: sessions.messageReactions
         ) { id, emoji, action, snapshot in
             mutation = Task {
                 try await sessions.messageReactions.set(
@@ -381,8 +381,8 @@ final class MessageInteractionTests: XCTestCase {
 
     func testPressingAndHoldingAMessageOpensTheSystemMenuOnlyWhereItHasActions() async throws {
         let context = MessageInteractionContext(
-            threadID: "thread", state: MessageInteractionState(), canReply: true,
-            canReact: true, reactionStore: MessageReactionStore()
+            threadID: "thread", state: MessageInteractionState(), scope: .botChat,
+            supportsReplies: true, supportsReactions: true, reactionStore: MessageReactionStore()
         ) { _, _, _, _ in }
         let root = VStack(alignment: .leading, spacing: 0) {
             Text("Check the link")
@@ -431,6 +431,156 @@ final class MessageInteractionTests: XCTestCase {
         view.selectedRange = range
         let start = try XCTUnwrap(view.selectedTextRange)
         XCTAssertEqual(view.text(in: start), "with emoji 🧑🏽‍🔧")
+    }
+
+    func testRegularThreadOffersCopyAndSelectionWithoutRepliesOrReactions() async throws {
+        try await verifyChatMenu(botKind: nil)
+    }
+
+    func testOneToOneBotChatOffersReactionsAndOpensTheReplyBar() async throws {
+        try await verifyChatMenu(botKind: "bot")
+    }
+
+    func testGroupChatOffersReactionsAndSendsTheSelectedReplyQuote() async throws {
+        try await verifyChatMenu(botKind: "group")
+    }
+
+    private func verifyChatMenu(botKind: String?) async throws {
+        let text = "Check with @Planner"
+        let reactions = #""reactions":[{"emoji":"👍","count":2,"reacted_by_me":false}]"#
+        let legacyQuote = botKind == nil ? #","blocks":[{"type":"reply","id":"m2","role":"assistant","text":"Older quote"}]"# : ""
+        let savedMessage = #"{"seq":3,"role":"user","content":"\#(text)","created_at":"\#(at)",\#(reactions)\#(legacyQuote)}"#
+        let roomMessage = #"{"seq":3,"session_id":"thread","type":"room_message","at":"\#(at)","room_message":{"speaker":"user","name":"You","text":"Check with [@Planner](bot:planner)"},\#(reactions)}"#
+        let isGroup = botKind == "group"
+        let messageID = isGroup ? "ethread:3" : "3"
+        let bot = botKind.map { kind in
+            Bot(id: "thread", kind: kind, name: "Inspection", avatar: BotAvatar(shape: .blob, color: .teal),
+                unread: false, status: "idle", updatedAt: at)
+        }
+        var reactionCount = 0
+        var groupPost: String?
+        let connection = try await connect(cloud: false, reactions: true) { request in
+            switch (request.httpMethod, request.url?.path) {
+            case ("GET", "/v1/bots"):
+                return self.json(String(decoding: try JSONEncoder().encode(["bots": [bot].compactMap { $0 }]), as: UTF8.self))
+            case ("GET", "/v1/sessions/thread/messages"):
+                return self.json(self.history(
+                    bot: bot != nil, messages: isGroup ? [] : [savedMessage], events: isGroup ? [roomMessage] : []
+                ))
+            case ("POST", "/v1/threads/thread/messages/\(messageID)/reactions"):
+                reactionCount += 1
+                return self.json(#"{"message_id":"\#(messageID)","reactions":[{"emoji":"👍","count":3,"reacted_by_me":true}]}"#)
+            case ("POST", "/v1/bots/thread/messages"):
+                let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: request.bodyData()) as? [String: Any])
+                groupPost = payload["text"] as? String
+                return self.json("{}")
+            default:
+                return self.json("{}")
+            }
+        }
+        defer { connection.signOut() }
+        let toasts = ToastStore()
+        let sessions = SessionStore(connection: connection, cache: InMemoryThreadCache())
+        let streams = StreamCoordinator(connection: connection, sessionStore: sessions, toastStore: toasts)
+        let bots = BotStore(connection: connection, sessions: sessions, toasts: toasts)
+        let preferences = AppPreferences(defaults: defaults)
+        preferences.setDraft(ComposerDraft(text: "Ready to test", tokens: [:]), for: "thread")
+        defer { streams.clear() }
+        if bot != nil { await bots.refresh() }
+
+        let root = NavigationStack {
+            if bot == nil {
+                ChatView(sessionID: "thread")
+            } else {
+                BotChatView(botID: "thread")
+            }
+        }
+        .environment(connection)
+        .environment(sessions)
+        .environment(sessions.uploads)
+        .environment(streams)
+        .environment(bots)
+        .environment(toasts)
+        .environment(preferences)
+        .environment(NavigationStore(defaults: defaults))
+        .environment(WorkspaceFileStore(connection: connection))
+        .environment(SkillCatalogStore(connection: connection))
+        .environment(ThreadContextStore(connection: connection))
+        let (window, host) = try showInWindow(root, size: CGSize(width: 402, height: 874))
+        defer {
+            window.isHidden = true
+            AccessibilityAutomation.restore()
+        }
+        let ready = await layoutSettles(host.view) {
+            host.view.descendants(of: UITextView.self).contains { $0.text == text && $0.bounds.width > 0 }
+        }
+        XCTAssertTrue(ready)
+        let message = try XCTUnwrap(host.view.descendants(of: UITextView.self).first { $0.text == text })
+        let actions = try nativeMessageActions(at: message)
+        let titles = Set(actions.map(\.title))
+        XCTAssertTrue(titles.isSuperset(of: ["Copy", "Select Text"]))
+        if bot == nil {
+            XCTAssertEqual(titles, ["Copy", "Select Text"])
+            let hasPill = await window.activate("👍, 2 reactions", within: .milliseconds(250))
+            let hasReplyBar = await window.activate("Cancel reply", within: .milliseconds(250))
+            XCTAssertFalse(hasPill)
+            XCTAssertFalse(hasReplyBar)
+            XCTAssertFalse(try recognizedText(in: window).contains("Older quote"))
+            XCTAssertEqual(reactionCount, 0)
+            return
+        }
+
+        XCTAssertTrue(titles.isSuperset(of: ["❤️", "👍", "👎", "‼️", "😂", "✅", "Reply"]))
+        let hasPill = await window.activate("👍, 2 reactions")
+        XCTAssertTrue(hasPill)
+        let reacted = await settles { reactionCount == 1 }
+        XCTAssertTrue(reacted)
+        let reply = try XCTUnwrap(actions.first { $0.title == "Reply" } as? UIAction)
+        let button = UIButton(primaryAction: reply)
+        button.sendActions(for: .primaryActionTriggered)
+        let canCancel = await window.activate("Cancel reply")
+        XCTAssertTrue(canCancel)
+        if isGroup {
+            button.sendActions(for: .primaryActionTriggered)
+            let sent = await window.activate("Send message")
+            XCTAssertTrue(sent)
+            let delivered = await settles { groupPost != nil }
+            XCTAssertTrue(delivered)
+            XCTAssertEqual(groupPost, "> Check with &#64;Planner\n\nReady to test")
+        }
+    }
+
+    private func nativeMessageActions(at view: UIView) throws -> [UIMenuElement] {
+        let parent = try XCTUnwrap(view.superview)
+        for ancestor in sequence(first: parent, next: \.superview) {
+            for interaction in ancestor.interactions.compactMap({ $0 as? UIContextMenuInteraction }) {
+                let center = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
+                let point = view.convert(center, to: ancestor)
+                guard let configuration = interaction.delegate?.contextMenuInteraction(interaction, configurationForMenuAtLocation: point) else {
+                    continue
+                }
+                // UIKit exposes the configuration but has no public getter for
+                // the block the system uses to populate its menu.
+                guard configuration.responds(to: NSSelectorFromString("actionProvider")) else {
+                    XCTFail("UIKit's context menu action provider is unavailable")
+                    return []
+                }
+                let block = try XCTUnwrap(configuration.value(forKey: "actionProvider"))
+                typealias Provider = @convention(block) ([UIMenuElement]) -> UIMenu?
+                let provider = unsafeBitCast(block as AnyObject, to: Provider.self)
+                let menu = try XCTUnwrap(provider([]))
+                return leafActions(in: menu)
+            }
+        }
+        XCTFail("The message did not expose a native context menu")
+        return []
+    }
+
+    private func leafActions(in menu: UIMenu) -> [UIMenuElement] {
+        menu.children.flatMap { child in
+            if let submenu = child as? UIMenu { return leafActions(in: submenu) }
+            return [child]
+        }
     }
 
     /// The server answers as a real one does: only discovery lists what it can

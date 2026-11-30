@@ -48,7 +48,7 @@ struct BotChatView: View {
         }
         .background(JazTheme.bg)
         .modifier(MessageInteractionHost(
-            threadID: botID, state: messageActions, allowsReplies: bot?.isGroup == false,
+            threadID: botID, state: messageActions, scope: .botChat,
             onNavigate: { scrollPolicy.stopFollowing() }
         ))
         .navigationTitle(bot?.name ?? "Bot")
@@ -236,7 +236,7 @@ struct BotChatView: View {
         let browsing = !scrollPolicy.isFollowing
         scrollPolicy.resumeFollowing()
         if bot.isGroup {
-            Task { await bots.postToGroup(bot.id, text: text, attachments: attachments) }
+            Task { await bots.postToGroup(bot.id, text: text, attachments: attachments, reply: reply) }
         } else {
             // A message to a running bot steers its turn.
             streams.sendMessage(sessionID: bot.id, text: text, planRequested: false, attachments: attachments, reply: reply)

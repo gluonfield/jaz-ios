@@ -126,7 +126,7 @@ struct ChatView: View {
         }
             .background(JazTheme.bg.ignoresSafeArea())
             .modifier(MessageInteractionHost(
-                threadID: sessionID, state: messageActions, allowsReplies: !isArchived,
+                threadID: sessionID, state: messageActions, scope: .regularThread,
                 onNavigate: { transcriptScrollPolicy.stopFollowing() }
             ))
             // No title at the top of the thread page — keep the nav bar chrome
@@ -258,7 +258,6 @@ struct ChatView: View {
     }
 
     private var composerDock: some View {
-        @Bindable var messageActions = messageActions
         let timeline = detail.flatMap { timelineEntryToDisplay(for: timelineRequest(for: $0)) }?.timeline
         let decision = timeline.flatMap { currentPlanDecision(in: $0) }
         let goal = isArchived ? nil : timeline?.activeGoal(recorded: detail?.session.goal)
@@ -345,10 +344,9 @@ struct ChatView: View {
                     running: runPolicy.running,
                     stopping: cancelling,
                     planAvailable: planAvailable,
-                    reply: $messageActions.draft,
-                    onSend: { sendComposerMessage($0, $1, $2, reply: $3) },
+                    onSend: { text, plan, attachments, _ in sendComposerMessage(text, plan, attachments) },
                     onSendNow: connection.supportsQueueControls && !steerDisabled
-                        ? { sendComposerMessage($0, $1, $2, now: true, reply: $3) } : nil,
+                        ? { text, plan, attachments, _ in sendComposerMessage(text, plan, attachments, now: true) } : nil,
                     textOnlySteer: connection.isCloud,
                     onVoice: voiceAvailable ? { voiceMode = true } : nil,
                     onCancel: {
@@ -394,7 +392,7 @@ struct ChatView: View {
 
     private func sendComposerMessage(
         _ text: String, _ planRequested: Bool, _ attachments: [AttachmentUpload],
-        now: Bool = false, reply: MessageReply? = nil
+        now: Bool = false
     ) {
         guard connection.canWriteWorkspace else { return }
         guard !isArchived else {
@@ -410,8 +408,7 @@ struct ChatView: View {
                 text: text,
                 planRequested: planRequested,
                 attachments: attachments,
-                now: now,
-                reply: reply
+                now: now
             )
         } else {
             queueError = nil
@@ -424,8 +421,7 @@ struct ChatView: View {
                 sessionID: sessionID,
                 text: text,
                 planRequested: planRequested,
-                attachments: attachments,
-                reply: reply
+                attachments: attachments
             )
             if browsing {
                 transcriptScrollPolicy.scrollToBottom(

@@ -287,13 +287,13 @@ final class BotStore {
 
     /// Posts to a group: uploads the files to the group thread, then hands
     /// the post to the room, which routes it to the members it mentions.
-    func postToGroup(_ groupID: String, text: String, attachments: [AttachmentUpload]) async {
+    func postToGroup(_ groupID: String, text: String, attachments: [AttachmentUpload], reply: MessageReply? = nil) async {
         guard connection.canWriteWorkspace else {
             toasts.show(ConnectionStore.viewerReadOnlyMessage, style: .danger)
             return
         }
         let post = PendingGroupPost(
-            text: text,
+            text: groupPostText(text, replyingTo: reply),
             attachments: attachments,
             sentAt: .now,
             afterSeq: sessions.details[groupID]?.resumeSeq ?? 0
@@ -304,6 +304,19 @@ final class BotStore {
         }
         pendingPosts[groupID, default: []].append(post)
         await deliver(post.id, to: groupID)
+    }
+
+    private func groupPostText(_ text: String, replyingTo reply: MessageReply?) -> String {
+        guard let reply else { return text }
+        // Group posts carry text and attachments. Escape quoted mentions and
+        // bot links so routing uses only mentions in the new message.
+        let excerpt = MentionCodec.decode(reply.text).map(\.text).joined()
+            .replacingOccurrences(of: "@", with: "&#64;")
+            .replacingOccurrences(of: "[", with: "&#91;")
+        let quote = excerpt.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+            .map { "> \($0)" }
+            .joined(separator: "\n")
+        return "\(quote)\n\n\(text)".trimmed
     }
 
     /// Posts again a post the room never took. It goes to the end of the

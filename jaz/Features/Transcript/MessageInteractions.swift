@@ -45,27 +45,35 @@ final class MessageInteractionState {
     }
 }
 
+enum MessageInteractionScope {
+    case regularThread
+    case botChat
+}
+
 struct MessageInteractionContext {
     var threadID: String
     var state: MessageInteractionState
-    var canReply: Bool
-    var canReact: Bool
+    var scope: MessageInteractionScope
+    var supportsReplies: Bool
+    var supportsReactions: Bool
     var reactionStore: MessageReactionStore
     /// Gives or takes back an emoji on the message with this ID, whose
     /// reactions were last seen as the list given.
     var setReaction: (String, String, MessageReactionAction, [MessageReaction]) -> Void
 
+    var canReply: Bool { scope == .botChat && supportsReplies }
+
     func canReact(to target: MessageInteractionTarget) -> Bool {
-        canReact && target.address.reactionID != nil
+        scope == .botChat && supportsReactions && target.address.reactionID != nil
     }
 
     func reactions(for target: MessageInteractionTarget) -> [MessageReaction] {
-        guard let id = target.address.reactionID else { return [] }
+        guard scope == .botChat, let id = target.address.reactionID else { return [] }
         return reactionStore.reactions(threadID: threadID, messageID: id, snapshot: target.address.reactions)
     }
 
     func toggle(_ target: MessageInteractionTarget, _ emoji: String) {
-        guard canReact, let id = target.address.reactionID else { return }
+        guard canReact(to: target), let id = target.address.reactionID else { return }
         let selected = reactions(for: target).contains { $0.emoji == emoji && $0.reactedByMe }
         setReaction(id, emoji, selected ? .remove : .add, target.address.reactions)
     }
@@ -84,7 +92,7 @@ extension EnvironmentValues {
 struct MessageInteractionHost: ViewModifier {
     var threadID: String
     var state: MessageInteractionState
-    var allowsReplies: Bool
+    var scope: MessageInteractionScope
     var onNavigate: () -> Void
 
     @Environment(ConnectionStore.self) private var connection: ConnectionStore?
@@ -98,8 +106,9 @@ struct MessageInteractionHost: ViewModifier {
         let context = MessageInteractionContext(
             threadID: threadID,
             state: state,
-            canReply: allowsReplies && canWrite && connection?.supportsMessageReplies == true,
-            canReact: canWrite && connection?.supportsMessageReactions == true,
+            scope: scope,
+            supportsReplies: canWrite && connection?.supportsMessageReplies == true,
+            supportsReactions: canWrite && connection?.supportsMessageReactions == true,
             reactionStore: sessions.messageReactions,
             setReaction: setReaction
         )
@@ -186,7 +195,7 @@ private struct MessageInteractionRow<Content: View>: View {
         if let context {
             let trailing = target.role == .user
             VStack(alignment: trailing ? .trailing : .leading, spacing: 4) {
-                if let quote {
+                if context.scope == .botChat, let quote {
                     Button {
                         context.state.jump = .init(anchor: quote.id)
                     } label: {
