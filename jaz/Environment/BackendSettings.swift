@@ -15,6 +15,9 @@ struct SavedEndpoint: Identifiable, Codable, Hashable, Sendable {
     var orgName: String? = nil
     var userEmail: String? = nil
     var userRole: String? = nil
+    var orgID: String? = nil
+    var userID: String? = nil
+    var capabilities: HealthResponse.Capabilities? = nil
 }
 
 @MainActor
@@ -175,22 +178,32 @@ final class BackendSettings {
         lastConnectedAt: Date? = nil,
         orgName: String? = nil,
         userEmail: String? = nil,
-        userRole: String? = nil
+        userRole: String? = nil,
+        orgID: String? = nil,
+        userID: String? = nil,
+        capabilities: HealthResponse.Capabilities? = nil
     ) -> SavedEndpoint {
         let normalized = Self.normalizeBaseURL(url)
         let customLabel = label?.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalizedOrg = orgName?.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalizedEmail = userEmail?.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalizedRole = userRole?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let normalizedOrgID = orgID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedUserID = userID?.trimmingCharacters(in: .whitespacesAndNewlines)
         let existing = savedEndpoints.first { $0.url == normalized }
-        if let existing, existing.mode != mode ||
-            (existing.userEmail != nil && normalizedEmail != nil && existing.userEmail != normalizedEmail) {
+        let userChanged = (existing?.userEmail != nil && normalizedEmail != nil && existing?.userEmail != normalizedEmail)
+            || (existing?.userID != nil && normalizedUserID != nil && existing?.userID != normalizedUserID)
+            || (existing?.orgID != nil && normalizedOrgID != nil && existing?.orgID != normalizedOrgID)
+        if let existing, existing.mode != mode || userChanged {
             shortcutBotCache.remove(normalized)
             rememberVoiceSettings(nil, for: normalized)
         }
         let resolvedOrg = normalizedOrg?.isEmpty == false ? normalizedOrg : existing?.orgName
         let resolvedEmail = normalizedEmail?.isEmpty == false ? normalizedEmail : existing?.userEmail
         let resolvedRole = normalizedRole?.isEmpty == false ? normalizedRole : existing?.userRole
+        let resolvedOrgID = normalizedOrgID?.isEmpty == false ? normalizedOrgID : existing?.orgID
+        let resolvedUserID = normalizedUserID?.isEmpty == false ? normalizedUserID : existing?.userID
+        let resolvedCapabilities = capabilities ?? (existing?.mode == mode ? existing?.capabilities : nil)
         let defaultHostLabel = Self.defaultLabel(for: normalized)
         let resolvedLabel: String
         if let customLabel, !customLabel.isEmpty {
@@ -212,7 +225,10 @@ final class BackendSettings {
             lastConnectedAt: lastConnectedAt ?? existing?.lastConnectedAt,
             orgName: mode == .cloud ? resolvedOrg : nil,
             userEmail: mode == .cloud ? resolvedEmail : nil,
-            userRole: mode == .cloud ? resolvedRole : nil
+            userRole: mode == .cloud ? resolvedRole : nil,
+            orgID: mode == .cloud ? resolvedOrgID : nil,
+            userID: mode == .cloud ? resolvedUserID : nil,
+            capabilities: resolvedCapabilities
         )
         savedEndpoints.removeAll { $0.url == normalized }
         savedEndpoints.append(endpoint)

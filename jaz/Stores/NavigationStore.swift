@@ -41,10 +41,22 @@ final class NavigationStore {
     /// The pages open above the root, the top one last.
     private(set) var path: [Route] = []
 
+    /// Invoked synchronously right before navigating to a thread or bot chat so
+    /// cached transcripts hydrate from SQLite before SwiftUI renders frame 1.
+    @ObservationIgnored var onWillOpenThread: ((String) -> Void)?
+
     /// The page on top, which the person sees. Setting one closes the rest.
     var route: Route? {
         get { path.last }
-        set { path = newValue.map { [$0] } ?? [] }
+        set {
+            switch newValue {
+            case let .session(id), let .bot(id):
+                onWillOpenThread?(id)
+            default:
+                break
+            }
+            path = newValue.map { [$0] } ?? []
+        }
     }
 
     struct PrimaryVoice: Identifiable {

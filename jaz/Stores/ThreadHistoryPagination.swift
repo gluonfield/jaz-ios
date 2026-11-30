@@ -26,8 +26,14 @@ final class ThreadHistoryPagination {
             do {
                 let payload = try await repository.sessionMessages(id: id, before: cursor)
                 guard !Task.isCancelled, connection.repository === repository,
-                      var detail = sessions.details[id], detail.historyCursor == cursor,
-                      cursor.historyRevision == payload.historyRevision else { return }
+                      var detail = sessions.details[id], detail.historyCursor == cursor
+                else {
+                    return
+                }
+                guard cursor.historyRevision == payload.historyRevision else {
+                    await sessions.loadThread(id: id, force: true)
+                    return
+                }
                 detail.prependHistory(payload)
                 sessions.messageReactions.acceptSnapshot(payload, through: reactionRevision)
                 sessions.setDetail(detail, for: id)

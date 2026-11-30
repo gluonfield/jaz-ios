@@ -989,22 +989,28 @@ struct ChatView: View {
     }
 
     /// The background-built entry for this thread, or, before the first one is
-    /// ready, the entry of a thread small enough to build within a frame.
+    /// ready, a cached entry from `SessionStore` or a thread small enough to
+    /// build within a frame.
     private func timelineEntryToDisplay(for request: ChatTimelineRequest?) -> ChatTimelineEntry? {
         guard let request else { return nil }
         if let entry = preparedEntry(for: request) {
             return entry
         }
+        if let cached = sessionStore.preparedTimeline(for: request.sessionID, matching: request.signature) {
+            return cached
+        }
         guard request.messages.count + request.detail.events.count + request.liveEvents.count <= immediateTimelineItemLimit else {
             return nil
         }
-        return ChatTimelineCache.buildEntry(
+        let built = ChatTimelineCache.buildEntry(
             messages: request.messages,
             detail: request.detail,
             liveEvents: request.liveEvents,
             sessionID: request.sessionID,
             signature: request.signature
         )
+        sessionStore.rememberPreparedTimeline(built, for: request.sessionID)
+        return built
     }
 
     private func preparedEntry(for request: ChatTimelineRequest) -> ChatTimelineEntry? {
@@ -1018,6 +1024,11 @@ struct ChatView: View {
             return
         }
         guard preparedTimelineEntry?.signature != request.signature else { return }
+        if let cached = sessionStore.preparedTimeline(for: request.sessionID, matching: request.signature) {
+            preparedTimelineEntry = cached
+            timelineCache.recordRefresh()
+            return
+        }
         let backgroundRefresh = preparedEntry(for: request) != nil
         if backgroundRefresh {
             do {
@@ -1049,6 +1060,7 @@ struct ChatView: View {
         }
 
         preparedTimelineEntry = entry
+        sessionStore.rememberPreparedTimeline(entry, for: request.sessionID)
         timelineCache.recordRefresh()
         turnSectionLimits = turnSectionLimits.filter { turnID, _ in
             entry.timeline.turns.contains { $0.id == turnID }

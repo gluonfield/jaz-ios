@@ -1,10 +1,17 @@
 import Foundation
 
-struct TranscriptHistoryCursor: Hashable, Sendable {
+nonisolated struct TranscriptHistoryCursor: Codable, Hashable, Sendable {
     var beforeMessageSeq: Int
     var beforeEventSeq: Int
     var historyRevision: Int
     var beforeSeq: Int?
+
+    init(beforeMessageSeq: Int, beforeEventSeq: Int, historyRevision: Int, beforeSeq: Int?) {
+        self.beforeMessageSeq = beforeMessageSeq
+        self.beforeEventSeq = beforeEventSeq
+        self.historyRevision = historyRevision
+        self.beforeSeq = beforeSeq
+    }
 
     init?(payload: SessionMessagesPayload) {
         guard payload.hasEarlier == true,
@@ -32,7 +39,62 @@ extension ThreadDetail {
         historyCursor = TranscriptHistoryCursor(payload: payload)
     }
 
+    /// True when the server's transcript history revision diverged from a cached
+    /// snapshot (for example after compaction or repair), requiring a clean replace
+    /// instead of merging stale cached history.
+    func hasRevisionMismatch(with previous: ThreadDetail) -> Bool {
+        guard let current = historyRevision,
+              let prior = previous.historyRevision
+        else {
+            return false
+        }
+        return current != prior
+    }
+
+    /// Merges incremental SSE events into the cached transcript and advances
+    /// sync cursors monotonically. Returns true when transcript state changed.
+    @discardableResult
+    mutating func applyIncrementalEvents(_ incoming: [SessionEvent], cursor: Int? = nil) -> Bool {
+        var changed = false
+        var merged = events
+        var maxSeq = cursor ?? 0
+        for event in incoming {
+            if let seq = event.seq {
+                maxSeq = max(maxSeq, seq)
+            }
+            merged = SessionEventLogic.merge(merged, with: event)
+        }
+        if merged != events {
+            events = merged
+            latestActivity = Self.latestActivity(events: events, activity: activity)
+            changed = true
+        }
+        if maxSeq > 0 {
+            if let existing = latestEventSeq {
+                if maxSeq > existing {
+                    latestEventSeq = maxSeq
+                    changed = true
+                }
+            } else {
+                latestEventSeq = maxSeq
+                changed = true
+            }
+            if let existingHead = serverHead, maxSeq > existingHead {
+                serverHead = maxSeq
+                changed = true
+            }
+            if let existingReplay = replayCursor, maxSeq > existingReplay {
+                replayCursor = maxSeq
+                changed = true
+            }
+        }
+        return changed
+    }
+
     mutating func preserveHistory(from previous: ThreadDetail) {
+        if hasRevisionMismatch(with: previous) {
+            return
+        }
         if replayCursor != nil, previous.replayCursor != nil {
             preserveCheckpointedHistory(from: previous)
             return

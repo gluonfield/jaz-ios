@@ -25,6 +25,23 @@ final class ConnectionStore {
     private(set) var pendingConnectOrigin: String?
     private var operationID = UUID()
     private var savedConnectionVerification: Task<Void, Never>?
+    @ObservationIgnored var onScopeChange: (() -> Void)?
+
+    /// Strictly isolated cache namespace for the current server, workspace, and account.
+    var cacheScopeKey: String? {
+        guard !baseURL.isEmpty else {
+            return nil
+        }
+        let endpoint = activeEndpoint
+        return CacheScopeKey.make(
+            mode: mode,
+            baseURL: baseURL,
+            orgID: cloudProfile?.orgID ?? endpoint?.orgID,
+            orgName: cloudProfile?.orgName ?? endpoint?.orgName,
+            userID: cloudProfile?.userID ?? endpoint?.userID,
+            userEmail: cloudProfile?.email ?? endpoint?.userEmail
+        )
+    }
 
     var savedEndpoints: [SavedEndpoint] {
         settings.savedEndpoints
@@ -137,8 +154,10 @@ final class ConnectionStore {
             }
             baseURL = saved
             let token = settings.token(for: saved)
-            let savedMode = settings.endpoint(for: saved)?.mode
+            let savedEndpoint = settings.endpoint(for: saved)
+            let savedMode = savedEndpoint?.mode
             mode = savedMode ?? .local
+            capabilities = savedEndpoint?.capabilities
             if token.isEmpty {
                 guard mode == .local else { return }
                 status = .checking
@@ -240,6 +259,9 @@ final class ConnectionStore {
     private func applyCapabilities(_ latest: HealthResponse.Capabilities?, for target: String, mode: ServerMode) {
         capabilities = latest
         (repository as? CloudSessionRepository)?.updateCapabilities(latest)
+        if let latest, settings.endpoint(for: target) != nil {
+            settings.upsertEndpoint(url: target, mode: mode, capabilities: latest)
+        }
         if mode == .cloud && latest?.voice == false {
             settings.rememberVoiceSettings(nil, for: target)
         }
@@ -596,9 +618,12 @@ final class ConnectionStore {
         capabilities: HealthResponse.Capabilities?,
         resourceTicket: AuthResourceTicket?
     ) {
+        let previousScope = cacheScopeKey
         let orgName = profile?.orgName?.trimmed.nilIfEmpty
         let userEmail = profile?.email?.trimmed.nilIfEmpty
         let userRole = profile?.role?.trimmed.lowercased().nilIfEmpty
+        let orgID = profile?.orgID?.trimmed.nilIfEmpty
+        let userID = profile?.userID?.trimmed.nilIfEmpty
         let existingLabel = settings.endpoint(for: target)?.label.trimmed.nilIfEmpty
         let resolvedLabel = label?.trimmed.nilIfEmpty ?? existingLabel ?? orgName
 
@@ -613,7 +638,10 @@ final class ConnectionStore {
             lastConnectedAt: Date(),
             orgName: mode == .cloud ? orgName : nil,
             userEmail: mode == .cloud ? userEmail : nil,
-            userRole: mode == .cloud ? userRole : nil
+            userRole: mode == .cloud ? userRole : nil,
+            orgID: mode == .cloud ? orgID : nil,
+            userID: mode == .cloud ? userID : nil,
+            capabilities: capabilities
         )
         self.mode = mode
         self.cloudProfile = mode == .cloud ? profile : nil
@@ -621,6 +649,9 @@ final class ConnectionStore {
         repository = makeRepository(baseURL: target, token: token, mode: mode, resourceTicket: resourceTicket)
         baseURL = target
         status = .connected
+        if cacheScopeKey != previousScope {
+            onScopeChange?()
+        }
     }
 
     private func makeRepository(
@@ -648,6 +679,7 @@ final class ConnectionStore {
         guard isCurrent(operation) else { return }
         switch outcome {
         case let .success(verifiedMode, profile, verifiedCapabilities):
+            let previousScope = cacheScopeKey
             let resolvedMode = verifiedMode ?? mode ?? .local
             if let verifiedCapabilities {
                 applyCapabilities(verifiedCapabilities, for: target, mode: resolvedMode)
@@ -676,19 +708,30 @@ final class ConnectionStore {
             let orgName = profile?.orgName?.trimmed.nilIfEmpty
             let userEmail = profile?.email?.trimmed.nilIfEmpty
             let userRole = profile?.role?.trimmed.lowercased().nilIfEmpty
+            let orgID = profile?.orgID?.trimmed.nilIfEmpty
+            let userID = profile?.userID?.trimmed.nilIfEmpty
             if current?.mode != resolvedMode ||
+                (verifiedCapabilities != nil && current?.capabilities != verifiedCapabilities) ||
                 (resolvedMode == .cloud && (
                     (orgName != nil && current?.orgName != orgName) ||
                     (userEmail != nil && current?.userEmail != userEmail) ||
-                    (userRole != nil && current?.userRole != userRole)
+                    (userRole != nil && current?.userRole != userRole) ||
+                    (orgID != nil && current?.orgID != orgID) ||
+                    (userID != nil && current?.userID != userID)
                 )) {
                 settings.upsertEndpoint(
                     url: target,
                     mode: resolvedMode,
                     orgName: resolvedMode == .cloud ? orgName : nil,
                     userEmail: resolvedMode == .cloud ? userEmail : nil,
-                    userRole: resolvedMode == .cloud ? userRole : nil
+                    userRole: resolvedMode == .cloud ? userRole : nil,
+                    orgID: resolvedMode == .cloud ? orgID : nil,
+                    userID: resolvedMode == .cloud ? userID : nil,
+                    capabilities: verifiedCapabilities
                 )
+            }
+            if cacheScopeKey != previousScope {
+                onScopeChange?()
             }
         case let .failure(message, invalidToken):
             guard invalidToken || repository == nil else { return }

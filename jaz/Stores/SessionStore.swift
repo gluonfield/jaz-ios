@@ -52,6 +52,9 @@ final class SessionStore {
     private var queueGeneration = UUID()
     @ObservationIgnored private var metadataLoad: (id: UUID, task: Task<Void, Never>)?
     @ObservationIgnored private var queueMutations: [String: (id: UUID, task: Task<String?, Never>)] = [:]
+    @ObservationIgnored private var preparedTimelines: [String: ChatTimelineEntry] = [:]
+    @ObservationIgnored private var preparedTimelineOrder: [String] = []
+    private static let maxPreparedTimelines = 24
 
     init(connection: ConnectionStore, cache: any ThreadCache) {
         self.connection = connection
@@ -59,9 +62,11 @@ final class SessionStore {
         uploads = AttachmentUploadStore(connection: connection)
         sessions = cache.sessions()
         sessionItems = SessionGrouping.groupForDisplay(sessions)
+        archivedSessions = cache.archivedSessions()
+        archivedSessionItems = SessionGrouping.groupForDisplay(archivedSessions)
     }
 
-    func reset() {
+    func reset(purgeDisk: Bool = true) {
         metadataLoad?.task.cancel()
         metadataLoad = nil
         queueGeneration = UUID()
@@ -70,13 +75,17 @@ final class SessionStore {
         }
         queueMutations = [:]
         uploads.reset()
-        cache.clear()
+        if purgeDisk {
+            cache.clear()
+        }
         sessions = []
         sessionItems = []
         archivedSessions = []
         archivedSessionItems = []
         details = [:]
         detailRevisions = [:]
+        preparedTimelines = [:]
+        preparedTimelineOrder = []
         initialTurns = [:]
         threadLoads = ThreadLoadOrder()
         agentSettings = nil
@@ -96,6 +105,75 @@ final class SessionStore {
         filesystemDirErrors = [:]
         sessionsRefreshInFlight = false
         archivingSessionIDs = []
+    }
+
+    /// Switches the in-memory view to the currently active server/workspace/account
+    /// cache scope without erasing cached rows belonging to other scopes.
+    func reloadForActiveScope() {
+        cache.switchScope()
+        details = [:]
+        detailRevisions = [:]
+        preparedTimelines = [:]
+        preparedTimelineOrder = []
+        detailErrors = [:]
+        sessions = cache.sessions()
+        sessionItems = SessionGrouping.groupForDisplay(sessions)
+        archivedSessions = cache.archivedSessions()
+        archivedSessionItems = SessionGrouping.groupForDisplay(archivedSessions)
+    }
+
+    /// Synchronously hydrates a previously cached thread from the persistent WAL
+    /// store into memory before the chat view renders frame 1, and pre-warms its
+    /// timeline entry when within synchronous build budget so frame 1 is instant.
+    @discardableResult
+    func hydrateCachedThread(id: String) -> ThreadDetail? {
+        if let existing = details[id] {
+            return existing
+        }
+        guard let cached = cache.detail(for: id) else {
+            return nil
+        }
+        details[id] = cached
+        let revision = detailRevisions[id, default: 0] + 1
+        detailRevisions[id] = revision
+        if cached.messages.count + cached.events.count <= Self.maxSynchronousCachedTimelineItems {
+            let signature = ChatTimelineSignature(
+                sessionID: id,
+                detailRevision: revision,
+                liveEventRevision: 0,
+                syntheticUserSignatures: []
+            )
+            let entry = ChatTimelineCache.buildEntry(
+                messages: cached.messages,
+                detail: cached,
+                liveEvents: [],
+                sessionID: id,
+                signature: signature
+            )
+            rememberPreparedTimeline(entry, for: id)
+        }
+        return cached
+    }
+
+    private static let maxSynchronousCachedTimelineItems = 200
+
+    func preparedTimeline(for sessionID: String, matching signature: ChatTimelineSignature) -> ChatTimelineEntry? {
+        guard let entry = preparedTimelines[sessionID],
+              entry.signature == signature
+        else {
+            return nil
+        }
+        return entry
+    }
+
+    func rememberPreparedTimeline(_ entry: ChatTimelineEntry, for sessionID: String) {
+        preparedTimelines[sessionID] = entry
+        preparedTimelineOrder.removeAll { $0 == sessionID }
+        preparedTimelineOrder.append(sessionID)
+        while preparedTimelineOrder.count > Self.maxPreparedTimelines {
+            let evicted = preparedTimelineOrder.removeFirst()
+            preparedTimelines.removeValue(forKey: evicted)
+        }
     }
 
     func refreshSessions() async {
@@ -263,10 +341,51 @@ final class SessionStore {
     /// Restores a transcript only when it has a checkpoint the server can replay.
     func restoreCheckpointedThread(id: String) -> Int? {
         guard connection.supportsSSECheckpoint,
-              let detail = details[id] ?? cache.detail(for: id),
-              let replayCursor = detail.replayCursor else { return nil }
-        if details[id] == nil { setDetail(detail, for: id) }
+              let detail = hydrateCachedThread(id: id),
+              let replayCursor = detail.replayCursor
+        else {
+            return nil
+        }
         return replayCursor
+    }
+
+    /// Background incremental sync for a cached Local thread: fetches only the
+    /// lightweight session record (~400 B) and skips the heavy `/messages` page
+    /// when the thread is idle and its `updatedAt` + `status` are unchanged.
+    /// Live SSE `after_seq` still delivers any newly appended events.
+    @discardableResult
+    func syncCachedLocalThread(id: String) async -> Bool {
+        guard !connection.isCloud,
+              let cached = hydrateCachedThread(id: id),
+              cached.historyRevision != nil,
+              cached.latestEventSeq != nil,
+              let repository = connection.repository
+        else {
+            return await loadThread(id: id)
+        }
+        do {
+            let freshSession = try await repository.session(id: id)
+            guard !Task.isCancelled, connection.repository === repository else {
+                return false
+            }
+            if !showsNewerSnapshot(than: freshSession) {
+                applySessionUpdate(freshSession)
+            }
+            let statusUnchanged = freshSession.status == cached.session.status
+            let timestampUnchanged = freshSession.updatedAt == cached.session.updatedAt
+            let isIdle = !SessionEventLogic.isACPStateRunning(freshSession.status) && freshSession.status != "running"
+            let hasCachedTranscript = !cached.messages.isEmpty || !cached.events.isEmpty
+            if statusUnchanged && timestampUnchanged && isIdle && hasCachedTranscript {
+                detailErrors[id] = nil
+                sessionStorePerformanceLog.info(
+                    "thread_sync_skipped id=\(id, privacy: .public) latest_event_seq=\(cached.latestEventSeq ?? 0, privacy: .public)"
+                )
+                return true
+            }
+        } catch {
+            // Legacy servers or minimal test stubs may not expose `GET /v1/sessions/{id}`.
+        }
+        return await loadThread(id: id)
     }
 
     /// Loads the thread's latest page. False when it could not be read, and
@@ -274,14 +393,16 @@ final class SessionStore {
     @discardableResult
     func loadThread(id: String, force: Bool = false) async -> Bool {
         let overallStart = Date()
+        let cacheHit: Bool
+        if !force {
+            cacheHit = hydrateCachedThread(id: id) != nil
+        } else {
+            cacheHit = details[id] != nil
+        }
         await connection.resolveCloudCapabilities()
         guard !Task.isCancelled, let repository = connection.repository else {
             detailErrors[id] = APIError.missingRepository.localizedDescription
             return false
-        }
-        let cacheHit = !force && cache.detail(for: id) != nil
-        if !force, let cached = cache.detail(for: id) {
-            setDetail(cached, for: id)
         }
         let load = threadLoads.begin(id)
         let reactionRevision = messageReactions.revision
@@ -296,21 +417,26 @@ final class SessionStore {
             guard !Task.isCancelled, connection.repository === repository else { return false }
             // A later load already answered: the thread shows newer messages.
             guard threadLoads.isNewest(load, of: id) else { return true }
+            var revisionResync = false
             if let previous = details[id] {
-                detail.preserveHistory(from: previous)
+                if detail.hasRevisionMismatch(with: previous) {
+                    revisionResync = true
+                } else {
+                    detail.preserveHistory(from: previous)
+                }
             }
             // A load that started before a queue change can finish after it.
             detail.session = keepingNewerQueue(detail.session)
             let detailMS = elapsedMilliseconds(since: detailStart)
             let applyStart = Date()
             messageReactions.acceptSnapshot(payload, through: reactionRevision)
-            setDetail(detail, for: id)
+            setDetail(detail, for: id, coalesced: false)
             detailErrors[id] = nil
             upsertSession(detail.session)
             let applyMS = elapsedMilliseconds(since: applyStart)
             let totalMS = elapsedMilliseconds(since: overallStart)
             sessionStorePerformanceLog.info(
-                "thread_load id=\(id, privacy: .public) cache_hit=\(cacheHit, privacy: .public) fetch_ms=\(fetchMS, privacy: .public) detail_ms=\(detailMS, privacy: .public) apply_ms=\(applyMS, privacy: .public) total_ms=\(totalMS, privacy: .public) messages=\(detail.messages.count, privacy: .public) events=\(detail.events.count, privacy: .public) activity=\(detail.activity.count, privacy: .public)"
+                "thread_load id=\(id, privacy: .public) cache_hit=\(cacheHit, privacy: .public) revision_resync=\(revisionResync, privacy: .public) fetch_ms=\(fetchMS, privacy: .public) detail_ms=\(detailMS, privacy: .public) apply_ms=\(applyMS, privacy: .public) total_ms=\(totalMS, privacy: .public) messages=\(detail.messages.count, privacy: .public) events=\(detail.events.count, privacy: .public) activity=\(detail.activity.count, privacy: .public)"
             )
             return true
         } catch {
@@ -661,11 +787,11 @@ final class SessionStore {
         return await steerQueuedPrompt(sessionID: sessionID, id: id)
     }
 
-    func setDetail(_ detail: ThreadDetail, for id: String) {
-        let messagesChanged = details[id]?.messages != detail.messages
+    func setDetail(_ detail: ThreadDetail, for id: String, coalesced: Bool = false) {
+        let messagesChanged = onTranscriptChange != nil && details[id]?.messages != detail.messages
         details[id] = detail
         detailRevisions[id, default: 0] += 1
-        cache.setDetail(detail, for: id)
+        cache.setDetail(detail, for: id, coalesced: coalesced)
         if messagesChanged {
             onTranscriptChange?(id)
         }
@@ -673,8 +799,44 @@ final class SessionStore {
 
     func mergeLiveEvent(_ event: SessionEvent, for sessionID: String) {
         guard var detail = details[sessionID] else { return }
-        detail.events = SessionEventLogic.merge(detail.events, with: event)
-        setDetail(detail, for: sessionID)
+        if detail.applyIncrementalEvents([event], cursor: event.seq) {
+            setDetail(detail, for: sessionID, coalesced: true)
+        }
+    }
+
+    /// Applies incremental SSE events into the stored detail (for example when
+    /// closing a thread stream) so subsequent opens show them on frame 1 and
+    /// resume SSE from the latest sequence.
+    func applyIncrementalEvents(
+        _ incoming: [SessionEvent],
+        for sessionID: String,
+        cursor: Int? = nil,
+        coalesced: Bool = false
+    ) {
+        guard !incoming.isEmpty || cursor != nil,
+              var detail = details[sessionID]
+        else {
+            return
+        }
+        guard detail.applyIncrementalEvents(incoming, cursor: cursor) else {
+            return
+        }
+        setDetail(detail, for: sessionID, coalesced: coalesced)
+    }
+
+    /// Persists an incremental streaming snapshot to SQLite (debounced off the
+    /// main thread) without mutating in-memory `details` or triggering extra UI
+    /// redraws while live events are streaming.
+    func persistStreamingSnapshot(for sessionID: String, liveEvents: [SessionEvent], cursor: Int? = nil) {
+        guard var snapshot = details[sessionID],
+              !liveEvents.isEmpty || cursor != nil
+        else {
+            return
+        }
+        guard snapshot.applyIncrementalEvents(liveEvents, cursor: cursor) else {
+            return
+        }
+        cache.setDetail(snapshot, for: sessionID, coalesced: true)
     }
 
     func updateSessionStatus(sessionID: String, status: String, error: String? = nil, attentionAt: String? = nil) {
@@ -690,7 +852,7 @@ final class SessionStore {
             detail.session.status = status
             detail.session.error = error
             detail.session.lastAttentionAt = ISODate.later(detail.session.lastAttentionAt, candidateAttentionAt)
-            setDetail(detail, for: sessionID)
+            setDetail(detail, for: sessionID, coalesced: true)
         }
     }
 
@@ -783,6 +945,7 @@ final class SessionStore {
     private func setArchivedSessions(_ loaded: [JazSession]) {
         archivedSessions = loaded
         archivedSessionItems = SessionGrouping.groupForDisplay(loaded)
+        cache.setArchivedSessions(loaded)
     }
 
     private func upsertArchivedSession(_ session: JazSession) {
@@ -792,12 +955,13 @@ final class SessionStore {
             archivedSessions.insert(session, at: 0)
         }
         archivedSessionItems = SessionGrouping.groupForDisplay(archivedSessions)
+        cache.setArchivedSessions(archivedSessions)
     }
 
     private func updateDetailSession(_ session: JazSession) {
         guard var detail = details[session.id] else { return }
         detail.session = session
-        setDetail(detail, for: session.id)
+        setDetail(detail, for: session.id, coalesced: true)
     }
 
     private func mutateQueue(sessionID: String, mutation: QueueMutationRequest) async -> String? {
@@ -983,6 +1147,7 @@ final class SessionStore {
     private func removeArchivedSession(id: String) {
         archivedSessions.removeAll { $0.id == id || $0.parentID == id }
         archivedSessionItems = SessionGrouping.groupForDisplay(archivedSessions)
+        cache.setArchivedSessions(archivedSessions)
     }
 }
 

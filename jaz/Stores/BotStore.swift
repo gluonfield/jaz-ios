@@ -7,6 +7,7 @@ final class BotStore {
     private let connection: ConnectionStore
     private let sessions: SessionStore
     private let toasts: ToastStore
+    private let cache: (any ThreadCache)?
 
     private(set) var bots: [Bot] = []
     private(set) var hasLoaded = false
@@ -60,10 +61,36 @@ final class BotStore {
     @ObservationIgnored private var pinGeneration = 0
     private var refreshInFlight = false
 
-    init(connection: ConnectionStore, sessions: SessionStore, toasts: ToastStore) {
+    init(
+        connection: ConnectionStore,
+        sessions: SessionStore,
+        toasts: ToastStore,
+        cache: (any ThreadCache)? = nil
+    ) {
         self.connection = connection
         self.sessions = sessions
         self.toasts = toasts
+        self.cache = cache
+        if let cached = cache?.bots(), !cached.isEmpty {
+            bots = cached
+        }
+    }
+
+    func reloadForActiveScope() {
+        let cached = cache?.bots() ?? []
+        bots = cached
+        hasLoaded = false
+        error = nil
+        pendingPosts = [:]
+        sideChats = [:]
+        panels = [:]
+        for key in Array(editQueues.keys) {
+            editQueues[key]?.cancelAll()
+        }
+        editQueues = [:]
+        botMutationGeneration = [:]
+        pinGeneration += 1
+        bumpListGeneration()
     }
 
     var pinned: [Bot] {
@@ -120,6 +147,7 @@ final class BotStore {
                 let merged = mergeLoadedBots(loaded, startedGeneration: startedGeneration)
                 if merged != bots {
                     bots = merged
+                    cache?.setBots(merged)
                 }
                 connection.rememberPrimaryVoiceBot(BotDirectory.primary(in: merged).map(VoiceBot.init), from: repository)
                 connection.rememberShortcutBots(merged, from: repository)
@@ -161,6 +189,7 @@ final class BotStore {
         }) else { return nil }
         bumpListGeneration()
         bots.insert(bot, at: 0)
+        cache?.setBots(bots)
         return bot
     }
 
@@ -170,6 +199,7 @@ final class BotStore {
         }) else { return nil }
         bumpListGeneration()
         bots.insert(group, at: 0)
+        cache?.setBots(bots)
         return group
     }
 
@@ -257,6 +287,7 @@ final class BotStore {
                 bots[index].pinned = previousPins[bots[index].id] ?? nil
             }
         }
+        cache?.setBots(bots)
     }
 
     func delete(_ id: String) async -> Bool {
@@ -269,6 +300,8 @@ final class BotStore {
         for index in bots.indices where bots[index].members?.contains(id) == true {
             bots[index].members?.removeAll { $0 == id }
         }
+        cache?.setBots(bots)
+        cache?.removeDetail(for: id)
         if var queue = editQueues.removeValue(forKey: id) {
             queue.cancelAll()
         }
@@ -281,6 +314,7 @@ final class BotStore {
     func markSeen(_ id: String) async {
         guard let index = bots.firstIndex(where: { $0.id == id }), bots[index].unread else { return }
         bots[index].unread = false
+        cache?.setBots(bots)
         guard connection.canWriteWorkspace, let repository = connection.repository else { return }
         _ = try? await repository.markThreadSeen(id: id)
     }
@@ -424,6 +458,7 @@ final class BotStore {
             {
                 bumpBotGeneration(id)
                 bots[index] = updated
+                cache?.setBots(bots)
             } else if case let .failure(error) = result {
                 toasts.show("Couldn't update \(previousName): \(error.localizedDescription)", style: .danger)
             }
@@ -438,12 +473,14 @@ final class BotStore {
             let resolved = queue.effectiveBot()
             if let index = bots.firstIndex(where: { $0.id == updated.id }) {
                 bots[index] = resolved
+                cache?.setBots(bots)
             }
         case let .failure(error):
             toasts.show("Couldn't update \(previousName): \(error.localizedDescription)", style: .danger)
             let resolved = queue.effectiveBot()
             if let index = bots.firstIndex(where: { $0.id == id }) {
                 bots[index] = resolved
+                cache?.setBots(bots)
             }
         }
         if queue.pending.isEmpty {

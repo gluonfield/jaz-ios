@@ -439,7 +439,7 @@ struct HealthResponse: Decodable, Sendable {
         case capabilities
     }
 
-    struct Capabilities: Decodable, Equatable, Sendable {
+    struct Capabilities: Codable, Hashable, Sendable {
         var sessionFileRead: Bool?
         var spaces: Bool?
         var boards: Bool?

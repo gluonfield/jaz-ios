@@ -121,6 +121,14 @@ final class StreamCoordinator {
             subscribeEvents(for: sessionID, afterSeq: cursor)
             return
         }
+        if !connection.isCloud,
+           let cached = sessionStore.hydrateCachedThread(id: sessionID),
+           cached.historyRevision != nil,
+           cached.latestEventSeq != nil {
+            subscribeEvents(for: sessionID, afterSeq: cached.resumeSeq)
+            await sessionStore.syncCachedLocalThread(id: sessionID)
+            return
+        }
         await sessionStore.loadThread(id: sessionID)
         let detail = sessionStore.details[sessionID]
         subscribeEvents(for: sessionID, afterSeq: connection.supportsSSECheckpoint ? detail?.replayCursor : detail?.resumeSeq)
@@ -178,8 +186,14 @@ final class StreamCoordinator {
 
     func disconnectEvents(for sessionID: String) {
         let subscription = eventSubscriptions.removeValue(forKey: sessionID)
-        let hadEvents = liveEvents[sessionID] != nil || liveEventActivity[sessionID] != nil
+        let buffered = liveEvents[sessionID] ?? []
+        let hadEvents = !buffered.isEmpty || liveEventActivity[sessionID] != nil
         subscription?.task.cancel()
+        let numbered = buffered.filter { $0.seq != nil }
+        if !numbered.isEmpty {
+            let maxSeq = numbered.compactMap(\.seq).max()
+            sessionStore.applyIncrementalEvents(numbered, for: sessionID, cursor: maxSeq, coalesced: false)
+        }
         liveEvents[sessionID] = nil
         liveEventActivity[sessionID] = nil
         if subscription != nil || hadEvents {
@@ -634,6 +648,10 @@ final class StreamCoordinator {
             ParsedTimestamp(raw: event.at)
         )
         liveEventRevisions[sessionID, default: 0] += 1
+        if let seq = event.seq {
+            let numbered = (liveEvents[sessionID] ?? []).filter { $0.seq != nil }
+            sessionStore.persistStreamingSnapshot(for: sessionID, liveEvents: numbered, cursor: seq)
+        }
 
         if let acp = event.acp,
            acp.id == sessionID,

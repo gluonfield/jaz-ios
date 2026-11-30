@@ -39,6 +39,11 @@ struct jazApp: App {
                 }
                 .onChange(of: scenePhase) { _, phase in
                     SystemVisibility.conversationID = phase == .active ? visibleConversationID : nil
+                    if phase == .background {
+                        Task {
+                            await services.flushCache()
+                        }
+                    }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
                     Task {

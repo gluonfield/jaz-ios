@@ -520,6 +520,29 @@ protocol ThreadCache {
     func detail(for sessionID: String) -> ThreadDetail?
     func setDetail(_ detail: ThreadDetail, for sessionID: String)
     func clear()
+    func archivedSessions() -> [JazSession]
+    func setArchivedSessions(_ sessions: [JazSession])
+    func bots() -> [Bot]
+    func setBots(_ bots: [Bot])
+    func setDetail(_ detail: ThreadDetail, for sessionID: String, coalesced: Bool)
+    func removeDetail(for sessionID: String)
+    func switchScope()
+    func purgeServer(_ baseURL: String)
+    func flush() async
+}
+
+extension ThreadCache {
+    func archivedSessions() -> [JazSession] { [] }
+    func setArchivedSessions(_ sessions: [JazSession]) {}
+    func bots() -> [Bot] { [] }
+    func setBots(_ bots: [Bot]) {}
+    func setDetail(_ detail: ThreadDetail, for sessionID: String, coalesced: Bool) {
+        setDetail(detail, for: sessionID)
+    }
+    func removeDetail(for sessionID: String) {}
+    func switchScope() {}
+    func purgeServer(_ baseURL: String) {}
+    func flush() async {}
 }
 
 final class InMemoryThreadCache: ThreadCache {
@@ -644,6 +667,55 @@ nonisolated struct ThreadDetail: Hashable, Sendable {
     /// newest loaded when the server gives none.
     var resumeSeq: Int? {
         replayCursor ?? latestEventSeq ?? events.compactMap(\.seq).max()
+    }
+
+    init(
+        session: JazSession,
+        messages: [ChatMessage],
+        events: [SessionEvent],
+        activity: [ActivityEntry],
+        acpState: String?,
+        acpActiveOperation: String?,
+        acpAssistant: String?,
+        acpThought: String?,
+        acpModes: ACPModeState?,
+        acpPlan: [PlanEntry],
+        acpToolCalls: [ACPToolCall],
+        acpPermissions: [ACPPermission],
+        acpError: String?,
+        acpChildren: [ACPJobSnapshot],
+        hasEarlier: Bool,
+        historyCursor: TranscriptHistoryCursor?,
+        historyRevision: Int?,
+        latestEventSeq: Int?,
+        serverHead: Int?,
+        replayCursor: Int?,
+        latestPageEventBoundary: Int
+    ) {
+        self.session = session
+        self.messages = messages
+        self.events = events
+        self.activity = activity
+        self.acpState = acpState
+        self.acpActiveOperation = acpActiveOperation
+        self.acpAssistant = acpAssistant
+        self.acpThought = acpThought
+        self.acpModes = acpModes
+        self.acpPlan = acpPlan
+        self.acpToolCalls = acpToolCalls
+        self.acpPermissions = acpPermissions
+        self.acpError = acpError
+        self.acpChildren = acpChildren
+        sessionUpdated = ParsedTimestamp(raw: session.updatedAt)
+        latestActivity = Self.latestActivity(events: events, activity: activity)
+        latestUserMessage = Self.latestUserMessage(messages: messages)
+        self.hasEarlier = hasEarlier
+        self.historyCursor = historyCursor
+        self.historyRevision = historyRevision
+        self.latestEventSeq = latestEventSeq
+        self.serverHead = serverHead
+        self.replayCursor = replayCursor
+        self.latestPageEventBoundary = latestPageEventBoundary
     }
 
     init(payload: SessionMessagesPayload) {

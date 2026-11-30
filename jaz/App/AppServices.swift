@@ -7,6 +7,7 @@ final class AppServices {
     let backendSettings: BackendSettings
     let preferences: AppPreferences
     let connection: ConnectionStore
+    let threadCache: any ThreadCache
     let cloudWorkspace: CloudWorkspaceStore
     let appLibrary: AppLibraryStore
     let sessions: SessionStore
@@ -27,16 +28,18 @@ final class AppServices {
     init(
         defaults: UserDefaults = .standard,
         session: URLSession? = nil,
-        browserAuth: (any BrowserAuthenticating)? = nil
+        browserAuth: (any BrowserAuthenticating)? = nil,
+        cacheFileURL: URL? = nil
     ) {
         let backendSettings = BackendSettings(defaults: defaults)
         let preferences = AppPreferences(defaults: defaults)
         let connection = ConnectionStore(settings: backendSettings, session: session, browserAuth: browserAuth)
         let cloudWorkspace = CloudWorkspaceStore(connection: connection)
         let appLibrary = AppLibraryStore(connection: connection, defaults: defaults)
-        let cache = StoredThreadCache(
-            file: URL.cachesDirectory.appending(path: "thread-list.json"),
-            server: { backendSettings.storedBaseURL() }
+        let resolvedCacheURL = cacheFileURL ?? URL.cachesDirectory.appending(path: "jaz-local-cache.sqlite")
+        let cache = SQLiteThreadCache(
+            fileURL: resolvedCacheURL,
+            scope: { connection.cacheScopeKey }
         )
         let sessions = SessionStore(connection: connection, cache: cache)
         let feed = FeedStore(connection: connection, sessions: sessions)
@@ -48,15 +51,24 @@ final class AppServices {
         let navigation = NavigationStore(defaults: defaults)
         let toasts = ToastStore()
         let streams = StreamCoordinator(connection: connection, sessionStore: sessions, toastStore: toasts)
-        let bots = BotStore(connection: connection, sessions: sessions, toasts: toasts)
+        let bots = BotStore(connection: connection, sessions: sessions, toasts: toasts, cache: cache)
         let system = SystemIntegrationStore(
             connection: connection, navigation: navigation, sessions: sessions,
             bots: bots, preferences: preferences, defaults: defaults
         )
 
+        navigation.onWillOpenThread = { [weak sessions] id in
+            sessions?.hydrateCachedThread(id: id)
+        }
+        connection.onScopeChange = { [weak sessions, weak bots] in
+            sessions?.reloadForActiveScope()
+            bots?.reloadForActiveScope()
+        }
+
         self.backendSettings = backendSettings
         self.preferences = preferences
         self.connection = connection
+        self.threadCache = cache
         self.cloudWorkspace = cloudWorkspace
         self.appLibrary = appLibrary
         self.sessions = sessions
@@ -87,7 +99,7 @@ final class AppServices {
         guard BackendSettings.isSecureConnection(target) else { return "Remote connections require HTTPS" }
 
         if !connection.baseURL.isEmpty && connection.baseURL != target {
-            resetSessionState()
+            resetSessionState(purgeCache: false)
         }
         return await connection.connect(rawURL: rawURL, bearerToken: bearerToken, label: label)
     }
@@ -130,7 +142,7 @@ final class AppServices {
 
     @discardableResult
     func signOut() -> Task<Void, Never> {
-        let cleanup = resetSessionState()
+        let cleanup = resetSessionState(purgeCache: true)
         return connection.signOut(after: cleanup)
     }
 
@@ -139,18 +151,24 @@ final class AppServices {
         if endpoint.url == connection.baseURL {
             return signOut()
         }
+        threadCache.purgeServer(endpoint.url)
         return connection.signOut(url: endpoint.url)
     }
 
     func removeEndpoint(_ endpoint: SavedEndpoint) {
+        threadCache.purgeServer(endpoint.url)
         if endpoint.url == connection.baseURL {
-            resetSessionState()
+            resetSessionState(purgeCache: true)
         }
         connection.removeEndpoint(url: endpoint.url)
     }
 
+    func flushCache() async {
+        await threadCache.flush()
+    }
+
     @discardableResult
-    private func resetSessionState() -> Task<Void, Never> {
+    private func resetSessionState(purgeCache: Bool = true) -> Task<Void, Never> {
         let cleanup = system.reset()
         dictation.cancel()
         liveVoice.endActiveCall()
@@ -159,7 +177,7 @@ final class AppServices {
         feed.reset()
         cloudWorkspace.reset()
         appLibrary.reset()
-        sessions.reset()
+        sessions.reset(purgeDisk: purgeCache)
         threadContext.reset()
         workspaceFiles.reset()
         skills.reset()

@@ -36,25 +36,46 @@ struct BotChatLogView: View {
     @State private var historyAnchor = BotChatHistoryAnchor()
     @State private var firstShownID: String?
     @State private var earlierVisible = false
+    @State private var logCache = BotChatLogCache()
 
     var body: some View {
         let detail = sessionStore.details[bot.id]
+        let detailRevision = sessionStore.detailRevisions[bot.id] ?? 0
+        let liveEventRevision = streams.liveEventRevision(for: bot.id)
+        let liveTurnRevision = streams.liveTurnRevision(for: bot.id)
+        let pending = bots.pendingPosts[bot.id] ?? []
+        let apps = detail == nil ? [] : library?.apps(savedFrom: bot.id) ?? []
+        let savedDrafts = library?.savedDrafts ?? [:]
         // A group has no hello; a bot's opens its chat once the oldest page
         // is loaded. The desktop has a new bot type it first; here the
         // naming sheet covers the chat by then, so it is simply there.
         let hello = bot.isGroup || detail?.hasEarlier != false ? nil : BotChatBuilder.hello(bot: bot, at: bot.bornAt ?? openedAt)
-        let log = BotChatBuilder.build(
-            messages: detail?.messages ?? [],
-            events: mergedEvents(detail?.events ?? []),
-            sends: streams.sends(for: bot.id),
-            sentIdentities: streams.sentIdentities(for: bot.id),
-            pending: bots.pendingPosts[bot.id] ?? [],
-            // The chat's own page sets where it opens; its apps join it there.
-            apps: detail == nil ? [] : library?.apps(savedFrom: bot.id) ?? [],
-            savedDrafts: library?.savedDrafts ?? [:],
-            hello: hello,
-            botName: bot.name
+        let logSignature = BotChatLogCache.Signature(
+            botID: bot.id,
+            botName: bot.name,
+            hasDetail: detail != nil,
+            detailRevision: detailRevision,
+            liveEventRevision: liveEventRevision,
+            liveTurnRevision: liveTurnRevision,
+            pending: pending,
+            apps: apps,
+            savedDrafts: savedDrafts,
+            hello: hello
         )
+        let log = logCache.value(for: logSignature) {
+            BotChatBuilder.build(
+                messages: detail?.messages ?? [],
+                events: mergedEvents(detail?.events ?? []),
+                sends: streams.sends(for: bot.id),
+                sentIdentities: streams.sentIdentities(for: bot.id),
+                pending: pending,
+                // The chat's own page sets where it opens; its apps join it there.
+                apps: apps,
+                savedDrafts: savedDrafts,
+                hello: hello,
+                botName: bot.name
+            )
+        }
 
         let opening = opening(hasDetail: detail != nil, hello: hello, log: log)
         let jump = messageActions?.state.jump
@@ -190,11 +211,39 @@ struct BotChatLogView: View {
 
     /// History and live events as one list, without duplicates.
     private func mergedEvents(_ history: [SessionEvent]) -> [SessionEvent] {
-        var events = history
-        for event in streams.events(for: bot.id) {
-            events = SessionEventLogic.merge(events, with: event)
+        let live = streams.events(for: bot.id)
+        guard !live.isEmpty else {
+            return history
         }
-        return events
+        return SessionEventLogic.coalesce(history + live)
+    }
+}
+
+private final class BotChatLogCache {
+    struct Signature: Equatable {
+        var botID: String
+        var botName: String
+        var hasDetail: Bool
+        var detailRevision: Int
+        var liveEventRevision: Int
+        var liveTurnRevision: Int
+        var pending: [PendingGroupPost]
+        var apps: [PublishedApp]
+        var savedDrafts: [String: PublishedApp]
+        var hello: BotChatEntry?
+    }
+
+    private var signature: Signature?
+    private var log: BotChatLog?
+
+    func value(for next: Signature, build: () -> BotChatLog) -> BotChatLog {
+        if let log, signature == next {
+            return log
+        }
+        let built = build()
+        signature = next
+        log = built
+        return built
     }
 }
 
