@@ -508,41 +508,44 @@ private final class SpeechComposerDictationEngine: ComposerDictationEngine {
             throw ComposerDictationError("The microphone could not open:", error)
         }
         audioSessionActive = true
-        guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: .current) else {
-            stopCapture()
-            throw ComposerDictationError("On-device transcription does not support this device's language.")
-        }
-        let transcriber = SpeechTranscriber(locale: locale, preset: .transcription)
         do {
-            if let installation = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
-                onPhaseChange(.downloading)
-                try await installation.downloadAndInstall()
+            guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: .current) else {
+                throw ComposerDictationError("On-device transcription does not support this device's language.")
+            }
+            let transcriber = SpeechTranscriber(locale: locale, preset: .transcription)
+            do {
+                if let installation = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
+                    onPhaseChange(.downloading)
+                    try await installation.downloadAndInstall()
+                }
+            } catch {
+                throw ComposerDictationError("The speech model could not be prepared:", error)
+            }
+            try Task.checkCancellation()
+            let analyzer = SpeechAnalyzer(modules: [transcriber])
+            self.transcriber = transcriber
+            self.analyzer = analyzer
+            return AsyncThrowingStream { continuation in
+                let reader = Task {
+                    do {
+                        for try await result in transcriber.results {
+                            continuation.yield(ComposerDictationFragment(
+                                text: String(result.text.characters),
+                                isFinal: result.isFinal
+                            ))
+                        }
+                        continuation.finish()
+                    } catch {
+                        continuation.finish(throwing: error)
+                    }
+                }
+                continuation.onTermination = { _ in
+                    reader.cancel()
+                }
             }
         } catch {
             stopCapture()
-            throw ComposerDictationError("The speech model could not be prepared:", error)
-        }
-        try Task.checkCancellation()
-        let analyzer = SpeechAnalyzer(modules: [transcriber])
-        self.transcriber = transcriber
-        self.analyzer = analyzer
-        return AsyncThrowingStream { continuation in
-            let reader = Task {
-                do {
-                    for try await result in transcriber.results {
-                        continuation.yield(ComposerDictationFragment(
-                            text: String(result.text.characters),
-                            isFinal: result.isFinal
-                        ))
-                    }
-                    continuation.finish()
-                } catch {
-                    continuation.finish(throwing: error)
-                }
-            }
-            continuation.onTermination = { _ in
-                reader.cancel()
-            }
+            throw error
         }
     }
 

@@ -324,6 +324,34 @@ final class BotDictationTests: XCTestCase {
         XCTAssertNil(store.recording)
     }
 
+    func testCancellingStartDictationWhileOpeningCleansUpRecordingAndActivity() async throws {
+        appActive = false
+        var enteredPrepare = false
+        let slow = StubDictationEngine()
+        slow.onPrepare = {
+            enteredPrepare = true
+            try await Task.sleep(for: .seconds(30))
+        }
+        nextEngine = slow
+
+        let task = Task {
+            _ = try await self.intent().perform()
+        }
+        try await waitUntil { enteredPrepare }
+        task.cancel()
+        do {
+            try await task.value
+            XCTFail("Cancelling an opening dictation must throw CancellationError")
+        } catch is CancellationError {
+            // Expected
+        }
+
+        try await waitUntil { self.store.recording == nil }
+        XCTAssertNil(store.recorder.phase)
+        XCTAssertNil(services.navigation.route)
+        try await waitUntil { Activity<DictationActivity>.activities.allSatisfy { $0.activityState != .active } }
+    }
+
     func testSilenceEndsTheRecordingWithAnErrorInsteadOfADraft() async throws {
         _ = try await intent().perform()
 

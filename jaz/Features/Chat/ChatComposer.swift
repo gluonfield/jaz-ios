@@ -333,18 +333,12 @@ struct ChatComposer: View, Equatable {
             .opacity(isDictating ? 0 : 1)
             .overlay {
                 if externalDictationActive, let botDictation {
-                    ComposerDictationControls(
-                        dictation: botDictation.recorder,
-                        sending: botDictation.recording?.sending == true,
-                        onCancel: botDictation.cancel,
-                        onFinish: botDictation.stop,
-                        onSend: {
-                            botDictation.send { transcript in
-                                onSend(transcript, false, [], replies?.draft?.reply)
-                                withAnimation(MessageMotion.replyBar) { replies?.draft = nil }
-                            }
+                    ComposerDictationControls(botDictation: botDictation) {
+                        botDictation.send { transcript in
+                            onSend(transcript, false, [], replies?.draft?.reply)
+                            withAnimation(MessageMotion.replyBar) { replies?.draft = nil }
                         }
-                    )
+                    }
                 } else if dictation.phase != nil {
                     ComposerDictationControls(dictation: dictation)
                 }

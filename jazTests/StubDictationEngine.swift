@@ -16,6 +16,7 @@ final class StubDictationEngine: ComposerDictationEngine {
     var finalizeError: Error?
     var autoFinishOnFinalize = true
     var onStopCapture: (@MainActor () -> Void)?
+    var onPrepare: (@MainActor () async throws -> Void)?
     var onFinalize: (@MainActor (StubDictationEngine) -> Void)?
 
     private(set) var stopCaptureCalls = 0
@@ -28,6 +29,9 @@ final class StubDictationEngine: ComposerDictationEngine {
     func prepare(
         onPhaseChange: @escaping @MainActor (ComposerDictation.Phase) -> Void
     ) async throws -> AsyncThrowingStream<ComposerDictationFragment, Error> {
+        if let onPrepare {
+            try await onPrepare()
+        }
         if let prepareError {
             throw prepareError
         }

@@ -3,16 +3,49 @@ import SwiftUI
 /// Replaces the composer's row while dictating: cancel, live meter/status, and finish
 /// (plus direct send when hosting a background bot dictation inside the same surface).
 struct ComposerDictationControls: View {
+    enum Mode {
+        /// In-composer dictation: cancel or finish into the text field.
+        case draft
+        /// Background bot dictation hosted in the composer: cancel, stop into draft, or send.
+        case bot(sending: Bool, onCancel: () -> Void, onStop: () -> Void, onSend: () -> Void)
+    }
+
     var dictation: ComposerDictation
-    var sending: Bool = false
-    var onCancel: (() -> Void)? = nil
-    var onFinish: (() -> Void)? = nil
-    var onSend: (() -> Void)? = nil
+    var mode: Mode = .draft
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    init(dictation: ComposerDictation, mode: Mode = .draft) {
+        self.dictation = dictation
+        self.mode = mode
+    }
+
+    init(botDictation: BotDictationStore, onSend: @escaping () -> Void) {
+        self.dictation = botDictation.recorder
+        self.mode = .bot(
+            sending: botDictation.recording?.sending == true,
+            onCancel: botDictation.cancel,
+            onStop: botDictation.stop,
+            onSend: onSend
+        )
+    }
+
+    private var isSending: Bool {
+        if case let .bot(sending, _, _, _) = mode {
+            return sending
+        }
+        return false
+    }
+
+    private var cancelAction: () -> Void {
+        switch mode {
+        case .draft: dictation.cancel
+        case let .bot(_, onCancel, _, _): onCancel
+        }
+    }
+
     private var label: String {
-        if sending {
+        if isSending {
             return "Sending…"
         }
         switch dictation.phase {
@@ -27,7 +60,7 @@ struct ComposerDictationControls: View {
 
     var body: some View {
         HStack(spacing: 2) {
-            Button(action: { (onCancel ?? dictation.cancel)() }) {
+            Button(action: cancelAction) {
                 Image(systemName: "xmark")
                     .font(.jazSystem(18, weight: .medium))
                     .foregroundStyle(JazTheme.ink)
@@ -35,7 +68,7 @@ struct ComposerDictationControls: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(PressableButtonStyle())
-            .disabled(sending)
+            .disabled(isSending)
             .accessibilityLabel("Cancel dictation")
 
             Group {
@@ -50,67 +83,84 @@ struct ComposerDictationControls: View {
             }
             .frame(maxWidth: .infinity)
 
-            if let onSend {
-                Button(action: { (onFinish ?? dictation.finish)() }) {
-                    Group {
-                        if dictation.phase == .transcribing, !sending {
-                            ProgressView()
-                                .tint(JazTheme.ink)
-                        } else {
-                            Image(systemName: "square.fill")
-                                .font(.jazSystem(14, weight: .bold))
-                                .foregroundStyle(JazTheme.ink)
-                        }
-                    }
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(PressableButtonStyle())
-                .disabled(dictation.phase == .transcribing || sending)
-                .accessibilityLabel("Stop dictation")
-
-                Button(action: onSend) {
-                    Group {
-                        if sending {
-                            ProgressView()
-                                .tint(JazTheme.bg)
-                        } else {
-                            Image(systemName: "arrow.up")
-                                .font(.jazSystem(21, weight: .bold))
-                                .foregroundStyle(JazTheme.bg)
-                        }
-                    }
-                    .frame(width: 36, height: 36)
-                    .background(Circle().fill(JazTheme.ink.opacity(dictation.phase == .recording || sending ? 1 : 0.5)))
-                    .frame(width: 44, height: 44)
-                    .contentShape(Circle())
-                }
-                .buttonStyle(PressableButtonStyle())
-                .disabled(dictation.phase != .recording)
-                .sensoryFeedback(.impact(weight: .light), trigger: sending)
-                .accessibilityLabel("Send dictation")
-            } else {
-                Button(action: { (onFinish ?? dictation.finish)() }) {
-                    Group {
-                        if dictation.phase == .recording {
-                            Image(systemName: "square.fill")
-                                .font(.jazSystem(12, weight: .bold))
-                                .foregroundStyle(JazTheme.bg)
-                        } else {
-                            ProgressView()
-                                .tint(JazTheme.bg)
-                        }
-                    }
-                    .frame(width: 36, height: 36)
-                    .background(Circle().fill(JazTheme.ink))
-                    .frame(width: 44, height: 44)
-                    .contentShape(Circle())
-                }
-                .buttonStyle(PressableButtonStyle())
-                .disabled(dictation.phase != .recording)
-                .accessibilityLabel("Finish dictation")
-            }
+            trailingActions
         }
+    }
+
+    @ViewBuilder
+    private var trailingActions: some View {
+        switch mode {
+        case .draft:
+            primaryCircleButton(
+                active: true,
+                disabled: dictation.phase != .recording,
+                label: "Finish dictation",
+                action: dictation.finish
+            ) {
+                if dictation.phase == .recording {
+                    Image(systemName: "square.fill")
+                        .font(.jazSystem(12, weight: .bold))
+                        .foregroundStyle(JazTheme.bg)
+                } else {
+                    ProgressView()
+                        .tint(JazTheme.bg)
+                }
+            }
+        case let .bot(sending, _, onStop, onSend):
+            Button(action: onStop) {
+                Group {
+                    if dictation.phase == .transcribing, !sending {
+                        ProgressView()
+                            .tint(JazTheme.ink)
+                    } else {
+                        Image(systemName: "square.fill")
+                            .font(.jazSystem(14, weight: .bold))
+                            .foregroundStyle(JazTheme.ink)
+                    }
+                }
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PressableButtonStyle())
+            .disabled(dictation.phase == .transcribing || sending)
+            .accessibilityLabel("Stop dictation")
+
+            primaryCircleButton(
+                active: dictation.phase == .recording || sending,
+                disabled: dictation.phase != .recording,
+                label: "Send dictation",
+                action: onSend
+            ) {
+                if sending {
+                    ProgressView()
+                        .tint(JazTheme.bg)
+                } else {
+                    Image(systemName: "arrow.up")
+                        .font(.jazSystem(21, weight: .bold))
+                        .foregroundStyle(JazTheme.bg)
+                }
+            }
+            .sensoryFeedback(.impact(weight: .light), trigger: sending)
+        }
+    }
+
+    private func primaryCircleButton<Content: View>(
+        active: Bool,
+        disabled: Bool,
+        label: String,
+        action: @escaping () -> Void,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        Button(action: action) {
+            content()
+                .frame(width: 36, height: 36)
+                .background(Circle().fill(JazTheme.ink.opacity(active ? 1 : 0.5)))
+                .frame(width: 44, height: 44)
+                .contentShape(Circle())
+        }
+        .buttonStyle(PressableButtonStyle())
+        .disabled(disabled)
+        .accessibilityLabel(label)
     }
 
     private var meter: some View {

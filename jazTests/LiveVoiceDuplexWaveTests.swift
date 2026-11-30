@@ -395,6 +395,8 @@ final class LiveVoiceDuplexWaveTests: XCTestCase {
             ["type": "turn.done", "turn": ["id": "turn_asst_1", "role": "assistant", "transcript": "Hey—doing well. What's on your mind?"]],
             // Duplicate turn.done delivery for the same assistant turn must also stay idempotent.
             ["type": "turn.done", "turn": ["id": "turn_asst_1", "role": "assistant", "transcript": "Hey—doing well. What's on your mind?"]],
+            // Late partial transcript arriving after user turn finalization must not spawn a duplicate.
+            ["type": "input_transcript.added", "item": ["text": "Hey, how's it going", "user_bidi_turn_id": "turn_user_1"]],
         ]
 
         var assistantIDs: [String] = []

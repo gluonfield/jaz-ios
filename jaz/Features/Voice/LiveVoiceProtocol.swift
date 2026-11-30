@@ -461,6 +461,10 @@ final class LiveVoiceRecorder {
         let key = TurnKey(role: role, turnID: resolvedTurnID)
         let fallbackKey = TurnKey(role: role, turnID: "")
 
+        if !isDone, !resolvedTurnID.isEmpty, finalizedMessageIDs[key] != nil {
+            return nil
+        }
+
         if !isDone && !turnBased && resolvedTurnID.isEmpty && lastRole != role {
             active.removeValue(forKey: fallbackKey)
         }
@@ -525,17 +529,22 @@ final class LiveVoiceRecorder {
         return message
     }
 
-    /// Adopts an active assistant partial whose key differed from `turn.done`'s ID
+    /// Adopts the latest active assistant partial whose key differed from `turn.done`'s ID
     /// when its accumulated text matches or prefixes the finalized transcript.
     private func matchingActiveAssistantKey(for finalText: String) -> TurnKey? {
         let normalizedFinal = finalText.trimmed
         guard !normalizedFinal.isEmpty else { return nil }
-        return active.first { key, message in
-            guard key.role == "assistant" else { return false }
-            let partial = message.text.trimmed
-            guard !partial.isEmpty else { return false }
-            return normalizedFinal == partial || normalizedFinal.hasPrefix(partial)
-        }?.key
+        for line in lines.reversed() where line.role == "assistant" {
+            guard let matched = active.first(where: { $0.key.role == "assistant" && $0.value.id == line.id }) else {
+                continue
+            }
+            let partial = matched.value.text.trimmed
+            guard !partial.isEmpty else { continue }
+            if normalizedFinal == partial || normalizedFinal.hasPrefix(partial) {
+                return matched.key
+            }
+        }
+        return nil
     }
 
     /// Returns any in-progress partial turns that never received `transcriptDone`

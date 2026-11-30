@@ -26,13 +26,9 @@ struct ShortcutDictationView: View {
                     .disabled(recording || sending)
                 Spacer(minLength: 0)
                 if recording {
-                    ComposerDictationControls(
-                        dictation: dictation.recorder,
-                        sending: dictation.recording?.sending == true,
-                        onCancel: dictation.cancel,
-                        onFinish: dictation.stop,
-                        onSend: { dictation.send() }
-                    )
+                    ComposerDictationControls(botDictation: dictation) {
+                        dictation.send()
+                    }
                     .jazInputSurface()
                     .onDisappear(perform: dictation.stop)
                 } else {

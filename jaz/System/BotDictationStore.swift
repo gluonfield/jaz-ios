@@ -29,7 +29,9 @@ final class BotDictationStore {
     @ObservationIgnored private let backgroundTasks: ComposerDictationBackgroundTaskHandler
     @ObservationIgnored private let hasRecordPermission: @MainActor () -> Bool
     @ObservationIgnored private let appActive: @MainActor () -> Bool
-    @ObservationIgnored private let activity = DictationActivityController()
+    @ObservationIgnored private lazy var activity = DictationActivityController { [weak self] in
+        self?.stop()
+    }
     @ObservationIgnored private var watcher: Task<Void, Never>?
     @ObservationIgnored private var opening: CheckedContinuation<Void, any Error>?
     @ObservationIgnored private var chat: ((String) -> Void)?
@@ -109,15 +111,16 @@ final class BotDictationStore {
             }
         }
         do {
-            try await withCheckedThrowingContinuation { opening = $0 }
-        } catch let ShortcutBotError.dictationFailed(refusal) {
-            if inBackground {
-                activity.fail(refusal)
-                await activity.waitForFailurePresentation()
-            } else {
-                activity.end()
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { opening = $0 }
+            } onCancel: {
+                Task { @MainActor [weak self] in
+                    self?.cancel()
+                }
             }
-            throw ShortcutBotError.dictationFailed(refusal)
+        } catch {
+            await activity.waitForFailurePresentation()
+            throw error
         }
     }
 
@@ -191,14 +194,15 @@ final class BotDictationStore {
             guard delivery == nil else { return }
             let failure = recorder.error
             recorder.error = nil
+            let inBackground = !appActive()
             if opening != nil {
+                let refusal = failure ?? "Dictation could not start."
                 close(
-                    openingFailure: ShortcutBotError.dictationFailed(failure ?? "Dictation could not start."),
-                    endActivity: false
+                    openingFailure: ShortcutBotError.dictationFailed(refusal),
+                    activityFailure: inBackground ? refusal : nil
                 )
-            } else if !appActive(), let failure {
-                activity.fail(failure)
-                close(endActivity: false)
+            } else if inBackground, let failure {
+                close(activityFailure: failure)
             } else {
                 error = failure
                 close()
@@ -251,7 +255,7 @@ final class BotDictationStore {
         preferences.setDraft(draft, for: destination.botID)
     }
 
-    private func close(openingFailure: any Error = CancellationError(), endActivity: Bool = true) {
+    private func close(openingFailure: any Error = CancellationError(), activityFailure: String? = nil) {
         watcher?.cancel()
         watcher = nil
         opening?.resume(throwing: openingFailure)
@@ -259,7 +263,9 @@ final class BotDictationStore {
         recording = nil
         chat = nil
         delivery = nil
-        if endActivity {
+        if let activityFailure {
+            activity.fail(activityFailure)
+        } else {
             activity.end()
         }
     }

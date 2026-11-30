@@ -5,11 +5,14 @@ import Foundation
 /// keeps a recording started outside Jaz only while this activity is up.
 @MainActor
 final class DictationActivityController {
+    private let onDismissed: () -> Void
     private var activity: Activity<DictationActivity>?
     private var update: Task<Void, Never>?
+    private var stateWatcher: Task<Void, Never>?
     private var failurePresentation: Task<Void, Never>?
 
-    init() {
+    init(onDismissed: @escaping () -> Void = {}) {
+        self.onDismissed = onDismissed
         // A recording ends with the app, so whatever an earlier launch left is stale.
         for stale in Activity<DictationActivity>.activities {
             Task {
@@ -24,7 +27,17 @@ final class DictationActivityController {
         failurePresentation = nil
         let attributes = DictationActivity(botName: botName, avatar: ActivityAvatar.save(avatars))
         let content = ActivityContent(state: DictationActivity.ContentState(startedAt: nil), staleDate: nil)
-        activity = try Activity.request(attributes: attributes, content: content, pushType: nil)
+        let started = try Activity.request(attributes: attributes, content: content, pushType: nil)
+        activity = started
+        stateWatcher = Task { [weak self] in
+            for await state in started.activityStateUpdates {
+                guard !Task.isCancelled else { return }
+                if state == .ended || state == .dismissed {
+                    self?.handleExternalDismissal(activityID: started.id)
+                    return
+                }
+            }
+        }
     }
 
     func microphoneOpened(at date: Date) {
@@ -38,10 +51,7 @@ final class DictationActivityController {
     }
 
     func fail(_ reason: String) {
-        guard let current = activity else { return }
-        activity = nil
-        let pending = update
-        update = nil
+        guard let (current, pending) = detachActivity() else { return }
         let message = String(decoding: reason.utf8.prefix(512), as: UTF8.self)
         let content = ActivityContent(state: DictationActivity.ContentState(startedAt: nil, error: message), staleDate: nil)
         let alert = Self.failureAlert(message: message)
@@ -77,13 +87,26 @@ final class DictationActivityController {
     }
 
     func end() {
-        guard let current = activity else { return }
-        activity = nil
-        let pending = update
-        update = nil
+        guard let (current, pending) = detachActivity() else { return }
         Task {
             await pending?.value
             await current.end(nil, dismissalPolicy: .immediate)
         }
+    }
+
+    private func handleExternalDismissal(activityID: String) {
+        guard activity?.id == activityID else { return }
+        _ = detachActivity()
+        onDismissed()
+    }
+
+    private func detachActivity() -> (Activity<DictationActivity>, Task<Void, Never>?)? {
+        guard let current = activity else { return nil }
+        activity = nil
+        stateWatcher?.cancel()
+        stateWatcher = nil
+        let pending = update
+        update = nil
+        return (current, pending)
     }
 }
