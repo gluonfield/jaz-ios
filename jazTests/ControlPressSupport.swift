@@ -26,6 +26,22 @@ extension UIWindow {
         matchesElement(label) { _ in true }
     }
 
+    /// Where the control a person reaches by its label is, for a finger to
+    /// press it there.
+    func accessibilityFrame(of label: String, within timeout: Duration = .seconds(5)) async -> CGRect? {
+        guard AccessibilityAutomation.turnOn() else { return nil }
+        let deadline = ContinuousClock.now.advanced(by: timeout)
+        var frame: CGRect?
+        while !matchesElement(label, matching: { element in
+            frame = element.accessibilityFrame
+            return true
+        }) {
+            guard ContinuousClock.now < deadline else { return nil }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        return frame
+    }
+
     private func matchesElement(_ label: String, matching predicate: (NSObject) -> Bool) -> Bool {
         var pending: [NSObject] = [self]
         var visited = 0

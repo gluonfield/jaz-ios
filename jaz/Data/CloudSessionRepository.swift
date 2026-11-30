@@ -24,6 +24,9 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         var serverHeadByThread: [String: Int] = [:]
         var statusByThread: [String: String] = [:]
         var runIDByThread: [String: String] = [:]
+        /// Queued turns a steer was accepted for, oldest first. Cloud lists
+        /// one until the running turn takes it.
+        var steeringByThread: [String: [String]] = [:]
         var attachmentRelpathByID: [String: String] = [:]
         var runIDTasks: [String: InFlightTask<String>] = [:]
         var ticketRefresh: InFlightTask<String?>?
@@ -191,7 +194,7 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
     func session(id: String) async throws -> JazSession {
         async let queue = loadQueue(id: id)
         var session = try await sessionRecord(id: id)
-        session.queuedMessages = try await queue
+        presentQueue(try await queue, in: &session)
         return session
     }
 
@@ -211,7 +214,7 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
             payload = try await legacySessionMessages(id: id)
         }
         // The queue must include mutations already covered by the history cursor.
-        payload.session.queuedMessages = try await loadQueue(id: id)
+        presentQueue(try await loadQueue(id: id), in: &payload.session)
         recordPayloadState(payload, threadID: id)
         return payload
     }
@@ -298,6 +301,26 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         return response.prompts
     }
 
+    /// Shows Cloud's queue as Local shows its own. Local moves a steered
+    /// prompt out of the queue at once; Cloud lists it until the running
+    /// turn takes it, so meanwhile it is the thread's pending steer. Once the
+    /// queue no longer lists it, or the turn stopped without taking it, it is
+    /// an ordinary queued prompt again.
+    private func presentQueue(_ queue: [QueuedMessage]?, in session: inout JazSession) {
+        let running = CloudEventMapper.normalizeThreadStatus(session.status) == "running"
+        let listed = Set((queue ?? []).compactMap(\.id))
+        let threadID = session.id
+        let steering = state.withLock { state in
+            let kept = running ? (state.steeringByThread[threadID] ?? []).filter(listed.contains) : []
+            state.steeringByThread[threadID] = kept.isEmpty ? nil : kept
+            return kept
+        }
+        session.queuedMessages = queue?.filter { !steering.contains($0.id ?? "") }
+        if session.pendingSteerMessage == nil, let first = steering.first {
+            session.pendingSteerMessage = queue?.first { $0.id == first }
+        }
+    }
+
     func mutateQueue(sessionID: String, mutation: QueueMutationRequest) async throws -> QueueMutationReceipt {
         if case let .append(message) = mutation {
             let request = turnRequest(
@@ -316,10 +339,15 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
             throw APIError.unsupported("Queue controls are unavailable on this server.")
         }
         let path = Self.threadPath(sessionID, "queue")
-        if case .steer = mutation {
+        if case let .steer(id) = mutation {
             try await client.send(path, method: "POST", body: mutation)
-            // The workflow consumes the item after HTTP 202 and emits queue_updated.
-            return .accepted(waiting: nil)
+            // The running turn takes the queued turn after HTTP 202 and emits queue_updated.
+            state.withLock { state in
+                if state.steeringByThread[sessionID]?.contains(id) != true {
+                    state.steeringByThread[sessionID, default: []].append(id)
+                }
+            }
+            return .session(try await session(id: sessionID))
         }
         let response: CloudThreadQueue = try await client.post(path, body: mutation)
         return .queue(response.prompts)

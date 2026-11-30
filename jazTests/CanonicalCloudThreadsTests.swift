@@ -190,10 +190,16 @@ final class CanonicalCloudThreadsTests: XCTestCase {
         let steer = await sessions.steerQueuedPrompt(sessionID: "thread", id: "one")
         XCTAssertNil(steer)
         XCTAssertTrue(steerPending)
-        XCTAssertEqual(sessions.queuedMessages(for: "thread").map(\.id), ["one", "three"])
+        // Cloud lists the steered turn until the running turn takes it; it
+        // shows meanwhile as Local's pending steer, not as a waiting prompt.
+        XCTAssertEqual(sessions.queuedMessages(for: "thread").map(\.id), ["three"])
+        XCTAssertEqual(sessions.sessions.first { $0.id == "thread" }?.pendingSteerMessage?.text, "Edited")
+        await sessions.refreshSession(id: "thread")
+        XCTAssertEqual(sessions.queuedMessages(for: "thread").map(\.id), ["three"], "A refresh before the turn takes it keeps it out of the queue")
         queued.removeFirst()
         await sessions.refreshSession(id: "thread")
         XCTAssertEqual(sessions.queuedMessages(for: "thread").map(\.id), ["three"])
+        XCTAssertNil(sessions.sessions.first { $0.id == "thread" }?.pendingSteerMessage)
         XCTAssertEqual(mutations, ["edit", "reorder", "delete", "steer"])
     }
 

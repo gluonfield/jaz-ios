@@ -1,0 +1,438 @@
+import SwiftUI
+import UIKit
+import XCTest
+@testable import jaz
+
+/// Force-sending queued messages from the real chat view while its answer
+/// streams: a finger taps a row's ⋯ and then Send now, as a person does.
+@MainActor
+final class QueuedMessageSendNowTests: XCTestCase {
+    private var transport: URLSession!
+    private var connection: ConnectionStore!
+    private var sessions: SessionStore!
+    private var streams: StreamCoordinator!
+    private var defaults: UserDefaults!
+    private var suite: String!
+    private var window: UIWindow?
+    private var server: LiveQueueServer!
+
+    override func setUp() async throws {
+        suite = "QueuedMessageSendNowTests.\(UUID().uuidString)"
+        defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [LiveQueueURLProtocol.self]
+        transport = URLSession(configuration: configuration)
+    }
+
+    override func tearDown() async throws {
+        LiveQueueURLProtocol.closeEvents()
+        LiveQueueURLProtocol.server = nil
+        streams?.clear()
+        window?.isHidden = true
+        window?.rootViewController = nil
+        sessions?.reset()
+        connection?.signOut()
+        transport.invalidateAndCancel()
+        defaults.removePersistentDomain(forName: suite)
+        AccessibilityAutomation.restore()
+    }
+
+    func testLocalSendNowWorksForEveryQueuedRowWhileStreaming() async throws {
+        try await verifySendNowWhileStreaming(cloud: false)
+    }
+
+    func testCloudSendNowWorksForEveryQueuedRowWhileStreaming() async throws {
+        try await verifySendNowWhileStreaming(cloud: true)
+    }
+
+    func testLocalComposerSendNowSteersWhileStreaming() async throws {
+        try await verifyComposerSendNowWhileStreaming(cloud: false)
+    }
+
+    func testCloudComposerSendNowSteersWhileStreaming() async throws {
+        try await verifyComposerSendNowWhileStreaming(cloud: true)
+    }
+
+    /// Shows a thread running a turn with prompts waiting, and starts its
+    /// answer streaming with the usage reports a run sends.
+    private func openRunningThread(cloud: Bool, queued: [String], draft: String? = nil) async throws -> (window: UIWindow, live: Task<Void, Never>) {
+        server = LiveQueueServer(cloud: cloud, queued: queued)
+        LiveQueueURLProtocol.server = server
+        connection = ConnectionStore(settings: BackendSettings(defaults: defaults), session: transport)
+        let host = "https://\(UUID().uuidString.lowercased()).sendnow.invalid"
+        let error = cloud
+            ? await connection.connect(rawURL: host, bearerToken: "fixture")
+            : await connection.connect(rawURL: host + "/#/connect?key=test-root")
+        XCTAssertNil(error)
+        XCTAssertEqual(connection.isCloud, cloud)
+        if let draft {
+            AppPreferences(defaults: defaults).setDraft(ComposerDraft(text: draft, tokens: [:]), for: LiveQueueServer.threadID)
+        }
+        sessions = SessionStore(connection: connection, cache: InMemoryThreadCache())
+        let toasts = ToastStore()
+        streams = StreamCoordinator(connection: connection, sessionStore: sessions, toastStore: toasts)
+        let shown = try showInWindow(
+            chatView(sessionID: LiveQueueServer.threadID, connection: connection, sessions: sessions, streams: streams, toasts: toasts, defaults: defaults),
+            size: CGSize(width: 402, height: 874)
+        )
+        window = shown.window
+        let opened = await layoutSettles(shown.host.view) {
+            self.queueButtons(in: shown.window).count == queued.count && LiveQueueURLProtocol.eventsOpen
+        }
+        XCTAssertTrue(opened, "The thread never showed its queued messages with live events")
+
+        let live = Task { @MainActor [server] in
+            var seq = 1000
+            while !Task.isCancelled {
+                seq += 1
+                LiveQueueURLProtocol.send(server!.tokenEvent(seq: seq))
+                if seq % 8 == 0 {
+                    seq += 1
+                    LiveQueueURLProtocol.send(server!.sessionEvent(seq: seq))
+                }
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        return (shown.window, live)
+    }
+
+    private func verifySendNowWhileStreaming(cloud: Bool) async throws {
+        let queued = ["First change", "Second change", "Third change", "Fourth change"]
+        let (window, live) = try await openRunningThread(cloud: cloud, queued: queued)
+        defer { live.cancel() }
+        var failures: [String] = []
+        for expected in queued {
+            XCTAssertEqual(rowTexts.first, expected)
+            guard let button = queueButtons(in: window).first else {
+                failures.append("No ⋯ for \(expected)")
+                continue
+            }
+            let pressed = await SyntheticFinger.tap(center(of: button, in: window), in: window)
+            XCTAssertTrue(pressed)
+            guard await menuItem("Send now", in: window) != nil else {
+                failures.append("⋯ for \(expected) did not open its menu")
+                continue
+            }
+            // The person reads the menu while the answer streams.
+            let rebuilds = await menuRebuilds(in: window)
+            if rebuilds > 0 {
+                failures.append("The open menu for \(expected) was rebuilt \(rebuilds) times while the answer streamed")
+            }
+            guard let item = await menuItem("Send now", in: window) else {
+                failures.append("The menu for \(expected) closed by itself")
+                continue
+            }
+            let steersBefore = server.steered.count
+            let chosen = await SyntheticFinger.tap(center(of: item, in: window), in: window)
+            XCTAssertTrue(chosen)
+            if !(await settles(within: .seconds(2)) { self.server.steered.count > steersBefore }) {
+                failures.append("Send now for \(expected) never reached the server")
+            }
+            if !(await settles(within: .seconds(1)) { self.rowTexts.first != expected }) {
+                failures.append("\(expected) stayed in the queue after Send now")
+            }
+            // A person moves on to the next row as soon as the menu has gone.
+            _ = await settles(within: .seconds(1)) { self.sendNowCells(in: window).isEmpty }
+        }
+        XCTAssertEqual(failures, [])
+        XCTAssertEqual(server.steered, queued)
+        let emptied = await settles(within: .seconds(3)) { self.rowTexts.isEmpty }
+        XCTAssertTrue(emptied, "The queue still shows \(rowTexts)")
+    }
+
+    /// Holding the send button of a running thread offers Send now, which
+    /// queues the draft and steers it into the turn.
+    private func verifyComposerSendNowWhileStreaming(cloud: Bool) async throws {
+        let (window, live) = try await openRunningThread(cloud: cloud, queued: ["Waiting change"], draft: "Change course now")
+        defer { live.cancel() }
+        let send = await window.accessibilityFrame(of: "Queue message")
+        let frame = try XCTUnwrap(send, "The running thread's composer has no queue button")
+        let held = await SyntheticFinger.hold(CGPoint(x: frame.midX, y: frame.midY), in: window)
+        XCTAssertTrue(held)
+        let offered = await menuItem("Send now", in: window)
+        XCTAssertNotNil(offered, "Holding the send button did not offer Send now")
+        let rebuilds = await menuRebuilds(in: window)
+        XCTAssertEqual(rebuilds, 0, "The open menu was rebuilt while the answer streamed")
+        let item = await menuItem("Send now", in: window)
+        let choice = try XCTUnwrap(item, "The menu closed by itself")
+        let chosen = await SyntheticFinger.tap(center(of: choice, in: window), in: window)
+        XCTAssertTrue(chosen)
+        let steered = await settles(within: .seconds(3)) { self.server.steered == ["Change course now"] }
+        XCTAssertTrue(steered, "Send now steered \(server.steered)")
+        let queue = await settles(within: .seconds(2)) { self.rowTexts == ["Waiting change"] }
+        XCTAssertTrue(queue, "The queue shows \(rowTexts)")
+    }
+
+    private var rowTexts: [String] {
+        sessions.queuedMessages(for: LiveQueueServer.threadID).map(\.text)
+    }
+
+    /// The ⋯ buttons of the queue's rows, top first.
+    private func queueButtons(in window: UIWindow) -> [UIView] {
+        window.descendants(of: UIView.self)
+            .filter { String(describing: type(of: $0)) == "HostingUIButton" }
+            .filter { button in
+                sequence(first: button, next: \.superview).contains { $0 is UICollectionViewCell } && button.window != nil
+            }
+            .sorted { center(of: $0, in: window).y < center(of: $1, in: window).y }
+    }
+
+    private func menuItem(_ title: String, in window: UIWindow) async -> UIView? {
+        var label: UIView?
+        _ = await settles(within: .seconds(1)) {
+            label = window.descendants(of: UILabel.self).first { $0.text == title && $0.window != nil && !$0.isHidden }
+            return label != nil
+        }
+        return label
+    }
+
+    /// How often the open menu is rebuilt while a person reads it. SwiftUI
+    /// swaps in its own copy of a menu once, as the menu lands; any other
+    /// rebuild replaces the Send now row under the finger, and the press
+    /// already on it is lost.
+    private func menuRebuilds(in window: UIWindow, over duration: Duration = .milliseconds(1600)) async -> Int {
+        var seen = sendNowCells(in: window)
+        var rebuilds = 0
+        var lastRebuild: ContinuousClock.Instant?
+        let deadline = ContinuousClock.now.advanced(by: duration)
+        while ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(20))
+            let fresh = sendNowCells(in: window).filter { cell in !seen.contains { $0 === cell } }
+            guard !fresh.isEmpty else { continue }
+            seen += fresh
+            // One rebuild lays out its rows over a few frames.
+            if let lastRebuild, ContinuousClock.now - lastRebuild < .milliseconds(100) { continue }
+            rebuilds += 1
+            lastRebuild = .now
+        }
+        return max(rebuilds - 1, 0)
+    }
+
+    /// The open menu's Send now rows, more than one while a menu replaces
+    /// another.
+    private func sendNowCells(in window: UIWindow) -> [UIView] {
+        window.descendants(of: UILabel.self)
+            .filter { $0.text == "Send now" && $0.window != nil && !$0.isHidden }
+            .compactMap { label in
+                sequence(first: label as UIView, next: \.superview).first { String(describing: type(of: $0)) == "_UIContextMenuCell" }
+            }
+    }
+
+    private func center(of view: UIView, in window: UIWindow) -> CGPoint {
+        view.convert(CGPoint(x: view.bounds.midX, y: view.bounds.midY), to: window)
+    }
+}
+
+/// A thread running a turn, with prompts waiting in its queue, on a Local
+/// server or Jaz Cloud.
+@MainActor
+final class LiveQueueServer {
+    static let threadID = "steer-thread"
+
+    let cloud: Bool
+    private(set) var queue: [(id: String, text: String, requestID: String?)]
+    private(set) var steered: [String] = []
+    private(set) var pendingSteer: String?
+    private var updated = Date()
+    /// How long a full history read takes: a long thread over a phone link.
+    var historyDelay: Duration = .milliseconds(1500)
+    private var historyReads = 0
+
+    init(cloud: Bool, queued: [String]) {
+        self.cloud = cloud
+        queue = queued.enumerated().map { ("q\($0.offset + 1)", $0.element, nil) }
+    }
+
+    func respond(to request: URLRequest) async throws -> (Int, String) {
+        let path = request.url?.path ?? ""
+        switch (request.httpMethod ?? "GET", path) {
+        case (_, "/.well-known/jaz-server"):
+            return cloud
+                ? (200, #"{"mode":"cloud","auth":"bearer","capabilities":{"queue_mutations":true}}"#)
+                : (200, #"{"ok":true,"mode":"local","auth":"bearer"}"#)
+        case (_, "/health"):
+            return (200, #"{"ok":true,"auth_required":true}"#)
+        case (_, "/v1/auth/check"):
+            return (200, #"{"ok":true,"auth_kind":"bearer"}"#)
+        case (_, "/v1/auth/me"):
+            return (200, #"{"role":"member"}"#)
+        case ("GET", "/v1/sessions/\(Self.threadID)/messages"), ("GET", "/v1/threads/\(Self.threadID)/messages"):
+            historyReads += 1
+            if historyReads > 1 {
+                try await Task.sleep(for: historyDelay)
+            }
+            return (200, history())
+        case ("GET", "/v1/sessions/\(Self.threadID)"):
+            try await Task.sleep(for: .milliseconds(60))
+            return (200, localSession())
+        case ("GET", "/v1/threads/\(Self.threadID)"):
+            try await Task.sleep(for: .milliseconds(60))
+            return (200, cloudThread())
+        case ("GET", "/v1/threads/\(Self.threadID)/queue"):
+            try await Task.sleep(for: .milliseconds(60))
+            return (200, cloudQueue())
+        case ("POST", "/v1/sessions/\(Self.threadID)/queue"):
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: request.bodyData()) as? [String: Any])
+            if body["op"] as? String == "append", let text = (body["message"] as? [String: Any])?["text"] as? String {
+                queue.append(("q\(queue.count + steered.count + 1)", text, nil))
+                updated = Date()
+            }
+            if body["op"] as? String == "steer", let id = body["id"] as? String, let index = queue.firstIndex(where: { $0.id == id }) {
+                let prompt = queue.remove(at: index)
+                steered.append(prompt.text)
+                pendingSteer = prompt.text
+                updated = Date()
+            }
+            return (200, localSession())
+        case ("POST", "/v1/threads/\(Self.threadID)/turns"):
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: request.bodyData()) as? [String: Any])
+            let id = "q\(queue.count + steered.count + 1)"
+            let requestID = body["client_request_id"] as? String
+            queue.append((id, try XCTUnwrap(body["text"] as? String), requestID))
+            updated = Date()
+            return (202, #"{"turn":{"id":"\#(id)","thread_id":"\#(Self.threadID)","turn_epoch":0,"status":"queued"},"queued":true,"replayed":false}"#)
+        case ("POST", "/v1/threads/\(Self.threadID)/queue"):
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: request.bodyData()) as? [String: Any])
+            if body["op"] as? String == "steer", let id = body["id"] as? String, let index = queue.firstIndex(where: { $0.id == id }) {
+                steered.append(queue[index].text)
+                // The running workflow takes the prompt a moment after 202.
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(700))
+                    self.queue.removeAll { $0.id == id }
+                    self.updated = Date()
+                    LiveQueueURLProtocol.send(self.queueUpdatedEvent())
+                }
+                return (202, "")
+            }
+            return (200, cloudQueue())
+        default:
+            return (200, "{}")
+        }
+    }
+
+    private var stamp: String {
+        ISO8601DateFormatter.withFractions.string(from: updated)
+    }
+
+    private func queueJSON() -> String {
+        queue.map { #"{"id":"\#($0.id)","text":"\#($0.text)"}"# }.joined(separator: ",")
+    }
+
+    private func localSession() -> String {
+        let steer = pendingSteer.map { #","pending_steer_message":{"id":"steer","text":"\#($0)"}"# } ?? ""
+        return #"{"id":"\#(Self.threadID)","slug":"\#(Self.threadID)","title":"Press line","status":"running","runtime":"acp","created_at":"2026-11-30T01:00:00Z","updated_at":"\#(stamp)","last_attention_at":"\#(stamp)","queued_messages":[\#(queueJSON())]\#(steer)}"#
+    }
+
+    private func cloudThread() -> String {
+        #"{"id":"\#(Self.threadID)","title":"Press line","status":"running","latest_event_seq":1,"created_at":"2026-11-30T01:00:00Z","updated_at":"\#(stamp)"}"#
+    }
+
+    private func cloudQueue() -> String {
+        let items = queue.map { item in
+            let request = item.requestID.map { #","client_request_id":"\#($0)""# } ?? ""
+            return #"{"id":"\#(item.id)","message":{"text":"\#(item.text)"}\#(request)}"#
+        }
+        return #"{"queue":[\#(items.joined(separator: ","))]}"#
+    }
+
+    private func history() -> String {
+        let session = cloud
+            ? #"{"id":"\#(Self.threadID)","slug":"\#(Self.threadID)","title":"Press line","status":"running","runtime":"acp","backend":"cloud","created_at":"2026-11-30T01:00:00Z","updated_at":"\#(stamp)"}"#
+            : localSession()
+        return #"{"session":\#(session),"messages":[{"seq":1,"role":"user","content":"Check the press line","created_at":"2026-11-30T01:00:00Z"}],"events":[],"latest_event_seq":1,"history_revision":1,"has_earlier":false,"before_event_seq":0,"before_message_seq":0,"acp_state":"running"}"#
+    }
+
+    func tokenEvent(seq: Int) -> String {
+        let event: [String: Any] = [
+            "seq": seq, "session_id": Self.threadID, "type": "acp_message",
+            "at": ISO8601DateFormatter().string(from: .now), "content": "word \(seq) ",
+            "acp": ["id": Self.threadID, "slug": Self.threadID, "agent": "claude", "session_id": "native", "state": "running", "assistant": "word \(seq) "]
+        ]
+        return Self.frame(seq: seq, type: "acp_message", event: event)
+    }
+
+    /// The usage report a run sends many times a minute.
+    func sessionEvent(seq: Int) -> String {
+        Self.frame(seq: seq, type: "session", event: ["seq": seq, "session_id": Self.threadID, "type": "session", "at": ISO8601DateFormatter().string(from: .now)])
+    }
+
+    func queueUpdatedEvent() -> String {
+        let seq = Int(Date().timeIntervalSince1970 * 10)
+        return Self.frame(seq: seq, type: "queue_updated", event: ["seq": seq, "session_id": Self.threadID, "type": "queue_updated", "at": ISO8601DateFormatter().string(from: .now)])
+    }
+
+    private static func frame(seq: Int, type: String, event: [String: Any]) -> String {
+        let json = (try? JSONSerialization.data(withJSONObject: event)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+        return "id: \(seq)\nevent: \(type)\ndata: \(json)\n\n"
+    }
+}
+
+private extension ISO8601DateFormatter {
+    static let withFractions: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter
+    }()
+}
+
+/// The `LiveQueueServer` behind every `*.invalid` request, with the thread's
+/// event stream held open for the test to write to.
+final class LiveQueueURLProtocol: URLProtocol, @unchecked Sendable {
+    @MainActor static var server: LiveQueueServer?
+    @MainActor private static var events: LiveQueueURLProtocol?
+
+    @MainActor static var eventsOpen: Bool { events != nil }
+
+    @MainActor static func send(_ frame: String) {
+        guard let events else { return }
+        events.client?.urlProtocol(events, didLoad: Data(frame.utf8))
+    }
+
+    @MainActor static func closeEvents() {
+        guard let stream = events else { return }
+        events = nil
+        stream.client?.urlProtocolDidFinishLoading(stream)
+    }
+
+    nonisolated override class func canInit(with request: URLRequest) -> Bool {
+        request.url?.host?.hasSuffix(".invalid") == true
+    }
+
+    nonisolated override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    nonisolated override func startLoading() {
+        let request = self.request
+        Task { @MainActor in
+            guard let url = request.url else { return }
+            if url.path.hasSuffix("/events") {
+                let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "text/event-stream"])!
+                self.client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                Self.events = self
+                return
+            }
+            // A request left over from a test that has finished.
+            guard let server = Self.server else {
+                self.client?.urlProtocol(self, didFailWithError: URLError(.cannotConnectToHost))
+                return
+            }
+            do {
+                let (status, body) = try await server.respond(to: request)
+                let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
+                self.client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                self.client?.urlProtocol(self, didLoad: Data(body.utf8))
+                self.client?.urlProtocolDidFinishLoading(self)
+            } catch {
+                self.client?.urlProtocol(self, didFailWithError: error)
+            }
+        }
+    }
+
+    nonisolated override func stopLoading() {
+        Task { @MainActor in
+            if Self.events === self {
+                Self.events = nil
+            }
+        }
+    }
+}

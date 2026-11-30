@@ -30,7 +30,7 @@ enum ComposerPrimaryAction: Equatable {
 }
 
 /// Key this view by `draftKey ?? sessionID` so transient state belongs to that draft.
-struct ChatComposer: View {
+struct ChatComposer: View, Equatable {
     @Environment(AppPreferences.self) private var preferences
     @Environment(WorkspaceFileStore.self) private var workspaceFiles
     @Environment(SkillCatalogStore.self) private var skillCatalog
@@ -48,7 +48,10 @@ struct ChatComposer: View {
     var horizontalPadding: CGFloat = 12
     var topPadding: CGFloat = 4
     var messaging: ComposerMessaging? = nil
-    var reply: Binding<MessageInteractionState.Draft?> = .constant(nil)
+    /// Where a reply being written is kept, in a chat whose messages can be
+    /// replied to. The chat's own, not a binding into it: a binding is new
+    /// each redraw, which would redraw the composer for every streamed token.
+    var replies: MessageInteractionState? = nil
     var onSend: (String, Bool, [AttachmentUpload], MessageReply?) -> Void
     /// Delivers into the running turn instead of queueing; nil when it can't be steered.
     var onSendNow: ((String, Bool, [AttachmentUpload], MessageReply?) -> Void)? = nil
@@ -67,6 +70,25 @@ struct ChatComposer: View {
     @State private var submissions = 0
     @State private var dictation = ComposerDictation()
     @FocusState private var focused: Bool
+
+    /// Compared by its inputs, and its actions by whether they are offered.
+    /// The chat redraws for every streamed token, and redrawing the composer
+    /// rebuilds an open menu under the finger, which drops the press on Send now.
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.sessionID == rhs.sessionID &&
+            lhs.fileRoot == rhs.fileRoot &&
+            lhs.running == rhs.running &&
+            lhs.stopping == rhs.stopping &&
+            lhs.planAvailable == rhs.planAvailable &&
+            lhs.draftKey == rhs.draftKey &&
+            lhs.horizontalPadding == rhs.horizontalPadding &&
+            lhs.topPadding == rhs.topPadding &&
+            lhs.messaging == rhs.messaging &&
+            lhs.replies === rhs.replies &&
+            (lhs.onSendNow == nil) == (rhs.onSendNow == nil) &&
+            lhs.textOnlySteer == rhs.textOnlySteer &&
+            (lhs.onVoice == nil) == (rhs.onVoice == nil)
+    }
 
     var body: some View {
         VStack(spacing: 8) {
@@ -103,7 +125,7 @@ struct ChatComposer: View {
         .onAppear {
             restoreDraft()
         }
-        .onChange(of: reply.wrappedValue?.id) { _, id in
+        .onChange(of: replies?.draft?.id) { _, id in
             if id != nil { focused = true }
         }
         .onChange(of: planAvailable) { _, available in
@@ -143,7 +165,7 @@ struct ChatComposer: View {
 
     private var composerCard: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if let draft = reply.wrappedValue {
+            if let draft = replies?.draft {
                 HStack(spacing: 4) {
                     MessageQuoteSnippet(reply: draft.reply)
                         // A new quote takes the old one's place inside the bar.
@@ -151,7 +173,7 @@ struct ChatComposer: View {
                         .transition(.replyQuote)
                     Spacer(minLength: 0)
                     Button {
-                        withAnimation(MessageMotion.replyBar) { reply.wrappedValue = nil }
+                        withAnimation(MessageMotion.replyBar) { replies?.draft = nil }
                     } label: {
                         Image(systemName: "xmark")
                             .font(.footnote.weight(.semibold))
@@ -495,8 +517,8 @@ struct ChatComposer: View {
         let outgoingAttachments = uploads.take(effectiveDraftKey)
         guard !outgoing.isEmpty || !outgoingAttachments.isEmpty else { return }
         submissions += 1
-        send(outgoing, offersPlan && planRequested, outgoingAttachments, reply.wrappedValue?.reply)
-        withAnimation(MessageMotion.replyBar) { reply.wrappedValue = nil }
+        send(outgoing, offersPlan && planRequested, outgoingAttachments, replies?.draft?.reply)
+        withAnimation(MessageMotion.replyBar) { replies?.draft = nil }
         // Sending hands the screen back to the transcript.
         focused = false
         text = ""

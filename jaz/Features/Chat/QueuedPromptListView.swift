@@ -1,6 +1,8 @@
 import SwiftUI
 
-struct QueuedPromptListView: View {
+/// The thread's queue above the composer, each row with a ⋯ menu to send it
+/// now, edit it or delete it.
+struct QueuedPromptListView: View, Equatable {
     var prompts: [QueuedMessage]
     var steerDisabled: Bool
     var textOnlySteer: Bool
@@ -19,7 +21,10 @@ struct QueuedPromptListView: View {
     @State private var arrivingRows: Set<QueuedPromptRow.ID> = []
     @State private var authoritativePrompts: [QueuedMessage]
     @State private var collapsed = false
-    @State private var busy = false
+    /// Queued prompts whose send, edit or delete is on its way. Each waits
+    /// on its own row, so the other rows' menus stay in reach.
+    @State private var pending: Set<String> = []
+    @State private var reordering = false
     @State private var editing: QueuedPromptRow?
 
     init(
@@ -42,8 +47,17 @@ struct QueuedPromptListView: View {
         _authoritativePrompts = State(initialValue: prompts)
     }
 
+    /// Compared by the queue it shows. The chat redraws for every streamed
+    /// token, and redrawing a row rebuilds its open menu under the finger,
+    /// which drops the press on Send now.
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.prompts == rhs.prompts &&
+            lhs.steerDisabled == rhs.steerDisabled &&
+            lhs.textOnlySteer == rhs.textOnlySteer
+    }
+
     private var canReorder: Bool {
-        !busy && editing == nil && hasReorderableRows
+        !reordering && pending.isEmpty && editing == nil && hasReorderableRows
     }
 
     private var hasReorderableRows: Bool {
@@ -70,7 +84,15 @@ struct QueuedPromptListView: View {
                     if !collapsed {
                         List {
                             ForEach(rows) { row in
-                                rowContent(row)
+                                QueuedPromptRowView(
+                                    prompt: row.prompt,
+                                    canSteer: canSteer(row.prompt),
+                                    actionable: actionable(row.prompt),
+                                    onSteer: { perform(row) { await onSteer($0) } },
+                                    onEdit: { editing = row },
+                                    onDelete: { perform(row) { await onDelete($0) } }
+                                )
+                                    .equatable()
                                     .onGeometryChange(for: CGFloat.self) { geometry in
                                         ceil(geometry.size.height) + 20
                                     } action: { height in
@@ -89,7 +111,6 @@ struct QueuedPromptListView: View {
                         .listStyle(.plain)
                         .scrollContentBackground(.hidden)
                         .environment(\.defaultMinListRowHeight, 60)
-                        .disabled(busy)
                         .frame(height: listHeight)
                         .accessibilityIdentifier("Queued messages")
                     }
@@ -130,7 +151,7 @@ struct QueuedPromptListView: View {
             HStack(spacing: 7) {
                 Text("Queued")
                     .font(.subheadline.weight(.medium))
-                    .liveShimmer(active: busy)
+                    .liveShimmer(active: reordering || !pending.isEmpty)
                 Text("\(rows.count)")
                     .font(.caption.monospacedDigit())
                     .contentTransition(.numericText())
@@ -150,27 +171,75 @@ struct QueuedPromptListView: View {
         .accessibilityHint("Double tap to \(collapsed ? "expand" : "collapse")")
     }
 
-    private func rowContent(_ row: QueuedPromptRow) -> some View {
+    private func canSteer(_ prompt: QueuedMessage) -> Bool {
+        !steerDisabled && !(textOnlySteer && prompt.attachmentIDs?.isEmpty == false)
+    }
+
+    /// A prompt the server has given an ID, with nothing on its way for it.
+    private func actionable(_ prompt: QueuedMessage) -> Bool {
+        guard let id = prompt.id, !id.isEmpty else { return false }
+        return !pending.contains(id)
+    }
+
+    private func move(from source: IndexSet, to destination: Int) {
+        guard canReorder else { return }
+        var reordered = rows
+        reordered.move(fromOffsets: source, toOffset: destination)
+        guard reordered.map(\.id) != rows.map(\.id) else { return }
+        let ids = reordered.compactMap { $0.prompt.id }
+        rows = reordered
+        reordering = true
+        Task {
+            let error = await onReorder(ids)
+            if error != nil {
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+                    rows = QueuedPromptRow.rows(authoritativePrompts)
+                }
+            }
+            reordering = false
+        }
+    }
+
+    /// Runs a row's action. The thread's queue applies its changes in the
+    /// order they were asked for, so another row can be acted on meanwhile.
+    private func perform(_ row: QueuedPromptRow, action: @escaping (String) async -> String?) {
+        guard let id = row.prompt.id, !id.isEmpty, pending.insert(id).inserted else { return }
+        Task {
+            _ = await action(id)
+            pending.remove(id)
+        }
+    }
+}
+
+/// A queued message and its ⋯ menu. Compared by what it draws, so a change
+/// to another row leaves this row's open menu alone.
+private struct QueuedPromptRowView: View, Equatable {
+    var prompt: QueuedMessage
+    var canSteer: Bool
+    var actionable: Bool
+    var onSteer: () -> Void
+    var onEdit: () -> Void
+    var onDelete: () -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.prompt == rhs.prompt && lhs.canSteer == rhs.canSteer && lhs.actionable == rhs.actionable
+    }
+
+    var body: some View {
         HStack(alignment: .center, spacing: 4) {
-            QueuedPromptLabel(prompt: row.prompt)
+            QueuedPromptLabel(prompt: prompt)
                 .frame(maxWidth: .infinity, alignment: .leading)
             Menu {
-                if row.prompt.action?.isEmpty != false {
-                    Button {
-                        perform(row) { await onSteer($0) }
-                    } label: {
+                if prompt.action?.isEmpty != false {
+                    Button(action: onSteer) {
                         Label("Send now", systemImage: "arrow.turn.up.right")
                     }
-                    .disabled(steerDisabled || (textOnlySteer && row.prompt.attachmentIDs?.isEmpty == false))
-                    Button {
-                        editing = row
-                    } label: {
+                    .disabled(!canSteer)
+                    Button(action: onEdit) {
                         Label("Edit", systemImage: "pencil")
                     }
                 }
-                Button(role: .destructive) {
-                    perform(row) { await onDelete($0) }
-                } label: {
+                Button(role: .destructive, action: onDelete) {
                     Label("Delete", systemImage: "trash")
                 }
             } label: {
@@ -181,39 +250,11 @@ struct QueuedPromptListView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
-            .disabled(busy || row.prompt.id?.isEmpty != false)
-            .accessibilityLabel("Actions for \(row.prompt.queueDisplayText)")
+            .disabled(!actionable)
+            .accessibilityLabel("Actions for \(prompt.queueDisplayText)")
         }
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("queue-row-\(row.prompt.id ?? "syncing")")
-    }
-
-    private func move(from source: IndexSet, to destination: Int) {
-        guard canReorder else { return }
-        var reordered = rows
-        reordered.move(fromOffsets: source, toOffset: destination)
-        guard reordered.map(\.id) != rows.map(\.id) else { return }
-        let ids = reordered.compactMap { $0.prompt.id }
-        rows = reordered
-        busy = true
-        Task {
-            let error = await onReorder(ids)
-            if error != nil {
-                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
-                    rows = QueuedPromptRow.rows(authoritativePrompts)
-                }
-            }
-            busy = false
-        }
-    }
-
-    private func perform(_ row: QueuedPromptRow, action: @escaping (String) async -> String?) {
-        guard !busy, let id = row.prompt.id, !id.isEmpty else { return }
-        busy = true
-        Task {
-            _ = await action(id)
-            busy = false
-        }
+        .accessibilityIdentifier("queue-row-\(prompt.id ?? "syncing")")
     }
 }
 

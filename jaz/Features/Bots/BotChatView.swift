@@ -196,8 +196,7 @@ struct BotChatView: View {
     }
 
     private func composer(_ bot: Bot) -> some View {
-        @Bindable var messageActions = messageActions
-        return Group {
+        Group {
             if canWrite, let dictation, dictation.records(inChat: bot.id) {
                 // Start Dictation is recording to this bot; the composer returns with its draft.
                 DictationBar(dictation: dictation) {
@@ -213,7 +212,7 @@ struct BotChatView: View {
                     sessionID: bot.id,
                     fileRoot: nil,
                     messaging: ComposerMessaging(name: bot.name, bots: BotDirectory.mentionCandidates(for: bot, in: bots.bots)),
-                    reply: $messageActions.draft,
+                    replies: messageActions,
                     onSend: { text, _, attachments, reply in
                         send(bot, text: text, attachments: attachments, reply: reply)
                     },
@@ -221,6 +220,7 @@ struct BotChatView: View {
                     // which runs no turns of its own, cannot start voice mode.
                     onVoice: (bot.isGroup || connection?.supportsVoice != true) ? nil : { voiceMode = true }
                 )
+                .equatable()
                 .id(bot.id)
                 .padding(.bottom, 8)
             } else {

@@ -333,6 +333,7 @@ struct ChatView: View {
                         await applyQueueMutation { await sessionStore.reorderQueuedPrompts(sessionID: sessionID, ids: ids) }
                     }
                 )
+                .equatable()
                 .id(sessionID)
                 .padding(.horizontal, 12)
 
@@ -353,6 +354,7 @@ struct ChatView: View {
                         Task { await streams.cancel(sessionID: sessionID) }
                     }
                 )
+                .equatable()
                 .id(sessionID)
             }
         }

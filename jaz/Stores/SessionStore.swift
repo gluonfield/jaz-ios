@@ -819,6 +819,11 @@ final class SessionStore {
         if queueMutations[sessionID]?.id == operationID {
             queueMutations[sessionID] = nil
         }
+        // A full read of a long thread takes seconds, so the next queue
+        // change does not wait on it.
+        if result == nil, case .steer = mutation, !connection.supportsSSECheckpoint {
+            await reloadSteeredThread(sessionID: sessionID, repository: repository, generation: generation)
+        }
         return result
     }
 
@@ -874,9 +879,6 @@ final class SessionStore {
                 return error.localizedDescription
             }
         }
-        if case .steer = mutation, !connection.supportsSSECheckpoint {
-            await reloadSteeredThread(sessionID: sessionID, repository: repository, generation: generation)
-        }
         return nil
     }
 
@@ -921,6 +923,7 @@ final class SessionStore {
     /// Reloads the thread to show a steered prompt in its turn, unless live
     /// events changed the thread meanwhile.
     private func reloadSteeredThread(sessionID: String, repository: any SessionRepository, generation: UUID) async {
+        guard queueIsCurrent(generation, repository: repository) else { return }
         let revision = detailRevisions[sessionID]
         let reactionRevision = messageReactions.revision
         let previous = queueSession(sessionID)
