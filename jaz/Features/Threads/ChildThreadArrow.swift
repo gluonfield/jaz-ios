@@ -21,7 +21,7 @@ struct ChildThreadArrow: View {
 }
 
 /// Drawn on a unit square and scaled to its rect.
-struct ChildThreadArrowShape: Shape {
+private struct ChildThreadArrowShape: Shape {
     static let lineWidth: CGFloat = 0.11
     private static let stemX: CGFloat = 0.16
     private static let stemTop: CGFloat = 0.07

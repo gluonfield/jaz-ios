@@ -402,9 +402,8 @@ final class CloudLocalParityTests: XCTestCase {
         let personalNew = makeSession(id: "s3", title: "Quick Question", spaceID: nil, updatedAt: "2026-11-28T10:15:00Z")
         let designA = makeSession(id: "s4", title: "Icon Audit", spaceID: "spc_design", updatedAt: "2026-11-28T10:10:00Z")
 
-        let items = SessionGrouping.groupForDisplay([pinned, engA, personalNew, designA])
         let sections = SessionGrouping.displaySections(
-            from: items,
+            from: [pinned, engA, personalNew, designA],
             projects: [],
             spaces: [designSpace, engSpace],
             expandedProjectKeys: []

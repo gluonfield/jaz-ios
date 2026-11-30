@@ -4,101 +4,79 @@ import XCTest
 final class SessionGroupingTests: XCTestCase {
     func testChildProjectIsInheritedByParentForGrouping() {
         let project = Project(name: "Quantum Lab", path: "/work/quantum", git: true)
-        let parent = SessionListItem(
-            session: session(id: "parent", projectPath: nil, parentID: nil),
-            child: false
-        )
-        let child = SessionListItem(
-            session: session(id: "child", projectPath: project.path, parentID: parent.id),
-            child: true
-        )
-        let items = [parent, child]
+        let sessions = [
+            session(id: "parent"),
+            session(id: "child", projectPath: project.path, parentID: "parent"),
+        ]
 
         let sections = SessionGrouping.displaySections(
-            from: items,
+            from: sessions,
             projects: [project],
             expandedProjectKeys: []
         )
 
-        XCTAssertEqual(sections.count, 1)
-        XCTAssertEqual(sections[0].kind, .project)
+        XCTAssertEqual(sections.map(\.kind), [.project])
         XCTAssertEqual(sections[0].key, project.path)
-        XCTAssertEqual(sections[0].items.map(\.id), [parent.id, child.id])
+        XCTAssertEqual(rows(sections[0].items), [Row("parent", child: false), Row("child", child: true)])
     }
 
     func testParentExplicitProjectWinsForBothRows() {
         let parentProject = Project(name: "Parent", path: "/work/parent", git: true)
         let childProject = Project(name: "Child", path: "/work/child", git: true)
-        let parent = SessionListItem(
-            session: session(id: "parent", projectPath: parentProject.path, parentID: nil),
-            child: false
-        )
-        let child = SessionListItem(
-            session: session(id: "child", projectPath: childProject.path, parentID: parent.id),
-            child: true
-        )
+        let sessions = [
+            session(id: "parent", projectPath: parentProject.path),
+            session(id: "child", projectPath: childProject.path, parentID: "parent"),
+        ]
 
         let sections = SessionGrouping.displaySections(
-            from: [parent, child],
+            from: sessions,
             projects: [parentProject, childProject],
             expandedProjectKeys: []
         )
 
-        XCTAssertEqual(sections.count, 1)
-        XCTAssertEqual(sections[0].key, parentProject.path)
-        XCTAssertEqual(sections[0].items.map(\.id), [parent.id, child.id])
+        XCTAssertEqual(sections.map(\.key), [parentProject.path])
+        XCTAssertEqual(rows(sections[0].items), [Row("parent", child: false), Row("child", child: true)])
     }
 
-    func testConflictingSiblingProjectsStayInOneHierarchyBlock() {
+    func testFamilyJoinsTheProjectOfItsNewestChildWhenTheParentHasNone() {
         let projectA = Project(name: "Alpha", path: "/work/alpha", git: true)
         let projectB = Project(name: "Beta", path: "/work/beta", git: true)
-        let parent = SessionListItem(
-            session: session(id: "parent", projectPath: nil, parentID: nil),
-            child: false
-        )
-        let childA = SessionListItem(
-            session: session(id: "a-child", projectPath: projectA.path, parentID: parent.id),
-            child: true
-        )
-        let childB = SessionListItem(
-            session: session(id: "b-child", projectPath: projectB.path, parentID: parent.id),
-            child: true
-        )
+        let sessions = [
+            session(id: "parent"),
+            session(id: "a-child", projectPath: projectA.path, parentID: "parent", minute: 10),
+            session(id: "b-child", projectPath: projectB.path, parentID: "parent", minute: 20),
+        ]
 
         let sections = SessionGrouping.displaySections(
-            from: [parent, childB, childA],
+            from: sessions,
             projects: [projectA, projectB],
             expandedProjectKeys: []
         )
 
-        XCTAssertEqual(sections.count, 1)
-        XCTAssertEqual(sections[0].key, projectA.path)
-        XCTAssertEqual(Set(sections[0].items.map(\.id)), Set([parent.id, childA.id, childB.id]))
-        XCTAssertTrue(sections[0].items.filter { $0.id != parent.id }.allSatisfy(\.child))
+        XCTAssertEqual(sections.map(\.key), [projectB.path])
+        XCTAssertEqual(rows(sections[0].items), [
+            Row("parent", child: false),
+            Row("b-child", child: true),
+            Row("a-child", child: true),
+        ])
     }
 
     func testSiblingsStayTogetherWhenParentIsFilteredOut() {
         let projectA = Project(name: "Alpha", path: "/work/alpha", git: true)
         let projectB = Project(name: "Beta", path: "/work/beta", git: true)
-        let childA = SessionListItem(
-            session: session(id: "a-child", projectPath: projectA.path, parentID: "filtered-parent"),
-            child: true
-        )
-        let childB = SessionListItem(
-            session: session(id: "b-child", projectPath: projectB.path, parentID: "filtered-parent"),
-            child: true
-        )
+        let sessions = [
+            session(id: "b-child", projectPath: projectB.path, parentID: "filtered-parent"),
+            session(id: "a-child", projectPath: projectA.path, parentID: "filtered-parent"),
+        ]
 
         let sections = SessionGrouping.displaySections(
-            from: [childB, childA],
+            from: sessions,
             projects: [projectA, projectB],
             expandedProjectKeys: []
         )
 
-        XCTAssertEqual(sections.count, 1)
-        XCTAssertEqual(sections[0].key, projectA.path)
-        XCTAssertEqual(Set(sections[0].items.map(\.id)), Set([childA.id, childB.id]))
-        XCTAssertFalse(sections[0].items.contains(where: \.child))
+        XCTAssertEqual(sections.map(\.key), [projectA.path])
+        XCTAssertEqual(rows(sections[0].items), [Row("a-child", child: false), Row("b-child", child: false)])
     }
 
     func testChildrenFollowTheirParentNewestFirstWhateverTheServerOrder() {
@@ -171,7 +149,7 @@ final class SessionGroupingTests: XCTestCase {
         ]
 
         let sections = SessionGrouping.displaySections(
-            from: SessionGrouping.groupForDisplay(sessions),
+            from: sessions,
             projects: [project],
             expandedProjectKeys: []
         )
@@ -196,7 +174,7 @@ final class SessionGroupingTests: XCTestCase {
         ]
 
         let sections = SessionGrouping.displaySections(
-            from: SessionGrouping.groupForDisplay(sessions),
+            from: sessions,
             projects: [project],
             expandedProjectKeys: []
         )
@@ -244,7 +222,7 @@ final class SessionGroupingTests: XCTestCase {
         ]
 
         let sections = SessionGrouping.displaySections(
-            from: SessionGrouping.groupForDisplay(sessions),
+            from: sessions,
             projects: [],
             spaces: [design, engineering],
             expandedProjectKeys: []
@@ -267,7 +245,7 @@ final class SessionGroupingTests: XCTestCase {
         }
 
         let sections = SessionGrouping.displaySections(
-            from: SessionGrouping.groupForDisplay(sessions),
+            from: sessions,
             projects: [project],
             expandedProjectKeys: []
         )
@@ -308,7 +286,7 @@ final class SessionGroupingTests: XCTestCase {
         for (projectList, spaceList) in groupings {
             let keys = Set(projectList.map(\.path) + spaceList.map(\.id))
             let sections = SessionGrouping.displaySections(
-                from: items,
+                from: sessions,
                 projects: projectList,
                 spaces: spaceList,
                 expandedProjectKeys: keys

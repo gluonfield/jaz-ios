@@ -39,75 +39,74 @@ enum SessionGrouping {
         SessionForest(sessions).listItems
     }
 
-    /// Splits a list into Pinned, then project or space sections with Recent
+    /// Splits threads into Pinned, then project or space sections with Recent
     /// placed among them by activity. Families never split: a pinned thread
     /// takes its descendants into Pinned, and each family joins one project
-    /// or space. Each section is ordered again on its own threads, so a thread
+    /// or space. Each section is ordered on its own threads, so a thread
     /// whose parent sits in another section is a root placed by its own time.
     static func displaySections(
-        from items: [SessionListItem],
+        from sessions: [JazSession],
         projects: [Project],
         spaces: [CloudSpace] = [],
         expandedProjectKeys: Set<String>
     ) -> [SessionDisplaySection] {
-        let forest = SessionForest(items.map(\.session))
-        let pinnedIDs = forest.idsInheritingDownward { $0.pinned == true }
+        let forest = SessionForest(sessions)
+        let pinnedIDs = forest.pinnedIDs
+        let scheme = SectionScheme(projects: projects, spaces: spaces)
+
+        var grouped: [String: [JazSession]] = [:]
+        var ungrouped: [JazSession] = []
+        for family in forest.families {
+            let members = family.filter { !pinnedIDs.contains($0.id) }
+            if let key = scheme.key(for: members) {
+                grouped[key, default: []].append(contentsOf: members)
+            } else {
+                ungrouped.append(contentsOf: members)
+            }
+        }
+
         var sections: [SessionDisplaySection] = []
-
-        let pinnedItems = groupForDisplay(forest.sessions.filter { pinnedIDs.contains($0.id) })
-        if !pinnedItems.isEmpty {
-            sections.append(SessionDisplaySection(
-                kind: .pinned,
-                key: "pinned",
-                label: "Pinned",
-                items: pinnedItems,
-                total: pinnedItems.count
-            ))
+        let pinned = forest.sessions.filter { pinnedIDs.contains($0.id) }
+        if !pinned.isEmpty {
+            sections.append(section(.pinned, key: "pinned", label: "Pinned", sessions: pinned, limit: .max))
         }
 
-        let unpinned = forest.sessions.filter { !pinnedIDs.contains($0.id) }
-        let groups: [(key: String, label: String)]
-        let keyOrder: [(JazSession) -> String?]
-        if projects.isEmpty, !spaces.isEmpty {
-            groups = spaces.map { ($0.id, $0.name) }
-            keyOrder = [{ $0.spaceID }]
-        } else {
-            groups = projects.map { ($0.path, $0.name) }
-            keyOrder = [{ $0.runtimeRef?.projectPath }, { $0.runtimeRef?.cwd }]
-        }
-        let routed = forest.route(unpinned, keyOrder: keyOrder, knownKeys: Set(groups.map(\.key)))
-
-        var groupSections = groups.compactMap { group -> SessionDisplaySection? in
-            guard let members = routed.grouped[group.key], !members.isEmpty else { return nil }
-            let groupItems = groupForDisplay(members)
-            return SessionDisplaySection(
-                kind: .project,
-                key: group.key,
-                label: group.label,
-                items: expandedProjectKeys.contains(group.key)
-                    ? groupItems
-                    : Array(groupItems.prefix(projectSessionLimit)),
-                total: groupItems.count
+        let groupSections = scheme.groups.compactMap { group -> (section: SessionDisplaySection, latest: TimeInterval)? in
+            guard let members = grouped[group.key] else { return nil }
+            let limit = expandedProjectKeys.contains(group.key) ? Int.max : projectSessionLimit
+            return (
+                section(.project, key: group.key, label: group.label, sessions: members, limit: limit),
+                latestSessionTime(in: members)
             )
         }
-
-        if !routed.ungrouped.isEmpty {
-            let recentItems = groupForDisplay(routed.ungrouped)
-            let recentTime = latestSessionTime(in: routed.ungrouped)
-            let insertionIndex = groupSections.firstIndex { section in
-                recentTime > latestSessionTime(in: routed.grouped[section.key] ?? [])
-            } ?? groupSections.endIndex
-            groupSections.insert(SessionDisplaySection(
-                kind: .ungrouped,
-                key: "ungrouped",
-                label: nil,
-                items: Array(recentItems.prefix(defaultSessionLimit)),
-                total: recentItems.count
-            ), at: insertionIndex)
+        var orderedGroups = groupSections.map(\.section)
+        if !ungrouped.isEmpty {
+            let recentTime = latestSessionTime(in: ungrouped)
+            let insertionIndex = groupSections.firstIndex { recentTime > $0.latest } ?? orderedGroups.endIndex
+            orderedGroups.insert(
+                section(.ungrouped, key: "ungrouped", label: nil, sessions: ungrouped, limit: defaultSessionLimit),
+                at: insertionIndex
+            )
         }
-
-        sections.append(contentsOf: groupSections)
+        sections.append(contentsOf: orderedGroups)
         return sections
+    }
+
+    private static func section(
+        _ kind: SessionDisplaySection.Kind,
+        key: String,
+        label: String?,
+        sessions: [JazSession],
+        limit: Int
+    ) -> SessionDisplaySection {
+        let items = groupForDisplay(sessions)
+        return SessionDisplaySection(
+            kind: kind,
+            key: key,
+            label: label,
+            items: Array(items.prefix(limit)),
+            total: items.count
+        )
     }
 
     fileprivate static func sessionTime(_ session: JazSession) -> TimeInterval {
@@ -119,24 +118,60 @@ enum SessionGrouping {
     }
 }
 
+/// Where unpinned families go: Local projects, or Cloud spaces when there
+/// are no projects.
+private enum SectionScheme {
+    case projects([Project])
+    case spaces([CloudSpace])
+
+    init(projects: [Project], spaces: [CloudSpace]) {
+        self = projects.isEmpty && !spaces.isEmpty ? .spaces(spaces) : .projects(projects)
+    }
+
+    var groups: [(key: String, label: String)] {
+        switch self {
+        case let .projects(projects):
+            projects.map { ($0.path, $0.name) }
+        case let .spaces(spaces):
+            spaces.map { ($0.id, $0.name) }
+        }
+    }
+
+    /// The group a family joins, read from its threads shallowest first: the
+    /// first project path, else the first working directory, or the first
+    /// space. Nil when that is not one of the groups.
+    func key(for family: [JazSession]) -> String? {
+        let key = switch self {
+        case .projects:
+            Self.first(\.runtimeRef?.projectPath, in: family) ?? Self.first(\.runtimeRef?.cwd, in: family)
+        case .spaces:
+            Self.first(\.spaceID, in: family)
+        }
+        return groups.contains { $0.key == key } ? key : nil
+    }
+
+    private static func first(_ value: KeyPath<JazSession, String?>, in family: [JazSession]) -> String? {
+        family.lazy.compactMap { $0[keyPath: value]?.trimmed.nilIfEmpty }.first
+    }
+}
+
 /// Threads as a forest. A thread's parent counts only when it is in the list
 /// and is not the thread itself; a loop of parents is cut at its smallest ID.
-/// Duplicate IDs keep their first record.
+/// Duplicate IDs keep their first record. Siblings, and roots, are in display
+/// order: latest family activity first, then the thread's own, then ID.
 private struct SessionForest {
     let sessions: [JazSession]
-    private let byID: [String: JazSession]
-    private let parentByID: [String: String]
+    private let ids: Set<String>
     private let childrenByID: [String: [JazSession]]
     private let roots: [JazSession]
 
     init(_ input: [JazSession]) {
-        var seen: Set<String> = []
-        let sessions = input.filter { seen.insert($0.id).inserted }
-        let byID = Dictionary(uniqueKeysWithValues: sessions.map { ($0.id, $0) })
+        var ids: Set<String> = []
+        let sessions = input.filter { ids.insert($0.id).inserted }
 
         var parentByID: [String: String] = [:]
         for session in sessions {
-            if let parentID = session.parentID, parentID != session.id, byID[parentID] != nil {
+            if let parentID = session.parentID, parentID != session.id, ids.contains(parentID) {
                 parentByID[session.id] = parentID
             }
         }
@@ -172,8 +207,7 @@ private struct SessionForest {
         }
 
         self.sessions = sessions
-        self.byID = byID
-        self.parentByID = parentByID
+        self.ids = ids
         childrenByID = children.mapValues { $0.sorted(by: precedes) }
         self.roots = roots.sorted(by: precedes)
     }
@@ -194,92 +228,54 @@ private struct SessionForest {
         return items
     }
 
-    /// IDs of the threads that match, together with all their descendants.
-    func idsInheritingDownward(_ matches: (JazSession) -> Bool) -> Set<String> {
-        var ids: Set<String> = []
-        func visit(_ session: JazSession, inherited: Bool) {
-            let included = inherited || matches(session)
-            if included { ids.insert(session.id) }
+    /// Threads that are pinned or sit under a pinned thread.
+    var pinnedIDs: Set<String> {
+        var pinned: Set<String> = []
+        func visit(_ session: JazSession, underPinned: Bool) {
+            let isPinned = underPinned || session.pinned == true
+            if isPinned { pinned.insert(session.id) }
             for nested in childrenByID[session.id] ?? [] {
-                visit(nested, inherited: included)
+                visit(nested, underPinned: isPinned)
             }
         }
         for root in roots {
-            visit(root, inherited: false)
+            visit(root, underPinned: false)
         }
-        return ids
+        return pinned
     }
 
-    /// Sends each family in `members` to one group: the first key found,
-    /// shallowest member first, then by ID, trying each key in `keyOrder` in
-    /// turn. A family whose key is not in `knownKeys` stays ungrouped. Roots
-    /// whose missing parent is the same count as one family, so siblings stay
-    /// together when their parent is not in the list.
-    func route(
-        _ members: [JazSession],
-        keyOrder: [(JazSession) -> String?],
-        knownKeys: Set<String>
-    ) -> (grouped: [String: [JazSession]], ungrouped: [JazSession]) {
-        var families: [String: [JazSession]] = [:]
-        for session in members {
-            families[familyKey(of: session.id), default: []].append(session)
+    /// Each family's threads breadth-first, shallowest first and siblings in
+    /// display order. Roots that name the same absent parent are one family,
+    /// so they stay together when that parent is not in the list.
+    var families: [[JazSession]] {
+        enum FamilyKey: Hashable {
+            case root(String)
+            case absentParent(String)
         }
-
-        var keyByFamily: [String: String] = [:]
-        for (family, familyMembers) in families {
-            let ordered = familyMembers.sorted {
-                let leftDepth = depth(of: $0.id)
-                let rightDepth = depth(of: $1.id)
-                if leftDepth != rightDepth { return leftDepth < rightDepth }
-                return $0.id < $1.id
-            }
-            let key = keyOrder.lazy.compactMap { extract in
-                ordered.lazy.compactMap { extract($0)?.trimmed.nilIfEmpty }.first
-            }.first
-            if let key, knownKeys.contains(key) {
-                keyByFamily[family] = key
-            }
-        }
-
-        var grouped: [String: [JazSession]] = [:]
-        var ungrouped: [JazSession] = []
-        for session in members {
-            if let key = keyByFamily[familyKey(of: session.id)] {
-                grouped[key, default: []].append(session)
+        var familyRoots: [[JazSession]] = []
+        var indexByKey: [FamilyKey: Int] = [:]
+        for root in roots {
+            let key: FamilyKey = if let parentID = root.parentID, !ids.contains(parentID) {
+                .absentParent(parentID)
             } else {
-                ungrouped.append(session)
+                .root(root.id)
+            }
+            if let index = indexByKey[key] {
+                familyRoots[index].append(root)
+            } else {
+                indexByKey[key] = familyRoots.count
+                familyRoots.append([root])
             }
         }
-        return (grouped, ungrouped)
-    }
-
-    private func root(of id: String) -> String {
-        var current = id
-        while let parentID = parentByID[current] {
-            current = parentID
+        return familyRoots.map { rootsOfFamily in
+            var members: [JazSession] = []
+            var level = rootsOfFamily
+            while !level.isEmpty {
+                members.append(contentsOf: level)
+                level = level.flatMap { childrenByID[$0.id] ?? [] }
+            }
+            return members
         }
-        return current
-    }
-
-    private func depth(of id: String) -> Int {
-        var depth = 0
-        var current = id
-        while let parentID = parentByID[current] {
-            depth += 1
-            current = parentID
-        }
-        return depth
-    }
-
-    /// The family's root, or the parent it names when that parent is absent.
-    /// An absent parent's ID is never a listed thread's ID, so the two cannot
-    /// collide.
-    private func familyKey(of id: String) -> String {
-        let rootID = root(of: id)
-        if let missing = byID[rootID]?.parentID, missing != rootID, byID[missing] == nil {
-            return missing
-        }
-        return rootID
     }
 
     private static func cutLoops(in parentByID: inout [String: String], order: [String]) {

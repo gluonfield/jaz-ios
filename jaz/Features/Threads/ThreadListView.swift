@@ -161,7 +161,7 @@ struct ThreadListView: View {
                         ThreadSectionView(
                             section: section,
                             collapsed: isCollapsed(section),
-                            title: title(for: section),
+                            title: title(for: section, in: sections),
                             groupNoun: connection.isCloud ? "space" : "project",
                             selectedID: navigation.selectedSessionID,
                             shortcutByID: shortcutByID,
@@ -265,7 +265,7 @@ struct ThreadListView: View {
 
     private var displaySections: [SessionDisplaySection] {
         SessionGrouping.displaySections(
-            from: sessionStore.sessionItems,
+            from: sessionStore.sessions,
             projects: connection.isCloud ? [] : sessionStore.projects,
             spaces: connection.supportsSpaces ? cloudWorkspace.spaces : [],
             expandedProjectKeys: expandedSections
@@ -294,12 +294,12 @@ struct ThreadListView: View {
         collapsedProjectPathsJSON = json
     }
 
-    private func title(for section: SessionDisplaySection) -> String? {
+    private func title(for section: SessionDisplaySection, in sections: [SessionDisplaySection]) -> String? {
         switch section.kind {
         case .pinned, .project:
             section.label
         case .ungrouped:
-            displaySections.count > 1 ? "Recent" : nil
+            sections.count > 1 ? "Recent" : nil
         }
     }
 }
