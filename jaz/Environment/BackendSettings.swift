@@ -274,11 +274,13 @@ final class BackendSettings {
         return endpoint.scheme == "https" || (endpoint.scheme == "http" && isLoopback(endpoint.host))
     }
 
-    static func normalizeBaseURL(_ raw: String) -> String {
+    nonisolated static func normalizeBaseURL(_ raw: String) -> String {
         guard let components = connectionComponents(raw),
               let scheme = components.scheme,
               let host = components.host
-        else { return raw.trimmingCharacters(in: .whitespacesAndNewlines) }
+        else {
+            return raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         var origin = URLComponents()
         origin.scheme = scheme
         origin.host = host
@@ -352,9 +354,11 @@ final class BackendSettings {
         }
     }
 
-    private static func connectionComponents(_ raw: String) -> URLComponents? {
+    nonisolated private static func connectionComponents(_ raw: String) -> URLComponents? {
         var value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !value.isEmpty else { return nil }
+        guard !value.isEmpty else {
+            return nil
+        }
         if !value.lowercased().hasPrefix("http://") && !value.lowercased().hasPrefix("https://") {
             let host = URL(string: "https://" + value)?.host
             value = (isLoopback(host) ? "http://" : "https://") + value
@@ -362,8 +366,10 @@ final class BackendSettings {
         return URLComponents(string: value)
     }
 
-    private static func isLoopback(_ host: String?) -> Bool {
-        guard let host else { return false }
+    nonisolated private static func isLoopback(_ host: String?) -> Bool {
+        guard let host else {
+            return false
+        }
         return ["localhost", "127.0.0.1", "::1"].contains(host.lowercased())
     }
 

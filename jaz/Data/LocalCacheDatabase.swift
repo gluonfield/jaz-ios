@@ -12,7 +12,7 @@ private let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self
 /// - Writes serialize on a dedicated `.utility` background queue against `writerDB`.
 /// - Reads use a separate `readerDB` connection in WAL `query_only` mode guarded
 ///   by an unfair lock, so point reads never wait on background streaming writes.
-final class LocalCacheDatabase: @unchecked Sendable {
+nonisolated final class LocalCacheDatabase: @unchecked Sendable {
     static let currentSchemaVersion: Int32 = 1
 
     struct Limits: Equatable, Sendable {
@@ -41,13 +41,7 @@ final class LocalCacheDatabase: @unchecked Sendable {
         var isBot: Bool
         var historyRevision: Int?
         var latestEventSeq: Int?
-        var serverHead: Int?
         var replayCursor: Int?
-        var latestPageEventBoundary: Int
-        var hasEarlier: Bool
-        var beforeMessageSeq: Int?
-        var beforeEventSeq: Int?
-        var beforeSeq: Int?
         var sessionUpdatedAt: String
         var payload: Data
         var updatedAt: TimeInterval
@@ -67,6 +61,8 @@ final class LocalCacheDatabase: @unchecked Sendable {
     private let readerLock = OSAllocatedUnfairLock<OpaquePointer?>(initialState: nil)
     private var writerDB: OpaquePointer?
 
+    private static let scopedTables = ["thread_lists", "bot_lists", "thread_transcripts"]
+
     init(fileURL: URL, limits: Limits = .default) {
         self.fileURL = fileURL
         self.limits = limits
@@ -74,19 +70,7 @@ final class LocalCacheDatabase: @unchecked Sendable {
     }
 
     deinit {
-        let reader = readerLock.withLock { pointer -> OpaquePointer? in
-            let existing = pointer
-            pointer = nil
-            return existing
-        }
-        if let reader {
-            sqlite3_close_v2(reader)
-        }
-        let writer = writerDB
-        writerDB = nil
-        if let writer {
-            sqlite3_close_v2(writer)
-        }
+        closeConnections()
     }
 
     // MARK: - Synchronous WAL Reads
@@ -96,20 +80,14 @@ final class LocalCacheDatabase: @unchecked Sendable {
             guard let db else {
                 return nil
             }
-            let sql = "SELECT payload FROM thread_lists WHERE scope_key = ? AND kind = ?;"
-            var statement: OpaquePointer?
-            guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else {
-                return nil
-            }
-            defer {
-                sqlite3_finalize(statement)
-            }
-            Self.bindText(statement, index: 1, value: scopeKey)
-            Self.bindText(statement, index: 2, value: kind)
-            guard sqlite3_step(statement) == SQLITE_ROW else {
-                return nil
-            }
-            return Self.columnBlob(statement, index: 0)
+            return Self.withStatement(db, sql: "SELECT payload FROM thread_lists WHERE scope_key = ? AND kind = ?;") { stmt in
+                Self.bindText(stmt, index: 1, value: scopeKey)
+                Self.bindText(stmt, index: 2, value: kind)
+                guard sqlite3_step(stmt) == SQLITE_ROW else {
+                    return nil
+                }
+                return Self.columnBlob(stmt, index: 0)
+            } ?? nil
         }
     }
 
@@ -118,19 +96,13 @@ final class LocalCacheDatabase: @unchecked Sendable {
             guard let db else {
                 return nil
             }
-            let sql = "SELECT payload FROM bot_lists WHERE scope_key = ?;"
-            var statement: OpaquePointer?
-            guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else {
-                return nil
-            }
-            defer {
-                sqlite3_finalize(statement)
-            }
-            Self.bindText(statement, index: 1, value: scopeKey)
-            guard sqlite3_step(statement) == SQLITE_ROW else {
-                return nil
-            }
-            return Self.columnBlob(statement, index: 0)
+            return Self.withStatement(db, sql: "SELECT payload FROM bot_lists WHERE scope_key = ?;") { stmt in
+                Self.bindText(stmt, index: 1, value: scopeKey)
+                guard sqlite3_step(stmt) == SQLITE_ROW else {
+                    return nil
+                }
+                return Self.columnBlob(stmt, index: 0)
+            } ?? nil
         }
     }
 
@@ -139,20 +111,14 @@ final class LocalCacheDatabase: @unchecked Sendable {
             guard let db else {
                 return nil
             }
-            let sql = "SELECT payload FROM thread_transcripts WHERE scope_key = ? AND thread_id = ?;"
-            var statement: OpaquePointer?
-            guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else {
-                return nil
-            }
-            defer {
-                sqlite3_finalize(statement)
-            }
-            Self.bindText(statement, index: 1, value: scopeKey)
-            Self.bindText(statement, index: 2, value: threadID)
-            guard sqlite3_step(statement) == SQLITE_ROW else {
-                return nil
-            }
-            return Self.columnBlob(statement, index: 0)
+            return Self.withStatement(db, sql: "SELECT payload FROM thread_transcripts WHERE scope_key = ? AND thread_id = ?;") { stmt in
+                Self.bindText(stmt, index: 1, value: scopeKey)
+                Self.bindText(stmt, index: 2, value: threadID)
+                guard sqlite3_step(stmt) == SQLITE_ROW else {
+                    return nil
+                }
+                return Self.columnBlob(stmt, index: 0)
+            } ?? nil
         }
         if data != nil && touchAccessTime {
             let now = Date().timeIntervalSince1970
@@ -209,14 +175,11 @@ final class LocalCacheDatabase: @unchecked Sendable {
     }
 
     func deleteScopes(matchingServer baseURL: String) {
-        let normalized = BackendSettings.normalizeBaseURL(baseURL)
-        guard !normalized.isEmpty else {
+        guard let matchers = CacheScopeKey.serverMatchers(for: baseURL) else {
             return
         }
-        let localScope = "local|\(normalized)"
-        let cloudPrefix = "cloud|\(normalized)|"
         writerQueue.async { [weak self] in
-            self?.deleteServerScopesOnWriterQueue(localScope: localScope, cloudPrefix: cloudPrefix)
+            self?.deleteServerScopesOnWriterQueue(localScope: matchers.localScope, cloudPrefix: matchers.cloudPrefix)
         }
     }
 
@@ -273,12 +236,9 @@ final class LocalCacheDatabase: @unchecked Sendable {
         PRAGMA temp_store = MEMORY;
         PRAGMA foreign_keys = ON;
         """
-        guard Self.exec(writer, sql: setupPRAGMAs) else {
-            sqlite3_close_v2(writer)
-            return false
-        }
-
-        guard migrateSchema(writer) else {
+        guard Self.exec(writer, sql: setupPRAGMAs),
+              migrateSchema(writer)
+        else {
             sqlite3_close_v2(writer)
             return false
         }
@@ -322,13 +282,8 @@ final class LocalCacheDatabase: @unchecked Sendable {
     private func removeDatabaseFiles() {
         closeConnections()
         let manager = FileManager.default
-        let paths = [
-            fileURL.path,
-            fileURL.path + "-wal",
-            fileURL.path + "-shm",
-        ]
-        for path in paths {
-            try? manager.removeItem(atPath: path)
+        for suffix in ["", "-wal", "-shm"] {
+            try? manager.removeItem(atPath: fileURL.path + suffix)
         }
     }
 
@@ -343,69 +298,49 @@ final class LocalCacheDatabase: @unchecked Sendable {
         if version > Self.currentSchemaVersion {
             return false
         }
-
-        guard Self.exec(db, sql: "BEGIN IMMEDIATE;") else {
-            return false
-        }
-        var succeeded = false
-        defer {
-            if !succeeded {
-                _ = Self.exec(db, sql: "ROLLBACK;")
+        return Self.inTransaction(db) {
+            if version < 1 {
+                let v1SQL = """
+                CREATE TABLE IF NOT EXISTS thread_lists (
+                    scope_key TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    payload BLOB NOT NULL,
+                    payload_bytes INTEGER NOT NULL,
+                    updated_at REAL NOT NULL,
+                    PRIMARY KEY (scope_key, kind)
+                );
+                CREATE TABLE IF NOT EXISTS bot_lists (
+                    scope_key TEXT NOT NULL PRIMARY KEY,
+                    payload BLOB NOT NULL,
+                    payload_bytes INTEGER NOT NULL,
+                    updated_at REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS thread_transcripts (
+                    scope_key TEXT NOT NULL,
+                    thread_id TEXT NOT NULL,
+                    is_bot INTEGER NOT NULL DEFAULT 0,
+                    history_revision INTEGER,
+                    latest_event_seq INTEGER,
+                    replay_cursor INTEGER,
+                    session_updated_at TEXT NOT NULL DEFAULT '',
+                    payload BLOB NOT NULL,
+                    payload_bytes INTEGER NOT NULL,
+                    last_accessed_at REAL NOT NULL,
+                    updated_at REAL NOT NULL,
+                    PRIMARY KEY (scope_key, thread_id)
+                );
+                CREATE INDEX IF NOT EXISTS idx_thread_transcripts_lru
+                    ON thread_transcripts (last_accessed_at ASC);
+                CREATE INDEX IF NOT EXISTS idx_thread_transcripts_scope_lru
+                    ON thread_transcripts (scope_key, last_accessed_at ASC);
+                PRAGMA user_version = 1;
+                """
+                guard Self.exec(db, sql: v1SQL) else {
+                    return false
+                }
             }
+            return true
         }
-
-        if version < 1 {
-            let v1SQL = """
-            CREATE TABLE IF NOT EXISTS thread_lists (
-                scope_key TEXT NOT NULL,
-                kind TEXT NOT NULL,
-                payload BLOB NOT NULL,
-                payload_bytes INTEGER NOT NULL,
-                updated_at REAL NOT NULL,
-                PRIMARY KEY (scope_key, kind)
-            );
-            CREATE TABLE IF NOT EXISTS bot_lists (
-                scope_key TEXT NOT NULL PRIMARY KEY,
-                payload BLOB NOT NULL,
-                payload_bytes INTEGER NOT NULL,
-                updated_at REAL NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS thread_transcripts (
-                scope_key TEXT NOT NULL,
-                thread_id TEXT NOT NULL,
-                is_bot INTEGER NOT NULL DEFAULT 0,
-                history_revision INTEGER,
-                latest_event_seq INTEGER,
-                server_head INTEGER,
-                replay_cursor INTEGER,
-                latest_page_event_boundary INTEGER NOT NULL DEFAULT 0,
-                has_earlier INTEGER NOT NULL DEFAULT 0,
-                before_message_seq INTEGER,
-                before_event_seq INTEGER,
-                before_seq INTEGER,
-                session_updated_at TEXT NOT NULL DEFAULT '',
-                payload BLOB NOT NULL,
-                payload_bytes INTEGER NOT NULL,
-                last_accessed_at REAL NOT NULL,
-                updated_at REAL NOT NULL,
-                PRIMARY KEY (scope_key, thread_id)
-            );
-            CREATE INDEX IF NOT EXISTS idx_thread_transcripts_lru
-                ON thread_transcripts (last_accessed_at ASC);
-            CREATE INDEX IF NOT EXISTS idx_thread_transcripts_scope_lru
-                ON thread_transcripts (scope_key, last_accessed_at ASC);
-            PRAGMA user_version = 1;
-            """
-            guard Self.exec(db, sql: v1SQL) else {
-                return false
-            }
-        }
-
-        guard Self.exec(db, sql: "COMMIT;") else {
-            return false
-        }
-        succeeded = true
-        return true
     }
 
     private func verifyTablesExist(_ db: OpaquePointer) -> Bool {
@@ -413,7 +348,7 @@ final class LocalCacheDatabase: @unchecked Sendable {
             db,
             sql: "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('thread_lists', 'bot_lists', 'thread_transcripts');"
         )
-        return count == 3
+        return count == Self.scopedTables.count
     }
 
     // MARK: - Writer Queue Operations
@@ -430,19 +365,14 @@ final class LocalCacheDatabase: @unchecked Sendable {
             payload_bytes = excluded.payload_bytes,
             updated_at = excluded.updated_at;
         """
-        var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else {
-            return
+        _ = Self.withStatement(db, sql: sql) { stmt in
+            Self.bindText(stmt, index: 1, value: scopeKey)
+            Self.bindText(stmt, index: 2, value: kind)
+            Self.bindBlob(stmt, index: 3, data: payload)
+            sqlite3_bind_int64(stmt, 4, Int64(payload.count))
+            sqlite3_bind_double(stmt, 5, updatedAt)
+            _ = sqlite3_step(stmt)
         }
-        defer {
-            sqlite3_finalize(statement)
-        }
-        Self.bindText(statement, index: 1, value: scopeKey)
-        Self.bindText(statement, index: 2, value: kind)
-        Self.bindBlob(statement, index: 3, data: payload)
-        sqlite3_bind_int64(statement, 4, Int64(payload.count))
-        sqlite3_bind_double(statement, 5, updatedAt)
-        _ = sqlite3_step(statement)
     }
 
     private func writeBotListOnWriterQueue(scopeKey: String, payload: Data, updatedAt: TimeInterval) {
@@ -457,90 +387,57 @@ final class LocalCacheDatabase: @unchecked Sendable {
             payload_bytes = excluded.payload_bytes,
             updated_at = excluded.updated_at;
         """
-        var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else {
-            return
+        _ = Self.withStatement(db, sql: sql) { stmt in
+            Self.bindText(stmt, index: 1, value: scopeKey)
+            Self.bindBlob(stmt, index: 2, data: payload)
+            sqlite3_bind_int64(stmt, 3, Int64(payload.count))
+            sqlite3_bind_double(stmt, 4, updatedAt)
+            _ = sqlite3_step(stmt)
         }
-        defer {
-            sqlite3_finalize(statement)
-        }
-        Self.bindText(statement, index: 1, value: scopeKey)
-        Self.bindBlob(statement, index: 2, data: payload)
-        sqlite3_bind_int64(statement, 3, Int64(payload.count))
-        sqlite3_bind_double(statement, 4, updatedAt)
-        _ = sqlite3_step(statement)
     }
 
     private func writeTranscriptOnWriterQueue(_ row: TranscriptRow) {
         guard let db = writerDB else {
             return
         }
-        guard Self.exec(db, sql: "BEGIN IMMEDIATE;") else {
-            return
-        }
-        var committed = false
-        defer {
-            if !committed {
-                _ = Self.exec(db, sql: "ROLLBACK;")
-            }
-        }
-
         let sql = """
         INSERT INTO thread_transcripts (
             scope_key, thread_id, is_bot, history_revision, latest_event_seq,
-            server_head, replay_cursor, latest_page_event_boundary, has_earlier,
-            before_message_seq, before_event_seq, before_seq, session_updated_at,
-            payload, payload_bytes, last_accessed_at, updated_at
+            replay_cursor, session_updated_at, payload, payload_bytes,
+            last_accessed_at, updated_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(scope_key, thread_id) DO UPDATE SET
             is_bot = excluded.is_bot,
             history_revision = excluded.history_revision,
             latest_event_seq = excluded.latest_event_seq,
-            server_head = excluded.server_head,
             replay_cursor = excluded.replay_cursor,
-            latest_page_event_boundary = excluded.latest_page_event_boundary,
-            has_earlier = excluded.has_earlier,
-            before_message_seq = excluded.before_message_seq,
-            before_event_seq = excluded.before_event_seq,
-            before_seq = excluded.before_seq,
             session_updated_at = excluded.session_updated_at,
             payload = excluded.payload,
             payload_bytes = excluded.payload_bytes,
             last_accessed_at = excluded.last_accessed_at,
             updated_at = excluded.updated_at;
         """
-        var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else {
-            return
-        }
-        defer {
-            sqlite3_finalize(statement)
-        }
-        Self.bindText(statement, index: 1, value: row.scopeKey)
-        Self.bindText(statement, index: 2, value: row.threadID)
-        sqlite3_bind_int(statement, 3, row.isBot ? 1 : 0)
-        Self.bindOptionalInt(statement, index: 4, value: row.historyRevision)
-        Self.bindOptionalInt(statement, index: 5, value: row.latestEventSeq)
-        Self.bindOptionalInt(statement, index: 6, value: row.serverHead)
-        Self.bindOptionalInt(statement, index: 7, value: row.replayCursor)
-        sqlite3_bind_int64(statement, 8, Int64(row.latestPageEventBoundary))
-        sqlite3_bind_int(statement, 9, row.hasEarlier ? 1 : 0)
-        Self.bindOptionalInt(statement, index: 10, value: row.beforeMessageSeq)
-        Self.bindOptionalInt(statement, index: 11, value: row.beforeEventSeq)
-        Self.bindOptionalInt(statement, index: 12, value: row.beforeSeq)
-        Self.bindText(statement, index: 13, value: row.sessionUpdatedAt)
-        Self.bindBlob(statement, index: 14, data: row.payload)
-        sqlite3_bind_int64(statement, 15, Int64(row.payload.count))
-        sqlite3_bind_double(statement, 16, row.updatedAt)
-        sqlite3_bind_double(statement, 17, row.updatedAt)
-        guard sqlite3_step(statement) == SQLITE_DONE else {
-            return
-        }
-
-        evictIfNeeded(db, scopeKey: row.scopeKey)
-        if Self.exec(db, sql: "COMMIT;") {
-            committed = true
+        _ = Self.inTransaction(db) {
+            let inserted = Self.withStatement(db, sql: sql) { stmt in
+                Self.bindText(stmt, index: 1, value: row.scopeKey)
+                Self.bindText(stmt, index: 2, value: row.threadID)
+                sqlite3_bind_int(stmt, 3, row.isBot ? 1 : 0)
+                Self.bindOptionalInt(stmt, index: 4, value: row.historyRevision)
+                Self.bindOptionalInt(stmt, index: 5, value: row.latestEventSeq)
+                Self.bindOptionalInt(stmt, index: 6, value: row.replayCursor)
+                Self.bindText(stmt, index: 7, value: row.sessionUpdatedAt)
+                Self.bindBlob(stmt, index: 8, data: row.payload)
+                sqlite3_bind_int64(stmt, 9, Int64(row.payload.count))
+                sqlite3_bind_double(stmt, 10, row.updatedAt)
+                sqlite3_bind_double(stmt, 11, row.updatedAt)
+                return sqlite3_step(stmt) == SQLITE_DONE
+            } ?? false
+            guard inserted else {
+                return false
+            }
+            evictIfNeeded(db, scopeKey: row.scopeKey)
+            return true
         }
     }
 
@@ -549,17 +446,12 @@ final class LocalCacheDatabase: @unchecked Sendable {
             return
         }
         let sql = "UPDATE thread_transcripts SET last_accessed_at = ? WHERE scope_key = ? AND thread_id = ?;"
-        var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else {
-            return
+        _ = Self.withStatement(db, sql: sql) { stmt in
+            sqlite3_bind_double(stmt, 1, accessedAt)
+            Self.bindText(stmt, index: 2, value: scopeKey)
+            Self.bindText(stmt, index: 3, value: threadID)
+            _ = sqlite3_step(stmt)
         }
-        defer {
-            sqlite3_finalize(statement)
-        }
-        sqlite3_bind_double(statement, 1, accessedAt)
-        Self.bindText(statement, index: 2, value: scopeKey)
-        Self.bindText(statement, index: 3, value: threadID)
-        _ = sqlite3_step(statement)
     }
 
     private func deleteTranscriptOnWriterQueue(scopeKey: String, threadID: String) {
@@ -567,76 +459,65 @@ final class LocalCacheDatabase: @unchecked Sendable {
             return
         }
         let sql = "DELETE FROM thread_transcripts WHERE scope_key = ? AND thread_id = ?;"
-        var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else {
-            return
+        _ = Self.withStatement(db, sql: sql) { stmt in
+            Self.bindText(stmt, index: 1, value: scopeKey)
+            Self.bindText(stmt, index: 2, value: threadID)
+            _ = sqlite3_step(stmt)
         }
-        defer {
-            sqlite3_finalize(statement)
-        }
-        Self.bindText(statement, index: 1, value: scopeKey)
-        Self.bindText(statement, index: 2, value: threadID)
-        _ = sqlite3_step(statement)
     }
 
     private func deleteScopeOnWriterQueue(_ scopeKey: String) {
         guard let db = writerDB else {
             return
         }
-        guard Self.exec(db, sql: "BEGIN IMMEDIATE;") else {
-            return
-        }
-        let tables = ["thread_lists", "bot_lists", "thread_transcripts"]
-        for table in tables {
-            let sql = "DELETE FROM \(table) WHERE scope_key = ?;"
-            var statement: OpaquePointer?
-            guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else {
-                _ = Self.exec(db, sql: "ROLLBACK;")
-                return
+        _ = Self.inTransaction(db) {
+            for table in Self.scopedTables {
+                let sql = "DELETE FROM \(table) WHERE scope_key = ?;"
+                let deleted = Self.withStatement(db, sql: sql) { stmt in
+                    Self.bindText(stmt, index: 1, value: scopeKey)
+                    return sqlite3_step(stmt) == SQLITE_DONE
+                } ?? false
+                guard deleted else {
+                    return false
+                }
             }
-            Self.bindText(statement, index: 1, value: scopeKey)
-            _ = sqlite3_step(statement)
-            sqlite3_finalize(statement)
+            return true
         }
-        _ = Self.exec(db, sql: "COMMIT;")
     }
 
     private func deleteServerScopesOnWriterQueue(localScope: String, cloudPrefix: String) {
         guard let db = writerDB else {
             return
         }
-        guard Self.exec(db, sql: "BEGIN IMMEDIATE;") else {
-            return
-        }
-        let pattern = cloudPrefix + "%"
-        let tables = ["thread_lists", "bot_lists", "thread_transcripts"]
-        for table in tables {
-            let sql = "DELETE FROM \(table) WHERE scope_key = ? OR scope_key LIKE ?;"
-            var statement: OpaquePointer?
-            guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else {
-                _ = Self.exec(db, sql: "ROLLBACK;")
-                return
+        _ = Self.inTransaction(db) {
+            for table in Self.scopedTables {
+                let sql = "DELETE FROM \(table) WHERE scope_key = ? OR substr(scope_key, 1, length(?)) = ?;"
+                let deleted = Self.withStatement(db, sql: sql) { stmt in
+                    Self.bindText(stmt, index: 1, value: localScope)
+                    Self.bindText(stmt, index: 2, value: cloudPrefix)
+                    Self.bindText(stmt, index: 3, value: cloudPrefix)
+                    return sqlite3_step(stmt) == SQLITE_DONE
+                } ?? false
+                guard deleted else {
+                    return false
+                }
             }
-            Self.bindText(statement, index: 1, value: localScope)
-            Self.bindText(statement, index: 2, value: pattern)
-            _ = sqlite3_step(statement)
-            sqlite3_finalize(statement)
+            return true
         }
-        _ = Self.exec(db, sql: "COMMIT;")
     }
 
     private func deleteAllOnWriterQueue() {
         guard let db = writerDB else {
             return
         }
-        let sql = """
-        BEGIN IMMEDIATE;
-        DELETE FROM thread_lists;
-        DELETE FROM bot_lists;
-        DELETE FROM thread_transcripts;
-        COMMIT;
-        """
-        _ = Self.exec(db, sql: sql)
+        _ = Self.inTransaction(db) {
+            for table in Self.scopedTables {
+                guard Self.exec(db, sql: "DELETE FROM \(table);") else {
+                    return false
+                }
+            }
+            return true
+        }
     }
 
     private func evictIfNeeded(_ db: OpaquePointer, scopeKey: String) {
@@ -650,12 +531,10 @@ final class LocalCacheDatabase: @unchecked Sendable {
                 LIMIT -1 OFFSET ?
             );
             """
-            var statement: OpaquePointer?
-            if sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement {
-                Self.bindText(statement, index: 1, value: scopeKey)
-                sqlite3_bind_int64(statement, 2, Int64(limits.maxThreadsPerScope))
-                _ = sqlite3_step(statement)
-                sqlite3_finalize(statement)
+            _ = Self.withStatement(db, sql: sql) { stmt in
+                Self.bindText(stmt, index: 1, value: scopeKey)
+                sqlite3_bind_int64(stmt, 2, Int64(limits.maxThreadsPerScope))
+                _ = sqlite3_step(stmt)
             }
         }
 
@@ -668,11 +547,9 @@ final class LocalCacheDatabase: @unchecked Sendable {
                 LIMIT -1 OFFSET ?
             );
             """
-            var statement: OpaquePointer?
-            if sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement {
-                sqlite3_bind_int64(statement, 1, Int64(limits.maxTotalThreads))
-                _ = sqlite3_step(statement)
-                sqlite3_finalize(statement)
+            _ = Self.withStatement(db, sql: sql) { stmt in
+                sqlite3_bind_int64(stmt, 1, Int64(limits.maxTotalThreads))
+                _ = sqlite3_step(stmt)
             }
         }
 
@@ -688,69 +565,73 @@ final class LocalCacheDatabase: @unchecked Sendable {
             return
         }
         let selectSQL = "SELECT rowid, payload_bytes FROM thread_transcripts ORDER BY last_accessed_at ASC;"
-        var selectStmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, selectSQL, -1, &selectStmt, nil) == SQLITE_OK, let selectStmt else {
-            return
-        }
-        var rowIDsToDelete: [Int64] = []
-        while totalBytes > maxBytes && sqlite3_step(selectStmt) == SQLITE_ROW {
-            let rowID = sqlite3_column_int64(selectStmt, 0)
-            let rowBytes = Int(sqlite3_column_int64(selectStmt, 1))
-            rowIDsToDelete.append(rowID)
-            totalBytes -= rowBytes
-        }
-        sqlite3_finalize(selectStmt)
+        let rowIDsToDelete: [Int64] = Self.withStatement(db, sql: selectSQL) { stmt in
+            var rowIDs: [Int64] = []
+            while totalBytes > maxBytes && sqlite3_step(stmt) == SQLITE_ROW {
+                let rowID = sqlite3_column_int64(stmt, 0)
+                let rowBytes = Int(sqlite3_column_int64(stmt, 1))
+                rowIDs.append(rowID)
+                totalBytes -= rowBytes
+            }
+            return rowIDs
+        } ?? []
 
         guard !rowIDsToDelete.isEmpty else {
             return
         }
-        let deleteSQL = "DELETE FROM thread_transcripts WHERE rowid = ?;"
-        var deleteStmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, deleteSQL, -1, &deleteStmt, nil) == SQLITE_OK, let deleteStmt else {
-            return
-        }
-        defer {
-            sqlite3_finalize(deleteStmt)
-        }
-        for rowID in rowIDsToDelete {
-            sqlite3_reset(deleteStmt)
-            sqlite3_bind_int64(deleteStmt, 1, rowID)
-            _ = sqlite3_step(deleteStmt)
+        _ = Self.withStatement(db, sql: "DELETE FROM thread_transcripts WHERE rowid = ?;") { stmt in
+            for rowID in rowIDsToDelete {
+                sqlite3_reset(stmt)
+                sqlite3_bind_int64(stmt, 1, rowID)
+                _ = sqlite3_step(stmt)
+            }
         }
     }
 
     // MARK: - SQLite Helpers
+
+    private static func withStatement<T>(_ db: OpaquePointer, sql: String, _ body: (OpaquePointer) -> T) -> T? {
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else {
+            return nil
+        }
+        defer {
+            sqlite3_finalize(statement)
+        }
+        return body(statement)
+    }
+
+    private static func inTransaction(_ db: OpaquePointer, _ body: () -> Bool) -> Bool {
+        guard exec(db, sql: "BEGIN IMMEDIATE;") else {
+            return false
+        }
+        if body(), exec(db, sql: "COMMIT;") {
+            return true
+        }
+        _ = exec(db, sql: "ROLLBACK;")
+        return false
+    }
 
     private static func exec(_ db: OpaquePointer, sql: String) -> Bool {
         sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK
     }
 
     private static func scalarInt(_ db: OpaquePointer, sql: String) -> Int? {
-        var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else {
-            return nil
-        }
-        defer {
-            sqlite3_finalize(statement)
-        }
-        guard sqlite3_step(statement) == SQLITE_ROW else {
-            return nil
-        }
-        return Int(sqlite3_column_int64(statement, 0))
+        withStatement(db, sql: sql) { stmt in
+            guard sqlite3_step(stmt) == SQLITE_ROW else {
+                return nil
+            }
+            return Int(sqlite3_column_int64(stmt, 0))
+        } ?? nil
     }
 
     private static func scalarText(_ db: OpaquePointer, sql: String) -> String? {
-        var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else {
-            return nil
-        }
-        defer {
-            sqlite3_finalize(statement)
-        }
-        guard sqlite3_step(statement) == SQLITE_ROW, let raw = sqlite3_column_text(statement, 0) else {
-            return nil
-        }
-        return String(cString: raw)
+        withStatement(db, sql: sql) { stmt in
+            guard sqlite3_step(stmt) == SQLITE_ROW, let raw = sqlite3_column_text(stmt, 0) else {
+                return nil
+            }
+            return String(cString: raw)
+        } ?? nil
     }
 
     private static func bindText(_ statement: OpaquePointer, index: Int32, value: String) {

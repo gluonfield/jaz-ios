@@ -525,6 +525,7 @@ protocol ThreadCache {
     func bots() -> [Bot]
     func setBots(_ bots: [Bot])
     func setDetail(_ detail: ThreadDetail, for sessionID: String, coalesced: Bool)
+    func persistStreamingEvents(_ liveEvents: [SessionEvent], cursor: Int?, onto base: ThreadDetail, for sessionID: String)
     func removeDetail(for sessionID: String)
     func switchScope()
     func purgeServer(_ baseURL: String)
@@ -539,6 +540,7 @@ extension ThreadCache {
     func setDetail(_ detail: ThreadDetail, for sessionID: String, coalesced: Bool) {
         setDetail(detail, for: sessionID)
     }
+    func persistStreamingEvents(_ liveEvents: [SessionEvent], cursor: Int?, onto base: ThreadDetail, for sessionID: String) {}
     func removeDetail(for sessionID: String) {}
     func switchScope() {}
     func purgeServer(_ baseURL: String) {}
@@ -632,7 +634,7 @@ final class StoredThreadCache: ThreadCache {
     }
 }
 
-nonisolated struct ThreadDetail: Hashable, Sendable {
+nonisolated struct ThreadDetail: Codable, Hashable, Sendable {
     var session: JazSession
     var messages: [ChatMessage]
     var events: [SessionEvent]
@@ -658,6 +660,58 @@ nonisolated struct ThreadDetail: Hashable, Sendable {
     var replayCursor: Int?
     var latestPageEventBoundary: Int
 
+    private enum CodingKeys: String, CodingKey {
+        case session
+        case messages
+        case events
+        case activity
+        case acpState
+        case acpActiveOperation
+        case acpAssistant
+        case acpThought
+        case acpModes
+        case acpPlan
+        case acpToolCalls
+        case acpPermissions
+        case acpError
+        case acpChildren
+        case hasEarlier
+        case historyCursor
+        case historyRevision
+        case latestEventSeq
+        case serverHead
+        case replayCursor
+        case latestPageEventBoundary
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        session = try container.decode(JazSession.self, forKey: .session)
+        messages = try container.decode([ChatMessage].self, forKey: .messages)
+        events = try container.decode([SessionEvent].self, forKey: .events)
+        activity = try container.decode([ActivityEntry].self, forKey: .activity)
+        acpState = try container.decodeIfPresent(String.self, forKey: .acpState)
+        acpActiveOperation = try container.decodeIfPresent(String.self, forKey: .acpActiveOperation)
+        acpAssistant = try container.decodeIfPresent(String.self, forKey: .acpAssistant)
+        acpThought = try container.decodeIfPresent(String.self, forKey: .acpThought)
+        acpModes = try container.decodeIfPresent(ACPModeState.self, forKey: .acpModes)
+        acpPlan = try container.decode([PlanEntry].self, forKey: .acpPlan)
+        acpToolCalls = try container.decode([ACPToolCall].self, forKey: .acpToolCalls)
+        acpPermissions = try container.decode([ACPPermission].self, forKey: .acpPermissions)
+        acpError = try container.decodeIfPresent(String.self, forKey: .acpError)
+        acpChildren = try container.decode([ACPJobSnapshot].self, forKey: .acpChildren)
+        hasEarlier = try container.decode(Bool.self, forKey: .hasEarlier)
+        historyCursor = try container.decodeIfPresent(TranscriptHistoryCursor.self, forKey: .historyCursor)
+        historyRevision = try container.decodeIfPresent(Int.self, forKey: .historyRevision)
+        latestEventSeq = try container.decodeIfPresent(Int.self, forKey: .latestEventSeq)
+        serverHead = try container.decodeIfPresent(Int.self, forKey: .serverHead)
+        replayCursor = try container.decodeIfPresent(Int.self, forKey: .replayCursor)
+        latestPageEventBoundary = try container.decode(Int.self, forKey: .latestPageEventBoundary)
+        sessionUpdated = ParsedTimestamp(raw: session.updatedAt)
+        latestActivity = Self.latestActivity(events: events, activity: activity)
+        latestUserMessage = Self.latestUserMessage(messages: messages)
+    }
+
     /// A compaction the backend runs for the thread, such as one the user asked for.
     var compacting: Bool {
         acpActiveOperation == "compact"
@@ -667,55 +721,6 @@ nonisolated struct ThreadDetail: Hashable, Sendable {
     /// newest loaded when the server gives none.
     var resumeSeq: Int? {
         replayCursor ?? latestEventSeq ?? events.compactMap(\.seq).max()
-    }
-
-    init(
-        session: JazSession,
-        messages: [ChatMessage],
-        events: [SessionEvent],
-        activity: [ActivityEntry],
-        acpState: String?,
-        acpActiveOperation: String?,
-        acpAssistant: String?,
-        acpThought: String?,
-        acpModes: ACPModeState?,
-        acpPlan: [PlanEntry],
-        acpToolCalls: [ACPToolCall],
-        acpPermissions: [ACPPermission],
-        acpError: String?,
-        acpChildren: [ACPJobSnapshot],
-        hasEarlier: Bool,
-        historyCursor: TranscriptHistoryCursor?,
-        historyRevision: Int?,
-        latestEventSeq: Int?,
-        serverHead: Int?,
-        replayCursor: Int?,
-        latestPageEventBoundary: Int
-    ) {
-        self.session = session
-        self.messages = messages
-        self.events = events
-        self.activity = activity
-        self.acpState = acpState
-        self.acpActiveOperation = acpActiveOperation
-        self.acpAssistant = acpAssistant
-        self.acpThought = acpThought
-        self.acpModes = acpModes
-        self.acpPlan = acpPlan
-        self.acpToolCalls = acpToolCalls
-        self.acpPermissions = acpPermissions
-        self.acpError = acpError
-        self.acpChildren = acpChildren
-        sessionUpdated = ParsedTimestamp(raw: session.updatedAt)
-        latestActivity = Self.latestActivity(events: events, activity: activity)
-        latestUserMessage = Self.latestUserMessage(messages: messages)
-        self.hasEarlier = hasEarlier
-        self.historyCursor = historyCursor
-        self.historyRevision = historyRevision
-        self.latestEventSeq = latestEventSeq
-        self.serverHead = serverHead
-        self.replayCursor = replayCursor
-        self.latestPageEventBoundary = latestPageEventBoundary
     }
 
     init(payload: SessionMessagesPayload) {

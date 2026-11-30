@@ -123,8 +123,7 @@ final class StreamCoordinator {
         }
         if !connection.isCloud,
            let cached = sessionStore.hydrateCachedThread(id: sessionID),
-           cached.historyRevision != nil,
-           cached.latestEventSeq != nil {
+           cached.canWarmSyncLocally {
             subscribeEvents(for: sessionID, afterSeq: cached.resumeSeq)
             await sessionStore.syncCachedLocalThread(id: sessionID)
             return
@@ -649,8 +648,7 @@ final class StreamCoordinator {
         )
         liveEventRevisions[sessionID, default: 0] += 1
         if let seq = event.seq {
-            let numbered = (liveEvents[sessionID] ?? []).filter { $0.seq != nil }
-            sessionStore.persistStreamingSnapshot(for: sessionID, liveEvents: numbered, cursor: seq)
+            sessionStore.persistStreamingSnapshot(for: sessionID, liveEvents: liveEvents[sessionID] ?? [], cursor: seq)
         }
 
         if let acp = event.acp,

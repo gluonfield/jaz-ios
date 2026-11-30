@@ -7,6 +7,15 @@ private let threadCacheLog = Logger(subsystem: "jaz.ios", category: "SQLiteThrea
 /// workspace/org, and account so switching servers or Cloud accounts never
 /// leaks cached threads or bots across boundaries.
 nonisolated enum CacheScopeKey {
+    struct ServerMatchers: Equatable, Sendable {
+        let localScope: String
+        let cloudPrefix: String
+
+        func matches(_ scopeKey: String) -> Bool {
+            scopeKey == localScope || scopeKey.hasPrefix(cloudPrefix)
+        }
+    }
+
     static func make(
         mode: ServerMode,
         baseURL: String,
@@ -15,7 +24,7 @@ nonisolated enum CacheScopeKey {
         userID: String? = nil,
         userEmail: String? = nil
     ) -> String? {
-        let normalizedURL = normalizeBaseURL(baseURL)
+        let normalizedURL = BackendSettings.normalizeBaseURL(baseURL)
         guard !normalizedURL.isEmpty else {
             return nil
         }
@@ -29,6 +38,17 @@ nonisolated enum CacheScopeKey {
         }
     }
 
+    static func serverMatchers(for baseURL: String) -> ServerMatchers? {
+        let normalized = BackendSettings.normalizeBaseURL(baseURL)
+        guard !normalized.isEmpty else {
+            return nil
+        }
+        return ServerMatchers(
+            localScope: "local|\(normalized)",
+            cloudPrefix: "cloud|\(normalized)|"
+        )
+    }
+
     private static func normalizedSegment(_ raw: String?) -> String? {
         guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
               !trimmed.isEmpty
@@ -37,191 +57,83 @@ nonisolated enum CacheScopeKey {
         }
         return trimmed.replacingOccurrences(of: "|", with: "_")
     }
-
-    private static func normalizeBaseURL(_ raw: String) -> String {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            return ""
-        }
-        var value = trimmed
-        if !value.lowercased().hasPrefix("http://") && !value.lowercased().hasPrefix("https://") {
-            value = "https://" + value
-        }
-        guard let components = URLComponents(string: value),
-              let scheme = components.scheme?.lowercased(),
-              let host = components.host?.lowercased(),
-              !host.isEmpty
-        else {
-            return trimmed
-        }
-        var origin = URLComponents()
-        origin.scheme = scheme
-        origin.host = host
-        origin.port = components.port
-        return origin.string ?? trimmed
-    }
 }
 
-/// Serializable recent transcript slice persisted in SQLite.
-nonisolated struct CachedThreadTranscript: Codable, Sendable {
-    var session: JazSession
-    var messages: [ChatMessage]
-    var events: [SessionEvent]
-    var activity: [ActivityEntry]
-    var acpState: String?
-    var acpActiveOperation: String?
-    var acpAssistant: String?
-    var acpThought: String?
-    var acpModes: ACPModeState?
-    var acpPlan: [PlanEntry]
-    var acpToolCalls: [ACPToolCall]
-    var acpPermissions: [ACPPermission]
-    var acpError: String?
-    var acpChildren: [ACPJobSnapshot]
-    var hasEarlier: Bool
-    var historyCursor: TranscriptHistoryCursor?
-    var historyRevision: Int?
-    var latestEventSeq: Int?
-    var serverHead: Int?
-    var replayCursor: Int?
-    var latestPageEventBoundary: Int
+/// Bounds and encodes `ThreadDetail` slices for SQLite persistence so oversized
+/// tool outputs or deep histories never bloat disk or slow cold opens.
+nonisolated enum ThreadCacheEncoder {
+    private static let maxCachedToolTextBytes = 8 * 1024
 
-    init(detail: ThreadDetail, limits: LocalCacheDatabase.Limits) {
-        let trimmedMessages: [ChatMessage]
-        let trimmedEvents: [SessionEvent]
-        let trimmedActivity: [ActivityEntry]
-        let didTrimMessages = limits.maxMessagesPerThread > 0 && detail.messages.count > limits.maxMessagesPerThread
-        let didTrimEvents = limits.maxEventsPerThread > 0 && detail.events.count > limits.maxEventsPerThread
+    static func slice(_ detail: ThreadDetail, limits: LocalCacheDatabase.Limits) -> ThreadDetail {
+        var sliced = detail
+        let didTrimMessages = limits.maxMessagesPerThread > 0 && sliced.messages.count > limits.maxMessagesPerThread
+        let didTrimEvents = limits.maxEventsPerThread > 0 && sliced.events.count > limits.maxEventsPerThread
 
         if didTrimMessages {
-            trimmedMessages = Array(detail.messages.suffix(limits.maxMessagesPerThread))
-        } else {
-            trimmedMessages = detail.messages
+            sliced.messages = Array(sliced.messages.suffix(limits.maxMessagesPerThread))
         }
         if didTrimEvents {
-            trimmedEvents = Array(detail.events.suffix(limits.maxEventsPerThread))
-        } else {
-            trimmedEvents = detail.events
+            sliced.events = Array(sliced.events.suffix(limits.maxEventsPerThread))
         }
-        if limits.maxActivityPerThread > 0 && detail.activity.count > limits.maxActivityPerThread {
-            trimmedActivity = Array(detail.activity.suffix(limits.maxActivityPerThread))
-        } else {
-            trimmedActivity = detail.activity
+        if limits.maxActivityPerThread > 0 && sliced.activity.count > limits.maxActivityPerThread {
+            sliced.activity = Array(sliced.activity.suffix(limits.maxActivityPerThread))
         }
-
-        session = detail.session
-        messages = trimmedMessages
-        events = trimmedEvents
-        activity = trimmedActivity
-        acpState = detail.acpState
-        acpActiveOperation = detail.acpActiveOperation
-        acpAssistant = detail.acpAssistant
-        acpThought = detail.acpThought
-        acpModes = detail.acpModes
-        acpPlan = detail.acpPlan
-        acpToolCalls = detail.acpToolCalls
-        acpPermissions = detail.acpPermissions
-        acpError = detail.acpError
-        acpChildren = detail.acpChildren
-        historyRevision = detail.historyRevision
-        latestEventSeq = detail.latestEventSeq
-        serverHead = detail.serverHead
-        replayCursor = detail.replayCursor
-
         if didTrimMessages || didTrimEvents {
-            hasEarlier = true
-            let earliestMessageSeq = trimmedMessages.first?.seq ?? detail.historyCursor?.beforeMessageSeq ?? 0
-            let earliestEventSeq = trimmedEvents.compactMap(\.seq).min() ?? detail.historyCursor?.beforeEventSeq ?? 0
-            let earliestSeq = [earliestMessageSeq, earliestEventSeq].filter { $0 > 0 }.min()
-            if let revision = detail.historyRevision {
-                historyCursor = TranscriptHistoryCursor(
-                    beforeMessageSeq: earliestMessageSeq,
-                    beforeEventSeq: earliestEventSeq,
-                    historyRevision: revision,
-                    beforeSeq: earliestSeq
-                )
-            } else {
-                historyCursor = detail.historyCursor
-            }
-            latestPageEventBoundary = max(detail.latestPageEventBoundary, earliestEventSeq)
-        } else {
-            hasEarlier = detail.hasEarlier
-            historyCursor = detail.historyCursor
-            latestPageEventBoundary = detail.latestPageEventBoundary
+            sliced.hasEarlier = true
+            updateTrimmedCursor(&sliced, fallback: detail)
         }
+        return sliced
     }
 
-    func toThreadDetail() -> ThreadDetail {
-        ThreadDetail(
-            session: session,
-            messages: messages,
-            events: events,
-            activity: activity,
-            acpState: acpState,
-            acpActiveOperation: acpActiveOperation,
-            acpAssistant: acpAssistant,
-            acpThought: acpThought,
-            acpModes: acpModes,
-            acpPlan: acpPlan,
-            acpToolCalls: acpToolCalls,
-            acpPermissions: acpPermissions,
-            acpError: acpError,
-            acpChildren: acpChildren,
-            hasEarlier: hasEarlier,
-            historyCursor: historyCursor,
-            historyRevision: historyRevision,
-            latestEventSeq: latestEventSeq,
-            serverHead: serverHead,
-            replayCursor: replayCursor,
-            latestPageEventBoundary: latestPageEventBoundary
-        )
-    }
-
-    /// Encodes a bounded transcript payload, compacting oversized tool output blobs
-    /// if a single thread would otherwise exceed `limits.maxBytesPerThread`.
-    func encoded(limits: LocalCacheDatabase.Limits) -> Data? {
+    static func encode(_ detail: ThreadDetail, limits: LocalCacheDatabase.Limits) -> (detail: ThreadDetail, data: Data)? {
         let encoder = JSONEncoder()
-        if let raw = try? encoder.encode(self),
-           limits.maxBytesPerThread <= 0 || raw.count <= limits.maxBytesPerThread {
-            return raw
+        var candidate = slice(detail, limits: limits)
+        if let raw = try? encoder.encode(candidate), fitsBudget(raw, limits: limits) {
+            return (candidate, raw)
         }
-        var compacted = self
-        compacted.events = compacted.events.map(Self.compactEvent)
-        compacted.acpToolCalls = compacted.acpToolCalls.map(Self.compactToolCall)
-        if let raw = try? encoder.encode(compacted),
-           limits.maxBytesPerThread <= 0 || raw.count <= limits.maxBytesPerThread {
-            return raw
+        candidate.events = candidate.events.map(compactEvent)
+        candidate.acpToolCalls = candidate.acpToolCalls.map(compactToolCall)
+        if let raw = try? encoder.encode(candidate), fitsBudget(raw, limits: limits) {
+            return (candidate, raw)
         }
-        // Final fallback: keep the most recent tail slice so the row fits within budget.
-        while compacted.messages.count > 16 || compacted.events.count > 32 {
-            if compacted.events.count > 32 {
-                compacted.events = Array(compacted.events.suffix(max(32, compacted.events.count / 2)))
-                compacted.hasEarlier = true
+        while candidate.messages.count > 16 || candidate.events.count > 32 {
+            if candidate.events.count > 32 {
+                candidate.events = Array(candidate.events.suffix(max(32, candidate.events.count / 2)))
+                candidate.hasEarlier = true
             }
-            if compacted.messages.count > 16 {
-                compacted.messages = Array(compacted.messages.suffix(max(16, compacted.messages.count / 2)))
-                compacted.hasEarlier = true
+            if candidate.messages.count > 16 {
+                candidate.messages = Array(candidate.messages.suffix(max(16, candidate.messages.count / 2)))
+                candidate.hasEarlier = true
             }
-            if let revision = compacted.historyRevision {
-                let firstMsg = compacted.messages.first?.seq ?? 0
-                let firstEvent = compacted.events.compactMap(\.seq).min() ?? 0
-                let oldest = [firstMsg, firstEvent].filter { $0 > 0 }.min()
-                compacted.historyCursor = TranscriptHistoryCursor(
-                    beforeMessageSeq: firstMsg,
-                    beforeEventSeq: firstEvent,
-                    historyRevision: revision,
-                    beforeSeq: oldest
-                )
-            }
-            if let raw = try? encoder.encode(compacted),
-               limits.maxBytesPerThread <= 0 || raw.count <= limits.maxBytesPerThread {
-                return raw
+            updateTrimmedCursor(&candidate, fallback: detail)
+            if let raw = try? encoder.encode(candidate), fitsBudget(raw, limits: limits) {
+                return (candidate, raw)
             }
         }
-        return try? encoder.encode(compacted)
+        guard let raw = try? encoder.encode(candidate) else {
+            return nil
+        }
+        return (candidate, raw)
     }
 
-    private static let maxCachedToolTextBytes = 8 * 1024
+    private static func fitsBudget(_ data: Data, limits: LocalCacheDatabase.Limits) -> Bool {
+        limits.maxBytesPerThread <= 0 || data.count <= limits.maxBytesPerThread
+    }
+
+    private static func updateTrimmedCursor(_ sliced: inout ThreadDetail, fallback: ThreadDetail) {
+        let earliestMessageSeq = sliced.messages.first?.seq ?? fallback.historyCursor?.beforeMessageSeq ?? 0
+        let earliestEventSeq = sliced.events.compactMap(\.seq).min() ?? fallback.historyCursor?.beforeEventSeq ?? 0
+        let earliestSeq = [earliestMessageSeq, earliestEventSeq].filter { $0 > 0 }.min()
+        if let revision = sliced.historyRevision {
+            sliced.historyCursor = TranscriptHistoryCursor(
+                beforeMessageSeq: earliestMessageSeq,
+                beforeEventSeq: earliestEventSeq,
+                historyRevision: revision,
+                beforeSeq: earliestSeq
+            )
+        }
+        sliced.latestPageEventBoundary = max(fallback.latestPageEventBoundary, earliestEventSeq)
+    }
 
     private static func compactEvent(_ event: SessionEvent) -> SessionEvent {
         guard var acp = event.acp, let calls = acp.toolCalls, !calls.isEmpty else {
@@ -265,27 +177,196 @@ nonisolated struct CachedThreadTranscript: Codable, Sendable {
     }
 }
 
+/// Off-main-thread write coalescer owning all background encoding, streaming
+/// event merging, debounce timers, and scope-generation fencing.
+private nonisolated final class ThreadCacheWriteCoalescer: @unchecked Sendable {
+    private struct TranscriptKey: Hashable {
+        let scopeKey: String
+        let threadID: String
+    }
+
+    private enum PendingPayload {
+        case snapshot(ThreadDetail)
+        case streaming(base: ThreadDetail, liveEvents: [SessionEvent], cursor: Int?)
+
+        func resolve() -> ThreadDetail? {
+            switch self {
+            case let .snapshot(detail):
+                return detail
+            case let .streaming(base, liveEvents, cursor):
+                var merged = base
+                let numbered = liveEvents.filter { $0.seq != nil }
+                guard merged.applyIncrementalEvents(numbered, cursor: cursor) else {
+                    return nil
+                }
+                return merged
+            }
+        }
+    }
+
+    private struct PendingTranscript {
+        let payload: PendingPayload
+        let generation: Int
+    }
+
+    private let database: LocalCacheDatabase
+    private let coalesceInterval: TimeInterval
+    private let queue = DispatchQueue(label: "jaz.thread-cache.coalescer", qos: .utility)
+
+    private var pendingTranscripts: [TranscriptKey: PendingTranscript] = [:]
+    private var pendingWorkItems: [TranscriptKey: DispatchWorkItem] = [:]
+    private var scopeGenerations: [String: Int] = [:]
+    private var globalGeneration = 0
+
+    init(database: LocalCacheDatabase, coalesceInterval: TimeInterval) {
+        self.database = database
+        self.coalesceInterval = coalesceInterval
+    }
+
+    func enqueueListData(
+        _ data: Data,
+        scopeKey: String,
+        write: @escaping @Sendable (LocalCacheDatabase, String, Data) -> Void
+    ) {
+        let database = database
+        queue.async {
+            write(database, scopeKey, data)
+        }
+    }
+
+    func enqueueSnapshot(_ detail: ThreadDetail, scopeKey: String, threadID: String, coalesced: Bool) {
+        enqueueTranscript(.snapshot(detail), scopeKey: scopeKey, threadID: threadID, coalesced: coalesced)
+    }
+
+    func enqueueStreaming(base: ThreadDetail, liveEvents: [SessionEvent], cursor: Int?, scopeKey: String, threadID: String) {
+        enqueueTranscript(.streaming(base: base, liveEvents: liveEvents, cursor: cursor), scopeKey: scopeKey, threadID: threadID, coalesced: true)
+    }
+
+    func removeTranscript(scopeKey: String, threadID: String) {
+        let key = TranscriptKey(scopeKey: scopeKey, threadID: threadID)
+        queue.async { [weak self] in
+            guard let self else {
+                return
+            }
+            self.pendingWorkItems.removeValue(forKey: key)?.cancel()
+            self.pendingTranscripts.removeValue(forKey: key)
+            self.database.deleteTranscript(scopeKey: scopeKey, threadID: threadID)
+        }
+    }
+
+    func clearScope(_ scopeKey: String) {
+        queue.async { [weak self] in
+            guard let self else {
+                return
+            }
+            self.scopeGenerations[scopeKey, default: 0] += 1
+            for key in Array(self.pendingTranscripts.keys) where key.scopeKey == scopeKey {
+                self.pendingWorkItems.removeValue(forKey: key)?.cancel()
+                self.pendingTranscripts.removeValue(forKey: key)
+            }
+            self.database.deleteScope(scopeKey)
+        }
+    }
+
+    func purgeServer(_ baseURL: String, matchers: CacheScopeKey.ServerMatchers) {
+        queue.async { [weak self] in
+            guard let self else {
+                return
+            }
+            self.globalGeneration += 1
+            for key in Array(self.pendingTranscripts.keys) where matchers.matches(key.scopeKey) {
+                self.pendingWorkItems.removeValue(forKey: key)?.cancel()
+                self.pendingTranscripts.removeValue(forKey: key)
+            }
+            self.database.deleteScopes(matchingServer: baseURL)
+        }
+    }
+
+    func flush() async {
+        await withCheckedContinuation { continuation in
+            queue.async { [weak self] in
+                guard let self else {
+                    continuation.resume()
+                    return
+                }
+                for key in Array(self.pendingTranscripts.keys) {
+                    self.pendingWorkItems.removeValue(forKey: key)?.cancel()
+                    self.commitPending(for: key)
+                }
+                continuation.resume()
+            }
+        }
+        await database.flush()
+    }
+
+    private func enqueueTranscript(_ payload: PendingPayload, scopeKey: String, threadID: String, coalesced: Bool) {
+        let key = TranscriptKey(scopeKey: scopeKey, threadID: threadID)
+        queue.async { [weak self] in
+            guard let self else {
+                return
+            }
+            let generation = self.currentGeneration(for: scopeKey)
+            self.pendingTranscripts[key] = PendingTranscript(payload: payload, generation: generation)
+            self.pendingWorkItems[key]?.cancel()
+
+            if !coalesced || self.coalesceInterval <= 0 {
+                self.pendingWorkItems[key] = nil
+                self.commitPending(for: key)
+                return
+            }
+
+            let workItem = DispatchWorkItem { [weak self] in
+                self?.commitPending(for: key)
+            }
+            self.pendingWorkItems[key] = workItem
+            self.queue.asyncAfter(deadline: .now() + self.coalesceInterval, execute: workItem)
+        }
+    }
+
+    private func currentGeneration(for scopeKey: String) -> Int {
+        globalGeneration + (scopeGenerations[scopeKey] ?? 0)
+    }
+
+    private func commitPending(for key: TranscriptKey) {
+        pendingWorkItems[key] = nil
+        guard let pending = pendingTranscripts.removeValue(forKey: key),
+              currentGeneration(for: key.scopeKey) == pending.generation,
+              let resolved = pending.payload.resolve()
+        else {
+            return
+        }
+        guard let encoded = ThreadCacheEncoder.encode(resolved, limits: database.limits),
+              currentGeneration(for: key.scopeKey) == pending.generation
+        else {
+            return
+        }
+        let slice = encoded.detail
+        let row = LocalCacheDatabase.TranscriptRow(
+            scopeKey: key.scopeKey,
+            threadID: key.threadID,
+            isBot: slice.session.sourceType == "bot",
+            historyRevision: slice.historyRevision,
+            latestEventSeq: slice.latestEventSeq,
+            replayCursor: slice.replayCursor,
+            sessionUpdatedAt: slice.session.updatedAt,
+            payload: encoded.data,
+            updatedAt: Date().timeIntervalSince1970
+        )
+        database.writeTranscript(row)
+    }
+}
+
 /// Persistent SQLite3 WAL implementation of `ThreadCache`.
 ///
-/// - Synchronous reads serve from an in-memory per-scope cache first, falling
+/// - Synchronous reads serve from an in-memory per-scope mirror first, falling
 ///   back to a sub-millisecond SQLite WAL `query_only` point read on cold miss.
-/// - All JSON encoding and SQLite writes run off the main thread on a coalescing
-///   background queue so rapid streaming deltas never stall the UI.
+/// - All streaming merges, JSON encoding, and SQLite writes run off the main
+///   thread inside `ThreadCacheWriteCoalescer`.
+@MainActor
 final class SQLiteThreadCache: ThreadCache {
-    private struct TranscriptKey: Hashable, Sendable {
-        var scopeKey: String
-        var threadID: String
-    }
-
-    private struct PendingTranscript: Sendable {
-        var detail: ThreadDetail
-        var generation: Int
-    }
-
     let database: LocalCacheDatabase
     private let scopeProvider: () -> String?
-    private let coalesceInterval: TimeInterval
-    private let coalescerQueue = DispatchQueue(label: "jaz.thread-cache.coalescer", qos: .utility)
+    private let coalescer: ThreadCacheWriteCoalescer
 
     private var activeScope: String?
     private var cachedSessions: [JazSession] = []
@@ -293,20 +374,16 @@ final class SQLiteThreadCache: ThreadCache {
     private var cachedBots: [Bot] = []
     private var detailsByID: [String: ThreadDetail] = [:]
 
-    private var pendingTranscripts: [TranscriptKey: PendingTranscript] = [:]
-    private var pendingWorkItems: [TranscriptKey: DispatchWorkItem] = [:]
-    private var scopeGenerations: [String: Int] = [:]
-    private var globalGeneration = 0
-
     init(
         fileURL: URL,
         scope: @escaping () -> String?,
         limits: LocalCacheDatabase.Limits = .default,
         coalesceInterval: TimeInterval = 0.25
     ) {
-        self.database = LocalCacheDatabase(fileURL: fileURL, limits: limits)
+        let database = LocalCacheDatabase(fileURL: fileURL, limits: limits)
+        self.database = database
         self.scopeProvider = scope
-        self.coalesceInterval = coalesceInterval
+        self.coalescer = ThreadCacheWriteCoalescer(database: database, coalesceInterval: coalesceInterval)
         loadActiveScopeFromDisk()
     }
 
@@ -319,26 +396,12 @@ final class SQLiteThreadCache: ThreadCache {
 
     func setSessions(_ sessions: [JazSession]) {
         syncScopeIfNeeded()
-        guard let scopeKey = activeScope else {
-            cachedSessions = sessions
-            return
-        }
         guard sessions != cachedSessions else {
             return
         }
         cachedSessions = sessions
-        let database = database
-        coalescerQueue.async { [weak self] in
-            guard let self else {
-                return
-            }
-            let generation = self.currentGeneration(for: scopeKey)
-            guard let data = try? JSONEncoder().encode(sessions),
-                  self.currentGeneration(for: scopeKey) == generation
-            else {
-                return
-            }
-            database.writeThreadList(scopeKey: scopeKey, kind: "active", payload: data)
+        persistList(sessions) { db, scope, data in
+            db.writeThreadList(scopeKey: scope, kind: "active", payload: data)
         }
     }
 
@@ -349,26 +412,12 @@ final class SQLiteThreadCache: ThreadCache {
 
     func setArchivedSessions(_ sessions: [JazSession]) {
         syncScopeIfNeeded()
-        guard let scopeKey = activeScope else {
-            cachedArchivedSessions = sessions
-            return
-        }
         guard sessions != cachedArchivedSessions else {
             return
         }
         cachedArchivedSessions = sessions
-        let database = database
-        coalescerQueue.async { [weak self] in
-            guard let self else {
-                return
-            }
-            let generation = self.currentGeneration(for: scopeKey)
-            guard let data = try? JSONEncoder().encode(sessions),
-                  self.currentGeneration(for: scopeKey) == generation
-            else {
-                return
-            }
-            database.writeThreadList(scopeKey: scopeKey, kind: "archived", payload: data)
+        persistList(sessions) { db, scope, data in
+            db.writeThreadList(scopeKey: scope, kind: "archived", payload: data)
         }
     }
 
@@ -379,26 +428,12 @@ final class SQLiteThreadCache: ThreadCache {
 
     func setBots(_ bots: [Bot]) {
         syncScopeIfNeeded()
-        guard let scopeKey = activeScope else {
-            cachedBots = bots
-            return
-        }
         guard bots != cachedBots else {
             return
         }
         cachedBots = bots
-        let database = database
-        coalescerQueue.async { [weak self] in
-            guard let self else {
-                return
-            }
-            let generation = self.currentGeneration(for: scopeKey)
-            guard let data = try? JSONEncoder().encode(bots),
-                  self.currentGeneration(for: scopeKey) == generation
-            else {
-                return
-            }
-            database.writeBotList(scopeKey: scopeKey, payload: data)
+        persistList(bots) { db, scope, data in
+            db.writeBotList(scopeKey: scope, payload: data)
         }
     }
 
@@ -412,11 +447,10 @@ final class SQLiteThreadCache: ThreadCache {
         }
         let readStart = ContinuousClock.now
         guard let data = database.readTranscript(scopeKey: scopeKey, threadID: sessionID),
-              let cached = try? JSONDecoder().decode(CachedThreadTranscript.self, from: data)
+              let detail = try? JSONDecoder().decode(ThreadDetail.self, from: data)
         else {
             return nil
         }
-        let detail = cached.toThreadDetail()
         detailsByID[sessionID] = detail
         let elapsed = readStart.duration(to: .now)
         let ms = Double(elapsed.components.seconds) * 1_000.0 + Double(elapsed.components.attoseconds) / 1e15
@@ -436,27 +470,28 @@ final class SQLiteThreadCache: ThreadCache {
         guard let scopeKey = activeScope else {
             return
         }
-        let key = TranscriptKey(scopeKey: scopeKey, threadID: sessionID)
-        coalescerQueue.async { [weak self] in
-            guard let self else {
-                return
-            }
-            let generation = self.currentGeneration(for: scopeKey)
-            self.pendingTranscripts[key] = PendingTranscript(detail: detail, generation: generation)
-            self.pendingWorkItems[key]?.cancel()
+        coalescer.enqueueSnapshot(detail, scopeKey: scopeKey, threadID: sessionID, coalesced: coalesced)
+    }
 
-            if !coalesced || self.coalesceInterval <= 0 {
-                self.pendingWorkItems[key] = nil
-                self.commitPendingTranscriptOnCoalescerQueue(for: key)
-                return
-            }
-
-            let workItem = DispatchWorkItem { [weak self] in
-                self?.commitPendingTranscriptOnCoalescerQueue(for: key)
-            }
-            self.pendingWorkItems[key] = workItem
-            self.coalescerQueue.asyncAfter(deadline: .now() + self.coalesceInterval, execute: workItem)
+    func persistStreamingEvents(
+        _ liveEvents: [SessionEvent],
+        cursor: Int?,
+        onto base: ThreadDetail,
+        for sessionID: String
+    ) {
+        syncScopeIfNeeded()
+        guard let scopeKey = activeScope,
+              !liveEvents.isEmpty || cursor != nil
+        else {
+            return
         }
+        coalescer.enqueueStreaming(
+            base: base,
+            liveEvents: liveEvents,
+            cursor: cursor,
+            scopeKey: scopeKey,
+            threadID: sessionID
+        )
     }
 
     func removeDetail(for sessionID: String) {
@@ -465,15 +500,7 @@ final class SQLiteThreadCache: ThreadCache {
         guard let scopeKey = activeScope else {
             return
         }
-        let key = TranscriptKey(scopeKey: scopeKey, threadID: sessionID)
-        coalescerQueue.async { [weak self] in
-            guard let self else {
-                return
-            }
-            self.pendingWorkItems.removeValue(forKey: key)?.cancel()
-            self.pendingTranscripts.removeValue(forKey: key)
-            self.database.deleteTranscript(scopeKey: scopeKey, threadID: sessionID)
-        }
+        coalescer.removeTranscript(scopeKey: scopeKey, threadID: sessionID)
     }
 
     func switchScope() {
@@ -482,70 +509,47 @@ final class SQLiteThreadCache: ThreadCache {
 
     func clear() {
         let scopeToClear = activeScope ?? scopeProvider()
+        resetInMemory()
+        guard let scopeToClear else {
+            return
+        }
+        coalescer.clearScope(scopeToClear)
+    }
+
+    func purgeServer(_ baseURL: String) {
+        guard let matchers = CacheScopeKey.serverMatchers(for: baseURL) else {
+            return
+        }
+        if let activeScope, matchers.matches(activeScope) {
+            resetInMemory()
+        }
+        coalescer.purgeServer(baseURL, matchers: matchers)
+    }
+
+    func flush() async {
+        await coalescer.flush()
+    }
+
+    // MARK: - Internal Scope Helpers
+
+    private func persistList<T: Encodable>(
+        _ items: T,
+        write: @escaping @Sendable (LocalCacheDatabase, String, Data) -> Void
+    ) {
+        guard let scopeKey = activeScope,
+              let data = try? JSONEncoder().encode(items)
+        else {
+            return
+        }
+        coalescer.enqueueListData(data, scopeKey: scopeKey, write: write)
+    }
+
+    private func resetInMemory() {
         cachedSessions = []
         cachedArchivedSessions = []
         cachedBots = []
         detailsByID = [:]
-        guard let scopeToClear else {
-            return
-        }
-        coalescerQueue.async { [weak self] in
-            guard let self else {
-                return
-            }
-            self.bumpGeneration(for: scopeToClear)
-            self.cancelPending(matchingScope: scopeToClear)
-            self.database.deleteScope(scopeToClear)
-        }
     }
-
-    func purgeServer(_ baseURL: String) {
-        let normalized = BackendSettings.normalizeBaseURL(baseURL)
-        guard !normalized.isEmpty else {
-            return
-        }
-        let localScope = "local|\(normalized)"
-        let cloudPrefix = "cloud|\(normalized)|"
-        if let activeScope,
-           activeScope == localScope || activeScope.hasPrefix(cloudPrefix) {
-            cachedSessions = []
-            cachedArchivedSessions = []
-            cachedBots = []
-            detailsByID = [:]
-        }
-        coalescerQueue.async { [weak self] in
-            guard let self else {
-                return
-            }
-            self.globalGeneration += 1
-            for key in Array(self.pendingTranscripts.keys)
-            where key.scopeKey == localScope || key.scopeKey.hasPrefix(cloudPrefix) {
-                self.pendingWorkItems.removeValue(forKey: key)?.cancel()
-                self.pendingTranscripts.removeValue(forKey: key)
-            }
-            self.database.deleteScopes(matchingServer: normalized)
-        }
-    }
-
-    func flush() async {
-        await withCheckedContinuation { continuation in
-            coalescerQueue.async { [weak self] in
-                guard let self else {
-                    continuation.resume()
-                    return
-                }
-                let keys = Array(self.pendingTranscripts.keys)
-                for key in keys {
-                    self.pendingWorkItems.removeValue(forKey: key)?.cancel()
-                    self.commitPendingTranscriptOnCoalescerQueue(for: key)
-                }
-                continuation.resume()
-            }
-        }
-        await database.flush()
-    }
-
-    // MARK: - Internal Scope & Coalescing Helpers
 
     private func syncScopeIfNeeded() {
         let current = scopeProvider()
@@ -566,72 +570,15 @@ final class SQLiteThreadCache: ThreadCache {
             return
         }
         let decoder = JSONDecoder()
-        if let data = database.readThreadList(scopeKey: nextScope, kind: "active"),
-           let decoded = try? decoder.decode([JazSession].self, from: data) {
-            cachedSessions = decoded
-        } else {
-            cachedSessions = []
-        }
-        if let data = database.readThreadList(scopeKey: nextScope, kind: "archived"),
-           let decoded = try? decoder.decode([JazSession].self, from: data) {
-            cachedArchivedSessions = decoded
-        } else {
-            cachedArchivedSessions = []
-        }
-        if let data = database.readBotList(scopeKey: nextScope),
-           let decoded = try? decoder.decode([Bot].self, from: data) {
-            cachedBots = decoded
-        } else {
-            cachedBots = []
-        }
+        cachedSessions = decodeBlob(database.readThreadList(scopeKey: nextScope, kind: "active"), with: decoder) ?? []
+        cachedArchivedSessions = decodeBlob(database.readThreadList(scopeKey: nextScope, kind: "archived"), with: decoder) ?? []
+        cachedBots = decodeBlob(database.readBotList(scopeKey: nextScope), with: decoder) ?? []
     }
 
-    private func currentGeneration(for scopeKey: String) -> Int {
-        globalGeneration + (scopeGenerations[scopeKey] ?? 0)
-    }
-
-    private func bumpGeneration(for scopeKey: String) {
-        scopeGenerations[scopeKey, default: 0] += 1
-    }
-
-    private func cancelPending(matchingScope scopeKey: String) {
-        for key in Array(pendingTranscripts.keys) where key.scopeKey == scopeKey {
-            pendingWorkItems.removeValue(forKey: key)?.cancel()
-            pendingTranscripts.removeValue(forKey: key)
+    private func decodeBlob<T: Decodable>(_ data: Data?, with decoder: JSONDecoder) -> T? {
+        guard let data else {
+            return nil
         }
-    }
-
-    private func commitPendingTranscriptOnCoalescerQueue(for key: TranscriptKey) {
-        pendingWorkItems[key] = nil
-        guard let pending = pendingTranscripts.removeValue(forKey: key),
-              currentGeneration(for: key.scopeKey) == pending.generation
-        else {
-            return
-        }
-        let limits = database.limits
-        let slice = CachedThreadTranscript(detail: pending.detail, limits: limits)
-        guard let payload = slice.encoded(limits: limits),
-              currentGeneration(for: key.scopeKey) == pending.generation
-        else {
-            return
-        }
-        let row = LocalCacheDatabase.TranscriptRow(
-            scopeKey: key.scopeKey,
-            threadID: key.threadID,
-            isBot: slice.session.sourceType == "bot",
-            historyRevision: slice.historyRevision,
-            latestEventSeq: slice.latestEventSeq,
-            serverHead: slice.serverHead,
-            replayCursor: slice.replayCursor,
-            latestPageEventBoundary: slice.latestPageEventBoundary,
-            hasEarlier: slice.hasEarlier,
-            beforeMessageSeq: slice.historyCursor?.beforeMessageSeq,
-            beforeEventSeq: slice.historyCursor?.beforeEventSeq,
-            beforeSeq: slice.historyCursor?.beforeSeq,
-            sessionUpdatedAt: slice.session.updatedAt,
-            payload: payload,
-            updatedAt: Date().timeIntervalSince1970
-        )
-        database.writeTranscript(row)
+        return try? decoder.decode(T.self, from: data)
     }
 }

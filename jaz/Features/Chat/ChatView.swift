@@ -1002,15 +1002,13 @@ struct ChatView: View {
         guard request.messages.count + request.detail.events.count + request.liveEvents.count <= immediateTimelineItemLimit else {
             return nil
         }
-        let built = ChatTimelineCache.buildEntry(
+        return ChatTimelineCache.buildEntry(
             messages: request.messages,
             detail: request.detail,
             liveEvents: request.liveEvents,
             sessionID: request.sessionID,
             signature: request.signature
         )
-        sessionStore.rememberPreparedTimeline(built, for: request.sessionID)
-        return built
     }
 
     private func preparedEntry(for request: ChatTimelineRequest) -> ChatTimelineEntry? {

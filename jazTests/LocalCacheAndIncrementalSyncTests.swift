@@ -163,6 +163,30 @@ final class LocalCacheAndIncrementalSyncTests: XCTestCase {
         freshScope = localA
         reopened.switchScope()
         XCTAssertEqual(reopened.detail(for: "shared-id")?.messages.first?.content, "LocalA-1")
+
+        // Loopback URLs without a scheme normalize to http:// consistently with BackendSettings,
+        // and SQL prefix purging treats `_` literally rather than as a LIKE wildcard.
+        XCTAssertEqual(
+            CacheScopeKey.make(mode: .local, baseURL: "localhost:8080"),
+            "local|http://localhost:8080"
+        )
+        let underscoreScope = try XCTUnwrap(CacheScopeKey.make(mode: .cloud, baseURL: "https://cloud_a.example", orgID: "o1", userID: "u1"))
+        let siblingScope = try XCTUnwrap(CacheScopeKey.make(mode: .cloud, baseURL: "https://cloudXa.example", orgID: "o1", userID: "u1"))
+        freshScope = underscoreScope
+        reopened.switchScope()
+        reopened.setDetail(makeDetail(session: makeSession(id: "wc-1"), messageSeqs: [1], contentPrefix: "Under"), for: "wc-1")
+        freshScope = siblingScope
+        reopened.switchScope()
+        reopened.setDetail(makeDetail(session: makeSession(id: "wc-1"), messageSeqs: [1], contentPrefix: "Sibling"), for: "wc-1")
+        await reopened.flush()
+
+        reopened.purgeServer("https://cloud_a.example")
+        await reopened.flush()
+
+        let verifyWildcard = SQLiteThreadCache(fileURL: dbURL, scope: { siblingScope }, coalesceInterval: 0)
+        XCTAssertEqual(verifyWildcard.detail(for: "wc-1")?.messages.first?.content, "Sibling-1")
+        let verifyPurged = SQLiteThreadCache(fileURL: dbURL, scope: { underscoreScope }, coalesceInterval: 0)
+        XCTAssertNil(verifyPurged.detail(for: "wc-1"))
     }
 
     // MARK: - 3. Bounded LRU Eviction & Transcript Slicing
@@ -236,7 +260,9 @@ final class LocalCacheAndIncrementalSyncTests: XCTestCase {
             coalesceInterval: 0.08
         )
         let session = makeSession(id: "stream-thread", status: "running")
-        var detail = makeDetail(session: session, messageSeqs: [1], eventSeqs: [], historyRevision: 1, latestEventSeq: 1)
+        let baseDetail = makeDetail(session: session, messageSeqs: [1], eventSeqs: [], historyRevision: 1, latestEventSeq: 1)
+        cache.setDetail(baseDetail, for: "stream-thread", coalesced: false)
+        var liveEvents: [SessionEvent] = []
 
         let start = ContinuousClock.now
         for seq in 2...121 {
@@ -250,12 +276,12 @@ final class LocalCacheAndIncrementalSyncTests: XCTestCase {
                 projectionKey: "acp_text:stream-thread:live",
                 projectionOp: "append"
             )
-            detail.applyIncrementalEvents([chunk], cursor: seq)
-            cache.setDetail(detail, for: "stream-thread", coalesced: true)
+            liveEvents.append(chunk)
+            cache.persistStreamingEvents(liveEvents, cursor: seq, onto: baseDetail, for: "stream-thread")
         }
         let dispatchElapsed = start.duration(to: .now)
         let dispatchMS = milliseconds(dispatchElapsed)
-        XCTAssertLessThan(dispatchMS, 150, "120 streaming cache updates took \(dispatchMS) ms on main thread")
+        XCTAssertLessThan(dispatchMS, 50, "120 streaming cache updates took \(dispatchMS) ms on main thread")
 
         await cache.flush()
 
@@ -266,7 +292,7 @@ final class LocalCacheAndIncrementalSyncTests: XCTestCase {
 
         // Verify clear() cancels pending debounced writes so cleared scopes cannot resurrect.
         let racing = SQLiteThreadCache(fileURL: dbURL, scope: { "local|http://127.0.0.1:8080" }, coalesceInterval: 0.2)
-        racing.setDetail(detail, for: "stream-thread", coalesced: true)
+        racing.persistStreamingEvents(liveEvents, cursor: 121, onto: baseDetail, for: "stream-thread")
         racing.clear()
         try await Task.sleep(for: .milliseconds(260))
         await racing.flush()
@@ -679,29 +705,19 @@ final class LocalCacheAndIncrementalSyncTests: XCTestCase {
                 at: "2026-11-30T10:00:\(String(format: "%02d", seq % 60))Z"
             )
         }
-        return ThreadDetail(
+        return ThreadDetail(payload: SessionMessagesPayload(
             session: session,
             messages: messages,
-            events: events,
             activity: [],
+            events: events,
             acpState: session.status,
-            acpActiveOperation: nil,
-            acpAssistant: nil,
-            acpThought: nil,
-            acpModes: nil,
-            acpPlan: [],
-            acpToolCalls: [],
-            acpPermissions: [],
-            acpError: nil,
-            acpChildren: [],
             hasEarlier: false,
-            historyCursor: nil,
             historyRevision: historyRevision,
             latestEventSeq: latestEventSeq ?? eventSeqs.last ?? messageSeqs.last,
+            oldestSeq: eventSeqs.first,
             serverHead: replayCursor ?? latestEventSeq,
-            replayCursor: replayCursor,
-            latestPageEventBoundary: eventSeqs.first ?? 0
-        )
+            replayCursor: replayCursor
+        ))
     }
 
     private func milliseconds(_ duration: Duration) -> Double {

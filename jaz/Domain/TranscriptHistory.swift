@@ -39,6 +39,12 @@ extension ThreadDetail {
         historyCursor = TranscriptHistoryCursor(payload: payload)
     }
 
+    /// True when a cached Local thread carries enough revision/sequence metadata
+    /// to render immediately and verify freshness via a lightweight session check.
+    var canWarmSyncLocally: Bool {
+        historyRevision != nil && latestEventSeq != nil
+    }
+
     /// True when the server's transcript history revision diverged from a cached
     /// snapshot (for example after compaction or repair), requiring a clean replace
     /// instead of merging stale cached history.
@@ -51,23 +57,24 @@ extension ThreadDetail {
         return current != prior
     }
 
-    /// Merges incremental SSE events into the cached transcript and advances
-    /// sync cursors monotonically. Returns true when transcript state changed.
+    /// Merges incremental SSE events into the cached transcript in O(N) time and
+    /// advances sync cursors monotonically. Returns true when transcript state changed.
     @discardableResult
     mutating func applyIncrementalEvents(_ incoming: [SessionEvent], cursor: Int? = nil) -> Bool {
         var changed = false
-        var merged = events
         var maxSeq = cursor ?? 0
         for event in incoming {
             if let seq = event.seq {
                 maxSeq = max(maxSeq, seq)
             }
-            merged = SessionEventLogic.merge(merged, with: event)
         }
-        if merged != events {
-            events = merged
-            latestActivity = Self.latestActivity(events: events, activity: activity)
-            changed = true
+        if !incoming.isEmpty {
+            let merged = SessionEventLogic.coalesce(events + incoming)
+            if merged != events {
+                events = merged
+                latestActivity = Self.latestActivity(events: events, activity: activity)
+                changed = true
+            }
         }
         if maxSeq > 0 {
             if let existing = latestEventSeq {

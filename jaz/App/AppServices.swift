@@ -142,6 +142,10 @@ final class AppServices {
 
     @discardableResult
     func signOut() -> Task<Void, Never> {
+        let activeBaseURL = connection.baseURL
+        if !activeBaseURL.isEmpty {
+            threadCache.purgeServer(activeBaseURL)
+        }
         let cleanup = resetSessionState(purgeCache: true)
         return connection.signOut(after: cleanup)
     }
