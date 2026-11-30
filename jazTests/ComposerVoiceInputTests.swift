@@ -92,6 +92,106 @@ final class ComposerVoiceInputTests: XCTestCase {
         XCTAssertEqual(callHistory.map(\.text), ["Morning", "Any updates?", "The schedule is clear.", "Fallback receipt"])
     }
 
+    func testDuplicateVoiceEventsWithoutProjectionKeyDeduplicateInMergeAndBotChat() throws {
+        let first = SessionEvent(
+            seq: 10,
+            sessionID: "prime",
+            type: "voice_message",
+            content: nil,
+            acp: nil,
+            plan: nil,
+            permission: nil,
+            presentation: nil,
+            at: "2026-11-30T17:01:00Z",
+            voice: LiveVoiceMessage(
+                id: "reply-1",
+                callID: "call-1",
+                role: "assistant",
+                text: "Hey—doing well.",
+                at: "2026-11-30T17:01:00Z"
+            )
+        )
+        let updated = SessionEvent(
+            seq: 11,
+            sessionID: "prime",
+            type: "voice_message",
+            content: nil,
+            acp: nil,
+            plan: nil,
+            permission: nil,
+            presentation: nil,
+            at: "2026-11-30T17:01:01Z",
+            voice: LiveVoiceMessage(
+                id: "reply-1",
+                callID: "call-1",
+                role: "assistant",
+                text: "Hey—doing well. What's on your mind?",
+                at: "2026-11-30T17:01:00Z"
+            )
+        )
+
+        let merged = SessionEventLogic.merge([first], with: updated)
+        XCTAssertEqual(merged.count, 1)
+        XCTAssertEqual(merged[0].voice?.text, "Hey—doing well. What's on your mind?")
+
+        // Even if raw unmerged duplicates reach BotChatBuilder directly, only one entry renders.
+        let built = BotChatBuilder.build(messages: [], events: [first, updated], botName: "Prime")
+        XCTAssertEqual(built.entries.count, 1)
+        XCTAssertEqual(
+            built.entries[0].content,
+            .bot(botID: "prime", name: "Prime", text: "Hey—doing well. What's on your mind?")
+        )
+    }
+
+    func testDictationAudioSessionRetriesMixableOnCannotInterruptOthers() throws {
+        var configurations: [DictationAudioSession.Configuration] = []
+        var activeCalls: [Bool] = []
+        var activations = 0
+        let audioSession = DictationAudioSession(
+            setCategory: { category, mode, options in
+                configurations.append(.init(category: category, mode: mode, options: options))
+            },
+            setActive: { active, _ in
+                activeCalls.append(active)
+                if active {
+                    activations += 1
+                    if activations == 1 {
+                        throw NSError(
+                            domain: NSOSStatusErrorDomain,
+                            code: AVAudioSession.ErrorCode.cannotInterruptOthers.rawValue,
+                            userInfo: [NSLocalizedDescriptionKey: "Session activation failed"]
+                        )
+                    }
+                }
+            }
+        )
+
+        try audioSession.activate()
+
+        XCTAssertEqual(configurations, [DictationAudioSession.primary, DictationAudioSession.mixable])
+        XCTAssertEqual(activeCalls, [true, false, true])
+    }
+
+    func testDictationAudioSessionPropagatesNonMixableErrorWithoutRetry() {
+        var activations = 0
+        let audioSession = DictationAudioSession(
+            setCategory: { _, _, _ in },
+            setActive: { active, _ in
+                if active {
+                    activations += 1
+                    throw NSError(
+                        domain: NSOSStatusErrorDomain,
+                        code: AVAudioSession.ErrorCode.cannotStartPlaying.rawValue,
+                        userInfo: [NSLocalizedDescriptionKey: "Session activation failed"]
+                    )
+                }
+            }
+        )
+
+        XCTAssertThrowsError(try audioSession.activate())
+        XCTAssertEqual(activations, 1)
+    }
+
     // MARK: - IdleTimerGuard
 
     func testIdleTimerGuardReferenceCountsAndPreventsDoubleReleaseUnderflow() {

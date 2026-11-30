@@ -253,6 +253,7 @@ enum BotChatBuilder {
         for message in messages where message.role == "user" {
             items.append((ISODate.parse(message.createdAt), items.count, .message(message)))
         }
+        var voiceIndexes: [String: Int] = [:]
         for event in events {
             guard let voice = event.voice else {
                 items.append((ISODate.parse(event.at), items.count, .event(event)))
@@ -266,7 +267,12 @@ enum BotChatBuilder {
                 ? .user(text: voice.text, attachments: [])
                 : .bot(botID: event.sessionID, name: botName, text: voice.text)
             let entry = BotChatEntry(id: voice.transcriptID, date: date, content: content)
-            items.append((date, items.count, .entry(entry)))
+            if let existingIndex = voiceIndexes[voice.transcriptID] {
+                items[existingIndex] = (items[existingIndex].date ?? date, items[existingIndex].index, .entry(entry))
+            } else {
+                voiceIndexes[voice.transcriptID] = items.count
+                items.append((date, items.count, .entry(entry)))
+            }
         }
         let latest = items.compactMap(\.date).max()
         let sent = sentEntries(sends: sends, pending: pending, after: latest)

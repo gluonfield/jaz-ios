@@ -176,13 +176,16 @@ nonisolated struct OpenAIWireEvent: Decodable, Sendable {
             return .closed
         case "input_transcript.added", "output_transcript.added":
             let role = type == "input_transcript.added" ? "user" : "assistant"
+            // `user_bidi_turn_id` identifies the user's turn, not the assistant's `turn.id`.
+            // Keying assistant partials by the user turn ID leaves them unmatched when the
+            // assistant's `turn.done` arrives with its own `turn.id`, creating duplicates.
             return .transcript(
                 role: role,
                 text: item?.text ?? "",
                 at: nil,
                 turnBased: true,
                 replace: false,
-                userTurnID: item?.userBidiTurnID?.nilIfEmpty
+                userTurnID: role == "user" ? item?.userBidiTurnID?.nilIfEmpty : nil
             )
         case "turn.created":
             guard let id = turn?.id?.nilIfEmpty,
@@ -384,6 +387,7 @@ final class LiveVoiceRecorder {
     private(set) var lines: [LiveVoiceMessage] = []
     private var active: [TurnKey: LiveVoiceMessage] = [:]
     private var latestTurnIDByRole: [String: String] = [:]
+    private var finalizedMessageIDs: [TurnKey: String] = [:]
     private var lastRole = ""
     private var pending: [PendingTurn] = []
     private var delivered: Set<String> = []
@@ -467,6 +471,13 @@ final class LiveVoiceRecorder {
             previous = direct
         } else if !resolvedTurnID.isEmpty, let unkeyed = active.removeValue(forKey: fallbackKey) {
             previous = unkeyed
+        } else if isDone, role == "assistant",
+                  let mismatchedKey = matchingActiveAssistantKey(for: text) {
+            previous = active.removeValue(forKey: mismatchedKey)
+        } else if isDone, !resolvedTurnID.isEmpty,
+                  let existingID = finalizedMessageIDs[key],
+                  let existingLine = lines.first(where: { $0.id == existingID }) {
+            previous = existingLine
         } else {
             previous = nil
         }
@@ -481,6 +492,9 @@ final class LiveVoiceRecorder {
 
         if isDone {
             active.removeValue(forKey: key)
+            if !resolvedTurnID.isEmpty {
+                finalizedMessageIDs[key] = message.id
+            }
             if latestTurnIDByRole[role] == resolvedTurnID {
                 latestTurnIDByRole.removeValue(forKey: role)
             }
@@ -509,6 +523,19 @@ final class LiveVoiceRecorder {
             lines.append(message)
         }
         return message
+    }
+
+    /// Adopts an active assistant partial whose key differed from `turn.done`'s ID
+    /// when its accumulated text matches or prefixes the finalized transcript.
+    private func matchingActiveAssistantKey(for finalText: String) -> TurnKey? {
+        let normalizedFinal = finalText.trimmed
+        guard !normalizedFinal.isEmpty else { return nil }
+        return active.first { key, message in
+            guard key.role == "assistant" else { return false }
+            let partial = message.text.trimmed
+            guard !partial.isEmpty else { return false }
+            return normalizedFinal == partial || normalizedFinal.hasPrefix(partial)
+        }?.key
     }
 
     /// Returns any in-progress partial turns that never received `transcriptDone`

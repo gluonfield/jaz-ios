@@ -9,6 +9,7 @@ final class ShortcutBotCache {
         let botID: String
         let name: String
         let isPrimary: Bool
+        var isGroup: Bool?
         let avatars: [BotAvatar]
         var image: Data?
     }
@@ -84,7 +85,7 @@ final class ShortcutBotCache {
             let avatars = BotDirectory.avatars(for: bot, in: bots)
             let cached = previous[bot.id]
             let image = cached?.avatars == avatars ? cached?.image : nil
-            return Entry(botID: bot.id, name: bot.name, isPrimary: bot.id == primary, avatars: avatars, image: image)
+            return Entry(botID: bot.id, name: bot.name, isPrimary: bot.id == primary, isGroup: bot.isGroup, avatars: avatars, image: image)
         }.sorted {
             if $0.isPrimary != $1.isPrimary {
                 return $0.isPrimary

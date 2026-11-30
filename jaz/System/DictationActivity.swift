@@ -7,6 +7,8 @@ nonisolated struct DictationActivity: ActivityAttributes {
     struct ContentState: Codable, Hashable {
         /// When the microphone opened; nil while the recording prepares.
         var startedAt: Date?
+        /// Why the recording could not start or continue; nil while active.
+        var error: String? = nil
     }
 
     var botName: String

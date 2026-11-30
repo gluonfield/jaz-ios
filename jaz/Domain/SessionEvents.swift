@@ -486,6 +486,9 @@ nonisolated enum SessionEventLogic {
         if let key = event.projectionKey, !key.isEmpty {
             return key
         }
+        if let voice = event.voice {
+            return voice.transcriptID
+        }
         let progressKey = progressSignalKey(event)
         if !progressKey.isEmpty { return progressKey }
         if let surface = planSurface(from: event) { return surface.key }

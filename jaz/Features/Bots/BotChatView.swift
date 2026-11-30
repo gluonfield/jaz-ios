@@ -11,7 +11,6 @@ struct BotChatView: View {
     @Environment(StreamCoordinator.self) private var streams
     @Environment(NavigationStore.self) private var navigation
     @Environment(AppLibraryStore.self) private var library: AppLibraryStore?
-    @Environment(BotDictationStore.self) private var dictation: BotDictationStore?
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -197,15 +196,7 @@ struct BotChatView: View {
 
     private func composer(_ bot: Bot) -> some View {
         Group {
-            if canWrite, let dictation, dictation.records(inChat: bot.id) {
-                // Start Dictation is recording to this bot; the composer returns with its draft.
-                DictationBar(dictation: dictation) {
-                    dictation.send { send(bot, text: $0, attachments: []) }
-                }
-                .padding(.horizontal, 24)
-                .padding(.top, 4)
-                .padding(.bottom, 8)
-            } else if canWrite {
+            if canWrite {
                 // A message to a working bot steers it, so the composer is given no
                 // running turn to queue behind or stop.
                 ChatComposer(

@@ -7,6 +7,7 @@ import Foundation
 final class DictationActivityController {
     private var activity: Activity<DictationActivity>?
     private var update: Task<Void, Never>?
+    private var failurePresentation: Task<Void, Never>?
 
     init() {
         // A recording ends with the app, so whatever an earlier launch left is stale.
@@ -20,6 +21,7 @@ final class DictationActivityController {
     /// Throws the system's refusal: Live Activities turned off, or a start it does not allow.
     func start(botName: String, avatars: [BotAvatar]) throws {
         guard activity == nil else { return }
+        failurePresentation = nil
         let attributes = DictationActivity(botName: botName, avatar: ActivityAvatar.save(avatars))
         let content = ActivityContent(state: DictationActivity.ContentState(startedAt: nil), staleDate: nil)
         activity = try Activity.request(attributes: attributes, content: content, pushType: nil)
@@ -28,9 +30,50 @@ final class DictationActivityController {
     func microphoneOpened(at date: Date) {
         guard let activity else { return }
         let content = ActivityContent(state: DictationActivity.ContentState(startedAt: date), staleDate: nil)
+        let previous = update
         update = Task {
+            await previous?.value
             await activity.update(content)
         }
+    }
+
+    func fail(_ reason: String) {
+        guard let current = activity else { return }
+        activity = nil
+        let pending = update
+        update = nil
+        let message = String(decoding: reason.utf8.prefix(512), as: UTF8.self)
+        let content = ActivityContent(state: DictationActivity.ContentState(startedAt: nil, error: message), staleDate: nil)
+        let alert = Self.failureAlert(message: message)
+        let holdDuration: Duration = SystemNotificationDelivery.current == .standard ? .seconds(5) : .zero
+        let time = BackgroundTime(name: "Show Jaz dictation error")
+        failurePresentation = Task {
+            await pending?.value
+            await current.update(content, alertConfiguration: alert)
+            if holdDuration == .zero {
+                await current.end(content, dismissalPolicy: .immediate)
+                time.end()
+            } else {
+                // ActivityKit removes ended activities from the island immediately.
+                Task {
+                    defer { time.end() }
+                    try? await Task.sleep(for: holdDuration)
+                    await current.end(content, dismissalPolicy: .after(.now + 60))
+                }
+            }
+        }
+    }
+
+    static func failureAlert(
+        message: String,
+        delivery: SystemNotificationDelivery = .current
+    ) -> AlertConfiguration? {
+        guard delivery == .standard else { return nil }
+        return AlertConfiguration(title: "Start Dictation", body: "\(message)", sound: .default)
+    }
+
+    func waitForFailurePresentation() async {
+        await failurePresentation?.value
     }
 
     func end() {

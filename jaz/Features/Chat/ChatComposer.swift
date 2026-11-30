@@ -122,9 +122,18 @@ struct ChatComposer: View, Equatable {
         }
         .onDisappear {
             dictation.cancel()
+            if externalDictationActive {
+                botDictation?.stop()
+            }
         }
         .onAppear {
             restoreDraft()
+        }
+        .onChange(of: externalDictationActive) { wasActive, isActive in
+            if wasActive && !isActive {
+                // A stopped background dictation writes its transcript into the bot's draft.
+                restoreDraft()
+            }
         }
         .onChange(of: replies?.draft?.id) { _, id in
             if id != nil { focused = true }
@@ -320,10 +329,23 @@ struct ChatComposer: View, Equatable {
                 }
             }
             .animation(.easeOut(duration: 0.16), value: planRequested)
-            .accessibilityHidden(dictation.phase != nil)
-            .opacity(dictation.phase == nil ? 1 : 0)
+            .accessibilityHidden(isDictating)
+            .opacity(isDictating ? 0 : 1)
             .overlay {
-                if dictation.phase != nil {
+                if externalDictationActive, let botDictation {
+                    ComposerDictationControls(
+                        dictation: botDictation.recorder,
+                        sending: botDictation.recording?.sending == true,
+                        onCancel: botDictation.cancel,
+                        onFinish: botDictation.stop,
+                        onSend: {
+                            botDictation.send { transcript in
+                                onSend(transcript, false, [], replies?.draft?.reply)
+                                withAnimation(MessageMotion.replyBar) { replies?.draft = nil }
+                            }
+                        }
+                    )
+                } else if dictation.phase != nil {
                     ComposerDictationControls(dictation: dictation)
                 }
             }
@@ -359,6 +381,15 @@ struct ChatComposer: View, Equatable {
 
     private var primaryAction: ComposerPrimaryAction {
         .resolve(running: running, hasContent: hasContent, voiceAvailable: onVoice != nil)
+    }
+
+    /// Start Dictation is recording to this chat; the unified composer surface hosts its controls.
+    private var externalDictationActive: Bool {
+        botDictation?.records(inChat: sessionID) == true
+    }
+
+    private var isDictating: Bool {
+        externalDictationActive || dictation.phase != nil
     }
 
     /// One microphone: Start Dictation's recording keeps this composer's closed.

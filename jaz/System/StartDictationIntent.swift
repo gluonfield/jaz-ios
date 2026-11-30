@@ -7,7 +7,8 @@ import AppIntents
 struct StartDictationIntent: AudioRecordingIntent, LiveActivityIntent {
     static let title: LocalizedStringResource = "Start Dictation"
     static let description = IntentDescription("Record a message to a bot without opening Jaz. Tap the recording in the Dynamic Island to stop or send it in the bot's chat. Leave Bot unset to use your primary bot, or choose Ask Each Time.")
-    static let supportedModes: IntentModes = [.background, .foreground(.dynamic)]
+    static let openAppWhenRun = false
+    static let supportedModes: IntentModes = .background
     static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
 
     @Parameter(title: "Bot", requestValueDialog: "Which Jaz bot?")
@@ -32,11 +33,9 @@ struct StartDictationIntent: AudioRecordingIntent, LiveActivityIntent {
     func perform() async throws -> some IntentResult {
         guard dictation.recording == nil else { throw ShortcutBotError.dictationAlreadyOpen }
         let selection = try await $bot.shortcutBot(in: connection)
-        let destination = try await connection.resolveShortcutBot(selection)
+        let destination = try await connection.resolveShortcutBot(selection, preferCache: true)
         try Task.checkCancellation()
-        try await dictation.start(destination) {
-            try await continueInForeground(alwaysConfirm: false)
-        }
+        try await dictation.start(destination)
         return .result()
     }
 }

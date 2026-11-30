@@ -382,6 +382,45 @@ final class LiveVoiceDuplexWaveTests: XCTestCase {
         XCTAssertEqual(recorder.lines.count, 27)
     }
 
+    func testOpenAIOutputTranscriptWithUserBidiTurnIDDoesNotDuplicateAssistantMessage() throws {
+        let recorder = LiveVoiceRecorder(callID: "call-prime")
+
+        let wirePayloads: [[String: Any]] = [
+            ["type": "turn.created", "turn": ["id": "turn_user_1", "role": "user"]],
+            ["type": "input_transcript.added", "item": ["text": "Hey, how's it going", "user_bidi_turn_id": "turn_user_1"]],
+            ["type": "turn.done", "turn": ["id": "turn_user_1", "role": "user", "transcript": "Hey, how's it going"]],
+            ["type": "turn.created", "turn": ["id": "turn_asst_1", "role": "assistant"]],
+            // OpenAI FramelessBidi sends the user's turn ID in `user_bidi_turn_id` on assistant output transcripts.
+            ["type": "output_transcript.added", "item": ["text": "Hey—doing well. What's on your mind?", "user_bidi_turn_id": "turn_user_1"]],
+            ["type": "turn.done", "turn": ["id": "turn_asst_1", "role": "assistant", "transcript": "Hey—doing well. What's on your mind?"]],
+            // Duplicate turn.done delivery for the same assistant turn must also stay idempotent.
+            ["type": "turn.done", "turn": ["id": "turn_asst_1", "role": "assistant", "transcript": "Hey—doing well. What's on your mind?"]],
+        ]
+
+        var assistantIDs: [String] = []
+        for payload in wirePayloads {
+            let data = try JSONSerialization.data(withJSONObject: payload)
+            let wire = try JSONDecoder().decode(OpenAIWireEvent.self, from: data)
+            let event = try XCTUnwrap(wire.toLiveVoiceEvent())
+            switch event {
+            case let .turnStarted(role, id):
+                recorder.beginTurn(role: role, turnID: id)
+            case .transcript, .transcriptDone:
+                if let message = recorder.accept(event), message.role == "assistant" {
+                    assistantIDs.append(message.id)
+                }
+            default:
+                XCTFail("Unexpected voice event: \(event)")
+            }
+        }
+
+        XCTAssertEqual(recorder.lines.count, 2, "Assistant reply must not duplicate when output_transcript.added carries user_bidi_turn_id")
+        XCTAssertEqual(recorder.lines.map(\.role), ["user", "assistant"])
+        XCTAssertEqual(recorder.lines.map(\.text), ["Hey, how's it going", "Hey—doing well. What's on your mind?"])
+        XCTAssertEqual(Set(assistantIDs).count, 1, "Partial, final, and repeated turn.done must reuse the same assistant message ID")
+        XCTAssertTrue(recorder.drainUnfinalizedMessages().isEmpty, "No orphaned assistant partial may remain for call-end drain")
+    }
+
     func testOpenAISignalingPipelinesMultiChunkDelegationWithoutSerialRTTStalls() async throws {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [StubBackendURLProtocol.self]

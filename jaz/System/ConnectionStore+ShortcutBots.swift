@@ -51,7 +51,7 @@ extension ConnectionStore {
         return cachedShortcutBots()
     }
 
-    func resolveShortcutBot(_ selection: BotEntity?) async throws -> ShortcutBotDestination {
+    func resolveShortcutBot(_ selection: BotEntity?, preferCache: Bool = false) async throws -> ShortcutBotDestination {
         let workspace: ShortcutBotWorkspace
         let botID: String?
         if let selection {
@@ -72,6 +72,10 @@ extension ConnectionStore {
             botID = nil
         }
 
+        if preferCache, let cached = try cachedDestination(in: workspace, botID: botID) {
+            return cached
+        }
+
         let bots = try await loadShortcutBots(in: workspace, forCatalog: false)
         let bot: Bot
         if let botID {
@@ -82,6 +86,19 @@ extension ConnectionStore {
             bot = primary
         }
         return ShortcutBotDestination(name: bot.name, workspace: workspace, botID: bot.id, isGroup: bot.isGroup)
+    }
+
+    private func cachedDestination(in workspace: ShortcutBotWorkspace, botID: String?) throws -> ShortcutBotDestination? {
+        _ = try shortcutAccess(to: workspace, requireWrite: true)
+        guard let entries = shortcutBotCache[workspace.url]?.entries, !entries.isEmpty else { return nil }
+        let entry: ShortcutBotCache.Entry?
+        if let botID {
+            entry = entries.first { $0.botID == botID }
+        } else {
+            entry = entries.first(where: \.isPrimary) ?? entries.first
+        }
+        guard let entry, let isGroup = entry.isGroup else { return nil }
+        return ShortcutBotDestination(name: entry.name, workspace: workspace, botID: entry.botID, isGroup: isGroup)
     }
 
     func sendShortcutMessage(_ text: String, to destination: ShortcutBotDestination) async throws {

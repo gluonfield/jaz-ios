@@ -403,14 +403,87 @@ private final class ActiveRun {
     }
 }
 
+struct DictationAudioSession {
+    struct Configuration: Equatable {
+        var category: AVAudioSession.Category
+        var mode: AVAudioSession.Mode
+        var options: AVAudioSession.CategoryOptions
+    }
+
+    static let primary = Configuration(
+        category: .playAndRecord,
+        mode: .default,
+        options: [.allowBluetoothHFP, .defaultToSpeaker]
+    )
+
+    static let mixable = Configuration(
+        category: .playAndRecord,
+        mode: .default,
+        options: [.allowBluetoothHFP, .defaultToSpeaker, .mixWithOthers]
+    )
+
+    var setCategory: (AVAudioSession.Category, AVAudioSession.Mode, AVAudioSession.CategoryOptions) throws -> Void
+    var setActive: (Bool, AVAudioSession.SetActiveOptions) throws -> Void
+
+    static let live = DictationAudioSession(
+        setCategory: { category, mode, options in
+            try AVAudioSession.sharedInstance().setCategory(category, mode: mode, options: options)
+        },
+        setActive: { active, options in
+            try AVAudioSession.sharedInstance().setActive(active, options: options)
+        }
+    )
+
+    /// Activates recording audio cleanly in foreground or background.
+    /// Uses `.playAndRecord` (matching `VoiceAudioDevice`) so Bluetooth HFP works
+    /// and a mixable retry avoids `cannotInterruptOthers` (`'!int'`, 560557684)
+    /// when iOS refuses a non-mixable background activation.
+    func activate() throws {
+        do {
+            try setCategory(Self.primary.category, Self.primary.mode, Self.primary.options)
+            try setActive(true, [])
+        } catch let error as NSError where Self.shouldRetryMixable(error) {
+            try? setActive(false, [])
+            try setCategory(Self.mixable.category, Self.mixable.mode, Self.mixable.options)
+            try setActive(true, [])
+        }
+    }
+
+    func deactivate() {
+        try? setActive(false, .notifyOthersOnDeactivation)
+    }
+
+    static func shouldRetryMixable(_ error: NSError) -> Bool {
+        guard error.domain == NSOSStatusErrorDomain else { return false }
+        return error.code == AVAudioSession.ErrorCode.cannotInterruptOthers.rawValue
+            || error.code == AVAudioSession.ErrorCode.unspecified.rawValue
+    }
+}
+
 @MainActor
 private final class SpeechComposerDictationEngine: ComposerDictationEngine {
+    private let audioSession: DictationAudioSession
+    private let requestRecordPermission: @MainActor () async -> Bool
     private var engine: AVAudioEngine?
     private var input: AsyncStream<AnalyzerInput>.Continuation?
     private var analyzer: SpeechAnalyzer?
     private var transcriber: SpeechTranscriber?
     private var configurationObserver: NSObjectProtocol?
     private var audioSessionActive = false
+
+    init(
+        audioSession: DictationAudioSession = .live,
+        requestRecordPermission: (@MainActor () async -> Bool)? = nil
+    ) {
+        self.audioSession = audioSession
+        self.requestRecordPermission = requestRecordPermission ?? {
+            let status = AVAudioApplication.shared.recordPermission
+            if status == .undetermined {
+                return await AVAudioApplication.requestRecordPermission()
+            }
+            return status == .granted
+        }
+    }
 
     isolated deinit {
         stopCapture()
@@ -422,25 +495,23 @@ private final class SpeechComposerDictationEngine: ComposerDictationEngine {
         guard SpeechTranscriber.isAvailable else {
             throw ComposerDictationError("On-device transcription is unavailable on this device.")
         }
-        guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: .current) else {
-            throw ComposerDictationError("On-device transcription does not support this device's language.")
-        }
-        guard await AVAudioApplication.requestRecordPermission() else {
+        guard await requestRecordPermission() else {
             throw ComposerDictationError("Allow microphone access for Jaz in Settings.")
         }
         try Task.checkCancellation()
-        // The microphone is claimed before the speech model is set up: outside
-        // Jaz, iOS gives it only to the shortcut that asked, and only while that
-        // shortcut runs. Nothing suspends between the check above and the
-        // claim, so a cancel finds it either unclaimed or held for `stopCapture`.
+        // Claim the microphone immediately inside the intent window, before
+        // async locale/asset checks suspend. Matches VoiceAudioDevice's
+        // `.playAndRecord` setup with mixable fallback for background `!int`.
         do {
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.record, mode: .default)
-            try session.setActive(true)
+            try audioSession.activate()
         } catch {
             throw ComposerDictationError("The microphone could not open:", error)
         }
         audioSessionActive = true
+        guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: .current) else {
+            stopCapture()
+            throw ComposerDictationError("On-device transcription does not support this device's language.")
+        }
         let transcriber = SpeechTranscriber(locale: locale, preset: .transcription)
         do {
             if let installation = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
@@ -551,7 +622,7 @@ private final class SpeechComposerDictationEngine: ComposerDictationEngine {
         input = nil
         if audioSessionActive {
             audioSessionActive = false
-            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            audioSession.deactivate()
         }
     }
 

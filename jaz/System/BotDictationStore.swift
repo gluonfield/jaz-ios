@@ -27,7 +27,7 @@ final class BotDictationStore {
     @ObservationIgnored private let toasts: ToastStore
     @ObservationIgnored private let listeners: IdleTimerGuard
     @ObservationIgnored private let backgroundTasks: ComposerDictationBackgroundTaskHandler
-    @ObservationIgnored private let microphoneUndecided: @MainActor () -> Bool
+    @ObservationIgnored private let hasRecordPermission: @MainActor () -> Bool
     @ObservationIgnored private let appActive: @MainActor () -> Bool
     @ObservationIgnored private let activity = DictationActivityController()
     @ObservationIgnored private var watcher: Task<Void, Never>?
@@ -43,7 +43,7 @@ final class BotDictationStore {
         recorder: ComposerDictation? = nil,
         listeners: IdleTimerGuard? = nil,
         backgroundTasks: ComposerDictationBackgroundTaskHandler? = nil,
-        microphoneUndecided: (@MainActor () -> Bool)? = nil,
+        hasRecordPermission: (@MainActor () -> Bool)? = nil,
         appActive: (@MainActor () -> Bool)? = nil
     ) {
         self.connection = connection
@@ -53,8 +53,8 @@ final class BotDictationStore {
         self.recorder = recorder ?? ComposerDictation()
         self.listeners = listeners ?? .shared
         self.backgroundTasks = backgroundTasks ?? .live
-        self.microphoneUndecided = microphoneUndecided ?? {
-            AVAudioApplication.shared.recordPermission == .undetermined
+        self.hasRecordPermission = hasRecordPermission ?? {
+            AVAudioApplication.shared.recordPermission == .granted
         }
         self.appActive = appActive ?? {
             UIApplication.shared.applicationState == .active
@@ -73,43 +73,32 @@ final class BotDictationStore {
         return destination.botID == sessionID && opensInChat(destination)
     }
 
-    /// Opens the microphone and returns once it listens, or throws why it cannot.
-    /// A shortcut passes `foreground`, which opens Jaz. It is used only when the
-    /// recording cannot start outside the app: to ask for the microphone the
-    /// first time, or after iOS refused, and then Jaz says what iOS refused.
-    func start(_ destination: ShortcutBotDestination, foreground: () async throws -> Void = {}) async throws {
-        if microphoneUndecided() {
-            try await foreground()
-        }
-        do {
-            try await record(destination)
-        } catch let ShortcutBotError.dictationFailed(refusal) where !appActive() {
-            do {
-                try await foreground()
-            } catch {
-                throw ShortcutBotError.dictationFailed(refusal)
-            }
-            try await record(destination)
-            error = "Jaz opened because the recording could not start in the background. \(refusal)"
-        }
-    }
-
-    private func record(_ destination: ShortcutBotDestination) async throws {
+    /// Opens the microphone strictly in place (in the background when started from
+    /// an Action Button / Shortcut, or in-app when started from `ShortcutDictationView`)
+    /// and returns once it listens. Never forces Jaz open on success or failure;
+    /// background failures surface in the Live Activity and throw to the caller.
+    func start(_ destination: ShortcutBotDestination) async throws {
         // Dictation and live voice each hold a lease while the microphone is theirs.
         guard recording == nil, !listeners.isIdleTimerDisabled else {
             throw ShortcutBotError.dictationAlreadyOpen
         }
+        let inBackground = !appActive()
         do {
             try activity.start(botName: destination.name, avatars: connection.shortcutBotAvatars(for: destination))
-        } catch where !appActive() {
+        } catch where inBackground {
             // iOS records outside Jaz only behind a Live Activity.
             throw ShortcutBotError.dictationFailed("The Live Activity could not start: \(SystemErrorText.describing(error))")
         } catch {
             // In Jaz the recording shows in the chat and needs no activity.
         }
+        if inBackground, !hasRecordPermission() {
+            let refusal = "Allow Jaz to use the microphone in iPhone Settings."
+            activity.fail(refusal)
+            await activity.waitForFailurePresentation()
+            throw ShortcutBotError.dictationFailed(refusal)
+        }
         recording = Recording(destination: destination)
         error = nil
-        reveal()
         recorder.start { [weak self] transcript in
             self?.transcribed(transcript)
         }
@@ -119,7 +108,17 @@ final class BotDictationStore {
                 self.follow(phase)
             }
         }
-        try await withCheckedThrowingContinuation { opening = $0 }
+        do {
+            try await withCheckedThrowingContinuation { opening = $0 }
+        } catch let ShortcutBotError.dictationFailed(refusal) {
+            if inBackground {
+                activity.fail(refusal)
+                await activity.waitForFailurePresentation()
+            } else {
+                activity.end()
+            }
+            throw ShortcutBotError.dictationFailed(refusal)
+        }
     }
 
     /// Takes the Live Activity's link, which opens the chat that is recording.
@@ -192,14 +191,25 @@ final class BotDictationStore {
             guard delivery == nil else { return }
             let failure = recorder.error
             recorder.error = nil
-            if opening == nil {
+            if opening != nil {
+                close(
+                    openingFailure: ShortcutBotError.dictationFailed(failure ?? "Dictation could not start."),
+                    endActivity: false
+                )
+            } else if !appActive(), let failure {
+                activity.fail(failure)
+                close(endActivity: false)
+            } else {
                 error = failure
+                close()
             }
-            close(openingFailure: ShortcutBotError.dictationFailed(failure ?? "Dictation could not start."))
         }
     }
 
     private func opened() {
+        if opening != nil {
+            reveal()
+        }
         opening?.resume()
         opening = nil
     }
@@ -241,7 +251,7 @@ final class BotDictationStore {
         preferences.setDraft(draft, for: destination.botID)
     }
 
-    private func close(openingFailure: any Error = CancellationError()) {
+    private func close(openingFailure: any Error = CancellationError(), endActivity: Bool = true) {
         watcher?.cancel()
         watcher = nil
         opening?.resume(throwing: openingFailure)
@@ -249,7 +259,9 @@ final class BotDictationStore {
         recording = nil
         chat = nil
         delivery = nil
-        activity.end()
+        if endActivity {
+            activity.end()
+        }
     }
 
     private func opensInChat(_ destination: ShortcutBotDestination) -> Bool {

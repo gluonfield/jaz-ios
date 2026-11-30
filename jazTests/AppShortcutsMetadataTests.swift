@@ -44,10 +44,8 @@ final class AppShortcutsMetadataTests: XCTestCase {
     func testStartDictationMayRecordAndStartItsLiveActivityOutsideJaz() throws {
         let dictation = try XCTUnwrap(metadata(in: Bundle.main.bundleURL).actions["StartDictationIntent"])
 
-        XCTAssertFalse(dictation.openAppWhenRun)
         XCTAssertTrue(dictation.isDiscoverable)
-        XCTAssertTrue(dictation.systemProtocols.contains("com.apple.link.systemProtocol.AudioRecording"))
-        XCTAssertTrue(dictation.systemProtocols.contains("com.apple.link.systemProtocol.SessionStarting"), "Without it iOS refuses the Live Activity, and with it the microphone")
+        assertBackgroundVoice(dictation)
     }
 
     func testTalkToJazCanRecordAndStartItsLiveActivityWithoutOpeningJaz() throws {

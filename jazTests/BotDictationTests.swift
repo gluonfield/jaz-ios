@@ -18,7 +18,9 @@ final class BotDictationTests: XCTestCase {
     private var nextEngine: StubDictationEngine?
     private var listeners: IdleTimerGuard!
     private var sent: [String] = []
+    private var botListRequests = 0
     private var appActive = true
+    private var hasRecordPermission = true
     private var sendStatus = 204
 
     override func setUp() async throws {
@@ -39,7 +41,10 @@ final class BotDictationTests: XCTestCase {
             case "/v1/auth/me":
                 return (200, Data(#"{"role":"member"}"#.utf8))
             case "/v1/bots":
+                botListRequests += 1
                 return (200, Self.bots)
+            case "/v1/skills":
+                return (200, Data(#"{"skills":[]}"#.utf8))
             case "/v1/sessions/primary/agent/input":
                 let body = try JSONDecoder().decode([String: String].self, from: request.bodyData())
                 sent.append(body["message"] ?? "")
@@ -76,7 +81,7 @@ final class BotDictationTests: XCTestCase {
             recorder: dictation,
             listeners: listeners,
             backgroundTasks: .init(begin: { _, _ in .invalid }, end: { _ in }),
-            microphoneUndecided: { false },
+            hasRecordPermission: { [unowned self] in hasRecordPermission },
             appActive: { [unowned self] in appActive }
         )
     }
@@ -193,13 +198,20 @@ final class BotDictationTests: XCTestCase {
         XCTAssertEqual(store.recorder.phase, .recording)
     }
 
-    func testLeavingTheBarStopsTheRecordingIntoTheDraft() async throws {
+    func testUnifiedChatComposerHostsBackgroundDictationAndStopsIntoDraftOnDisappear() async throws {
         _ = try await intent().perform()
         engines[0].emit("call Alpine", isFinal: true)
-        let shown = try showInWindow(AnyView(DictationBar(dictation: store) {}), size: CGSize(width: 390, height: 80))
+        let composer = ChatComposer(
+            sessionID: "primary",
+            fileRoot: nil,
+            onSend: { _, _, _, _ in }
+        )
+        .environment(store)
+        .environment(services: services)
+        let shown = try showInWindow(AnyView(composer), size: CGSize(width: 390, height: 80))
         defer { shown.window.isHidden = true }
         try await Task.sleep(for: .milliseconds(200))
-        XCTAssertEqual(store.recorder.phase, .recording, "The bar on screen keeps recording")
+        XCTAssertEqual(store.recorder.phase, .recording, "The unified composer keeps recording while mounted")
 
         shown.host.rootView = AnyView(EmptyView())
 
@@ -221,50 +233,65 @@ final class BotDictationTests: XCTestCase {
 
         XCTAssertNil(store.recording)
         XCTAssertNil(store.error, "The shortcut already reported the failure")
+        XCTAssertNil(services.navigation.route, "A failed start must not alter navigation")
         try await waitUntil { Activity<DictationActivity>.activities.allSatisfy { $0.activityState != .active } }
     }
 
-    func testAMicrophoneRefusedOutsideJazRecordsInsideIt() async throws {
+    func testBackgroundRefusalNeverOpensJazAndFailsCleanly() async throws {
         appActive = false
         let refused = StubDictationEngine()
-        refused.startCaptureError = StubError("Session activation failed")
+        refused.startCaptureError = StubError("Session activation failed (NSOSStatusErrorDomain 560557684 '!int')")
         nextEngine = refused
-        let destination = try await services.connection.resolveShortcutBot(nil)
-        var opened = 0
-
-        try await store.start(destination) {
-            opened += 1
-            self.appActive = true
-        }
-
-        XCTAssertEqual(opened, 1, "The shortcut opens Jaz once the microphone is refused in the background")
-        XCTAssertEqual(engines.count, 2)
-        XCTAssertEqual(store.recorder.phase, .recording)
-        XCTAssertTrue(store.records(inChat: "primary"))
-        XCTAssertEqual(
-            store.error,
-            "Jaz opened because the recording could not start in the background. Session activation failed",
-            "Jaz says what iOS refused"
-        )
-    }
-
-    func testAMicrophoneRefusedOutsideJazReportsTheRefusalWhenJazCannotOpen() async throws {
-        appActive = false
-        let refused = StubDictationEngine()
-        refused.startCaptureError = StubError("Session activation failed")
-        nextEngine = refused
-        let destination = try await services.connection.resolveShortcutBot(nil)
 
         do {
-            try await store.start(destination) {
-                throw CancellationError()
-            }
-            XCTFail("The shortcut must report why it cannot record")
+            _ = try await intent().perform()
+            XCTFail("A background refusal must fail without forcing Jaz open")
         } catch {
-            XCTAssertEqual(error as? ShortcutBotError, .dictationFailed("Session activation failed"))
+            XCTAssertEqual(
+                error as? ShortcutBotError,
+                .dictationFailed("Session activation failed (NSOSStatusErrorDomain 560557684 '!int')")
+            )
         }
-        XCTAssertEqual(engines.count, 1)
+
+        XCTAssertEqual(engines.count, 1, "Must not retry by forcing Jaz into the foreground")
         XCTAssertNil(store.recording)
+        XCTAssertNil(store.error)
+        XCTAssertNil(services.navigation.route)
+        XCTAssertNil(services.navigation.shortcutDictation)
+        try await waitUntil { Activity<DictationActivity>.activities.allSatisfy { $0.activityState != .active } }
+    }
+
+    func testBackgroundStartWithoutMicrophonePermissionFailsImmediately() async throws {
+        appActive = false
+        hasRecordPermission = false
+
+        do {
+            _ = try await intent().perform()
+            XCTFail("Background dictation without permission must fail cleanly")
+        } catch {
+            XCTAssertEqual(
+                error as? ShortcutBotError,
+                .dictationFailed("Allow Jaz to use the microphone in iPhone Settings.")
+            )
+        }
+
+        XCTAssertEqual(engines.count, 0, "Must not invoke permission prompt or audio engine in background")
+        XCTAssertNil(store.recording)
+        XCTAssertNil(services.navigation.route)
+        try await waitUntil { Activity<DictationActivity>.activities.allSatisfy { $0.activityState != .active } }
+    }
+
+    func testCachedShortcutBotStartsBackgroundDictationWithoutNetworkRoundTrip() async throws {
+        _ = try await intent().perform()
+        XCTAssertEqual(botListRequests, 1)
+        store.cancel()
+        try await waitUntil { self.store.recording == nil }
+
+        appActive = false
+        _ = try await intent().perform()
+        XCTAssertEqual(botListRequests, 1, "Subsequent background starts resolve from cache before opening audio")
+        XCTAssertEqual(store.recording?.destination.botID, "primary")
+        XCTAssertEqual(store.recorder.phase, .recording)
     }
 
     func testASystemRefusalIsReportedWithItsCode() {
@@ -281,16 +308,14 @@ final class BotDictationTests: XCTestCase {
         XCTAssertEqual(SystemErrorText.describing(other), "Not allowed (com.apple.ActivityKit 7)")
     }
 
-    func testAMicrophoneRefusedInsideJazFailsWithoutOpeningItAgain() async throws {
+    func testAMicrophoneRefusedInsideJazFailsWithoutLeavingRecordingOpen() async throws {
         let refused = StubDictationEngine()
         refused.startCaptureError = StubError("Session activation failed")
         nextEngine = refused
         let destination = try await services.connection.resolveShortcutBot(nil)
 
         do {
-            try await store.start(destination) {
-                XCTFail("Jaz is already open")
-            }
+            try await store.start(destination)
             XCTFail("The shortcut must report why it cannot record")
         } catch {
             XCTAssertEqual(error as? ShortcutBotError, .dictationFailed("Session activation failed"))
