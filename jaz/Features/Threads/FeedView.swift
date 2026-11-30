@@ -240,10 +240,8 @@ private struct FeedThreadRow: View {
         Button(action: onToggle) {
             HStack(alignment: .top, spacing: 10) {
                 if item.parentID != nil {
-                    Image(systemName: "arrow.turn.down.right")
-                        .font(.jazSystem(10, weight: .medium))
+                    ChildThreadArrow(size: 12)
                         .foregroundStyle(JazTheme.ink3)
-                        .frame(width: 12)
                         .padding(.top, 3)
                 }
 

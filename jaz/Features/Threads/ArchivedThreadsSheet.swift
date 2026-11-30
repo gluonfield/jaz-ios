@@ -197,10 +197,8 @@ private struct ArchivedThreadRow: View {
     private var rowContent: some View {
         HStack(spacing: 8) {
             if item.child {
-                Image(systemName: "arrow.turn.down.right")
-                    .font(.jazSystem(10, weight: .medium))
+                ChildThreadArrow(size: 12)
                     .foregroundStyle(JazTheme.ink3)
-                    .frame(width: 12)
             }
             StatusDot(
                 status: item.session.status,

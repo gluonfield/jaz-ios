@@ -83,47 +83,12 @@ struct ThreadRow: View {
 
     private var rowContent: some View {
         HStack(spacing: 12) {
-            if item.child {
-                Image(systemName: "arrow.turn.down.right")
-                    .font(.jazSystem(11, weight: .medium))
-                    .foregroundStyle(JazTheme.ink3)
-                    .frame(width: 12)
-            }
-
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    if showStatusDot {
-                        StatusDot(
-                            status: item.session.status,
-                            error: item.session.error,
-                            updatedAt: item.session.updatedAt,
-                            lastActivityAt: item.session.lastAttentionAt
-                        )
-                    }
-                    if showsPinIcon, item.session.pinned == true {
-                        Image(systemName: "pin.fill")
-                            .font(.jazSystem(10, weight: .semibold))
-                            .foregroundStyle(JazTheme.ink3)
-                            .accessibilityLabel("Pinned")
-                    }
-                    if item.session.unread == true {
-                        Circle()
-                            .fill(JazTheme.primary)
-                            .frame(width: 6, height: 6)
-                            .accessibilityLabel("Unread")
-                    }
-                    Text(item.session.displayTitle)
-                        .font(.jazSystem(16, weight: .regular))
-                        .foregroundStyle(JazTheme.ink)
-                        .liveShimmer(active: busy)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
+            HStack(alignment: .childThreadTitle, spacing: 8) {
+                if item.child {
+                    ChildThreadArrow(size: 14)
+                        .foregroundStyle(JazTheme.ink3)
                 }
-
-                Text(RelativeTime.string(from: item.session.lastAttentionAt, suffix: true))
-                    .font(.jazSystem(12))
-                    .foregroundStyle(JazTheme.ink3)
-                    .monospacedDigit()
+                titleAndTime
             }
 
             Spacer(minLength: 8)
@@ -140,6 +105,45 @@ struct ThreadRow: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .contentShape(Rectangle())
+    }
+
+    private var titleAndTime: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 6) {
+                if showStatusDot {
+                    StatusDot(
+                        status: item.session.status,
+                        error: item.session.error,
+                        updatedAt: item.session.updatedAt,
+                        lastActivityAt: item.session.lastAttentionAt
+                    )
+                }
+                if showsPinIcon, item.session.pinned == true {
+                    Image(systemName: "pin.fill")
+                        .font(.jazSystem(10, weight: .semibold))
+                        .foregroundStyle(JazTheme.ink3)
+                        .accessibilityLabel("Pinned")
+                }
+                if item.session.unread == true {
+                    Circle()
+                        .fill(JazTheme.primary)
+                        .frame(width: 6, height: 6)
+                        .accessibilityLabel("Unread")
+                }
+                Text(item.session.displayTitle)
+                    .font(.jazSystem(16, weight: .regular))
+                    .foregroundStyle(JazTheme.ink)
+                    .liveShimmer(active: busy)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            .alignmentGuide(.childThreadTitle) { $0[VerticalAlignment.center] }
+
+            Text(RelativeTime.string(from: item.session.lastAttentionAt, suffix: true))
+                .font(.jazSystem(12))
+                .foregroundStyle(JazTheme.ink3)
+                .monospacedDigit()
+        }
     }
 
     private var showStatusDot: Bool {
