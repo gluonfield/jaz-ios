@@ -601,7 +601,18 @@ final class SessionStore {
     }
 
     func steerQueuedPrompt(sessionID: String, id: String) async -> String? {
-        await mutateQueue(sessionID: sessionID, mutation: .steer(id: id))
+        let generation = queueGeneration
+        let repository = connection.repository
+        if let error = await mutateQueue(sessionID: sessionID, mutation: .steer(id: id)) {
+            return error
+        }
+        // Without checkpointed live events the thread is read again to show
+        // the prompt in its turn. A long thread takes seconds to read, so the
+        // read waits until the queue is free for its next change.
+        if !connection.supportsSSECheckpoint, let repository {
+            await reloadSteeredThread(sessionID: sessionID, repository: repository, generation: generation)
+        }
+        return nil
     }
 
     /// Delivers a prompt into the running turn. It is queued first, so a failed
@@ -818,11 +829,6 @@ final class SessionStore {
         let result = await task.value
         if queueMutations[sessionID]?.id == operationID {
             queueMutations[sessionID] = nil
-        }
-        // A full read of a long thread takes seconds, so the next queue
-        // change does not wait on it.
-        if result == nil, case .steer = mutation, !connection.supportsSSECheckpoint {
-            await reloadSteeredThread(sessionID: sessionID, repository: repository, generation: generation)
         }
         return result
     }

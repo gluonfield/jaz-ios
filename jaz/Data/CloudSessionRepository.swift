@@ -24,9 +24,7 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         var serverHeadByThread: [String: Int] = [:]
         var statusByThread: [String: String] = [:]
         var runIDByThread: [String: String] = [:]
-        /// Queued turns a steer was accepted for, oldest first. Cloud lists
-        /// one until the running turn takes it.
-        var steeringByThread: [String: [String]] = [:]
+        var steers = CloudQueueSteers()
         var attachmentRelpathByID: [String: String] = [:]
         var runIDTasks: [String: InFlightTask<String>] = [:]
         var ticketRefresh: InFlightTask<String?>?
@@ -194,7 +192,7 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
     func session(id: String) async throws -> JazSession {
         async let queue = loadQueue(id: id)
         var session = try await sessionRecord(id: id)
-        presentQueue(try await queue, in: &session)
+        show(try await queue, in: &session)
         return session
     }
 
@@ -213,9 +211,9 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         } catch let error as APIError where capabilities?.pagination != true && Self.isMissingRoute(error) {
             payload = try await legacySessionMessages(id: id)
         }
-        // The queue must include mutations already covered by the history cursor.
-        presentQueue(try await loadQueue(id: id), in: &payload.session)
         recordPayloadState(payload, threadID: id)
+        // The queue must include mutations already covered by the history cursor.
+        show(try await loadQueue(id: id), in: &payload.session)
         return payload
     }
 
@@ -301,23 +299,21 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         return response.prompts
     }
 
-    /// Shows Cloud's queue as Local shows its own. Local moves a steered
-    /// prompt out of the queue at once; Cloud lists it until the running
-    /// turn takes it, so meanwhile it is the thread's pending steer. Once the
-    /// queue no longer lists it, or the turn stopped without taking it, it is
-    /// an ordinary queued prompt again.
-    private func presentQueue(_ queue: [QueuedMessage]?, in session: inout JazSession) {
-        let running = CloudEventMapper.normalizeThreadStatus(session.status) == "running"
-        let listed = Set((queue ?? []).compactMap(\.id))
-        let threadID = session.id
-        let steering = state.withLock { state in
-            let kept = running ? (state.steeringByThread[threadID] ?? []).filter(listed.contains) : []
-            state.steeringByThread[threadID] = kept.isEmpty ? nil : kept
-            return kept
+    /// Gives `session` the queue as Local shows it, with any steer still
+    /// waiting for the running turn.
+    private func show(_ queue: [QueuedMessage]?, in session: inout JazSession) {
+        guard let queue else {
+            session.queuedMessages = nil
+            return
         }
-        session.queuedMessages = queue?.filter { !steering.contains($0.id ?? "") }
-        if session.pendingSteerMessage == nil, let first = steering.first {
-            session.pendingSteerMessage = queue?.first { $0.id == first }
+        let shown = shownQueue(queue, threadID: session.id)
+        session.queuedMessages = shown.queue
+        session.pendingSteerMessage = session.pendingSteerMessage ?? shown.steer
+    }
+
+    private func shownQueue(_ queue: [QueuedMessage], threadID: String) -> (queue: [QueuedMessage], steer: QueuedMessage?) {
+        state.withLock { state in
+            state.steers.present(queue, in: threadID, running: state.statusByThread[threadID] == "running")
         }
     }
 
@@ -342,15 +338,12 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         if case let .steer(id) = mutation {
             try await client.send(path, method: "POST", body: mutation)
             // The running turn takes the queued turn after HTTP 202 and emits queue_updated.
-            state.withLock { state in
-                if state.steeringByThread[sessionID]?.contains(id) != true {
-                    state.steeringByThread[sessionID, default: []].append(id)
-                }
-            }
+            state.withLock { $0.steers.accept(id, in: sessionID) }
             return .session(try await session(id: sessionID))
         }
-        let response: CloudThreadQueue = try await client.post(path, body: mutation)
-        return .queue(response.prompts)
+        let request = state.withLock { $0.steers.request(for: mutation, in: sessionID) }
+        let response: CloudThreadQueue = try await client.post(path, body: request)
+        return .queue(shownQueue(response.prompts, threadID: sessionID).queue)
     }
 
     func steerThread(id: String, text: String, mode: CloudSteerMode) async throws {

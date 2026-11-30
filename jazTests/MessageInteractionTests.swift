@@ -564,12 +564,19 @@ final class MessageInteractionTests: XCTestCase {
             AccessibilityAutomation.restore()
         }
         XCTAssertTrue(AccessibilityAutomation.turnOn())
+        // A message is pressed once the thread has opened and a finger on it
+        // lands on it.
         let ready = await layoutSettles(host.view) {
-            host.view.descendants(of: UITextView.self).contains { $0.text == text && $0.bounds.width > 0 }
+            host.view.descendants(of: UITextView.self).contains { $0.text == text && $0.bounds.width > 0 && Self.receivesTouches($0, in: window) }
         }
         XCTAssertTrue(ready)
         let message = try XCTUnwrap(host.view.descendants(of: UITextView.self).first { $0.text == text })
         try await check(window, nativeMessageActions(at: message), requests)
+    }
+
+    private static func receivesTouches(_ view: UIView, in window: UIWindow) -> Bool {
+        let center = view.convert(CGPoint(x: view.bounds.midX, y: view.bounds.midY), to: window)
+        return window.hitTest(center, with: nil)?.isDescendant(of: view) == true
     }
 
     private func nativeMessageActions(at view: UIView) throws -> [UIMenuElement] {

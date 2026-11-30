@@ -333,7 +333,6 @@ struct ChatView: View {
                         await applyQueueMutation { await sessionStore.reorderQueuedPrompts(sessionID: sessionID, ids: ids) }
                     }
                 )
-                .equatable()
                 .id(sessionID)
                 .padding(.horizontal, 12)
 

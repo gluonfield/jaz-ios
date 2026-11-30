@@ -2,7 +2,7 @@ import SwiftUI
 
 /// The thread's queue above the composer, each row with a ⋯ menu to send it
 /// now, edit it or delete it.
-struct QueuedPromptListView: View, Equatable {
+struct QueuedPromptListView: View {
     var prompts: [QueuedMessage]
     var steerDisabled: Bool
     var textOnlySteer: Bool
@@ -21,8 +21,8 @@ struct QueuedPromptListView: View, Equatable {
     @State private var arrivingRows: Set<QueuedPromptRow.ID> = []
     @State private var authoritativePrompts: [QueuedMessage]
     @State private var collapsed = false
-    /// Queued prompts whose send, edit or delete is on its way. Each waits
-    /// on its own row, so the other rows' menus stay in reach.
+    /// Queued prompts whose send or delete is on its way. Each waits on its
+    /// own row, so the other rows' menus stay in reach.
     @State private var pending: Set<String> = []
     @State private var reordering = false
     @State private var editing: QueuedPromptRow?
@@ -45,15 +45,6 @@ struct QueuedPromptListView: View, Equatable {
         self.onReorder = onReorder
         _rows = State(initialValue: QueuedPromptRow.rows(prompts))
         _authoritativePrompts = State(initialValue: prompts)
-    }
-
-    /// Compared by the queue it shows. The chat redraws for every streamed
-    /// token, and redrawing a row rebuilds its open menu under the finger,
-    /// which drops the press on Send now.
-    static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.prompts == rhs.prompts &&
-            lhs.steerDisabled == rhs.steerDisabled &&
-            lhs.textOnlySteer == rhs.textOnlySteer
     }
 
     private var canReorder: Bool {
@@ -211,8 +202,9 @@ struct QueuedPromptListView: View, Equatable {
     }
 }
 
-/// A queued message and its ⋯ menu. Compared by what it draws, so a change
-/// to another row leaves this row's open menu alone.
+/// A queued message and its ⋯ menu. Compared by what it draws: the chat
+/// redraws for every streamed token, and redrawing the row rebuilds its open
+/// menu under the finger, which drops the press on Send now.
 private struct QueuedPromptRowView: View, Equatable {
     var prompt: QueuedMessage
     var canSteer: Bool

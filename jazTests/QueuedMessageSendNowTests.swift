@@ -56,7 +56,8 @@ final class QueuedMessageSendNowTests: XCTestCase {
     /// Shows a thread running a turn with prompts waiting, and starts its
     /// answer streaming with the usage reports a run sends.
     private func openRunningThread(cloud: Bool, queued: [String], draft: String? = nil) async throws -> (window: UIWindow, live: Task<Void, Never>) {
-        server = LiveQueueServer(cloud: cloud, queued: queued)
+        let server = LiveQueueServer(cloud: cloud, queued: queued)
+        self.server = server
         LiveQueueURLProtocol.server = server
         connection = ConnectionStore(settings: BackendSettings(defaults: defaults), session: transport)
         let host = "https://\(UUID().uuidString.lowercased()).sendnow.invalid"
@@ -81,14 +82,13 @@ final class QueuedMessageSendNowTests: XCTestCase {
         }
         XCTAssertTrue(opened, "The thread never showed its queued messages with live events")
 
-        let live = Task { @MainActor [server] in
-            var seq = 1000
+        let live = Task { @MainActor in
+            var tokens = 0
             while !Task.isCancelled {
-                seq += 1
-                LiveQueueURLProtocol.send(server!.tokenEvent(seq: seq))
-                if seq % 8 == 0 {
-                    seq += 1
-                    LiveQueueURLProtocol.send(server!.sessionEvent(seq: seq))
+                tokens += 1
+                LiveQueueURLProtocol.send(server.tokenEvent())
+                if tokens % 8 == 0 {
+                    LiveQueueURLProtocol.send(server.sessionEvent())
                 }
                 try? await Task.sleep(for: .milliseconds(20))
             }
@@ -227,7 +227,7 @@ final class QueuedMessageSendNowTests: XCTestCase {
 /// A thread running a turn, with prompts waiting in its queue, on a Local
 /// server or Jaz Cloud.
 @MainActor
-final class LiveQueueServer {
+private final class LiveQueueServer {
     static let threadID = "steer-thread"
 
     let cloud: Bool
@@ -235,6 +235,8 @@ final class LiveQueueServer {
     private(set) var steered: [String] = []
     private(set) var pendingSteer: String?
     private var updated = Date()
+    /// The thread's last live event.
+    private var seq = 1000
     /// How long a full history read takes: a long thread over a phone link.
     var historyDelay: Duration = .milliseconds(1500)
     private var historyReads = 0
@@ -343,7 +345,8 @@ final class LiveQueueServer {
         return #"{"session":\#(session),"messages":[{"seq":1,"role":"user","content":"Check the press line","created_at":"2026-11-30T01:00:00Z"}],"events":[],"latest_event_seq":1,"history_revision":1,"has_earlier":false,"before_event_seq":0,"before_message_seq":0,"acp_state":"running"}"#
     }
 
-    func tokenEvent(seq: Int) -> String {
+    func tokenEvent() -> String {
+        seq += 1
         let event: [String: Any] = [
             "seq": seq, "session_id": Self.threadID, "type": "acp_message",
             "at": ISO8601DateFormatter().string(from: .now), "content": "word \(seq) ",
@@ -353,12 +356,13 @@ final class LiveQueueServer {
     }
 
     /// The usage report a run sends many times a minute.
-    func sessionEvent(seq: Int) -> String {
-        Self.frame(seq: seq, type: "session", event: ["seq": seq, "session_id": Self.threadID, "type": "session", "at": ISO8601DateFormatter().string(from: .now)])
+    func sessionEvent() -> String {
+        seq += 1
+        return Self.frame(seq: seq, type: "session", event: ["seq": seq, "session_id": Self.threadID, "type": "session", "at": ISO8601DateFormatter().string(from: .now)])
     }
 
     func queueUpdatedEvent() -> String {
-        let seq = Int(Date().timeIntervalSince1970 * 10)
+        seq += 1
         return Self.frame(seq: seq, type: "queue_updated", event: ["seq": seq, "session_id": Self.threadID, "type": "queue_updated", "at": ISO8601DateFormatter().string(from: .now)])
     }
 
@@ -378,7 +382,7 @@ private extension ISO8601DateFormatter {
 
 /// The `LiveQueueServer` behind every `*.invalid` request, with the thread's
 /// event stream held open for the test to write to.
-final class LiveQueueURLProtocol: URLProtocol, @unchecked Sendable {
+private final class LiveQueueURLProtocol: URLProtocol, @unchecked Sendable {
     @MainActor static var server: LiveQueueServer?
     @MainActor private static var events: LiveQueueURLProtocol?
 

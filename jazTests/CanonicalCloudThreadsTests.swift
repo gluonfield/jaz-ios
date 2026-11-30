@@ -152,7 +152,12 @@ final class CanonicalCloudThreadsTests: XCTestCase {
                     XCTAssertEqual(body["id"] as? String, "one")
                     firstText = try XCTUnwrap((body["message"] as? [String: String])?["text"])
                 case "reorder":
-                    queued = try XCTUnwrap(body["ids"] as? [String])
+                    let ids = try XCTUnwrap(body["ids"] as? [String])
+                    guard Set(ids) == Set(queued) else {
+                        // Cloud reorders every turn it lists.
+                        return Self.json(#"{"error":"conflict"}"#, status: 409)
+                    }
+                    queued = ids
                 case "delete":
                     let id = try XCTUnwrap(body["id"] as? String)
                     queued.removeAll { $0 == id }
@@ -184,23 +189,27 @@ final class CanonicalCloudThreadsTests: XCTestCase {
         let reorder = await sessions.reorderQueuedPrompts(sessionID: "thread", ids: ["two", "one", "three"])
         XCTAssertNil(reorder)
         XCTAssertEqual(sessions.queuedMessages(for: "thread").map(\.id), ["two", "one", "three"])
-        let delete = await sessions.deleteQueuedPrompt(sessionID: "thread", id: "two")
-        XCTAssertNil(delete)
-        XCTAssertEqual(sessions.queuedMessages(for: "thread").map(\.id), ["one", "three"])
         let steer = await sessions.steerQueuedPrompt(sessionID: "thread", id: "one")
         XCTAssertNil(steer)
         XCTAssertTrue(steerPending)
         // Cloud lists the steered turn until the running turn takes it; it
         // shows meanwhile as Local's pending steer, not as a waiting prompt.
-        XCTAssertEqual(sessions.queuedMessages(for: "thread").map(\.id), ["three"])
+        XCTAssertEqual(sessions.queuedMessages(for: "thread").map(\.id), ["two", "three"])
         XCTAssertEqual(sessions.sessions.first { $0.id == "thread" }?.pendingSteerMessage?.text, "Edited")
         await sessions.refreshSession(id: "thread")
-        XCTAssertEqual(sessions.queuedMessages(for: "thread").map(\.id), ["three"], "A refresh before the turn takes it keeps it out of the queue")
+        XCTAssertEqual(sessions.queuedMessages(for: "thread").map(\.id), ["two", "three"], "A refresh before the turn takes it keeps it out of the queue")
+        let reorderAround = await sessions.reorderQueuedPrompts(sessionID: "thread", ids: ["three", "two"])
+        XCTAssertNil(reorderAround)
+        XCTAssertEqual(queued, ["one", "three", "two"], "A reorder sends the steered turn too, first")
+        XCTAssertEqual(sessions.queuedMessages(for: "thread").map(\.id), ["three", "two"])
+        let delete = await sessions.deleteQueuedPrompt(sessionID: "thread", id: "two")
+        XCTAssertNil(delete)
+        XCTAssertEqual(sessions.queuedMessages(for: "thread").map(\.id), ["three"], "The queue Cloud returns still keeps the steered turn out")
         queued.removeFirst()
         await sessions.refreshSession(id: "thread")
         XCTAssertEqual(sessions.queuedMessages(for: "thread").map(\.id), ["three"])
         XCTAssertNil(sessions.sessions.first { $0.id == "thread" }?.pendingSteerMessage)
-        XCTAssertEqual(mutations, ["edit", "reorder", "delete", "steer"])
+        XCTAssertEqual(mutations, ["edit", "reorder", "steer", "reorder", "delete"])
     }
 
     func testOpeningTurnRetryReusesTheEntireRequestAndDoesNotSendAnotherTurn() async throws {

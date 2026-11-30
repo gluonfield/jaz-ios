@@ -49,8 +49,9 @@ struct ChatComposer: View, Equatable {
     var topPadding: CGFloat = 4
     var messaging: ComposerMessaging? = nil
     /// Where a reply being written is kept, in a chat whose messages can be
-    /// replied to. The chat's own, not a binding into it: a binding is new
-    /// each redraw, which would redraw the composer for every streamed token.
+    /// replied to. The chat's own, not a binding into it: SwiftUI counts a
+    /// binding as changed on every redraw, so the composer would redraw for
+    /// every streamed token.
     var replies: MessageInteractionState? = nil
     var onSend: (String, Bool, [AttachmentUpload], MessageReply?) -> Void
     /// Delivers into the running turn instead of queueing; nil when it can't be steered.
@@ -304,12 +305,15 @@ struct ChatComposer: View, Equatable {
                     .sensoryFeedback(.impact(weight: .light), trigger: submissions)
                     .keyboardShortcut(.return, modifiers: .command)
                     .accessibilityLabel(running ? "Queue message" : "Send message")
-                    .contextMenu {
+                    // Whether the draft can be steered is settled here, not in
+                    // the menu: what an open menu reads ties it to every update
+                    // of the streaming chat, which rebuilds it under the finger.
+                    .contextMenu { [steerBlocked = textOnlySteer && !attachments.isEmpty] in
                         if running, let onSendNow {
                             Button("Send now", systemImage: "arrow.up") {
                                 submit(via: onSendNow)
                             }
-                            .disabled(textOnlySteer && !attachments.isEmpty)
+                            .disabled(steerBlocked)
                             Button("Add to queue", systemImage: "text.badge.plus", action: submitComposer)
                         }
                     }
