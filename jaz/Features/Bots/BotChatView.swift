@@ -48,7 +48,7 @@ struct BotChatView: View {
         }
         .background(JazTheme.bg)
         .modifier(MessageInteractionHost(
-            threadID: botID, state: messageActions, scope: .botChat,
+            threadID: botID, state: messageActions, botChat: true,
             onNavigate: { scrollPolicy.stopFollowing() }
         ))
         .navigationTitle(bot?.name ?? "Bot")

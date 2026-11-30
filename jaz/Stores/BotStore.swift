@@ -310,7 +310,7 @@ final class BotStore {
         guard let reply else { return text }
         // Group posts carry text and attachments. Escape quoted mentions and
         // bot links so routing uses only mentions in the new message.
-        let excerpt = MentionCodec.decode(reply.text).map(\.text).joined()
+        let excerpt = MentionCodec.plainText(reply.text)
             .replacingOccurrences(of: "@", with: "&#64;")
             .replacingOccurrences(of: "[", with: "&#91;")
         let quote = excerpt.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)

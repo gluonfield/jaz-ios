@@ -3,6 +3,13 @@ import UIKit
 import XCTest
 @testable import jaz
 
+// The hosted test reads the system's menu through its Objective-C getter.
+// UIKit exposes the configuration publicly but keeps this getter private.
+@MainActor
+@objc private protocol ConfiguredMessageMenu {
+    var actionProvider: UIContextMenuActionProvider? { get }
+}
+
 @MainActor
 final class MessageInteractionTests: XCTestCase {
     private let at = "2026-11-29T06:00:00Z"
@@ -184,9 +191,8 @@ final class MessageInteractionTests: XCTestCase {
 
         let target = MessageInteractionTarget(address: address, role: .assistant, text: "Check the link")
         var mutation: Task<Void, Error>?
-        let context = MessageInteractionContext(
-            threadID: "thread", state: MessageInteractionState(), scope: .botChat,
-            supportsReplies: true, supportsReactions: true, reactionStore: sessions.messageReactions
+        let context = BotMessageActions(
+            threadID: "thread", canReply: true, canReact: true, reactionStore: sessions.messageReactions
         ) { id, emoji, action, snapshot in
             mutation = Task {
                 try await sessions.messageReactions.set(
@@ -380,10 +386,10 @@ final class MessageInteractionTests: XCTestCase {
     }
 
     func testPressingAndHoldingAMessageOpensTheSystemMenuOnlyWhereItHasActions() async throws {
-        let context = MessageInteractionContext(
-            threadID: "thread", state: MessageInteractionState(), scope: .botChat,
-            supportsReplies: true, supportsReactions: true, reactionStore: MessageReactionStore()
+        let botActions = BotMessageActions(
+            threadID: "thread", canReply: true, canReact: true, reactionStore: MessageReactionStore()
         ) { _, _, _, _ in }
+        let context = MessageInteractionContext(state: MessageInteractionState(), botActions: botActions)
         let root = VStack(alignment: .leading, spacing: 0) {
             Text("Check the link")
                 .frame(width: 200, height: 60)
@@ -434,46 +440,92 @@ final class MessageInteractionTests: XCTestCase {
     }
 
     func testRegularThreadOffersCopyAndSelectionWithoutRepliesOrReactions() async throws {
-        try await verifyChatMenu(botKind: nil)
+        try await withChatMenu(.thread) { window, actions, requests in
+            XCTAssertEqual(Set(actions.map(\.title)), ["Copy", "Select Text"])
+            let composerLoaded = await settles { window.containsAccessibilityElement("Composer options") }
+            XCTAssertTrue(composerLoaded)
+            XCTAssertFalse(window.containsAccessibilityElement("👍, 2 reactions"))
+            XCTAssertFalse(window.containsAccessibilityElement("Cancel reply"))
+            XCTAssertFalse(window.containsAccessibilityElement("In reply to Older quote"))
+            XCTAssertEqual(requests.reactionCount, 0)
+        }
     }
 
     func testOneToOneBotChatOffersReactionsAndOpensTheReplyBar() async throws {
-        try await verifyChatMenu(botKind: "bot")
+        try await withChatMenu(.bot) { window, actions, requests in
+            try await openBotReply(in: window, actions: actions, requests: requests)
+            let cancelled = await window.activate("Cancel reply")
+            XCTAssertTrue(cancelled)
+        }
     }
 
     func testGroupChatOffersReactionsAndSendsTheSelectedReplyQuote() async throws {
-        try await verifyChatMenu(botKind: "group")
+        try await withChatMenu(.group) { window, actions, requests in
+            try await openBotReply(in: window, actions: actions, requests: requests)
+            let sent = await window.activate("Send message")
+            XCTAssertTrue(sent)
+            let delivered = await settles { requests.groupPost != nil }
+            XCTAssertTrue(delivered)
+            XCTAssertEqual(requests.groupPost, "> Check with &#64;Planner\n\nReady to test")
+        }
     }
 
-    private func verifyChatMenu(botKind: String?) async throws {
-        let text = "Check with @Planner"
-        let reactions = #""reactions":[{"emoji":"👍","count":2,"reacted_by_me":false}]"#
-        let legacyQuote = botKind == nil ? #","blocks":[{"type":"reply","id":"m2","role":"assistant","text":"Older quote"}]"# : ""
-        let savedMessage = #"{"seq":3,"role":"user","content":"\#(text)","created_at":"\#(at)",\#(reactions)\#(legacyQuote)}"#
-        let roomMessage = #"{"seq":3,"session_id":"thread","type":"room_message","at":"\#(at)","room_message":{"speaker":"user","name":"You","text":"Check with [@Planner](bot:planner)"},\#(reactions)}"#
-        let isGroup = botKind == "group"
-        let messageID = isGroup ? "ethread:3" : "3"
-        let bot = botKind.map { kind in
-            Bot(id: "thread", kind: kind, name: "Inspection", avatar: BotAvatar(shape: .blob, color: .teal),
-                unread: false, status: "idle", updatedAt: at)
-        }
+    private func openBotReply(in window: UIWindow, actions: [UIMenuElement], requests: ChatMenuRequests) async throws {
+        let expected: Set = ["❤️", "👍", "👎", "‼️", "😂", "✅", "Reply", "Copy", "Select Text"]
+        XCTAssertEqual(Set(actions.map(\.title)), expected)
+        let toggled = await window.activate("👍, 2 reactions")
+        XCTAssertTrue(toggled)
+        let reacted = await settles { requests.reactionCount == 1 }
+        XCTAssertTrue(reacted)
+        let reply = try XCTUnwrap(actions.first { $0.title == "Reply" } as? UIAction)
+        UIButton(primaryAction: reply).sendActions(for: .primaryActionTriggered)
+        let quoted = await settles { window.containsAccessibilityElement("In reply to Check with @Planner") }
+        XCTAssertTrue(quoted)
+        XCTAssertTrue(window.containsAccessibilityElement("Cancel reply"))
+    }
+
+    private enum ChatSurface: String {
+        case thread
+        case bot
+        case group
+    }
+
+    private final class ChatMenuRequests {
         var reactionCount = 0
         var groupPost: String?
+    }
+
+    private func withChatMenu(
+        _ surface: ChatSurface,
+        check: (UIWindow, [UIMenuElement], ChatMenuRequests) async throws -> Void
+    ) async throws {
+        let text = "Check with @Planner"
+        let reactions = #""reactions":[{"emoji":"👍","count":2,"reacted_by_me":false}]"#
+        let legacyQuote = surface == .thread ? #","blocks":[{"type":"reply","id":"m2","role":"assistant","text":"Older quote"}]"# : ""
+        let savedMessage = #"{"seq":3,"role":"user","content":"\#(text)","created_at":"\#(at)",\#(reactions)\#(legacyQuote)}"#
+        let roomMessage = #"{"seq":3,"session_id":"thread","type":"room_message","at":"\#(at)","room_message":{"speaker":"user","name":"You","text":"Check with [@Planner](bot:planner)"},\#(reactions)}"#
+        let messageID = surface == .group ? "ethread:3" : "3"
+        let bot = Bot(id: "thread", kind: surface.rawValue, name: "Inspection", avatar: BotAvatar(shape: .blob, color: .teal),
+            unread: false, status: "idle", updatedAt: at)
+        let botsResponse = try JSONEncoder().encode(["bots": surface == .thread ? [] : [bot]])
+        let requests = ChatMenuRequests()
         let connection = try await connect(cloud: false, reactions: true) { request in
             switch (request.httpMethod, request.url?.path) {
             case ("GET", "/v1/bots"):
-                return self.json(String(decoding: try JSONEncoder().encode(["bots": [bot].compactMap { $0 }]), as: UTF8.self))
+                return self.json(String(decoding: botsResponse, as: UTF8.self))
             case ("GET", "/v1/sessions/thread/messages"):
                 return self.json(self.history(
-                    bot: bot != nil, messages: isGroup ? [] : [savedMessage], events: isGroup ? [roomMessage] : []
+                    bot: surface != .thread,
+                    messages: surface == .group ? [] : [savedMessage],
+                    events: surface == .group ? [roomMessage] : []
                 ))
             case ("POST", "/v1/threads/thread/messages/\(messageID)/reactions"):
-                reactionCount += 1
+                requests.reactionCount += 1
                 return self.json(#"{"message_id":"\#(messageID)","reactions":[{"emoji":"👍","count":3,"reacted_by_me":true}]}"#)
             case ("POST", "/v1/bots/thread/messages"):
                 let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: request.bodyData()) as? [String: Any])
-                groupPost = payload["text"] as? String
-                return self.json("{}")
+                requests.groupPost = payload["text"] as? String
+                return (202, "application/json", "{}")
             default:
                 return self.json("{}")
             }
@@ -486,10 +538,10 @@ final class MessageInteractionTests: XCTestCase {
         let preferences = AppPreferences(defaults: defaults)
         preferences.setDraft(ComposerDraft(text: "Ready to test", tokens: [:]), for: "thread")
         defer { streams.clear() }
-        if bot != nil { await bots.refresh() }
+        if surface != .thread { await bots.refresh() }
 
         let root = NavigationStack {
-            if bot == nil {
+            if surface == .thread {
                 ChatView(sessionID: "thread")
             } else {
                 BotChatView(botID: "thread")
@@ -511,43 +563,13 @@ final class MessageInteractionTests: XCTestCase {
             window.isHidden = true
             AccessibilityAutomation.restore()
         }
+        XCTAssertTrue(AccessibilityAutomation.turnOn())
         let ready = await layoutSettles(host.view) {
             host.view.descendants(of: UITextView.self).contains { $0.text == text && $0.bounds.width > 0 }
         }
         XCTAssertTrue(ready)
         let message = try XCTUnwrap(host.view.descendants(of: UITextView.self).first { $0.text == text })
-        let actions = try nativeMessageActions(at: message)
-        let titles = Set(actions.map(\.title))
-        XCTAssertTrue(titles.isSuperset(of: ["Copy", "Select Text"]))
-        if bot == nil {
-            XCTAssertEqual(titles, ["Copy", "Select Text"])
-            let hasPill = await window.activate("👍, 2 reactions", within: .milliseconds(250))
-            let hasReplyBar = await window.activate("Cancel reply", within: .milliseconds(250))
-            XCTAssertFalse(hasPill)
-            XCTAssertFalse(hasReplyBar)
-            XCTAssertFalse(try recognizedText(in: window).contains("Older quote"))
-            XCTAssertEqual(reactionCount, 0)
-            return
-        }
-
-        XCTAssertTrue(titles.isSuperset(of: ["❤️", "👍", "👎", "‼️", "😂", "✅", "Reply"]))
-        let hasPill = await window.activate("👍, 2 reactions")
-        XCTAssertTrue(hasPill)
-        let reacted = await settles { reactionCount == 1 }
-        XCTAssertTrue(reacted)
-        let reply = try XCTUnwrap(actions.first { $0.title == "Reply" } as? UIAction)
-        let button = UIButton(primaryAction: reply)
-        button.sendActions(for: .primaryActionTriggered)
-        let canCancel = await window.activate("Cancel reply")
-        XCTAssertTrue(canCancel)
-        if isGroup {
-            button.sendActions(for: .primaryActionTriggered)
-            let sent = await window.activate("Send message")
-            XCTAssertTrue(sent)
-            let delivered = await settles { groupPost != nil }
-            XCTAssertTrue(delivered)
-            XCTAssertEqual(groupPost, "> Check with &#64;Planner\n\nReady to test")
-        }
+        try await check(window, nativeMessageActions(at: message), requests)
     }
 
     private func nativeMessageActions(at view: UIView) throws -> [UIMenuElement] {
@@ -559,15 +581,8 @@ final class MessageInteractionTests: XCTestCase {
                 guard let configuration = interaction.delegate?.contextMenuInteraction(interaction, configurationForMenuAtLocation: point) else {
                     continue
                 }
-                // UIKit exposes the configuration but has no public getter for
-                // the block the system uses to populate its menu.
-                guard configuration.responds(to: NSSelectorFromString("actionProvider")) else {
-                    XCTFail("UIKit's context menu action provider is unavailable")
-                    return []
-                }
-                let block = try XCTUnwrap(configuration.value(forKey: "actionProvider"))
-                typealias Provider = @convention(block) ([UIMenuElement]) -> UIMenu?
-                let provider = unsafeBitCast(block as AnyObject, to: Provider.self)
+                let native = configuration as AnyObject
+                let provider = try XCTUnwrap(native.actionProvider ?? nil, "UIKit's context menu action provider is unavailable")
                 let menu = try XCTUnwrap(provider([]))
                 return leafActions(in: menu)
             }

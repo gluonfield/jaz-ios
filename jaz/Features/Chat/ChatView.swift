@@ -126,7 +126,7 @@ struct ChatView: View {
         }
             .background(JazTheme.bg.ignoresSafeArea())
             .modifier(MessageInteractionHost(
-                threadID: sessionID, state: messageActions, scope: .regularThread,
+                threadID: sessionID, state: messageActions,
                 onNavigate: { transcriptScrollPolicy.stopFollowing() }
             ))
             // No title at the top of the thread page — keep the nav bar chrome

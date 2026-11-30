@@ -37,6 +37,10 @@ final class MessageInteractionState {
     var jump: Request?
     var highlight: Request?
 
+    func beginReply(_ reply: MessageReply) {
+        withAnimation(MessageMotion.replyBar) { draft = .init(reply: reply) }
+    }
+
     func reset() {
         draft = nil
         selection = nil
@@ -45,42 +49,37 @@ final class MessageInteractionState {
     }
 }
 
-enum MessageInteractionScope {
-    case regularThread
-    case botChat
+struct MessageInteractionContext {
+    var state: MessageInteractionState
+    var botActions: BotMessageActions?
 }
 
-struct MessageInteractionContext {
+struct BotMessageActions {
     var threadID: String
-    var state: MessageInteractionState
-    var scope: MessageInteractionScope
-    var supportsReplies: Bool
-    var supportsReactions: Bool
+    var canReply: Bool
+    var canReact: Bool
     var reactionStore: MessageReactionStore
     /// Gives or takes back an emoji on the message with this ID, whose
     /// reactions were last seen as the list given.
     var setReaction: (String, String, MessageReactionAction, [MessageReaction]) -> Void
 
-    var canReply: Bool { scope == .botChat && supportsReplies }
+    func reply(for target: MessageInteractionTarget) -> MessageReply? {
+        canReply ? target.reply : nil
+    }
 
     func canReact(to target: MessageInteractionTarget) -> Bool {
-        scope == .botChat && supportsReactions && target.address.reactionID != nil
+        canReact && target.address.reactionID != nil
     }
 
     func reactions(for target: MessageInteractionTarget) -> [MessageReaction] {
-        guard scope == .botChat, let id = target.address.reactionID else { return [] }
+        guard let id = target.address.reactionID else { return [] }
         return reactionStore.reactions(threadID: threadID, messageID: id, snapshot: target.address.reactions)
     }
 
     func toggle(_ target: MessageInteractionTarget, _ emoji: String) {
-        guard canReact(to: target), let id = target.address.reactionID else { return }
+        guard canReact, let id = target.address.reactionID else { return }
         let selected = reactions(for: target).contains { $0.emoji == emoji && $0.reactedByMe }
         setReaction(id, emoji, selected ? .remove : .add, target.address.reactions)
-    }
-
-    func reply(to target: MessageInteractionTarget) {
-        guard canReply, let reply = target.reply else { return }
-        withAnimation(MessageMotion.replyBar) { state.draft = .init(reply: reply) }
     }
 }
 
@@ -92,7 +91,7 @@ extension EnvironmentValues {
 struct MessageInteractionHost: ViewModifier {
     var threadID: String
     var state: MessageInteractionState
-    var scope: MessageInteractionScope
+    var botChat = false
     var onNavigate: () -> Void
 
     @Environment(ConnectionStore.self) private var connection: ConnectionStore?
@@ -102,18 +101,8 @@ struct MessageInteractionHost: ViewModifier {
 
     func body(content: Content) -> some View {
         @Bindable var state = state
-        let canWrite = connection?.canWriteWorkspace ?? false
-        let context = MessageInteractionContext(
-            threadID: threadID,
-            state: state,
-            scope: scope,
-            supportsReplies: canWrite && connection?.supportsMessageReplies == true,
-            supportsReactions: canWrite && connection?.supportsMessageReactions == true,
-            reactionStore: sessions.messageReactions,
-            setReaction: setReaction
-        )
         content
-            .environment(\.messageInteractions, context)
+            .environment(\.messageInteractions, MessageInteractionContext(state: state, botActions: botActions))
             .sheet(item: $state.selection) { selection in
                 MessageSelectionSheet(text: selection.text)
             }
@@ -127,6 +116,18 @@ struct MessageInteractionHost: ViewModifier {
                 state.jump = nil
                 toasts?.show("Original message unavailable")
             }
+    }
+
+    private var botActions: BotMessageActions? {
+        guard botChat else { return nil }
+        let canWrite = connection?.canWriteWorkspace == true
+        return BotMessageActions(
+            threadID: threadID,
+            canReply: canWrite && connection?.supportsMessageReplies == true,
+            canReact: canWrite && connection?.supportsMessageReactions == true,
+            reactionStore: sessions.messageReactions,
+            setReaction: setReaction
+        )
     }
 
     private func setReaction(_ id: String, _ emoji: String, _ action: MessageReactionAction, _ snapshot: [MessageReaction]) {
@@ -195,7 +196,7 @@ private struct MessageInteractionRow<Content: View>: View {
         if let context {
             let trailing = target.role == .user
             VStack(alignment: trailing ? .trailing : .leading, spacing: 4) {
-                if context.scope == .botChat, let quote {
+                if context.botActions != nil, let quote {
                     Button {
                         context.state.jump = .init(anchor: quote.id)
                     } label: {
@@ -207,14 +208,16 @@ private struct MessageInteractionRow<Content: View>: View {
                 }
                 actionable(context: context)
                     .modifier(MessageFocusHighlight(active: target.address.matches(context.state.highlight?.anchor)))
-                let reactions = context.reactions(for: target)
-                if !reactions.isEmpty {
-                    MessageReactionPills(
-                        reactions: reactions, canToggle: context.canReact(to: target), trailing: trailing
-                    ) {
-                        context.toggle(target, $0)
+                if let botActions = context.botActions {
+                    let reactions = botActions.reactions(for: target)
+                    if !reactions.isEmpty {
+                        MessageReactionPills(
+                            reactions: reactions, canToggle: botActions.canReact(to: target), trailing: trailing
+                        ) {
+                            botActions.toggle(target, $0)
+                        }
+                        .transition(.messageReaction(anchor: trailing ? .topTrailing : .topLeading))
                     }
-                    .transition(.messageReaction(anchor: trailing ? .topTrailing : .topLeading))
                 }
             }
         } else {
@@ -225,7 +228,7 @@ private struct MessageInteractionRow<Content: View>: View {
     private func actionable(context: MessageInteractionContext) -> some View {
         // The menu is empty for a message with neither words nor reactions,
         // and the system then opens nothing.
-        let canOpen = !target.text.isEmpty || context.canReact(to: target)
+        let canOpen = !target.text.isEmpty || context.botActions?.canReact(to: target) == true
         return content
             .environment(\.inlineMessageSelection, !canOpen)
             .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
@@ -269,8 +272,9 @@ struct MessageQuoteSnippet: View {
     var reply: MessageReply
 
     var body: some View {
+        let excerpt = MentionCodec.plainText(reply.text).split(whereSeparator: \.isWhitespace).joined(separator: " ")
         Label {
-            Text(reply.text.split(whereSeparator: \.isWhitespace).joined(separator: " "))
+            Text(excerpt)
                 .lineLimit(1)
         } icon: {
             Image(systemName: "arrowshape.turn.up.left")
@@ -280,7 +284,7 @@ struct MessageQuoteSnippet: View {
         .padding(.horizontal, 8)
         .frame(minHeight: 28)
         .background(JazTheme.surface.opacity(0.8), in: RoundedRectangle(cornerRadius: 8))
-        .accessibilityLabel("In reply to \(reply.text)")
+        .accessibilityLabel("In reply to \(excerpt)")
     }
 }
 

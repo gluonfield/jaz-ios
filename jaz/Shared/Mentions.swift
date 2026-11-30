@@ -114,6 +114,10 @@ struct ActiveMentionTrigger: Hashable, Sendable {
 }
 
 enum MentionCodec {
+    static func plainText(_ text: String) -> String {
+        decode(text).map(\.text).joined()
+    }
+
     static func encode(sigil: Character, name: String, target: String) -> String {
         let destination = target.contains(where: \.isWhitespace) ? "<\(target)>" : target
         return "[\(sigil)\(name)](\(destination))"

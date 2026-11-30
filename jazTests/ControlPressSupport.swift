@@ -17,11 +17,21 @@ extension UIWindow {
     /// The topmost page is searched first, so a sheet's control wins over
     /// one of the same name beneath it.
     private func activateNow(_ label: String) -> Bool {
+        matchesElement(label) { element in
+            element.accessibilityActivate() || (element as? UIView)?.press() == true
+        }
+    }
+
+    func containsAccessibilityElement(_ label: String) -> Bool {
+        matchesElement(label) { _ in true }
+    }
+
+    private func matchesElement(_ label: String, matching predicate: (NSObject) -> Bool) -> Bool {
         var pending: [NSObject] = [self]
         var visited = 0
         while let next = pending.popLast(), visited < 50_000 {
             visited += 1
-            if next.accessibilityLabel == label, next.accessibilityActivate() || (next as? UIView)?.press() == true {
+            if next.accessibilityLabel == label, predicate(next) {
                 return true
             }
             if let elements = next.accessibilityElements {

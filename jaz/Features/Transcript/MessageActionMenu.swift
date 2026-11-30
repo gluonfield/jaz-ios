@@ -12,12 +12,12 @@ struct MessageActionMenu: View {
     private static let quickReactions = ["❤️", "👍", "👎", "‼️", "😂", "✅"]
 
     var body: some View {
-        if context.canReact(to: target) {
-            let given = context.reactions(for: target).filter(\.reactedByMe).map(\.emoji)
+        if let botActions = context.botActions, botActions.canReact(to: target) {
+            let given = botActions.reactions(for: target).filter(\.reactedByMe).map(\.emoji)
             ControlGroup {
                 ForEach(Self.quickReactions, id: \.self) { emoji in
                     // A toggle, so the palette marks the emoji already given.
-                    Toggle(isOn: Binding(get: { given.contains(emoji) }, set: { _ in context.toggle(target, emoji) })) {
+                    Toggle(isOn: Binding(get: { given.contains(emoji) }, set: { _ in botActions.toggle(target, emoji) })) {
                         Label {
                             Text(emoji)
                         } icon: {
@@ -31,9 +31,9 @@ struct MessageActionMenu: View {
             .menuActionDismissBehavior(.enabled)
         }
         if !target.text.isEmpty {
-            if context.canReply, target.reply != nil {
+            if let reply = context.botActions?.reply(for: target) {
                 Button {
-                    context.reply(to: target)
+                    context.state.beginReply(reply)
                 } label: {
                     Label("Reply", systemImage: "arrowshape.turn.up.left")
                 }
