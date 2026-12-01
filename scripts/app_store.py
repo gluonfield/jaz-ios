@@ -130,7 +130,8 @@ class AppleAPI:
                 return json.load(response)
         except HTTPError as error:
             try:
-                errors = json.load(error).get("errors", [])
+                with error:
+                    errors = json.load(error).get("errors", [])
                 details = "; ".join(f"{item.get('code')}: {item.get('detail') or item.get('title')}" for item in errors)
             except (ValueError, TypeError):
                 details = "No structured Apple error."
@@ -162,22 +163,16 @@ def resource(kind, identifier, attributes=None, relationships=None):
     return data
 
 
-def find_uploaded_build(api, run_id, app_id, build_number, expected):
-    scope = {
+def find_eligible_upload(api, run_id, app_id, build_number, expected):
+    linked_ids = [build["id"] for build in api.all(f"/v1/ciBuildRuns/{run_id}/relationships/builds")]
+    filters = {
         "filter[app]": app_id,
         "filter[preReleaseVersion.platform]": "IOS",
+        "include": "preReleaseVersion,appEncryptionDeclaration",
         "limit": 2,
     }
-    cloud_page = api.request("GET", f"/v1/ciBuildRuns/{run_id}/builds", params=scope)
-    linked = cloud_page["data"]
-    require(
-        len(linked) <= 1 and not cloud_page.get("links", {}).get("next"),
-        f"Multiple iOS uploads linked to Cloud build {build_number}.",
-    )
-    linked_id = linked[0]["id"] if linked else None
-    filters = {**scope, "include": "preReleaseVersion,appEncryptionDeclaration"}
-    if linked_id:
-        filters["filter[id]"] = linked_id
+    if linked_ids:
+        filters["filter[id]"] = ",".join(linked_ids)
     else:
         # An upload can be visible in Builds even when Xcode Cloud omits it.
         filters["filter[preReleaseVersion.version]"] = expected
@@ -193,20 +188,32 @@ def find_uploaded_build(api, run_id, app_id, build_number, expected):
     )
     build = page["data"][0]
     require(
-        not linked_id or build["id"] == linked_id,
+        not linked_ids or build["id"] in linked_ids,
         f"App Store Connect returned a different upload for Cloud build {build_number}.",
     )
     included = {(item["type"], item["id"]): item["attributes"] for item in page.get("included", [])}
     train = relationship(build, "preReleaseVersion")
     prerelease = included.get(("preReleaseVersions", train["id"])) if train else None
     require(prerelease, f"App Store Connect omitted the version metadata for build {build_number}.")
+    attributes = build["attributes"]
     require(
         prerelease["platform"] == "IOS"
         and prerelease["version"] == expected
-        and build["attributes"]["version"] == build_number,
+        and attributes["version"] == build_number,
         "Archive version was not stamped correctly; do not release this build.",
     )
-    return build, included
+    require(attributes.get("buildAudienceType") == "APP_STORE_ELIGIBLE", "Archive is internal-only; use App Store Connect distribution preparation.")
+    require(attributes.get("expired") is False, "App Store build has expired.")
+    if attributes.get("processingState") == "PROCESSING":
+        print(f"Waiting for build {expected} to finish processing.")
+        return None
+    require(attributes.get("processingState") == "VALID", "App Store processing failed; inspect this build in App Store Connect.")
+    require(isinstance(attributes.get("usesNonExemptEncryption"), bool), "Export compliance is unanswered; resolve it in App Store Connect.")
+    if attributes["usesNonExemptEncryption"]:
+        declaration = relationship(build, "appEncryptionDeclaration")
+        approval = included.get(("appEncryptionDeclarations", declaration["id"]), {}) if declaration else {}
+        require(approval.get("appEncryptionDeclarationState") == "APPROVED", "Non-exempt encryption requires an approved export declaration in App Store Connect.")
+    return build
 
 
 def choose_build(api, config, minimum, draft, released):
@@ -243,22 +250,9 @@ def choose_build(api, config, minimum, draft, released):
         if not draft and version_tuple(expected) <= released:
             print("No newer archive than the released App Store version.")
             return None
-        upload = find_uploaded_build(api, run["id"], config["app_id"], str(attributes["number"]), expected)
-        if upload is None:
+        build = find_eligible_upload(api, run["id"], config["app_id"], str(attributes["number"]), expected)
+        if build is None:
             return None
-        build, included = upload
-        build_attributes = build["attributes"]
-        require(build_attributes.get("buildAudienceType") == "APP_STORE_ELIGIBLE", "Archive is internal-only; use App Store Connect distribution preparation.")
-        require(build_attributes.get("expired") is False, "App Store build has expired.")
-        if build_attributes.get("processingState") == "PROCESSING":
-            print(f"Waiting for build {expected} to finish processing.")
-            return None
-        require(build_attributes.get("processingState") == "VALID", "App Store processing failed; inspect this build in App Store Connect.")
-        require(isinstance(build_attributes.get("usesNonExemptEncryption"), bool), "Export compliance is unanswered; resolve it in App Store Connect.")
-        if build_attributes["usesNonExemptEncryption"]:
-            declaration = relationship(build, "appEncryptionDeclaration")
-            approval = included.get(("appEncryptionDeclarations", declaration["id"]), {}) if declaration else {}
-            require(approval.get("appEncryptionDeclarationState") == "APPROVED", "Non-exempt encryption requires an approved export declaration in App Store Connect.")
         if draft:
             require(relationship(draft, "build") == {"type": "builds", "id": build["id"]}, "Existing draft does not belong to this automation's archive; resolve it manually.")
         return build, expected, archived

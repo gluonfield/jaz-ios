@@ -109,10 +109,10 @@ class AppleTransport:
                 number = int(query["filter[version]"][0])
                 assert query["filter[preReleaseVersion.version]"] == [f"0.4.{number}"]
             return self.upload(number)
-        if path.startswith("/v1/ciBuildRuns/") and path.endswith("/builds"):
+        if path.startswith("/v1/ciBuildRuns/") and path.endswith("/relationships/builds"):
             if not self.cloud_lists_upload:
                 return {"data": []}
-            number = int(path.split("/")[-2].removeprefix("run-"))
+            number = int(path.split("/")[-3].removeprefix("run-"))
             return {"data": [app_store.resource("builds", f"build-{number}")]}
         raise AssertionError(f"Unexpected GET {path}")
 
@@ -259,6 +259,14 @@ class SubmissionTests(unittest.TestCase):
         self.transport.cloud_lists_upload = False
         self.transport.has_upload = False
         self.run_release()
+        self.assertEqual(self.transport.writes, [])
+
+    def test_build_lookup_cannot_replace_a_cloud_linked_upload(self):
+        response = self.transport.upload(23)
+        response["data"][0]["id"] = "unlinked-upload"
+        with patch.object(self.transport, "upload", return_value=response):
+            with self.assertRaisesRegex(app_store.ReleaseError, "different upload"):
+                self.run_release()
         self.assertEqual(self.transport.writes, [])
 
     def test_non_exempt_encryption_requires_actual_approved_declaration(self):
