@@ -137,8 +137,50 @@ final class APIClient {
         return URLSession(configuration: configuration, delegate: BackendRedirectDelegate.shared, delegateQueue: nil)
     }
 
+    enum ConditionalGetResult<Value> {
+        case notModified(etag: String?)
+        case modified(Value, etag: String?)
+    }
+
     func get<T: Decodable>(_ path: String, onResponse: ((HTTPURLResponse) -> Void)? = nil) async throws -> T {
         try await request(path, method: "GET", body: Optional<Data>.none, onResponse: onResponse)
+    }
+
+    /// Sends a conditional GET supporting `If-None-Match` and `304 Not Modified`
+    /// with zero JSON decoding when the server reports no changes.
+    func getConditional<T: Decodable>(
+        _ path: String,
+        ifNoneMatch: String? = nil
+    ) async throws -> ConditionalGetResult<T> {
+        var request = try makeRequest(path: path, method: "GET", body: nil)
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let tag = ifNoneMatch?.trimmed, !tag.isEmpty {
+            request.setValue(tag, forHTTPHeaderField: "If-None-Match")
+        }
+        let networkStart = Date()
+        let (data, response) = try await session.backendData(for: request)
+        let networkMS = apiElapsedMilliseconds(since: networkStart)
+        guard let http = response as? HTTPURLResponse else {
+            throw APIError.invalidResponse
+        }
+        let responseETag = http.value(forHTTPHeaderField: "ETag")?.trimmed.nilIfEmpty
+        if http.statusCode == 304 {
+            let loggedPath = Self.sanitizedLogPath(path)
+            apiPerformanceLog.info(
+                "api_request method=GET path=\(loggedPath, privacy: .private) status=304 bytes=0 network_ms=\(networkMS, privacy: .public) decode_ms=0"
+            )
+            return .notModified(etag: responseETag ?? ifNoneMatch)
+        }
+        let decoded: T = try await decodeResponse(
+            T.self,
+            data: data,
+            response: response,
+            method: "GET",
+            path: path,
+            networkMS: networkMS,
+            onResponse: nil
+        )
+        return .modified(decoded, etag: responseETag)
     }
 
     /// Fast-fail GET on the isolated voice control session with one automatic

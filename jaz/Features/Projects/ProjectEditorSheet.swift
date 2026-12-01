@@ -5,6 +5,7 @@ struct ProjectEditorSheet: View {
     @Environment(ConnectionStore.self) private var connection
     @Environment(ProjectStore.self) private var projectStore
     @Environment(SessionStore.self) private var sessionStore
+    @Environment(BotStore.self) private var botStore
     @Environment(ToastStore.self) private var toastStore
     @Environment(\.dismiss) private var dismiss
 
@@ -16,6 +17,8 @@ struct ProjectEditorSheet: View {
     @State private var description = ""
     @State private var starred = false
     @State private var archived = false
+    @State private var paused = false
+    @State private var coordinatorBotID = ""
     @State private var defaultModel = ""
     @State private var visibility: ProjectVisibility = .private
     @State private var selectedMemberIDs: Set<String> = []
@@ -40,6 +43,22 @@ struct ProjectEditorSheet: View {
     private var navigationTitle: String {
         guard let resolvedProject else { return "New Project" }
         return canEdit ? "Edit Project" : resolvedProject.name
+    }
+
+    private var availableCoordinatorBots: [Bot] {
+        botStore.bots.filter { !$0.isGroup }
+    }
+
+    private var coordinatorBotLabel: String {
+        let trimmed = coordinatorBotID.trimmed
+        guard !trimmed.isEmpty else { return "None" }
+        if let bot = availableCoordinatorBots.first(where: { $0.id == trimmed }) {
+            return bot.name
+        }
+        if let project, let overview = projectStore.overview(for: project.id), overview.coordinator?.botID == trimmed {
+            return overview.coordinator?.name ?? trimmed
+        }
+        return trimmed
     }
 
     private var availableDefaultModels: [(value: String, label: String)] {
@@ -119,23 +138,38 @@ struct ProjectEditorSheet: View {
                                 Text(option.label).tag(option.value)
                             }
                         }
+                        Picker("Coordinator bot", selection: $coordinatorBotID) {
+                            Text("None").tag("")
+                            ForEach(availableCoordinatorBots, id: \.id) { bot in
+                                Text(bot.name).tag(bot.id)
+                            }
+                        }
                     } else {
                         LabeledContent(
                             "Default model",
                             value: availableDefaultModels.first { $0.value == defaultModel }?.label
                                 ?? (defaultModel.trimmed.isEmpty ? "None" : defaultModel)
                         )
+                        LabeledContent(
+                            "Coordinator bot",
+                            value: coordinatorBotLabel
+                        )
                     }
                 } header: {
                     Text("Defaults")
                 } footer: {
-                    Text("Preselected when starting a new chat in this project.")
+                    Text("Default model is preselected for new chats. The coordinator bot orchestrates project tasks and updates the status canvas.")
                 }
 
                 if resolvedProject != nil && canEdit {
                     Section("Organization") {
                         Toggle("Starred", isOn: $starred)
+                        Toggle("Paused", isOn: $paused)
                         Toggle("Archived", isOn: $archived)
+                    }
+                } else if resolvedProject != nil && paused {
+                    Section("Organization") {
+                        LabeledContent("Status", value: "Paused")
                     }
                 }
 
@@ -309,6 +343,9 @@ struct ProjectEditorSheet: View {
         if sessionStore.agentSettings == nil {
             await sessionStore.loadMetadata()
         }
+        if botStore.bots.isEmpty {
+            await botStore.refresh()
+        }
         if let project {
             if let fresh = await projectStore.loadProject(id: project.id) {
                 mergeFresh(fresh)
@@ -329,6 +366,8 @@ struct ProjectEditorSheet: View {
         description = record.description
         starred = record.starred
         archived = record.archived
+        paused = record.paused
+        coordinatorBotID = record.coordinatorBotID ?? ""
         defaultModel = record.defaultModel
         visibility = record.visibilityKind
         selectedMemberIDs = Self.memberIDs(from: record)
@@ -349,6 +388,12 @@ struct ProjectEditorSheet: View {
         }
         if archived == (baseline?.archived ?? false) {
             archived = fresh.archived
+        }
+        if paused == (baseline?.paused ?? false) {
+            paused = fresh.paused
+        }
+        if coordinatorBotID == (baseline?.coordinatorBotID ?? "") {
+            coordinatorBotID = fresh.coordinatorBotID ?? ""
         }
         if defaultModel == (baseline?.defaultModel ?? "") {
             defaultModel = fresh.defaultModel
@@ -386,6 +431,8 @@ struct ProjectEditorSheet: View {
                     description: description.trimmed,
                     starred: starred,
                     archived: archived,
+                    paused: paused,
+                    coordinatorBotID: coordinatorBotID.trimmed,
                     defaultModel: defaultModel.trimmed,
                     visibility: connection.isCloud ? visibility.rawValue : nil,
                     memberUserIDs: connection.isCloud
@@ -393,11 +440,15 @@ struct ProjectEditorSheet: View {
                         : nil
                 )
                 saved = try await projectStore.updateProject(id: existing.id, patch: patch)
+                if !projectStore.isOverviewUnsupported(for: existing.id) {
+                    _ = await projectStore.loadOverview(projectID: existing.id)
+                }
                 toastStore.show("Updated \(saved.name)")
             } else {
                 let request = ProjectCreateRequest(
                     name: trimmedName,
                     description: description.trimmed,
+                    coordinatorBotID: coordinatorBotID.trimmed.nilIfEmpty,
                     defaultModel: defaultModel.trimmed.nilIfEmpty,
                     visibility: connection.isCloud ? visibility.rawValue : nil,
                     memberUserIDs: connection.isCloud && visibility == .selected

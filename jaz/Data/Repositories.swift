@@ -20,6 +20,13 @@ protocol SessionRepository: AnyObject {
     func session(id: String) async throws -> JazSession
     func sessionMessages(id: String) async throws -> SessionMessagesPayload
     func sessionMessages(id: String, before cursor: TranscriptHistoryCursor) async throws -> SessionMessagesPayload
+    func sessionMessagesConditional(id: String, ifNoneMatch: String?) async throws -> APIClient.ConditionalGetResult<SessionMessagesPayload>
+    func sessionMessagesDelta(
+        id: String,
+        afterSeq: Int,
+        historyRevision: Int,
+        ifNoneMatch: String?
+    ) async throws -> SessionMessagesDeltaResult
     func uploadAttachment(
         sessionID: String, attachment: AttachmentUpload, progress: @escaping UploadProgress
     ) async throws -> Attachment
@@ -81,7 +88,31 @@ protocol SessionRepository: AnyObject {
 
 typealias SessionCreation = @MainActor () async throws -> JazSession
 
+enum SessionMessagesDeltaResult: Sendable {
+    case notModified(etag: String?)
+    case delta(SessionMessagesPayload)
+    case full(SessionMessagesPayload)
+    case conflict
+}
+
 extension SessionRepository {
+    func sessionMessagesConditional(
+        id: String,
+        ifNoneMatch: String?
+    ) async throws -> APIClient.ConditionalGetResult<SessionMessagesPayload> {
+        let payload = try await sessionMessages(id: id)
+        return .modified(payload, etag: payload.etag)
+    }
+
+    func sessionMessagesDelta(
+        id: String,
+        afterSeq: Int,
+        historyRevision: Int,
+        ifNoneMatch: String?
+    ) async throws -> SessionMessagesDeltaResult {
+        .full(try await sessionMessages(id: id))
+    }
+
     func createSession(_ request: CreateSessionRequest) async throws -> JazSession {
         try await prepareSessionCreation(request)()
     }
@@ -565,6 +596,8 @@ protocol ThreadCache {
     func setProjectDocument(_ document: ProjectDocument, projectID: String, kind: ProjectDocumentKind)
     func projectFiles(projectID: String, dirPath: String) -> [ProjectFileEntry]?
     func setProjectFiles(_ entries: [ProjectFileEntry], projectID: String, dirPath: String)
+    func projectOverview(for projectID: String) -> ProjectOverview?
+    func setProjectOverview(_ overview: ProjectOverview, for projectID: String)
     func removeProject(id: String)
     func setDetail(_ detail: ThreadDetail, for sessionID: String, coalesced: Bool)
     func persistStreamingEvents(_ liveEvents: [SessionEvent], cursor: Int?, onto base: ThreadDetail, for sessionID: String)
@@ -587,6 +620,8 @@ extension ThreadCache {
     func setProjectDocument(_ document: ProjectDocument, projectID: String, kind: ProjectDocumentKind) {}
     func projectFiles(projectID: String, dirPath: String) -> [ProjectFileEntry]? { nil }
     func setProjectFiles(_ entries: [ProjectFileEntry], projectID: String, dirPath: String) {}
+    func projectOverview(for projectID: String) -> ProjectOverview? { nil }
+    func setProjectOverview(_ overview: ProjectOverview, for projectID: String) {}
     func removeProject(id: String) {}
     func setDetail(_ detail: ThreadDetail, for sessionID: String, coalesced: Bool) {
         setDetail(detail, for: sessionID)
@@ -710,6 +745,8 @@ nonisolated struct ThreadDetail: Codable, Hashable, Sendable {
     var serverHead: Int?
     var replayCursor: Int?
     var latestPageEventBoundary: Int
+    var etag: String?
+    var etagAfterSeq: Int?
 
     private enum CodingKeys: String, CodingKey {
         case session
@@ -733,6 +770,8 @@ nonisolated struct ThreadDetail: Codable, Hashable, Sendable {
         case serverHead
         case replayCursor
         case latestPageEventBoundary
+        case etag
+        case etagAfterSeq
     }
 
     init(from decoder: Decoder) throws {
@@ -758,6 +797,8 @@ nonisolated struct ThreadDetail: Codable, Hashable, Sendable {
         serverHead = try container.decodeIfPresent(Int.self, forKey: .serverHead)
         replayCursor = try container.decodeIfPresent(Int.self, forKey: .replayCursor)
         latestPageEventBoundary = try container.decode(Int.self, forKey: .latestPageEventBoundary)
+        etag = try container.decodeIfPresent(String.self, forKey: .etag)
+        etagAfterSeq = try container.decodeIfPresent(Int.self, forKey: .etagAfterSeq)
         sessionUpdated = ParsedTimestamp(raw: session.updatedAt)
         latestActivity = Self.latestActivity(events: events, activity: activity)
         latestUserMessage = Self.latestUserMessage(messages: messages)
@@ -799,6 +840,8 @@ nonisolated struct ThreadDetail: Codable, Hashable, Sendable {
         serverHead = payload.serverHead
         replayCursor = payload.replayCursor ?? payload.lastSeq
         latestPageEventBoundary = payload.oldestSeq ?? payload.beforeEventSeq ?? 0
+        etag = payload.etag
+        etagAfterSeq = nil
     }
 
     var ownACPSnapshot: ACPJobSnapshot? {
@@ -856,7 +899,7 @@ nonisolated struct ThreadDetail: Codable, Hashable, Sendable {
         return latest
     }
 
-    private static func latestUserMessage(messages: [ChatMessage]) -> ParsedTimestamp? {
+    static func latestUserMessage(messages: [ChatMessage]) -> ParsedTimestamp? {
         var latest: ParsedTimestamp?
         for message in messages where message.role == "user" {
             latest = ParsedTimestamp.latest(latest, ParsedTimestamp(raw: message.createdAt))

@@ -45,6 +45,82 @@ extension ThreadDetail {
         historyRevision != nil && latestEventSeq != nil
     }
 
+    /// The monotonic sequence cursor used for `after_seq` delta sync against both Local and Cloud.
+    var deltaSyncCursor: Int? {
+        replayCursor ?? serverHead ?? latestEventSeq
+    }
+
+    /// True when this cached snapshot carries both a positive `history_revision`
+    /// and a sequence cursor suitable for `after_seq` incremental sync.
+    var canDeltaSync: Bool {
+        guard let revision = historyRevision, revision > 0 else {
+            return false
+        }
+        return deltaSyncCursor != nil
+    }
+
+    /// Merges a server `after_seq` delta payload onto this cached transcript while
+    /// preserving earlier messages, events, `hasEarlier`, and `historyCursor`.
+    mutating func applyDeltaPayload(_ payload: SessionMessagesPayload, requestedAfterSeq: Int) {
+        let priorQueue = session.queuedMessages
+        let priorSteer = session.pendingSteerMessage
+        session = payload.session
+        if session.queuedMessages == nil, payload.queue == nil {
+            session.queuedMessages = priorQueue
+        }
+        if session.pendingSteerMessage == nil {
+            session.pendingSteerMessage = priorSteer
+        }
+
+        let deltaMessages = payload.messages ?? []
+        if !deltaMessages.isEmpty {
+            messages = Self.mergeMessages(messages, deltaMessages)
+        }
+        let deltaEvents = payload.events ?? []
+        if !deltaEvents.isEmpty {
+            events = Self.mergeEventPages(events, deltaEvents)
+        }
+        if let incomingActivity = payload.activity, !incomingActivity.isEmpty {
+            activity = incomingActivity
+        }
+
+        if let nextState = payload.acpState { acpState = nextState }
+        if let nextOp = payload.acpActiveOperation { acpActiveOperation = nextOp }
+        if let nextAssistant = payload.acpAssistant { acpAssistant = nextAssistant }
+        if let nextThought = payload.acpThought { acpThought = nextThought }
+        if let nextModes = payload.acpModes { acpModes = nextModes }
+        if let nextPlan = payload.acpPlan { acpPlan = nextPlan }
+        if let nextToolCalls = payload.acpToolCalls { acpToolCalls = nextToolCalls }
+        if let nextPermissions = payload.acpPermissions { acpPermissions = nextPermissions }
+        acpError = payload.acpError
+        if let nextChildren = payload.acpChildren { acpChildren = nextChildren }
+
+        if let revision = payload.historyRevision {
+            historyRevision = revision
+        }
+        if let latest = payload.latestEventSeq {
+            latestEventSeq = max(latestEventSeq ?? 0, latest)
+        }
+        if let head = payload.serverHead {
+            serverHead = max(serverHead ?? 0, head)
+        }
+        if let cursor = payload.replayCursor ?? payload.lastSeq {
+            replayCursor = max(replayCursor ?? 0, cursor)
+        }
+        let advancedHead = deltaSyncCursor ?? requestedAfterSeq
+        if advancedHead == requestedAfterSeq, let nextTag = payload.etag {
+            etag = nextTag
+            etagAfterSeq = requestedAfterSeq
+        } else {
+            etag = nil
+            etagAfterSeq = nil
+        }
+
+        sessionUpdated = ParsedTimestamp(raw: session.updatedAt)
+        latestActivity = Self.latestActivity(events: events, activity: activity)
+        latestUserMessage = Self.latestUserMessage(messages: messages)
+    }
+
     /// True when the server's transcript history revision diverged from a cached
     /// snapshot (for example after compaction or repair), requiring a clean replace
     /// instead of merging stale cached history.
@@ -94,6 +170,10 @@ extension ThreadDetail {
                 replayCursor = maxSeq
                 changed = true
             }
+        }
+        if changed {
+            etag = nil
+            etagAfterSeq = nil
         }
         return changed
     }

@@ -25,6 +25,9 @@ struct SessionMessagesPayload: Codable, Sendable {
     var serverHead: Int?
     var replayCursor: Int?
     var lastSeq: Int?
+    var queue: [CloudThreadQueue.Item]? = nil
+    /// Non-wire response ETag attached by `APIClient.getConditional`.
+    var etag: String? = nil
 
     nonisolated var checkpoint: Int? { replayCursor ?? lastSeq ?? latestEventSeq }
 
@@ -53,6 +56,7 @@ struct SessionMessagesPayload: Codable, Sendable {
         case serverHead = "server_head"
         case replayCursor = "replay_cursor"
         case lastSeq = "last_seq"
+        case queue
     }
 }
 

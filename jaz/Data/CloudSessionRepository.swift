@@ -203,21 +203,15 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
     }
 
     func sessionMessages(id: String) async throws -> SessionMessagesPayload {
-        var payload: SessionMessagesPayload
-        do {
-            let path = capabilities?.pagination == true ? historyPath(id: id) : Self.threadPath(id, "messages")
-            payload = try await client.get(path)
-            payload = CloudEventMapper.normalizeMessagesPayload(payload)
-        } catch let error as APIError where capabilities?.pagination != true && Self.isMissingRoute(error) {
-            payload = try await legacySessionMessages(id: id)
+        switch try await sessionMessagesConditional(id: id, ifNoneMatch: nil) {
+        case let .modified(payload, _):
+            return payload
+        case .notModified:
+            throw APIError.invalidResponse
         }
-        recordPayloadState(payload, threadID: id)
-        // The queue must include mutations already covered by the history cursor.
-        show(try await loadQueue(id: id), in: &payload.session)
-        return payload
     }
 
-    private func historyPath(id: String, beforeSeq: Int? = nil) -> String {
+    func historyPath(id: String, beforeSeq: Int? = nil) -> String {
         var query = [URLQueryItem(name: "limit", value: "200")]
         if let beforeSeq {
             query.append(URLQueryItem(name: "before_seq", value: String(beforeSeq)))
@@ -225,7 +219,7 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         return Self.queryPath(Self.threadPath(id, "messages"), queryItems: query)
     }
 
-    private func legacySessionMessages(id: String) async throws -> SessionMessagesPayload {
+    func legacySessionMessages(id: String) async throws -> SessionMessagesPayload {
         let threadPath = Self.pathComponentPath(["v1", "threads", id])
         let detail: CloudThreadDetailResponse = try await client.get(threadPath)
         let events: [CloudSessionEvent]
@@ -293,7 +287,7 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         setStatus("interrupted", for: id)
     }
 
-    private func loadQueue(id: String) async throws -> [QueuedMessage]? {
+    func loadQueue(id: String) async throws -> [QueuedMessage]? {
         guard capabilities?.queueMutations == true else { return nil }
         let response: CloudThreadQueue = try await client.get(Self.threadPath(id, "queue"))
         return response.prompts
@@ -301,7 +295,7 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
 
     /// Gives `session` the queue as Local shows it, with any steer still
     /// waiting for the running turn.
-    private func show(_ queue: [QueuedMessage]?, in session: inout JazSession) {
+    func show(_ queue: [QueuedMessage]?, in session: inout JazSession) {
         guard let queue else {
             session.queuedMessages = nil
             return
@@ -567,7 +561,7 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         isMissingRoute(error)
     }
 
-    private static func isMissingRoute(_ error: APIError) -> Bool {
+    static func isMissingRoute(_ error: APIError) -> Bool {
         guard case let .http(status, _) = error else { return false }
         return [404, 405, 501].contains(status)
     }
@@ -939,7 +933,7 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         pathComponentPath(["v1", "threads", id] + suffix)
     }
 
-    private func recordPayloadState(_ payload: SessionMessagesPayload, threadID: String) {
+    func recordPayloadState(_ payload: SessionMessagesPayload, threadID: String) {
         let resolvedRunID = payload.session.runID?.trimmed.nilIfEmpty
         state.withLock { state in
             state.statusByThread[threadID] = CloudEventMapper.normalizeThreadStatus(payload.session.status)

@@ -67,6 +67,7 @@ final class AppServices {
         }
         navigation.onWillOpenProject = { [weak projects] id in
             projects?.hydrateProject(id: id)
+            projects?.hydrateOverview(projectID: id)
         }
         connection.onScopeChange = { [weak sessions, weak bots, weak projects] in
             sessions?.reloadForActiveScope()

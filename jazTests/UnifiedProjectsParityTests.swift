@@ -467,7 +467,7 @@ final class UnifiedProjectsParityTests: XCTestCase {
 
         var activeScope: String? = localScope
         let cache = SQLiteThreadCache(fileURL: dbURL, scope: { activeScope }, coalesceInterval: 0)
-        XCTAssertEqual(cache.database.stats().schemaVersion, 2)
+        XCTAssertEqual(cache.database.stats().schemaVersion, LocalCacheDatabase.currentSchemaVersion)
         XCTAssertEqual(cache.database.stats().journalMode.lowercased(), "wal")
 
         let localProject = JazProject(id: "shared_id", name: "Local Project", description: "On Mac", starred: true, role: .admin)

@@ -1,10 +1,12 @@
 import SwiftUI
 
 /// Native SwiftUI Project detail screen shared by Local and Cloud.
-/// Presents Chats, Files, Instructions, and Memory with star/archive/edit controls
-/// and strict read-only state for Cloud viewers.
+/// Presents Overview (with Live Status Canvas, nested tasks, Coordinator, routines,
+/// and artifacts), Chats, Files, Instructions, and Memory with star/archive/pause/edit
+/// controls, graceful older-server fallback, and strict read-only state for Cloud viewers.
 struct ProjectDetailView: View {
     enum Tab: String, CaseIterable, Identifiable {
+        case overview = "Overview"
         case chats = "Chats"
         case files = "Files"
         case instructions = "Instructions"
@@ -21,10 +23,18 @@ struct ProjectDetailView: View {
 
     let projectID: String
 
-    @State private var selectedTab: Tab = .chats
+    @State private var selectedTab: Tab = .overview
     @State private var showEditor = false
     @State private var showAddChatSheet = false
     @State private var busyAction = false
+
+    private var overviewSupported: Bool {
+        !projectStore.isOverviewUnsupported(for: projectID)
+    }
+
+    private var availableTabs: [Tab] {
+        overviewSupported ? Tab.allCases : Tab.allCases.filter { $0 != .overview }
+    }
 
     private var project: JazProject? {
         projectStore.project(for: projectID)
@@ -94,7 +104,24 @@ struct ProjectDetailView: View {
             }
         }
         .task(id: projectID) {
-            _ = await projectStore.loadProject(id: projectID)
+            if !overviewSupported && selectedTab == .overview {
+                selectedTab = .chats
+            }
+            async let detailTask: JazProject? = projectStore.loadProject(id: projectID)
+            async let overviewTask: ProjectOverview? = projectStore.loadOverview(projectID: projectID)
+            _ = await (detailTask, overviewTask)
+            if !overviewSupported {
+                if selectedTab == .overview {
+                    selectedTab = .chats
+                }
+                return
+            }
+            await projectStore.observeOverview(projectID: projectID)
+        }
+        .onChange(of: overviewSupported) { _, supported in
+            if !supported && selectedTab == .overview {
+                selectedTab = .chats
+            }
         }
         .sheet(isPresented: $showEditor) {
             if let project {
@@ -156,6 +183,8 @@ struct ProjectDetailView: View {
 
                 if project.archived {
                     archivedBanner(project)
+                } else if project.paused {
+                    pausedBanner(project)
                 } else if isViewer {
                     ReadOnlyWorkspaceDock(
                         detail: "View-only access — viewers can read chats, files, instructions, and memory, but cannot make changes."
@@ -163,13 +192,24 @@ struct ProjectDetailView: View {
                 }
 
                 Picker("Project section", selection: $selectedTab) {
-                    ForEach(Tab.allCases) { tab in
+                    ForEach(availableTabs) { tab in
                         Text(tab.rawValue).tag(tab)
                     }
                 }
                 .pickerStyle(.segmented)
 
                 switch selectedTab {
+                case .overview:
+                    ProjectOverviewSection(
+                        project: project,
+                        overview: projectStore.overview(for: projectID),
+                        isLoading: projectStore.loadingOverviews.contains(projectID),
+                        isLive: projectStore.isOverviewLiveConnected(for: projectID),
+                        errorMessage: projectStore.overviewErrors[projectID],
+                        onRetry: {
+                            Task { _ = await projectStore.loadOverview(projectID: projectID) }
+                        }
+                    )
                 case .chats:
                     chatsTab(project)
                 case .files:
@@ -189,6 +229,8 @@ struct ProjectDetailView: View {
             async let sessions: Void = sessionStore.refreshSessions()
             _ = await (detail, sessions)
             switch selectedTab {
+            case .overview:
+                _ = await projectStore.loadOverview(projectID: projectID)
             case .chats:
                 break
             case .files:
@@ -213,6 +255,9 @@ struct ProjectDetailView: View {
                 if connection.isCloud {
                     badge(icon: project.visibilityKind.systemImage, text: project.visibilityKind.label)
                 }
+                if project.paused {
+                    badge(icon: "pause.circle", text: "Paused")
+                }
                 if project.isViewer {
                     badge(icon: "eye", text: "View only")
                 }
@@ -235,6 +280,29 @@ struct ProjectDetailView: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 5)
         .background(Capsule().fill(JazTheme.surface))
+    }
+
+    private func pausedBanner(_ project: JazProject) -> some View {
+        HStack(spacing: 12) {
+            Label("This project is paused.", systemImage: "pause.circle")
+                .font(JazFont.ui(13, weight: .medium))
+                .foregroundStyle(JazTheme.ink2)
+            Spacer(minLength: 8)
+            if canManage {
+                Button("Resume") {
+                    Task { await resumeProject(project) }
+                }
+                .font(JazFont.ui(13, weight: .semibold))
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(busyAction)
+            }
+        }
+        .padding(12)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(JazTheme.surface)
+        )
     }
 
     private func archivedBanner(_ project: JazProject) -> some View {
@@ -337,6 +405,17 @@ struct ProjectDetailView: View {
         do {
             let updated = try await projectStore.toggleStar(id: project.id)
             toastStore.show(updated.starred ? "Starred \(updated.name)" : "Unstarred \(updated.name)")
+        } catch {
+            toastStore.show(error.localizedDescription, style: .danger)
+        }
+    }
+
+    private func resumeProject(_ project: JazProject) async {
+        busyAction = true
+        defer { busyAction = false }
+        do {
+            let updated = try await projectStore.setPaused(id: project.id, paused: false)
+            toastStore.show("Resumed \(updated.name)")
         } catch {
             toastStore.show(error.localizedDescription, style: .danger)
         }

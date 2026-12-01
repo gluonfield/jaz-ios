@@ -135,6 +135,8 @@ nonisolated struct JazProject: Codable, Identifiable, Hashable, Sendable {
     var description: String
     var starred: Bool
     var archived: Bool
+    var paused: Bool
+    var coordinatorBotID: String?
     var defaultModel: String
     var visibility: String
     var createdBy: String?
@@ -157,6 +159,8 @@ nonisolated struct JazProject: Codable, Identifiable, Hashable, Sendable {
         case description
         case starred
         case archived
+        case paused
+        case coordinatorBotID = "coordinator_bot_id"
         case defaultModel = "default_model"
         case visibility
         case createdBy = "created_by"
@@ -180,6 +184,8 @@ nonisolated struct JazProject: Codable, Identifiable, Hashable, Sendable {
         description: String = "",
         starred: Bool = false,
         archived: Bool = false,
+        paused: Bool = false,
+        coordinatorBotID: String? = nil,
         defaultModel: String = "",
         visibility: String = "team",
         createdBy: String? = nil,
@@ -201,6 +207,8 @@ nonisolated struct JazProject: Codable, Identifiable, Hashable, Sendable {
         self.description = description
         self.starred = starred
         self.archived = archived
+        self.paused = paused
+        self.coordinatorBotID = coordinatorBotID
         self.defaultModel = defaultModel
         self.visibility = visibility
         self.createdBy = createdBy
@@ -225,6 +233,9 @@ nonisolated struct JazProject: Codable, Identifiable, Hashable, Sendable {
         description = try container.decodeIfPresent(String.self, forKey: .description) ?? ""
         starred = try container.decodeIfPresent(Bool.self, forKey: .starred) ?? false
         archived = try container.decodeIfPresent(Bool.self, forKey: .archived) ?? false
+        paused = try container.decodeIfPresent(Bool.self, forKey: .paused) ?? false
+        let rawCoordinator = try container.decodeIfPresent(String.self, forKey: .coordinatorBotID)
+        coordinatorBotID = rawCoordinator?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? rawCoordinator : nil
         defaultModel = try container.decodeIfPresent(String.self, forKey: .defaultModel) ?? ""
         visibility = try container.decodeIfPresent(String.self, forKey: .visibility) ?? "team"
         createdBy = try container.decodeIfPresent(String.self, forKey: .createdBy)
@@ -338,6 +349,8 @@ nonisolated struct ProjectCreateRequest: Encodable, Sendable {
     var description: String?
     var starred: Bool?
     var archived: Bool?
+    var paused: Bool?
+    var coordinatorBotID: String?
     var defaultModel: String?
     var visibility: String?
     var memberUserIDs: [String]?
@@ -348,6 +361,8 @@ nonisolated struct ProjectCreateRequest: Encodable, Sendable {
         case description
         case starred
         case archived
+        case paused
+        case coordinatorBotID = "coordinator_bot_id"
         case defaultModel = "default_model"
         case visibility
         case memberUserIDs = "member_user_ids"
@@ -360,6 +375,8 @@ nonisolated struct ProjectPatchRequest: Encodable, Sendable {
     var description: String?
     var starred: Bool?
     var archived: Bool?
+    var paused: Bool?
+    var coordinatorBotID: String?
     var defaultModel: String?
     var visibility: String?
     var memberUserIDs: [String]?
@@ -370,6 +387,8 @@ nonisolated struct ProjectPatchRequest: Encodable, Sendable {
         case description
         case starred
         case archived
+        case paused
+        case coordinatorBotID = "coordinator_bot_id"
         case defaultModel = "default_model"
         case visibility
         case memberUserIDs = "member_user_ids"

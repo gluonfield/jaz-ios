@@ -13,7 +13,7 @@ private let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self
 /// - Reads use a separate `readerDB` connection in WAL `query_only` mode guarded
 ///   by an unfair lock, so point reads never wait on background streaming writes.
 nonisolated final class LocalCacheDatabase: @unchecked Sendable {
-    static let currentSchemaVersion: Int32 = 2
+    static let currentSchemaVersion: Int32 = 3
 
     struct Limits: Equatable, Sendable {
         var maxThreadsPerScope: Int
@@ -69,6 +69,7 @@ nonisolated final class LocalCacheDatabase: @unchecked Sendable {
         "project_details",
         "project_documents",
         "project_files",
+        "project_overviews",
     ]
 
     init(fileURL: URL, limits: Limits = .default) {
@@ -386,6 +387,22 @@ nonisolated final class LocalCacheDatabase: @unchecked Sendable {
                 PRAGMA user_version = 2;
                 """
                 guard Self.exec(db, sql: v2SQL) else {
+                    return false
+                }
+            }
+            if version < 3 {
+                let v3SQL = """
+                CREATE TABLE IF NOT EXISTS project_overviews (
+                    scope_key TEXT NOT NULL,
+                    project_id TEXT NOT NULL,
+                    payload BLOB NOT NULL,
+                    payload_bytes INTEGER NOT NULL,
+                    updated_at REAL NOT NULL,
+                    PRIMARY KEY (scope_key, project_id)
+                );
+                PRAGMA user_version = 3;
+                """
+                guard Self.exec(db, sql: v3SQL) else {
                     return false
                 }
             }

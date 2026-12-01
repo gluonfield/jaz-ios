@@ -16,8 +16,8 @@ final class ProjectStore {
         let dirPath: String
     }
 
-    private let connection: ConnectionStore
-    private let cache: any ThreadCache
+    let connection: ConnectionStore
+    let cache: any ThreadCache
 
     @ObservationIgnored var onProjectDeleted: ((String) -> Void)?
 
@@ -33,19 +33,24 @@ final class ProjectStore {
     private(set) var detailsByID: [String: JazProject] = [:]
     private(set) var documentsByKey: [DocumentKey: ProjectDocument] = [:]
     private(set) var filesByKey: [FilesKey: [ProjectFileEntry]] = [:]
+    var overviewsByID: [String: ProjectOverview] = [:]
     private(set) var loadingDetails: Set<String> = []
     private(set) var loadingDocuments: Set<DocumentKey> = []
     private(set) var loadingFiles: Set<FilesKey> = []
+    var loadingOverviews: Set<String> = []
+    var overviewUnsupportedProjectIDs: Set<String> = []
+    var overviewSSEConnectedProjectIDs: Set<String> = []
     var detailErrors: [String: String] = [:]
     var documentErrors: [DocumentKey: String] = [:]
     var fileErrors: [FilesKey: String] = [:]
+    var overviewErrors: [String: String] = [:]
 
     private(set) var orgMembers: [CloudOrgMember] = []
     private(set) var isLoadingOrgMembers = false
 
     private var refreshInFlight = false
     private var archivedRefreshInFlight = false
-    private var mutationEpoch = 0
+    var mutationEpoch = 0
 
     init(connection: ConnectionStore, cache: any ThreadCache) {
         self.connection = connection
@@ -81,12 +86,17 @@ final class ProjectStore {
         detailsByID = [:]
         documentsByKey = [:]
         filesByKey = [:]
+        overviewsByID = [:]
         loadingDetails = []
         loadingDocuments = []
         loadingFiles = []
+        loadingOverviews = []
+        overviewUnsupportedProjectIDs = []
+        overviewSSEConnectedProjectIDs = []
         detailErrors = [:]
         documentErrors = [:]
         fileErrors = [:]
+        overviewErrors = [:]
         orgMembers = []
         isLoadingOrgMembers = false
     }
@@ -337,6 +347,10 @@ final class ProjectStore {
         projects.removeAll { $0.id == id }
         archivedProjects.removeAll { $0.id == id }
         detailsByID.removeValue(forKey: id)
+        overviewsByID.removeValue(forKey: id)
+        overviewErrors.removeValue(forKey: id)
+        overviewUnsupportedProjectIDs.remove(id)
+        overviewSSEConnectedProjectIDs.remove(id)
         for key in Array(documentsByKey.keys) where key.projectID == id {
             documentsByKey.removeValue(forKey: key)
         }
@@ -553,9 +567,14 @@ final class ProjectStore {
         return parts.dropLast().joined(separator: "/")
     }
 
-    private func applyProjectRecord(_ project: JazProject) {
+    func applyProjectRecord(_ project: JazProject) {
         detailsByID[project.id] = project
         cache.setProjectDetail(project)
+        if var overview = overviewsByID[project.id], overview.project != project {
+            overview.project = project
+            overviewsByID[project.id] = overview
+            cache.setProjectOverview(overview, for: project.id)
+        }
         if project.archived {
             projects.removeAll { $0.id == project.id }
             upsert(project, in: &archivedProjects)

@@ -131,7 +131,7 @@ struct ProjectsAPI {
 
     // MARK: - Path Builders
 
-    private static func spacePath(_ id: String, _ rest: String...) -> String {
+    static func spacePath(_ id: String, _ rest: String...) -> String {
         RemoteSessionRepository.pathComponentPath(["v1", "spaces", id] + rest)
     }
 

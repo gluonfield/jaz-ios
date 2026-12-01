@@ -253,10 +253,10 @@ nonisolated struct CloudCreateTurnResponse: Decodable, Equatable, Sendable {
     var queued: Bool?
 }
 
-nonisolated struct CloudThreadQueue: Decodable, Sendable {
+nonisolated struct CloudThreadQueue: Codable, Sendable {
     var queue: [Item]
 
-    struct Item: Decodable, Sendable {
+    struct Item: Codable, Hashable, Sendable {
         var id: String
         var message: Message
         var clientRequestID: String?
@@ -266,7 +266,7 @@ nonisolated struct CloudThreadQueue: Decodable, Sendable {
             case clientRequestID = "client_request_id"
         }
 
-        struct Message: Decodable, Sendable {
+        struct Message: Codable, Hashable, Sendable {
             var text: String?
             var attachments: [Attachment]?
             var contexts: [JSONValue]?

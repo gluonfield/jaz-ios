@@ -160,43 +160,118 @@ extension SessionStore {
         }
         let load = threadLoads.begin(id)
         let reactionRevision = messageReactions.revision
+        let cachedBeforeFetch = details[id]
         do {
             let fetchStart = Date()
-            let payload = try await repository.sessionMessages(id: id)
-            let fetchMS = elapsedMilliseconds(since: fetchStart)
-            let detailStart = Date()
-            var detail = await Task.detached(priority: .userInitiated) {
-                ThreadDetail(payload: payload)
-            }.value
-            guard !Task.isCancelled, connection.repository === repository else {
-                return false
-            }
-            // A later load already answered: the thread shows newer messages.
-            guard threadLoads.isNewest(load, of: id) else {
-                return true
-            }
-            var revisionResync = false
-            if let previous = details[id] {
-                if detail.hasRevisionMismatch(with: previous) {
-                    revisionResync = true
-                } else {
-                    detail.preserveHistory(from: previous)
+            if !force,
+               let cached = cachedBeforeFetch,
+               cached.canDeltaSync,
+               let cursor = cached.deltaSyncCursor,
+               let revision = cached.historyRevision {
+                let deltaTag = cached.etagAfterSeq == cursor ? cached.etag : nil
+                let outcome = try await repository.sessionMessagesDelta(
+                    id: id,
+                    afterSeq: cursor,
+                    historyRevision: revision,
+                    ifNoneMatch: deltaTag
+                )
+                guard !Task.isCancelled, connection.repository === repository else {
+                    return false
+                }
+                let fetchMS = elapsedMilliseconds(since: fetchStart)
+                switch outcome {
+                case let .notModified(newTag):
+                    guard threadLoads.isNewest(load, of: id) else {
+                        return true
+                    }
+                    if let newTag, var current = details[id], current.etag != newTag || current.etagAfterSeq != cursor {
+                        current.etag = newTag
+                        current.etagAfterSeq = cursor
+                        setDetail(current, for: id, coalesced: true)
+                    }
+                    detailErrors[id] = nil
+                    cacheSyncLog.info(
+                        "thread_delta_304 id=\(id, privacy: .public) after_seq=\(cursor, privacy: .public) fetch_ms=\(fetchMS, privacy: .public)"
+                    )
+                    return true
+                case let .delta(payload):
+                    guard threadLoads.isNewest(load, of: id) else {
+                        return true
+                    }
+                    var merged = details[id] ?? cached
+                    merged.applyDeltaPayload(payload, requestedAfterSeq: cursor)
+                    merged.session = keepingNewerQueue(merged.session)
+                    if !(payload.messages ?? []).isEmpty || !(payload.events ?? []).isEmpty {
+                        messageReactions.acceptSnapshot(payload, through: reactionRevision)
+                        for event in payload.events ?? [] where event.messageID != nil && event.reactions != nil {
+                            messageReactions.apply(event, threadID: id)
+                        }
+                    }
+                    setDetail(merged, for: id, coalesced: false)
+                    detailErrors[id] = nil
+                    upsertSession(merged.session)
+                    cacheSyncLog.info(
+                        "thread_delta_applied id=\(id, privacy: .public) after_seq=\(cursor, privacy: .public) fetch_ms=\(fetchMS, privacy: .public) delta_messages=\((payload.messages ?? []).count, privacy: .public) delta_events=\((payload.events ?? []).count, privacy: .public)"
+                    )
+                    return true
+                case let .full(payload):
+                    return await applyFullLoadedPayload(
+                        payload,
+                        id: id,
+                        load: load,
+                        repository: repository,
+                        reactionRevision: reactionRevision,
+                        cacheHit: cacheHit,
+                        fetchMS: fetchMS,
+                        overallStart: overallStart
+                    )
+                case .conflict:
+                    cacheSyncLog.info(
+                        "thread_delta_conflict_resync id=\(id, privacy: .public) after_seq=\(cursor, privacy: .public) revision=\(revision, privacy: .public)"
+                    )
+                    let fullPayload = try await repository.sessionMessages(id: id)
+                    let totalFetchMS = elapsedMilliseconds(since: fetchStart)
+                    return await applyFullLoadedPayload(
+                        fullPayload,
+                        id: id,
+                        load: load,
+                        repository: repository,
+                        reactionRevision: reactionRevision,
+                        cacheHit: cacheHit,
+                        fetchMS: totalFetchMS,
+                        overallStart: overallStart
+                    )
                 }
             }
-            // A load that started before a queue change can finish after it.
-            detail.session = keepingNewerQueue(detail.session)
-            let detailMS = elapsedMilliseconds(since: detailStart)
-            let applyStart = Date()
-            messageReactions.acceptSnapshot(payload, through: reactionRevision)
-            setDetail(detail, for: id, coalesced: false)
-            detailErrors[id] = nil
-            upsertSession(detail.session)
-            let applyMS = elapsedMilliseconds(since: applyStart)
-            let totalMS = elapsedMilliseconds(since: overallStart)
-            cacheSyncLog.info(
-                "thread_load id=\(id, privacy: .public) cache_hit=\(cacheHit, privacy: .public) revision_resync=\(revisionResync, privacy: .public) fetch_ms=\(fetchMS, privacy: .public) detail_ms=\(detailMS, privacy: .public) apply_ms=\(applyMS, privacy: .public) total_ms=\(totalMS, privacy: .public) messages=\(detail.messages.count, privacy: .public) events=\(detail.events.count, privacy: .public) activity=\(detail.activity.count, privacy: .public)"
-            )
-            return true
+
+            let fullTag = (cachedBeforeFetch?.etagAfterSeq == nil) ? cachedBeforeFetch?.etag : nil
+            let conditional = try await repository.sessionMessagesConditional(id: id, ifNoneMatch: fullTag)
+            let fetchMS = elapsedMilliseconds(since: fetchStart)
+            switch conditional {
+            case .notModified:
+                guard !Task.isCancelled, connection.repository === repository else {
+                    return false
+                }
+                guard threadLoads.isNewest(load, of: id) else {
+                    return true
+                }
+                detailErrors[id] = nil
+                cacheSyncLog.info(
+                    "thread_full_304 id=\(id, privacy: .public) fetch_ms=\(fetchMS, privacy: .public)"
+                )
+                return true
+            case let .modified(payload, _):
+                return await applyFullLoadedPayload(
+                    payload,
+                    id: id,
+                    load: load,
+                    repository: repository,
+                    reactionRevision: reactionRevision,
+                    cacheHit: cacheHit,
+                    fetchMS: fetchMS,
+                    overallStart: overallStart
+                )
+            }
         } catch {
             guard !Task.isCancelled, connection.repository === repository else {
                 return false
@@ -208,6 +283,51 @@ extension SessionStore {
             )
             return false
         }
+    }
+
+    private func applyFullLoadedPayload(
+        _ payload: SessionMessagesPayload,
+        id: String,
+        load: Int,
+        repository: any SessionRepository,
+        reactionRevision: Int,
+        cacheHit: Bool,
+        fetchMS: Int,
+        overallStart: Date
+    ) async -> Bool {
+        let detailStart = Date()
+        var detail = await Task.detached(priority: .userInitiated) {
+            ThreadDetail(payload: payload)
+        }.value
+        guard !Task.isCancelled, connection.repository === repository else {
+            return false
+        }
+        // A later load already answered: the thread shows newer messages.
+        guard threadLoads.isNewest(load, of: id) else {
+            return true
+        }
+        var revisionResync = false
+        if let previous = details[id] {
+            if detail.hasRevisionMismatch(with: previous) {
+                revisionResync = true
+            } else {
+                detail.preserveHistory(from: previous)
+            }
+        }
+        // A load that started before a queue change can finish after it.
+        detail.session = keepingNewerQueue(detail.session)
+        let detailMS = elapsedMilliseconds(since: detailStart)
+        let applyStart = Date()
+        messageReactions.acceptSnapshot(payload, through: reactionRevision)
+        setDetail(detail, for: id, coalesced: false)
+        detailErrors[id] = nil
+        upsertSession(detail.session)
+        let applyMS = elapsedMilliseconds(since: applyStart)
+        let totalMS = elapsedMilliseconds(since: overallStart)
+        cacheSyncLog.info(
+            "thread_load id=\(id, privacy: .public) cache_hit=\(cacheHit, privacy: .public) revision_resync=\(revisionResync, privacy: .public) fetch_ms=\(fetchMS, privacy: .public) detail_ms=\(detailMS, privacy: .public) apply_ms=\(applyMS, privacy: .public) total_ms=\(totalMS, privacy: .public) messages=\(detail.messages.count, privacy: .public) events=\(detail.events.count, privacy: .public) activity=\(detail.activity.count, privacy: .public)"
+        )
+        return true
     }
 
     func mergeLiveEvent(_ event: SessionEvent, for sessionID: String) {

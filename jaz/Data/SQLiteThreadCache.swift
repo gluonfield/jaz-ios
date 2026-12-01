@@ -394,6 +394,7 @@ final class SQLiteThreadCache: ThreadCache {
     private var projectDetailsByID: [String: JazProject] = [:]
     private var projectDocumentsByKey: [ProjectDocumentKey: ProjectDocument] = [:]
     private var projectFilesByKey: [ProjectFilesKey: [ProjectFileEntry]] = [:]
+    private var projectOverviewsByID: [String: ProjectOverview] = [:]
     private var detailsByID: [String: ThreadDetail] = [:]
 
     init(
@@ -560,9 +561,33 @@ final class SQLiteThreadCache: ThreadCache {
         }
     }
 
+    func projectOverview(for projectID: String) -> ProjectOverview? {
+        syncScopeIfNeeded()
+        if let memory = projectOverviewsByID[projectID] {
+            return memory
+        }
+        guard let scopeKey = activeScope,
+              let data = database.readProjectOverview(scopeKey: scopeKey, projectID: projectID),
+              let decoded = try? JSONDecoder().decode(ProjectOverview.self, from: data)
+        else {
+            return nil
+        }
+        projectOverviewsByID[projectID] = decoded
+        return decoded
+    }
+
+    func setProjectOverview(_ overview: ProjectOverview, for projectID: String) {
+        syncScopeIfNeeded()
+        projectOverviewsByID[projectID] = overview
+        persistList(overview) { db, scope, data in
+            db.writeProjectOverview(scopeKey: scope, projectID: projectID, payload: data)
+        }
+    }
+
     func removeProject(id: String) {
         syncScopeIfNeeded()
         projectDetailsByID.removeValue(forKey: id)
+        projectOverviewsByID.removeValue(forKey: id)
         for key in Array(projectDocumentsByKey.keys) where key.projectID == id {
             projectDocumentsByKey.removeValue(forKey: key)
         }
@@ -691,6 +716,7 @@ final class SQLiteThreadCache: ThreadCache {
         projectDetailsByID = [:]
         projectDocumentsByKey = [:]
         projectFilesByKey = [:]
+        projectOverviewsByID = [:]
         detailsByID = [:]
     }
 
@@ -708,6 +734,7 @@ final class SQLiteThreadCache: ThreadCache {
         projectDetailsByID = [:]
         projectDocumentsByKey = [:]
         projectFilesByKey = [:]
+        projectOverviewsByID = [:]
         detailsByID = [:]
         guard let nextScope else {
             cachedSessions = []
