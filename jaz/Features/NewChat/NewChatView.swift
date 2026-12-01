@@ -27,7 +27,6 @@ struct NewChatView: View {
     @State private var attachments: [AttachmentUpload] = []
     @State private var attachmentSource: AttachmentSource?
     @State private var dropTargeted = false
-    @State private var projectBrowserPresented = false
     @State private var canonicalProjectPickerPresented = false
     @State private var agentPickerPresented = false
     @State private var modelPickerPresented = false
@@ -71,19 +70,20 @@ struct NewChatView: View {
                 }
             }
             .sensoryFeedback(.impact(weight: .light), trigger: launches)
-        .sheet(isPresented: $projectBrowserPresented) {
-            ProjectBrowserSheet(selectedPath: selectedProjectBinding)
-        }
         .sheet(isPresented: $canonicalProjectPickerPresented) {
             ProjectPickerSheet(
-                mode: .newChat(selectedProjectID: configuration.selectedSpaceID) { picked in
-                    configuration.selectedSpaceID = picked?.id
-                    configuration.applyProjectDefaultModel(
-                        for: picked,
-                        settings: sessionStore.agentSettings,
-                        preferences: preferences,
-                        force: true
-                    )
+                mode: .newChat(selectedProjectID: usesLegacyFolderPicker ? configuration.selectedProjectPath.trimmed.nilIfEmpty : configuration.selectedSpaceID) { picked in
+                    if usesLegacyFolderPicker {
+                        configuration.selectProject(picked?.legacyFolderPath ?? picked?.id ?? "", projects: sessionStore.projects)
+                    } else {
+                        configuration.selectedSpaceID = picked?.id
+                        configuration.applyProjectDefaultModel(
+                            for: picked,
+                            settings: sessionStore.agentSettings,
+                            preferences: preferences,
+                            force: true
+                        )
+                    }
                 }
             )
         }
@@ -223,11 +223,7 @@ struct NewChatView: View {
 
     private var unifiedProjectSelectionButton: some View {
         Button {
-            if usesLegacyFolderPicker {
-                projectBrowserPresented = true
-            } else {
-                canonicalProjectPickerPresented = true
-            }
+            canonicalProjectPickerPresented = true
         } label: {
             HStack(spacing: 12) {
                 Image(systemName: projectRowIcon)
@@ -292,7 +288,10 @@ struct NewChatView: View {
                 return project.name
             }
             let path = configuration.selectedProjectPath.trimmed
-            return path.isEmpty ? "No Project" : ProjectPathFormatter.displayName(path)
+            if path.isEmpty {
+                return "No Project"
+            }
+            return path.split { $0 == "/" || $0 == "\\" }.last.map(String.init) ?? path
         }
         if let project = selectedCanonicalProject {
             return project.name
@@ -548,13 +547,6 @@ struct NewChatView: View {
         default:
             return []
         }
-    }
-
-    private var selectedProjectBinding: Binding<String> {
-        Binding(
-            get: { configuration.selectedProjectPath },
-            set: { configuration.selectProject($0, projects: sessionStore.projects) }
-        )
     }
 
     private var selectedAgentBinding: Binding<String> {

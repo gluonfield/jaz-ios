@@ -7,11 +7,9 @@ protocol SessionRepository: AnyObject {
     func authCheck() async throws -> AuthCheckResponse
     func agentSettings() async throws -> AgentSettings
     func projects() async throws -> [Project]
-    func addProject(path: String) async throws -> Project
     var projectsAPI: ProjectsAPI { get }
     func listUnifiedProjects(archived: Bool) async throws -> ProjectListResult
     func moveSession(id: String, toSpaceID spaceID: String?) async throws -> JazSession
-    func filesystemDirs(path: String) async throws -> FilesystemDirs
     func listSessions() async throws -> [JazSession]
     func listArchivedSessions() async throws -> [JazSession]
     func listFeed() async throws -> [FeedItem]
@@ -161,10 +159,6 @@ final class RemoteSessionRepository: SessionRepository {
         return response.projects ?? []
     }
 
-    func addProject(path: String) async throws -> Project {
-        try await client.post("/v1/projects", body: AddProjectRequest(path: path))
-    }
-
     var projectsAPI: ProjectsAPI { ProjectsAPI(client: client) }
 
     func listUnifiedProjects(archived: Bool) async throws -> ProjectListResult {
@@ -193,13 +187,6 @@ final class RemoteSessionRepository: SessionRepository {
     private static func isMissingRoute(_ error: APIError) -> Bool {
         guard case let .http(status, _) = error else { return false }
         return [404, 405, 501].contains(status)
-    }
-
-    func filesystemDirs(path: String) async throws -> FilesystemDirs {
-        try await client.get(Self.queryPath(
-            "/v1/filesystem/dirs",
-            queryItems: [URLQueryItem(name: "path", value: path)]
-        ))
     }
 
     func listSessions() async throws -> [JazSession] {
@@ -240,12 +227,12 @@ final class RemoteSessionRepository: SessionRepository {
     }
 
     func sessionMessages(id: String) async throws -> SessionMessagesPayload {
-        var payload: SessionMessagesPayload = try await client.get("/v1/sessions/\(id)/messages")
-        payload.events = SessionEventLogic.hydrateEventLabels(payload)
-        payload.messages = payload.messages ?? []
-        payload.activity = payload.activity ?? []
-        payload.events = payload.events ?? []
-        return payload
+        switch try await sessionMessagesConditional(id: id, ifNoneMatch: nil) {
+        case let .modified(payload, _):
+            return payload
+        case .notModified:
+            throw APIError.invalidResponse
+        }
     }
 
     func sessionMessages(id: String, before cursor: TranscriptHistoryCursor) async throws -> SessionMessagesPayload {

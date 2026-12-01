@@ -667,66 +667,6 @@ struct ProjectsResponse: Decodable, Sendable {
     var projects: [Project]?
 }
 
-struct AddProjectRequest: Encodable, Sendable {
-    var path: String
-}
-
-struct FilesystemDir: Decodable, Identifiable, Hashable, Sendable {
-    var name: String
-    var path: String
-    var git: Bool
-
-    var id: String { path }
-
-    enum CodingKeys: String, CodingKey {
-        case name
-        case path
-        case git
-    }
-
-    init(name: String, path: String, git: Bool = false) {
-        self.name = name
-        self.path = path
-        self.git = git
-    }
-
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        name = try container.decode(String.self, forKey: .name)
-        path = try container.decode(String.self, forKey: .path)
-        git = try container.decodeIfPresent(Bool.self, forKey: .git) ?? false
-    }
-}
-
-struct FilesystemDirs: Decodable, Hashable, Sendable {
-    var path: String
-    var parent: String
-    var git: Bool
-    var dirs: [FilesystemDir]
-
-    enum CodingKeys: String, CodingKey {
-        case path
-        case parent
-        case git
-        case dirs
-    }
-
-    init(path: String, parent: String = "", git: Bool = false, dirs: [FilesystemDir] = []) {
-        self.path = path
-        self.parent = parent
-        self.git = git
-        self.dirs = dirs
-    }
-
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        path = try container.decode(String.self, forKey: .path)
-        parent = try container.decodeIfPresent(String.self, forKey: .parent) ?? ""
-        git = try container.decodeIfPresent(Bool.self, forKey: .git) ?? false
-        dirs = try container.decodeIfPresent([FilesystemDir].self, forKey: .dirs) ?? []
-    }
-}
-
 struct AgentSettings: Codable, Hashable, Sendable {
     var native: NativeSettings?
     var providers: [NativeProviderOption]?

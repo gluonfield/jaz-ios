@@ -39,7 +39,7 @@ extension RemoteSessionRepository {
                 return .notModified(etag: etag)
             case let .modified(rawPayload, etag):
                 let payload = Self.normalizeLocalMessagesPayload(rawPayload, etag: etag)
-                if Self.looksLikeLegacyFullPage(payload, requestedAfterSeq: afterSeq) {
+                if payload.isFullPageIgnoringAfterSeq(afterSeq, requireWindowMetadata: true) {
                     return .full(payload)
                 }
                 return .delta(payload)
@@ -62,21 +62,5 @@ extension RemoteSessionRepository {
         payload.activity = payload.activity ?? []
         payload.events = payload.events ?? []
         return payload
-    }
-
-    private static func looksLikeLegacyFullPage(
-        _ payload: SessionMessagesPayload,
-        requestedAfterSeq: Int
-    ) -> Bool {
-        guard requestedAfterSeq > 0 else { return false }
-        let hasItems = !(payload.messages ?? []).isEmpty || !(payload.events ?? []).isEmpty
-        guard hasItems else { return false }
-        if let oldest = payload.oldestSeq, oldest > 0, oldest <= requestedAfterSeq {
-            return true
-        }
-        if payload.serverHead == nil && payload.replayCursor == nil {
-            return true
-        }
-        return false
     }
 }

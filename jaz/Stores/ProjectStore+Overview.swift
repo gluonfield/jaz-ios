@@ -39,23 +39,27 @@ extension ProjectStore {
             return overviewsByID[projectID]
         }
         let startEpoch = mutationEpoch
+        let startScopeKey = connection.cacheScopeKey
         loadingOverviews.insert(projectID)
         overviewErrors[projectID] = nil
         defer { loadingOverviews.remove(projectID) }
         do {
             guard let loaded = try await repo.projectsAPI.overview(projectID: projectID) else {
-                guard connection.repository === repo else { return nil }
+                guard connection.repository === repo, connection.cacheScopeKey == startScopeKey else { return nil }
                 overviewUnsupportedProjectIDs.insert(projectID)
                 return nil
             }
-            guard connection.repository === repo, mutationEpoch == startEpoch else {
+            guard connection.repository === repo,
+                  connection.cacheScopeKey == startScopeKey,
+                  mutationEpoch == startEpoch
+            else {
                 return overviewsByID[projectID]
             }
             overviewUnsupportedProjectIDs.remove(projectID)
             storeOverview(loaded, for: projectID)
             return loaded
         } catch {
-            guard connection.repository === repo else { return nil }
+            guard connection.repository === repo, connection.cacheScopeKey == startScopeKey else { return nil }
             overviewErrors[projectID] = error.localizedDescription
             return overviewsByID[projectID]
         }
@@ -72,19 +76,26 @@ extension ProjectStore {
         guard let repo = connection.repository else {
             return
         }
+        let startScopeKey = connection.cacheScopeKey
         var reconnectDelay = Self.overviewReconnectInitialDelay
         defer {
             overviewSSEConnectedProjectIDs.remove(projectID)
         }
 
         while !Task.isCancelled {
-            guard connection.repository === repo, supportsCanonicalProjects else {
+            guard connection.repository === repo,
+                  connection.cacheScopeKey == startScopeKey,
+                  supportsCanonicalProjects
+            else {
                 return
             }
             var shouldStop = false
             do {
                 for try await event in repo.projectsAPI.streamOverviewEvents(projectID: projectID) {
-                    guard !Task.isCancelled, connection.repository === repo else {
+                    guard !Task.isCancelled,
+                          connection.repository === repo,
+                          connection.cacheScopeKey == startScopeKey
+                    else {
                         return
                     }
                     overviewSSEConnectedProjectIDs.insert(projectID)

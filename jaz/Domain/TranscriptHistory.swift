@@ -269,3 +269,26 @@ extension ThreadDetail {
         return bySequence.values.sorted { $0.seq < $1.seq }
     }
 }
+
+extension SessionMessagesPayload {
+    /// Detects older servers that ignore `after_seq` and return a full transcript page
+    /// instead of a forward delta, so both Local and Cloud clients cleanly replace history.
+    nonisolated func isFullPageIgnoringAfterSeq(
+        _ requestedAfterSeq: Int,
+        requireWindowMetadata: Bool = false
+    ) -> Bool {
+        guard requestedAfterSeq > 0 else { return false }
+        let hasItems = !(messages ?? []).isEmpty || !(events ?? []).isEmpty
+        guard hasItems else { return false }
+        if let oldest = oldestSeq, oldest > 0, oldest <= requestedAfterSeq {
+            return true
+        }
+        if let minMsg = messages?.map(\.seq).min(), minMsg <= requestedAfterSeq {
+            return true
+        }
+        if requireWindowMetadata && serverHead == nil && replayCursor == nil {
+            return true
+        }
+        return false
+    }
+}

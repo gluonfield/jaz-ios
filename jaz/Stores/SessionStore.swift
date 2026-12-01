@@ -25,7 +25,6 @@ final class SessionStore {
     private(set) var agentSettings: AgentSettings?
     private(set) var projects: [Project] = []
     private(set) var hasLoadedProjects = false
-    private(set) var filesystemDirs: [String: FilesystemDirs] = [:]
 
     private(set) var threadSearchResults: [ThreadSearchResult] = []
     private(set) var isSearchingThreads = false
@@ -34,14 +33,12 @@ final class SessionStore {
     var isLoadingSessions = false
     var isLoadingArchivedSessions = false
     var isLoadingMetadata = false
-    var loadingFilesystemDirs: Set<String> = []
     var sessionsError: String?
     var archivedSessionsError: String?
     var metadataError: String?
     var detailErrors: [String: String] = [:]
     var loadingEarlierMessages: Set<String> { history.loading }
     var historyErrors: [String: String] { history.errors }
-    var filesystemDirErrors: [String: String] = [:]
     private var sessionsRefreshInFlight = false
     /// Threads whose archive request is in flight. They have already left the
     /// list, so a refresh answered before the archive lands must not restore them.
@@ -85,18 +82,15 @@ final class SessionStore {
         agentSettings = nil
         projects = []
         hasLoadedProjects = false
-        filesystemDirs = [:]
         isLoadingSessions = false
         isLoadingArchivedSessions = false
         isLoadingMetadata = false
-        loadingFilesystemDirs = []
         sessionsError = nil
         archivedSessionsError = nil
         metadataError = nil
         detailErrors = [:]
         history.clear()
         messageReactions.clear()
-        filesystemDirErrors = [:]
         sessionsRefreshInFlight = false
         archivingSessionIDs = []
     }
@@ -246,39 +240,6 @@ final class SessionStore {
             guard !Task.isCancelled else { return }
             metadataError = error.localizedDescription
         }
-    }
-
-    func loadFilesystemDirs(path: String, force: Bool = false) async {
-        guard let repository = connection.repository else {
-            filesystemDirErrors[path] = APIError.missingRepository.localizedDescription
-            return
-        }
-        let key = path.trimmed
-        guard force || filesystemDirs[key] == nil else { return }
-        guard !loadingFilesystemDirs.contains(key) else { return }
-
-        loadingFilesystemDirs.insert(key)
-        defer { loadingFilesystemDirs.remove(key) }
-        filesystemDirErrors[key] = nil
-        do {
-            let response = try await repository.filesystemDirs(path: key)
-            filesystemDirs[key] = response
-            filesystemDirs[response.path] = response
-        } catch {
-            filesystemDirErrors[key] = error.localizedDescription
-        }
-    }
-
-    func addProject(path: String) async throws -> Project {
-        guard let repository = connection.repository else { throw APIError.missingRepository }
-        let project = try await repository.addProject(path: path)
-        do {
-            projects = try await repository.projects()
-            hasLoadedProjects = true
-        } catch {
-            upsertProject(project)
-        }
-        return project
     }
 
     func loadEarlierMessages(id: String) async {
@@ -751,14 +712,6 @@ final class SessionStore {
 
     private func isBeingArchived(_ session: JazSession) -> Bool {
         archivingSessionIDs.contains(session.id) || archivingSessionIDs.contains(session.parentID ?? "")
-    }
-
-    private func upsertProject(_ project: Project) {
-        if let index = projects.firstIndex(where: { $0.path == project.path }) {
-            projects[index] = project
-        } else {
-            projects.append(project)
-        }
     }
 
     private func refreshSessionsSilently() async {

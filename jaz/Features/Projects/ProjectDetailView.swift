@@ -108,15 +108,17 @@ struct ProjectDetailView: View {
                 selectedTab = .chats
             }
             async let detailTask: JazProject? = projectStore.loadProject(id: projectID)
-            async let overviewTask: ProjectOverview? = projectStore.loadOverview(projectID: projectID)
-            _ = await (detailTask, overviewTask)
-            if !overviewSupported {
-                if selectedTab == .overview {
-                    selectedTab = .chats
-                }
-                return
+            if overviewSupported {
+                // `GET /v1/spaces/{id}/overview/events` emits a full `snapshot` frame
+                // immediately on connect, avoiding a redundant `GET /overview` round-trip.
+                async let streamTask: Void = projectStore.observeOverview(projectID: projectID)
+                _ = await (detailTask, streamTask)
+            } else {
+                _ = await detailTask
             }
-            await projectStore.observeOverview(projectID: projectID)
+            if !overviewSupported && selectedTab == .overview {
+                selectedTab = .chats
+            }
         }
         .onChange(of: overviewSupported) { _, supported in
             if !supported && selectedTab == .overview {
@@ -185,7 +187,8 @@ struct ProjectDetailView: View {
                     archivedBanner(project)
                 } else if project.paused {
                     pausedBanner(project)
-                } else if isViewer {
+                }
+                if !project.archived && isViewer {
                     ReadOnlyWorkspaceDock(
                         detail: "View-only access — viewers can read chats, files, instructions, and memory, but cannot make changes."
                     )

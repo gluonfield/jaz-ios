@@ -563,6 +563,35 @@ final class ProjectOverviewAndDeltaSyncTests: XCTestCase {
         }
         XCTAssertTrue(lightShell.contains("color-scheme:light"))
         XCTAssertTrue(darkShell.contains("color-scheme:dark"))
+
+        // Zero-reload contract: updating canvas HTML across revisions never reloads the shell.
+        let coordinator = ProjectStatusCanvasWebView.Coordinator()
+        coordinator.loadShell(colorScheme: .light)
+        XCTAssertEqual(coordinator.shellLoadCount, 1)
+        coordinator.applyCanvas(html: "<p>Step 1</p>", revision: 1)
+        coordinator.applyCanvas(html: "<p>Step 2</p>", revision: 2)
+        coordinator.applyCanvas(html: "<p>Step 3</p>", revision: 3)
+        XCTAssertEqual(coordinator.shellLoadCount, 1, "Canvas progress updates must never reload the WebView shell")
+
+        // In-place sibling order preservation on `thread_updated` SSE diffs.
+        let base = ProjectOverview(
+            project: JazProject(id: "prj_order", name: "Order"),
+            threads: [
+                ProjectOverviewThread(
+                    id: "p1",
+                    title: "Parent",
+                    children: [
+                        ProjectOverviewThread(id: "c1", title: "First", parentThreadID: "p1"),
+                        ProjectOverviewThread(id: "c2", title: "Second", parentThreadID: "p1"),
+                    ]
+                )
+            ]
+        )
+        let updated = base.applying(.threadUpdated(
+            ProjectOverviewThread(id: "c1", title: "First (Tick)", status: "running", parentThreadID: "p1")
+        ))
+        XCTAssertEqual(updated.threads.first?.children.map(\.id), ["c1", "c2"])
+        XCTAssertEqual(updated.threads.first?.children.first?.title, "First (Tick)")
     }
 
     // MARK: - Fixtures & Helpers

@@ -398,6 +398,9 @@ extension ProjectOverview {
         in roots: [ProjectOverviewThread]
     ) -> [ProjectOverviewThread] {
         var tree = roots
+        if updateInPlace(incoming, in: &tree) {
+            return tree
+        }
         let existing = extractThread(id: incoming.id, from: &tree)
         var node = incoming
         if node.children.isEmpty, let existing {
@@ -408,14 +411,31 @@ extension ProjectOverview {
                 return tree
             }
         }
-        if let existing, existing.parentThreadID == node.parentThreadID,
-           let previousIndex = roots.firstIndex(where: { $0.id == node.id }) {
-            let safeIndex = min(previousIndex, tree.count)
-            tree.insert(node, at: safeIndex)
-        } else {
-            tree.append(node)
-        }
+        tree.append(node)
         return tree
+    }
+
+    private static func updateInPlace(
+        _ incoming: ProjectOverviewThread,
+        in nodes: inout [ProjectOverviewThread]
+    ) -> Bool {
+        for index in nodes.indices {
+            if nodes[index].id == incoming.id {
+                guard nodes[index].parentThreadID == incoming.parentThreadID else {
+                    return false
+                }
+                var updated = incoming
+                if updated.children.isEmpty {
+                    updated.children = nodes[index].children
+                }
+                nodes[index] = updated
+                return true
+            }
+            if updateInPlace(incoming, in: &nodes[index].children) {
+                return true
+            }
+        }
+        return false
     }
 
     private static func extractThread(

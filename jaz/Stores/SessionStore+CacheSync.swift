@@ -168,80 +168,18 @@ extension SessionStore {
                cached.canDeltaSync,
                let cursor = cached.deltaSyncCursor,
                let revision = cached.historyRevision {
-                let deltaTag = cached.etagAfterSeq == cursor ? cached.etag : nil
-                let outcome = try await repository.sessionMessagesDelta(
+                return try await syncDeltaThread(
                     id: id,
-                    afterSeq: cursor,
-                    historyRevision: revision,
-                    ifNoneMatch: deltaTag
+                    cached: cached,
+                    cursor: cursor,
+                    revision: revision,
+                    load: load,
+                    repository: repository,
+                    reactionRevision: reactionRevision,
+                    cacheHit: cacheHit,
+                    fetchStart: fetchStart,
+                    overallStart: overallStart
                 )
-                guard !Task.isCancelled, connection.repository === repository else {
-                    return false
-                }
-                let fetchMS = elapsedMilliseconds(since: fetchStart)
-                switch outcome {
-                case let .notModified(newTag):
-                    guard threadLoads.isNewest(load, of: id) else {
-                        return true
-                    }
-                    if let newTag, var current = details[id], current.etag != newTag || current.etagAfterSeq != cursor {
-                        current.etag = newTag
-                        current.etagAfterSeq = cursor
-                        setDetail(current, for: id, coalesced: true)
-                    }
-                    detailErrors[id] = nil
-                    cacheSyncLog.info(
-                        "thread_delta_304 id=\(id, privacy: .public) after_seq=\(cursor, privacy: .public) fetch_ms=\(fetchMS, privacy: .public)"
-                    )
-                    return true
-                case let .delta(payload):
-                    guard threadLoads.isNewest(load, of: id) else {
-                        return true
-                    }
-                    var merged = details[id] ?? cached
-                    merged.applyDeltaPayload(payload, requestedAfterSeq: cursor)
-                    merged.session = keepingNewerQueue(merged.session)
-                    if !(payload.messages ?? []).isEmpty || !(payload.events ?? []).isEmpty {
-                        messageReactions.acceptSnapshot(payload, through: reactionRevision)
-                        for event in payload.events ?? [] where event.messageID != nil && event.reactions != nil {
-                            messageReactions.apply(event, threadID: id)
-                        }
-                    }
-                    setDetail(merged, for: id, coalesced: false)
-                    detailErrors[id] = nil
-                    upsertSession(merged.session)
-                    cacheSyncLog.info(
-                        "thread_delta_applied id=\(id, privacy: .public) after_seq=\(cursor, privacy: .public) fetch_ms=\(fetchMS, privacy: .public) delta_messages=\((payload.messages ?? []).count, privacy: .public) delta_events=\((payload.events ?? []).count, privacy: .public)"
-                    )
-                    return true
-                case let .full(payload):
-                    return await applyFullLoadedPayload(
-                        payload,
-                        id: id,
-                        load: load,
-                        repository: repository,
-                        reactionRevision: reactionRevision,
-                        cacheHit: cacheHit,
-                        fetchMS: fetchMS,
-                        overallStart: overallStart
-                    )
-                case .conflict:
-                    cacheSyncLog.info(
-                        "thread_delta_conflict_resync id=\(id, privacy: .public) after_seq=\(cursor, privacy: .public) revision=\(revision, privacy: .public)"
-                    )
-                    let fullPayload = try await repository.sessionMessages(id: id)
-                    let totalFetchMS = elapsedMilliseconds(since: fetchStart)
-                    return await applyFullLoadedPayload(
-                        fullPayload,
-                        id: id,
-                        load: load,
-                        repository: repository,
-                        reactionRevision: reactionRevision,
-                        cacheHit: cacheHit,
-                        fetchMS: totalFetchMS,
-                        overallStart: overallStart
-                    )
-                }
             }
 
             let fullTag = (cachedBeforeFetch?.etagAfterSeq == nil) ? cachedBeforeFetch?.etag : nil
@@ -282,6 +220,94 @@ extension SessionStore {
                 "thread_load_error id=\(id, privacy: .public) cache_hit=\(cacheHit, privacy: .public) total_ms=\(totalMS, privacy: .public) error=\(error.localizedDescription, privacy: .public)"
             )
             return false
+        }
+    }
+
+    private func syncDeltaThread(
+        id: String,
+        cached: ThreadDetail,
+        cursor: Int,
+        revision: Int,
+        load: Int,
+        repository: any SessionRepository,
+        reactionRevision: Int,
+        cacheHit: Bool,
+        fetchStart: Date,
+        overallStart: Date
+    ) async throws -> Bool {
+        let deltaTag = cached.etagAfterSeq == cursor ? cached.etag : nil
+        let outcome = try await repository.sessionMessagesDelta(
+            id: id,
+            afterSeq: cursor,
+            historyRevision: revision,
+            ifNoneMatch: deltaTag
+        )
+        guard !Task.isCancelled, connection.repository === repository else {
+            return false
+        }
+        let fetchMS = elapsedMilliseconds(since: fetchStart)
+        switch outcome {
+        case let .notModified(newTag):
+            guard threadLoads.isNewest(load, of: id) else {
+                return true
+            }
+            if let newTag, var current = details[id], current.etag != newTag || current.etagAfterSeq != cursor {
+                current.etag = newTag
+                current.etagAfterSeq = cursor
+                setDetail(current, for: id, coalesced: true)
+            }
+            detailErrors[id] = nil
+            cacheSyncLog.info(
+                "thread_delta_304 id=\(id, privacy: .public) after_seq=\(cursor, privacy: .public) fetch_ms=\(fetchMS, privacy: .public)"
+            )
+            return true
+        case let .delta(payload):
+            guard threadLoads.isNewest(load, of: id) else {
+                return true
+            }
+            var merged = details[id] ?? cached
+            merged.applyDeltaPayload(payload, requestedAfterSeq: cursor)
+            merged.session = keepingNewerQueue(merged.session)
+            if !(payload.messages ?? []).isEmpty || !(payload.events ?? []).isEmpty {
+                messageReactions.acceptSnapshot(payload, through: reactionRevision)
+                for event in payload.events ?? [] where event.messageID != nil && event.reactions != nil {
+                    messageReactions.apply(event, threadID: id)
+                }
+            }
+            setDetail(merged, for: id, coalesced: false)
+            detailErrors[id] = nil
+            upsertSession(merged.session)
+            cacheSyncLog.info(
+                "thread_delta_applied id=\(id, privacy: .public) after_seq=\(cursor, privacy: .public) fetch_ms=\(fetchMS, privacy: .public) delta_messages=\((payload.messages ?? []).count, privacy: .public) delta_events=\((payload.events ?? []).count, privacy: .public)"
+            )
+            return true
+        case let .full(payload):
+            return await applyFullLoadedPayload(
+                payload,
+                id: id,
+                load: load,
+                repository: repository,
+                reactionRevision: reactionRevision,
+                cacheHit: cacheHit,
+                fetchMS: fetchMS,
+                overallStart: overallStart
+            )
+        case .conflict:
+            cacheSyncLog.info(
+                "thread_delta_conflict_resync id=\(id, privacy: .public) after_seq=\(cursor, privacy: .public) revision=\(revision, privacy: .public)"
+            )
+            let fullPayload = try await repository.sessionMessages(id: id)
+            let totalFetchMS = elapsedMilliseconds(since: fetchStart)
+            return await applyFullLoadedPayload(
+                fullPayload,
+                id: id,
+                load: load,
+                repository: repository,
+                reactionRevision: reactionRevision,
+                cacheHit: cacheHit,
+                fetchMS: totalFetchMS,
+                overallStart: overallStart
+            )
         }
     }
 

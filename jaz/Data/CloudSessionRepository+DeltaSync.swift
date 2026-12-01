@@ -40,7 +40,7 @@ extension CloudSessionRepository {
                 return .notModified(etag: etag)
             case let .modified(rawPayload, etag):
                 let finalized = try await finalizeMessagesPayload(rawPayload, threadID: id, etag: etag)
-                if Self.looksLikeFullPageIgnoringAfterSeq(finalized, requestedAfterSeq: afterSeq) {
+                if finalized.isFullPageIgnoringAfterSeq(afterSeq) {
                     return .full(finalized)
                 }
                 return .delta(finalized)
@@ -80,22 +80,6 @@ extension CloudSessionRepository {
             show(try await loadQueue(id: threadID), in: &payload.session)
         }
         return payload
-    }
-
-    private static func looksLikeFullPageIgnoringAfterSeq(
-        _ payload: SessionMessagesPayload,
-        requestedAfterSeq: Int
-    ) -> Bool {
-        guard requestedAfterSeq > 0 else { return false }
-        let hasItems = !(payload.messages ?? []).isEmpty || !(payload.events ?? []).isEmpty
-        guard hasItems else { return false }
-        if let oldest = payload.oldestSeq, oldest > 0, oldest <= requestedAfterSeq {
-            return true
-        }
-        if let minMsg = payload.messages?.map(\.seq).min(), minMsg <= requestedAfterSeq {
-            return true
-        }
-        return false
     }
 
     private static func isFallbackDeltaError(_ error: APIError) -> Bool {

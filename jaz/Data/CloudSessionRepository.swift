@@ -76,18 +76,10 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         return mapped.settings
     }
 
-    // MARK: - Projects & Filesystem (Cloud uses Spaces, not Mac folders)
+    // MARK: - Legacy Projects Route (Cloud uses canonical Projects via ProjectsAPI)
 
     func projects() async throws -> [Project] {
-        throw APIError.unsupported("Use Spaces to organise Cloud threads.")
-    }
-
-    func addProject(path: String) async throws -> Project {
-        throw APIError.unsupported("Local projects aren't used in Cloud workspaces.")
-    }
-
-    func filesystemDirs(path: String) async throws -> FilesystemDirs {
-        throw APIError.unsupported("Local folder browsing is unavailable on this server.")
+        throw APIError.unsupported("Use Projects to organise Cloud chats.")
     }
 
     // MARK: - Threads

@@ -65,13 +65,14 @@ struct ProjectStatusCanvasWebView: UIViewRepresentable {
 
     final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate {
         static let handlerName = "jazStatusCanvas"
-        private static let shellOrigin = URL(string: "https://status-canvas.local/")!
+        private static let shellOrigin = URL(string: "https://status-canvas.local/")
 
         weak var webView: WKWebView?
         var onHeightChange: (CGFloat) -> Void = { _ in }
         var onOpenLink: (URL) -> Void = { _ in }
 
         private(set) var loadedColorScheme: ColorScheme?
+        private(set) var shellLoadCount = 0
         private var shellReady = false
         private var allowInitialNavigation = false
         private var pendingUpdate: CanvasPayload?
@@ -84,6 +85,7 @@ struct ProjectStatusCanvasWebView: UIViewRepresentable {
 
         func loadShell(colorScheme: ColorScheme) {
             loadedColorScheme = colorScheme
+            shellLoadCount += 1
             shellReady = false
             appliedUpdate = nil
             allowInitialNavigation = true
@@ -136,7 +138,8 @@ struct ProjectStatusCanvasWebView: UIViewRepresentable {
             if allowInitialNavigation,
                navigationAction.navigationType == .other,
                navigationAction.targetFrame?.isMainFrame == true,
-               navigationAction.request.url == Self.shellOrigin {
+               let origin = Self.shellOrigin,
+               navigationAction.request.url == origin {
                 allowInitialNavigation = false
                 decisionHandler(.allow)
                 return
