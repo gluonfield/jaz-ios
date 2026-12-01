@@ -518,11 +518,6 @@ nonisolated struct CloudSpacesResponse: Decodable, Sendable {
     var spaces: [JazProject]?
 }
 
-nonisolated struct CloudCreateSpaceRequest: Encodable, Sendable {
-    var name: String
-    var visibility: String
-}
-
 nonisolated struct CloudPresignUploadRequest: Encodable, Sendable {
     var relpath: String
     var contentType: String

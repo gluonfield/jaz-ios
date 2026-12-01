@@ -20,6 +20,7 @@ struct ProjectFilesSection: View {
     @State private var uploadingCount = 0
     @State private var openingPath: String?
     @State private var previewedFile: DownloadedProjectFile?
+    @State private var lastPreviewTempURL: URL?
     @State private var actionError: String?
 
     private var canEdit: Bool {
@@ -177,7 +178,7 @@ struct ProjectFilesSection: View {
                  ? "This deletes the folder and everything inside it."
                  : "This permanently deletes \(entry.name) from the project.")
         }
-        .sheet(item: $previewedFile) { file in
+        .sheet(item: $previewedFile, onDismiss: cleanupPreviewFile) { file in
             ProjectFilePreviewSheet(file: file)
         }
     }
@@ -373,14 +374,8 @@ struct ProjectFilesSection: View {
                 uploadingCount += urls.count
                 for url in urls {
                     defer { uploadingCount = max(0, uploadingCount - 1) }
-                    let accessed = url.startAccessingSecurityScopedResource()
-                    defer {
-                        if accessed {
-                            url.stopAccessingSecurityScopedResource()
-                        }
-                    }
                     do {
-                        let data = try Data(contentsOf: url)
+                        let data = try await Self.readSecurityScopedFile(url)
                         let contentType = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType
                             ?? "application/octet-stream"
                         _ = try await projectStore.uploadFile(
@@ -398,6 +393,25 @@ struct ProjectFilesSection: View {
                     toastStore.show(urls.count == 1 ? "Uploaded file" : "Uploaded \(urls.count) files")
                 }
             }
+        }
+    }
+
+    private static func readSecurityScopedFile(_ url: URL) async throws -> Data {
+        try await Task.detached(priority: .userInitiated) {
+            let accessed = url.startAccessingSecurityScopedResource()
+            defer {
+                if accessed {
+                    url.stopAccessingSecurityScopedResource()
+                }
+            }
+            return try Data(contentsOf: url)
+        }.value
+    }
+
+    private func cleanupPreviewFile() {
+        if let url = lastPreviewTempURL {
+            try? FileManager.default.removeItem(at: url)
+            lastPreviewTempURL = nil
         }
     }
 
@@ -457,6 +471,8 @@ struct ProjectFilesSection: View {
             let safeName = entry.name.replacingOccurrences(of: "/", with: "_")
             let tempURL = tempDir.appending(path: "\(UUID().uuidString)-\(safeName)")
             try data.write(to: tempURL, options: .atomic)
+            cleanupPreviewFile()
+            lastPreviewTempURL = tempURL
             previewedFile = DownloadedProjectFile(
                 name: entry.name,
                 contentType: entry.contentType,

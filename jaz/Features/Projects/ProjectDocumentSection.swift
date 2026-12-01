@@ -198,12 +198,13 @@ struct ProjectDocumentSection: View {
     }
 
     private func applyLoaded(_ doc: ProjectDocument, overwriteLocalEdits: Bool) {
+        if !overwriteLocalEdits && hasLoaded {
+            return
+        }
         hasLoaded = true
         loadedVersion = doc.version
         savedText = doc.bodyMD
-        if overwriteLocalEdits {
-            text = doc.bodyMD
-        }
+        text = doc.bodyMD
     }
 
     private func save(expectedVersionOverride: String? = nil) async {

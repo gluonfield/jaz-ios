@@ -275,7 +275,7 @@ nonisolated struct JazProject: Codable, Identifiable, Hashable, Sendable {
 
     /// Project admins can edit settings, star, archive, delete, and edit instructions.
     var canManage: Bool {
-        !isLegacyFolder && (effectiveRole == .admin || canEdit == true)
+        !isLegacyFolder && !isViewer && (effectiveRole == .admin || canEdit == true)
     }
 
     /// Admins and members can start/file chats, edit project memory, and manage files; viewers are read-only.

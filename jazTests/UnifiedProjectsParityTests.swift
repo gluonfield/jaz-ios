@@ -526,6 +526,99 @@ final class UnifiedProjectsParityTests: XCTestCase {
         XCTAssertNil(afterDelete.projectFiles(projectID: "shared_id", dirPath: ""))
     }
 
+    // MARK: - 6. Review Hardening Regression Tests
+
+    func testProjectCreatedDuringStaleListRefreshSurvives() async throws {
+        let baseURL = freshEndpoint()
+        let listStarted = expectation(description: "List request started")
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        var listCount = 0
+
+        CloudParityURLProtocol.handler = { request in
+            switch (request.httpMethod ?? "GET", request.url?.path ?? "") {
+            case ("GET", "/.well-known/jaz-server"):
+                return (200, "application/json", #"{"ok":true,"mode":"local","auth":"none"}"#)
+            case ("GET", "/health"):
+                return (200, "application/json", #"{"ok":true,"auth_required":false}"#)
+            case ("GET", "/v1/spaces"):
+                listCount += 1
+                if listCount == 1 {
+                    listStarted.fulfill()
+                    for await _ in gate {}
+                }
+                return (200, "application/json", #"{"spaces":[{"id":"prj_old","name":"Existing","role":"admin","can_edit":true}]}"#)
+            case ("POST", "/v1/spaces"):
+                return (201, "application/json", #"{"id":"prj_new","name":"Created","role":"admin","can_edit":true}"#)
+            default:
+                return (200, "application/json", #"{}"#)
+            }
+        }
+
+        let services = AppServices(defaults: defaults, session: transport, cacheFileURL: dbURL)
+        let err = await services.connect(rawURL: baseURL)
+        XCTAssertNil(err)
+
+        let refreshTask = Task { await services.projects.refresh() }
+        defer { release.finish() }
+        await fulfillment(of: [listStarted], timeout: 3)
+
+        let created = try await services.projects.createProject(ProjectCreateRequest(name: "Created"))
+        XCTAssertEqual(created.id, "prj_new")
+        release.finish()
+        await refreshTask.value
+
+        XCTAssertTrue(
+            services.projects.projects.contains(where: { $0.id == "prj_new" }),
+            "A stale list refresh started before create must not wipe out the newly created project"
+        )
+    }
+
+    func testFailClosedViewerCannotManageAndFileMutationsAvoidRedundantListFetches() async throws {
+        let paradoxical = JazProject(id: "prj_v", name: "Conflicting", canEdit: true, role: .viewer)
+        XCTAssertTrue(paradoxical.isViewer)
+        XCTAssertFalse(paradoxical.canManage, "Viewer role must always fail closed")
+        XCTAssertFalse(paradoxical.canContribute)
+
+        let baseURL = freshEndpoint()
+        var listFileHits = 0
+        CloudParityURLProtocol.handler = { request in
+            switch (request.httpMethod ?? "GET", request.url?.path ?? "") {
+            case ("GET", "/.well-known/jaz-server"):
+                return (200, "application/json", #"{"ok":true,"mode":"local","auth":"none"}"#)
+            case ("GET", "/health"):
+                return (200, "application/json", #"{"ok":true,"auth_required":false}"#)
+            case ("GET", "/v1/spaces"):
+                return (200, "application/json", #"{"spaces":[{"id":"prj_1","name":"Docs","role":"admin","can_edit":true}]}"#)
+            case ("GET", "/v1/spaces/prj_1/files"):
+                listFileHits += 1
+                return (200, "application/json", #"{"path":"","entries":[]}"#)
+            case ("PUT", "/v1/spaces/prj_1/files/content"):
+                return (200, "application/json", #"{"path":"a.txt","name":"a.txt","kind":"file","size_bytes":2}"#)
+            case ("POST", "/v1/spaces/prj_1/files/mkdir"):
+                return (201, "application/json", #"{"path":"sub","name":"sub","kind":"dir","size_bytes":0}"#)
+            case ("POST", "/v1/spaces/prj_1/files/rename"):
+                return (200, "application/json", #"{"path":"b.txt","name":"b.txt","kind":"file","size_bytes":2}"#)
+            default:
+                return (200, "application/json", #"{}"#)
+            }
+        }
+
+        let services = AppServices(defaults: defaults, session: transport, cacheFileURL: dbURL)
+        let err = await services.connect(rawURL: baseURL)
+        XCTAssertNil(err)
+        await services.projects.refresh()
+        _ = await services.projects.loadFiles(projectID: "prj_1", dirPath: "")
+        XCTAssertEqual(listFileHits, 1)
+
+        _ = try await services.projects.uploadFile(projectID: "prj_1", dirPath: "", fileName: "a.txt", data: Data("hi".utf8), contentType: "text/plain")
+        _ = try await services.projects.createDirectory(projectID: "prj_1", dirPath: "", name: "sub")
+        _ = try await services.projects.renameFile(projectID: "prj_1", oldPath: "a.txt", newName: "b.txt", dirPath: "")
+
+        XCTAssertEqual(listFileHits, 1, "Authoritative file mutations must update cache without extra GET /files round-trips")
+        let key = ProjectStore.FilesKey(projectID: "prj_1", dirPath: "")
+        XCTAssertEqual(services.projects.filesByKey[key]?.map(\.name), ["sub", "b.txt"])
+    }
+
     // MARK: - Helpers
 
     private func freshEndpoint() -> String {

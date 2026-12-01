@@ -19,6 +19,7 @@ struct ProjectEditorSheet: View {
     @State private var defaultModel = ""
     @State private var visibility: ProjectVisibility = .private
     @State private var selectedMemberIDs: Set<String> = []
+    @State private var seededProject: JazProject?
     @State private var didSeedForm = false
     @State private var saving = false
     @State private var deleting = false
@@ -310,7 +311,7 @@ struct ProjectEditorSheet: View {
         }
         if let project {
             if let fresh = await projectStore.loadProject(id: project.id) {
-                seed(from: fresh)
+                mergeFresh(fresh)
             }
         }
         if connection.isCloud {
@@ -319,6 +320,7 @@ struct ProjectEditorSheet: View {
     }
 
     private func seed(from record: JazProject?) {
+        seededProject = record
         guard let record else {
             visibility = .private
             return
@@ -329,8 +331,41 @@ struct ProjectEditorSheet: View {
         archived = record.archived
         defaultModel = record.defaultModel
         visibility = record.visibilityKind
+        selectedMemberIDs = Self.memberIDs(from: record)
+    }
+
+    /// Merges server detail (notably `members` omitted from list responses) without
+    /// overwriting any field the user already edited while the detail fetch was in flight.
+    private func mergeFresh(_ fresh: JazProject) {
+        let baseline = seededProject
+        if name == (baseline?.name ?? "") {
+            name = fresh.name
+        }
+        if description == (baseline?.description ?? "") {
+            description = fresh.description
+        }
+        if starred == (baseline?.starred ?? false) {
+            starred = fresh.starred
+        }
+        if archived == (baseline?.archived ?? false) {
+            archived = fresh.archived
+        }
+        if defaultModel == (baseline?.defaultModel ?? "") {
+            defaultModel = fresh.defaultModel
+        }
+        if visibility == (baseline?.visibilityKind ?? .private) {
+            visibility = fresh.visibilityKind
+        }
+        let baselineMembers = baseline.map(Self.memberIDs(from:)) ?? []
+        if selectedMemberIDs == baselineMembers {
+            selectedMemberIDs = Self.memberIDs(from: fresh)
+        }
+        seededProject = fresh
+    }
+
+    private static func memberIDs(from record: JazProject) -> Set<String> {
         let creatorID = record.createdBy
-        selectedMemberIDs = Set(
+        return Set(
             (record.members ?? [])
                 .map(\.userID)
                 .filter { !$0.isEmpty && $0 != creatorID }

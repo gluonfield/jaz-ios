@@ -8,25 +8,8 @@ protocol SessionRepository: AnyObject {
     func agentSettings() async throws -> AgentSettings
     func projects() async throws -> [Project]
     func addProject(path: String) async throws -> Project
+    var projectsAPI: ProjectsAPI { get }
     func listUnifiedProjects(archived: Bool) async throws -> ProjectListResult
-    func unifiedProject(id: String) async throws -> JazProject
-    func createUnifiedProject(_ request: ProjectCreateRequest) async throws -> JazProject
-    func updateUnifiedProject(id: String, patch: ProjectPatchRequest) async throws -> JazProject
-    func deleteUnifiedProject(id: String) async throws
-    func projectDocument(projectID: String, kind: ProjectDocumentKind) async throws -> ProjectDocument
-    func saveProjectDocument(
-        projectID: String,
-        kind: ProjectDocumentKind,
-        content: String,
-        expectedVersion: String
-    ) async throws -> ProjectDocumentSaveOutcome
-    func listProjectFiles(projectID: String, path: String) async throws -> [ProjectFileEntry]
-    func downloadProjectFile(projectID: String, path: String) async throws -> Data
-    func uploadProjectFile(projectID: String, path: String, data: Data, contentType: String) async throws -> ProjectFileEntry
-    func createProjectDirectory(projectID: String, path: String) async throws -> ProjectFileEntry
-    func renameProjectFile(projectID: String, oldPath: String, newPath: String) async throws -> ProjectFileEntry
-    func deleteProjectFile(projectID: String, path: String) async throws
-    func listOrgMembers() async throws -> [CloudOrgMember]
     func moveSession(id: String, toSpaceID spaceID: String?) async throws -> JazSession
     func filesystemDirs(path: String) async throws -> FilesystemDirs
     func listSessions() async throws -> [JazSession]
@@ -151,7 +134,7 @@ final class RemoteSessionRepository: SessionRepository {
         try await client.post("/v1/projects", body: AddProjectRequest(path: path))
     }
 
-    private var projectsAPI: ProjectsAPI { ProjectsAPI(client: client) }
+    var projectsAPI: ProjectsAPI { ProjectsAPI(client: client) }
 
     func listUnifiedProjects(archived: Bool) async throws -> ProjectListResult {
         do {
@@ -167,68 +150,6 @@ final class RemoteSessionRepository: SessionRepository {
                 isLegacyFallback: true
             )
         }
-    }
-
-    func unifiedProject(id: String) async throws -> JazProject {
-        try await projectsAPI.get(id: id)
-    }
-
-    func createUnifiedProject(_ request: ProjectCreateRequest) async throws -> JazProject {
-        try await projectsAPI.create(request)
-    }
-
-    func updateUnifiedProject(id: String, patch: ProjectPatchRequest) async throws -> JazProject {
-        try await projectsAPI.update(id: id, patch: patch)
-    }
-
-    func deleteUnifiedProject(id: String) async throws {
-        try await projectsAPI.delete(id: id)
-    }
-
-    func projectDocument(projectID: String, kind: ProjectDocumentKind) async throws -> ProjectDocument {
-        try await projectsAPI.document(projectID: projectID, kind: kind)
-    }
-
-    func saveProjectDocument(
-        projectID: String,
-        kind: ProjectDocumentKind,
-        content: String,
-        expectedVersion: String
-    ) async throws -> ProjectDocumentSaveOutcome {
-        try await projectsAPI.saveDocument(
-            projectID: projectID,
-            kind: kind,
-            content: content,
-            expectedVersion: expectedVersion
-        )
-    }
-
-    func listProjectFiles(projectID: String, path: String) async throws -> [ProjectFileEntry] {
-        try await projectsAPI.listFiles(projectID: projectID, path: path)
-    }
-
-    func downloadProjectFile(projectID: String, path: String) async throws -> Data {
-        try await projectsAPI.downloadFile(projectID: projectID, path: path)
-    }
-
-    func uploadProjectFile(projectID: String, path: String, data: Data, contentType: String) async throws -> ProjectFileEntry {
-        try await projectsAPI.uploadFile(projectID: projectID, path: path, data: data, contentType: contentType)
-    }
-
-    func createProjectDirectory(projectID: String, path: String) async throws -> ProjectFileEntry {
-        try await projectsAPI.createDirectory(projectID: projectID, path: path)
-    }
-
-    func renameProjectFile(projectID: String, oldPath: String, newPath: String) async throws -> ProjectFileEntry {
-        try await projectsAPI.renameFile(projectID: projectID, oldPath: oldPath, newPath: newPath)
-    }
-
-    func deleteProjectFile(projectID: String, path: String) async throws {
-        try await projectsAPI.deleteFile(projectID: projectID, path: path)
-    }
-
-    func listOrgMembers() async throws -> [CloudOrgMember] {
-        []
     }
 
     func moveSession(id: String, toSpaceID spaceID: String?) async throws -> JazSession {

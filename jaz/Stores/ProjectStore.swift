@@ -45,6 +45,7 @@ final class ProjectStore {
 
     private var refreshInFlight = false
     private var archivedRefreshInFlight = false
+    private var mutationEpoch = 0
 
     init(connection: ConnectionStore, cache: any ThreadCache) {
         self.connection = connection
@@ -55,12 +56,14 @@ final class ProjectStore {
     // MARK: - Scope & Lifecycle
 
     func reloadForActiveScope() {
+        mutationEpoch += 1
         cache.switchScope()
         clearInMemoryDetails()
         hydrateListsFromCache()
     }
 
     func reset() {
+        mutationEpoch += 1
         projects = []
         archivedProjects = []
         isLegacyFallback = false
@@ -194,6 +197,7 @@ final class ProjectStore {
         }
         guard let repo = connection.repository else { return }
         guard !refreshInFlight else { return }
+        let startEpoch = mutationEpoch
         refreshInFlight = true
         isLoading = true
         error = nil
@@ -203,7 +207,7 @@ final class ProjectStore {
         }
         do {
             let result = try await repo.listUnifiedProjects(archived: false)
-            guard connection.repository === repo else { return }
+            guard connection.repository === repo, mutationEpoch == startEpoch else { return }
             isLegacyFallback = result.isLegacyFallback
             let sorted = JazProject.sorted(result.projects)
             projects = sorted
@@ -221,6 +225,7 @@ final class ProjectStore {
     func refreshArchived() async {
         guard supportsCanonicalProjects, let repo = connection.repository else { return }
         guard !archivedRefreshInFlight else { return }
+        let startEpoch = mutationEpoch
         archivedRefreshInFlight = true
         isLoadingArchived = true
         archivedError = nil
@@ -230,7 +235,7 @@ final class ProjectStore {
         }
         do {
             let result = try await repo.listUnifiedProjects(archived: true)
-            guard connection.repository === repo else { return }
+            guard connection.repository === repo, mutationEpoch == startEpoch else { return }
             let sorted = JazProject.sorted(result.projects)
             archivedProjects = sorted
             cache.setProjects(sorted, archived: true)
@@ -246,12 +251,15 @@ final class ProjectStore {
         guard supportsCanonicalProjects, let repo = connection.repository else {
             return project(for: id)
         }
+        let startEpoch = mutationEpoch
         loadingDetails.insert(id)
         detailErrors[id] = nil
         defer { loadingDetails.remove(id) }
         do {
-            let loaded = try await repo.unifiedProject(id: id)
-            guard connection.repository === repo else { return nil }
+            let loaded = try await repo.projectsAPI.get(id: id)
+            guard connection.repository === repo, mutationEpoch == startEpoch else {
+                return detailsByID[id] ?? project(for: id)
+            }
             applyProjectRecord(loaded)
             return loaded
         } catch {
@@ -275,8 +283,9 @@ final class ProjectStore {
         trimmed.name = request.name.trimmed
         trimmed.description = request.description?.trimmed
         trimmed.defaultModel = request.defaultModel?.trimmed
-        let created = try await repo.createUnifiedProject(trimmed)
+        let created = try await repo.projectsAPI.create(trimmed)
         guard connection.repository === repo else { return created }
+        mutationEpoch += 1
         isLegacyFallback = false
         hasLoadedProjects = true
         applyProjectRecord(created)
@@ -294,8 +303,9 @@ final class ProjectStore {
         guard let repo = connection.repository else {
             throw APIError.missingRepository
         }
-        let updated = try await repo.updateUnifiedProject(id: id, patch: patch)
+        let updated = try await repo.projectsAPI.update(id: id, patch: patch)
         guard connection.repository === repo else { return updated }
+        mutationEpoch += 1
         applyProjectRecord(updated)
         return updated
     }
@@ -321,8 +331,9 @@ final class ProjectStore {
         guard let repo = connection.repository else {
             throw APIError.missingRepository
         }
-        try await repo.deleteUnifiedProject(id: id)
+        try await repo.projectsAPI.delete(id: id)
         guard connection.repository === repo else { return }
+        mutationEpoch += 1
         projects.removeAll { $0.id == id }
         archivedProjects.removeAll { $0.id == id }
         detailsByID.removeValue(forKey: id)
@@ -351,7 +362,7 @@ final class ProjectStore {
         documentErrors[key] = nil
         defer { loadingDocuments.remove(key) }
         do {
-            let doc = try await repo.projectDocument(projectID: projectID, kind: kind)
+            let doc = try await repo.projectsAPI.document(projectID: projectID, kind: kind)
             guard connection.repository === repo else { return nil }
             documentsByKey[key] = doc
             cache.setProjectDocument(doc, projectID: projectID, kind: kind)
@@ -378,7 +389,7 @@ final class ProjectStore {
         guard let repo = connection.repository else {
             throw APIError.missingRepository
         }
-        let outcome = try await repo.saveProjectDocument(
+        let outcome = try await repo.projectsAPI.saveDocument(
             projectID: projectID,
             kind: kind,
             content: content,
@@ -412,7 +423,7 @@ final class ProjectStore {
         fileErrors[key] = nil
         defer { loadingFiles.remove(key) }
         do {
-            let entries = try await repo.listProjectFiles(projectID: projectID, path: dirPath)
+            let entries = try await repo.projectsAPI.listFiles(projectID: projectID, path: dirPath)
             guard connection.repository === repo else { return hydrated }
             filesByKey[key] = entries
             cache.setProjectFiles(entries, projectID: projectID, dirPath: dirPath)
@@ -428,7 +439,7 @@ final class ProjectStore {
         guard let repo = connection.repository else {
             throw APIError.missingRepository
         }
-        return try await repo.downloadProjectFile(projectID: projectID, path: path)
+        return try await repo.projectsAPI.downloadFile(projectID: projectID, path: path)
     }
 
     @discardableResult
@@ -449,7 +460,7 @@ final class ProjectStore {
             throw APIError.missingRepository
         }
         let relativePath = Self.joinPath(dirPath, fileName)
-        let uploaded = try await repo.uploadProjectFile(
+        let uploaded = try await repo.projectsAPI.uploadFile(
             projectID: projectID,
             path: relativePath,
             data: data,
@@ -457,7 +468,6 @@ final class ProjectStore {
         )
         guard connection.repository === repo else { return uploaded }
         upsertFileEntry(uploaded, projectID: projectID, dirPath: dirPath)
-        _ = await loadFiles(projectID: projectID, dirPath: dirPath)
         return uploaded
     }
 
@@ -473,10 +483,9 @@ final class ProjectStore {
             throw APIError.missingRepository
         }
         let relativePath = Self.joinPath(dirPath, name.trimmed)
-        let created = try await repo.createProjectDirectory(projectID: projectID, path: relativePath)
+        let created = try await repo.projectsAPI.createDirectory(projectID: projectID, path: relativePath)
         guard connection.repository === repo else { return created }
         upsertFileEntry(created, projectID: projectID, dirPath: dirPath)
-        _ = await loadFiles(projectID: projectID, dirPath: dirPath)
         return created
     }
 
@@ -493,9 +502,9 @@ final class ProjectStore {
         }
         let parent = Self.parentPath(oldPath)
         let newPath = Self.joinPath(parent, newName.trimmed)
-        let renamed = try await repo.renameProjectFile(projectID: projectID, oldPath: oldPath, newPath: newPath)
+        let renamed = try await repo.projectsAPI.renameFile(projectID: projectID, oldPath: oldPath, newPath: newPath)
         guard connection.repository === repo else { return renamed }
-        _ = await loadFiles(projectID: projectID, dirPath: dirPath)
+        replaceFileEntry(oldPath: oldPath, with: renamed, projectID: projectID, dirPath: dirPath)
         return renamed
     }
 
@@ -509,7 +518,7 @@ final class ProjectStore {
         guard let repo = connection.repository else {
             throw APIError.missingRepository
         }
-        try await repo.deleteProjectFile(projectID: projectID, path: path)
+        try await repo.projectsAPI.deleteFile(projectID: projectID, path: path)
         guard connection.repository === repo else { return }
         let key = FilesKey(projectID: projectID, dirPath: dirPath)
         if var entries = filesByKey[key] {
@@ -525,7 +534,7 @@ final class ProjectStore {
         guard connection.isCloud, let repo = connection.repository, !isLoadingOrgMembers else { return }
         isLoadingOrgMembers = true
         defer { isLoadingOrgMembers = false }
-        if let members = try? await repo.listOrgMembers(), connection.repository === repo {
+        if let members = try? await repo.projectsAPI.listOrgMembers(), connection.repository === repo {
             orgMembers = members.sorted { $0.label.localizedStandardCompare($1.label) == .orderedAscending }
         }
     }
@@ -575,6 +584,15 @@ final class ProjectStore {
         } else {
             entries.append(entry)
         }
+        let sorted = ProjectFileEntry.sorted(entries)
+        filesByKey[key] = sorted
+        cache.setProjectFiles(sorted, projectID: projectID, dirPath: dirPath)
+    }
+
+    private func replaceFileEntry(oldPath: String, with entry: ProjectFileEntry, projectID: String, dirPath: String) {
+        let key = FilesKey(projectID: projectID, dirPath: dirPath)
+        var entries = (filesByKey[key] ?? []).filter { $0.path != oldPath && $0.path != entry.path }
+        entries.append(entry)
         let sorted = ProjectFileEntry.sorted(entries)
         filesByKey[key] = sorted
         cache.setProjectFiles(sorted, projectID: projectID, dirPath: dirPath)

@@ -15,7 +15,6 @@ struct ThreadListView: View {
     @Environment(MCPAppStore.self) private var apps
     @Environment(PluginStore.self) private var plugins
     @Environment(NavigationStore.self) private var navigation
-    @Environment(ToastStore.self) private var toastStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var expandedSections: Set<String> = []
@@ -61,24 +60,7 @@ struct ThreadListView: View {
             .sheet(item: $editingProject) { project in
                 ProjectEditorSheet(project: project)
             }
-            .confirmationDialog(
-                "Delete \(deletingProject?.name ?? "project")?",
-                isPresented: Binding(
-                    get: { deletingProject != nil },
-                    set: { if !$0 { deletingProject = nil } }
-                ),
-                titleVisibility: .visible,
-                presenting: deletingProject
-            ) { project in
-                Button("Delete Project", role: .destructive) {
-                    Task { await deleteProject(project) }
-                }
-                Button("Cancel", role: .cancel) {
-                    deletingProject = nil
-                }
-            } message: { project in
-                Text("This permanently deletes \(project.name), its instructions, memory, and files. Chats stay unfiled.")
-            }
+            .projectDeleteConfirmation(project: $deletingProject)
             .task(id: searchQuery) {
                 let query = trimmedQuery
                 guard !query.isEmpty else {
@@ -221,18 +203,8 @@ struct ThreadListView: View {
                                     navigation.showNewChat(spaceID: section.key)
                                 }
                             } : nil,
-                            onEditProject: canonicalProject.flatMap { project in
-                                projectStore.canManage(project) ? { editingProject = project } : nil
-                            },
-                            onToggleStarProject: canonicalProject.flatMap { project in
-                                projectStore.canManage(project) ? { Task { await toggleStarProject(project) } } : nil
-                            },
-                            onArchiveProject: canonicalProject.flatMap { project in
-                                projectStore.canManage(project) ? { Task { await archiveProject(project) } } : nil
-                            },
-                            onDeleteProject: canonicalProject.flatMap { project in
-                                projectStore.canManage(project) ? { deletingProject = project } : nil
-                            }
+                            onEditProject: { editingProject = $0 },
+                            onRequestDeleteProject: { deletingProject = $0 }
                         )
                     }
                 }
@@ -329,34 +301,6 @@ struct ThreadListView: View {
             expandedProjectKeys: expandedSections,
             includeEmptySpaces: true
         )
-    }
-
-    private func toggleStarProject(_ project: JazProject) async {
-        do {
-            let updated = try await projectStore.toggleStar(id: project.id)
-            toastStore.show(updated.starred ? "Starred \(updated.name)" : "Unstarred \(updated.name)")
-        } catch {
-            toastStore.show(error.localizedDescription, style: .danger)
-        }
-    }
-
-    private func archiveProject(_ project: JazProject) async {
-        do {
-            _ = try await projectStore.setArchived(id: project.id, archived: true)
-            toastStore.show("Archived \(project.name)")
-        } catch {
-            toastStore.show(error.localizedDescription, style: .danger)
-        }
-    }
-
-    private func deleteProject(_ project: JazProject) async {
-        do {
-            try await projectStore.deleteProject(id: project.id)
-            deletingProject = nil
-            toastStore.show("Deleted \(project.name)")
-        } catch {
-            toastStore.show(error.localizedDescription, style: .danger)
-        }
     }
 
     private func isCollapsed(_ section: SessionDisplaySection) -> Bool {
@@ -519,10 +463,8 @@ private struct ThreadSectionView: View {
     var onShowMore: () -> Void
     var onToggleCollapse: () -> Void
     var onNewThread: (() -> Void)?
-    var onEditProject: (() -> Void)? = nil
-    var onToggleStarProject: (() -> Void)? = nil
-    var onArchiveProject: (() -> Void)? = nil
-    var onDeleteProject: (() -> Void)? = nil
+    var onEditProject: ((JazProject) -> Void)? = nil
+    var onRequestDeleteProject: ((JazProject) -> Void)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -670,39 +612,12 @@ private struct ThreadSectionView: View {
         .padding(.trailing, 4)
         .frame(maxWidth: .infinity)
         .contextMenu {
-            if let onOpenProject {
-                Button(action: onOpenProject) {
-                    Label("Open project", systemImage: "folder")
-                }
-            }
-            if let onNewThread {
-                Button(action: onNewThread) {
-                    Label("New chat", systemImage: "square.and.pencil")
-                }
-            }
-            if let onEditProject {
-                Button(action: onEditProject) {
-                    Label("Edit project", systemImage: "pencil")
-                }
-            }
-            if let onToggleStarProject {
-                Button(action: onToggleStarProject) {
-                    Label(
-                        project?.starred == true ? "Unstar" : "Star",
-                        systemImage: project?.starred == true ? "star.slash" : "star"
-                    )
-                }
-            }
-            if let onArchiveProject {
-                Button(action: onArchiveProject) {
-                    Label("Archive project", systemImage: "archivebox")
-                }
-            }
-            if let onDeleteProject {
-                Divider()
-                Button(role: .destructive, action: onDeleteProject) {
-                    Label("Delete project", systemImage: "trash")
-                }
+            if let project, let onEditProject, let onRequestDeleteProject {
+                ProjectContextMenuItems(
+                    project: project,
+                    onEdit: onEditProject,
+                    onRequestDelete: onRequestDeleteProject
+                )
             }
         }
     }

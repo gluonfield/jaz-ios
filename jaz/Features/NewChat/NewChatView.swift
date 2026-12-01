@@ -108,6 +108,16 @@ struct NewChatView: View {
             reconcileConfiguration()
         }
         .onChange(of: navigation.newChatDraft) { _, _ in adoptHandedDraft() }
+        .onChange(of: navigation.newChatSpaceID) { _, requested in
+            guard requested != nil, let pickedID = navigation.takeNewChatSpaceID() else { return }
+            configuration.selectedSpaceID = pickedID
+            configuration.applyProjectDefaultModel(
+                for: projectStore.project(for: pickedID),
+                settings: sessionStore.agentSettings,
+                preferences: preferences,
+                force: true
+            )
+        }
         .task {
             async let metadata: Void = sessionStore.loadMetadata()
             async let projectsRefresh: Void = projectStore.refresh()

@@ -13,7 +13,6 @@ struct ProjectsListView: View {
     @Environment(ProjectStore.self) private var projectStore
     @Environment(SessionStore.self) private var sessionStore
     @Environment(NavigationStore.self) private var navigation
-    @Environment(ToastStore.self) private var toastStore
 
     @State private var filter: Filter = .active
     @State private var searchQuery = ""
@@ -86,24 +85,7 @@ struct ProjectsListView: View {
         .sheet(item: $editingProject) { project in
             ProjectEditorSheet(project: project)
         }
-        .confirmationDialog(
-            "Delete \(deletingProject?.name ?? "project")?",
-            isPresented: Binding(
-                get: { deletingProject != nil },
-                set: { if !$0 { deletingProject = nil } }
-            ),
-            titleVisibility: .visible,
-            presenting: deletingProject
-        ) { project in
-            Button("Delete Project", role: .destructive) {
-                Task { await delete(project) }
-            }
-            Button("Cancel", role: .cancel) {
-                deletingProject = nil
-            }
-        } message: { project in
-            Text("This permanently deletes \(project.name), its instructions, memory, and files. Chats stay unfiled.")
-        }
+        .projectDeleteConfirmation(project: $deletingProject)
     }
 
     @ViewBuilder
@@ -157,7 +139,11 @@ struct ProjectsListView: View {
                     }
                     .listRowBackground(JazTheme.surface)
                     .contextMenu {
-                        projectContextMenu(project)
+                        ProjectContextMenuItems(
+                            project: project,
+                            onEdit: { editingProject = $0 },
+                            onRequestDelete: { deletingProject = $0 }
+                        )
                     }
                 }
             }
@@ -214,94 +200,11 @@ struct ProjectsListView: View {
         .padding(.vertical, 4)
     }
 
-    @ViewBuilder
-    private func projectContextMenu(_ project: JazProject) -> some View {
-        if !project.isLegacyFolder {
-            Button {
-                navigation.showProject(project.id)
-            } label: {
-                Label("Open", systemImage: "folder")
-            }
-
-            if connection.canWriteWorkspace && project.canContribute && !project.archived {
-                Button {
-                    navigation.showNewChat(spaceID: project.id)
-                } label: {
-                    Label("New chat", systemImage: "square.and.pencil")
-                }
-            }
-
-            if projectStore.canManage(project) {
-                Button {
-                    editingProject = project
-                } label: {
-                    Label("Edit", systemImage: "pencil")
-                }
-
-                if !project.archived {
-                    Button {
-                        Task { await toggleStar(project) }
-                    } label: {
-                        Label(
-                            project.starred ? "Unstar" : "Star",
-                            systemImage: project.starred ? "star.slash" : "star"
-                        )
-                    }
-                }
-
-                Button {
-                    Task { await setArchived(project, archived: !project.archived) }
-                } label: {
-                    Label(
-                        project.archived ? "Unarchive" : "Archive",
-                        systemImage: project.archived ? "tray.and.arrow.up" : "archivebox"
-                    )
-                }
-
-                Divider()
-
-                Button(role: .destructive) {
-                    deletingProject = project
-                } label: {
-                    Label("Delete", systemImage: "trash")
-                }
-            }
-        }
-    }
-
     private func refreshCurrent() async {
         if filter == .active {
             await projectStore.refresh()
         } else {
             await projectStore.refreshArchived()
-        }
-    }
-
-    private func toggleStar(_ project: JazProject) async {
-        do {
-            let updated = try await projectStore.toggleStar(id: project.id)
-            toastStore.show(updated.starred ? "Starred \(updated.name)" : "Unstarred \(updated.name)")
-        } catch {
-            toastStore.show(error.localizedDescription, style: .danger)
-        }
-    }
-
-    private func setArchived(_ project: JazProject, archived: Bool) async {
-        do {
-            let updated = try await projectStore.setArchived(id: project.id, archived: archived)
-            toastStore.show(archived ? "Archived \(updated.name)" : "Unarchived \(updated.name)")
-        } catch {
-            toastStore.show(error.localizedDescription, style: .danger)
-        }
-    }
-
-    private func delete(_ project: JazProject) async {
-        do {
-            try await projectStore.deleteProject(id: project.id)
-            deletingProject = nil
-            toastStore.show("Deleted \(project.name)")
-        } catch {
-            toastStore.show(error.localizedDescription, style: .danger)
         }
     }
 }
