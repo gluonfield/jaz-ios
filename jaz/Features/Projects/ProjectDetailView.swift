@@ -194,6 +194,13 @@ struct ProjectDetailView: View {
                     )
                 }
 
+                if !overviewSupported, (!project.effectiveRepos.isEmpty || !project.effectiveLocalFolders.isEmpty) {
+                    ProjectResourcesCard(
+                        repos: project.effectiveRepos,
+                        localFolders: project.effectiveLocalFolders
+                    )
+                }
+
                 Picker("Project section", selection: $selectedTab) {
                     ForEach(availableTabs) { tab in
                         Text(tab.rawValue).tag(tab)
@@ -254,18 +261,34 @@ struct ProjectDetailView: View {
                     .foregroundStyle(JazTheme.ink2)
             }
 
-            HStack(spacing: 8) {
-                if connection.isCloud {
-                    badge(icon: project.visibilityKind.systemImage, text: project.visibilityKind.label)
-                }
-                if project.paused {
-                    badge(icon: "pause.circle", text: "Paused")
-                }
-                if project.isViewer {
-                    badge(icon: "eye", text: "View only")
-                }
-                if let parsed = project.parsedDefaultModel {
-                    badge(icon: "cpu", text: parsed.model)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    if connection.isCloud {
+                        badge(icon: project.visibilityKind.systemImage, text: project.visibilityKind.label)
+                    }
+                    if project.paused {
+                        badge(icon: "pause.circle", text: "Paused")
+                    }
+                    if project.isViewer {
+                        badge(icon: "eye", text: "View only")
+                    }
+                    if let parsed = project.parsedDefaultModel {
+                        badge(icon: "cpu", text: parsed.model)
+                    }
+                    if !project.effectiveRepos.isEmpty {
+                        let count = project.effectiveRepos.count
+                        badge(
+                            icon: "arrow.triangle.branch",
+                            text: count == 1 ? project.effectiveRepos[0].shortName : "\(count) repos"
+                        )
+                    }
+                    if !project.effectiveLocalFolders.isEmpty {
+                        let count = project.effectiveLocalFolders.count
+                        badge(
+                            icon: "desktopcomputer",
+                            text: count == 1 ? project.effectiveLocalFolders[0].displayLabel : "\(count) local folders"
+                        )
+                    }
                 }
             }
         }

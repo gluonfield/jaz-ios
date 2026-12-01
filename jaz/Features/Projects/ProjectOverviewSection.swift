@@ -37,6 +37,19 @@ struct ProjectOverviewSection: View {
 
                 coordinatorAndControlCard(overview)
 
+                let resolvedRepos = !overview.project.effectiveRepos.isEmpty
+                    ? overview.project.effectiveRepos
+                    : project.effectiveRepos
+                let resolvedLocalFolders = !overview.project.effectiveLocalFolders.isEmpty
+                    ? overview.project.effectiveLocalFolders
+                    : project.effectiveLocalFolders
+                if !resolvedRepos.isEmpty || !resolvedLocalFolders.isEmpty {
+                    ProjectResourcesCard(
+                        repos: resolvedRepos,
+                        localFolders: resolvedLocalFolders
+                    )
+                }
+
                 if let canvas = overview.statusCanvas, canvas.hasRenderableHTML {
                     ProjectStatusCanvasCard(canvas: canvas, isLive: isLive)
                 }

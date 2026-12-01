@@ -143,7 +143,9 @@ nonisolated struct JazProject: Codable, Identifiable, Hashable, Sendable {
     var canEdit: Bool?
     var role: ProjectRole?
     var defaultEnvironmentID: String?
+    var repos: [ProjectGitRepo]?
     var defaultGitRepos: [ProjectGitRepo]?
+    var localFolders: [ProjectLocalFolder]?
     var memberCount: Int?
     var fileCount: Int?
     var members: [ProjectMember]?
@@ -168,7 +170,9 @@ nonisolated struct JazProject: Codable, Identifiable, Hashable, Sendable {
         case canEdit = "can_edit"
         case role
         case defaultEnvironmentID = "default_environment_id"
+        case repos
         case defaultGitRepos = "default_git_repos"
+        case localFolders = "local_folders"
         case memberCount = "member_count"
         case fileCount = "file_count"
         case members
@@ -194,7 +198,9 @@ nonisolated struct JazProject: Codable, Identifiable, Hashable, Sendable {
         canEdit: Bool? = nil,
         role: ProjectRole? = nil,
         defaultEnvironmentID: String? = nil,
+        repos: [ProjectGitRepo]? = nil,
         defaultGitRepos: [ProjectGitRepo]? = nil,
+        localFolders: [ProjectLocalFolder]? = nil,
         memberCount: Int? = nil,
         fileCount: Int? = nil,
         members: [ProjectMember]? = nil,
@@ -218,7 +224,9 @@ nonisolated struct JazProject: Codable, Identifiable, Hashable, Sendable {
         self.canEdit = canEdit
         self.role = role
         self.defaultEnvironmentID = defaultEnvironmentID
+        self.repos = repos
         self.defaultGitRepos = defaultGitRepos
+        self.localFolders = localFolders
         self.memberCount = memberCount
         self.fileCount = fileCount
         self.members = members
@@ -252,7 +260,9 @@ nonisolated struct JazProject: Codable, Identifiable, Hashable, Sendable {
         }
         let rawEnv = try container.decodeIfPresent(String.self, forKey: .defaultEnvironmentID)
         defaultEnvironmentID = rawEnv?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? rawEnv : nil
+        repos = try container.decodeIfPresent([ProjectGitRepo].self, forKey: .repos)
         defaultGitRepos = try container.decodeIfPresent([ProjectGitRepo].self, forKey: .defaultGitRepos)
+        localFolders = try container.decodeIfPresent([ProjectLocalFolder].self, forKey: .localFolders)
         memberCount = try container.decodeIfPresent(Int.self, forKey: .memberCount)
         fileCount = try container.decodeIfPresent(Int.self, forKey: .fileCount)
         members = try container.decodeIfPresent([ProjectMember].self, forKey: .members)
@@ -316,6 +326,19 @@ nonisolated struct JazProject: Codable, Identifiable, Hashable, Sendable {
         ProjectVisibility(rawValue: visibility.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) ?? .private
     }
 
+    /// Canonical Wave 3A project repositories (`repos`), falling back to legacy `default_git_repos`.
+    var effectiveRepos: [ProjectGitRepo] {
+        if let repos, !repos.isEmpty {
+            return repos
+        }
+        return defaultGitRepos ?? []
+    }
+
+    /// Owner-private paired-device folders attached to this project (`local_folders`).
+    var effectiveLocalFolders: [ProjectLocalFolder] {
+        localFolders ?? []
+    }
+
     /// Parses `"agent/model"` into `(agent, model)` matching Desktop's `splitDefaultModel`.
     var parsedDefaultModel: (agent: String, model: String)? {
         let trimmed = defaultModel.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -361,7 +384,9 @@ nonisolated struct ProjectCreateRequest: Encodable, Sendable {
     var visibility: String?
     var memberUserIDs: [String]?
     var defaultEnvironmentID: String?
+    var repos: [ProjectGitRepo]?
     var defaultGitRepos: [ProjectGitRepo]?
+    var localFolders: [ProjectLocalFolder]?
 
     enum CodingKeys: String, CodingKey {
         case name
@@ -374,7 +399,9 @@ nonisolated struct ProjectCreateRequest: Encodable, Sendable {
         case visibility
         case memberUserIDs = "member_user_ids"
         case defaultEnvironmentID = "default_environment_id"
+        case repos
         case defaultGitRepos = "default_git_repos"
+        case localFolders = "local_folders"
     }
 }
 
@@ -389,7 +416,9 @@ nonisolated struct ProjectPatchRequest: Encodable, Sendable {
     var visibility: String?
     var memberUserIDs: [String]?
     var defaultEnvironmentID: String?
+    var repos: [ProjectGitRepo]?
     var defaultGitRepos: [ProjectGitRepo]?
+    var localFolders: [ProjectLocalFolder]?
 
     enum CodingKeys: String, CodingKey {
         case name
@@ -402,7 +431,9 @@ nonisolated struct ProjectPatchRequest: Encodable, Sendable {
         case visibility
         case memberUserIDs = "member_user_ids"
         case defaultEnvironmentID = "default_environment_id"
+        case repos
         case defaultGitRepos = "default_git_repos"
+        case localFolders = "local_folders"
     }
 }
 

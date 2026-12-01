@@ -1,6 +1,6 @@
 import Foundation
 
-/// A GitHub repository configured as a default on a Project (`default_git_repos`).
+/// A GitHub repository configured on a Project (`repos` / `default_git_repos`).
 nonisolated struct ProjectGitRepo: Codable, Hashable, Identifiable, Sendable {
     var repo: String
     var baseBranch: String?
@@ -19,6 +19,82 @@ nonisolated struct ProjectGitRepo: Codable, Hashable, Identifiable, Sendable {
         case repo
         case baseBranch = "base_branch"
         case mountDir = "mount_dir"
+    }
+}
+
+/// An owner-private paired-device folder attached to a Project (`local_folders` in Wave 3A).
+/// Non-owners receive an empty list from the server so private paths never leak.
+nonisolated struct ProjectLocalFolder: Codable, Hashable, Identifiable, Sendable {
+    var id: String
+    var deviceID: String
+    var path: String
+    var label: String
+    var isDefault: Bool
+    var worktreeMode: String
+    var repoSlug: String?
+
+    var displayLabel: String {
+        let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            return trimmed
+        }
+        return path.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? path
+    }
+
+    var worktreeBadge: String? {
+        switch worktreeMode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "lazy":
+            "Worktree: lazy"
+        case "always":
+            "Worktree: always"
+        default:
+            nil
+        }
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case deviceID = "device_id"
+        case path
+        case label
+        case isDefault = "is_default"
+        case worktreeMode = "worktree_mode"
+        case repoSlug = "repo_slug"
+    }
+
+    init(
+        id: String,
+        deviceID: String,
+        path: String,
+        label: String = "",
+        isDefault: Bool = false,
+        worktreeMode: String = "off",
+        repoSlug: String? = nil
+    ) {
+        self.id = id
+        self.deviceID = deviceID
+        self.path = path
+        self.label = label
+        self.isDefault = isDefault
+        self.worktreeMode = worktreeMode
+        self.repoSlug = repoSlug
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let decodedPath = try container.decodeIfPresent(String.self, forKey: .path) ?? ""
+        let decodedDeviceID = try container.decodeIfPresent(String.self, forKey: .deviceID) ?? ""
+        let rawID = try container.decodeIfPresent(String.self, forKey: .id)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        id = (rawID?.isEmpty == false ? rawID : nil) ?? "\(decodedDeviceID):\(decodedPath)"
+        deviceID = decodedDeviceID
+        path = decodedPath
+        label = try container.decodeIfPresent(String.self, forKey: .label) ?? ""
+        isDefault = try container.decodeIfPresent(Bool.self, forKey: .isDefault) ?? false
+        worktreeMode = try container.decodeIfPresent(String.self, forKey: .worktreeMode) ?? "off"
+        let rawSlug = try container.decodeIfPresent(String.self, forKey: .repoSlug)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        repoSlug = rawSlug?.isEmpty == false ? rawSlug : nil
     }
 }
 

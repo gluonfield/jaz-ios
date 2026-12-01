@@ -78,19 +78,7 @@ struct NewChatView: View {
                         configuration.selectProject(picked?.legacyFolderPath ?? picked?.id ?? "", projects: sessionStore.projects)
                     } else {
                         configuration.selectedSpaceID = picked?.id
-                        configuration.applyProjectDefaultModel(
-                            for: picked,
-                            settings: sessionStore.agentSettings,
-                            preferences: preferences,
-                            force: true
-                        )
-                        if connection.isCloud {
-                            configuration.applyProjectExecutionDefaults(
-                                for: picked,
-                                environments: cloudWorkspace.environments,
-                                force: true
-                            )
-                        }
+                        applySelectedProjectDefaults(for: picked, force: true)
                     }
                 }
             )
@@ -125,12 +113,7 @@ struct NewChatView: View {
         .onChange(of: navigation.newChatSpaceID) { _, requested in
             guard requested != nil, let pickedID = navigation.takeNewChatSpaceID() else { return }
             configuration.selectedSpaceID = pickedID
-            configuration.applyProjectDefaultModel(
-                for: projectStore.project(for: pickedID),
-                settings: sessionStore.agentSettings,
-                preferences: preferences,
-                force: true
-            )
+            applySelectedProjectDefaults(for: projectStore.project(for: pickedID), force: true)
         }
         .task {
             async let metadata: Void = sessionStore.loadMetadata()
@@ -667,17 +650,23 @@ struct NewChatView: View {
         )
         if !usesLegacyFolderPicker {
             configuration.markCanonicalProjectReady()
-            configuration.applyProjectDefaultModel(
-                for: selectedCanonicalProject,
-                settings: sessionStore.agentSettings,
-                preferences: preferences
+            applySelectedProjectDefaults(for: selectedCanonicalProject, force: false)
+        }
+    }
+
+    private func applySelectedProjectDefaults(for project: JazProject?, force: Bool) {
+        configuration.applyProjectDefaultModel(
+            for: project,
+            settings: sessionStore.agentSettings,
+            preferences: preferences,
+            force: force
+        )
+        if connection.isCloud {
+            configuration.applyProjectExecutionDefaults(
+                for: project,
+                environments: cloudWorkspace.environments,
+                force: force
             )
-            if connection.isCloud {
-                configuration.applyProjectExecutionDefaults(
-                    for: selectedCanonicalProject,
-                    environments: cloudWorkspace.environments
-                )
-            }
         }
     }
 

@@ -155,9 +155,11 @@ final class ThreadContextStore {
                 let info = try await repository.commitRepo(sessionID: sessionID, message: message)
                 result = RepoActionResult(info: info, moved: false, externalURL: nil, message: "Changes committed.")
             case .push:
-                let info = connection.isCloud
-                    ? try await repository.pushRepoBranch(sessionID: sessionID, repo: repoSelector, commitMessage: message)
-                    : try await repository.pushRepoBranch(sessionID: sessionID)
+                let info = try await repository.pushRepoBranch(
+                    sessionID: sessionID,
+                    repo: repoSelector,
+                    commitMessage: message
+                )
                 result = RepoActionResult(info: info, moved: false, externalURL: nil, message: "Branch pushed.")
             case .merge:
                 let merge = try await repository.mergeRepo(sessionID: sessionID)

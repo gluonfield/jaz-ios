@@ -463,7 +463,7 @@ struct ProjectEditorSheet: View {
         coordinatorBotID = record.coordinatorBotID ?? ""
         defaultModel = record.defaultModel
         defaultEnvironmentID = record.defaultEnvironmentID ?? ""
-        defaultGitRepos = record.defaultGitRepos ?? []
+        defaultGitRepos = record.effectiveRepos
         visibility = record.visibilityKind
         selectedMemberIDs = Self.memberIDs(from: record)
     }
@@ -496,8 +496,8 @@ struct ProjectEditorSheet: View {
         if defaultEnvironmentID == (baseline?.defaultEnvironmentID ?? "") {
             defaultEnvironmentID = fresh.defaultEnvironmentID ?? ""
         }
-        if defaultGitRepos == (baseline?.defaultGitRepos ?? []) {
-            defaultGitRepos = fresh.defaultGitRepos ?? []
+        if defaultGitRepos == (baseline?.effectiveRepos ?? []) {
+            defaultGitRepos = fresh.effectiveRepos
         }
         if visibility == (baseline?.visibilityKind ?? .private) {
             visibility = fresh.visibilityKind
@@ -527,6 +527,11 @@ struct ProjectEditorSheet: View {
         do {
             let saved: JazProject
             if let existing = resolvedProject {
+                let baselineEnv = seededProject?.defaultEnvironmentID ?? ""
+                let trimmedEnv = defaultEnvironmentID.trimmed
+                let envChanged = connection.isCloud && trimmedEnv != baselineEnv
+                let baselineRepos = seededProject?.effectiveRepos ?? []
+                let reposChanged = connection.isCloud && defaultGitRepos != baselineRepos
                 let patch = ProjectPatchRequest(
                     name: trimmedName,
                     description: description.trimmed,
@@ -539,8 +544,9 @@ struct ProjectEditorSheet: View {
                     memberUserIDs: connection.isCloud
                         ? (visibility == .selected ? Array(selectedMemberIDs).sorted() : [])
                         : nil,
-                    defaultEnvironmentID: connection.isCloud ? defaultEnvironmentID.trimmed : nil,
-                    defaultGitRepos: connection.isCloud ? defaultGitRepos : nil
+                    defaultEnvironmentID: envChanged ? trimmedEnv : nil,
+                    repos: reposChanged ? defaultGitRepos : nil,
+                    defaultGitRepos: reposChanged ? defaultGitRepos : nil
                 )
                 saved = try await projectStore.updateProject(id: existing.id, patch: patch)
                 if !projectStore.isOverviewUnsupported(for: existing.id) {
@@ -558,6 +564,7 @@ struct ProjectEditorSheet: View {
                         ? Array(selectedMemberIDs).sorted()
                         : nil,
                     defaultEnvironmentID: connection.isCloud ? defaultEnvironmentID.trimmed.nilIfEmpty : nil,
+                    repos: connection.isCloud && !defaultGitRepos.isEmpty ? defaultGitRepos : nil,
                     defaultGitRepos: connection.isCloud && !defaultGitRepos.isEmpty ? defaultGitRepos : nil
                 )
                 saved = try await projectStore.createProject(request)

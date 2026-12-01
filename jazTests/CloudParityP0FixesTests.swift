@@ -590,17 +590,112 @@ final class CloudParityP0FixesTests: XCTestCase {
         XCTAssertEqual(secondBody["device_grant_id"] as? String, "grant_repo")
         XCTAssertEqual(secondBody["personal_sources_enabled"] as? Bool, true)
 
-        // ProjectPatchRequest encodes default_environment_id and default_git_repos.
+        // ProjectPatchRequest encodes default_environment_id, repos, and default_git_repos.
         let patch = ProjectPatchRequest(
             name: "Core",
             defaultEnvironmentID: "env_org",
+            repos: [ProjectGitRepo(repo: "acme/jaz-ios", baseBranch: "main", mountDir: "jaz-ios")],
             defaultGitRepos: [ProjectGitRepo(repo: "acme/jaz-ios", baseBranch: "main")]
         )
         let patchData = try JSONEncoder().encode(patch)
         let patchJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: patchData) as? [String: Any])
         XCTAssertEqual(patchJSON["default_environment_id"] as? String, "env_org")
+        let canonicalRepos = try XCTUnwrap(patchJSON["repos"] as? [[String: Any]])
+        XCTAssertEqual(canonicalRepos.first?["repo"] as? String, "acme/jaz-ios")
+        XCTAssertEqual(canonicalRepos.first?["mount_dir"] as? String, "jaz-ios")
         let patchRepos = try XCTUnwrap(patchJSON["default_git_repos"] as? [[String: Any]])
         XCTAssertEqual(patchRepos.first?["repo"] as? String, "acme/jaz-ios")
+    }
+
+    // MARK: - 6. Wave 3A Project Repos & Owner-Private Local Folders Parity
+
+    func testWave3AProjectReposAndOwnerPrivateLocalFoldersParity() throws {
+        let ownerOverviewJSON = #"""
+        {
+          "project": {
+            "id": "spc_w3a",
+            "name": "Wave 3A",
+            "visibility": "selected",
+            "repos": [
+              { "repo": "acme/api", "base_branch": "main", "mount_dir": "api" },
+              { "repo": "acme/web", "base_branch": "develop", "mount_dir": "frontend" }
+            ],
+            "local_folders": [
+              {
+                "id": "fld_1",
+                "device_id": "mac_studio",
+                "path": "/Users/dev/work/api",
+                "label": "api",
+                "is_default": true,
+                "worktree_mode": "lazy",
+                "repo_slug": "acme/api"
+              },
+              {
+                "id": "fld_2",
+                "device_id": "mac_studio",
+                "path": "/Users/dev/work/docs",
+                "label": "",
+                "is_default": false,
+                "worktree_mode": "off"
+              }
+            ]
+          },
+          "counts": {
+            "total_threads": 0,
+            "working_threads": 0,
+            "needs_attention": 0,
+            "ready_for_review": 0,
+            "routines": 0,
+            "active_routines": 0,
+            "artifacts": 0
+          },
+          "threads": [],
+          "routines": [],
+          "artifacts": []
+        }
+        """#
+
+        let ownerOverview = try JSONDecoder().decode(ProjectOverview.self, from: Data(ownerOverviewJSON.utf8))
+        XCTAssertEqual(ownerOverview.project.effectiveRepos.map(\.repo), ["acme/api", "acme/web"])
+        XCTAssertEqual(ownerOverview.project.effectiveRepos[1].mountDir, "frontend")
+        XCTAssertEqual(ownerOverview.project.effectiveLocalFolders.count, 2)
+        XCTAssertEqual(ownerOverview.project.effectiveLocalFolders[0].id, "fld_1")
+        XCTAssertEqual(ownerOverview.project.effectiveLocalFolders[0].deviceID, "mac_studio")
+        XCTAssertEqual(ownerOverview.project.effectiveLocalFolders[0].path, "/Users/dev/work/api")
+        XCTAssertTrue(ownerOverview.project.effectiveLocalFolders[0].isDefault)
+        XCTAssertEqual(ownerOverview.project.effectiveLocalFolders[0].worktreeBadge, "Worktree: lazy")
+        XCTAssertEqual(ownerOverview.project.effectiveLocalFolders[0].repoSlug, "acme/api")
+        XCTAssertEqual(ownerOverview.project.effectiveLocalFolders[1].displayLabel, "docs")
+        XCTAssertNil(ownerOverview.project.effectiveLocalFolders[1].worktreeBadge)
+
+        // Non-owner receives empty/omitted local_folders while keeping repos[].
+        let memberProjectJSON = #"""
+        {
+          "id": "spc_w3a",
+          "name": "Wave 3A",
+          "visibility": "selected",
+          "role": "member",
+          "repos": [
+            { "repo": "acme/api", "base_branch": "main", "mount_dir": "api" }
+          ]
+        }
+        """#
+        let memberProject = try JSONDecoder().decode(JazProject.self, from: Data(memberProjectJSON.utf8))
+        XCTAssertEqual(memberProject.effectiveRepos.map(\.repo), ["acme/api"])
+        XCTAssertTrue(memberProject.effectiveLocalFolders.isEmpty)
+
+        // Pre-Wave-3A legacy default_git_repos still surfaces via effectiveRepos.
+        let legacyProjectJSON = #"""
+        {
+          "id": "spc_legacy",
+          "name": "Legacy",
+          "default_git_repos": [
+            { "repo": "acme/legacy", "base_branch": "main" }
+          ]
+        }
+        """#
+        let legacyProject = try JSONDecoder().decode(JazProject.self, from: Data(legacyProjectJSON.utf8))
+        XCTAssertEqual(legacyProject.effectiveRepos.map(\.repo), ["acme/legacy"])
     }
 }
 

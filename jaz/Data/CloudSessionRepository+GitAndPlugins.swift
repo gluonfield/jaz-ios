@@ -90,8 +90,12 @@ extension CloudSessionRepository {
         return try await repoRead(sessionID, "repo", "diff", query: query)
     }
 
+    private var supportsCloudGit: Bool {
+        capabilities?.gitDiff == true || capabilities?.github == true
+    }
+
     private func repoRead<Value: Decodable>(_ id: String, _ suffix: String..., query: [URLQueryItem] = []) async throws -> Value {
-        guard capabilities?.gitDiff == true else {
+        guard supportsCloudGit else {
             throw APIError.unsupported("Git changes are unavailable on this server.")
         }
         let path = Self.pathComponentPath(["v1", "threads", id] + suffix)
@@ -119,7 +123,7 @@ extension CloudSessionRepository {
     }
 
     func pushRepoBranch(sessionID: String, repo: String?, commitMessage: String?) async throws -> RepoInfo {
-        guard capabilities?.gitDiff == true || capabilities?.github == true else {
+        guard supportsCloudGit else {
             throw APIError.unsupported("Git push is unavailable on this server.")
         }
         let body = CloudRepoPushRequest(
@@ -128,8 +132,9 @@ extension CloudSessionRepository {
             branch: nil,
             commitMessage: commitMessage?.trimmed.nilIfEmpty
         )
+        let pushed: CloudRepoPushResponse
         do {
-            let _: CloudRepoPushResponse = try await client.post(
+            pushed = try await client.post(
                 Self.threadPath(sessionID, "repo", "push"),
                 body: body
             )
@@ -139,11 +144,21 @@ extension CloudSessionRepository {
                 message: message.trimmed.nilIfEmpty ?? "Connect your GitHub account in Plugins before pushing."
             )
         }
-        return try await repoInfo(sessionID: sessionID)
+        if let refreshed = try? await repoInfo(sessionID: sessionID) {
+            return refreshed
+        }
+        return RepoInfo(
+            git: true,
+            branch: pushed.branch,
+            repo: pushed.repo,
+            mountDir: pushed.mountDir,
+            head: pushed.headSHA,
+            attached: true
+        )
     }
 
     func createRepoPR(sessionID: String, request: CloudRepoPRRequest) async throws -> CloudRepoPRResult {
-        guard capabilities?.gitDiff == true || capabilities?.github == true else {
+        guard supportsCloudGit else {
             throw APIError.unsupported("Pull request creation is unavailable on this server.")
         }
         return try await client.post(

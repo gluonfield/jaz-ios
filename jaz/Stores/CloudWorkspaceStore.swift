@@ -88,9 +88,14 @@ final class CloudWorkspaceStore {
         let (envs, loadedMachineList, ghResult) = await (loadedEnvs, loadedMachines, loadedGitHub)
         guard connection.cloudRepository?.baseURL == repo.baseURL else { return }
 
+        var anyRequested = false
+        var anySucceeded = false
         if let envs {
             environments = envs
+            anySucceeded = true
         }
+        if shouldLoadEnvs { anyRequested = true }
+
         if let loadedMachineList {
             machines = loadedMachineList.sorted { lhs, rhs in
                 if lhs.online != rhs.online {
@@ -98,11 +103,19 @@ final class CloudWorkspaceStore {
                 }
                 return lhs.label.localizedStandardCompare(rhs.label) == .orderedAscending
             }
+            anySucceeded = true
         }
+        if shouldLoadMachines { anyRequested = true }
+
         if let ghResult {
             githubReposResult = ghResult
+            anySucceeded = true
         }
-        hasLoadedExecutionContext = true
+        if shouldLoadGitHub { anyRequested = true }
+
+        if !anyRequested || anySucceeded {
+            hasLoadedExecutionContext = true
+        }
     }
 
     func compatibleEnvironments(for visibility: ProjectVisibility?, projectID: String?) -> [CloudEnvironment] {

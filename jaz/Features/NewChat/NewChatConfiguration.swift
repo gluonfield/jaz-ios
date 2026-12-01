@@ -225,10 +225,13 @@ final class NewChatConfiguration {
             }
             return
         }
+        if executionTarget.isMachine && project.visibilityKind != .private {
+            personalSourcesEnabled = true
+        }
         guard force || (!userManuallyPickedRepos && appliedRepoPresetProjectID != project.id) else {
             return
         }
-        selectedGitRepos = project.defaultGitRepos ?? []
+        selectedGitRepos = project.effectiveRepos
         appliedRepoPresetProjectID = project.id
     }
 

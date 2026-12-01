@@ -332,17 +332,10 @@ final class SystemIntegrationStore {
             return
         }
 
-        if connection.isCloud {
-            // Cloud notifications identify the thread, including bot side chats.
-            if notification.kind == "bot" || notification.kind == "group" {
-                navigation.showBot(notification.sessionID)
-            } else if let bot = bots.bots.first(where: { $0.id == notification.sessionID }) {
-                navigation.showBot(bot.id)
-            } else {
-                navigation.selectSession(notification.sessionID)
-            }
-        } else if notification.kind == "bot" || notification.kind == "group" {
+        if notification.kind == "bot" || notification.kind == "group" {
             navigation.showBot(notification.sessionID)
+        } else if connection.isCloud, let bot = bots.bots.first(where: { $0.id == notification.sessionID }) {
+            navigation.showBot(bot.id)
         } else {
             navigation.selectSession(notification.sessionID)
         }
