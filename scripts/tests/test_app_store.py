@@ -47,6 +47,8 @@ class AppleTransport:
         self.numbers = None
         self.run_overrides = {}
         self.build_overrides = {}
+        self.cloud_lists_upload = True
+        self.has_upload = True
         self.branch = "main"
         self.workflow = "Default"
         self.fail_after = None
@@ -64,7 +66,7 @@ class AppleTransport:
             assert query.get("include") == ["appStoreVersion"], "JSON:API needs the included relationship for item ownership checks."
         method = request.get_method()
         if method == "GET":
-            response = self.get(path)
+            response = self.get(path, query)
         else:
             data = json.loads(request.data)["data"]
             self.writes.append((method, path, data))
@@ -74,7 +76,7 @@ class AppleTransport:
                 raise OSError("Response lost after Apple accepted the request.")
         return io.BytesIO(json.dumps(response).encode())
 
-    def get(self, path):
+    def get(self, path, query):
         if path.endswith("/appStoreVersions"):
             return {"data": self.versions}
         if path.endswith("/reviewSubmissions"):
@@ -97,23 +99,40 @@ class AppleTransport:
             return {"data": app_store.resource("ciWorkflows", "workflow", {"name": self.workflow})}
         if path.startswith("/v1/scmGitReferences/"):
             return {"data": app_store.resource("scmGitReferences", "branch", {"name": self.branch, "kind": "BRANCH"})}
-        if path.endswith("/builds"):
+        if path == "/v1/builds":
+            assert query["filter[app]"] == [CONFIG["app_id"]]
+            assert query["filter[preReleaseVersion.platform]"] == ["IOS"]
+            assert query["include"] == ["preReleaseVersion,appEncryptionDeclaration"]
+            if self.cloud_lists_upload:
+                number = int(query["filter[id]"][0].removeprefix("build-"))
+            else:
+                number = int(query["filter[version]"][0])
+                assert query["filter[preReleaseVersion.version]"] == [f"0.4.{number}"]
+            return self.upload(number)
+        if path.startswith("/v1/ciBuildRuns/") and path.endswith("/builds"):
+            if not self.cloud_lists_upload:
+                return {"data": []}
             number = int(path.split("/")[-2].removeprefix("run-"))
-            build = app_store.resource("builds", f"build-{number}", {
-                "version": str(number),
-                "processingState": "VALID",
-                "buildAudienceType": "APP_STORE_ELIGIBLE",
-                "expired": False,
-                "usesNonExemptEncryption": False,
-                **self.build_overrides,
-            }, {"app": ("apps", "app"), "preReleaseVersion": ("preReleaseVersions", "train")})
-            train = app_store.resource("preReleaseVersions", "train", {"version": f"0.4.{number}", "platform": "IOS"})
-            included = [train]
-            if self.declaration_state:
-                build["relationships"]["appEncryptionDeclaration"] = {"data": {"type": "appEncryptionDeclarations", "id": "export"}}
-                included.append(app_store.resource("appEncryptionDeclarations", "export", {"appEncryptionDeclarationState": self.declaration_state}))
-            return {"data": [build], "included": included}
+            return {"data": [app_store.resource("builds", f"build-{number}")]}
         raise AssertionError(f"Unexpected GET {path}")
+
+    def upload(self, number):
+        if not self.has_upload:
+            return {"data": []}
+        build = app_store.resource("builds", f"build-{number}", {
+            "version": str(number),
+            "processingState": "VALID",
+            "buildAudienceType": "APP_STORE_ELIGIBLE",
+            "expired": False,
+            "usesNonExemptEncryption": False,
+            **self.build_overrides,
+        }, {"preReleaseVersion": ("preReleaseVersions", "train")})
+        train = app_store.resource("preReleaseVersions", "train", {"version": f"0.4.{number}", "platform": "IOS"})
+        included = [train]
+        if self.declaration_state:
+            build["relationships"]["appEncryptionDeclaration"] = {"data": {"type": "appEncryptionDeclarations", "id": "export"}}
+            included.append(app_store.resource("appEncryptionDeclarations", "export", {"appEncryptionDeclarationState": self.declaration_state}))
+        return {"data": [build], "included": included}
 
     def write(self, method, path, data):
         if path == "/v1/appStoreVersions":
@@ -228,6 +247,20 @@ class SubmissionTests(unittest.TestCase):
         self.run_release()
         self.assertEqual(self.transport.writes, [])
 
+    def test_finds_processed_upload_when_xcode_cloud_has_no_linked_build(self):
+        self.transport.number = 118
+        self.transport.cloud_lists_upload = False
+        self.run_release()
+        self.assertEqual(self.transport.versions[-1]["attributes"]["versionString"], "0.4.118")
+        self.assertEqual(app_store.relationship(self.transport.versions[-1], "build")["id"], "build-118")
+        self.assertEqual(self.transport.reviews[0]["attributes"]["state"], "WAITING_FOR_REVIEW")
+
+    def test_missing_upload_is_deferred(self):
+        self.transport.cloud_lists_upload = False
+        self.transport.has_upload = False
+        self.run_release()
+        self.assertEqual(self.transport.writes, [])
+
     def test_non_exempt_encryption_requires_actual_approved_declaration(self):
         self.transport.build_overrides = {"usesNonExemptEncryption": True}
         self.transport.declaration_state = "IN_REVIEW"
@@ -312,8 +345,8 @@ class SubmissionTests(unittest.TestCase):
 
     def test_item_added_concurrently_cannot_be_submitted(self):
         original = self.transport.get
-        def changed(path):
-            response = original(path)
+        def changed(path, query):
+            response = original(path, query)
             if path.endswith("/items"):
                 response["data"] = response["data"] + [app_store.resource("reviewSubmissionItems", "unrelated")]
             return response

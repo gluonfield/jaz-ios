@@ -25,6 +25,8 @@ Apple's successful archive GitHub check wakes the serialized job. An hourly retr
 
 The runner accepts only successful complete `Default` builds from `main` whose source commit is in current main history, whose iOS build is valid and App Store eligible, and whose version matches the stamp. It requires an answered encryption declaration and, for non-exempt encryption, an approved export declaration; it never invents either. Apple validates remaining required metadata, screenshots, review information and agreements when submission is requested. Any rejection or validation failure appears as a failed Actions run with Apple's error. Fix the stated requirement in App Store Connect before retrying. [Apple review submissions](https://developer.apple.com/documentation/appstoreconnectapi/review-submissions)
 
+The runner reads upload metadata from App Store Connect Builds using the build ID linked by Xcode Cloud. When Cloud has no build ID, it looks up the exact app, iOS version and build number stamped by the successful Cloud run. [Apple Builds API](https://developer.apple.com/documentation/appstoreconnectapi/get-v1-builds)
+
 Retries reuse a matching attached build/version and review item after an interrupted request, even if newer builds arrive. Unrelated drafts or review items require manual attention. There is no automatic withdrawal, cancellation or re-submission of a rejected release. [Apple submission API](https://developer.apple.com/documentation/appstoreconnectapi/patch-v1-reviewsubmissions-_id_)
 
 To stop future submissions, clear `APP_STORE_SUBMISSION_ENABLED` or set it to `false`. A job already running or a version already submitted is unaffected; inspect Actions and App Store Connect before making further changes.
