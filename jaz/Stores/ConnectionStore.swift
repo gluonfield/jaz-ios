@@ -59,12 +59,16 @@ final class ConnectionStore {
     var supportsQueueControls: Bool { !isCloud || capabilities?.queueMutations == true }
     var supportsGitChanges: Bool { isCloud && capabilities?.gitDiff == true }
     var supportsGitActions: Bool { !isCloud }
+    var supportsCloudGitActions: Bool { isCloud && canWriteWorkspace && (capabilities?.gitDiff == true || capabilities?.github == true) }
+    var supportsCloudEnvironments: Bool { isCloud && (capabilities?.environments == true || capabilities?.cloudEnvironments == true) }
+    var supportsConnectedMachines: Bool { isCloud && (capabilities == nil || capabilities?.connectedMachines == true) }
+    var supportsGitHubRepos: Bool { isCloud && (capabilities == nil || capabilities?.github == true) }
     var supportsMessageReplies: Bool { !isCloud || capabilities?.messageReplies == true }
     var supportsMessageReactions: Bool { capabilities?.messageReactions == true }
     var supportsFeed: Bool { !isCloud || capabilities?.feed == true }
     var supportsVoice: Bool { canWriteWorkspace && (!isCloud || capabilities?.voice == true) }
     var supportsServerBotContext: Bool { capabilities?.serverBotContext == true }
-    var supportsPluginPages: Bool { !isCloud }
+    var supportsPluginPages: Bool { true }
     var supportsPluginViews: Bool { !isCloud }
 
     var localEndpoints: [SavedEndpoint] {

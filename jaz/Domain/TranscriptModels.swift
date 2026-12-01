@@ -799,6 +799,11 @@ struct CreateSessionRequest: Encodable, Sendable {
     var reasoningEffort: String?
     var spaceID: String?
     // Only the canonical Cloud create endpoint encodes these options.
+    var environmentID: String? = nil
+    var gitRepos: [ThreadGitRepoInput]? = nil
+    var executorTarget: String? = nil
+    var deviceGrantID: String? = nil
+    var personalSourcesEnabled: Bool? = nil
     var openingTurn: OpeningTurn? = nil
     var creationID: String? = nil
 

@@ -11,6 +11,11 @@ struct NewChatSubmission: Equatable {
     var agent: String
     var project: Project?
     var spaceID: String? = nil
+    var environmentID: String? = nil
+    var gitRepos: [ThreadGitRepoInput]? = nil
+    var executorTarget: String? = nil
+    var deviceGrantID: String? = nil
+    var personalSourcesEnabled: Bool? = nil
     var worktree: Bool
     var model: String
     var reasoningEffort: String
@@ -89,6 +94,11 @@ final class NewChatLaunch {
                         model: submission.model,
                         reasoningEffort: submission.reasoningEffort,
                         spaceID: submission.spaceID,
+                        environmentID: submission.environmentID,
+                        gitRepos: submission.gitRepos,
+                        executorTarget: submission.executorTarget,
+                        deviceGrantID: submission.deviceGrantID,
+                        personalSourcesEnabled: submission.personalSourcesEnabled,
                         openingTurn: canonical ? submission.openingTurn : nil,
                         creationID: canonical ? submissionID : nil
                     )

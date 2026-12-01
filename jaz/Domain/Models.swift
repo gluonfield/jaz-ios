@@ -374,6 +374,7 @@ struct ThreadSearchResult: Decodable, Identifiable, Hashable, Sendable {
     var threadStatus: String?
     var threadRuntime: String?
     var threadAgent: String?
+    var spaceID: String?
     var parentID: String?
     var archived: Bool?
     var messageSeq: Int64?
@@ -407,7 +408,8 @@ struct ThreadSearchResult: Decodable, Identifiable, Hashable, Sendable {
             queuedMessages: nil,
             createdAt: updatedAt,
             updatedAt: updatedAt,
-            lastAttentionAt: lastAttentionAt
+            lastAttentionAt: lastAttentionAt,
+            spaceID: spaceID
         )
     }
 
@@ -418,6 +420,7 @@ struct ThreadSearchResult: Decodable, Identifiable, Hashable, Sendable {
         case threadStatus = "thread_status"
         case threadRuntime = "thread_runtime"
         case threadAgent = "thread_agent"
+        case spaceID = "space_id"
         case parentID = "parent_id"
         case archived
         case messageSeq = "message_seq"
@@ -448,15 +451,19 @@ struct HealthResponse: Decodable, Sendable {
         var loops: Bool?
         var widgets: Bool?
         var threadControls: Bool?
+        var threadSearch: Bool?
         var pagination: Bool?
         var sseResume: Bool?
         var createWithInitialMessage: Bool?
         var queueMutations: Bool?
         var gitDiff: Bool?
+        var github: Bool?
         var push: Bool?
         var voice: Bool?
         var serverBotContext: Bool?
         var environments: Bool?
+        var cloudEnvironments: Bool?
+        var connectedMachines: Bool?
         var memory: Bool?
         var feed: Bool?
         var messageReplies: Bool?
@@ -471,7 +478,10 @@ struct HealthResponse: Decodable, Sendable {
             case loops
             case widgets
             case threadControls = "thread_controls"
-            case pagination, push, voice, environments, memory, feed
+            case threadSearch = "thread_search"
+            case pagination, push, voice, environments, memory, feed, github
+            case cloudEnvironments = "cloud_environments"
+            case connectedMachines = "connected_machines"
             case serverBotContext = "server_bot_context"
             case sseResume = "sse_resume"
             case createWithInitialMessage = "create_with_initial_message"
@@ -497,34 +507,43 @@ struct RepoInfo: Codable, Hashable, Sendable {
     var git: Bool
     var branch: String? = nil
     var defaultBranch: String? = nil
+    var baseBranch: String? = nil
     var remoteURL: String? = nil
     var webURL: String? = nil
     var host: String? = nil
     var owner: String? = nil
     var repo: String? = nil
+    var mountDir: String? = nil
     var hasUpstream: Bool? = nil
     var noCommits: Bool? = nil
     var needsPush: Bool? = nil
     var dirty: Bool? = nil
     var isWorktree: Bool? = nil
     var mainBranch: String? = nil
+    var ahead: Int? = nil
     var behind: Int? = nil
     var worktreeMissing: Bool? = nil
     var worktreeRestorable: Bool? = nil
     var worktreeBranch: String? = nil
     var head: String? = nil
     var attached: Bool? = nil
+    var prNumber: Int? = nil
+    var prURL: String? = nil
+    var prState: String? = nil
+    var checksStatus: String? = nil
     var repos: [RepoAttachment]? = nil
 
     enum CodingKeys: String, CodingKey {
-        case git, head, attached, repos
+        case git, head, attached, repos, ahead
         case branch
         case defaultBranch = "default_branch"
+        case baseBranch = "base_branch"
         case remoteURL = "remote_url"
         case webURL = "web_url"
         case host
         case owner
         case repo
+        case mountDir = "mount_dir"
         case hasUpstream = "has_upstream"
         case noCommits = "no_commits"
         case needsPush = "needs_push"
@@ -535,6 +554,10 @@ struct RepoInfo: Codable, Hashable, Sendable {
         case worktreeMissing = "worktree_missing"
         case worktreeRestorable = "worktree_restorable"
         case worktreeBranch = "worktree_branch"
+        case prNumber = "pr_number"
+        case prURL = "pr_url"
+        case prState = "pr_state"
+        case checksStatus = "checks_status"
     }
 }
 
@@ -578,11 +601,22 @@ struct RepoAttachment: Codable, Hashable, Sendable {
     var baseBranch: String?
     var branch: String?
     var mountDir: String?
+    var dirty: Bool? = nil
+    var ahead: Int? = nil
+    var behind: Int? = nil
+    var prNumber: Int? = nil
+    var prURL: String? = nil
+    var prState: String? = nil
+    var checksStatus: String? = nil
 
     enum CodingKeys: String, CodingKey {
-        case repo, branch
+        case repo, branch, dirty, ahead, behind
         case baseBranch = "base_branch"
         case mountDir = "mount_dir"
+        case prNumber = "pr_number"
+        case prURL = "pr_url"
+        case prState = "pr_state"
+        case checksStatus = "checks_status"
     }
 
     var selector: String { mountDir?.nilIfEmpty ?? repo }

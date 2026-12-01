@@ -85,9 +85,9 @@ struct PluginPageView: View {
         navigation.showNewChat(draft: NewChatDraft(text: text, attachments: files))
     }
 
-    /// `/sessions/<id>` opens that thread; an address on the web opens outside.
+    /// `/sessions/<id>` or `/threads/<id>` opens that thread; an address on the web opens outside.
     private func openLink(_ href: String) {
-        if let session = href.wholeMatch(of: /\/sessions\/([^\/?#]+)/)?.1 {
+        if let session = href.wholeMatch(of: /\/(?:sessions|threads)\/([^\/?#]+)/)?.1 {
             navigation.selectSession(String(session))
         } else if case let .web(url) = DocumentFileResolver.viewLink(href, relativeTo: nil) {
             openURL(url)

@@ -33,6 +33,8 @@ protocol SessionRepository: AnyObject {
     func repoChanges(sessionID: String, repo: String?) async throws -> RepoChanges
     func repoFileDiff(sessionID: String, file: RepoFileChange, base: String?, repo: String?) async throws -> RepoFilePatch
     func pushRepoBranch(sessionID: String) async throws -> RepoInfo
+    func pushRepoBranch(sessionID: String, repo: String?, commitMessage: String?) async throws -> RepoInfo
+    func createRepoPR(sessionID: String, request: CloudRepoPRRequest) async throws -> CloudRepoPRResult
     func commitRepo(sessionID: String, message: String?) async throws -> RepoInfo
     func mergeRepo(sessionID: String) async throws -> RepoMergeResult
     func mergeRepoFromMain(sessionID: String) async throws -> RepoInfo
@@ -121,6 +123,14 @@ extension SessionRepository {
 
     func repoFileDiff(sessionID: String, file: RepoFileChange, base: String?) async throws -> RepoFilePatch {
         try await repoFileDiff(sessionID: sessionID, file: file, base: base, repo: nil)
+    }
+
+    func pushRepoBranch(sessionID: String, repo: String?, commitMessage: String?) async throws -> RepoInfo {
+        try await pushRepoBranch(sessionID: sessionID)
+    }
+
+    func createRepoPR(sessionID: String, request: CloudRepoPRRequest) async throws -> CloudRepoPRResult {
+        throw APIError.unsupported("Server-side pull request creation is unavailable on this server.")
     }
 
     func primaryBot() async throws -> Bot? {

@@ -6,6 +6,9 @@ import os
 protocol CloudWorkspaceRepository: AppLibraryRepository {
     func listSpaces() async throws -> [CloudSpace]
     func createSpace(name: String, visibility: String) async throws -> CloudSpace
+    func listEnvironments(spaceID: String?) async throws -> [CloudEnvironment]
+    func listMachines() async throws -> [CloudMachine]
+    func listGitHubRepos(query: String?, includePersonal: Bool) async throws -> CloudGitHubReposResult
     func steerThread(id: String, text: String, mode: CloudSteerMode) async throws
     func rotateLoopWebhookSecret(id: String) async throws -> CloudLoopWebhookSecret
     func updateResourceTicket(_ ticket: AuthResourceTicket?)
@@ -111,8 +114,35 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
     }
 
     func searchSessions(query: String, limit: Int, includeArchived: Bool) async throws -> [ThreadSearchResult] {
-        let needle = query.trimmed.lowercased()
-        guard !needle.isEmpty else { return [] }
+        let trimmed = query.trimmed
+        guard !trimmed.isEmpty else { return [] }
+        if capabilities?.threadSearch == true {
+            var queryItems = [URLQueryItem(name: "q", value: trimmed)]
+            if limit > 0 {
+                queryItems.append(URLQueryItem(name: "limit", value: String(limit)))
+            }
+            if includeArchived {
+                queryItems.append(URLQueryItem(name: "include_archived", value: "true"))
+            }
+            do {
+                let response: ThreadSearchResponse = try await client.get(
+                    Self.queryPath("/v1/search/threads", queryItems: queryItems)
+                )
+                return (response.results ?? []).map { result in
+                    var normalized = result
+                    if let status = result.threadStatus {
+                        normalized.threadStatus = CloudEventMapper.normalizeThreadStatus(status)
+                    }
+                    return normalized
+                }
+            } catch let error as APIError where Self.isMissingRoute(error) {
+                // Fall back to client-side filtering on older Cloud servers without /v1/search/threads.
+            }
+        }
+        return try await searchSessionsFallback(needle: trimmed.lowercased(), limit: limit, includeArchived: includeArchived)
+    }
+
+    private func searchSessionsFallback(needle: String, limit: Int, includeArchived: Bool) async throws -> [ThreadSearchResult] {
         let response: CloudThreadsResponse = try await client.get("/v1/threads")
         let threads = (response.threads ?? []).filter { thread in
             guard !thread.isSourced else { return false }
@@ -134,6 +164,7 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
                 threadStatus: CloudEventMapper.normalizeThreadStatus(thread.status),
                 threadRuntime: "acp",
                 threadAgent: inferredAgent,
+                spaceID: thread.spaceID,
                 parentID: nil,
                 archived: thread.effectiveArchived,
                 messageSeq: nil,
@@ -167,6 +198,11 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
             modelProfileID: profileID,
             model: resolvedModel,
             reasoningEffort: request.reasoningEffort?.trimmed.nilIfEmpty,
+            environmentID: request.environmentID?.trimmed.nilIfEmpty,
+            gitRepos: request.gitRepos?.isEmpty == false ? request.gitRepos : nil,
+            executorTarget: request.executorTarget?.trimmed.nilIfEmpty,
+            deviceGrantID: request.deviceGrantID?.trimmed.nilIfEmpty,
+            personalSourcesEnabled: request.personalSourcesEnabled,
             initialMessage: request.openingTurn,
             idempotencyKey: request.creationID,
             clientMessageID: request.openingTurn == nil ? nil : request.creationID
@@ -712,10 +748,6 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         return activity
     }
 
-    func botSideChats(botID: String) async throws -> [JazSession] {
-        []
-    }
-
     var botFiles: BotFilesAPI { BotFilesAPI(client: client) }
 
     // MARK: - Skills, Plugins, MCP & Unsupported Local Endpoints
@@ -745,14 +777,6 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         try await mcpApps.callTool(serverID: serverID, request: request)
     }
 
-    func plugins() async throws -> [Plugin] {
-        throw APIError.unsupported("Plugin pages are unavailable on this server.")
-    }
-
-    func pluginPage(name: String) async throws -> PluginPage {
-        throw APIError.unsupported("Plugin pages are not available in Cloud mode on iOS.")
-    }
-
     func sessionPluginViews(sessionID: String) async throws -> [PluginView] {
         throw APIError.unsupported("Plugin views are unavailable on this server.")
     }
@@ -767,52 +791,6 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
 
     func savePluginViewState(sessionID: String, view: PluginView, state: JSONValue) async throws {
         throw APIError.unsupported("Plugin views are unavailable on this server.")
-    }
-
-    func repoInfo(sessionID: String) async throws -> RepoInfo {
-        try await repoRead(sessionID, "repo")
-    }
-
-    func repoChanges(sessionID: String, repo: String?) async throws -> RepoChanges {
-        let query = repo.map { [URLQueryItem(name: "repo", value: $0)] } ?? []
-        return try await repoRead(sessionID, "repo", "changes", query: query)
-    }
-
-    func repoFileDiff(sessionID: String, file: RepoFileChange, base: String?, repo: String?) async throws -> RepoFilePatch {
-        var query = [URLQueryItem(name: "path", value: file.path)]
-        if let repo { query.append(URLQueryItem(name: "repo", value: repo)) }
-        if let oldPath = file.oldPath { query.append(URLQueryItem(name: "old_path", value: oldPath)) }
-        if let base = base?.nilIfEmpty { query.append(URLQueryItem(name: "base", value: base)) }
-        if file.status == "untracked" || file.status == "?" { query.append(URLQueryItem(name: "untracked", value: "1")) }
-        return try await repoRead(sessionID, "repo", "diff", query: query)
-    }
-
-    private func repoRead<Value: Decodable>(_ id: String, _ suffix: String..., query: [URLQueryItem] = []) async throws -> Value {
-        guard capabilities?.gitDiff == true else {
-            throw APIError.unsupported("Git changes are unavailable on this server.")
-        }
-        let path = Self.pathComponentPath(["v1", "threads", id] + suffix)
-        return try await client.get(Self.queryPath(path, queryItems: query))
-    }
-
-    func pushRepoBranch(sessionID: String) async throws -> RepoInfo {
-        throw APIError.unsupported("Git actions aren't available on Cloud threads.")
-    }
-
-    func commitRepo(sessionID: String, message: String?) async throws -> RepoInfo {
-        throw APIError.unsupported("Git actions aren't available on Cloud threads.")
-    }
-
-    func mergeRepo(sessionID: String) async throws -> RepoMergeResult {
-        throw APIError.unsupported("Git actions aren't available on Cloud threads.")
-    }
-
-    func mergeRepoFromMain(sessionID: String) async throws -> RepoInfo {
-        throw APIError.unsupported("Git actions aren't available on Cloud threads.")
-    }
-
-    func restoreRepoWorktree(sessionID: String) async throws -> RepoInfo {
-        throw APIError.unsupported("Git actions aren't available on Cloud threads.")
     }
 
     func previewURL(for url: URL) async throws -> URL {

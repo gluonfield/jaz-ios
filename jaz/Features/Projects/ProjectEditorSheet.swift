@@ -4,6 +4,7 @@ import SwiftUI
 struct ProjectEditorSheet: View {
     @Environment(ConnectionStore.self) private var connection
     @Environment(ProjectStore.self) private var projectStore
+    @Environment(CloudWorkspaceStore.self) private var cloudWorkspace
     @Environment(SessionStore.self) private var sessionStore
     @Environment(BotStore.self) private var botStore
     @Environment(ToastStore.self) private var toastStore
@@ -20,6 +21,10 @@ struct ProjectEditorSheet: View {
     @State private var paused = false
     @State private var coordinatorBotID = ""
     @State private var defaultModel = ""
+    @State private var defaultEnvironmentID = ""
+    @State private var defaultGitRepos: [ProjectGitRepo] = []
+    @State private var environmentClearedNotice: String?
+    @State private var repoPickerPresented = false
     @State private var visibility: ProjectVisibility = .private
     @State private var selectedMemberIDs: Set<String> = []
     @State private var seededProject: JazProject?
@@ -59,6 +64,26 @@ struct ProjectEditorSheet: View {
             return overview.coordinator?.name ?? trimmed
         }
         return trimmed
+    }
+
+    private var compatibleCloudEnvironments: [CloudEnvironment] {
+        cloudWorkspace.compatibleEnvironments(for: visibility, projectID: resolvedProject?.id)
+    }
+
+    private var defaultEnvironmentLabel: String {
+        let trimmed = defaultEnvironmentID.trimmed
+        guard !trimmed.isEmpty else { return CloudEnvironment.defaultName }
+        return cloudWorkspace.environment(for: trimmed)?.name ?? trimmed
+    }
+
+    private var defaultReposSummary: String {
+        if defaultGitRepos.isEmpty {
+            return "None"
+        }
+        if defaultGitRepos.count == 1 {
+            return defaultGitRepos[0].repo
+        }
+        return "\(defaultGitRepos.count) repositories"
     }
 
     private var availableDefaultModels: [(value: String, label: String)] {
@@ -130,36 +155,7 @@ struct ProjectEditorSheet: View {
                     }
                 }
 
-                Section {
-                    if canEdit {
-                        Picker("Default model", selection: $defaultModel) {
-                            Text("None").tag("")
-                            ForEach(availableDefaultModels, id: \.value) { option in
-                                Text(option.label).tag(option.value)
-                            }
-                        }
-                        Picker("Coordinator bot", selection: $coordinatorBotID) {
-                            Text("None").tag("")
-                            ForEach(availableCoordinatorBots, id: \.id) { bot in
-                                Text(bot.name).tag(bot.id)
-                            }
-                        }
-                    } else {
-                        LabeledContent(
-                            "Default model",
-                            value: availableDefaultModels.first { $0.value == defaultModel }?.label
-                                ?? (defaultModel.trimmed.isEmpty ? "None" : defaultModel)
-                        )
-                        LabeledContent(
-                            "Coordinator bot",
-                            value: coordinatorBotLabel
-                        )
-                    }
-                } header: {
-                    Text("Defaults")
-                } footer: {
-                    Text("Default model is preselected for new chats. The coordinator bot orchestrates project tasks and updates the status canvas.")
-                }
+                defaultsSection
 
                 if resolvedProject != nil && canEdit {
                     Section("Organization") {
@@ -231,6 +227,99 @@ struct ProjectEditorSheet: View {
             }
             .task {
                 await loadFormData()
+            }
+            .onChange(of: visibility) { _, nextVisibility in
+                guard connection.isCloud else { return }
+                let trimmedEnv = defaultEnvironmentID.trimmed
+                guard !trimmedEnv.isEmpty, let env = cloudWorkspace.environment(for: trimmedEnv) else { return }
+                if !env.fits(projectVisibility: nextVisibility, projectID: resolvedProject?.id) {
+                    defaultEnvironmentID = ""
+                    environmentClearedNotice = "Cleared \(env.name) because it isn't compatible with \(nextVisibility.label) access."
+                }
+            }
+            .onChange(of: defaultEnvironmentID) { _, next in
+                if !next.trimmed.isEmpty {
+                    environmentClearedNotice = nil
+                }
+            }
+            .sheet(isPresented: $repoPickerPresented) {
+                GitHubRepoPickerSheet(
+                    title: "Default Repositories",
+                    selectedRepos: $defaultGitRepos
+                )
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var defaultsSection: some View {
+        Section {
+            if canEdit {
+                Picker("Default model", selection: $defaultModel) {
+                    Text("None").tag("")
+                    ForEach(availableDefaultModels, id: \.value) { option in
+                        Text(option.label).tag(option.value)
+                    }
+                }
+                Picker("Coordinator bot", selection: $coordinatorBotID) {
+                    Text("None").tag("")
+                    ForEach(availableCoordinatorBots, id: \.id) { bot in
+                        Text(bot.name).tag(bot.id)
+                    }
+                }
+                if connection.isCloud {
+                    cloudDefaultsControls
+                }
+            } else {
+                LabeledContent(
+                    "Default model",
+                    value: availableDefaultModels.first { $0.value == defaultModel }?.label
+                        ?? (defaultModel.trimmed.isEmpty ? "None" : defaultModel)
+                )
+                LabeledContent("Coordinator bot", value: coordinatorBotLabel)
+                if connection.isCloud {
+                    LabeledContent("Default environment", value: defaultEnvironmentLabel)
+                    LabeledContent("Default repositories", value: defaultReposSummary)
+                }
+            }
+        } header: {
+            Text("Defaults")
+        } footer: {
+            Text("Default model is preselected for new chats. The coordinator bot orchestrates project tasks and updates the status canvas.")
+        }
+    }
+
+    @ViewBuilder
+    private var cloudDefaultsControls: some View {
+        let envs = compatibleCloudEnvironments
+        let currentEnv = defaultEnvironmentID.trimmed
+        Picker("Default environment", selection: $defaultEnvironmentID) {
+            Text(CloudEnvironment.defaultName).tag("")
+            ForEach(envs) { env in
+                Text(env.name).tag(env.id)
+            }
+            if !currentEnv.isEmpty, !envs.contains(where: { $0.id == defaultEnvironmentID }) {
+                Text(defaultEnvironmentLabel).tag(defaultEnvironmentID)
+            }
+        }
+        if let environmentClearedNotice {
+            Text(environmentClearedNotice)
+                .font(JazFont.ui(12))
+                .foregroundStyle(JazTheme.warning)
+        }
+        Button {
+            repoPickerPresented = true
+        } label: {
+            HStack {
+                Text("Default repositories")
+                    .foregroundStyle(JazTheme.ink)
+                Spacer()
+                Text(defaultReposSummary)
+                    .foregroundStyle(JazTheme.ink3)
+                    .lineLimit(1)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(JazTheme.ink3)
             }
         }
     }
@@ -352,7 +441,9 @@ struct ProjectEditorSheet: View {
             }
         }
         if connection.isCloud {
-            await projectStore.loadOrgMembers()
+            async let membersLoad: Void = projectStore.loadOrgMembers()
+            async let executionLoad: Void = cloudWorkspace.refreshExecutionContext()
+            _ = await (membersLoad, executionLoad)
         }
     }
 
@@ -360,6 +451,8 @@ struct ProjectEditorSheet: View {
         seededProject = record
         guard let record else {
             visibility = .private
+            defaultEnvironmentID = ""
+            defaultGitRepos = []
             return
         }
         name = record.name
@@ -369,6 +462,8 @@ struct ProjectEditorSheet: View {
         paused = record.paused
         coordinatorBotID = record.coordinatorBotID ?? ""
         defaultModel = record.defaultModel
+        defaultEnvironmentID = record.defaultEnvironmentID ?? ""
+        defaultGitRepos = record.defaultGitRepos ?? []
         visibility = record.visibilityKind
         selectedMemberIDs = Self.memberIDs(from: record)
     }
@@ -397,6 +492,12 @@ struct ProjectEditorSheet: View {
         }
         if defaultModel == (baseline?.defaultModel ?? "") {
             defaultModel = fresh.defaultModel
+        }
+        if defaultEnvironmentID == (baseline?.defaultEnvironmentID ?? "") {
+            defaultEnvironmentID = fresh.defaultEnvironmentID ?? ""
+        }
+        if defaultGitRepos == (baseline?.defaultGitRepos ?? []) {
+            defaultGitRepos = fresh.defaultGitRepos ?? []
         }
         if visibility == (baseline?.visibilityKind ?? .private) {
             visibility = fresh.visibilityKind
@@ -437,7 +538,9 @@ struct ProjectEditorSheet: View {
                     visibility: connection.isCloud ? visibility.rawValue : nil,
                     memberUserIDs: connection.isCloud
                         ? (visibility == .selected ? Array(selectedMemberIDs).sorted() : [])
-                        : nil
+                        : nil,
+                    defaultEnvironmentID: connection.isCloud ? defaultEnvironmentID.trimmed : nil,
+                    defaultGitRepos: connection.isCloud ? defaultGitRepos : nil
                 )
                 saved = try await projectStore.updateProject(id: existing.id, patch: patch)
                 if !projectStore.isOverviewUnsupported(for: existing.id) {
@@ -453,7 +556,9 @@ struct ProjectEditorSheet: View {
                     visibility: connection.isCloud ? visibility.rawValue : nil,
                     memberUserIDs: connection.isCloud && visibility == .selected
                         ? Array(selectedMemberIDs).sorted()
-                        : nil
+                        : nil,
+                    defaultEnvironmentID: connection.isCloud ? defaultEnvironmentID.trimmed.nilIfEmpty : nil,
+                    defaultGitRepos: connection.isCloud && !defaultGitRepos.isEmpty ? defaultGitRepos : nil
                 )
                 saved = try await projectStore.createProject(request)
                 toastStore.show("Created \(saved.name)")

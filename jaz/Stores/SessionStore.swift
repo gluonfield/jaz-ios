@@ -260,6 +260,11 @@ final class SessionStore {
         model: String? = nil,
         reasoningEffort: String? = nil,
         spaceID: String? = nil,
+        environmentID: String? = nil,
+        gitRepos: [ThreadGitRepoInput]? = nil,
+        executorTarget: String? = nil,
+        deviceGrantID: String? = nil,
+        personalSourcesEnabled: Bool? = nil,
         openingTurn: OpeningTurn? = nil,
         creationID: String? = nil
     ) throws -> SessionCreation {
@@ -276,6 +281,11 @@ final class SessionStore {
             model: model?.trimmed.nilIfEmpty,
             reasoningEffort: reasoningEffort?.trimmed.nilIfEmpty,
             spaceID: spaceID?.trimmed.nilIfEmpty,
+            environmentID: environmentID?.trimmed.nilIfEmpty,
+            gitRepos: gitRepos?.isEmpty == false ? gitRepos : nil,
+            executorTarget: executorTarget?.trimmed.nilIfEmpty,
+            deviceGrantID: deviceGrantID?.trimmed.nilIfEmpty,
+            personalSourcesEnabled: personalSourcesEnabled,
             openingTurn: openingTurn,
             creationID: creationID
         )

@@ -28,6 +28,7 @@ struct NewChatView: View {
     @State private var attachmentSource: AttachmentSource?
     @State private var dropTargeted = false
     @State private var canonicalProjectPickerPresented = false
+    @State private var cloudExecutionSheetPresented = false
     @State private var agentPickerPresented = false
     @State private var modelPickerPresented = false
     @State private var importError: String?
@@ -83,8 +84,21 @@ struct NewChatView: View {
                             preferences: preferences,
                             force: true
                         )
+                        if connection.isCloud {
+                            configuration.applyProjectExecutionDefaults(
+                                for: picked,
+                                environments: cloudWorkspace.environments,
+                                force: true
+                            )
+                        }
                     }
                 }
+            )
+        }
+        .sheet(isPresented: $cloudExecutionSheetPresented) {
+            CloudExecutionOptionsSheet(
+                configuration: configuration,
+                selectedProject: selectedCanonicalProject
             )
         }
         .sheet(isPresented: $agentPickerPresented) {
@@ -121,8 +135,21 @@ struct NewChatView: View {
         .task {
             async let metadata: Void = sessionStore.loadMetadata()
             async let projectsRefresh: Void = projectStore.refresh()
-            _ = await (metadata, projectsRefresh)
+            if connection.isCloud {
+                async let executionRefresh: Void = cloudWorkspace.refreshExecutionContext()
+                _ = await (metadata, projectsRefresh, executionRefresh)
+            } else {
+                _ = await (metadata, projectsRefresh)
+            }
             reconcileConfiguration()
+        }
+        .onChange(of: cloudWorkspace.environments) { _, _ in
+            if connection.isCloud {
+                configuration.applyProjectExecutionDefaults(
+                    for: selectedCanonicalProject,
+                    environments: cloudWorkspace.environments
+                )
+            }
         }
         .onChange(of: sessionStore.agentSettings) { _, _ in reconcileConfiguration() }
         .onChange(of: sessionStore.projects) { _, _ in reconcileConfiguration() }
@@ -204,12 +231,18 @@ struct NewChatView: View {
                     if showsProjectControl {
                         unifiedProjectSelectionButton
                     }
+                    if showsCloudExecutionControl {
+                        cloudExecutionSelectionButton
+                    }
                 }
             } else {
                 VStack(alignment: .leading, spacing: 2) {
                     agentSelectionButton
                     if showsProjectControl {
                         unifiedProjectSelectionButton
+                    }
+                    if showsCloudExecutionControl {
+                        cloudExecutionSelectionButton
                     }
                 }
             }
@@ -252,6 +285,68 @@ struct NewChatView: View {
             return project.starred ? "star.fill" : "folder"
         }
         return "folder"
+    }
+
+    private var showsCloudExecutionControl: Bool {
+        connection.isCloud && (
+            !cloudWorkspace.machines.isEmpty
+                || cloudWorkspace.environments.contains { !$0.isDefault && $0.isStartable }
+                || !cloudWorkspace.githubRepos.isEmpty
+                || cloudWorkspace.githubReposResult.connectRequired
+                || configuration.executionTarget.isMachine
+                || configuration.selectedEnvironmentID != nil
+                || !configuration.selectedGitRepos.isEmpty
+        )
+    }
+
+    private var cloudExecutionIcon: String {
+        if let deviceID = configuration.executionTarget.deviceID {
+            return cloudWorkspace.machine(for: deviceID)?.platformSymbol ?? "desktopcomputer"
+        }
+        return "cloud"
+    }
+
+    private var cloudExecutionLabel: String {
+        if let deviceID = configuration.executionTarget.deviceID {
+            let name = cloudWorkspace.machine(for: deviceID)?.label ?? "My Machine"
+            return name
+        }
+        let resolved = configuration.resolvedEnvironment(
+            in: cloudWorkspace.environments,
+            project: selectedCanonicalProject
+        )
+        var parts = ["Cloud"]
+        if let env = resolved.environment {
+            parts.append(env.name)
+        }
+        if resolved.picksRepos && !configuration.selectedGitRepos.isEmpty {
+            let count = configuration.selectedGitRepos.count
+            parts.append(count == 1 ? configuration.selectedGitRepos[0].shortName : "\(count) repos")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private var cloudExecutionSelectionButton: some View {
+        Button {
+            cloudExecutionSheetPresented = true
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: cloudExecutionIcon)
+                    .font(.jazSystem(19))
+                    .frame(width: 28, height: 28)
+                Text(cloudExecutionLabel)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Image(systemName: "chevron.down")
+                    .font(.jazSystem(10, weight: .semibold))
+                    .foregroundStyle(JazTheme.ink3)
+                Spacer(minLength: 0)
+            }
+            .frame(minHeight: verticalSizeClass == .compact ? 44 : 48)
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel("Run options")
+        .accessibilityValue(cloudExecutionLabel)
     }
 
     private var agentSelectionButton: some View {
@@ -577,6 +672,12 @@ struct NewChatView: View {
                 settings: sessionStore.agentSettings,
                 preferences: preferences
             )
+            if connection.isCloud {
+                configuration.applyProjectExecutionDefaults(
+                    for: selectedCanonicalProject,
+                    environments: cloudWorkspace.environments
+                )
+            }
         }
     }
 
@@ -592,10 +693,27 @@ struct NewChatView: View {
     }
 
     private func captureSubmission(voice: Bool) -> NewChatSubmission {
-        NewChatSubmission(
+        let project = selectedCanonicalProject
+        let resolvedEnv = connection.isCloud && !configuration.executionTarget.isMachine
+            ? configuration.resolvedEnvironment(in: cloudWorkspace.environments, project: project)
+            : nil
+        let gitRepos = connection.isCloud
+            ? configuration.gitRepoInputs(environments: cloudWorkspace.environments, project: project)
+            : nil
+        let personalSources: Bool? = if connection.isCloud && configuration.executionTarget.isMachine {
+            configuration.personalSourcesEnabled ? true : nil
+        } else {
+            nil
+        }
+        return NewChatSubmission(
             agent: configuration.selectedAgent,
             project: usesLegacyFolderPicker ? configuration.selectedProject : nil,
             spaceID: usesLegacyFolderPicker ? nil : configuration.selectedSpaceID,
+            environmentID: resolvedEnv?.requestID,
+            gitRepos: gitRepos,
+            executorTarget: connection.isCloud ? configuration.executionTarget.executorTargetWire : nil,
+            deviceGrantID: connection.isCloud ? configuration.executionTarget.deviceGrantID : nil,
+            personalSourcesEnabled: personalSources,
             worktree: usesLegacyFolderPicker && configuration.canUseWorktree && configuration.worktreeRequested,
             model: configuration.selectedModel,
             reasoningEffort: configuration.reasoningEffortToSend,

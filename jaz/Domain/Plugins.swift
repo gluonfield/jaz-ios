@@ -8,6 +8,10 @@ struct Plugin: Decodable, Hashable, Identifiable, Sendable {
     var iconDataURL: String?
     /// The view a plugin shows as its own page, when it has one.
     var page: Page?
+    /// Cloud plugin catalog entries include `installed` and `enabled` flags;
+    /// Local `/v1/plugins` returns installed plugins only (leaving both `nil`).
+    var installed: Bool? = nil
+    var enabled: Bool? = nil
 
     struct Page: Decodable, Hashable, Sendable {
         var view: String
@@ -15,11 +19,17 @@ struct Plugin: Decodable, Hashable, Identifiable, Sendable {
 
     var id: String { name }
 
+    var isActivePage: Bool {
+        page != nil && installed != false && enabled != false
+    }
+
     enum CodingKeys: String, CodingKey {
         case name
         case displayName = "display_name"
         case iconDataURL = "icon_data_url"
         case page
+        case installed
+        case enabled
     }
 }
 

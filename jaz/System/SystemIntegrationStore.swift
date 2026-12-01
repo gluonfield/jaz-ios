@@ -314,48 +314,60 @@ final class SystemIntegrationStore {
             error = "This notification belongs to a different server."
             return
         }
-        if connection.isCloud {
-            // Cloud notifications identify the thread, including bot side chats.
-            if let bot = bots.bots.first(where: { $0.id == notification.sessionID }) {
-                navigation.showBot(bot.id)
-            } else {
-                navigation.selectSession(notification.sessionID)
-            }
-            return
-        }
-        guard let client = (repository as? RemoteSessionRepository)?.client else { return }
         if let reply = notification.reply, !reply.trimmed.isEmpty {
             let operation = generation
-            let replyID = replyOutbox.begin(server: client.baseURL, sessionID: notification.sessionID, text: reply)
+            let server = repository.baseURL
+            let replyID = replyOutbox.begin(server: server, sessionID: notification.sessionID, text: reply)
             do {
-                struct Reply: Encodable {
-                    var text: String
-                    var request_id: String?
-                }
-                struct Message: Encodable {
-                    var message: String
-                }
-                if notification.kind == "group" {
-                    try await client.send("/v1/bots/\(notification.sessionID)/messages", method: "POST", body: GroupMessageRequest(text: reply, attachmentIDs: []))
-                } else if let requestID = notification.requestID {
-                    try await client.send("/v1/sessions/\(notification.sessionID)/interactive-response", method: "POST", body: Reply(text: reply, request_id: requestID))
-                } else {
-                    try await client.send("/v1/sessions/\(notification.sessionID)/agent/input", method: "POST", body: Message(message: reply))
-                }
+                try await deliverNotificationReply(reply, for: notification, via: repository)
                 replyOutbox.finish(replyID, sent: true)
             } catch {
                 replyOutbox.finish(replyID, sent: false)
                 if generation == operation && connection.repository === repository {
-                    replyOutbox.recover(server: client.baseURL, preferences: preferences)
+                    replyOutbox.recover(server: server, preferences: preferences)
                     self.error = "Your reply wasn’t sent. It’s saved in the conversation."
                 }
                 await notifyFailedReply(notification)
+            }
+            return
+        }
+
+        if connection.isCloud {
+            // Cloud notifications identify the thread, including bot side chats.
+            if notification.kind == "bot" || notification.kind == "group" {
+                navigation.showBot(notification.sessionID)
+            } else if let bot = bots.bots.first(where: { $0.id == notification.sessionID }) {
+                navigation.showBot(bot.id)
+            } else {
+                navigation.selectSession(notification.sessionID)
             }
         } else if notification.kind == "bot" || notification.kind == "group" {
             navigation.showBot(notification.sessionID)
         } else {
             navigation.selectSession(notification.sessionID)
         }
+    }
+
+    private func deliverNotificationReply(
+        _ reply: String,
+        for notification: ConversationNotification,
+        via repository: any SessionRepository
+    ) async throws {
+        if notification.kind == "group" {
+            try await repository.postGroupMessage(
+                groupID: notification.sessionID,
+                request: GroupMessageRequest(text: reply, attachmentIDs: [])
+            )
+            return
+        }
+        if let requestID = notification.requestID, !connection.isCloud {
+            try await repository.answerInteractive(
+                sessionID: notification.sessionID,
+                request: InteractiveResponseRequest(requestID: requestID, text: reply)
+            )
+            return
+        }
+        try await repository.sendBackgroundMessage(sessionID: notification.sessionID, text: reply)
     }
 
     private func notifyFailedReply(_ notification: ConversationNotification) async {

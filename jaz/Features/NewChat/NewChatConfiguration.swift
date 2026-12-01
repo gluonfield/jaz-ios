@@ -10,6 +10,10 @@ final class NewChatConfiguration {
     var selectedModel = ""
     var selectedReasoningEffort = ""
     var worktreeRequested = false
+    var executionTarget: CloudExecutionTarget = .cloud
+    var selectedEnvironmentID: String? = nil
+    var selectedGitRepos: [ProjectGitRepo] = []
+    var personalSourcesEnabled = false
 
     private(set) var settings: AgentSettings?
     private(set) var projects: [Project] = []
@@ -17,7 +21,9 @@ final class NewChatConfiguration {
     private var runtimeInitialized = false
     private var projectInitialized = false
     private var appliedPresetProjectID: String?
+    private var appliedRepoPresetProjectID: String?
     private var userManuallyPickedModel = false
+    private var userManuallyPickedRepos = false
 
     init(initialProjectPath: String?, initialSpaceID: String? = nil) {
         let path = initialProjectPath?.trimmed ?? ""
@@ -195,6 +201,64 @@ final class NewChatConfiguration {
 
     func markCanonicalProjectReady() {
         projectInitialized = true
+    }
+
+    func markReposManuallyPicked() {
+        userManuallyPickedRepos = true
+    }
+
+    func applyProjectExecutionDefaults(
+        for project: JazProject?,
+        environments: [CloudEnvironment],
+        force: Bool = false
+    ) {
+        if let chosenEnv = selectedEnvironmentID?.trimmed, !chosenEnv.isEmpty,
+           chosenEnv != CloudEnvironment.defaultID,
+           let env = environments.first(where: { $0.id == chosenEnv }),
+           !env.fits(projectVisibility: project?.visibilityKind, projectID: project?.id) {
+            selectedEnvironmentID = nil
+        }
+        guard let project else {
+            if !userManuallyPickedRepos && appliedRepoPresetProjectID != nil {
+                selectedGitRepos = []
+                appliedRepoPresetProjectID = nil
+            }
+            return
+        }
+        guard force || (!userManuallyPickedRepos && appliedRepoPresetProjectID != project.id) else {
+            return
+        }
+        selectedGitRepos = project.defaultGitRepos ?? []
+        appliedRepoPresetProjectID = project.id
+    }
+
+    func resolvedEnvironment(
+        in environments: [CloudEnvironment],
+        project: JazProject?
+    ) -> ResolvedThreadEnvironment {
+        ResolvedThreadEnvironment.resolve(
+            environments: environments,
+            chosenID: selectedEnvironmentID,
+            project: project
+        )
+    }
+
+    func gitRepoInputs(
+        environments: [CloudEnvironment],
+        project: JazProject?
+    ) -> [ThreadGitRepoInput]? {
+        guard !executionTarget.isMachine else { return nil }
+        let resolved = resolvedEnvironment(in: environments, project: project)
+        guard resolved.picksRepos else { return nil }
+        guard !selectedGitRepos.isEmpty else { return nil }
+        return selectedGitRepos.map {
+            ThreadGitRepoInput(
+                repo: $0.repo,
+                baseBranch: $0.baseBranch?.trimmed.nilIfEmpty,
+                branch: nil,
+                mountDir: $0.mountDir?.trimmed.nilIfEmpty
+            )
+        }
     }
 
     /// Applies a canonical project's `default_model` (`"agent/model"`) when the user

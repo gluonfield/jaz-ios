@@ -67,7 +67,7 @@ final class ThreadContextStore {
     }
 
     func loadRepoContext(sessionID: String, force: Bool = false) async {
-        guard connection.supportsGitActions || connection.supportsGitChanges,
+        guard connection.supportsGitActions || connection.supportsGitChanges || connection.supportsCloudGitActions,
               force || repoInfo[sessionID] == nil else { return }
         guard let repository = connection.repository else {
             repoErrors[sessionID] = APIError.missingRepository.localizedDescription
@@ -119,8 +119,15 @@ final class ThreadContextStore {
         return try await repository.previewURL(for: url)
     }
 
-    func runRepoAction(_ action: RepoActionKind, sessionID: String, message: String? = nil) async -> RepoActionResult? {
-        guard connection.supportsGitActions, repoActionBusy[sessionID] == nil else { return nil }
+    func runRepoAction(
+        _ action: RepoActionKind,
+        sessionID: String,
+        message: String? = nil,
+        repoSelector: String? = nil
+    ) async -> RepoActionResult? {
+        let allowed = connection.supportsGitActions
+            || (connection.supportsCloudGitActions && (action == .push || action == .createPullRequest))
+        guard allowed, repoActionBusy[sessionID] == nil else { return nil }
         guard let repository = connection.repository else {
             repoActionErrors[sessionID] = APIError.missingRepository.localizedDescription
             return nil
@@ -135,12 +142,22 @@ final class ThreadContextStore {
             let result: RepoActionResult
             switch action {
             case .createPullRequest:
-                result = try await preparePullRequest(sessionID: sessionID, repository: repository)
+                if connection.isCloud {
+                    result = try await createCloudPullRequest(
+                        sessionID: sessionID,
+                        repoSelector: repoSelector,
+                        repository: repository
+                    )
+                } else {
+                    result = try await preparePullRequest(sessionID: sessionID, repository: repository)
+                }
             case .commit:
                 let info = try await repository.commitRepo(sessionID: sessionID, message: message)
                 result = RepoActionResult(info: info, moved: false, externalURL: nil, message: "Changes committed.")
             case .push:
-                let info = try await repository.pushRepoBranch(sessionID: sessionID)
+                let info = connection.isCloud
+                    ? try await repository.pushRepoBranch(sessionID: sessionID, repo: repoSelector, commitMessage: message)
+                    : try await repository.pushRepoBranch(sessionID: sessionID)
                 result = RepoActionResult(info: info, moved: false, externalURL: nil, message: "Branch pushed.")
             case .merge:
                 let merge = try await repository.mergeRepo(sessionID: sessionID)
@@ -175,6 +192,34 @@ final class ThreadContextStore {
             await loadRepoContext(sessionID: sessionID, force: true)
             return nil
         }
+    }
+
+    private func createCloudPullRequest(
+        sessionID: String,
+        repoSelector: String?,
+        repository: any SessionRepository
+    ) async throws -> RepoActionResult {
+        let prResult = try await repository.createRepoPR(
+            sessionID: sessionID,
+            request: CloudRepoPRRequest(repo: repoSelector?.trimmed.nilIfEmpty)
+        )
+        let refreshed = (try? await repository.repoInfo(sessionID: sessionID))
+            ?? repoInfo[sessionID]
+            ?? RepoInfo(git: true)
+        let message: String
+        if let number = prResult.prNumber, number > 0 {
+            message = "Pull request #\(number) ready."
+        } else if prResult.connectRequired == true {
+            message = "Opening GitHub to create pull request."
+        } else {
+            message = "Pull request ready."
+        }
+        return RepoActionResult(
+            info: refreshed,
+            moved: false,
+            externalURL: prResult.destinationURL,
+            message: message
+        )
     }
 
     func fileKey(sessionID: String, path: String) -> String {

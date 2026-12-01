@@ -37,7 +37,8 @@ struct AppShellView: View {
         .task(id: connection.capabilities) {
             async let projectsRefresh: Void = projectStore.refresh()
             async let apps: Void = library.refresh()
-            _ = await (projectsRefresh, apps)
+            async let execution: Void = cloudWorkspace.refreshExecutionContext()
+            _ = await (projectsRefresh, apps, execution)
         }
         .task {
             await sessionStore.loadMetadata()

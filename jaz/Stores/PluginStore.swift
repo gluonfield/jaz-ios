@@ -19,7 +19,7 @@ final class PluginStore {
         guard connection.supportsPluginPages, let repository = connection.repository else { return }
         // A failed refresh, or a server from before plugins, keeps the last list.
         if let plugins = try? await repository.plugins() {
-            pages = plugins.filter { $0.page != nil }
+            pages = plugins.filter(\.isActivePage)
         }
         icons.draw(pages.map { ($0.id, $0.iconDataURL) })
     }

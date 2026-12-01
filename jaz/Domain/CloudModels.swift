@@ -188,6 +188,11 @@ nonisolated struct CloudCreateThreadRequest: Encodable, Sendable {
     var modelProfileID: String?
     var model: String?
     var reasoningEffort: String?
+    var environmentID: String? = nil
+    var gitRepos: [ThreadGitRepoInput]? = nil
+    var executorTarget: String? = nil
+    var deviceGrantID: String? = nil
+    var personalSourcesEnabled: Bool? = nil
     var initialMessage: OpeningTurn? = nil
     var idempotencyKey: String? = nil
     var clientMessageID: String? = nil
@@ -201,6 +206,11 @@ nonisolated struct CloudCreateThreadRequest: Encodable, Sendable {
         case modelProfileID = "model_profile_id"
         case model
         case reasoningEffort = "reasoning_effort"
+        case environmentID = "environment_id"
+        case gitRepos = "git_repos"
+        case executorTarget = "executor_target"
+        case deviceGrantID = "device_grant_id"
+        case personalSourcesEnabled = "personal_sources_enabled"
     }
 }
 

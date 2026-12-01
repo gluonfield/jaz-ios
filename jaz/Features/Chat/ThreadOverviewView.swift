@@ -15,6 +15,7 @@ struct ThreadOverviewView: View {
     @State private var manageBusy = false
     @State private var pinBusy = false
     @State private var manageError: String?
+    @State private var selectedRepoSelector: String?
 
     private var session: JazSession? {
         sessionStore.details[sessionID]?.session ?? sessionStore.sessions.first { $0.id == sessionID }
@@ -59,6 +60,8 @@ struct ThreadOverviewView: View {
                             Task { await contextStore.loadRepoContext(sessionID: sessionID, force: true) }
                         },
                         allowsActions: connection.supportsGitActions,
+                        allowsCloudActions: connection.supportsCloudGitActions,
+                        selectedRepoSelector: $selectedRepoSelector,
                         runAction: runRepoAction,
                         openURL: { openURL($0) }
                     )
@@ -112,8 +115,13 @@ struct ThreadOverviewView: View {
     }
 
     private func runRepoAction(_ action: RepoActionKind) {
+        let selector = selectedRepoSelector
         Task {
-            let result = await contextStore.runRepoAction(action, sessionID: sessionID)
+            let result = await contextStore.runRepoAction(
+                action,
+                sessionID: sessionID,
+                repoSelector: selector
+            )
             if result?.moved == true {
                 await sessionStore.loadThread(id: sessionID, force: true)
             }
@@ -437,8 +445,29 @@ private struct RepoOverviewSection: View {
     var actionMessage: String?
     var refresh: () -> Void
     var allowsActions: Bool
+    var allowsCloudActions: Bool
+    @Binding var selectedRepoSelector: String?
     var runAction: (RepoActionKind) -> Void
     var openURL: (URL) -> Void
+
+    private var activeAttachment: RepoAttachment? {
+        guard let repos = repo?.repos, !repos.isEmpty else { return nil }
+        if let selectedRepoSelector,
+           let matched = repos.first(where: { $0.selector == selectedRepoSelector }) {
+            return matched
+        }
+        return repos.first
+    }
+
+    private var activePRNumber: Int? {
+        activeAttachment?.prNumber ?? repo?.prNumber
+    }
+
+    private var activePRURL: URL? {
+        let raw = activeAttachment?.prURL ?? repo?.prURL
+        guard let trimmed = raw?.trimmed, !trimmed.isEmpty else { return nil }
+        return URL(string: trimmed)
+    }
 
     var body: some View {
         ContextSection(title: "Repository") {
@@ -451,6 +480,15 @@ private struct RepoOverviewSection: View {
                             .font(JazFont.ui(13))
                             .foregroundStyle(JazTheme.ink2)
                     } else {
+                        if let repos = repo.repos, repos.count > 1 {
+                            Picker("Repository", selection: $selectedRepoSelector) {
+                                Text(repos[0].repo).tag(nil as String?)
+                                ForEach(repos.dropFirst(), id: \.selector) { item in
+                                    Text(item.repo).tag(Optional(item.selector))
+                                }
+                            }
+                            .pickerStyle(.menu)
+                        }
                         BranchCopyRow(repo: repo)
                         InfoRow(label: "Status", value: repoStatus(repo))
                         InfoRow(label: "Remote", value: repo.remoteURL ?? repo.webURL ?? "")
@@ -458,6 +496,16 @@ private struct RepoOverviewSection: View {
                     if allowsActions {
                         RepoActionControls(
                             repo: repo,
+                            busy: actionBusy,
+                            runAction: runAction,
+                            openURL: openURL
+                        )
+                    } else if allowsCloudActions {
+                        CloudRepoActionControls(
+                            repo: repo,
+                            activeAttachment: activeAttachment,
+                            prNumber: activePRNumber,
+                            prURL: activePRURL,
                             busy: actionBusy,
                             runAction: runAction,
                             openURL: openURL
@@ -488,6 +536,79 @@ private struct RepoOverviewSection: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+}
+
+private struct CloudRepoActionControls: View {
+    var repo: RepoInfo
+    var activeAttachment: RepoAttachment?
+    var prNumber: Int?
+    var prURL: URL?
+    var busy: RepoActionKind?
+    var runAction: (RepoActionKind) -> Void
+    var openURL: (URL) -> Void
+
+    private var activeBranch: String {
+        (activeAttachment?.branch ?? repo.branch)?.trimmed ?? ""
+    }
+
+    private var webURL: URL? {
+        if let full = activeAttachment?.repo.trimmed.nilIfEmpty,
+           let base = repo.webURL?.trimmed,
+           let host = URL(string: base)?.host,
+           let scheme = URL(string: base)?.scheme {
+            return URL(string: "\(scheme)://\(host)/\(full)")
+        }
+        guard let value = repo.webURL?.trimmed, !value.isEmpty else { return nil }
+        return URL(string: value)
+    }
+
+    private var hasPR: Bool {
+        (prNumber ?? 0) > 0 || prURL != nil
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            RepoActionButton(
+                title: busy == .push ? "Pushing…" : "Push branch",
+                systemImage: "arrow.up.to.line",
+                busy: busy == .push,
+                disabled: busy != nil,
+                hint: "Commits pending workspace changes and pushes this branch to GitHub."
+            ) {
+                runAction(.push)
+            }
+
+            RepoActionButton(
+                title: busy == .createPullRequest
+                    ? (hasPR ? "Updating pull request…" : "Creating pull request…")
+                    : (hasPR ? "Update pull request" : "Create pull request"),
+                systemImage: "arrow.triangle.pull",
+                busy: busy == .createPullRequest,
+                disabled: busy != nil || activeBranch.isEmpty,
+                hint: activeBranch.isEmpty ? "No branch is checked out yet." : "Creates or updates a GitHub pull request for this branch."
+            ) {
+                runAction(.createPullRequest)
+            }
+
+            if let prURL {
+                RepoLinkButton(
+                    title: prNumber.map { "Open pull request #\($0)" } ?? "Open pull request",
+                    systemImage: "arrow.up.right.square",
+                    disabled: busy != nil
+                ) {
+                    openURL(prURL)
+                }
+            }
+
+            if let webURL {
+                Divider().overlay(JazTheme.border)
+                    .padding(.vertical, 2)
+                RepoLinkButton(title: "Open repository", systemImage: "safari", disabled: busy != nil) {
+                    openURL(webURL)
                 }
             }
         }

@@ -44,6 +44,15 @@ final class CloudWorkspaceStore {
     private var standaloneError: String?
     var selectedSpaceFilter: CloudSpaceFilter = .all
 
+    private(set) var environments: [CloudEnvironment] = []
+    private(set) var machines: [CloudMachine] = []
+    private(set) var githubReposResult: CloudGitHubReposResult = .empty
+    private(set) var isLoadingExecutionContext = false
+    private(set) var hasLoadedExecutionContext = false
+
+    var githubRepos: [CloudGitHubRepo] { githubReposResult.repos }
+    var onlineMachines: [CloudMachine] { machines.filter(\.online) }
+
     init(connection: ConnectionStore, projectStore: ProjectStore? = nil) {
         self.connection = connection
         self.projectStore = projectStore
@@ -54,6 +63,64 @@ final class CloudWorkspaceStore {
         standaloneLoading = false
         standaloneError = nil
         selectedSpaceFilter = .all
+        environments = []
+        machines = []
+        githubReposResult = .empty
+        isLoadingExecutionContext = false
+        hasLoadedExecutionContext = false
+    }
+
+    func refreshExecutionContext(force: Bool = false) async {
+        guard connection.isCloud, let repo = connection.cloudRepository else { return }
+        guard force || !hasLoadedExecutionContext else { return }
+        guard !isLoadingExecutionContext else { return }
+        isLoadingExecutionContext = true
+        defer { isLoadingExecutionContext = false }
+
+        let shouldLoadEnvs = connection.supportsCloudEnvironments || connection.capabilities == nil
+        let shouldLoadMachines = connection.supportsConnectedMachines
+        let shouldLoadGitHub = connection.supportsGitHubRepos
+
+        async let loadedEnvs: [CloudEnvironment]? = shouldLoadEnvs ? (try? await repo.listEnvironments(spaceID: nil)) : nil
+        async let loadedMachines: [CloudMachine]? = shouldLoadMachines ? (try? await repo.listMachines()) : nil
+        async let loadedGitHub: CloudGitHubReposResult? = shouldLoadGitHub ? (try? await repo.listGitHubRepos(query: nil, includePersonal: true)) : nil
+
+        let (envs, loadedMachineList, ghResult) = await (loadedEnvs, loadedMachines, loadedGitHub)
+        guard connection.cloudRepository?.baseURL == repo.baseURL else { return }
+
+        if let envs {
+            environments = envs
+        }
+        if let loadedMachineList {
+            machines = loadedMachineList.sorted { lhs, rhs in
+                if lhs.online != rhs.online {
+                    return lhs.online && !rhs.online
+                }
+                return lhs.label.localizedStandardCompare(rhs.label) == .orderedAscending
+            }
+        }
+        if let ghResult {
+            githubReposResult = ghResult
+        }
+        hasLoadedExecutionContext = true
+    }
+
+    func compatibleEnvironments(for visibility: ProjectVisibility?, projectID: String?) -> [CloudEnvironment] {
+        environments.filter { env in
+            !env.isDefault
+                && env.isStartable
+                && env.fits(projectVisibility: visibility, projectID: projectID)
+        }
+    }
+
+    func environment(for id: String?) -> CloudEnvironment? {
+        guard let trimmed = id?.trimmed, !trimmed.isEmpty else { return nil }
+        return environments.first { $0.id == trimmed }
+    }
+
+    func machine(for deviceID: String?) -> CloudMachine? {
+        guard let trimmed = deviceID?.trimmed, !trimmed.isEmpty else { return nil }
+        return machines.first { $0.deviceID == trimmed }
     }
 
     func refreshSpaces() async {
