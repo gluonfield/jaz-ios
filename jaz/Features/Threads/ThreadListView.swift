@@ -9,23 +9,27 @@ func threadShortcutMap(for items: [SessionListItem]) -> [String: Int] {
 
 struct ThreadListView: View {
     @Environment(ConnectionStore.self) private var connection
-    @Environment(CloudWorkspaceStore.self) private var cloudWorkspace
+    @Environment(ProjectStore.self) private var projectStore
     @Environment(SessionStore.self) private var sessionStore
     @Environment(FeedStore.self) private var feedStore
     @Environment(MCPAppStore.self) private var apps
     @Environment(PluginStore.self) private var plugins
     @Environment(NavigationStore.self) private var navigation
+    @Environment(ToastStore.self) private var toastStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var expandedSections: Set<String> = []
     @State private var searchQuery = ""
-    @State private var showCreateSpace = false
+    @State private var showCreateProject = false
+    @State private var editingProject: JazProject?
+    @State private var deletingProject: JazProject?
     @AppStorage("threadsSortByProject") private var sortByProject = true
     @AppStorage("threadsCollapsedProjectPaths") private var collapsedProjectPathsJSON = "[]"
 
     private var trimmedQuery: String { searchQuery.trimmed }
     private var searching: Bool { !trimmedQuery.isEmpty }
     private var visibleItems: [SessionListItem] { sessionStore.sessionItems }
+    private var usesLegacyFolderGrouping: Bool { !connection.isCloud && projectStore.isLegacyFallback }
 
     var body: some View {
         ZStack {
@@ -33,9 +37,7 @@ struct ThreadListView: View {
         }
             .shimmerRefreshable {
                 await sessionStore.refreshSessions()
-                if connection.isCloud {
-                    await cloudWorkspace.refreshSpaces()
-                }
+                await projectStore.refresh()
                 await feedStore.refresh()
                 await apps.refresh()
                 await plugins.refresh()
@@ -51,11 +53,31 @@ struct ThreadListView: View {
                     onNewChat: connection.canWriteWorkspace ? { navigation.showNewChat() } : nil
                 )
             }
-            .sheet(isPresented: $showCreateSpace) {
-                CreateSpaceSheet { name, visibility in
-                    let created = try await cloudWorkspace.createSpace(name: name, visibility: visibility)
-                    navigation.showNewChat(spaceID: created.id)
+            .sheet(isPresented: $showCreateProject) {
+                ProjectEditorSheet(project: nil) { created in
+                    navigation.showProject(created.id)
                 }
+            }
+            .sheet(item: $editingProject) { project in
+                ProjectEditorSheet(project: project)
+            }
+            .confirmationDialog(
+                "Delete \(deletingProject?.name ?? "project")?",
+                isPresented: Binding(
+                    get: { deletingProject != nil },
+                    set: { if !$0 { deletingProject = nil } }
+                ),
+                titleVisibility: .visible,
+                presenting: deletingProject
+            ) { project in
+                Button("Delete Project", role: .destructive) {
+                    Task { await deleteProject(project) }
+                }
+                Button("Cancel", role: .cancel) {
+                    deletingProject = nil
+                }
+            } message: { project in
+                Text("This permanently deletes \(project.name), its instructions, memory, and files. Chats stay unfiled.")
             }
             .task(id: searchQuery) {
                 let query = trimmedQuery
@@ -77,15 +99,22 @@ struct ThreadListView: View {
         ToolbarItem(placement: .topBarTrailing) {
             Menu {
                 Picker("Sort threads", selection: $sortByProject) {
-                    Text(connection.isCloud ? "Sort by Space" : "Sort by Project").tag(true)
+                    Text("Sort by Project").tag(true)
                     Text("Sort by Date").tag(false)
                 }
-                if connection.supportsSpaces && connection.canWriteWorkspace {
+                if projectStore.supportsCanonicalProjects {
                     Divider()
                     Button {
-                        showCreateSpace = true
+                        navigation.showProjects()
                     } label: {
-                        Label("New space", systemImage: "plus")
+                        Label("All projects", systemImage: "folder")
+                    }
+                    if connection.canWriteWorkspace {
+                        Button {
+                            showCreateProject = true
+                        } label: {
+                            Label("New project", systemImage: "plus")
+                        }
                     }
                 }
             } label: {
@@ -126,7 +155,7 @@ struct ThreadListView: View {
             }
             .padding(24)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if visibleItems.isEmpty {
+        } else if visibleItems.isEmpty && (!sortByProject || displaySections.isEmpty) {
             VStack(spacing: 12) {
                 Image(systemName: "bubble.left")
                     .font(.jazSystem(24, weight: .medium))
@@ -158,14 +187,23 @@ struct ThreadListView: View {
                 })
                 LazyVStack(alignment: .leading, spacing: 18) {
                     ForEach(sections) { section in
+                        let canonicalProject = usesLegacyFolderGrouping
+                            ? nil
+                            : projectStore.project(for: section.key)
+                        let canStartInSection = connection.canWriteWorkspace
+                            && (canonicalProject?.canContribute ?? true)
                         ThreadSectionView(
                             section: section,
+                            project: canonicalProject,
                             collapsed: isCollapsed(section),
                             title: title(for: section, in: sections),
-                            groupNoun: connection.isCloud ? "space" : "project",
+                            groupNoun: "project",
                             selectedID: navigation.selectedSessionID,
                             shortcutByID: shortcutByID,
                             onSelect: { navigation.selectSession($0) },
+                            onOpenProject: canonicalProject.map { project in
+                                { navigation.showProject(project.id) }
+                            },
                             onShowMore: {
                                 if section.kind == .ungrouped {
                                     navigation.showAllThreads()
@@ -176,13 +214,25 @@ struct ThreadListView: View {
                             onToggleCollapse: {
                                 toggleProjectCollapse(section.key)
                             },
-                            onNewThread: connection.canWriteWorkspace ? {
-                                if connection.isCloud {
-                                    navigation.showNewChat(spaceID: section.key)
-                                } else {
+                            onNewThread: canStartInSection ? {
+                                if usesLegacyFolderGrouping {
                                     navigation.showNewChat(projectPath: section.key)
+                                } else {
+                                    navigation.showNewChat(spaceID: section.key)
                                 }
-                            } : nil
+                            } : nil,
+                            onEditProject: canonicalProject.flatMap { project in
+                                projectStore.canManage(project) ? { editingProject = project } : nil
+                            },
+                            onToggleStarProject: canonicalProject.flatMap { project in
+                                projectStore.canManage(project) ? { Task { await toggleStarProject(project) } } : nil
+                            },
+                            onArchiveProject: canonicalProject.flatMap { project in
+                                projectStore.canManage(project) ? { Task { await archiveProject(project) } } : nil
+                            },
+                            onDeleteProject: canonicalProject.flatMap { project in
+                                projectStore.canManage(project) ? { deletingProject = project } : nil
+                            }
                         )
                     }
                 }
@@ -264,12 +314,49 @@ struct ThreadListView: View {
     }
 
     private var displaySections: [SessionDisplaySection] {
-        SessionGrouping.displaySections(
+        if usesLegacyFolderGrouping {
+            return SessionGrouping.displaySections(
+                from: sessionStore.sessions,
+                projects: sessionStore.projects,
+                spaces: [],
+                expandedProjectKeys: expandedSections
+            )
+        }
+        return SessionGrouping.displaySections(
             from: sessionStore.sessions,
-            projects: connection.isCloud ? [] : sessionStore.projects,
-            spaces: connection.supportsSpaces ? cloudWorkspace.spaces : [],
-            expandedProjectKeys: expandedSections
+            projects: [],
+            spaces: projectStore.supportsCanonicalProjects ? projectStore.projects : [],
+            expandedProjectKeys: expandedSections,
+            includeEmptySpaces: true
         )
+    }
+
+    private func toggleStarProject(_ project: JazProject) async {
+        do {
+            let updated = try await projectStore.toggleStar(id: project.id)
+            toastStore.show(updated.starred ? "Starred \(updated.name)" : "Unstarred \(updated.name)")
+        } catch {
+            toastStore.show(error.localizedDescription, style: .danger)
+        }
+    }
+
+    private func archiveProject(_ project: JazProject) async {
+        do {
+            _ = try await projectStore.setArchived(id: project.id, archived: true)
+            toastStore.show("Archived \(project.name)")
+        } catch {
+            toastStore.show(error.localizedDescription, style: .danger)
+        }
+    }
+
+    private func deleteProject(_ project: JazProject) async {
+        do {
+            try await projectStore.deleteProject(id: project.id)
+            deletingProject = nil
+            toastStore.show("Deleted \(project.name)")
+        } catch {
+            toastStore.show(error.localizedDescription, style: .danger)
+        }
     }
 
     private func isCollapsed(_ section: SessionDisplaySection) -> Bool {
@@ -421,15 +508,21 @@ private struct ThreadSectionView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var section: SessionDisplaySection
+    var project: JazProject? = nil
     var collapsed: Bool
     var title: String?
     var groupNoun = "project"
     var selectedID: String?
     var shortcutByID: [String: Int] = [:]
     var onSelect: (String) -> Void
+    var onOpenProject: (() -> Void)? = nil
     var onShowMore: () -> Void
     var onToggleCollapse: () -> Void
     var onNewThread: (() -> Void)?
+    var onEditProject: (() -> Void)? = nil
+    var onToggleStarProject: (() -> Void)? = nil
+    var onArchiveProject: (() -> Void)? = nil
+    var onDeleteProject: (() -> Void)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -498,27 +591,68 @@ private struct ThreadSectionView: View {
 
     private func projectHeader(_ title: String) -> some View {
         HStack(spacing: 0) {
-            Button(action: onToggleCollapse) {
-                HStack(spacing: 7) {
-                    Text(title)
-                        .font(.jazSystem(15, weight: .semibold))
-                        .foregroundStyle(JazTheme.ink)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-
+            if let onOpenProject {
+                Button(action: onToggleCollapse) {
                     Image(systemName: "chevron.down")
                         .font(.jazSystem(10, weight: .bold))
                         .foregroundStyle(JazTheme.ink3)
                         .rotationEffect(.degrees(collapsed ? -90 : 0))
                         .animation(disclosureAnimation, value: collapsed)
-
-                    Spacer(minLength: 8)
+                        .frame(width: 28, height: 44)
+                        .contentShape(Rectangle())
                 }
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .contentShape(Rectangle())
+                .buttonStyle(PressableButtonStyle())
+                .accessibilityLabel("\(collapsed ? "Expand" : "Collapse") \(title) \(groupNoun)")
+
+                Button(action: onOpenProject) {
+                    HStack(spacing: 6) {
+                        if project?.starred == true {
+                            Image(systemName: "star.fill")
+                                .font(.jazSystem(11, weight: .semibold))
+                                .foregroundStyle(JazTheme.primary)
+                                .accessibilityHidden(true)
+                        }
+                        Text(title)
+                            .font(.jazSystem(15, weight: .semibold))
+                            .foregroundStyle(JazTheme.ink)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        if project?.isViewer == true {
+                            Image(systemName: "eye")
+                                .font(.jazSystem(11, weight: .medium))
+                                .foregroundStyle(JazTheme.ink3)
+                                .accessibilityLabel("View only")
+                        }
+                        Spacer(minLength: 8)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PressableButtonStyle())
+                .accessibilityLabel("Open \(title) project")
+            } else {
+                Button(action: onToggleCollapse) {
+                    HStack(spacing: 7) {
+                        Text(title)
+                            .font(.jazSystem(15, weight: .semibold))
+                            .foregroundStyle(JazTheme.ink)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+
+                        Image(systemName: "chevron.down")
+                            .font(.jazSystem(10, weight: .bold))
+                            .foregroundStyle(JazTheme.ink3)
+                            .rotationEffect(.degrees(collapsed ? -90 : 0))
+                            .animation(disclosureAnimation, value: collapsed)
+
+                        Spacer(minLength: 8)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PressableButtonStyle())
+                .accessibilityLabel("\(collapsed ? "Expand" : "Collapse") \(title) \(groupNoun)")
             }
-            .buttonStyle(PressableButtonStyle())
-            .accessibilityLabel("\(collapsed ? "Expand" : "Collapse") \(title) \(groupNoun)")
 
             if let onNewThread {
                 Button(action: onNewThread) {
@@ -532,9 +666,45 @@ private struct ThreadSectionView: View {
                 .accessibilityLabel("Start new chat in \(title)")
             }
         }
-        .padding(.leading, 16)
+        .padding(.leading, onOpenProject == nil ? 16 : 8)
         .padding(.trailing, 4)
         .frame(maxWidth: .infinity)
+        .contextMenu {
+            if let onOpenProject {
+                Button(action: onOpenProject) {
+                    Label("Open project", systemImage: "folder")
+                }
+            }
+            if let onNewThread {
+                Button(action: onNewThread) {
+                    Label("New chat", systemImage: "square.and.pencil")
+                }
+            }
+            if let onEditProject {
+                Button(action: onEditProject) {
+                    Label("Edit project", systemImage: "pencil")
+                }
+            }
+            if let onToggleStarProject {
+                Button(action: onToggleStarProject) {
+                    Label(
+                        project?.starred == true ? "Unstar" : "Star",
+                        systemImage: project?.starred == true ? "star.slash" : "star"
+                    )
+                }
+            }
+            if let onArchiveProject {
+                Button(action: onArchiveProject) {
+                    Label("Archive project", systemImage: "archivebox")
+                }
+            }
+            if let onDeleteProject {
+                Divider()
+                Button(role: .destructive, action: onDeleteProject) {
+                    Label("Delete project", systemImage: "trash")
+                }
+            }
+        }
     }
 
     private var disclosureAnimation: Animation? {
@@ -684,66 +854,4 @@ private struct ThreadSearchDock: View {
         .padding(.bottom, 6)
     }
 
-}
-
-private struct CreateSpaceSheet: View {
-    @Environment(\.dismiss) private var dismiss
-
-    let onCreate: (String, String) async throws -> Void
-
-    @State private var name = ""
-    @State private var visibility = "team"
-    @State private var saving = false
-    @State private var error: String?
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section("Space") {
-                    TextField("Name (e.g. Engineering)", text: $name)
-                        .autocorrectionDisabled()
-                    Picker("Visibility", selection: $visibility) {
-                        Text("Team").tag("team")
-                        Text("Private").tag("private")
-                    }
-                }
-
-                if let error {
-                    Section {
-                        Text(error)
-                            .font(.footnote)
-                            .foregroundStyle(.red)
-                    }
-                }
-            }
-            .navigationTitle("New Space")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                        .disabled(saving)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(saving ? "Creating…" : "Create") {
-                        Task { await create() }
-                    }
-                    .disabled(saving || name.trimmed.isEmpty)
-                }
-            }
-        }
-    }
-
-    private func create() async {
-        let trimmed = name.trimmed
-        guard !trimmed.isEmpty, !saving else { return }
-        saving = true
-        error = nil
-        defer { saving = false }
-        do {
-            try await onCreate(trimmed, visibility)
-            dismiss()
-        } catch {
-            self.error = error.localizedDescription
-        }
-    }
 }

@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 struct NewChatView: View {
     @Environment(AppPreferences.self) private var preferences
     @Environment(ConnectionStore.self) private var connection
+    @Environment(ProjectStore.self) private var projectStore
     @Environment(CloudWorkspaceStore.self) private var cloudWorkspace
     @Environment(SessionStore.self) private var sessionStore
     @Environment(NavigationStore.self) private var navigation
@@ -27,6 +28,7 @@ struct NewChatView: View {
     @State private var attachmentSource: AttachmentSource?
     @State private var dropTargeted = false
     @State private var projectBrowserPresented = false
+    @State private var canonicalProjectPickerPresented = false
     @State private var agentPickerPresented = false
     @State private var modelPickerPresented = false
     @State private var importError: String?
@@ -39,6 +41,19 @@ struct NewChatView: View {
     init(initialProjectPath: String? = nil) {
         self.initialProjectPath = initialProjectPath
         _configuration = State(initialValue: NewChatConfiguration(initialProjectPath: initialProjectPath))
+    }
+
+    private var usesLegacyFolderPicker: Bool {
+        !connection.isCloud && projectStore.isLegacyFallback
+    }
+
+    private var selectedCanonicalProject: JazProject? {
+        projectStore.project(for: configuration.selectedSpaceID)
+    }
+
+    private var selectedProjectIsReadOnly: Bool {
+        guard !usesLegacyFolderPicker, let project = selectedCanonicalProject else { return false }
+        return project.isViewer || project.archived
     }
 
     var body: some View {
@@ -59,6 +74,19 @@ struct NewChatView: View {
         .sheet(isPresented: $projectBrowserPresented) {
             ProjectBrowserSheet(selectedPath: selectedProjectBinding)
         }
+        .sheet(isPresented: $canonicalProjectPickerPresented) {
+            ProjectPickerSheet(
+                mode: .newChat(selectedProjectID: configuration.selectedSpaceID) { picked in
+                    configuration.selectedSpaceID = picked?.id
+                    configuration.applyProjectDefaultModel(
+                        for: picked,
+                        settings: sessionStore.agentSettings,
+                        preferences: preferences,
+                        force: true
+                    )
+                }
+            )
+        }
         .sheet(isPresented: $agentPickerPresented) {
             AgentPickerSheet(
                 agents: configuration.enabledAgents,
@@ -72,23 +100,25 @@ struct NewChatView: View {
         .onAppear {
             restorePromptDraft()
             adoptHandedDraft()
-            if connection.isCloud {
-                if let requestedSpace = navigation.takeNewChatSpaceID() {
-                    configuration.selectedSpaceID = requestedSpace
-                } else if configuration.selectedSpaceID == nil {
-                    configuration.selectedSpaceID = cloudWorkspace.selectedSpaceFilter.spaceID
-                }
+            if let requestedSpace = navigation.takeNewChatSpaceID() {
+                configuration.selectedSpaceID = requestedSpace
+            } else if connection.isCloud && configuration.selectedSpaceID == nil {
+                configuration.selectedSpaceID = cloudWorkspace.selectedSpaceFilter.spaceID
             }
             reconcileConfiguration()
         }
         .onChange(of: navigation.newChatDraft) { _, _ in adoptHandedDraft() }
         .task {
-            await sessionStore.loadMetadata()
+            async let metadata: Void = sessionStore.loadMetadata()
+            async let projectsRefresh: Void = projectStore.refresh()
+            _ = await (metadata, projectsRefresh)
             reconcileConfiguration()
         }
         .onChange(of: sessionStore.agentSettings) { _, _ in reconcileConfiguration() }
         .onChange(of: sessionStore.projects) { _, _ in reconcileConfiguration() }
         .onChange(of: sessionStore.hasLoadedProjects) { _, _ in reconcileConfiguration() }
+        .onChange(of: projectStore.projects) { _, _ in reconcileConfiguration() }
+        .onChange(of: projectStore.isLegacyFallback) { _, _ in reconcileConfiguration() }
         .onChange(of: configuration.selectedModel) { _, _ in configuration.normalizeReasoningEffort() }
         .onChange(of: configuration.reasoningEffortOptions) { _, _ in configuration.normalizeReasoningEffort() }
         .onChange(of: configuration.selectedProjectPath) { _, _ in
@@ -155,30 +185,22 @@ struct NewChatView: View {
     }
 
     private var selectionRows: some View {
-        Group {
-            if connection.isCloud {
-                if verticalSizeClass == .compact {
-                    HStack(spacing: 16) {
-                        agentSelectionButton
-                            .frame(maxWidth: 180)
-                        if connection.supportsSpaces { spaceSelectionButton }
-                    }
-                } else {
-                    VStack(alignment: .leading, spacing: 2) {
-                        agentSelectionButton
-                        if connection.supportsSpaces { spaceSelectionButton }
-                    }
-                }
-            } else if verticalSizeClass == .compact {
+        let showsProjectControl = usesLegacyFolderPicker || projectStore.supportsCanonicalProjects
+        return Group {
+            if verticalSizeClass == .compact {
                 HStack(spacing: 16) {
                     agentSelectionButton
                         .frame(maxWidth: 180)
-                    projectSelectionButton
+                    if showsProjectControl {
+                        unifiedProjectSelectionButton
+                    }
                 }
             } else {
                 VStack(alignment: .leading, spacing: 2) {
                     agentSelectionButton
-                    projectSelectionButton
+                    if showsProjectControl {
+                        unifiedProjectSelectionButton
+                    }
                 }
             }
         }
@@ -189,38 +211,19 @@ struct NewChatView: View {
         .padding(.bottom, verticalSizeClass == .compact ? 0 : 8)
     }
 
-    private var spaceSelectionButton: some View {
-        Menu {
-            Button {
-                configuration.selectedSpaceID = nil
-            } label: {
-                if configuration.selectedSpaceID == nil {
-                    Label("Personal", systemImage: "checkmark")
-                } else {
-                    Label("Personal", systemImage: "person")
-                }
-            }
-
-            if !cloudWorkspace.spaces.isEmpty {
-                Divider()
-                ForEach(cloudWorkspace.spaces) { space in
-                    Button {
-                        configuration.selectedSpaceID = space.id
-                    } label: {
-                        if configuration.selectedSpaceID == space.id {
-                            Label(space.name, systemImage: "checkmark")
-                        } else {
-                            Label(space.name, systemImage: "square.stack.3d.up")
-                        }
-                    }
-                }
+    private var unifiedProjectSelectionButton: some View {
+        Button {
+            if usesLegacyFolderPicker {
+                projectBrowserPresented = true
+            } else {
+                canonicalProjectPickerPresented = true
             }
         } label: {
             HStack(spacing: 12) {
-                Image(systemName: configuration.selectedSpaceID == nil ? "person" : "square.stack.3d.up")
+                Image(systemName: projectRowIcon)
                     .font(.jazSystem(20))
                     .frame(width: 28, height: 28)
-                Text(spaceRowLabel)
+                Text(projectRowLabel)
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Image(systemName: "chevron.down")
@@ -231,16 +234,18 @@ struct NewChatView: View {
             .frame(minHeight: verticalSizeClass == .compact ? 44 : 48)
             .contentShape(Rectangle())
         }
-        .accessibilityLabel("Choose space")
-        .accessibilityValue(spaceRowLabel)
+        .accessibilityLabel("Choose project")
+        .accessibilityValue(projectRowLabel)
     }
 
-    private var spaceRowLabel: String {
-        if let spaceID = configuration.selectedSpaceID,
-           let name = cloudWorkspace.spaceName(for: spaceID) {
-            return name
+    private var projectRowIcon: String {
+        if usesLegacyFolderPicker {
+            return "folder"
         }
-        return "Personal"
+        if let project = selectedCanonicalProject {
+            return project.starred ? "star.fill" : "folder"
+        }
+        return "folder"
     }
 
     private var agentSelectionButton: some View {
@@ -271,35 +276,18 @@ struct NewChatView: View {
         .accessibilityValue(configuration.selectedAgentDisplayName)
     }
 
-    private var projectSelectionButton: some View {
-        Button {
-            projectBrowserPresented = true
-        } label: {
-            HStack(spacing: 12) {
-                Image(systemName: "folder")
-                    .font(.jazSystem(22))
-                    .frame(width: 28, height: 28)
-                Text(projectRowLabel)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                Image(systemName: "chevron.down")
-                    .font(.jazSystem(10, weight: .semibold))
-                    .foregroundStyle(JazTheme.ink3)
-                Spacer(minLength: 0)
-            }
-            .frame(minHeight: verticalSizeClass == .compact ? 44 : 48)
-            .contentShape(Rectangle())
-        }
-        .accessibilityLabel("Choose project")
-        .accessibilityValue(projectRowLabel)
-    }
-
     private var projectRowLabel: String {
-        if let project = configuration.selectedProject {
+        if usesLegacyFolderPicker {
+            if let project = configuration.selectedProject {
+                return project.name
+            }
+            let path = configuration.selectedProjectPath.trimmed
+            return path.isEmpty ? "No Project" : ProjectPathFormatter.displayName(path)
+        }
+        if let project = selectedCanonicalProject {
             return project.name
         }
-        let path = configuration.selectedProjectPath.trimmed
-        return path.isEmpty ? "No Project" : ProjectPathFormatter.displayName(path)
+        return "No Project"
     }
 
     private var composerDock: some View {
@@ -321,6 +309,13 @@ struct NewChatView: View {
                 )
             }
             selectionRows
+            if selectedProjectIsReadOnly {
+                ReadOnlyWorkspaceDock(
+                    detail: selectedCanonicalProject?.archived == true
+                        ? "This project is archived. Unarchive it or pick another project to start a chat."
+                        : "View-only access — viewers cannot start new chats in this project."
+                )
+            }
             MentionTokenChips(tokens: visibleMentionTokens, onRemove: removeMention)
             mentionSuggestions
 
@@ -483,6 +478,7 @@ struct NewChatView: View {
 
     private var canSend: Bool {
         connection.canWriteWorkspace
+            && !selectedProjectIsReadOnly
             && !sending
             && (!prompt.trimmed.isEmpty || !attachments.isEmpty)
             && configuration.hasAgent
@@ -493,6 +489,7 @@ struct NewChatView: View {
 
     private var canStartVoice: Bool {
         connection.canWriteWorkspace
+            && !selectedProjectIsReadOnly
             && !sending
             && configuration.hasAgent
             && configuration.enabledAgents.contains(configuration.selectedAgent)
@@ -566,9 +563,19 @@ struct NewChatView: View {
     private func reconcileConfiguration() {
         configuration.reconcile(
             settings: sessionStore.agentSettings,
-            projects: sessionStore.hasLoadedProjects ? sessionStore.projects : nil,
+            projects: usesLegacyFolderPicker
+                ? (sessionStore.hasLoadedProjects ? sessionStore.projects : nil)
+                : nil,
             preferences: preferences
         )
+        if !usesLegacyFolderPicker {
+            configuration.markCanonicalProjectReady()
+            configuration.applyProjectDefaultModel(
+                for: selectedCanonicalProject,
+                settings: sessionStore.agentSettings,
+                preferences: preferences
+            )
+        }
     }
 
     private func send() async {
@@ -585,9 +592,9 @@ struct NewChatView: View {
     private func captureSubmission(voice: Bool) -> NewChatSubmission {
         NewChatSubmission(
             agent: configuration.selectedAgent,
-            project: connection.isCloud ? nil : configuration.selectedProject,
-            spaceID: connection.supportsSpaces ? configuration.selectedSpaceID : nil,
-            worktree: !connection.isCloud && configuration.canUseWorktree && configuration.worktreeRequested,
+            project: usesLegacyFolderPicker ? configuration.selectedProject : nil,
+            spaceID: usesLegacyFolderPicker ? nil : configuration.selectedSpaceID,
+            worktree: usesLegacyFolderPicker && configuration.canUseWorktree && configuration.worktreeRequested,
             model: configuration.selectedModel,
             reasoningEffort: configuration.reasoningEffortToSend,
             prompt: prompt,

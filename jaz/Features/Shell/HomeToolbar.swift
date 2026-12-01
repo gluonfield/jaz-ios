@@ -62,6 +62,7 @@ private struct HomeSwitchButton: View {
 private struct HomeMenu: View {
     @Environment(AppServices.self) private var services
     @Environment(ConnectionStore.self) private var connection
+    @Environment(ProjectStore.self) private var projectStore: ProjectStore?
     @Environment(AppLibraryStore.self) private var library
     @Environment(MCPAppStore.self) private var apps
     @Environment(PluginStore.self) private var plugins
@@ -74,6 +75,13 @@ private struct HomeMenu: View {
     var body: some View {
         Menu {
             Section {
+                if projectStore?.supportsCanonicalProjects ?? true {
+                    Button {
+                        navigation.showProjects()
+                    } label: {
+                        Label("Projects", systemImage: "folder")
+                    }
+                }
                 if library.isAvailable {
                     Button {
                         navigation.showAppLibrary()

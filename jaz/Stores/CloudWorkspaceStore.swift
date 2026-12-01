@@ -18,55 +18,86 @@ enum CloudSpaceFilter: Hashable, Sendable {
 @Observable
 final class CloudWorkspaceStore {
     private let connection: ConnectionStore
+    private weak var projectStore: ProjectStore?
 
-    private(set) var spaces: [CloudSpace] = []
-    private(set) var isLoadingSpaces = false
+    private var standaloneSpaces: [CloudSpace] = []
+    private var standaloneLoading = false
 
-    var spacesError: String?
+    var spaces: [CloudSpace] {
+        projectStore?.projects ?? standaloneSpaces
+    }
+
+    var isLoadingSpaces: Bool {
+        projectStore?.isLoading ?? standaloneLoading
+    }
+
+    var spacesError: String? {
+        get { projectStore?.error ?? standaloneError }
+        set {
+            if let projectStore {
+                projectStore.error = newValue
+            } else {
+                standaloneError = newValue
+            }
+        }
+    }
+    private var standaloneError: String?
     var selectedSpaceFilter: CloudSpaceFilter = .all
 
-    init(connection: ConnectionStore) {
+    init(connection: ConnectionStore, projectStore: ProjectStore? = nil) {
         self.connection = connection
+        self.projectStore = projectStore
     }
 
     func reset() {
-        spaces = []
-        isLoadingSpaces = false
-        spacesError = nil
+        standaloneSpaces = []
+        standaloneLoading = false
+        standaloneError = nil
         selectedSpaceFilter = .all
     }
 
     func refreshSpaces() async {
+        if let projectStore {
+            await projectStore.refresh()
+            if case let .space(id) = selectedSpaceFilter,
+               !projectStore.projects.contains(where: { $0.id == id }) {
+                selectedSpaceFilter = .all
+            }
+            return
+        }
         guard connection.supportsSpaces, let repo = connection.cloudRepository else { return }
-        guard !isLoadingSpaces else { return }
-        isLoadingSpaces = true
-        spacesError = nil
-        defer { isLoadingSpaces = false }
+        guard !standaloneLoading else { return }
+        standaloneLoading = true
+        standaloneError = nil
+        defer { standaloneLoading = false }
         do {
             let loaded = try await repo.listSpaces()
             guard connection.cloudRepository?.baseURL == repo.baseURL else { return }
-            spaces = loaded.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            standaloneSpaces = JazProject.sorted(loaded)
             if case let .space(id) = selectedSpaceFilter,
-               !spaces.contains(where: { $0.id == id }) {
+               !standaloneSpaces.contains(where: { $0.id == id }) {
                 selectedSpaceFilter = .all
             }
         } catch {
             guard connection.cloudRepository?.baseURL == repo.baseURL else { return }
-            spacesError = error.localizedDescription
+            standaloneError = error.localizedDescription
         }
     }
 
     @discardableResult
     func createSpace(name: String, visibility: String = "team") async throws -> CloudSpace {
+        if let projectStore {
+            return try await projectStore.createProject(ProjectCreateRequest(name: name, visibility: visibility))
+        }
         guard connection.canWriteWorkspace else {
             throw ConnectionStore.viewerReadOnlyError
         }
         guard let repo = connection.cloudRepository else { throw APIError.missingRepository }
         let trimmed = name.trimmed
         let created = try await repo.createSpace(name: trimmed, visibility: visibility)
-        if !spaces.contains(where: { $0.id == created.id }) {
-            spaces.append(created)
-            spaces.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        if !standaloneSpaces.contains(where: { $0.id == created.id }) {
+            standaloneSpaces.append(created)
+            standaloneSpaces = JazProject.sorted(standaloneSpaces)
         }
         return created
     }

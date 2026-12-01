@@ -234,6 +234,13 @@ private nonisolated final class ThreadCacheWriteCoalescer: @unchecked Sendable {
         }
     }
 
+    func removeProject(scopeKey: String, projectID: String) {
+        let database = database
+        queue.async {
+            database.deleteProject(scopeKey: scopeKey, projectID: projectID)
+        }
+    }
+
     func enqueueSnapshot(_ detail: ThreadDetail, scopeKey: String, threadID: String, coalesced: Bool) {
         enqueueTranscript(.snapshot(detail), scopeKey: scopeKey, threadID: threadID, coalesced: coalesced)
     }
@@ -368,10 +375,25 @@ final class SQLiteThreadCache: ThreadCache {
     private let scopeProvider: () -> String?
     private let coalescer: ThreadCacheWriteCoalescer
 
+    private struct ProjectDocumentKey: Hashable {
+        let projectID: String
+        let kind: ProjectDocumentKind
+    }
+
+    private struct ProjectFilesKey: Hashable {
+        let projectID: String
+        let dirPath: String
+    }
+
     private var activeScope: String?
     private var cachedSessions: [JazSession] = []
     private var cachedArchivedSessions: [JazSession] = []
     private var cachedBots: [Bot] = []
+    private var cachedProjects: [JazProject] = []
+    private var cachedArchivedProjects: [JazProject] = []
+    private var projectDetailsByID: [String: JazProject] = [:]
+    private var projectDocumentsByKey: [ProjectDocumentKey: ProjectDocument] = [:]
+    private var projectFilesByKey: [ProjectFilesKey: [ProjectFileEntry]] = [:]
     private var detailsByID: [String: ThreadDetail] = [:]
 
     init(
@@ -435,6 +457,122 @@ final class SQLiteThreadCache: ThreadCache {
         persistList(bots) { db, scope, data in
             db.writeBotList(scopeKey: scope, payload: data)
         }
+    }
+
+    func projects(archived: Bool) -> [JazProject] {
+        syncScopeIfNeeded()
+        return archived ? cachedArchivedProjects : cachedProjects
+    }
+
+    func setProjects(_ projects: [JazProject], archived: Bool) {
+        syncScopeIfNeeded()
+        if archived {
+            guard projects != cachedArchivedProjects else {
+                return
+            }
+            cachedArchivedProjects = projects
+            persistList(projects) { db, scope, data in
+                db.writeProjectList(scopeKey: scope, kind: "archived", payload: data)
+            }
+        } else {
+            guard projects != cachedProjects else {
+                return
+            }
+            cachedProjects = projects
+            persistList(projects) { db, scope, data in
+                db.writeProjectList(scopeKey: scope, kind: "active", payload: data)
+            }
+        }
+    }
+
+    func projectDetail(for projectID: String) -> JazProject? {
+        syncScopeIfNeeded()
+        if let memory = projectDetailsByID[projectID] {
+            return memory
+        }
+        guard let scopeKey = activeScope,
+              let data = database.readProjectDetail(scopeKey: scopeKey, projectID: projectID),
+              let decoded = try? JSONDecoder().decode(JazProject.self, from: data)
+        else {
+            return nil
+        }
+        projectDetailsByID[projectID] = decoded
+        return decoded
+    }
+
+    func setProjectDetail(_ project: JazProject) {
+        syncScopeIfNeeded()
+        projectDetailsByID[project.id] = project
+        let projectID = project.id
+        persistList(project) { db, scope, data in
+            db.writeProjectDetail(scopeKey: scope, projectID: projectID, payload: data)
+        }
+    }
+
+    func projectDocument(projectID: String, kind: ProjectDocumentKind) -> ProjectDocument? {
+        syncScopeIfNeeded()
+        let key = ProjectDocumentKey(projectID: projectID, kind: kind)
+        if let memory = projectDocumentsByKey[key] {
+            return memory
+        }
+        guard let scopeKey = activeScope,
+              let data = database.readProjectDocument(scopeKey: scopeKey, projectID: projectID, kind: kind.rawValue),
+              let decoded = try? JSONDecoder().decode(ProjectDocument.self, from: data)
+        else {
+            return nil
+        }
+        projectDocumentsByKey[key] = decoded
+        return decoded
+    }
+
+    func setProjectDocument(_ document: ProjectDocument, projectID: String, kind: ProjectDocumentKind) {
+        syncScopeIfNeeded()
+        let key = ProjectDocumentKey(projectID: projectID, kind: kind)
+        projectDocumentsByKey[key] = document
+        let rawKind = kind.rawValue
+        persistList(document) { db, scope, data in
+            db.writeProjectDocument(scopeKey: scope, projectID: projectID, kind: rawKind, payload: data)
+        }
+    }
+
+    func projectFiles(projectID: String, dirPath: String) -> [ProjectFileEntry]? {
+        syncScopeIfNeeded()
+        let key = ProjectFilesKey(projectID: projectID, dirPath: dirPath)
+        if let memory = projectFilesByKey[key] {
+            return memory
+        }
+        guard let scopeKey = activeScope,
+              let data = database.readProjectFiles(scopeKey: scopeKey, projectID: projectID, dirPath: dirPath),
+              let decoded = try? JSONDecoder().decode([ProjectFileEntry].self, from: data)
+        else {
+            return nil
+        }
+        projectFilesByKey[key] = decoded
+        return decoded
+    }
+
+    func setProjectFiles(_ entries: [ProjectFileEntry], projectID: String, dirPath: String) {
+        syncScopeIfNeeded()
+        let key = ProjectFilesKey(projectID: projectID, dirPath: dirPath)
+        projectFilesByKey[key] = entries
+        persistList(entries) { db, scope, data in
+            db.writeProjectFiles(scopeKey: scope, projectID: projectID, dirPath: dirPath, payload: data)
+        }
+    }
+
+    func removeProject(id: String) {
+        syncScopeIfNeeded()
+        projectDetailsByID.removeValue(forKey: id)
+        for key in Array(projectDocumentsByKey.keys) where key.projectID == id {
+            projectDocumentsByKey.removeValue(forKey: key)
+        }
+        for key in Array(projectFilesByKey.keys) where key.projectID == id {
+            projectFilesByKey.removeValue(forKey: key)
+        }
+        guard let scopeKey = activeScope else {
+            return
+        }
+        coalescer.removeProject(scopeKey: scopeKey, projectID: id)
     }
 
     func detail(for sessionID: String) -> ThreadDetail? {
@@ -548,6 +686,11 @@ final class SQLiteThreadCache: ThreadCache {
         cachedSessions = []
         cachedArchivedSessions = []
         cachedBots = []
+        cachedProjects = []
+        cachedArchivedProjects = []
+        projectDetailsByID = [:]
+        projectDocumentsByKey = [:]
+        projectFilesByKey = [:]
         detailsByID = [:]
     }
 
@@ -562,17 +705,24 @@ final class SQLiteThreadCache: ThreadCache {
     private func loadActiveScopeFromDisk() {
         let nextScope = scopeProvider()
         activeScope = nextScope
+        projectDetailsByID = [:]
+        projectDocumentsByKey = [:]
+        projectFilesByKey = [:]
         detailsByID = [:]
         guard let nextScope else {
             cachedSessions = []
             cachedArchivedSessions = []
             cachedBots = []
+            cachedProjects = []
+            cachedArchivedProjects = []
             return
         }
         let decoder = JSONDecoder()
         cachedSessions = decodeBlob(database.readThreadList(scopeKey: nextScope, kind: "active"), with: decoder) ?? []
         cachedArchivedSessions = decodeBlob(database.readThreadList(scopeKey: nextScope, kind: "archived"), with: decoder) ?? []
         cachedBots = decodeBlob(database.readBotList(scopeKey: nextScope), with: decoder) ?? []
+        cachedProjects = decodeBlob(database.readProjectList(scopeKey: nextScope, kind: "active"), with: decoder) ?? []
+        cachedArchivedProjects = decodeBlob(database.readProjectList(scopeKey: nextScope, kind: "archived"), with: decoder) ?? []
     }
 
     private func decodeBlob<T: Decodable>(_ data: Data?, with decoder: JSONDecoder) -> T? {

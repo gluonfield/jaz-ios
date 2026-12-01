@@ -48,7 +48,8 @@ enum SessionGrouping {
         from sessions: [JazSession],
         projects: [Project],
         spaces: [CloudSpace] = [],
-        expandedProjectKeys: Set<String>
+        expandedProjectKeys: Set<String>,
+        includeEmptySpaces: Bool = false
     ) -> [SessionDisplaySection] {
         let forest = SessionForest(sessions)
         let pinnedIDs = forest.pinnedIDs
@@ -72,7 +73,8 @@ enum SessionGrouping {
         }
 
         let groupSections = scheme.groups.compactMap { group -> (section: SessionDisplaySection, latest: TimeInterval)? in
-            guard let members = grouped[group.key] else { return nil }
+            let members = grouped[group.key] ?? []
+            guard !members.isEmpty || (includeEmptySpaces && scheme.isSpaces) else { return nil }
             let limit = expandedProjectKeys.contains(group.key) ? Int.max : projectSessionLimit
             return (
                 section(.project, key: group.key, label: group.label, sessions: members, limit: limit),
@@ -126,6 +128,11 @@ private enum SectionScheme {
 
     init(projects: [Project], spaces: [CloudSpace]) {
         self = projects.isEmpty && !spaces.isEmpty ? .spaces(spaces) : .projects(projects)
+    }
+
+    var isSpaces: Bool {
+        if case .spaces = self { return true }
+        return false
     }
 
     var groups: [(key: String, label: String)] {

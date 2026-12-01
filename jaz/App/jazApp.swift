@@ -84,6 +84,7 @@ extension View {
         self
             .environment(services)
             .environment(services.connection)
+            .environment(services.projects)
             .environment(services.cloudWorkspace)
             .environment(services.appLibrary)
             .environment(services.sessions)

@@ -1,0 +1,396 @@
+import SwiftUI
+
+/// Native SwiftUI Project create, edit, and read-only details sheet shared by Local and Cloud.
+struct ProjectEditorSheet: View {
+    @Environment(ConnectionStore.self) private var connection
+    @Environment(ProjectStore.self) private var projectStore
+    @Environment(SessionStore.self) private var sessionStore
+    @Environment(ToastStore.self) private var toastStore
+    @Environment(\.dismiss) private var dismiss
+
+    let project: JazProject?
+    var onSaved: ((JazProject) -> Void)?
+    var onDeleted: (() -> Void)?
+
+    @State private var name = ""
+    @State private var description = ""
+    @State private var starred = false
+    @State private var archived = false
+    @State private var defaultModel = ""
+    @State private var visibility: ProjectVisibility = .private
+    @State private var selectedMemberIDs: Set<String> = []
+    @State private var didSeedForm = false
+    @State private var saving = false
+    @State private var deleting = false
+    @State private var confirmDelete = false
+    @State private var error: String?
+
+    private var resolvedProject: JazProject? {
+        guard let project else { return nil }
+        return projectStore.project(for: project.id) ?? project
+    }
+
+    private var canEdit: Bool {
+        guard connection.canWriteWorkspace else { return false }
+        guard let resolvedProject else { return true }
+        return resolvedProject.canManage
+    }
+
+    private var navigationTitle: String {
+        guard let resolvedProject else { return "New Project" }
+        return canEdit ? "Edit Project" : resolvedProject.name
+    }
+
+    private var availableDefaultModels: [(value: String, label: String)] {
+        guard let settings = sessionStore.agentSettings else { return [] }
+        var options: [(value: String, label: String)] = []
+        var seen: Set<String> = []
+        for agentKey in settings.enabledAgents {
+            let agentName = settings.agentDisplayName(for: agentKey)
+            let models = settings.models(for: agentKey)
+            if models.isEmpty {
+                let fallback = settings.defaultModel(for: agentKey)
+                if !fallback.isEmpty {
+                    let wire = "\(agentKey)/\(fallback)"
+                    if seen.insert(wire).inserted {
+                        options.append((wire, "\(agentName) · \(fallback)"))
+                    }
+                }
+            } else {
+                for model in models {
+                    let wire = "\(agentKey)/\(model.value)"
+                    if seen.insert(wire).inserted {
+                        options.append((wire, "\(agentName) · \(model.label)"))
+                    }
+                }
+            }
+        }
+        let current = defaultModel.trimmed
+        if !current.isEmpty, !seen.contains(current) {
+            options.insert((current, current), at: 0)
+        }
+        return options
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if !canEdit {
+                    Section {
+                        Label(
+                            resolvedProject?.isViewer == true
+                                ? "View-only access to this project."
+                                : "Only project admins can change project settings.",
+                            systemImage: "eye"
+                        )
+                        .font(JazFont.ui(13))
+                        .foregroundStyle(JazTheme.ink3)
+                    }
+                }
+
+                Section("Project") {
+                    if canEdit {
+                        TextField("Name", text: $name)
+                            .autocorrectionDisabled()
+                        TextField("Description", text: $description, axis: .vertical)
+                            .lineLimit(2...5)
+                    } else {
+                        LabeledContent("Name", value: name)
+                        if !description.trimmed.isEmpty {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Description")
+                                    .font(JazFont.ui(12, weight: .medium))
+                                    .foregroundStyle(JazTheme.ink3)
+                                Text(description)
+                                    .font(JazFont.ui(15))
+                                    .foregroundStyle(JazTheme.ink)
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    }
+                }
+
+                Section {
+                    if canEdit {
+                        Picker("Default model", selection: $defaultModel) {
+                            Text("None").tag("")
+                            ForEach(availableDefaultModels, id: \.value) { option in
+                                Text(option.label).tag(option.value)
+                            }
+                        }
+                    } else {
+                        LabeledContent(
+                            "Default model",
+                            value: availableDefaultModels.first { $0.value == defaultModel }?.label
+                                ?? (defaultModel.trimmed.isEmpty ? "None" : defaultModel)
+                        )
+                    }
+                } header: {
+                    Text("Defaults")
+                } footer: {
+                    Text("Preselected when starting a new chat in this project.")
+                }
+
+                if resolvedProject != nil && canEdit {
+                    Section("Organization") {
+                        Toggle("Starred", isOn: $starred)
+                        Toggle("Archived", isOn: $archived)
+                    }
+                }
+
+                if connection.isCloud {
+                    cloudAccessSection
+                }
+
+                if let error {
+                    Section {
+                        Text(error)
+                            .font(.footnote)
+                            .foregroundStyle(JazTheme.danger)
+                    }
+                }
+
+                if let resolvedProject, canEdit {
+                    Section {
+                        Button(role: .destructive) {
+                            confirmDelete = true
+                        } label: {
+                            Label(deleting ? "Deleting…" : "Delete Project", systemImage: "trash")
+                        }
+                        .disabled(saving || deleting)
+                    } footer: {
+                        Text("Deletes \(resolvedProject.name), its instructions, memory, and files. Chats stay unfiled.")
+                    }
+                }
+            }
+            .toggleStyle(.systemGreen)
+            .navigationTitle(navigationTitle)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(canEdit ? "Cancel" : "Close") {
+                        dismiss()
+                    }
+                    .disabled(saving || deleting)
+                }
+                if canEdit {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(saving ? "Saving…" : (resolvedProject == nil ? "Create" : "Save")) {
+                            Task { await save() }
+                        }
+                        .disabled(saving || deleting || name.trimmed.isEmpty)
+                    }
+                }
+            }
+            .confirmationDialog(
+                "Delete Project?",
+                isPresented: $confirmDelete,
+                titleVisibility: .visible
+            ) {
+                Button("Delete Project", role: .destructive) {
+                    Task { await deleteProject() }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("This permanently deletes the project, its instructions, memory, and files. Chats move out of the project.")
+            }
+            .task {
+                await loadFormData()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var cloudAccessSection: some View {
+        Section("Who has access") {
+            if canEdit {
+                ForEach(ProjectVisibility.allCases) { option in
+                    Button {
+                        visibility = option
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: option.systemImage)
+                                .font(.system(size: 16, weight: .medium))
+                                .foregroundStyle(visibility == option ? JazTheme.ink : JazTheme.ink3)
+                                .frame(width: 24)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(option.label)
+                                    .font(JazFont.ui(15, weight: .medium))
+                                    .foregroundStyle(JazTheme.ink)
+                                Text(option.description(workspaceName: connection.workspaceDisplayName))
+                                    .font(JazFont.ui(12))
+                                    .foregroundStyle(JazTheme.ink3)
+                            }
+                            Spacer(minLength: 8)
+                            if visibility == option {
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(JazTheme.primary)
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                if visibility == .selected {
+                    selectedMembersList
+                }
+            } else {
+                LabeledContent("Access", value: visibility.label)
+                if visibility == .selected, let members = resolvedProject?.members, !members.isEmpty {
+                    ForEach(members) { member in
+                        LabeledContent(member.label, value: ProjectRole(raw: member.role).displayLabel)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var selectedMembersList: some View {
+        let creatorID = resolvedProject?.createdBy ?? connection.cloudProfile?.userID
+        let candidates = projectStore.orgMembers.filter { $0.id != creatorID }
+        if projectStore.isLoadingOrgMembers && candidates.isEmpty {
+            HStack(spacing: 8) {
+                ProgressView()
+                Text("Loading workspace members…")
+                    .font(JazFont.ui(13))
+                    .foregroundStyle(JazTheme.ink3)
+            }
+        } else if candidates.isEmpty {
+            if let members = resolvedProject?.members?.filter({ $0.userID != creatorID }), !members.isEmpty {
+                ForEach(members) { member in
+                    Text(member.label)
+                        .font(JazFont.ui(14))
+                        .foregroundStyle(JazTheme.ink2)
+                }
+            } else {
+                Text("No additional workspace members available.")
+                    .font(JazFont.ui(13))
+                    .foregroundStyle(JazTheme.ink3)
+            }
+        } else {
+            ForEach(candidates) { member in
+                let isSelected = selectedMemberIDs.contains(member.id)
+                Button {
+                    if isSelected {
+                        selectedMemberIDs.remove(member.id)
+                    } else {
+                        selectedMemberIDs.insert(member.id)
+                    }
+                } label: {
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(member.label)
+                                .font(JazFont.ui(14, weight: .medium))
+                                .foregroundStyle(JazTheme.ink)
+                            if member.label != member.email && !member.email.isEmpty {
+                                Text(member.email)
+                                    .font(JazFont.ui(12))
+                                    .foregroundStyle(JazTheme.ink3)
+                            }
+                        }
+                        Spacer(minLength: 8)
+                        Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                            .foregroundStyle(isSelected ? JazTheme.primary : JazTheme.ink3)
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private func loadFormData() async {
+        if !didSeedForm {
+            seed(from: resolvedProject)
+            didSeedForm = true
+        }
+        if sessionStore.agentSettings == nil {
+            await sessionStore.loadMetadata()
+        }
+        if let project {
+            if let fresh = await projectStore.loadProject(id: project.id) {
+                seed(from: fresh)
+            }
+        }
+        if connection.isCloud {
+            await projectStore.loadOrgMembers()
+        }
+    }
+
+    private func seed(from record: JazProject?) {
+        guard let record else {
+            visibility = .private
+            return
+        }
+        name = record.name
+        description = record.description
+        starred = record.starred
+        archived = record.archived
+        defaultModel = record.defaultModel
+        visibility = record.visibilityKind
+        let creatorID = record.createdBy
+        selectedMemberIDs = Set(
+            (record.members ?? [])
+                .map(\.userID)
+                .filter { !$0.isEmpty && $0 != creatorID }
+        )
+    }
+
+    private func save() async {
+        let trimmedName = name.trimmed
+        guard canEdit, !trimmedName.isEmpty, !saving else { return }
+        saving = true
+        error = nil
+        defer { saving = false }
+        do {
+            let saved: JazProject
+            if let existing = resolvedProject {
+                let patch = ProjectPatchRequest(
+                    name: trimmedName,
+                    description: description.trimmed,
+                    starred: starred,
+                    archived: archived,
+                    defaultModel: defaultModel.trimmed,
+                    visibility: connection.isCloud ? visibility.rawValue : nil,
+                    memberUserIDs: connection.isCloud
+                        ? (visibility == .selected ? Array(selectedMemberIDs).sorted() : [])
+                        : nil
+                )
+                saved = try await projectStore.updateProject(id: existing.id, patch: patch)
+                toastStore.show("Updated \(saved.name)")
+            } else {
+                let request = ProjectCreateRequest(
+                    name: trimmedName,
+                    description: description.trimmed,
+                    defaultModel: defaultModel.trimmed.nilIfEmpty,
+                    visibility: connection.isCloud ? visibility.rawValue : nil,
+                    memberUserIDs: connection.isCloud && visibility == .selected
+                        ? Array(selectedMemberIDs).sorted()
+                        : nil
+                )
+                saved = try await projectStore.createProject(request)
+                toastStore.show("Created \(saved.name)")
+            }
+            onSaved?(saved)
+            dismiss()
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func deleteProject() async {
+        guard let existing = resolvedProject, canEdit, !deleting else { return }
+        deleting = true
+        error = nil
+        defer { deleting = false }
+        do {
+            try await projectStore.deleteProject(id: existing.id)
+            toastStore.show("Deleted \(existing.name)")
+            onDeleted?()
+            dismiss()
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+}

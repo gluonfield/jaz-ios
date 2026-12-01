@@ -241,6 +241,60 @@ final class APIClient {
         return responseData
     }
 
+    struct RawHTTPResponse: Sendable {
+        let statusCode: Int
+        let data: Data
+        let errorMessage: String
+    }
+
+    /// Sends a request and returns the raw status and body without throwing on
+    /// non-2xx responses, so callers can inspect structured conflict payloads.
+    func exchangeRaw(
+        _ path: String,
+        method: String,
+        body: Data? = nil,
+        contentType: String = "application/json"
+    ) async throws -> RawHTTPResponse {
+        var request = try makeRequest(path: path, method: method, body: body)
+        if body != nil {
+            request.setValue(contentType, forHTTPHeaderField: "Content-Type")
+        }
+        let (responseData, response) = try await session.backendData(for: request)
+        guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
+        return RawHTTPResponse(
+            statusCode: http.statusCode,
+            data: responseData,
+            errorMessage: errorMessage(from: responseData, response: http)
+        )
+    }
+
+    /// Uploads raw binary content via PUT using the long-timeout upload session.
+    func putUpload<T: Decodable>(
+        _ path: String,
+        data: Data,
+        contentType: String
+    ) async throws -> T {
+        var request = URLRequest(url: try makeURL(path))
+        request.httpMethod = "PUT"
+        request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue(contentType, forHTTPHeaderField: "Content-Type")
+        request.setValue(ClientPlatformHeader.mobile, forHTTPHeaderField: ClientPlatformHeader.name)
+        if !token.isEmpty {
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        let (responseData, response) = try await uploadSession.backendUpload(for: request, from: data) { _ in }
+        guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
+        guard (200..<300).contains(http.statusCode) else {
+            throw APIError.http(status: http.statusCode, message: errorMessage(from: responseData, response: http))
+        }
+        do {
+            return try await decode(T.self, from: responseData)
+        } catch {
+            throw APIError.unreadable(error)
+        }
+    }
+
     func put<T: Decodable, Body: Encodable>(_ path: String, body: Body?) async throws -> T {
         let data = try body.map { try encoder.encode($0) }
         return try await request(path, method: "PUT", body: data)

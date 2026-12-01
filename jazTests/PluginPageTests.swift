@@ -116,6 +116,7 @@ final class PluginPageTests: XCTestCase {
         let sessions = SessionStore(connection: connection, cache: InMemoryThreadCache())
         let view = Detail(refreshEvery: .milliseconds(200))
             .environment(connection)
+            .environment(ProjectStore(connection: connection, cache: InMemoryThreadCache()))
             .environment(CloudWorkspaceStore(connection: connection))
             .environment(plugins)
             .environment(navigation)

@@ -29,6 +29,7 @@ struct ThreadRowList: View {
 
 struct ThreadRow: View {
     @Environment(ConnectionStore.self) private var connection: ConnectionStore?
+    @Environment(ProjectStore.self) private var projectStore: ProjectStore?
     @Environment(SessionStore.self) private var sessionStore
     @Environment(NavigationStore.self) private var navigation
     @Environment(ToastStore.self) private var toastStore
@@ -62,6 +63,38 @@ struct ThreadRow: View {
                     Task { await setPinned(!(item.session.pinned == true)) }
                 } label: {
                     Label(item.session.pinned == true ? "Unpin thread" : "Pin thread", systemImage: item.session.pinned == true ? "pin.slash" : "pin")
+                }
+                if let projectStore,
+                   projectStore.supportsCanonicalProjects,
+                   !item.session.isSourced {
+                    let writableProjects = projectStore.projects.filter { $0.canContribute && !$0.archived }
+                    let currentSpaceID = item.session.spaceID?.trimmed.nilIfEmpty
+                    if !writableProjects.isEmpty || currentSpaceID != nil {
+                        Menu {
+                            if currentSpaceID != nil {
+                                Button {
+                                    Task { await move(to: nil, projectName: nil) }
+                                } label: {
+                                    Label("Remove from Project", systemImage: "folder.badge.minus")
+                                }
+                                if !writableProjects.isEmpty {
+                                    Divider()
+                                }
+                            }
+                            ForEach(writableProjects) { project in
+                                Button {
+                                    Task { await move(to: project.id, projectName: project.name) }
+                                } label: {
+                                    Label(
+                                        project.name,
+                                        systemImage: currentSpaceID == project.id ? "checkmark" : "folder"
+                                    )
+                                }
+                            }
+                        } label: {
+                            Label("Move to Project", systemImage: "folder")
+                        }
+                    }
                 }
                 Button {
                     Task { await archive() }
@@ -158,6 +191,20 @@ struct ThreadRow: View {
         busy = true
         actionError = await sessionStore.setPinned(sessionID: item.session.id, pinned: pinned)
         busy = false
+    }
+
+    private func move(to spaceID: String?, projectName: String?) async {
+        guard item.session.spaceID?.trimmed.nilIfEmpty != spaceID?.trimmed.nilIfEmpty else { return }
+        busy = true
+        let error = await sessionStore.moveSession(sessionID: item.session.id, toSpaceID: spaceID)
+        busy = false
+        if let error {
+            actionError = error
+        } else if let projectName {
+            toastStore.show("Moved to \(projectName)")
+        } else {
+            toastStore.show("Removed from project")
+        }
     }
 
     /// Once the context menu has closed, the row fades out in place and the

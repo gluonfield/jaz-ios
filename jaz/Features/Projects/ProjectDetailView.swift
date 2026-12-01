@@ -1,0 +1,412 @@
+import SwiftUI
+
+/// Native SwiftUI Project detail screen shared by Local and Cloud.
+/// Presents Chats, Files, Instructions, and Memory with star/archive/edit controls
+/// and strict read-only state for Cloud viewers.
+struct ProjectDetailView: View {
+    enum Tab: String, CaseIterable, Identifiable {
+        case chats = "Chats"
+        case files = "Files"
+        case instructions = "Instructions"
+        case memory = "Memory"
+
+        var id: String { rawValue }
+    }
+
+    @Environment(ConnectionStore.self) private var connection
+    @Environment(ProjectStore.self) private var projectStore
+    @Environment(SessionStore.self) private var sessionStore
+    @Environment(NavigationStore.self) private var navigation
+    @Environment(ToastStore.self) private var toastStore
+
+    let projectID: String
+
+    @State private var selectedTab: Tab = .chats
+    @State private var showEditor = false
+    @State private var showAddChatSheet = false
+    @State private var busyAction = false
+
+    private var project: JazProject? {
+        projectStore.project(for: projectID)
+    }
+
+    private var projectChats: [SessionListItem] {
+        let matching = sessionStore.sessions.filter { $0.spaceID == projectID && $0.archived != true }
+        return SessionGrouping.groupForDisplay(matching)
+    }
+
+    private var unfiledChats: [JazSession] {
+        sessionStore.sessions.filter { $0.spaceID != projectID && $0.archived != true && !$0.isSourced }
+    }
+
+    private var isViewer: Bool {
+        !connection.canWriteWorkspace || (project?.isViewer == true)
+    }
+
+    private var canManage: Bool {
+        guard let project else { return false }
+        return projectStore.canManage(project)
+    }
+
+    private var canStartChat: Bool {
+        guard let project else { return false }
+        return connection.canWriteWorkspace && project.canContribute && !project.archived
+    }
+
+    var body: some View {
+        Group {
+            if let project {
+                projectContent(project)
+            } else if projectStore.loadingDetails.contains(projectID) {
+                ScrollView {
+                    SkeletonRows(count: 6)
+                        .padding(16)
+                }
+            } else {
+                VStack(spacing: 12) {
+                    Image(systemName: "folder.badge.questionmark")
+                        .font(.jazSystem(26, weight: .medium))
+                        .foregroundStyle(JazTheme.ink3)
+                    Text("Project not found")
+                        .font(JazFont.ui(15, weight: .semibold))
+                        .foregroundStyle(JazTheme.ink)
+                    if let error = projectStore.detailErrors[projectID] {
+                        Text(error)
+                            .font(JazFont.ui(13))
+                            .foregroundStyle(JazTheme.ink3)
+                            .multilineTextAlignment(.center)
+                    }
+                    Button("Retry") {
+                        Task { _ = await projectStore.loadProject(id: projectID) }
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+                .padding(24)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .background(JazTheme.bg.ignoresSafeArea())
+        .navigationTitle(project?.name ?? "Project")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if let project {
+                projectToolbar(project)
+            }
+        }
+        .task(id: projectID) {
+            _ = await projectStore.loadProject(id: projectID)
+        }
+        .sheet(isPresented: $showEditor) {
+            if let project {
+                ProjectEditorSheet(project: project) { _ in
+                } onDeleted: {
+                    navigation.route = nil
+                }
+            }
+        }
+        .sheet(isPresented: $showAddChatSheet) {
+            FileChatIntoProjectSheet(
+                projectName: project?.name ?? "Project",
+                chats: unfiledChats
+            ) { sessionID in
+                Task { await fileChat(sessionID: sessionID) }
+            }
+        }
+    }
+
+    @ToolbarContentBuilder
+    private func projectToolbar(_ project: JazProject) -> some ToolbarContent {
+        if canManage && !project.archived {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    Task { await toggleStar(project) }
+                } label: {
+                    Image(systemName: project.starred ? "star.fill" : "star")
+                        .foregroundStyle(project.starred ? JazTheme.primary : JazTheme.ink)
+                }
+                .disabled(busyAction)
+                .accessibilityLabel(project.starred ? "Unstar project" : "Star project")
+            }
+        }
+
+        ToolbarItem(placement: .topBarTrailing) {
+            Button {
+                showEditor = true
+            } label: {
+                Text(canManage ? "Edit" : "Details")
+            }
+        }
+
+        if canStartChat {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    navigation.showNewChat(spaceID: project.id)
+                } label: {
+                    Image(systemName: "square.and.pencil")
+                }
+                .accessibilityLabel("Start new chat in \(project.name)")
+            }
+        }
+    }
+
+    private func projectContent(_ project: JazProject) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                projectHeader(project)
+
+                if project.archived {
+                    archivedBanner(project)
+                } else if isViewer {
+                    ReadOnlyWorkspaceDock(
+                        detail: "View-only access — viewers can read chats, files, instructions, and memory, but cannot make changes."
+                    )
+                }
+
+                Picker("Project section", selection: $selectedTab) {
+                    ForEach(Tab.allCases) { tab in
+                        Text(tab.rawValue).tag(tab)
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                switch selectedTab {
+                case .chats:
+                    chatsTab(project)
+                case .files:
+                    ProjectFilesSection(project: project)
+                case .instructions:
+                    ProjectDocumentSection(project: project, kind: .instructions)
+                case .memory:
+                    ProjectDocumentSection(project: project, kind: .memory)
+                }
+            }
+            .padding(16)
+            .frame(maxWidth: 780, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .center)
+        }
+        .shimmerRefreshable {
+            async let detail: JazProject? = projectStore.loadProject(id: projectID)
+            async let sessions: Void = sessionStore.refreshSessions()
+            _ = await (detail, sessions)
+            switch selectedTab {
+            case .chats:
+                break
+            case .files:
+                _ = await projectStore.loadFiles(projectID: projectID, dirPath: "")
+            case .instructions:
+                _ = await projectStore.loadDocument(projectID: projectID, kind: .instructions)
+            case .memory:
+                _ = await projectStore.loadDocument(projectID: projectID, kind: .memory)
+            }
+        }
+    }
+
+    private func projectHeader(_ project: JazProject) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if !project.description.trimmed.isEmpty {
+                Text(project.description.trimmed)
+                    .font(JazFont.ui(14))
+                    .foregroundStyle(JazTheme.ink2)
+            }
+
+            HStack(spacing: 8) {
+                if connection.isCloud {
+                    badge(icon: project.visibilityKind.systemImage, text: project.visibilityKind.label)
+                }
+                if project.isViewer {
+                    badge(icon: "eye", text: "View only")
+                }
+                if let parsed = project.parsedDefaultModel {
+                    badge(icon: "cpu", text: parsed.model)
+                }
+            }
+        }
+    }
+
+    private func badge(icon: String, text: String) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: icon)
+                .font(.system(size: 11, weight: .semibold))
+            Text(text)
+                .font(JazFont.ui(12, weight: .medium))
+                .lineLimit(1)
+        }
+        .foregroundStyle(JazTheme.ink2)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(Capsule().fill(JazTheme.surface))
+    }
+
+    private func archivedBanner(_ project: JazProject) -> some View {
+        HStack(spacing: 12) {
+            Label("This project is archived.", systemImage: "archivebox")
+                .font(JazFont.ui(13, weight: .medium))
+                .foregroundStyle(JazTheme.ink2)
+            Spacer(minLength: 8)
+            if canManage {
+                Button("Unarchive") {
+                    Task { await unarchive(project) }
+                }
+                .font(JazFont.ui(13, weight: .semibold))
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(busyAction)
+            }
+        }
+        .padding(12)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(JazTheme.surface)
+        )
+    }
+
+    @ViewBuilder
+    private func chatsTab(_ project: JazProject) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if canStartChat {
+                HStack(spacing: 8) {
+                    Button {
+                        navigation.showNewChat(spaceID: project.id)
+                    } label: {
+                        Label("New chat", systemImage: "plus")
+                            .font(JazFont.ui(13, weight: .semibold))
+                            .foregroundStyle(JazTheme.onPrimary)
+                            .padding(.horizontal, 14)
+                            .frame(minHeight: 36)
+                            .background(Capsule().fill(JazTheme.primary))
+                    }
+                    .buttonStyle(PressableButtonStyle())
+
+                    if !unfiledChats.isEmpty {
+                        Button {
+                            showAddChatSheet = true
+                        } label: {
+                            Label("Add existing chat", systemImage: "folder.badge.plus")
+                                .font(JazFont.ui(13, weight: .medium))
+                                .foregroundStyle(JazTheme.ink)
+                                .padding(.horizontal, 12)
+                                .frame(minHeight: 36)
+                                .background(Capsule().fill(JazTheme.surface))
+                        }
+                        .buttonStyle(PressableButtonStyle())
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
+
+            if projectChats.isEmpty {
+                VStack(spacing: 8) {
+                    Image(systemName: "bubble.left")
+                        .font(.jazSystem(22, weight: .medium))
+                        .foregroundStyle(JazTheme.ink3)
+                    Text("No chats yet")
+                        .font(JazFont.ui(14, weight: .semibold))
+                        .foregroundStyle(JazTheme.ink)
+                    Text(canStartChat
+                         ? "Start a new chat above or move an existing chat into this project."
+                         : "No chats in this project yet.")
+                        .font(JazFont.ui(12))
+                        .foregroundStyle(JazTheme.ink3)
+                        .multilineTextAlignment(.center)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 32)
+                .padding(.horizontal, 16)
+                .background(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(JazTheme.surface)
+                )
+            } else {
+                ThreadRowList(items: projectChats, showsPinIcon: true)
+                    .padding(.vertical, 4)
+                    .background(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(JazTheme.surface)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(JazTheme.border, lineWidth: 1)
+                    )
+            }
+        }
+    }
+
+    private func toggleStar(_ project: JazProject) async {
+        busyAction = true
+        defer { busyAction = false }
+        do {
+            let updated = try await projectStore.toggleStar(id: project.id)
+            toastStore.show(updated.starred ? "Starred \(updated.name)" : "Unstarred \(updated.name)")
+        } catch {
+            toastStore.show(error.localizedDescription, style: .danger)
+        }
+    }
+
+    private func unarchive(_ project: JazProject) async {
+        busyAction = true
+        defer { busyAction = false }
+        do {
+            let updated = try await projectStore.setArchived(id: project.id, archived: false)
+            toastStore.show("Unarchived \(updated.name)")
+        } catch {
+            toastStore.show(error.localizedDescription, style: .danger)
+        }
+    }
+
+    private func fileChat(sessionID: String) async {
+        if let error = await sessionStore.moveSession(sessionID: sessionID, toSpaceID: projectID) {
+            toastStore.show(error, style: .danger)
+        } else {
+            toastStore.show("Moved chat to \(project?.name ?? "project")")
+        }
+    }
+}
+
+private struct FileChatIntoProjectSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    let projectName: String
+    let chats: [JazSession]
+    let onPick: (String) -> Void
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if chats.isEmpty {
+                    Text("No chats available to move.")
+                        .font(JazFont.ui(14))
+                        .foregroundStyle(JazTheme.ink3)
+                        .listRowBackground(JazTheme.surface)
+                } else {
+                    ForEach(chats) { session in
+                        Button {
+                            onPick(session.id)
+                            dismiss()
+                        } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(session.displayTitle)
+                                    .font(JazFont.ui(15, weight: .medium))
+                                    .foregroundStyle(JazTheme.ink)
+                                    .lineLimit(1)
+                                Text(RelativeTime.string(from: session.lastAttentionAt, suffix: true))
+                                    .font(JazFont.ui(12))
+                                    .foregroundStyle(JazTheme.ink3)
+                            }
+                            .padding(.vertical, 2)
+                        }
+                        .listRowBackground(JazTheme.surface)
+                    }
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .background(JazTheme.bg)
+            .navigationTitle("Add to \(projectName)")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+            }
+        }
+    }
+}

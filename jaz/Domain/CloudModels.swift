@@ -512,62 +512,10 @@ nonisolated struct CloudModelsResponse: Decodable, Sendable {
     }
 }
 
-nonisolated struct CloudSpace: Codable, Identifiable, Hashable, Sendable {
-    var id: String
-    var orgID: String?
-    var name: String
-    var visibility: String
-    var createdBy: String?
-    var canEdit: Bool?
-    var memberCount: Int?
-    var createdAt: String?
-
-    enum CodingKeys: String, CodingKey {
-        case id
-        case orgID = "org_id"
-        case name
-        case visibility
-        case createdBy = "created_by"
-        case canEdit = "can_edit"
-        case memberCount = "member_count"
-        case createdAt = "created_at"
-    }
-
-    init(
-        id: String,
-        orgID: String? = nil,
-        name: String,
-        visibility: String = "team",
-        createdBy: String? = nil,
-        canEdit: Bool? = nil,
-        memberCount: Int? = nil,
-        createdAt: String? = nil
-    ) {
-        self.id = id
-        self.orgID = orgID
-        self.name = name
-        self.visibility = visibility
-        self.createdBy = createdBy
-        self.canEdit = canEdit
-        self.memberCount = memberCount
-        self.createdAt = createdAt
-    }
-
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        id = try container.decode(String.self, forKey: .id)
-        orgID = try container.decodeIfPresent(String.self, forKey: .orgID)
-        name = try container.decodeIfPresent(String.self, forKey: .name) ?? "Space"
-        visibility = try container.decodeIfPresent(String.self, forKey: .visibility) ?? "team"
-        createdBy = try container.decodeIfPresent(String.self, forKey: .createdBy)
-        canEdit = try container.decodeIfPresent(Bool.self, forKey: .canEdit)
-        memberCount = try container.decodeIfPresent(Int.self, forKey: .memberCount)
-        createdAt = try container.decodeIfPresent(String.self, forKey: .createdAt)
-    }
-}
+typealias CloudSpace = JazProject
 
 nonisolated struct CloudSpacesResponse: Decodable, Sendable {
-    var spaces: [CloudSpace]?
+    var spaces: [JazProject]?
 }
 
 nonisolated struct CloudCreateSpaceRequest: Encodable, Sendable {

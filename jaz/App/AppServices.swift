@@ -8,6 +8,7 @@ final class AppServices {
     let preferences: AppPreferences
     let connection: ConnectionStore
     let threadCache: any ThreadCache
+    let projects: ProjectStore
     let cloudWorkspace: CloudWorkspaceStore
     let appLibrary: AppLibraryStore
     let sessions: SessionStore
@@ -34,13 +35,14 @@ final class AppServices {
         let backendSettings = BackendSettings(defaults: defaults)
         let preferences = AppPreferences(defaults: defaults)
         let connection = ConnectionStore(settings: backendSettings, session: session, browserAuth: browserAuth)
-        let cloudWorkspace = CloudWorkspaceStore(connection: connection)
-        let appLibrary = AppLibraryStore(connection: connection, defaults: defaults)
         let resolvedCacheURL = cacheFileURL ?? URL.cachesDirectory.appending(path: "jaz-local-cache.sqlite")
         let cache = SQLiteThreadCache(
             fileURL: resolvedCacheURL,
             scope: { connection.cacheScopeKey }
         )
+        let projects = ProjectStore(connection: connection, cache: cache)
+        let cloudWorkspace = CloudWorkspaceStore(connection: connection, projectStore: projects)
+        let appLibrary = AppLibraryStore(connection: connection, defaults: defaults)
         let sessions = SessionStore(connection: connection, cache: cache)
         let feed = FeedStore(connection: connection, sessions: sessions)
         let threadContext = ThreadContextStore(connection: connection)
@@ -57,18 +59,26 @@ final class AppServices {
             bots: bots, preferences: preferences, defaults: defaults
         )
 
+        projects.onProjectDeleted = { [weak sessions] projectID in
+            sessions?.clearSpaceID(projectID)
+        }
         navigation.onWillOpenThread = { [weak sessions] id in
             sessions?.hydrateCachedThread(id: id)
         }
-        connection.onScopeChange = { [weak sessions, weak bots] in
+        navigation.onWillOpenProject = { [weak projects] id in
+            projects?.hydrateProject(id: id)
+        }
+        connection.onScopeChange = { [weak sessions, weak bots, weak projects] in
             sessions?.reloadForActiveScope()
             bots?.reloadForActiveScope()
+            projects?.reloadForActiveScope()
         }
 
         self.backendSettings = backendSettings
         self.preferences = preferences
         self.connection = connection
         self.threadCache = cache
+        self.projects = projects
         self.cloudWorkspace = cloudWorkspace
         self.appLibrary = appLibrary
         self.sessions = sessions
@@ -179,6 +189,7 @@ final class AppServices {
         streams.clear()
         toasts.clear()
         feed.reset()
+        projects.reset()
         cloudWorkspace.reset()
         appLibrary.reset()
         sessions.reset(purgeDisk: purgeCache)

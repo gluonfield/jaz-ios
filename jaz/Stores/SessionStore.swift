@@ -347,6 +347,50 @@ final class SessionStore {
         }
     }
 
+    func moveSession(sessionID: String, toSpaceID spaceID: String?) async -> String? {
+        guard connection.canWriteWorkspace else {
+            return ConnectionStore.viewerReadOnlyMessage
+        }
+        guard let repository = connection.repository else {
+            return APIError.missingRepository.localizedDescription
+        }
+        do {
+            let updated = try await repository.moveSession(id: sessionID, toSpaceID: spaceID)
+            guard connection.repository === repository else { return nil }
+            applySessionUpdate(updated)
+            await refreshSessionsSilently()
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    /// Removes references to a deleted project from locally cached thread lists and details.
+    func clearSpaceID(_ spaceID: String) {
+        var changedActive = false
+        for index in sessions.indices where sessions[index].spaceID == spaceID {
+            sessions[index].spaceID = nil
+            changedActive = true
+        }
+        if changedActive {
+            sessionItems = SessionGrouping.groupForDisplay(sessions)
+            cache.setSessions(sessions)
+        }
+        var changedArchived = false
+        for index in archivedSessions.indices where archivedSessions[index].spaceID == spaceID {
+            archivedSessions[index].spaceID = nil
+            changedArchived = true
+        }
+        if changedArchived {
+            archivedSessionItems = SessionGrouping.groupForDisplay(archivedSessions)
+            cache.setArchivedSessions(archivedSessions)
+        }
+        for (id, var detail) in details where detail.session.spaceID == spaceID {
+            detail.session.spaceID = nil
+            setDetail(detail, for: id, coalesced: true)
+        }
+    }
+
     /// The thread leaves the list at once and the rows below close the gap; a
     /// failed request puts it back where it was.
     func archive(sessionID: String) async -> String? {

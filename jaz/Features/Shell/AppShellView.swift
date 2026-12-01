@@ -3,6 +3,7 @@ import SwiftUI
 struct AppShellView: View {
     @Environment(AppServices.self) private var services
     @Environment(ConnectionStore.self) private var connection
+    @Environment(ProjectStore.self) private var projectStore
     @Environment(CloudWorkspaceStore.self) private var cloudWorkspace
     @Environment(AppLibraryStore.self) private var library
     @Environment(SessionStore.self) private var sessionStore
@@ -34,9 +35,9 @@ struct AppShellView: View {
             await sessionStore.pollSessionsUntilCancelled()
         }
         .task(id: connection.capabilities) {
-            async let spaces: Void = cloudWorkspace.refreshSpaces()
+            async let projectsRefresh: Void = projectStore.refresh()
             async let apps: Void = library.refresh()
-            _ = await (spaces, apps)
+            _ = await (projectsRefresh, apps)
         }
         .task {
             await sessionStore.loadMetadata()
@@ -72,6 +73,8 @@ struct AppShellView: View {
             Group {
                 if navigation.route == .appLibrary {
                     SelectionNotice(icon: Image(systemName: "square.grid.2x2"), title: "Select an app")
+                } else if navigation.route == .projects {
+                    SelectionNotice(icon: Image(systemName: "folder"), title: "Select a project")
                 } else {
                     detail(for: navigation.route)
                 }
@@ -101,12 +104,19 @@ struct AppShellView: View {
         }
     }
 
-    /// The Apps library, while open, as the one page above the sidebar's root.
+    /// The Apps library or Projects list, while open, as the one page above the sidebar's root.
     private var sidebarPages: Binding<[NavigationStore.Route]> {
         Binding {
-            navigation.path.first == .appLibrary ? [.appLibrary] : []
+            switch navigation.path.first {
+            case .appLibrary:
+                return [.appLibrary]
+            case .projects:
+                return [.projects]
+            default:
+                return []
+            }
         } set: { pages in
-            if pages.isEmpty, navigation.path.first == .appLibrary {
+            if pages.isEmpty, navigation.path.first == .appLibrary || navigation.path.first == .projects {
                 navigation.route = nil
             }
         }
@@ -130,6 +140,11 @@ struct AppShellView: View {
             FeedView()
         case .allThreads:
             AllThreadsView()
+        case .projects:
+            ProjectsListView()
+        case let .project(id):
+            ProjectDetailView(projectID: id)
+                .id(id)
         case let .newChat(projectPath):
             NewChatView(initialProjectPath: projectPath)
         case let .session(id):

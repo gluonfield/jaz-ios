@@ -13,7 +13,7 @@ private let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self
 /// - Reads use a separate `readerDB` connection in WAL `query_only` mode guarded
 ///   by an unfair lock, so point reads never wait on background streaming writes.
 nonisolated final class LocalCacheDatabase: @unchecked Sendable {
-    static let currentSchemaVersion: Int32 = 1
+    static let currentSchemaVersion: Int32 = 2
 
     struct Limits: Equatable, Sendable {
         var maxThreadsPerScope: Int
@@ -57,11 +57,19 @@ nonisolated final class LocalCacheDatabase: @unchecked Sendable {
     let fileURL: URL
     let limits: Limits
 
-    private let writerQueue = DispatchQueue(label: "jaz.sqlite-cache.writer", qos: .utility)
-    private let readerLock = OSAllocatedUnfairLock<OpaquePointer?>(initialState: nil)
-    private var writerDB: OpaquePointer?
+    let writerQueue = DispatchQueue(label: "jaz.sqlite-cache.writer", qos: .utility)
+    let readerLock = OSAllocatedUnfairLock<OpaquePointer?>(initialState: nil)
+    var writerDB: OpaquePointer?
 
-    private static let scopedTables = ["thread_lists", "bot_lists", "thread_transcripts"]
+    private static let scopedTables = [
+        "thread_lists",
+        "bot_lists",
+        "thread_transcripts",
+        "project_lists",
+        "project_details",
+        "project_documents",
+        "project_files",
+    ]
 
     init(fileURL: URL, limits: Limits = .default) {
         self.fileURL = fileURL
@@ -339,14 +347,57 @@ nonisolated final class LocalCacheDatabase: @unchecked Sendable {
                     return false
                 }
             }
+            if version < 2 {
+                let v2SQL = """
+                CREATE TABLE IF NOT EXISTS project_lists (
+                    scope_key TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    payload BLOB NOT NULL,
+                    payload_bytes INTEGER NOT NULL,
+                    updated_at REAL NOT NULL,
+                    PRIMARY KEY (scope_key, kind)
+                );
+                CREATE TABLE IF NOT EXISTS project_details (
+                    scope_key TEXT NOT NULL,
+                    project_id TEXT NOT NULL,
+                    payload BLOB NOT NULL,
+                    payload_bytes INTEGER NOT NULL,
+                    updated_at REAL NOT NULL,
+                    PRIMARY KEY (scope_key, project_id)
+                );
+                CREATE TABLE IF NOT EXISTS project_documents (
+                    scope_key TEXT NOT NULL,
+                    project_id TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    payload BLOB NOT NULL,
+                    payload_bytes INTEGER NOT NULL,
+                    updated_at REAL NOT NULL,
+                    PRIMARY KEY (scope_key, project_id, kind)
+                );
+                CREATE TABLE IF NOT EXISTS project_files (
+                    scope_key TEXT NOT NULL,
+                    project_id TEXT NOT NULL,
+                    dir_path TEXT NOT NULL,
+                    payload BLOB NOT NULL,
+                    payload_bytes INTEGER NOT NULL,
+                    updated_at REAL NOT NULL,
+                    PRIMARY KEY (scope_key, project_id, dir_path)
+                );
+                PRAGMA user_version = 2;
+                """
+                guard Self.exec(db, sql: v2SQL) else {
+                    return false
+                }
+            }
             return true
         }
     }
 
     private func verifyTablesExist(_ db: OpaquePointer) -> Bool {
+        let names = Self.scopedTables.map { "'\($0)'" }.joined(separator: ", ")
         let count = Self.scalarInt(
             db,
-            sql: "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('thread_lists', 'bot_lists', 'thread_transcripts');"
+            sql: "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN (\(names));"
         )
         return count == Self.scopedTables.count
     }
@@ -590,7 +641,7 @@ nonisolated final class LocalCacheDatabase: @unchecked Sendable {
 
     // MARK: - SQLite Helpers
 
-    private static func withStatement<T>(_ db: OpaquePointer, sql: String, _ body: (OpaquePointer) -> T) -> T? {
+    static func withStatement<T>(_ db: OpaquePointer, sql: String, _ body: (OpaquePointer) -> T) -> T? {
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else {
             return nil
@@ -601,7 +652,7 @@ nonisolated final class LocalCacheDatabase: @unchecked Sendable {
         return body(statement)
     }
 
-    private static func inTransaction(_ db: OpaquePointer, _ body: () -> Bool) -> Bool {
+    static func inTransaction(_ db: OpaquePointer, _ body: () -> Bool) -> Bool {
         guard exec(db, sql: "BEGIN IMMEDIATE;") else {
             return false
         }
@@ -612,11 +663,11 @@ nonisolated final class LocalCacheDatabase: @unchecked Sendable {
         return false
     }
 
-    private static func exec(_ db: OpaquePointer, sql: String) -> Bool {
+    static func exec(_ db: OpaquePointer, sql: String) -> Bool {
         sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK
     }
 
-    private static func scalarInt(_ db: OpaquePointer, sql: String) -> Int? {
+    static func scalarInt(_ db: OpaquePointer, sql: String) -> Int? {
         withStatement(db, sql: sql) { stmt in
             guard sqlite3_step(stmt) == SQLITE_ROW else {
                 return nil
@@ -625,7 +676,7 @@ nonisolated final class LocalCacheDatabase: @unchecked Sendable {
         } ?? nil
     }
 
-    private static func scalarText(_ db: OpaquePointer, sql: String) -> String? {
+    static func scalarText(_ db: OpaquePointer, sql: String) -> String? {
         withStatement(db, sql: sql) { stmt in
             guard sqlite3_step(stmt) == SQLITE_ROW, let raw = sqlite3_column_text(stmt, 0) else {
                 return nil
@@ -634,13 +685,13 @@ nonisolated final class LocalCacheDatabase: @unchecked Sendable {
         } ?? nil
     }
 
-    private static func bindText(_ statement: OpaquePointer, index: Int32, value: String) {
+    static func bindText(_ statement: OpaquePointer, index: Int32, value: String) {
         value.withCString { pointer in
             _ = sqlite3_bind_text(statement, index, pointer, -1, sqliteTransient)
         }
     }
 
-    private static func bindOptionalInt(_ statement: OpaquePointer, index: Int32, value: Int?) {
+    static func bindOptionalInt(_ statement: OpaquePointer, index: Int32, value: Int?) {
         if let value {
             sqlite3_bind_int64(statement, index, Int64(value))
         } else {
@@ -648,7 +699,7 @@ nonisolated final class LocalCacheDatabase: @unchecked Sendable {
         }
     }
 
-    private static func bindBlob(_ statement: OpaquePointer, index: Int32, data: Data) {
+    static func bindBlob(_ statement: OpaquePointer, index: Int32, data: Data) {
         if data.isEmpty {
             sqlite3_bind_blob(statement, index, nil, 0, sqliteTransient)
             return
@@ -658,7 +709,7 @@ nonisolated final class LocalCacheDatabase: @unchecked Sendable {
         }
     }
 
-    private static func columnBlob(_ statement: OpaquePointer, index: Int32) -> Data? {
+    static func columnBlob(_ statement: OpaquePointer, index: Int32) -> Data? {
         let count = Int(sqlite3_column_bytes(statement, index))
         guard count > 0, let bytes = sqlite3_column_blob(statement, index) else {
             return count == 0 ? Data() : nil

@@ -16,6 +16,8 @@ final class NewChatConfiguration {
     private var initialProjectPath: String
     private var runtimeInitialized = false
     private var projectInitialized = false
+    private var appliedPresetProjectID: String?
+    private var userManuallyPickedModel = false
 
     init(initialProjectPath: String?, initialSpaceID: String? = nil) {
         let path = initialProjectPath?.trimmed ?? ""
@@ -186,8 +188,47 @@ final class NewChatConfiguration {
             selectedReasoningEffort = ""
         }
         if explicit {
+            userManuallyPickedModel = true
             preferences.explicitAgent = value
         }
+    }
+
+    func markCanonicalProjectReady() {
+        projectInitialized = true
+    }
+
+    /// Applies a canonical project's `default_model` (`"agent/model"`) when the user
+    /// selects or enters a project, unless they already picked a custom agent/model.
+    func applyProjectDefaultModel(
+        for project: JazProject?,
+        settings: AgentSettings?,
+        preferences: AppPreferences,
+        force: Bool = false
+    ) {
+        guard let project else {
+            appliedPresetProjectID = nil
+            return
+        }
+        guard force || (!userManuallyPickedModel && appliedPresetProjectID != project.id) else {
+            return
+        }
+        guard let settings, let parsed = project.parsedDefaultModel else {
+            return
+        }
+        let resolvedAgent: String? = if let direct = settings.matchingAgentKey(for: parsed.agent) {
+            direct
+        } else {
+            settings.enabledAgents.first { agentKey in
+                let models = settings.models(for: agentKey)
+                return models.contains { $0.value.caseInsensitiveCompare(parsed.model) == .orderedSame }
+                    || settings.agentLogoKey(for: agentKey).caseInsensitiveCompare(parsed.agent) == .orderedSame
+            }
+        }
+        guard let resolvedAgent else { return }
+        selectAgent(resolvedAgent, explicit: false, preferences: preferences)
+        selectedModel = parsed.model
+        normalizeReasoningEffort()
+        appliedPresetProjectID = project.id
     }
 
     func selectProject(_ path: String, projects: [Project]) {

@@ -8,6 +8,26 @@ protocol SessionRepository: AnyObject {
     func agentSettings() async throws -> AgentSettings
     func projects() async throws -> [Project]
     func addProject(path: String) async throws -> Project
+    func listUnifiedProjects(archived: Bool) async throws -> ProjectListResult
+    func unifiedProject(id: String) async throws -> JazProject
+    func createUnifiedProject(_ request: ProjectCreateRequest) async throws -> JazProject
+    func updateUnifiedProject(id: String, patch: ProjectPatchRequest) async throws -> JazProject
+    func deleteUnifiedProject(id: String) async throws
+    func projectDocument(projectID: String, kind: ProjectDocumentKind) async throws -> ProjectDocument
+    func saveProjectDocument(
+        projectID: String,
+        kind: ProjectDocumentKind,
+        content: String,
+        expectedVersion: String
+    ) async throws -> ProjectDocumentSaveOutcome
+    func listProjectFiles(projectID: String, path: String) async throws -> [ProjectFileEntry]
+    func downloadProjectFile(projectID: String, path: String) async throws -> Data
+    func uploadProjectFile(projectID: String, path: String, data: Data, contentType: String) async throws -> ProjectFileEntry
+    func createProjectDirectory(projectID: String, path: String) async throws -> ProjectFileEntry
+    func renameProjectFile(projectID: String, oldPath: String, newPath: String) async throws -> ProjectFileEntry
+    func deleteProjectFile(projectID: String, path: String) async throws
+    func listOrgMembers() async throws -> [CloudOrgMember]
+    func moveSession(id: String, toSpaceID spaceID: String?) async throws -> JazSession
     func filesystemDirs(path: String) async throws -> FilesystemDirs
     func listSessions() async throws -> [JazSession]
     func listArchivedSessions() async throws -> [JazSession]
@@ -129,6 +149,98 @@ final class RemoteSessionRepository: SessionRepository {
 
     func addProject(path: String) async throws -> Project {
         try await client.post("/v1/projects", body: AddProjectRequest(path: path))
+    }
+
+    private var projectsAPI: ProjectsAPI { ProjectsAPI(client: client) }
+
+    func listUnifiedProjects(archived: Bool) async throws -> ProjectListResult {
+        do {
+            let list = try await projectsAPI.list(archived: archived)
+            return ProjectListResult(projects: list, isLegacyFallback: false)
+        } catch let error as APIError where Self.isMissingRoute(error) {
+            if archived {
+                return ProjectListResult(projects: [], isLegacyFallback: true)
+            }
+            let legacy = try await projects()
+            return ProjectListResult(
+                projects: legacy.map(JazProject.fromLegacyFolder),
+                isLegacyFallback: true
+            )
+        }
+    }
+
+    func unifiedProject(id: String) async throws -> JazProject {
+        try await projectsAPI.get(id: id)
+    }
+
+    func createUnifiedProject(_ request: ProjectCreateRequest) async throws -> JazProject {
+        try await projectsAPI.create(request)
+    }
+
+    func updateUnifiedProject(id: String, patch: ProjectPatchRequest) async throws -> JazProject {
+        try await projectsAPI.update(id: id, patch: patch)
+    }
+
+    func deleteUnifiedProject(id: String) async throws {
+        try await projectsAPI.delete(id: id)
+    }
+
+    func projectDocument(projectID: String, kind: ProjectDocumentKind) async throws -> ProjectDocument {
+        try await projectsAPI.document(projectID: projectID, kind: kind)
+    }
+
+    func saveProjectDocument(
+        projectID: String,
+        kind: ProjectDocumentKind,
+        content: String,
+        expectedVersion: String
+    ) async throws -> ProjectDocumentSaveOutcome {
+        try await projectsAPI.saveDocument(
+            projectID: projectID,
+            kind: kind,
+            content: content,
+            expectedVersion: expectedVersion
+        )
+    }
+
+    func listProjectFiles(projectID: String, path: String) async throws -> [ProjectFileEntry] {
+        try await projectsAPI.listFiles(projectID: projectID, path: path)
+    }
+
+    func downloadProjectFile(projectID: String, path: String) async throws -> Data {
+        try await projectsAPI.downloadFile(projectID: projectID, path: path)
+    }
+
+    func uploadProjectFile(projectID: String, path: String, data: Data, contentType: String) async throws -> ProjectFileEntry {
+        try await projectsAPI.uploadFile(projectID: projectID, path: path, data: data, contentType: contentType)
+    }
+
+    func createProjectDirectory(projectID: String, path: String) async throws -> ProjectFileEntry {
+        try await projectsAPI.createDirectory(projectID: projectID, path: path)
+    }
+
+    func renameProjectFile(projectID: String, oldPath: String, newPath: String) async throws -> ProjectFileEntry {
+        try await projectsAPI.renameFile(projectID: projectID, oldPath: oldPath, newPath: newPath)
+    }
+
+    func deleteProjectFile(projectID: String, path: String) async throws {
+        try await projectsAPI.deleteFile(projectID: projectID, path: path)
+    }
+
+    func listOrgMembers() async throws -> [CloudOrgMember] {
+        []
+    }
+
+    func moveSession(id: String, toSpaceID spaceID: String?) async throws -> JazSession {
+        try await client.patch(
+            Self.pathComponentPath(["v1", "threads", id]),
+            body: ThreadSpacePatchRequest(spaceID: spaceID?.trimmed ?? "")
+        )
+    }
+
+    private static func isMissingRoute(_ error: APIError) -> Bool {
+        guard case let .http(status, _) = error else { return false }
+        return [404, 405, 501].contains(status)
     }
 
     func filesystemDirs(path: String) async throws -> FilesystemDirs {
@@ -524,6 +636,15 @@ protocol ThreadCache {
     func setArchivedSessions(_ sessions: [JazSession])
     func bots() -> [Bot]
     func setBots(_ bots: [Bot])
+    func projects(archived: Bool) -> [JazProject]
+    func setProjects(_ projects: [JazProject], archived: Bool)
+    func projectDetail(for projectID: String) -> JazProject?
+    func setProjectDetail(_ project: JazProject)
+    func projectDocument(projectID: String, kind: ProjectDocumentKind) -> ProjectDocument?
+    func setProjectDocument(_ document: ProjectDocument, projectID: String, kind: ProjectDocumentKind)
+    func projectFiles(projectID: String, dirPath: String) -> [ProjectFileEntry]?
+    func setProjectFiles(_ entries: [ProjectFileEntry], projectID: String, dirPath: String)
+    func removeProject(id: String)
     func setDetail(_ detail: ThreadDetail, for sessionID: String, coalesced: Bool)
     func persistStreamingEvents(_ liveEvents: [SessionEvent], cursor: Int?, onto base: ThreadDetail, for sessionID: String)
     func removeDetail(for sessionID: String)
@@ -537,6 +658,15 @@ extension ThreadCache {
     func setArchivedSessions(_ sessions: [JazSession]) {}
     func bots() -> [Bot] { [] }
     func setBots(_ bots: [Bot]) {}
+    func projects(archived: Bool) -> [JazProject] { [] }
+    func setProjects(_ projects: [JazProject], archived: Bool) {}
+    func projectDetail(for projectID: String) -> JazProject? { nil }
+    func setProjectDetail(_ project: JazProject) {}
+    func projectDocument(projectID: String, kind: ProjectDocumentKind) -> ProjectDocument? { nil }
+    func setProjectDocument(_ document: ProjectDocument, projectID: String, kind: ProjectDocumentKind) {}
+    func projectFiles(projectID: String, dirPath: String) -> [ProjectFileEntry]? { nil }
+    func setProjectFiles(_ entries: [ProjectFileEntry], projectID: String, dirPath: String) {}
+    func removeProject(id: String) {}
     func setDetail(_ detail: ThreadDetail, for sessionID: String, coalesced: Bool) {
         setDetail(detail, for: sessionID)
     }

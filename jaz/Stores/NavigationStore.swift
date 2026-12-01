@@ -26,6 +26,8 @@ final class NavigationStore {
     enum Route: Hashable {
         case feed
         case allThreads
+        case projects
+        case project(String)
         case newChat(projectPath: String?)
         case session(String)
         case appLibrary
@@ -45,6 +47,10 @@ final class NavigationStore {
     /// cached transcripts hydrate from SQLite before SwiftUI renders frame 1.
     @ObservationIgnored var onWillOpenThread: ((String) -> Void)?
 
+    /// Invoked synchronously right before navigating to a project so cached
+    /// project metadata hydrates from SQLite before frame 1.
+    @ObservationIgnored var onWillOpenProject: ((String) -> Void)?
+
     /// The page on top, which the person sees. Setting one closes the rest.
     var route: Route? {
         get { path.last }
@@ -52,6 +58,8 @@ final class NavigationStore {
             switch newValue {
             case let .session(id), let .bot(id):
                 onWillOpenThread?(id)
+            case let .project(id):
+                onWillOpenProject?(id)
             default:
                 break
             }
@@ -160,6 +168,16 @@ final class NavigationStore {
 
     func showAllThreads() {
         route = .allThreads
+    }
+
+    func showProjects() {
+        route = .projects
+    }
+
+    func showProject(_ id: String) {
+        onWillOpenProject?(id)
+        let list: [Route] = path.first == .projects ? [.projects] : []
+        path = list + [.project(id)]
     }
 
     func showApp(_ entry: MCPEntrypoint) {

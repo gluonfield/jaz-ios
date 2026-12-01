@@ -479,15 +479,91 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         }
     }
 
-    // MARK: - Spaces, Boards & Sandboxed Widgets
+    // MARK: - Unified Projects & Chat Filing
+
+    private var projectsAPI: ProjectsAPI { ProjectsAPI(client: client) }
+
+    func listUnifiedProjects(archived: Bool) async throws -> ProjectListResult {
+        ProjectListResult(projects: try await projectsAPI.list(archived: archived), isLegacyFallback: false)
+    }
+
+    func unifiedProject(id: String) async throws -> JazProject {
+        try await projectsAPI.get(id: id)
+    }
+
+    func createUnifiedProject(_ request: ProjectCreateRequest) async throws -> JazProject {
+        try await projectsAPI.create(request)
+    }
+
+    func updateUnifiedProject(id: String, patch: ProjectPatchRequest) async throws -> JazProject {
+        try await projectsAPI.update(id: id, patch: patch)
+    }
+
+    func deleteUnifiedProject(id: String) async throws {
+        try await projectsAPI.delete(id: id)
+    }
+
+    func projectDocument(projectID: String, kind: ProjectDocumentKind) async throws -> ProjectDocument {
+        try await projectsAPI.document(projectID: projectID, kind: kind)
+    }
+
+    func saveProjectDocument(
+        projectID: String,
+        kind: ProjectDocumentKind,
+        content: String,
+        expectedVersion: String
+    ) async throws -> ProjectDocumentSaveOutcome {
+        try await projectsAPI.saveDocument(
+            projectID: projectID,
+            kind: kind,
+            content: content,
+            expectedVersion: expectedVersion
+        )
+    }
+
+    func listProjectFiles(projectID: String, path: String) async throws -> [ProjectFileEntry] {
+        try await projectsAPI.listFiles(projectID: projectID, path: path)
+    }
+
+    func downloadProjectFile(projectID: String, path: String) async throws -> Data {
+        try await projectsAPI.downloadFile(projectID: projectID, path: path)
+    }
+
+    func uploadProjectFile(projectID: String, path: String, data: Data, contentType: String) async throws -> ProjectFileEntry {
+        try await projectsAPI.uploadFile(projectID: projectID, path: path, data: data, contentType: contentType)
+    }
+
+    func createProjectDirectory(projectID: String, path: String) async throws -> ProjectFileEntry {
+        try await projectsAPI.createDirectory(projectID: projectID, path: path)
+    }
+
+    func renameProjectFile(projectID: String, oldPath: String, newPath: String) async throws -> ProjectFileEntry {
+        try await projectsAPI.renameFile(projectID: projectID, oldPath: oldPath, newPath: newPath)
+    }
+
+    func deleteProjectFile(projectID: String, path: String) async throws {
+        try await projectsAPI.deleteFile(projectID: projectID, path: path)
+    }
+
+    func listOrgMembers() async throws -> [CloudOrgMember] {
+        try await projectsAPI.listOrgMembers()
+    }
+
+    func moveSession(id: String, toSpaceID spaceID: String?) async throws -> JazSession {
+        let updated: CloudThread = try await client.patch(
+            Self.threadPath(id),
+            body: ThreadSpacePatchRequest(spaceID: spaceID?.trimmed ?? "")
+        )
+        recordThreadState(updated)
+        return CloudEventMapper.session(from: updated)
+    }
 
     func listSpaces() async throws -> [CloudSpace] {
-        let response: CloudSpacesResponse = try await client.get("/v1/spaces")
-        return response.spaces ?? []
+        try await projectsAPI.list(archived: false)
     }
 
     func createSpace(name: String, visibility: String = "team") async throws -> CloudSpace {
-        try await client.post("/v1/spaces", body: CloudCreateSpaceRequest(name: name, visibility: visibility))
+        try await projectsAPI.create(ProjectCreateRequest(name: name, visibility: visibility))
     }
 
     var publishedApps: PublishedAppsAPI { PublishedAppsAPI(client: client) }
