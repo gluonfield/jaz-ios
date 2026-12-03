@@ -221,6 +221,39 @@ final class PrimaryBotShortcutTests: XCTestCase {
         XCTAssertEqual(listRequests, 2)
     }
 
+    func testPrimaryShortcutRefreshesCloudDirectoryWithoutAPrimary() async throws {
+        let services = prepareBothWorkspaces()
+        let cloudHost = try XCTUnwrap(URL(string: cloudEndpoint)?.host)
+        let secondaryOnly = Data(#"{"bots":[{"id":"other","name":"Other","kind":"bot","main":false,"avatar":{"shape":"triangle","color":"teal"},"unread":false,"status":"idle"}]}"#.utf8)
+        var cloudLists = 0
+        ShortcutURLProtocol.handler = { request in
+            switch request.url?.path {
+            case "/health":
+                return (200, Data(#"{"ok":true,"auth_required":false}"#.utf8))
+            case "/v1/auth/me":
+                return (200, Data(#"{"role":"member"}"#.utf8))
+            case "/.well-known/jaz-server":
+                return (200, Data(#"{"mode":"cloud","capabilities":{}}"#.utf8))
+            case "/v1/bots":
+                if request.url?.host != cloudHost {
+                    return (200, Self.bots)
+                }
+                cloudLists += 1
+                return (200, cloudLists == 1 ? secondaryOnly : Self.bots)
+            default:
+                throw URLError(.unsupportedURL)
+            }
+        }
+        _ = await services.connection.suggestedShortcutBots()
+        XCTAssertEqual(cloudLists, 1)
+        let error = await services.connection.connect(rawURL: cloudEndpoint)
+        XCTAssertNil(error)
+        let primary = try await services.connection.resolveShortcutBot(nil, preferCache: true)
+        XCTAssertEqual(primary.workspace.url, cloudEndpoint)
+        XCTAssertEqual(primary.botID, "primary")
+        XCTAssertEqual(cloudLists, 2)
+    }
+
     func testPinnedCloudBotSendsFromLocalWithoutSwitchingWorkspace() async throws {
         let services = prepareBothWorkspaces()
         var sends = 0

@@ -95,7 +95,7 @@ extension ConnectionStore {
         if let botID {
             entry = entries.first { $0.botID == botID }
         } else {
-            entry = entries.first(where: \.isPrimary) ?? entries.first
+            entry = entries.first(where: \.isPrimary)
         }
         guard let entry, let isGroup = entry.isGroup else { return nil }
         return ShortcutBotDestination(name: entry.name, workspace: workspace, botID: entry.botID, isGroup: isGroup)
