@@ -52,6 +52,7 @@ final class LiveVoiceArbiter {
     var hasCallerSpoken: Bool { userTurnCount > 0 }
 
     private let settleDelay: Duration
+    private let callerSilenceTimeout: Duration?
     private let deliver: (Item) -> Void
     private var alive = false
     private var userSpeaking = false
@@ -59,12 +60,15 @@ final class LiveVoiceArbiter {
     private var activeUserTurnID: String?
     private var activeAssistantTurnID: String?
     private var settleTask: Task<Void, Never>?
+    private var callerSilenceTask: Task<Void, Never>?
 
     init(
         settleDelay: Duration = .milliseconds(250),
+        callerSilenceTimeout: Duration? = .milliseconds(1_500),
         deliver: @escaping (Item) -> Void
     ) {
         self.settleDelay = settleDelay
+        self.callerSilenceTimeout = callerSilenceTimeout
         self.deliver = deliver
     }
 
@@ -81,6 +85,7 @@ final class LiveVoiceArbiter {
         activeUserTurnID = nil
         activeAssistantTurnID = nil
         cancelSettle()
+        cancelCallerSilence()
         owed.removeAll()
         lineState = .dead
     }
@@ -88,6 +93,9 @@ final class LiveVoiceArbiter {
     func noteCallerSpeech() {
         if userTurnCount == 0 {
             userTurnCount = 1
+        }
+        if userSpeaking {
+            scheduleCallerSilence()
         }
     }
 
@@ -106,21 +114,31 @@ final class LiveVoiceArbiter {
             activeAssistantTurnID = nil
         }
         callerInterrupted()
+        scheduleCallerSilence()
         recomputeState(scheduleSettle: false)
     }
 
+    /// Releases `.callers` once the provider delegates the open user turn to the
+    /// agent. OpenAI FramelessBidi (`ack_filler: false`) keeps the user turn open
+    /// without sending `turn.done` until the client appends delegation context and
+    /// the assistant starts speaking.
+    func userDelegated(turnID: String? = nil) {
+        guard userSpeaking else { return }
+        releaseCallerTurn(turnID: turnID)
+    }
+
     func userTurnEnded(turnID: String? = nil) {
-        noteCallerSpeech()
-        if let turnID, let activeUserTurnID, turnID != activeUserTurnID {
-            return
+        if userTurnCount == 0 {
+            userTurnCount = 1
         }
-        userSpeaking = false
-        activeUserTurnID = nil
-        recomputeState(scheduleSettle: true)
+        releaseCallerTurn(turnID: turnID)
     }
 
     func assistantTurnStarted(turnID: String? = nil) {
         cancelSettle()
+        cancelCallerSilence()
+        userSpeaking = false
+        activeUserTurnID = nil
         activeAssistantTurnID = turnID
         assistantSpeaking = true
         recomputeState(scheduleSettle: false)
@@ -265,5 +283,37 @@ final class LiveVoiceArbiter {
     private func cancelSettle() {
         settleTask?.cancel()
         settleTask = nil
+    }
+
+    private func releaseCallerTurn(turnID: String?) {
+        if let turnID, let activeUserTurnID, turnID != activeUserTurnID {
+            return
+        }
+        cancelCallerSilence()
+        userSpeaking = false
+        activeUserTurnID = nil
+        recomputeState(scheduleSettle: true)
+    }
+
+    private func scheduleCallerSilence() {
+        cancelCallerSilence()
+        guard alive, userSpeaking, let timeout = callerSilenceTimeout else { return }
+        let expectedTurnID = activeUserTurnID
+        callerSilenceTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(for: timeout)
+            } catch {
+                return
+            }
+            guard let self, !Task.isCancelled, self.alive, self.userSpeaking,
+                  self.activeUserTurnID == expectedTurnID else { return }
+            self.callerSilenceTask = nil
+            self.releaseCallerTurn(turnID: expectedTurnID)
+        }
+    }
+
+    private func cancelCallerSilence() {
+        callerSilenceTask?.cancel()
+        callerSilenceTask = nil
     }
 }

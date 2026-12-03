@@ -672,6 +672,7 @@ final class LiveVoiceSession {
                 arbiter?.assistantTurnStarted(turnID: userTurnID)
             }
         case let .delegation(id, text, at, turnBased, userTurnID):
+            arbiter?.userDelegated(turnID: userTurnID)
             admission?.delegate(LiveVoiceDelegation(id: id, text: text, at: at, turnBased: turnBased, userTurnID: userTurnID))
         case .transcript, .transcriptDone:
             guard let recorder, let message = recorder.accept(event) else {
