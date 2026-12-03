@@ -447,15 +447,19 @@ struct HealthResponse: Decodable, Sendable {
         var spaces: Bool?
         var boards: Bool?
         var apps: Bool?
+        var mcpApps: Bool?
         var bots: Bool?
         var loops: Bool?
         var widgets: Bool?
         var threadControls: Bool?
+        var threadPluginViews: Bool?
         var threadSearch: Bool?
         var pagination: Bool?
         var sseResume: Bool?
         var createWithInitialMessage: Bool?
         var queueMutations: Bool?
+        var planMode: Bool?
+        var unifiedLocalExecution: Bool?
         var gitDiff: Bool?
         var github: Bool?
         var push: Bool?
@@ -474,10 +478,12 @@ struct HealthResponse: Decodable, Sendable {
             case spaces
             case boards
             case apps
+            case mcpApps = "mcp_apps"
             case bots
             case loops
             case widgets
             case threadControls = "thread_controls"
+            case threadPluginViews = "thread_plugin_views"
             case threadSearch = "thread_search"
             case pagination, push, voice, environments, memory, feed, github
             case cloudEnvironments = "cloud_environments"
@@ -486,6 +492,8 @@ struct HealthResponse: Decodable, Sendable {
             case sseResume = "sse_resume"
             case createWithInitialMessage = "create_with_initial_message"
             case queueMutations = "queue_mutations"
+            case planMode = "plan_mode"
+            case unifiedLocalExecution = "unified_local_execution"
             case gitDiff = "git_diff"
             case messageReplies = "message_replies"
             case messageReactions = "message_reactions"
@@ -636,6 +644,29 @@ struct RepoChanges: Codable, Hashable, Sendable {
         case totalDeleted = "total_deleted"
         case baseKind = "base_kind"
     }
+
+    init(
+        base: String? = nil,
+        files: [RepoFileChange] = [],
+        totalAdded: Int = 0,
+        totalDeleted: Int = 0,
+        baseKind: String? = nil
+    ) {
+        self.base = base
+        self.files = files
+        self.totalAdded = totalAdded
+        self.totalDeleted = totalDeleted
+        self.baseKind = baseKind
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        base = try container.decodeIfPresent(String.self, forKey: .base)
+        files = try container.decodeIfPresent([RepoFileChange].self, forKey: .files) ?? []
+        totalAdded = try container.decodeIfPresent(Int.self, forKey: .totalAdded) ?? 0
+        totalDeleted = try container.decodeIfPresent(Int.self, forKey: .totalDeleted) ?? 0
+        baseKind = try container.decodeIfPresent(String.self, forKey: .baseKind)
+    }
 }
 
 struct RepoFilePatch: Codable, Hashable, Sendable {
@@ -644,6 +675,29 @@ struct RepoFilePatch: Codable, Hashable, Sendable {
     var binary: Bool?
     var truncated: Bool?
     var available: Bool? = nil
+
+    init(
+        path: String,
+        patch: String,
+        binary: Bool? = nil,
+        truncated: Bool? = nil,
+        available: Bool? = nil
+    ) {
+        self.path = path
+        self.patch = patch
+        self.binary = binary
+        self.truncated = truncated
+        self.available = available
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        path = try container.decodeIfPresent(String.self, forKey: .path) ?? ""
+        patch = try container.decodeIfPresent(String.self, forKey: .patch) ?? ""
+        binary = try container.decodeIfPresent(Bool.self, forKey: .binary)
+        truncated = try container.decodeIfPresent(Bool.self, forKey: .truncated)
+        available = try container.decodeIfPresent(Bool.self, forKey: .available)
+    }
 }
 
 struct SessionFileRead: Codable, Hashable, Sendable {
@@ -682,7 +736,20 @@ struct SkillInfo: Codable, Identifiable, Hashable, Sendable {
     var description: String
     var path: String
 
-    var id: String { path }
+    var id: String { path.isEmpty ? name : path }
+
+    init(name: String, description: String = "", path: String = "") {
+        self.name = name
+        self.description = description
+        self.path = path
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        name = try container.decode(String.self, forKey: .name)
+        description = try container.decodeIfPresent(String.self, forKey: .description) ?? ""
+        path = try container.decodeIfPresent(String.self, forKey: .path) ?? ""
+    }
 }
 
 struct SkillsResponse: Decodable, Sendable {

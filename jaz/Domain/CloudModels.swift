@@ -29,6 +29,7 @@ nonisolated struct CloudThread: Decodable, Equatable, Sendable {
     var orgID: String?
     var ownerUserID: String?
     var spaceID: String?
+    var parentThreadID: String?
     var runID: String?
     var visibility: String?
     var sourceType: String?
@@ -58,6 +59,7 @@ nonisolated struct CloudThread: Decodable, Equatable, Sendable {
         case orgID = "org_id"
         case ownerUserID = "owner_user_id"
         case spaceID = "space_id"
+        case parentThreadID = "parent_thread_id"
         case runID = "run_id"
         case visibility
         case sourceType = "source_type"
@@ -90,6 +92,8 @@ nonisolated struct CloudThread: Decodable, Equatable, Sendable {
         ownerUserID = try container.decodeIfPresent(String.self, forKey: .ownerUserID)
         let rawSpaceID = try container.decodeIfPresent(String.self, forKey: .spaceID)
         spaceID = rawSpaceID?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? rawSpaceID : nil
+        let rawParentID = try container.decodeIfPresent(String.self, forKey: .parentThreadID)
+        parentThreadID = rawParentID?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? rawParentID : nil
         runID = try container.decodeIfPresent(String.self, forKey: .runID)
         visibility = try container.decodeIfPresent(String.self, forKey: .visibility)
         sourceType = try container.decodeIfPresent(String.self, forKey: .sourceType)
@@ -103,8 +107,25 @@ nonisolated struct CloudThread: Decodable, Equatable, Sendable {
         modelProfileID = try container.decodeIfPresent(String.self, forKey: .modelProfileID)
         model = try container.decodeIfPresent(String.self, forKey: .model)
         reasoningEffort = try container.decodeIfPresent(String.self, forKey: .reasoningEffort)
-        runtimeRefJSON = try container.decodeIfPresent(String.self, forKey: .runtimeRefJSON)
-        runtimeRef = try? container.decodeIfPresent(RuntimeRef.self, forKey: .runtimeRef)
+        var decodedRuntimeRef = try? container.decodeIfPresent(RuntimeRef.self, forKey: .runtimeRef)
+        if container.contains(.runtimeRefJSON) {
+            if let rawString = (try? container.decodeIfPresent(String.self, forKey: .runtimeRefJSON)) ?? nil {
+                runtimeRefJSON = rawString
+            } else if let rawObject = (try? container.decodeIfPresent(RuntimeRef.self, forKey: .runtimeRefJSON)) ?? nil {
+                runtimeRefJSON = nil
+                if decodedRuntimeRef == nil {
+                    decodedRuntimeRef = rawObject
+                }
+            } else if let rawValue = (try? container.decodeIfPresent(JSONValue.self, forKey: .runtimeRefJSON)) ?? nil,
+                      rawValue != .null {
+                runtimeRefJSON = rawValue.text
+            } else {
+                runtimeRefJSON = nil
+            }
+        } else {
+            runtimeRefJSON = nil
+        }
+        runtimeRef = decodedRuntimeRef
         pinned = try container.decodeIfPresent(Bool.self, forKey: .pinned)
         archived = try container.decodeIfPresent(Bool.self, forKey: .archived)
         unread = try container.decodeIfPresent(Bool.self, forKey: .unread)
@@ -266,6 +287,15 @@ nonisolated struct CloudCreateTurnResponse: Decodable, Equatable, Sendable {
 nonisolated struct CloudThreadQueue: Codable, Sendable {
     var queue: [Item]
 
+    init(queue: [Item] = []) {
+        self.queue = queue
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        queue = try container.decodeIfPresent([Item].self, forKey: .queue) ?? []
+    }
+
     struct Item: Codable, Hashable, Sendable {
         var id: String
         var message: Message
@@ -280,6 +310,36 @@ nonisolated struct CloudThreadQueue: Codable, Sendable {
             var text: String?
             var attachments: [Attachment]?
             var contexts: [JSONValue]?
+
+            init(text: String? = nil, attachments: [Attachment]? = nil, contexts: [JSONValue]? = nil) {
+                self.text = text
+                self.attachments = attachments
+                self.contexts = contexts
+            }
+
+            init(from decoder: Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                text = try container.decodeIfPresent(String.self, forKey: .text)
+                if let decodedAttachments = try? container.decodeIfPresent(ReadableElements<Attachment>.self, forKey: .attachments)?.wrappedValue {
+                    attachments = decodedAttachments
+                } else {
+                    attachments = nil
+                }
+                contexts = try? container.decodeIfPresent([JSONValue].self, forKey: .contexts)
+            }
+        }
+
+        init(id: String, message: Message = Message(), clientRequestID: String? = nil) {
+            self.id = id
+            self.message = message
+            self.clientRequestID = clientRequestID
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            id = try container.decode(String.self, forKey: .id)
+            message = (try? container.decodeIfPresent(Message.self, forKey: .message)) ?? Message()
+            clientRequestID = try container.decodeIfPresent(String.self, forKey: .clientRequestID)
         }
 
         var prompt: QueuedMessage? {

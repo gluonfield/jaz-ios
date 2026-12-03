@@ -30,6 +30,41 @@ nonisolated struct BotActivityItem: Decodable, Identifiable, Hashable, Sendable 
         case task
     }
 
+    init(
+        kind: BotActivityKind,
+        at: String,
+        running: Bool? = nil,
+        title: String,
+        text: String? = nil,
+        status: String? = nil,
+        threadID: String? = nil,
+        loopID: String? = nil,
+        task: BotTask? = nil
+    ) {
+        self.kind = kind
+        self.at = at
+        self.running = running
+        self.title = title
+        self.text = text
+        self.status = status
+        self.threadID = threadID
+        self.loopID = loopID
+        self.task = task
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        kind = (try? container.decodeIfPresent(BotActivityKind.self, forKey: .kind)) ?? .other
+        at = try container.decodeIfPresent(String.self, forKey: .at) ?? ""
+        running = try container.decodeIfPresent(Bool.self, forKey: .running)
+        title = try container.decodeIfPresent(String.self, forKey: .title) ?? ""
+        text = try container.decodeIfPresent(String.self, forKey: .text)
+        status = try container.decodeIfPresent(String.self, forKey: .status)
+        threadID = try container.decodeIfPresent(String.self, forKey: .threadID)
+        loopID = try container.decodeIfPresent(String.self, forKey: .loopID)
+        task = try? container.decodeIfPresent(BotTask.self, forKey: .task)
+    }
+
     /// Stable across polls, so a row keeps its place as new items arrive.
     var id: String {
         "\(kind.rawValue):\(threadID ?? loopID ?? task.map { String($0.id) } ?? title):\(at)"
@@ -98,6 +133,35 @@ nonisolated struct BotFile: Hashable, Sendable {
         case bots = "BOTS.md"
         case agents = "AGENTS.md"
         case memory = "MEMORY.md"
+        /// Jaz Cloud serves bot identity documents as `"instructions"` and `"memory"`
+        /// (and accepts `"bots"` as an alias for instructions on PUT).
+        case instructions = "instructions"
+        case cloudBots = "bots"
+        case cloudMemory = "memory"
+
+        init?(wireName: String) {
+            let trimmed = wireName.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let exact = Filename(rawValue: trimmed) {
+                self = exact
+                return
+            }
+            switch trimmed.lowercased() {
+            case "bots.md":
+                self = .bots
+            case "agents.md":
+                self = .agents
+            case "memory.md":
+                self = .memory
+            case "instructions":
+                self = .instructions
+            case "bots":
+                self = .cloudBots
+            case "memory":
+                self = .cloudMemory
+            default:
+                return nil
+            }
+        }
     }
 
     let filename: Filename
@@ -107,8 +171,8 @@ nonisolated struct BotFile: Hashable, Sendable {
 
     var name: BotFileName {
         switch filename {
-        case .bots, .agents: .agents
-        case .memory: .memory
+        case .bots, .agents, .instructions, .cloudBots: .agents
+        case .memory, .cloudMemory: .memory
         }
     }
 

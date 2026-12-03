@@ -69,7 +69,7 @@ final class ConnectionStore {
     var supportsVoice: Bool { canWriteWorkspace && (!isCloud || capabilities?.voice == true) }
     var supportsServerBotContext: Bool { capabilities?.serverBotContext == true }
     var supportsPluginPages: Bool { true }
-    var supportsPluginViews: Bool { !isCloud }
+    var supportsPluginViews: Bool { !isCloud || capabilities?.threadPluginViews == true }
 
     var localEndpoints: [SavedEndpoint] {
         settings.localEndpoints

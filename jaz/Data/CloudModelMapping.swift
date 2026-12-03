@@ -62,7 +62,7 @@ extension CloudEventMapper {
             id: thread.id,
             slug: thread.id,
             title: title.isEmpty ? nil : title,
-            parentID: nil,
+            parentID: thread.parentThreadID,
             status: normalizedStatus,
             error: nil,
             archived: thread.effectiveArchived,

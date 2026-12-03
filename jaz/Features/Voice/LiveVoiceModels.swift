@@ -13,6 +13,32 @@ nonisolated struct LiveVoiceSettings: Codable, Equatable, Sendable {
         case serverBotContext = "server_bot_context"
     }
 
+    init(
+        agent: String,
+        provider: String,
+        voice: String,
+        voices: [String],
+        providers: [Provider],
+        serverBotContext: Bool? = nil
+    ) {
+        self.agent = agent
+        self.provider = provider
+        self.voice = voice
+        self.voices = voices
+        self.providers = providers
+        self.serverBotContext = serverBotContext
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        agent = try container.decodeIfPresent(String.self, forKey: .agent) ?? ""
+        provider = try container.decodeIfPresent(String.self, forKey: .provider) ?? ""
+        voice = try container.decodeIfPresent(String.self, forKey: .voice) ?? ""
+        voices = try container.decodeIfPresent([String].self, forKey: .voices) ?? []
+        providers = try container.decodeIfPresent([Provider].self, forKey: .providers) ?? []
+        serverBotContext = try container.decodeIfPresent(Bool.self, forKey: .serverBotContext)
+    }
+
     var unavailableReason: String? {
         let selected = providers.first { $0.id == provider }
         return selected?.available == true ? nil : selected?.reason ?? "This voice connection is unavailable. Check Voice settings."

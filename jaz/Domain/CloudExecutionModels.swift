@@ -146,8 +146,34 @@ nonisolated struct CloudEnvironmentRepo: Codable, Hashable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case repo
+        case baseBranch = "base_branch"
         case branch
         case mountDir = "mount_dir"
+    }
+
+    init(repo: String, branch: String? = nil, mountDir: String? = nil) {
+        self.repo = repo
+        self.branch = branch
+        self.mountDir = mountDir
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        repo = try container.decode(String.self, forKey: .repo)
+        let decodedBase = try container.decodeIfPresent(String.self, forKey: .baseBranch)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let decodedBranch = try container.decodeIfPresent(String.self, forKey: .branch)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        branch = (decodedBase?.isEmpty == false ? decodedBase : nil)
+            ?? (decodedBranch?.isEmpty == false ? decodedBranch : nil)
+        mountDir = try container.decodeIfPresent(String.self, forKey: .mountDir)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(repo, forKey: .repo)
+        try container.encodeIfPresent(branch, forKey: .baseBranch)
+        try container.encodeIfPresent(mountDir, forKey: .mountDir)
     }
 }
 

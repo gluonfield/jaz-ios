@@ -777,22 +777,6 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         try await mcpApps.callTool(serverID: serverID, request: request)
     }
 
-    func sessionPluginViews(sessionID: String) async throws -> [PluginView] {
-        throw APIError.unsupported("Plugin views are unavailable on this server.")
-    }
-
-    func openPluginView(sessionID: String, request: OpenPluginViewRequest) async throws -> PluginView {
-        throw APIError.unsupported("Plugin views are not available in Cloud mode on iOS.")
-    }
-
-    func pluginViewState(sessionID: String, view: PluginView) async throws -> JSONValue {
-        throw APIError.unsupported("Plugin views are unavailable on this server.")
-    }
-
-    func savePluginViewState(sessionID: String, view: PluginView, state: JSONValue) async throws {
-        throw APIError.unsupported("Plugin views are unavailable on this server.")
-    }
-
     func previewURL(for url: URL) async throws -> URL {
         url
     }

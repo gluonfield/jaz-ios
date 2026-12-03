@@ -38,8 +38,16 @@ struct BotFilesAPI {
             case updatedAt = "updated_at"
         }
 
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            name = try container.decode(String.self, forKey: .name)
+            content = try container.decodeIfPresent(String.self, forKey: .content) ?? ""
+            version = try container.decodeIfPresent(String.self, forKey: .version) ?? ""
+            updatedAt = try container.decodeIfPresent(String.self, forKey: .updatedAt)
+        }
+
         var file: BotFile? {
-            guard let filename = BotFile.Filename(rawValue: name.trimmed) else { return nil }
+            guard let filename = BotFile.Filename(wireName: name) else { return nil }
             return BotFile(filename: filename, content: content, version: version, updatedAt: updatedAt)
         }
     }

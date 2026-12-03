@@ -70,6 +70,43 @@ extension CloudSessionRepository {
         try await client.get(Self.pathComponentPath(["v1", "plugins", name, "page"]))
     }
 
+    // MARK: - Thread Plugin Views
+
+    func sessionPluginViews(sessionID: String) async throws -> [PluginView] {
+        do {
+            let response: SessionPluginViews = try await client.get(Self.threadPath(sessionID, "plugin-views"))
+            return response.pluginViews ?? []
+        } catch let error as APIError where Self.isMissingRoute(error) {
+            return []
+        }
+    }
+
+    func openPluginView(sessionID: String, request: OpenPluginViewRequest) async throws -> PluginView {
+        try await client.post(Self.threadPath(sessionID, "plugin-views"), body: request)
+    }
+
+    func pluginViewState(sessionID: String, view: PluginView) async throws -> JSONValue {
+        do {
+            return try await client.get(Self.pluginViewStatePath(sessionID: sessionID, view: view))
+        } catch let error as APIError where Self.isMissingRoute(error) {
+            return .null
+        }
+    }
+
+    func savePluginViewState(sessionID: String, view: PluginView, state: JSONValue) async throws {
+        try await client.send(Self.pluginViewStatePath(sessionID: sessionID, view: view), method: "PUT", body: state)
+    }
+
+    private static func pluginViewStatePath(sessionID: String, view: PluginView) -> String {
+        queryPath(
+            threadPath(sessionID, "plugin-views", "state"),
+            queryItems: [
+                URLQueryItem(name: "reference", value: view.reference ?? ""),
+                URLQueryItem(name: "file", value: view.file),
+            ]
+        )
+    }
+
     // MARK: - Cloud Git Reads, Push & Pull Request
 
     func repoInfo(sessionID: String) async throws -> RepoInfo {

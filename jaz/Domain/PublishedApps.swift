@@ -86,6 +86,62 @@ nonisolated struct PublishedApp: Decodable, Identifiable, Hashable, Sendable {
         case createdAt = "created_at"
         case updatedAt = "updated_at"
     }
+
+    init(
+        id: String,
+        title: String,
+        description: String? = nil,
+        kind: String? = nil,
+        loopID: String? = nil,
+        currentVersion: Int? = nil,
+        visibility: String? = nil,
+        ownerDisplayName: String? = nil,
+        isOwner: Bool? = nil,
+        canEdit: Bool? = nil,
+        capabilities: [String]? = nil,
+        allowedTools: [String]? = nil,
+        sourceThreadID: String? = nil,
+        status: String? = nil,
+        createdAt: String? = nil,
+        updatedAt: String? = nil
+    ) {
+        self.id = id
+        self.title = title
+        self.description = description
+        self.kind = kind
+        self.loopID = loopID
+        self.currentVersion = currentVersion
+        self.visibility = visibility
+        self.ownerDisplayName = ownerDisplayName
+        self.isOwner = isOwner
+        self.canEdit = canEdit
+        self.capabilities = capabilities
+        self.allowedTools = allowedTools
+        self.sourceThreadID = sourceThreadID
+        self.status = status
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        title = try container.decodeIfPresent(String.self, forKey: .title) ?? "Untitled"
+        description = try container.decodeIfPresent(String.self, forKey: .description)
+        kind = try container.decodeIfPresent(String.self, forKey: .kind)
+        loopID = try container.decodeIfPresent(String.self, forKey: .loopID)
+        currentVersion = try container.decodeIfPresent(Int.self, forKey: .currentVersion)
+        visibility = try container.decodeIfPresent(String.self, forKey: .visibility)
+        ownerDisplayName = try container.decodeIfPresent(String.self, forKey: .ownerDisplayName)
+        isOwner = try container.decodeIfPresent(Bool.self, forKey: .isOwner)
+        canEdit = try container.decodeIfPresent(Bool.self, forKey: .canEdit)
+        capabilities = try container.decodeIfPresent([String].self, forKey: .capabilities)
+        allowedTools = try container.decodeIfPresent([String].self, forKey: .allowedTools)
+        sourceThreadID = try container.decodeIfPresent(String.self, forKey: .sourceThreadID)
+        status = try container.decodeIfPresent(String.self, forKey: .status)
+        createdAt = try container.decodeIfPresent(String.self, forKey: .createdAt)
+        updatedAt = try container.decodeIfPresent(String.self, forKey: .updatedAt)
+    }
 }
 
 /// A tab of the Apps library: the apps that run or read, or the boards that
@@ -142,7 +198,7 @@ nonisolated struct PublishedAppList: Decodable, Sendable {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        apps = try container.decode([PublishedApp]?.self, forKey: .apps) ?? []
+        apps = try container.decodeIfPresent([PublishedApp].self, forKey: .apps) ?? []
     }
 }
 
@@ -203,7 +259,7 @@ nonisolated struct BoardLayout: Decodable, Sendable {
         fontScale = try container.decodeIfPresent(Double.self, forKey: .fontScale)
         gridCols = try container.decodeIfPresent(Int.self, forKey: .gridCols)
         rowHeight = try container.decodeIfPresent(Int.self, forKey: .rowHeight)
-        tiles = try container.decode([BoardTile]?.self, forKey: .tiles) ?? []
+        tiles = try container.decodeIfPresent([BoardTile].self, forKey: .tiles) ?? []
     }
 }
 

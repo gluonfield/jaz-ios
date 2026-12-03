@@ -4,8 +4,9 @@
 
 **Your agents, bots and apps, in your pocket.**
 
-The native iPhone and iPad client for [Jaz](https://github.com/gluonfield/jaz).
-It connects to a Jaz server you run or to a Jaz Cloud workspace.
+The native iPhone and iPad client for [Jaz](https://github.com/gluonfield/jaz) and
+[Jaz Cloud](https://github.com/cambridgeadvancedsystems/jaz-cloud).
+It connects to a local Jaz server you run or to a Jaz Cloud workspace.
 
 [![License](https://img.shields.io/badge/License-Apache_2.0-D22128?logo=apache&logoColor=white)](LICENSE)
 ![iOS](https://img.shields.io/badge/iOS-26.5%2B-000000?logo=apple&logoColor=white)
@@ -18,8 +19,11 @@ It connects to a Jaz server you run or to a Jaz Cloud workspace.
 
 Jaz splits client from server: the server runs agents, bots and routines and owns
 your memory and workspaces, and clients are control surfaces. This app is the
-mobile one. It reads the same threads as the desktop app and mirrors its API
-payloads, so the server needs no iOS-specific paths.
+mobile one. It reads the same threads as the desktop app and **must maintain wire
+and feature compatibility with both [Jaz Desktop (`jaz`)](https://github.com/gluonfield/jaz)
+and [Jaz Cloud (`jaz-cloud`)](https://github.com/cambridgeadvancedsystems/jaz-cloud)** —
+every API change, DTO, and feature must be verified against both backends' real
+structs and handlers, not mocked JSON shapes alone.
 
 ## Contents
 
@@ -39,7 +43,7 @@ payloads, so the server needs no iOS-specific paths.
 
 | Area | What you get |
 |---|---|
-| **Workspaces** | Local servers over LAN or Tailscale, and one Jaz Cloud workspace. Cloud adds Spaces and a read-only Viewer role. |
+| **Workspaces** | Local servers over LAN or Tailscale, and Jaz Cloud workspaces. Both share unified Projects, with Cloud adding team visibility and a read-only Viewer role. |
 | **Chats** | Threads sorted by project or date, with pins, search, archive and an unread Feed. A new chat picks the agent, model, reasoning effort and project folder, with Plan Mode and Worktree options. |
 | **Transcript** | Streaming replies, thinking, tool activity, plan cards, permission prompts and questions. Queue follow-ups, reorder them or send one now. Find in thread. |
 | **Bots** | Chats with one bot or a group of them, unread markers, a face editor, and each bot's agent and model. |
@@ -101,7 +105,7 @@ server what it is at `/.well-known/jaz-server` and signs in the way it answers.
 | **Reach** | LAN or Tailscale | The workspace URL |
 | **Sign-in** | Bearer token or QR code | OIDC in the system browser, with PKCE |
 | **Saved** | Several, each renamable | One at a time |
-| **Extras** | Project folders on the server's disk | Spaces, team visibility, Viewer role |
+| **Extras** | Local project workspaces on the server's disk | Unified Projects, team visibility, Viewer role, Cloud environments & paired machines |
 
 - Tokens and session cookies are kept in the Keychain.
 - A server behind [Teleport](docs/teleport-authentication.md) application access
@@ -183,8 +187,8 @@ Conventions and working notes for contributors and agents are in
 
 - Xcode 26.5 or later, with the iOS 26.5 SDK.
 - An iOS 26.5 simulator or device.
-- A running [Jaz server](https://github.com/gluonfield/jaz) or a Jaz Cloud
-  workspace to connect to.
+- A running [Jaz server](https://github.com/gluonfield/jaz) or a
+  [Jaz Cloud](https://github.com/cambridgeadvancedsystems/jaz-cloud) workspace to connect to.
 
 **Simulator**
 

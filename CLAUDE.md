@@ -1,6 +1,25 @@
 # Agent Working Notes — jaz-ios
 
-This is the iOS client for jaz (sibling backend + Electron frontend live at `../jaz`).
+This is the iOS client for [Jaz](https://github.com/gluonfield/jaz) and
+[Jaz Cloud](https://github.com/cambridgeadvancedsystems/jaz-cloud) (sibling checkouts
+typically live at `../jaz` and `../jaz-cloud`).
+
+## Backend compatibility mandate
+
+- **Maintain full compatibility with both Desktop (`jaz`) and Cloud (`jaz-cloud`).**
+  Every API client, `Codable`/`Decodable` DTO, SSE stream, and feature screen must
+  work cleanly against **both** [gluonfield/jaz](https://github.com/gluonfield/jaz)
+  (`RemoteSessionRepository`) and
+  [cambridgeadvancedsystems/jaz-cloud](https://github.com/cambridgeadvancedsystems/jaz-cloud)
+  (`CloudSessionRepository`).
+- **Verify wire shapes against real Go structs and HTTP handlers — never rely on
+  mocked JSON alone.** In particular, pay close attention to `json.RawMessage`
+  fields (which serialize as JSON objects/arrays/`null`, not quoted strings — e.g.
+  `runtime_ref_json`, `avatar`, `trigger`, `message`, `folder_grants`), `omitzero`
+  timestamps, `nil` Go slices serializing as `null`, and filename/endpoint aliases
+  (e.g. Cloud bot files `"instructions"` / `"memory"` vs Local `"BOTS.md"` / `"MEMORY.md"`).
+- **Add contract-decoding tests grounded in real backend payloads** (see
+  `jazTests/RealJazCloudContractTests.swift`) whenever changing DTOs or endpoints.
 
 ## Workflow
 
@@ -28,7 +47,8 @@ This is the iOS client for jaz (sibling backend + Electron frontend live at `../
   `PressableButtonStyle`, panel helpers.
 - `Domain/` — pure value types: `Models`, `Timeline`, `SessionEvents`,
   `SessionGrouping`.
-- `Data/` — `RemoteSessionRepository`: HTTP surface against the jaz backend.
+- `Data/` — `RemoteSessionRepository` (Local `jaz`) and `CloudSessionRepository`
+  (`jaz-cloud`): HTTP and SSE surfaces against both backends.
 - `Network/` — `APIClient`, `DeviceAuthService`, `KeychainStore`, `DeviceIdentity`.
 - `Stores/` — `@Observable` reactive state stores (Session, Connection, Navigation,
   Stream, Toast, etc.).
@@ -68,10 +88,11 @@ This is the iOS client for jaz (sibling backend + Electron frontend live at `../
   custom headers when a real toolbar will do.
 - Give a `Form` that holds switches `.toggleStyle(.systemGreen)`. The app tint
   is ink, which paints an on switch white. Menus go without it.
-- Match the parent jaz frontend's UI semantics where reasonable
-  (see `../jaz/frontend/src/renderer/src/...`). Agent identifiers, model IDs,
-  reasoning-effort values, and API payloads should mirror the frontend so the
-  backend doesn't need iOS-specific code paths.
+- Match the parent [jaz](https://github.com/gluonfield/jaz) frontend's UI semantics
+  and [jaz-cloud](https://github.com/cambridgeadvancedsystems/jaz-cloud) wire contracts
+  (see `../jaz/frontend/src/renderer/src/...` and `../jaz-cloud/internal/control/...`).
+  Agent identifiers, model IDs, reasoning-effort values, and API payloads must stay
+  aligned with both backends so neither needs fragile iOS-only drift.
 
 ## Known follow-ups
 

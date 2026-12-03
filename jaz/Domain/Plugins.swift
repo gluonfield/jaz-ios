@@ -35,6 +35,19 @@ struct Plugin: Decodable, Hashable, Identifiable, Sendable {
 
 struct InstalledPlugins: Decodable, Sendable {
     var plugins: [Plugin]
+
+    enum CodingKeys: String, CodingKey {
+        case plugins
+    }
+
+    init(plugins: [Plugin] = []) {
+        self.plugins = plugins
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        plugins = try container.decodeIfPresent([Plugin].self, forKey: .plugins) ?? []
+    }
 }
 
 /// A plugin's page: its view's HTML and what the view draws, one item for

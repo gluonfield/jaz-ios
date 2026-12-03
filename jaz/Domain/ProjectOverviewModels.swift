@@ -684,8 +684,9 @@ nonisolated struct ProjectOverviewRoutine: Codable, Identifiable, Equatable, Has
         status = decodedStatus
         effectiveStatus = try container.decodeIfPresent(String.self, forKey: .effectiveStatus) ?? decodedStatus
         running = try container.decodeIfPresent(Bool.self, forKey: .running) ?? false
-        schedule = try container.decodeIfPresent(BotRoutine.Schedule.self, forKey: .schedule)
-        trigger = try container.decodeIfPresent(BotRoutine.Trigger.self, forKey: .trigger)
+        schedule = try? container.decodeIfPresent(BotRoutine.Schedule.self, forKey: .schedule)
+        let decodedTrigger = try? container.decodeIfPresent(BotRoutine.Trigger.self, forKey: .trigger)
+        trigger = decodedTrigger?.kind.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? decodedTrigger : nil
         whenMissed = try container.decodeIfPresent(String.self, forKey: .whenMissed)
         thread = try container.decodeIfPresent(String.self, forKey: .thread)
         nextRunAt = try container.decodeIfPresent(String.self, forKey: .nextRunAt)
