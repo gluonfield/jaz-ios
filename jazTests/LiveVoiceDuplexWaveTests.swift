@@ -285,8 +285,8 @@ final class LiveVoiceDuplexWaveTests: XCTestCase {
         XCTAssertEqual(delivered.first?.text, "After assistant")
     }
 
-    func testLiveVoiceAdmissionAdmitsSecondDistinctDelegationOnSameOpenUserTurn() {
-        let recorder = LiveVoiceRecorder(callID: "call-multi-del")
+    func testLiveVoiceAdmissionDeduplicatesSecondHandoffOnSameUserTurn() {
+        let recorder = LiveVoiceRecorder(callID: "call-dedup-del")
         var submitted: [(id: String, delegationID: String?, text: String)] = []
         let admission = LiveVoiceAdmission(
             recorder: recorder,
@@ -300,19 +300,21 @@ final class LiveVoiceDuplexWaveTests: XCTestCase {
         _ = recorder.accept(.transcript(role: "user", text: "Check inbox", at: nil, turnBased: true, replace: false, userTurnID: "u1"))
         admission.begin("u1")
 
-        // First delegation on u1 is admitted; exact duplicate is deduplicated.
+        // OpenAI FramelessBidi can emit two handoff IDs for the same user_bidi_turn_id;
+        // admission must submit once per user turn and admit a genuinely new user turn.
         admission.delegate(LiveVoiceDelegation(id: "item_1", text: "Check inbox", at: nil, turnBased: true, userTurnID: "u1"))
-        admission.delegate(LiveVoiceDelegation(id: "item_1", text: "Check inbox", at: nil, turnBased: true, userTurnID: "u1"))
+        admission.delegate(LiveVoiceDelegation(id: "item_2", text: "Check inbox", at: nil, turnBased: true, userTurnID: "u1"))
         XCTAssertEqual(submitted.count, 1)
         XCTAssertEqual(submitted[0].id, "u1")
         XCTAssertEqual(submitted[0].delegationID, "item_1")
 
-        // Second distinct delegation on the same still-open u1 is admitted under its delegation ID.
-        _ = recorder.accept(.transcript(role: "user", text: "And calendar", at: nil, turnBased: true, replace: false, userTurnID: "u1"))
-        admission.delegate(LiveVoiceDelegation(id: "item_2", text: "Check calendar", at: nil, turnBased: true, userTurnID: "u1"))
+        recorder.beginTurn(role: "user", turnID: "u2")
+        _ = recorder.accept(.transcript(role: "user", text: "Check calendar", at: nil, turnBased: true, replace: false, userTurnID: "u2"))
+        admission.begin("u2")
+        admission.delegate(LiveVoiceDelegation(id: "item_3", text: "Check calendar", at: nil, turnBased: true, userTurnID: "u2"))
         XCTAssertEqual(submitted.count, 2)
-        XCTAssertEqual(submitted[1].id, "item_2")
-        XCTAssertEqual(submitted[1].delegationID, "item_2")
+        XCTAssertEqual(submitted[1].id, "u2")
+        XCTAssertEqual(submitted[1].delegationID, "item_3")
         XCTAssertEqual(submitted[1].text, "Check calendar")
     }
 

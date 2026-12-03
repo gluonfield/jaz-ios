@@ -693,17 +693,7 @@ final class LiveVoiceAdmission {
             onRejectedDelegation?("no-caller-speech")
             return
         }
-        let preferredKey = delegation.userTurnID ?? delegation.id
-        let key: String
-        if let existing = turns[preferredKey],
-           existing.submitted,
-           providerDelegation,
-           existing.task.delegationID != delegation.id {
-            key = delegation.id
-        } else {
-            key = preferredKey
-        }
-        let turn = capture(key)
+        let turn = capture(delegation.userTurnID ?? delegation.id)
         if providerDelegation, turn.task.delegationID == nil {
             turn.task.delegationID = delegation.id
         }
