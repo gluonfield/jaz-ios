@@ -353,14 +353,10 @@ struct BotDetailsView: View {
             }
 
             if !efforts.isEmpty, !model.isEmpty {
-                Picker("Reasoning", selection: Binding(get: { effort }, set: { if $0 != effort { save(BotPatch(model: model, reasoningEffort: $0)) } })) {
-                    if effort.isEmpty {
-                        Text("Default").tag("")
-                    }
-                    ForEach(Self.choices(efforts.map(\.value), current: effort), id: \.self) { value in
-                        Text(efforts.first { $0.value == value }?.label ?? NewChatModelCatalog.reasoningLabel(for: value)).tag(value)
-                    }
-                }
+                ReasoningEffortSlider(
+                    options: efforts,
+                    selection: Binding(get: { effort }, set: { save(BotPatch(model: model, reasoningEffort: $0)) })
+                )
                 .disabled(locked)
             }
         } footer: {

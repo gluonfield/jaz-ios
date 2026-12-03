@@ -3,7 +3,6 @@ import SwiftUI
 struct ModelPickerSheet: View {
     @Bindable var configuration: NewChatConfiguration
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var query = ""
     @ScaledMetric(relativeTo: .body) private var labelSize = 18
 
@@ -24,8 +23,14 @@ struct ModelPickerSheet: View {
                     .padding(.horizontal, 16)
                     .padding(.top, 12)
                 if !configuration.reasoningEffortOptions.isEmpty {
-                    reasoningMenu
-                        .padding(.horizontal, 24)
+                    ReasoningEffortSlider(
+                        options: configuration.reasoningEffortOptions,
+                        selection: Binding(
+                            get: { configuration.effectiveReasoningEffort },
+                            set: { configuration.selectedReasoningEffort = $0 }
+                        )
+                    )
+                    .padding(.horizontal, 16)
                 }
                 ScrollView {
                     LazyVStack(spacing: 4) {
@@ -108,40 +113,6 @@ struct ModelPickerSheet: View {
         .padding(.vertical, 4)
         .frame(minHeight: 54)
         .background(JazTheme.surface, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-    }
-
-    private var reasoningMenu: some View {
-        let layout = dynamicTypeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
-            : AnyLayout(HStackLayout(spacing: 12))
-        return layout {
-            Text("Reasoning")
-                .font(.subheadline)
-                .foregroundStyle(JazTheme.ink2)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Menu {
-                Picker("Reasoning effort", selection: Binding(
-                    get: { configuration.effectiveReasoningEffort },
-                    set: { configuration.selectedReasoningEffort = $0 }
-                )) {
-                    ForEach(configuration.reasoningEffortOptions, id: \.value) { option in
-                        Text(option.label).tag(option.value)
-                    }
-                }
-            } label: {
-                HStack(spacing: 6) {
-                    Text(configuration.reasoningEffortLabel.isEmpty ? "Choose effort" : configuration.reasoningEffortLabel)
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(.system(size: 10, weight: .semibold))
-                }
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(JazTheme.ink)
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
-            }
-            .accessibilityLabel("Reasoning effort")
-            .accessibilityValue(configuration.reasoningEffortLabel)
-        }
     }
 
     private func isModelSelected(_ model: ModelCatalogEntry) -> Bool {
