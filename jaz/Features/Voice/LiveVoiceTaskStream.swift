@@ -13,7 +13,7 @@ final class LiveVoiceTaskStream {
     private let subscribeEvents: (_ afterSeq: Int, _ onEvent: @escaping @MainActor (LiveVoiceContext.EventInfo) -> Void, _ onConnection: @escaping @MainActor (Bool) -> Void) -> () -> Void
     private let callID: String
     private let emitItem: (LiveVoiceArbiter.Item) -> Void
-    private let onState: (_ activity: String?, _ error: String) -> Void
+    private let onState: (_ activity: String?, _ error: String, _ reconnecting: Bool) -> Void
 
     private var snapshot: LiveVoiceContext.Snapshot?
     private var tasks: [LiveVoiceTask] = []
@@ -29,6 +29,7 @@ final class LiveVoiceTaskStream {
     private var initialContext = ""
     private var lastActivity: String?
     private var lastError = ""
+    private var lastReconnecting = false
     private var hasPublished = false
 
     init(
@@ -36,7 +37,7 @@ final class LiveVoiceTaskStream {
         readSnapshot: @escaping (_ initial: Bool) async throws -> LiveVoiceContext.Snapshot,
         subscribeEvents: @escaping (_ afterSeq: Int, _ onEvent: @escaping @MainActor (LiveVoiceContext.EventInfo) -> Void, _ onConnection: @escaping @MainActor (Bool) -> Void) -> () -> Void,
         emitItem: @escaping (LiveVoiceArbiter.Item) -> Void,
-        onState: @escaping (_ activity: String?, _ error: String) -> Void
+        onState: @escaping (_ activity: String?, _ error: String, _ reconnecting: Bool) -> Void
     ) {
         self.callID = callID
         self.readSnapshot = readSnapshot
@@ -83,9 +84,10 @@ final class LiveVoiceTaskStream {
             { [weak self] connected in
                 guard let self, state == .following else { return }
                 if connected {
+                    let wasDisconnected = hasDisconnected
+                    hasDisconnected = false
                     publish(error: "")
-                    if hasDisconnected || !tasks.isEmpty {
-                        hasDisconnected = false
+                    if wasDisconnected || !tasks.isEmpty {
                         refresh()
                     }
                 } else {
@@ -340,11 +342,13 @@ final class LiveVoiceTaskStream {
         } else {
             activity = nil
         }
-        if !hasPublished || activity != lastActivity || error != lastError {
+        let reconnecting = hasDisconnected
+        if !hasPublished || activity != lastActivity || error != lastError || reconnecting != lastReconnecting {
             hasPublished = true
             lastActivity = activity
             lastError = error
-            onState(activity, error)
+            lastReconnecting = reconnecting
+            onState(activity, error, reconnecting)
         }
     }
 }

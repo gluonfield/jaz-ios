@@ -33,6 +33,7 @@ final class LiveVoiceSession {
     private(set) var endRequested = false
     private(set) var speakerMuted = false
     private(set) var working = false
+    private(set) var reconnecting = false
     private(set) var audioInterrupted = false
     private var connectionError = ""
     private(set) var level: Double = 0
@@ -205,6 +206,7 @@ final class LiveVoiceSession {
         muted = false
         speakerMuted = false
         working = false
+        reconnecting = false
         audioInterrupted = false
         assistantSpeakingSince = nil
         bargeInStartedAt = nil
@@ -267,6 +269,7 @@ final class LiveVoiceSession {
         phase = .off
         clearLevels()
         working = false
+        reconnecting = false
         audioInterrupted = false
         // Accepted transcripts remain owned by the outbox after this screen closes.
         outbox.flushPending()
@@ -344,6 +347,7 @@ final class LiveVoiceSession {
         diagnostics.flushNow()
         connectionError = message
         working = false
+        reconnecting = false
         audioInterrupted = false
         clearLevels()
         phase = .error
@@ -405,9 +409,10 @@ final class LiveVoiceSession {
                 guard let self, callGeneration == generation else { return }
                 self.arbiter?.submit(item)
             },
-            onState: { [weak self] activity, error in
+            onState: { [weak self] activity, error, isReconnecting in
                 guard let self, !disposed, callGeneration == generation else { return }
                 working = activity != nil
+                reconnecting = isReconnecting
                 if !error.isEmpty || connectionError == followError {
                     connectionError = error
                 }
@@ -893,6 +898,6 @@ final class LiveVoiceSession {
     }
 
     private func updateActivity() {
-        activity.update(phase: phase, muted: muted, working: working)
+        activity.update(phase: phase, muted: muted, working: working, reconnecting: reconnecting)
     }
 }

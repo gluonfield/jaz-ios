@@ -12,7 +12,8 @@ struct JazDictationActivity: Widget {
                 name: context.attributes.botName,
                 avatar: context.attributes.avatar,
                 glyph: context.state.error != nil ? "exclamationmark.triangle.fill" : "mic.fill",
-                url: context.state.error == nil ? DictationActivity.url : nil
+                url: context.state.error == nil ? DictationActivity.url : nil,
+                isLoading: context.state.startedAt == nil && context.state.error == nil
             )
         } status: { context in
             if let error = context.state.error {

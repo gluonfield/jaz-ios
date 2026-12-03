@@ -6,14 +6,18 @@ import Foundation
 nonisolated struct ConversationActivity: ActivityAttributes {
     struct ContentState: Codable, Hashable {
         enum Status: String, Codable {
-            case connecting, listening, muted, working, ending, error
+            case connecting, reconnecting, listening, muted, working, ending, error
 
             var canMute: Bool {
-                self == .listening || self == .muted || self == .working
+                self == .listening || self == .muted || self == .working || self == .reconnecting
             }
 
             var canEnd: Bool {
                 self == .connecting || canMute
+            }
+
+            var showsLoadingIndicator: Bool {
+                self == .connecting || self == .reconnecting
             }
         }
 

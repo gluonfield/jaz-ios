@@ -12,7 +12,8 @@ struct JazConversationActivity: Widget {
                 name: context.attributes.title,
                 avatar: context.attributes.avatar,
                 glyph: context.state.status == .error ? "exclamationmark.triangle.fill" : "waveform",
-                url: context.state.status.canEnd ? context.attributes.url : nil
+                url: context.state.status.canEnd ? context.attributes.url : nil,
+                isLoading: context.state.status.showsLoadingIndicator
             )
         } status: { context in
             if context.state.status == .listening, let startedAt = context.state.startedAt {
@@ -43,6 +44,8 @@ struct JazConversationActivity: Widget {
             if context.state.status == .error {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .accessibilityLabel(context.state.detail)
+            } else if context.state.status.showsLoadingIndicator {
+                ProgressView()
             } else if context.state.status == .muted {
                 Image(systemName: "mic.slash.fill")
             } else if let startedAt = context.state.startedAt {

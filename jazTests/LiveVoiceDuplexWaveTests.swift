@@ -524,7 +524,7 @@ final class LiveVoiceDuplexWaveTests: XCTestCase {
                 return {}
             },
             emitItem: { emitted.append($0) },
-            onState: { _, _ in }
+            onState: { _, _, _ in }
         )
         defer { stream.stop() }
 

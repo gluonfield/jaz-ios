@@ -15,6 +15,7 @@ struct ActivitySubject {
     /// Drawn where there is no face.
     var glyph: String
     var url: URL?
+    var isLoading: Bool = false
 }
 
 /// One row for the Lock Screen and the expanded island, and the face and a
@@ -73,7 +74,7 @@ func sessionActivity<Attributes: ActivityAttributes, Status: View, Controls: Vie
                 .font(.body.weight(.semibold))
                 .tint(.white)
         } minimal: {
-            ActivityFace(subject: subject, size: ActivityMetrics.compactFace)
+            ActivityMinimalFace(subject: subject)
         }
         .keylineTint(.white)
         .widgetURL(subject.url)
@@ -110,6 +111,31 @@ private struct ActivityFace: View {
                 .font(.system(size: size * 0.44, weight: .semibold))
                 .frame(width: size, height: size)
                 .background(.white.opacity(0.16), in: Circle())
+        }
+    }
+}
+
+/// The circular minimal Dynamic Island icon, overlaid with a live spinner
+/// while the session is connecting or reconnecting.
+private struct ActivityMinimalFace: View {
+    var subject: ActivitySubject
+
+    var body: some View {
+        if subject.isLoading {
+            ZStack {
+                ActivityFace(subject: subject, size: ActivityMetrics.compactFace - 2)
+                    .clipShape(Circle())
+                    .opacity(0.45)
+                Circle()
+                    .stroke(.white.opacity(0.28), lineWidth: 1.5)
+                ProgressView()
+                    .tint(.white)
+                    .controlSize(.small)
+            }
+            .frame(width: ActivityMetrics.compactFace, height: ActivityMetrics.compactFace)
+            .accessibilityLabel("\(subject.name), connecting")
+        } else {
+            ActivityFace(subject: subject, size: ActivityMetrics.compactFace)
         }
     }
 }
