@@ -422,10 +422,7 @@ final class RemoteSessionRepository: SessionRepository {
     }
 
     private static func pluginViewStatePath(sessionID: String, view: PluginView) -> String {
-        queryPath("/v1/sessions/\(sessionID)/plugin-views/state", queryItems: [
-            URLQueryItem(name: "reference", value: view.reference ?? ""),
-            URLQueryItem(name: "file", value: view.file)
-        ])
+        queryPath("/v1/sessions/\(sessionID)/plugin-views/state", queryItems: view.stateQueryItems)
     }
 
     func setSessionArchived(id: String, archived: Bool) async throws -> JazSession {

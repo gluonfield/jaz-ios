@@ -150,22 +150,14 @@ nonisolated struct CloudEnvironmentRepo: Codable, Hashable, Sendable {
         case branch
         case mountDir = "mount_dir"
     }
+}
 
-    init(repo: String, branch: String? = nil, mountDir: String? = nil) {
-        self.repo = repo
-        self.branch = branch
-        self.mountDir = mountDir
-    }
-
+nonisolated extension CloudEnvironmentRepo {
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         repo = try container.decode(String.self, forKey: .repo)
-        let decodedBase = try container.decodeIfPresent(String.self, forKey: .baseBranch)?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let decodedBranch = try container.decodeIfPresent(String.self, forKey: .branch)?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        branch = (decodedBase?.isEmpty == false ? decodedBase : nil)
-            ?? (decodedBranch?.isEmpty == false ? decodedBranch : nil)
+        branch = try container.decodeIfPresent(String.self, forKey: .baseBranch)?.trimmed.nilIfEmpty
+            ?? container.decodeIfPresent(String.self, forKey: .branch)?.trimmed.nilIfEmpty
         mountDir = try container.decodeIfPresent(String.self, forKey: .mountDir)
     }
 

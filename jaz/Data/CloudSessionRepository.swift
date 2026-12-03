@@ -152,7 +152,7 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         let limited = limit > 0 ? Array(threads.prefix(limit)) : threads
         return limited.map { thread in
             let inferredAgent = CloudEventMapper.inferAgent(
-                runtimeAgent: thread.parsedRuntimeRef?.agent,
+                runtimeAgent: thread.runtimeRef?.agent,
                 modelProfileID: thread.modelProfileID,
                 provider: nil,
                 model: thread.model
@@ -165,7 +165,7 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
                 threadRuntime: "acp",
                 threadAgent: inferredAgent,
                 spaceID: thread.spaceID,
-                parentID: nil,
+                parentID: thread.parentThreadID,
                 archived: thread.effectiveArchived,
                 messageSeq: nil,
                 snippet: nil,

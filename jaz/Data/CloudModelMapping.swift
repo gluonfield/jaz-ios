@@ -51,7 +51,7 @@ extension CloudEventMapper {
         let normalizedStatus = normalizeThreadStatus(thread.status)
         let title = thread.title.trimmingCharacters(in: .whitespacesAndNewlines)
         let createdAt = (thread.createdAt?.isEmpty == false ? thread.createdAt : nil) ?? thread.updatedAt
-        let parsedRef = thread.parsedRuntimeRef
+        let parsedRef = thread.runtimeRef
         let inferredAgent = inferAgent(
             runtimeAgent: parsedRef?.agent,
             modelProfileID: thread.modelProfileID,

@@ -56,12 +56,26 @@ nonisolated struct BotRoutine: Codable, Identifiable, Hashable, Sendable {
             from = try container.decodeIfPresent(String.self, forKey: .from)
             subject = try container.decodeIfPresent(String.self, forKey: .subject)
         }
+
+        var normalized: Trigger? {
+            guard let trimmedKind = kind.trimmed.nilIfEmpty else { return nil }
+            var copy = self
+            copy.kind = trimmedKind
+            return copy
+        }
+
+        static func decodeOptional<K: CodingKey>(
+            from container: KeyedDecodingContainer<K>,
+            forKey key: K
+        ) -> Trigger? {
+            ((try? container.decodeIfPresent(Trigger.self, forKey: key)) ?? nil)?.normalized
+        }
     }
 
     var id: String
     var name: String
     var prompt: String?
-    var status: String
+    var status: String = "active"
     var schedule: Schedule?
     var trigger: Trigger?
     /// "catch_up" makes up for runs missed while Jaz was not running.
@@ -86,48 +100,6 @@ nonisolated struct BotRoutine: Codable, Identifiable, Hashable, Sendable {
         case nextRunAt = "next_run_at"
         case lastRunStatus = "last_run_status"
         case blocked
-    }
-
-    init(
-        id: String,
-        name: String,
-        prompt: String? = nil,
-        status: String = "active",
-        schedule: Schedule? = nil,
-        trigger: Trigger? = nil,
-        whenMissed: String? = nil,
-        thread: String? = nil,
-        nextRunAt: String? = nil,
-        lastRunStatus: RunStatus? = nil,
-        blocked: String? = nil
-    ) {
-        self.id = id
-        self.name = name
-        self.prompt = prompt
-        self.status = status
-        self.schedule = schedule
-        self.trigger = trigger?.kind.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true ? nil : trigger
-        self.whenMissed = whenMissed
-        self.thread = thread
-        self.nextRunAt = nextRunAt
-        self.lastRunStatus = lastRunStatus
-        self.blocked = blocked
-    }
-
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        id = try container.decode(String.self, forKey: .id)
-        name = try container.decodeIfPresent(String.self, forKey: .name) ?? "Routine"
-        prompt = try container.decodeIfPresent(String.self, forKey: .prompt)
-        status = try container.decodeIfPresent(String.self, forKey: .status) ?? "active"
-        schedule = try? container.decodeIfPresent(Schedule.self, forKey: .schedule)
-        let decodedTrigger = try? container.decodeIfPresent(Trigger.self, forKey: .trigger)
-        trigger = decodedTrigger?.kind.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? decodedTrigger : nil
-        whenMissed = try container.decodeIfPresent(String.self, forKey: .whenMissed)
-        thread = try container.decodeIfPresent(String.self, forKey: .thread)
-        nextRunAt = try container.decodeIfPresent(String.self, forKey: .nextRunAt)
-        lastRunStatus = try? container.decodeIfPresent(RunStatus.self, forKey: .lastRunStatus)
-        blocked = try container.decodeIfPresent(String.self, forKey: .blocked)
     }
 
     var isPaused: Bool {
@@ -156,7 +128,7 @@ nonisolated struct BotRoutine: Codable, Identifiable, Hashable, Sendable {
     /// When it runs: on what triggers it, or on its schedule; empty when the
     /// schedule is too irregular to say briefly.
     var timing: String {
-        if let trigger, !trigger.kind.isEmpty {
+        if let trigger = trigger?.normalized {
             if isWebhook {
                 return "Webhook"
             }
@@ -186,7 +158,7 @@ nonisolated struct BotRoutine: Codable, Identifiable, Hashable, Sendable {
     }
 
     var cadence: RoutineCadence {
-        if let trigger, !trigger.kind.isEmpty {
+        if trigger?.normalized != nil {
             return .onArrival
         }
         let fields = (schedule?.expr ?? "").split(separator: " ", omittingEmptySubsequences: true).map(String.init)
@@ -366,24 +338,30 @@ nonisolated struct RoutineRun: Codable, Identifiable, Hashable, Sendable {
         case error
     }
 
-    init(
-        id: String,
-        threadID: String? = nil,
-        scheduledFor: String? = nil,
-        startedAt: String? = nil,
-        finishedAt: String? = nil,
-        status: RunStatus,
-        error: String? = nil
-    ) {
-        self.id = id
-        self.threadID = threadID
-        self.scheduledFor = scheduledFor
-        self.startedAt = startedAt
-        self.finishedAt = finishedAt
-        self.status = status
-        self.error = error
+    /// When it ran: finished, else started, else scheduled.
+    var date: Date? {
+        [finishedAt, startedAt, scheduledFor].lazy.compactMap(ISODate.time).first
     }
+}
 
+nonisolated extension BotRoutine {
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        name = try container.decodeIfPresent(String.self, forKey: .name) ?? "Routine"
+        prompt = try container.decodeIfPresent(String.self, forKey: .prompt)
+        status = try container.decodeIfPresent(String.self, forKey: .status) ?? "active"
+        schedule = (try? container.decodeIfPresent(Schedule.self, forKey: .schedule)) ?? nil
+        trigger = Trigger.decodeOptional(from: container, forKey: .trigger)
+        whenMissed = try container.decodeIfPresent(String.self, forKey: .whenMissed)
+        thread = try container.decodeIfPresent(String.self, forKey: .thread)
+        nextRunAt = try container.decodeIfPresent(String.self, forKey: .nextRunAt)
+        lastRunStatus = (try? container.decodeIfPresent(RunStatus.self, forKey: .lastRunStatus)) ?? nil
+        blocked = try container.decodeIfPresent(String.self, forKey: .blocked)
+    }
+}
+
+nonisolated extension RoutineRun {
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(String.self, forKey: .id)
@@ -391,13 +369,8 @@ nonisolated struct RoutineRun: Codable, Identifiable, Hashable, Sendable {
         scheduledFor = try container.decodeIfPresent(String.self, forKey: .scheduledFor)
         startedAt = try container.decodeIfPresent(String.self, forKey: .startedAt)
         finishedAt = try container.decodeIfPresent(String.self, forKey: .finishedAt)
-        status = (try? container.decodeIfPresent(RunStatus.self, forKey: .status)) ?? .other
+        status = ((try? container.decodeIfPresent(RunStatus.self, forKey: .status)) ?? nil) ?? .other
         error = try container.decodeIfPresent(String.self, forKey: .error)
-    }
-
-    /// When it ran: finished, else started, else scheduled.
-    var date: Date? {
-        [finishedAt, startedAt, scheduledFor].lazy.compactMap(ISODate.time).first
     }
 }
 

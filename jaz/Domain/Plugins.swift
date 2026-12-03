@@ -34,16 +34,14 @@ struct Plugin: Decodable, Hashable, Identifiable, Sendable {
 }
 
 struct InstalledPlugins: Decodable, Sendable {
-    var plugins: [Plugin]
+    var plugins: [Plugin] = []
 
     enum CodingKeys: String, CodingKey {
         case plugins
     }
+}
 
-    init(plugins: [Plugin] = []) {
-        self.plugins = plugins
-    }
-
+extension InstalledPlugins {
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         plugins = try container.decodeIfPresent([Plugin].self, forKey: .plugins) ?? []
@@ -71,4 +69,15 @@ struct OpenPluginViewRequest: Encodable, Sendable {
     var file: String
     var name: String
     var title: String
+}
+
+extension PluginView {
+    /// Query items shared by Local `/v1/sessions/{id}/plugin-views/state` and
+    /// Cloud `/v1/threads/{id}/plugin-views/state`.
+    nonisolated var stateQueryItems: [URLQueryItem] {
+        [
+            URLQueryItem(name: "reference", value: reference ?? ""),
+            URLQueryItem(name: "file", value: file),
+        ]
+    }
 }

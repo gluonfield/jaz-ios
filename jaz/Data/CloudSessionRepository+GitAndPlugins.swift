@@ -98,13 +98,7 @@ extension CloudSessionRepository {
     }
 
     private static func pluginViewStatePath(sessionID: String, view: PluginView) -> String {
-        queryPath(
-            threadPath(sessionID, "plugin-views", "state"),
-            queryItems: [
-                URLQueryItem(name: "reference", value: view.reference ?? ""),
-                URLQueryItem(name: "file", value: view.file),
-            ]
-        )
+        queryPath(threadPath(sessionID, "plugin-views", "state"), queryItems: view.stateQueryItems)
     }
 
     // MARK: - Cloud Git Reads, Push & Pull Request

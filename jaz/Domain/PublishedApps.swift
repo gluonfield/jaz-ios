@@ -86,43 +86,9 @@ nonisolated struct PublishedApp: Decodable, Identifiable, Hashable, Sendable {
         case createdAt = "created_at"
         case updatedAt = "updated_at"
     }
+}
 
-    init(
-        id: String,
-        title: String,
-        description: String? = nil,
-        kind: String? = nil,
-        loopID: String? = nil,
-        currentVersion: Int? = nil,
-        visibility: String? = nil,
-        ownerDisplayName: String? = nil,
-        isOwner: Bool? = nil,
-        canEdit: Bool? = nil,
-        capabilities: [String]? = nil,
-        allowedTools: [String]? = nil,
-        sourceThreadID: String? = nil,
-        status: String? = nil,
-        createdAt: String? = nil,
-        updatedAt: String? = nil
-    ) {
-        self.id = id
-        self.title = title
-        self.description = description
-        self.kind = kind
-        self.loopID = loopID
-        self.currentVersion = currentVersion
-        self.visibility = visibility
-        self.ownerDisplayName = ownerDisplayName
-        self.isOwner = isOwner
-        self.canEdit = canEdit
-        self.capabilities = capabilities
-        self.allowedTools = allowedTools
-        self.sourceThreadID = sourceThreadID
-        self.status = status
-        self.createdAt = createdAt
-        self.updatedAt = updatedAt
-    }
-
+nonisolated extension PublishedApp {
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(String.self, forKey: .id)

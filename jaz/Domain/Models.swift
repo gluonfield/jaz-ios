@@ -37,6 +37,21 @@ struct RuntimeRef: Codable, Hashable, Sendable {
         cwd = try container.decodeIfPresent(String.self, forKey: .cwd)
         projectPath = try container.decodeIfPresent(String.self, forKey: .projectPath)
     }
+
+    /// Decodes a `RuntimeRef` from either a JSON object (`jaz-cloud` `json.RawMessage`)
+    /// or a legacy JSON-encoded string, returning `nil` when absent or null.
+    nonisolated static func decodePolymorphic<K: CodingKey>(
+        from container: KeyedDecodingContainer<K>,
+        forKey key: K
+    ) -> RuntimeRef? {
+        if let object = (try? container.decodeIfPresent(RuntimeRef.self, forKey: key)) ?? nil {
+            return object
+        }
+        guard let raw = ((try? container.decodeIfPresent(String.self, forKey: key)) ?? nil)?.trimmed.nilIfEmpty,
+              let data = raw.data(using: .utf8)
+        else { return nil }
+        return try? JSONDecoder().decode(RuntimeRef.self, from: data)
+    }
 }
 
 struct Usage: Codable, Hashable, Sendable {
@@ -632,9 +647,9 @@ struct RepoAttachment: Codable, Hashable, Sendable {
 
 struct RepoChanges: Codable, Hashable, Sendable {
     var base: String?
-    var files: [RepoFileChange]
-    var totalAdded: Int
-    var totalDeleted: Int
+    var files: [RepoFileChange] = []
+    var totalAdded: Int = 0
+    var totalDeleted: Int = 0
     var baseKind: String? = nil
 
     enum CodingKeys: String, CodingKey {
@@ -644,21 +659,9 @@ struct RepoChanges: Codable, Hashable, Sendable {
         case totalDeleted = "total_deleted"
         case baseKind = "base_kind"
     }
+}
 
-    init(
-        base: String? = nil,
-        files: [RepoFileChange] = [],
-        totalAdded: Int = 0,
-        totalDeleted: Int = 0,
-        baseKind: String? = nil
-    ) {
-        self.base = base
-        self.files = files
-        self.totalAdded = totalAdded
-        self.totalDeleted = totalDeleted
-        self.baseKind = baseKind
-    }
-
+extension RepoChanges {
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         base = try container.decodeIfPresent(String.self, forKey: .base)
@@ -675,21 +678,9 @@ struct RepoFilePatch: Codable, Hashable, Sendable {
     var binary: Bool?
     var truncated: Bool?
     var available: Bool? = nil
+}
 
-    init(
-        path: String,
-        patch: String,
-        binary: Bool? = nil,
-        truncated: Bool? = nil,
-        available: Bool? = nil
-    ) {
-        self.path = path
-        self.patch = patch
-        self.binary = binary
-        self.truncated = truncated
-        self.available = available
-    }
-
+extension RepoFilePatch {
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         path = try container.decodeIfPresent(String.self, forKey: .path) ?? ""
@@ -733,17 +724,13 @@ struct WorkspaceFileIndex: Codable, Hashable, Sendable {
 
 struct SkillInfo: Codable, Identifiable, Hashable, Sendable {
     var name: String
-    var description: String
-    var path: String
+    var description: String = ""
+    var path: String = ""
 
     var id: String { path.isEmpty ? name : path }
+}
 
-    init(name: String, description: String = "", path: String = "") {
-        self.name = name
-        self.description = description
-        self.path = path
-    }
-
+extension SkillInfo {
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         name = try container.decode(String.self, forKey: .name)
