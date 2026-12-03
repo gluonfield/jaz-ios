@@ -6,6 +6,9 @@ nonisolated struct CloudModelCatalogIndex: Sendable {
     var profileByModel: [String: String] = [:]
     var profileIDs: Set<String> = []
     var profileByAgent: [String: String] = [:]
+    var profileByProvider: [String: String] = [:]
+    var defaultModelByProfile: [String: String] = [:]
+    var agentByProfile: [String: String] = [:]
 
     func resolveProfileID(agent: String?, modelProvider: String?, model: String?) -> String? {
         let requestedAgent = agent?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -13,20 +16,38 @@ nonisolated struct CloudModelCatalogIndex: Sendable {
             return requestedAgent
         }
         let requestedProvider = modelProvider?.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let requestedProvider, !requestedProvider.isEmpty {
+        if let requestedProvider, !requestedProvider.isEmpty, profileIDs.contains(requestedProvider) {
             return requestedProvider
+        }
+        if let requestedAgent, !requestedAgent.isEmpty {
+            let lowered = requestedAgent.lowercased()
+            if let mapped = profileByAgent[lowered] {
+                return mapped
+            }
+            let canonical = AgentCatalog.infer(hints: [requestedAgent])
+            if let mapped = profileByAgent[canonical] {
+                return mapped
+            }
+            if let mapped = profileByProvider[lowered] {
+                return mapped
+            }
         }
         let resolvedModel = model?.trimmingCharacters(in: .whitespacesAndNewlines)
         if let resolvedModel, !resolvedModel.isEmpty, let mapped = profileByModel[resolvedModel] {
             return mapped
         }
-        if let requestedAgent, !requestedAgent.isEmpty {
-            let canonical = AgentCatalog.infer(hints: [requestedAgent])
-            if let mapped = profileByAgent[canonical] {
-                return mapped
-            }
+        if let requestedProvider, !requestedProvider.isEmpty {
+            return profileByProvider[requestedProvider.lowercased()] ?? requestedProvider
         }
         return nil
+    }
+
+    func defaultModel(forProfileID profileID: String) -> String? {
+        defaultModelByProfile[profileID]?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+    }
+
+    func canonicalAgent(forProfileID profileID: String) -> String? {
+        agentByProfile[profileID]?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
     }
 }
 
@@ -64,7 +85,7 @@ extension CloudEventMapper {
             title: title.isEmpty ? nil : title,
             parentID: thread.parentThreadID,
             status: normalizedStatus,
-            error: nil,
+            error: thread.error?.trimmed.nilIfEmpty,
             archived: thread.effectiveArchived,
             pinned: thread.effectivePinned,
             unread: thread.effectiveUnread,
@@ -111,6 +132,15 @@ extension CloudEventMapper {
                 provider: profile.provider,
                 model: profile.defaultModel
             )
+            let canonicalAgent = profile.agent?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? logoAgent
+            let providerKey = profile.provider.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            index.agentByProfile[profileID] = canonicalAgent
+            if !providerKey.isEmpty, index.profileByProvider[providerKey] == nil {
+                index.profileByProvider[providerKey] = profileID
+            }
+            if index.profileByAgent[canonicalAgent.lowercased()] == nil {
+                index.profileByAgent[canonicalAgent.lowercased()] = profileID
+            }
             if index.profileByAgent[logoAgent] == nil {
                 index.profileByAgent[logoAgent] = profileID
             }
@@ -180,6 +210,9 @@ extension CloudEventMapper {
             }
 
             let resolvedDefaultModel = profileDefaultModel ?? entries.first?.value
+            if let resolvedDefaultModel {
+                index.defaultModelByProfile[profileID] = resolvedDefaultModel
+            }
             let resolvedDefaultEffort = profileDefaultEffort
                 ?? entries.first(where: { $0.value == resolvedDefaultModel })?.reasoning.defaultEffort?.trimmed.nilIfEmpty
                 ?? (hadExplicitReasoning ? nil : "high")
@@ -219,6 +252,20 @@ extension CloudEventMapper {
     static func normalizeMessagesPayload(_ payload: SessionMessagesPayload) -> SessionMessagesPayload {
         var normalized = payload
         normalized.session.status = normalizeThreadStatus(payload.session.status)
+        let trailingEventError = (payload.events ?? [])
+            .last { $0.acp?.error?.trimmed.isEmpty == false }?
+            .acp?.error?.trimmed.nilIfEmpty
+        if normalized.session.status == "error" {
+            let resolvedError = normalized.session.error?.trimmed.nilIfEmpty
+                ?? normalized.acpError?.trimmed.nilIfEmpty
+                ?? trailingEventError
+            normalized.session.error = resolvedError
+            if normalized.acpError?.trimmed.nilIfEmpty == nil {
+                normalized.acpError = resolvedError
+            }
+        } else {
+            normalized.session.error = nil
+        }
 
         guard payload.session.sourceType == "bot" else {
             return normalized

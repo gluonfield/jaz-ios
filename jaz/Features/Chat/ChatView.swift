@@ -696,7 +696,9 @@ struct ChatView: View {
         let livenessUpdatedAtDate = detail.sessionUpdated?.date ?? ISODate.parse(detail.session.updatedAt)
         let livenessLastActivityDate = ChatRunPolicy.lastActivity(sessionID: sessionID, detail: detail, streams: streams)?.date
         let storedError = detail.session.status == "error"
-            ? detail.session.error?.trimmed.nilIfEmpty ?? "Unknown error."
+            ? detail.session.error?.trimmed.nilIfEmpty
+                ?? detail.acpError?.trimmed.nilIfEmpty
+                ?? "Unknown error."
             : nil
         // Desktop's visible error: the thread's own, else a failed reply's,
         // which a separately drawn live turn shows itself. A message the

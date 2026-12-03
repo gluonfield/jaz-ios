@@ -756,7 +756,11 @@ final class SessionStore {
 
     private func updateDetailSession(_ session: JazSession) {
         guard var detail = details[session.id] else { return }
-        detail.session = session
+        var updated = session
+        if updated.status == "error", updated.error?.trimmed.nilIfEmpty == nil {
+            updated.error = detail.session.error?.trimmed.nilIfEmpty ?? detail.acpError?.trimmed.nilIfEmpty
+        }
+        detail.session = updated
         setDetail(detail, for: session.id, coalesced: true)
     }
 

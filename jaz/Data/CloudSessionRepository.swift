@@ -183,20 +183,25 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
             }
             guard request.creationID?.nilIfEmpty != nil else { throw APIError.invalidResponse }
         }
-        let resolvedModel = request.model?.trimmed.nilIfEmpty
-        let profileID = state.withLock {
-            $0.modelCatalog.resolveProfileID(
+        let requestedModel = request.model?.trimmed.nilIfEmpty
+        let resolved = state.withLock { state -> (profileID: String?, agent: String?, model: String?) in
+            let profileID = state.modelCatalog.resolveProfileID(
                 agent: request.agent,
                 modelProvider: request.modelProvider,
-                model: resolvedModel
+                model: requestedModel
             )
+            let model = requestedModel ?? profileID.flatMap { state.modelCatalog.defaultModel(forProfileID: $0) }
+            let agent = profileID.flatMap { state.modelCatalog.canonicalAgent(forProfileID: $0) }
+                ?? (profileID == nil ? request.agent?.trimmed.nilIfEmpty : nil)
+            return (profileID, agent, model)
         }
         let spaceID = request.spaceID?.trimmed.nilIfEmpty
         let body = CloudCreateThreadRequest(
             title: request.title,
             spaceID: spaceID,
-            modelProfileID: profileID,
-            model: resolvedModel,
+            agent: resolved.agent,
+            modelProfileID: resolved.profileID,
+            model: resolved.model,
             reasoningEffort: request.reasoningEffort?.trimmed.nilIfEmpty,
             environmentID: request.environmentID?.trimmed.nilIfEmpty,
             gitRepos: request.gitRepos?.isEmpty == false ? request.gitRepos : nil,

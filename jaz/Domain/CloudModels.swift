@@ -36,6 +36,7 @@ nonisolated struct CloudThread: Decodable, Equatable, Sendable {
     var sourceID: String?
     var title: String
     var status: String
+    var error: String?
     var turnEpoch: Int?
     var openingTurnID: String?
     var lastSeq: Int?
@@ -65,6 +66,7 @@ nonisolated struct CloudThread: Decodable, Equatable, Sendable {
         case sourceID = "source_id"
         case title
         case status
+        case error
         case turnEpoch = "turn_epoch"
         case openingTurnID = "opening_turn_id"
         case lastSeq = "last_seq"
@@ -97,6 +99,7 @@ nonisolated struct CloudThread: Decodable, Equatable, Sendable {
         sourceID = try container.decodeIfPresent(String.self, forKey: .sourceID)
         title = try container.decodeIfPresent(String.self, forKey: .title) ?? ""
         status = try container.decodeIfPresent(String.self, forKey: .status) ?? "idle"
+        error = try container.decodeIfPresent(String.self, forKey: .error)?.trimmed.nilIfEmpty
         turnEpoch = try container.decodeIfPresent(Int.self, forKey: .turnEpoch)
         openingTurnID = try container.decodeIfPresent(String.self, forKey: .openingTurnID)
         lastSeq = try container.decodeIfPresent(Int.self, forKey: .lastSeq)
@@ -175,6 +178,7 @@ nonisolated struct CloudThreadDetailResponse: Decodable, Sendable {
 nonisolated struct CloudCreateThreadRequest: Encodable, Sendable {
     var title: String?
     var spaceID: String?
+    var agent: String? = nil
     var modelProfileID: String?
     var model: String?
     var reasoningEffort: String?
@@ -193,6 +197,7 @@ nonisolated struct CloudCreateThreadRequest: Encodable, Sendable {
         case idempotencyKey = "idempotency_key"
         case clientMessageID = "client_message_id"
         case spaceID = "space_id"
+        case agent
         case modelProfileID = "model_profile_id"
         case model
         case reasoningEffort = "reasoning_effort"

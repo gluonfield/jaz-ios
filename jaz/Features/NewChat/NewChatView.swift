@@ -694,7 +694,7 @@ struct NewChatView: View {
             deviceGrantID: connection.isCloud ? configuration.executionTarget.deviceGrantID : nil,
             personalSourcesEnabled: personalSources,
             worktree: usesLegacyFolderPicker && configuration.canUseWorktree && configuration.worktreeRequested,
-            model: configuration.selectedModel,
+            model: connection.isCloud ? configuration.effectiveModel : configuration.selectedModel,
             reasoningEffort: configuration.reasoningEffortToSend,
             prompt: prompt,
             mentionTokens: mentionTokens,
