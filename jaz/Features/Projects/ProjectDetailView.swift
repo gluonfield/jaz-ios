@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Native SwiftUI Project detail screen shared by Local and Cloud.
 /// Presents Overview (with Live Status Canvas, nested tasks, Coordinator, routines,
-/// and artifacts), Chats, Files, Instructions, and Memory with star/archive/pause/edit
+/// and artifacts), Chats, Files, Instructions, and Memory with archive/pause/edit
 /// controls, graceful older-server fallback, and strict read-only state for Cloud viewers.
 struct ProjectDetailView: View {
     enum Tab: String, CaseIterable, Identifiable {
@@ -145,19 +145,6 @@ struct ProjectDetailView: View {
 
     @ToolbarContentBuilder
     private func projectToolbar(_ project: JazProject) -> some ToolbarContent {
-        if canManage && !project.archived {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    Task { await toggleStar(project) }
-                } label: {
-                    Image(systemName: project.starred ? "star.fill" : "star")
-                        .foregroundStyle(project.starred ? JazTheme.primary : JazTheme.ink)
-                }
-                .disabled(busyAction)
-                .accessibilityLabel(project.starred ? "Unstar project" : "Star project")
-            }
-        }
-
         ToolbarItem(placement: .topBarTrailing) {
             Button {
                 showEditor = true
@@ -422,17 +409,6 @@ struct ProjectDetailView: View {
                             .strokeBorder(JazTheme.border, lineWidth: 1)
                     )
             }
-        }
-    }
-
-    private func toggleStar(_ project: JazProject) async {
-        busyAction = true
-        defer { busyAction = false }
-        do {
-            let updated = try await projectStore.toggleStar(id: project.id)
-            toastStore.show(updated.starred ? "Starred \(updated.name)" : "Unstarred \(updated.name)")
-        } catch {
-            toastStore.show(error.localizedDescription, style: .danger)
         }
     }
 

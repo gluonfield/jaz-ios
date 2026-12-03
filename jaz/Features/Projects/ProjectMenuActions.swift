@@ -35,17 +35,6 @@ struct ProjectContextMenuItems: View {
                     Label("Edit project", systemImage: "pencil")
                 }
 
-                if !project.archived {
-                    Button {
-                        Task { await toggleStar() }
-                    } label: {
-                        Label(
-                            project.starred ? "Unstar" : "Star",
-                            systemImage: project.starred ? "star.slash" : "star"
-                        )
-                    }
-                }
-
                 Button {
                     Task { await toggleArchived() }
                 } label: {
@@ -63,15 +52,6 @@ struct ProjectContextMenuItems: View {
                     Label("Delete project", systemImage: "trash")
                 }
             }
-        }
-    }
-
-    private func toggleStar() async {
-        do {
-            let updated = try await projectStore.toggleStar(id: project.id)
-            toastStore.show(updated.starred ? "Starred \(updated.name)" : "Unstarred \(updated.name)")
-        } catch {
-            toastStore.show(error.localizedDescription, style: .danger)
         }
     }
 

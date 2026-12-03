@@ -242,7 +242,7 @@ struct NewChatView: View {
             canonicalProjectPickerPresented = true
         } label: {
             HStack(spacing: 12) {
-                Image(systemName: projectRowIcon)
+                Image(systemName: "folder")
                     .font(.jazSystem(20))
                     .frame(width: 28, height: 28)
                 Text(projectRowLabel)
@@ -258,16 +258,6 @@ struct NewChatView: View {
         }
         .accessibilityLabel("Choose project")
         .accessibilityValue(projectRowLabel)
-    }
-
-    private var projectRowIcon: String {
-        if usesLegacyFolderPicker {
-            return "folder"
-        }
-        if let project = selectedCanonicalProject {
-            return project.starred ? "star.fill" : "folder"
-        }
-        return "folder"
     }
 
     private var showsCloudExecutionControl: Bool {

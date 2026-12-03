@@ -53,7 +53,6 @@ struct ProjectPickerSheet: View {
                         ProjectPickerRow(
                             title: noneTitle,
                             subtitle: "",
-                            starred: false,
                             readOnly: false,
                             selected: currentSelectionID == nil
                         )
@@ -69,7 +68,6 @@ struct ProjectPickerSheet: View {
                             ProjectPickerRow(
                                 title: project.name,
                                 subtitle: rowSubtitle(for: project),
-                                starred: project.starred,
                                 readOnly: disabled,
                                 selected: currentSelectionID == project.id
                             )
@@ -167,7 +165,6 @@ struct ProjectPickerSheet: View {
 private struct ProjectPickerRow: View {
     var title: String
     var subtitle: String
-    var starred: Bool
     var readOnly: Bool
     var selected: Bool
 
@@ -177,19 +174,11 @@ private struct ProjectPickerRow: View {
     var body: some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    if starred {
-                        Image(systemName: "star.fill")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(JazTheme.primary)
-                            .accessibilityHidden(true)
-                    }
-                    Text(title)
-                        .font(.system(size: titleSize, weight: .medium))
-                        .foregroundStyle(JazTheme.ink)
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+                Text(title)
+                    .font(.system(size: titleSize, weight: .medium))
+                    .foregroundStyle(JazTheme.ink)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
                 if !subtitle.isEmpty {
                     HStack(spacing: 5) {
                         if readOnly {

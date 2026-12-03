@@ -94,10 +94,9 @@ final class UnifiedProjectsParityTests: XCTestCase {
             case ("PATCH", "/v1/spaces/prj_launch"):
                 let body = try XCTUnwrap(JSONSerialization.jsonObject(with: try request.bodyData()) as? [String: Any])
                 recordedPatches.append(body)
-                let starred = (body["starred"] as? Bool) ?? true
                 let archived = (body["archived"] as? Bool) ?? false
                 return (200, "application/json", #"""
-                {"id":"prj_launch","name":"Launch","description":"Q4 launch plan","starred":\#(starred),"archived":\#(archived),"default_model":"openai/gpt-6.1-sol","role":"admin","can_edit":true,"visibility":"private"}
+                {"id":"prj_launch","name":"Launch","description":"Q4 launch plan","starred":true,"archived":\#(archived),"default_model":"openai/gpt-6.1-sol","role":"admin","can_edit":true,"visibility":"private"}
                 """#)
             case ("DELETE", "/v1/spaces/prj_launch"):
                 return (200, "application/json", #"{"deleted":true,"id":"prj_launch"}"#)
@@ -187,7 +186,7 @@ final class UnifiedProjectsParityTests: XCTestCase {
         XCTAssertEqual(services.projects.projects.map(\.id), ["prj_alpha", "prj_beta"], "Starred projects sort first")
         XCTAssertEqual(services.projects.archivedProjects.map(\.id), ["prj_old"])
 
-        // Create, star, archive, unarchive.
+        // Create, archive, unarchive.
         let created = try await services.projects.createProject(ProjectCreateRequest(
             name: "Launch",
             description: "Q4 launch plan",
@@ -196,9 +195,6 @@ final class UnifiedProjectsParityTests: XCTestCase {
         ))
         XCTAssertEqual(created.id, "prj_launch")
 
-        let starred = try await services.projects.toggleStar(id: "prj_launch")
-        XCTAssertTrue(starred.starred)
-
         let archived = try await services.projects.setArchived(id: "prj_launch", archived: true)
         XCTAssertTrue(archived.archived)
         XCTAssertFalse(services.projects.projects.contains(where: { $0.id == "prj_launch" }))
@@ -206,7 +202,7 @@ final class UnifiedProjectsParityTests: XCTestCase {
 
         let unarchived = try await services.projects.setArchived(id: "prj_launch", archived: false)
         XCTAssertFalse(unarchived.archived)
-        XCTAssertEqual(recordedPatches.count, 3)
+        XCTAssertEqual(recordedPatches.count, 2)
 
         // Load detail with members.
         let detail = await services.projects.loadProject(id: "prj_launch")

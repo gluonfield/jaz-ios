@@ -279,7 +279,7 @@ final class ProjectStore {
         }
     }
 
-    // MARK: - Create, Update, Star, Archive, Delete
+    // MARK: - Create, Update, Archive, Delete
 
     @discardableResult
     func createProject(_ request: ProjectCreateRequest) async throws -> JazProject {
@@ -318,12 +318,6 @@ final class ProjectStore {
         mutationEpoch += 1
         applyProjectRecord(updated)
         return updated
-    }
-
-    @discardableResult
-    func toggleStar(id: String) async throws -> JazProject {
-        let next = !(project(for: id)?.starred ?? false)
-        return try await updateProject(id: id, patch: ProjectPatchRequest(starred: next))
     }
 
     @discardableResult

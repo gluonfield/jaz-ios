@@ -16,7 +16,6 @@ struct ProjectEditorSheet: View {
 
     @State private var name = ""
     @State private var description = ""
-    @State private var starred = false
     @State private var archived = false
     @State private var paused = false
     @State private var coordinatorBotID = ""
@@ -159,7 +158,6 @@ struct ProjectEditorSheet: View {
 
                 if resolvedProject != nil && canEdit {
                     Section("Organization") {
-                        Toggle("Starred", isOn: $starred)
                         Toggle("Paused", isOn: $paused)
                         Toggle("Archived", isOn: $archived)
                     }
@@ -457,7 +455,6 @@ struct ProjectEditorSheet: View {
         }
         name = record.name
         description = record.description
-        starred = record.starred
         archived = record.archived
         paused = record.paused
         coordinatorBotID = record.coordinatorBotID ?? ""
@@ -477,9 +474,6 @@ struct ProjectEditorSheet: View {
         }
         if description == (baseline?.description ?? "") {
             description = fresh.description
-        }
-        if starred == (baseline?.starred ?? false) {
-            starred = fresh.starred
         }
         if archived == (baseline?.archived ?? false) {
             archived = fresh.archived
@@ -535,7 +529,6 @@ struct ProjectEditorSheet: View {
                 let patch = ProjectPatchRequest(
                     name: trimmedName,
                     description: description.trimmed,
-                    starred: starred,
                     archived: archived,
                     paused: paused,
                     coordinatorBotID: coordinatorBotID.trimmed,

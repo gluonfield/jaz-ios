@@ -300,7 +300,7 @@ nonisolated struct JazProject: Codable, Identifiable, Hashable, Sendable {
         effectiveRole == .viewer
     }
 
-    /// Project admins can edit settings, star, archive, delete, and edit instructions.
+    /// Project admins can edit settings, archive, delete, and edit instructions.
     var canManage: Bool {
         !isLegacyFolder && !isViewer && (effectiveRole == .admin || canEdit == true)
     }
@@ -376,7 +376,6 @@ nonisolated struct ProjectListResult: Equatable, Sendable {
 nonisolated struct ProjectCreateRequest: Encodable, Sendable {
     var name: String
     var description: String?
-    var starred: Bool?
     var archived: Bool?
     var paused: Bool?
     var coordinatorBotID: String?
@@ -391,7 +390,6 @@ nonisolated struct ProjectCreateRequest: Encodable, Sendable {
     enum CodingKeys: String, CodingKey {
         case name
         case description
-        case starred
         case archived
         case paused
         case coordinatorBotID = "coordinator_bot_id"
@@ -408,7 +406,6 @@ nonisolated struct ProjectCreateRequest: Encodable, Sendable {
 nonisolated struct ProjectPatchRequest: Encodable, Sendable {
     var name: String?
     var description: String?
-    var starred: Bool?
     var archived: Bool?
     var paused: Bool?
     var coordinatorBotID: String?
@@ -423,7 +420,6 @@ nonisolated struct ProjectPatchRequest: Encodable, Sendable {
     enum CodingKeys: String, CodingKey {
         case name
         case description
-        case starred
         case archived
         case paused
         case coordinatorBotID = "coordinator_bot_id"

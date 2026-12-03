@@ -548,12 +548,6 @@ private struct ThreadSectionView: View {
 
                 Button(action: onOpenProject) {
                     HStack(spacing: 6) {
-                        if project?.starred == true {
-                            Image(systemName: "star.fill")
-                                .font(.jazSystem(11, weight: .semibold))
-                                .foregroundStyle(JazTheme.primary)
-                                .accessibilityHidden(true)
-                        }
                         Text(title)
                             .font(.jazSystem(15, weight: .semibold))
                             .foregroundStyle(JazTheme.ink)

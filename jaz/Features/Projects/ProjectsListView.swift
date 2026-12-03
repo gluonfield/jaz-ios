@@ -158,18 +158,10 @@ struct ProjectsListView: View {
         let chatCount = sessionStore.sessions.filter { $0.spaceID == project.id && $0.archived != true }.count
         return HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    if project.starred {
-                        Image(systemName: "star.fill")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(JazTheme.primary)
-                            .accessibilityLabel("Starred")
-                    }
-                    Text(project.name)
-                        .font(JazFont.ui(16, weight: .medium))
-                        .foregroundStyle(JazTheme.ink)
-                        .lineLimit(1)
-                }
+                Text(project.name)
+                    .font(JazFont.ui(16, weight: .medium))
+                    .foregroundStyle(JazTheme.ink)
+                    .lineLimit(1)
                 if !project.description.trimmed.isEmpty {
                     Text(project.description.trimmed)
                         .font(JazFont.ui(13))
