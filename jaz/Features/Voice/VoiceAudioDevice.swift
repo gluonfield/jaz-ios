@@ -118,13 +118,18 @@ nonisolated final class VoiceAudioDevice: NSObject, RTCAudioDevice, @unchecked S
         io.readyChimeCursor.store(0, ordering: .releasing)
     }
 
-    /// Ducks local playout briefly on caller barge-in and starts tracking
-    /// residual playback overlap telemetry.
-    func noteBargeInStarted(duckDurationMS: Int64 = 150) {
+    /// Smoothly fades out local playout on caller barge-in while residual RTP
+    /// tail drains, and tracks hardware playback overlap telemetry.
+    func noteBargeInStarted(duckDurationMS: Int64 = 450) {
         let now = Self.monotonicUptimeMS()
         io.bargeInStartMS.store(now, ordering: .releasing)
         io.bargeInLastAudioMS.store(0, ordering: .releasing)
         io.duckPlayoutUntilMS.store(now + duckDurationMS, ordering: .releasing)
+    }
+
+    /// Releases barge-in playout ducking so the assistant's new response fades in smoothly.
+    func clearBargeInDuck() {
+        io.duckPlayoutUntilMS.store(0, ordering: .releasing)
     }
 
     func consumeBargeInOverlapMS() -> Double? {
@@ -320,6 +325,7 @@ nonisolated final class VoiceAudioDevice: NSObject, RTCAudioDevice, @unchecked S
         io.playing.store(false, ordering: .relaxed)
         io.recording.store(false, ordering: .relaxed)
         io.interrupted.store(false, ordering: .relaxed)
+        io.duckPlayoutUntilMS.store(0, ordering: .relaxed)
         io.readyChimeCursor.store(-1, ordering: .relaxed)
         existing.unit.stop()
         deactivate(AVAudioSession.sharedInstance())

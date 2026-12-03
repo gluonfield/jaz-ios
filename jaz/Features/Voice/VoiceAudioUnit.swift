@@ -139,6 +139,59 @@ nonisolated enum VoiceReadyChime {
     }
 }
 
+/// Sample-accurate linear gain ramp for click-free barge-in fade-out / fade-in
+/// on the Core Audio render thread (no locks or allocations).
+nonisolated struct VoicePlayoutEnvelope {
+    private(set) var gain: Float = 1.0
+    private let rampStep: Float
+
+    init(sampleRate: Double, rampSeconds: Double = 0.018) {
+        let frames = max(1.0, sampleRate * rampSeconds)
+        self.rampStep = Float(1.0 / frames)
+    }
+
+    mutating func process(_ buffer: AudioBuffer, ducked: Bool) -> Bool {
+        let target: Float = ducked ? 0.0 : 1.0
+        guard let raw = buffer.mData, buffer.mDataByteSize >= 2 else {
+            gain = target
+            return ducked
+        }
+        if gain == 1.0 && target == 1.0 {
+            return false
+        }
+        if gain == 0.0 && target == 0.0 {
+            memset(raw, 0, Int(buffer.mDataByteSize))
+            return true
+        }
+        let count = Int(buffer.mDataByteSize) / 2
+        let samples = raw.assumingMemoryBound(to: Int16.self)
+        var current = gain
+        var allZero = true
+        let step = target < current ? -rampStep : rampStep
+        for index in 0..<count {
+            if current != target {
+                current += step
+                if (step < 0 && current <= target) || (step > 0 && current >= target) {
+                    current = target
+                }
+            }
+            if current <= 0.0 {
+                samples[index] = 0
+            } else if current < 1.0 {
+                let scaled = Int32((Float(samples[index]) * current).rounded())
+                samples[index] = Int16(clamping: scaled)
+                if samples[index] != 0 {
+                    allZero = false
+                }
+            } else if samples[index] != 0 {
+                allZero = false
+            }
+        }
+        gain = current
+        return allZero
+    }
+}
+
 nonisolated final class VoiceAudioIOState: Sendable {
     let playing = Atomic(false)
     let recording = Atomic(false)
@@ -193,6 +246,7 @@ nonisolated final class VoiceAudioUnit {
     private let bound = Atomic(false)
     private var initialized = false
     private var readyChimeSamples: [Int16] = []
+    private var playoutEnvelope = VoicePlayoutEnvelope(sampleRate: 48_000)
     // Published once before `bound` flips true with release ordering.
     private var deliver: RTCAudioDeviceDeliverRecordedDataBlock?
     private var playout: RTCAudioDeviceGetPlayoutDataBlock?
@@ -224,6 +278,7 @@ nonisolated final class VoiceAudioUnit {
 
     func start(sampleRate: Double, using startUnit: VoiceAudioDevice.StartUnit) throws {
         readyChimeSamples = VoiceReadyChime.synthesize(sampleRate: sampleRate)
+        playoutEnvelope = VoicePlayoutEnvelope(sampleRate: sampleRate)
         try configure(sampleRate: sampleRate)
         try check(AudioUnitInitialize(unit), .setup("AudioUnitInitialize"))
         initialized = true
@@ -299,8 +354,8 @@ nonisolated final class VoiceAudioUnit {
                 io.bargeInLastAudioMS.store(nowMS, ordering: .releasing)
             }
             let duckUntil = io.duckPlayoutUntilMS.load(ordering: .acquiring)
-            if duckUntil > 0, nowMS < duckUntil {
-                Self.zeroBuffer(data.pointee.mBuffers)
+            let isDucked = duckUntil > 0 && nowMS < duckUntil
+            if playoutEnvelope.process(data.pointee.mBuffers, ducked: isDucked) {
                 isSilence = true
             }
         } else {

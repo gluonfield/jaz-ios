@@ -30,6 +30,7 @@ final class StubVoicePeerTransport: LiveVoicePeerTransport {
     private(set) var speakerMuted = false
     private(set) var readyChimeCount = 0
     private(set) var bargeInCount = 0
+    private(set) var bargeInClearCount = 0
     private(set) var closed = false
 
     var audioPreparation: (() async throws -> Void)?
@@ -97,6 +98,10 @@ final class StubVoicePeerTransport: LiveVoicePeerTransport {
 
     func noteBargeInStarted() {
         bargeInCount += 1
+    }
+
+    func clearBargeInDuck() {
+        bargeInClearCount += 1
     }
 
     func consumeBargeInOverlapMS() -> Double? {

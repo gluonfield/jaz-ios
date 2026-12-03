@@ -230,6 +230,10 @@ final class NativeWebRTCTransport: LiveVoicePeerTransport {
         audioDevice.noteBargeInStarted()
     }
 
+    func clearBargeInDuck() {
+        audioDevice.clearBargeInDuck()
+    }
+
     func consumeBargeInOverlapMS() -> Double? {
         audioDevice.consumeBargeInOverlapMS()
     }

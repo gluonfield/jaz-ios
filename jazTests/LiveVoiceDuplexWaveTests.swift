@@ -472,6 +472,131 @@ final class LiveVoiceDuplexWaveTests: XCTestCase {
         try await waitUntil { transcriptFlushed }
     }
 
+    func testPlayoutEnvelopeFadesOutAndBackInSmoothlyWithoutHardClicks() {
+        var envelope = VoicePlayoutEnvelope(sampleRate: 1_000, rampSeconds: 0.01) // 10-sample ramp
+        var pcm = [Int16](repeating: 10_000, count: 16)
+        let silentOnFadeOut = pcm.withUnsafeMutableBytes { raw -> Bool in
+            let buffer = AudioBuffer(mNumberChannels: 1, mDataByteSize: UInt32(raw.count), mData: raw.baseAddress)
+            return envelope.process(buffer, ducked: true)
+        }
+        XCTAssertFalse(silentOnFadeOut)
+        XCTAssertEqual(envelope.gain, 0.0, accuracy: 0.001)
+        // Monotonically decreasing fade-out across the 10-sample ramp, then zero.
+        XCTAssertGreaterThan(pcm[0], pcm[4])
+        XCTAssertGreaterThan(pcm[4], pcm[8])
+        XCTAssertEqual(pcm[9], 0)
+        XCTAssertEqual(pcm[15], 0)
+
+        var steadyDucked = [Int16](repeating: 10_000, count: 8)
+        let fullySilent = steadyDucked.withUnsafeMutableBytes { raw -> Bool in
+            let buffer = AudioBuffer(mNumberChannels: 1, mDataByteSize: UInt32(raw.count), mData: raw.baseAddress)
+            return envelope.process(buffer, ducked: true)
+        }
+        XCTAssertTrue(fullySilent)
+        XCTAssertTrue(steadyDucked.allSatisfy { $0 == 0 })
+
+        var fadeIn = [Int16](repeating: 10_000, count: 16)
+        let silentOnFadeIn = fadeIn.withUnsafeMutableBytes { raw -> Bool in
+            let buffer = AudioBuffer(mNumberChannels: 1, mDataByteSize: UInt32(raw.count), mData: raw.baseAddress)
+            return envelope.process(buffer, ducked: false)
+        }
+        XCTAssertFalse(silentOnFadeIn)
+        XCTAssertEqual(envelope.gain, 1.0, accuracy: 0.001)
+        XCTAssertLessThan(fadeIn[0], fadeIn[4])
+        XCTAssertLessThan(fadeIn[4], fadeIn[9])
+        XCTAssertEqual(fadeIn[15], 10_000)
+    }
+
+    func testBargeInFiresAcrossFramelessBidiAndPublicLiveEventOrderings() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [StubBackendURLProtocol.self]
+        let client = APIClient(baseURL: "https://voice.invalid", token: "fixture", session: URLSession(configuration: configuration))
+        let peer = StubVoicePeerTransport()
+        peer.autoStartOnAnswer = false
+
+        let cached = LiveVoiceSettings(
+            agent: "openai",
+            provider: "openai",
+            voice: "cove",
+            voices: ["cove"],
+            providers: [.init(id: "openai", label: "OpenAI Account", available: true)],
+            serverBotContext: true
+        )
+        var diagnosticStages: [String] = []
+        let (holdSSE, releaseSSE) = AsyncStream<Void>.makeStream()
+        defer { releaseSSE.finish() }
+
+        StubBackendURLProtocol.handler = { request in
+            switch request.url?.path {
+            case "/v1/voice/connect":
+                return (201, Data(#"{"provider":"openai","voice":"cove","sdp":"v=0\r\nanswer"}"#.utf8))
+            case "/v1/sessions/prime-barge/messages":
+                return (200, Data(#"{"session":{"id":"prime-barge","title":"Prime","source_type":"bot","status":"idle"},"messages":[],"events":[],"latest_event_seq":1}"#.utf8))
+            case "/v1/sessions/prime-barge/events":
+                for await _ in holdSSE {}
+                return (200, Data())
+            case "/v1/sessions/prime-barge/voice/diagnostics":
+                if let records = try? JSONSerialization.jsonObject(with: request.bodyData()) as? [[String: Any]] {
+                    diagnosticStages.append(contentsOf: records.compactMap { $0["stage"] as? String })
+                }
+                return (204, Data())
+            default:
+                return (204, Data())
+            }
+        }
+
+        let session = LiveVoiceSession(
+            client: client,
+            sessionID: "prime-barge",
+            endpoints: .local,
+            botName: "Prime",
+            cachedSettings: cached,
+            makeTransport: { peer },
+            requestRecordPermission: { true }
+        )
+        defer { session.dispose() }
+
+        session.start()
+        try await waitUntil { peer.isDataChannelOpen }
+        peer.emitDataChannelMessage(#"{"type":"session.started"}"#)
+        try await waitUntil { session.phase == .listening }
+
+        // Ordering 1 (real FramelessBidi telemetry): input_transcript.added arrives BEFORE
+        // turn.done(assistant) and turn.created(user); barge-in must fire once and not double-trigger.
+        try peer.emitEvent(["type": "turn.created", "turn": ["id": "a1", "role": "assistant"]])
+        try peer.emitEvent(["type": "output_transcript.added", "item": ["text": "Here is a long explanation"]])
+        try peer.emitEvent(["type": "input_transcript.added", "item": ["text": "Hold on", "user_bidi_turn_id": "u1"]])
+        XCTAssertEqual(peer.bargeInCount, 1)
+        // Late partial for the interrupted assistant message must not clear the duck.
+        let clearCountDuringInterrupt = peer.bargeInClearCount
+        try peer.emitEvent(["type": "output_transcript.added", "item": ["text": " that got cut off"]])
+        XCTAssertEqual(peer.bargeInClearCount, clearCountDuringInterrupt)
+
+        try peer.emitEvent(["type": "turn.done", "turn": ["id": "a1", "role": "assistant", "transcript": "Here is a long explanation"]])
+        try peer.emitEvent(["type": "turn.created", "turn": ["id": "u1", "role": "user"]])
+        XCTAssertEqual(peer.bargeInCount, 1, "turn.created(user) after an already-handled barge-in must not double-trigger")
+
+        // New assistant reply clears barge-in duck immediately so the first syllable fades in cleanly.
+        try peer.emitEvent(["type": "turn.done", "turn": ["id": "u1", "role": "user", "transcript": "Hold on"]])
+        try peer.emitEvent(["type": "turn.created", "turn": ["id": "a2", "role": "assistant"]])
+        XCTAssertGreaterThan(peer.bargeInClearCount, clearCountDuringInterrupt)
+
+        // Ordering 2 (real FramelessBidi telemetry): turn.done(assistant) arrives 10ms BEFORE turn.created(user)
+        // with no earlier user partial; barge-in must still fire inside the post-turn handoff window.
+        try peer.emitEvent(["type": "turn.done", "turn": ["id": "a2", "role": "assistant", "transcript": "Sure, what next?"]])
+        try peer.emitEvent(["type": "turn.created", "turn": ["id": "u2", "role": "user"]])
+        XCTAssertEqual(peer.bargeInCount, 2)
+
+        // Ordering 3 (Public Live API): output delta -> input delta without turn.created/turn.done.
+        try peer.emitEvent(["type": "turn.done", "turn": ["id": "u2", "role": "user", "transcript": "Next"]])
+        try peer.emitEvent(["type": "session.output_transcript.delta", "delta": "Checking now", "start_ms": 1000])
+        try peer.emitEvent(["type": "session.input_transcript.delta", "delta": "Stop", "start_ms": 1200])
+        XCTAssertEqual(peer.bargeInCount, 3)
+
+        session.dispose()
+        try await waitUntil { diagnosticStages.contains("barge_in_started") }
+    }
+
     // MARK: - Wave 2: Task Stream, Unanswered Question, Recorder & Pipelining
 
     func testTaskStreamNeverPushesIdleChatContextOrToolSpamAndSuppressesInterimBotAcks() async throws {

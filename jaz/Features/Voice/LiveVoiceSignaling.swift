@@ -25,6 +25,7 @@ protocol LiveVoicePeerTransport: AnyObject {
     func setSpeakerMuted(_ muted: Bool)
     func playReadyChime()
     func noteBargeInStarted()
+    func clearBargeInDuck()
     func consumeBargeInOverlapMS() -> Double?
     /// Returns outstanding microphone cleanup when capture has yet to attach to WebRTC.
     @discardableResult func close() -> Task<Void, Never>?
