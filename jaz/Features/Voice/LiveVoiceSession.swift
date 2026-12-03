@@ -78,13 +78,7 @@ final class LiveVoiceSession {
     @ObservationIgnored private var seenTranscriptIDs: Set<String> = []
     @ObservationIgnored private var followError = ""
     @ObservationIgnored private var startedAt = ContinuousClock.now
-    private static let bargeInPostTurnWindow: Duration = .milliseconds(250)
-
-    @ObservationIgnored private var assistantSpeakingSince: ContinuousClock.Instant?
-    @ObservationIgnored private var assistantLastEndedAt: ContinuousClock.Instant?
-    @ObservationIgnored private var lastAssistantMessageID: String?
-    @ObservationIgnored private var interruptedAssistantMessageID: String?
-    @ObservationIgnored private var bargeInStartedAt: ContinuousClock.Instant?
+    @ObservationIgnored private var bargeIn = LiveVoiceBargeInTracker()
     @ObservationIgnored private var disposed = false
     @ObservationIgnored private var callGeneration = UUID()
     @ObservationIgnored private var pendingStartup: Set<StartupSignal> = []
@@ -213,11 +207,7 @@ final class LiveVoiceSession {
         working = false
         reconnecting = false
         audioInterrupted = false
-        assistantSpeakingSince = nil
-        assistantLastEndedAt = nil
-        lastAssistantMessageID = nil
-        interruptedAssistantMessageID = nil
-        bargeInStartedAt = nil
+        bargeIn.reset()
         pendingStartup = [.provider, .microphone]
         startedAt = intentStartedAt ?? .now
 
@@ -673,11 +663,14 @@ final class LiveVoiceSession {
         case let .turnStarted(role, userTurnID):
             recorder?.beginTurn(role: role, turnID: userTurnID)
             if role == "user" {
-                beginBargeInIfNeeded(userTurnID: userTurnID)
+                if bargeIn.onUserTurnStarted() {
+                    handleBargeInTriggered(userTurnID: userTurnID)
+                }
                 arbiter?.userTurnStarted(turnID: userTurnID)
                 admission?.begin(userTurnID)
             } else if role == "assistant" {
-                beginAssistantSpeech(turnID: userTurnID)
+                let result = bargeIn.onAssistantTurnStarted()
+                handleAssistantSpeechStarted(result, turnID: userTurnID)
                 arbiter?.assistantTurnStarted(turnID: userTurnID)
             }
         case let .delegation(id, text, at, turnBased, userTurnID):
@@ -703,16 +696,15 @@ final class LiveVoiceSession {
                 isFinal = false
                 turnID = nil
             }
-            if !isFinal {
-                if message.role == "user" {
-                    beginBargeInIfNeeded(userTurnID: turnID)
-                    arbiter?.noteCallerSpeech()
-                } else if message.role == "assistant" {
-                    lastAssistantMessageID = message.id
-                    if message.id != interruptedAssistantMessageID {
-                        beginAssistantSpeech(turnID: turnID)
-                    }
-                }
+            let transition = bargeIn.onTranscript(role: message.role, messageID: message.id, isFinal: isFinal)
+            if transition.bargeIn {
+                handleBargeInTriggered(userTurnID: turnID)
+            }
+            if !isFinal, message.role == "user" {
+                arbiter?.noteCallerSpeech()
+            }
+            if transition.clearDuck {
+                handleAssistantSpeechStarted((transition.clearDuck, transition.ended), turnID: turnID)
             }
             if seenTranscriptIDs.insert(message.id).inserted {
                 recordTrace("transcript_started", LiveVoiceTraceDetail(eventID: message.id, detail: message.role))
@@ -727,71 +719,42 @@ final class LiveVoiceSession {
         }
     }
 
-    private var isAssistantActiveOrJustEnded: Bool {
-        if assistantSpeakingSince != nil {
-            return true
-        }
-        if let ended = assistantLastEndedAt, (ContinuousClock.now - ended) <= Self.bargeInPostTurnWindow {
-            return true
-        }
-        return false
-    }
-
-    private func beginBargeInIfNeeded(userTurnID: String?) {
-        guard bargeInStartedAt == nil, isAssistantActiveOrJustEnded else { return }
-        assistantSpeakingSince = nil
-        assistantLastEndedAt = nil
-        interruptedAssistantMessageID = lastAssistantMessageID
-        bargeInStartedAt = .now
+    private func handleBargeInTriggered(userTurnID: String?) {
         peer?.noteBargeInStarted()
         arbiter?.callerInterrupted()
         recordTrace("barge_in_started", LiveVoiceTraceDetail(userTurnID: userTurnID))
     }
 
-    private func beginAssistantSpeech(turnID: String?) {
-        if let started = bargeInStartedAt {
-            bargeInStartedAt = nil
+    private func handleAssistantSpeechStarted(
+        _ result: (clearDuck: Bool, ended: LiveVoiceBargeInTracker.BargeInEnd?),
+        turnID: String?
+    ) {
+        if let ended = result.ended {
             diagnostics.recordBargeInOverlap(
-                started: started,
+                started: ended.startedAt,
                 hardwareOverlapMS: peer?.consumeBargeInOverlapMS(),
                 userTurnID: turnID,
                 autoFlush: phase != .connecting
             )
         }
-        interruptedAssistantMessageID = nil
-        assistantLastEndedAt = nil
-        if assistantSpeakingSince == nil {
-            assistantSpeakingSince = .now
+        if result.clearDuck {
+            peer?.clearBargeInDuck()
         }
-        peer?.clearBargeInDuck()
     }
 
     private func handleTurnFinished(role: String, userTurnID: String?) {
         if role == "user" {
             arbiter?.userTurnEnded(turnID: userTurnID)
-            if let started = bargeInStartedAt, assistantSpeakingSince == nil {
-                bargeInStartedAt = nil
-                diagnostics.recordBargeInOverlap(
-                    started: started,
-                    hardwareOverlapMS: peer?.consumeBargeInOverlapMS(),
-                    userTurnID: userTurnID,
-                    autoFlush: phase != .connecting
-                )
-            }
         } else if role == "assistant" {
-            let wasBargeIn = bargeInStartedAt != nil
-            if let started = bargeInStartedAt {
-                bargeInStartedAt = nil
-                diagnostics.recordBargeInOverlap(
-                    started: started,
-                    hardwareOverlapMS: peer?.consumeBargeInOverlapMS(),
-                    userTurnID: userTurnID,
-                    autoFlush: phase != .connecting
-                )
-            }
-            assistantSpeakingSince = nil
-            assistantLastEndedAt = wasBargeIn ? nil : .now
             arbiter?.assistantTurnEnded(turnID: userTurnID)
+        }
+        if let ended = bargeIn.onTurnFinished(role: role) {
+            diagnostics.recordBargeInOverlap(
+                started: ended.startedAt,
+                hardwareOverlapMS: peer?.consumeBargeInOverlapMS(),
+                userTurnID: userTurnID,
+                autoFlush: phase != .connecting
+            )
         }
     }
 
@@ -934,11 +897,7 @@ final class LiveVoiceSession {
         idleTimerLease = nil
         recorder = nil
         admission = nil
-        assistantSpeakingSince = nil
-        assistantLastEndedAt = nil
-        lastAssistantMessageID = nil
-        interruptedAssistantMessageID = nil
-        bargeInStartedAt = nil
+        bargeIn.reset()
     }
 
     private func cancelEventSubscriptions() {

@@ -55,7 +55,8 @@ final class VoiceActivityController {
             conversationID: sessionID, title: title, kind: kind,
             installationID: installationID, avatar: ActivityAvatar.save(avatars)
         )
-        let state = ConversationActivity.ContentState(status: .connecting, detail: "Connecting")
+        let state = Self.contentState(phase: .connecting, muted: false, working: false, startedAt: nil)
+            ?? ConversationActivity.ContentState(status: .connecting, detail: "Connecting")
         let started = try requestActivity(attributes, state)
         handle = started
         ControlJazVoiceIntent.setHandler(for: started.id, onCommand)
@@ -83,14 +84,7 @@ final class VoiceActivityController {
             startedAt: listeningSince
         ), state.status != .connecting else { return }
         guard let handle, (lastUpdate?.state ?? handle.initialState) != state else { return }
-        let previous = lastUpdate?.task
-        previous?.cancel()
-        let task = Task {
-            await previous?.value
-            guard !Task.isCancelled else { return }
-            await handle.update(ActivityContent(state: state, staleDate: nil), nil)
-        }
-        lastUpdate = (state, task)
+        enqueueUpdate(on: handle, state: state, alert: nil)
     }
 
     func fail(_ reason: String) {
@@ -179,16 +173,30 @@ final class VoiceActivityController {
     ) {
         guard let alert = Self.connectingAlert(title: title, delivery: notificationDelivery) else { return }
         let interval = connectingRefreshInterval
-        let content = ActivityContent(state: state, staleDate: nil)
         connectingPresentation = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: interval)
                 guard !Task.isCancelled, let self, self.handle?.id == started.id, self.listeningSince == nil else {
                     return
                 }
-                await started.update(content, alert)
+                self.enqueueUpdate(on: started, state: state, alert: alert)
             }
         }
+    }
+
+    private func enqueueUpdate(
+        on target: Handle,
+        state: ConversationActivity.ContentState,
+        alert: AlertConfiguration?
+    ) {
+        let previous = lastUpdate?.task
+        previous?.cancel()
+        let task = Task {
+            await previous?.value
+            guard !Task.isCancelled else { return }
+            await target.update(ActivityContent(state: state, staleDate: nil), alert)
+        }
+        lastUpdate = (state, task)
     }
 
     private func cancelConnectingPresentation() {
