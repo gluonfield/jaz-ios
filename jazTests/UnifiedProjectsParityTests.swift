@@ -75,8 +75,8 @@ final class UnifiedProjectsParityTests: XCTestCase {
                 }
                 return (200, "application/json", #"""
                 {"spaces":[
-                  {"id":"prj_beta","name":"Beta","description":"Second","starred":false,"archived":false,"default_model":"claude/claude-opus-5-5","role":"admin","can_edit":true,"visibility":"private"},
-                  {"id":"prj_alpha","name":"Alpha","description":"Pinned first","starred":true,"archived":false,"default_model":"","role":"admin","can_edit":true,"visibility":"team"}
+                  {"id":"prj_beta","name":"Beta","description":"Second","starred":true,"archived":false,"default_model":"claude/claude-opus-5-5","role":"admin","can_edit":true,"visibility":"private"},
+                  {"id":"prj_alpha","name":"Alpha","description":"First","starred":false,"archived":false,"default_model":"","role":"admin","can_edit":true,"visibility":"team"}
                 ]}
                 """#)
             case ("POST", "/v1/spaces"):
@@ -180,10 +180,10 @@ final class UnifiedProjectsParityTests: XCTestCase {
         XCTAssertNil(err)
         XCTAssertEqual(services.connection.mode, mode)
 
-        // List active + archived with starred-first sorting.
+        // List active + archived; a legacy star decodes but does not reorder.
         await services.projects.refresh(includeArchived: true)
         XCTAssertFalse(services.projects.isLegacyFallback)
-        XCTAssertEqual(services.projects.projects.map(\.id), ["prj_alpha", "prj_beta"], "Starred projects sort first")
+        XCTAssertEqual(services.projects.projects.map(\.id), ["prj_alpha", "prj_beta"], "A starred project does not move ahead")
         XCTAssertEqual(services.projects.archivedProjects.map(\.id), ["prj_old"])
 
         // Create, archive, unarchive.
@@ -466,7 +466,7 @@ final class UnifiedProjectsParityTests: XCTestCase {
         XCTAssertEqual(cache.database.stats().schemaVersion, LocalCacheDatabase.currentSchemaVersion)
         XCTAssertEqual(cache.database.stats().journalMode.lowercased(), "wal")
 
-        let localProject = JazProject(id: "shared_id", name: "Local Project", description: "On Mac", starred: true, role: .admin)
+        let localProject = JazProject(id: "shared_id", name: "Local Project", description: "On Mac", role: .admin)
         let localDoc = ProjectDocument(bodyMD: "Local rules", version: "lv1")
         let localFiles = [ProjectFileEntry(path: "README.md", name: "README.md", kind: .file, sizeBytes: 42)]
 

@@ -133,7 +133,6 @@ nonisolated struct JazProject: Codable, Identifiable, Hashable, Sendable {
     var orgID: String?
     var name: String
     var description: String
-    var starred: Bool
     var archived: Bool
     var paused: Bool
     var coordinatorBotID: String?
@@ -160,7 +159,6 @@ nonisolated struct JazProject: Codable, Identifiable, Hashable, Sendable {
         case orgID = "org_id"
         case name
         case description
-        case starred
         case archived
         case paused
         case coordinatorBotID = "coordinator_bot_id"
@@ -188,7 +186,6 @@ nonisolated struct JazProject: Codable, Identifiable, Hashable, Sendable {
         orgID: String? = nil,
         name: String,
         description: String = "",
-        starred: Bool = false,
         archived: Bool = false,
         paused: Bool = false,
         coordinatorBotID: String? = nil,
@@ -214,7 +211,6 @@ nonisolated struct JazProject: Codable, Identifiable, Hashable, Sendable {
         self.orgID = orgID
         self.name = name
         self.description = description
-        self.starred = starred
         self.archived = archived
         self.paused = paused
         self.coordinatorBotID = coordinatorBotID
@@ -243,7 +239,6 @@ nonisolated struct JazProject: Codable, Identifiable, Hashable, Sendable {
         orgID = try container.decodeIfPresent(String.self, forKey: .orgID)
         name = try container.decodeIfPresent(String.self, forKey: .name) ?? "Project"
         description = try container.decodeIfPresent(String.self, forKey: .description) ?? ""
-        starred = try container.decodeIfPresent(Bool.self, forKey: .starred) ?? false
         archived = try container.decodeIfPresent(Bool.self, forKey: .archived) ?? false
         paused = try container.decodeIfPresent(Bool.self, forKey: .paused) ?? false
         let rawCoordinator = try container.decodeIfPresent(String.self, forKey: .coordinatorBotID)
@@ -353,12 +348,9 @@ nonisolated struct JazProject: Codable, Identifiable, Hashable, Sendable {
         return (agent, model)
     }
 
-    /// Starred first, then alphabetical by name, then ID for deterministic ordering.
+    /// Alphabetical by name, then ID for deterministic ordering.
     static func sorted(_ list: [JazProject]) -> [JazProject] {
         list.sorted { lhs, rhs in
-            if lhs.starred != rhs.starred {
-                return lhs.starred && !rhs.starred
-            }
             let comparison = lhs.name.localizedStandardCompare(rhs.name)
             if comparison != .orderedSame {
                 return comparison == .orderedAscending
