@@ -179,7 +179,7 @@ flowchart TB
 | `scripts`, `ci_scripts`, `release` | App Store automation and release versioning. |
 
 Conventions and working notes for contributors and agents are in
-[`CLAUDE.md`](CLAUDE.md).
+[`AGENTS.md`](AGENTS.md).
 
 ## Build and run
 
