@@ -420,9 +420,14 @@ nonisolated enum LiveVoiceContext {
         return latest?.type == "acp_thought" ? "thinking" : "working"
     }
 
-    static func replyChunks(for task: inout LiveVoiceTask, in snapshot: Snapshot) -> [(text: String, seq: Int)] {
+    static func replyChunks(
+        for task: inout LiveVoiceTask,
+        in snapshot: Snapshot,
+        includeWrittenFallback: Bool = false
+    ) -> [(text: String, seq: Int)] {
         guard let userSeq = task.userMessageSeq, let userAt = task.userCreatedAt else { return [] }
-        let list = replies(in: snapshot, events: taskWindow(userSeq: userSeq, userCreatedAt: userAt, snapshot: snapshot).events)
+        let window = taskWindow(userSeq: userSeq, userCreatedAt: userAt, snapshot: snapshot)
+        let list = replies(in: snapshot, events: window.events)
         var chunks: [(text: String, seq: Int)] = []
         for (reply, text) in list {
             let key = reply.projectionKey?.nilIfEmpty ?? reply.acpTextRunID?.nilIfEmpty ?? String(reply.seq)
@@ -440,43 +445,34 @@ nonisolated enum LiveVoiceContext {
                 task.outputSeq = max(task.outputSeq, reply.seq)
             }
         }
-        return chunks
-    }
-
-    /// Recovers any unsent final assistant message text when a completed Jaz Cloud
-    /// snapshot flushes `assistant_delta` out of `events[]` into `messages[]`.
-    static func completedReplyTail(for task: inout LiveVoiceTask, in snapshot: Snapshot) -> (text: String, seq: Int)? {
-        guard snapshot.session.sourceType != "bot",
-              let userSeq = task.userMessageSeq,
-              let userAt = task.userCreatedAt,
-              !task.output.isEmpty
-        else { return nil }
-
-        let window = taskWindow(userSeq: userSeq, userCreatedAt: userAt, snapshot: snapshot)
-        guard let writtenMessage = window.after.last(where: { message in
-            message.role == "assistant" && (window.nextUser == nil || message.seq < (window.nextUser?.seq ?? Int.max))
-        }) else { return nil }
-
-        let rawWritten = writtenMessage.content
-        let trimmedWritten = rawWritten.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedWritten.isEmpty else { return nil }
-
-        for sent in task.output.values {
-            let trimmedSent = sent.trimmingCharacters(in: .whitespacesAndNewlines)
-            if sent == rawWritten || trimmedSent == trimmedWritten || sent.hasSuffix(rawWritten) {
-                return nil
+        // When a completed Jaz Cloud snapshot flushes assistant_delta out of
+        // events[] into messages[], deliver any unsent tail without duplicating
+        // already-streamed prefixes (skipped when events[] still holds replies).
+        if includeWrittenFallback,
+           list.isEmpty,
+           snapshot.session.sourceType != "bot",
+           !task.output.isEmpty,
+           let writtenMessage = lastAssistantMessage(in: window) {
+            let rawWritten = writtenMessage.content
+            let trimmedWritten = rawWritten.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedWritten.isEmpty,
+               !task.output.values.contains(where: { sent in
+                   sent == rawWritten
+                       || sent.trimmingCharacters(in: .whitespacesAndNewlines) == trimmedWritten
+                       || sent.hasSuffix(rawWritten)
+               }) {
+                let longestPrefix = task.output.values
+                    .filter { !$0.isEmpty && rawWritten.hasPrefix($0) }
+                    .max(by: { $0.count < $1.count })
+                let delta = longestPrefix.map { String(rawWritten.dropFirst($0.count)) } ?? rawWritten
+                if !delta.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    chunks.append((delta, writtenMessage.seq))
+                    task.output["message:\(writtenMessage.seq)"] = rawWritten
+                    task.outputSeq = max(task.outputSeq, writtenMessage.seq)
+                }
             }
         }
-
-        let longestPrefix = task.output.values
-            .filter { !$0.isEmpty && rawWritten.hasPrefix($0) }
-            .max(by: { $0.count < $1.count })
-        let delta = longestPrefix.map { String(rawWritten.dropFirst($0.count)) } ?? rawWritten
-        guard !delta.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-
-        task.output["message:\(writtenMessage.seq)"] = rawWritten
-        task.outputSeq = max(task.outputSeq, writtenMessage.seq)
-        return (delta, writtenMessage.seq)
+        return chunks
     }
 
     static func taskUpdate(for task: inout LiveVoiceTask, in snapshot: Snapshot) -> TaskUpdate {
@@ -531,14 +527,7 @@ nonisolated enum LiveVoiceContext {
             if error != nil || terminal?.acpState == "failed" {
                 return TaskUpdate(state: "failed", text: error ?? "The agent task failed.")
             }
-            let written: String?
-            if snapshot.session.sourceType == "bot" {
-                written = nil
-            } else {
-                written = window.after.last { message in
-                    message.role == "assistant" && (window.nextUser == nil || message.seq < (window.nextUser?.seq ?? Int.max))
-                }?.content
-            }
+            let written = snapshot.session.sourceType == "bot" ? nil : lastAssistantMessage(in: window)?.content
             let answer = replies(in: snapshot, events: window.events).last?.text.nilIfEmpty ?? written?.nilIfEmpty
             if let answer {
                 return TaskUpdate(state: "completed", text: answer)
@@ -629,6 +618,14 @@ nonisolated enum LiveVoiceContext {
             return at >= startMS && (endMS == nil || at < (endMS ?? .infinity))
         }
         return (after, nextUser, events)
+    }
+
+    private static func lastAssistantMessage(
+        in window: (after: [MessageInfo], nextUser: MessageInfo?, events: [EventInfo])
+    ) -> MessageInfo? {
+        window.after.last { message in
+            message.role == "assistant" && (window.nextUser == nil || message.seq < (window.nextUser?.seq ?? Int.max))
+        }
     }
 
     private static func appendProjection(_ previous: EventInfo, _ event: EventInfo) -> EventInfo {

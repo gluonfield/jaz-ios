@@ -163,13 +163,38 @@ final class LiveVoiceBargeInAndArbiterTests: XCTestCase {
         XCTAssertEqual(emitted.map(\.text), ["Checked staging. ", "Fixed the steer bug."])
         XCTAssertEqual(emitted[1].delegationID, "del-cloud-1")
 
-        // Verify exact-already-sent reply emits nil (no duplicate).
+        // Verify exact-already-sent reply emits no duplicate.
         var alreadySentTask = LiveVoiceTask(id: "req-2", callID: "call-cloud", delegationID: "del-cloud-2")
         alreadySentTask.userMessageSeq = 85
         alreadySentTask.userCreatedAt = "2026-12-06T12:34:00Z"
         alreadySentTask.output["acp_text:\(threadID):live"] = "Checked staging. Fixed the steer bug."
         let completedSnapshot = try JSONDecoder().decode(LiveVoiceContext.Snapshot.self, from: Data(snapshots[2].utf8))
-        XCTAssertNil(LiveVoiceContext.completedReplyTail(for: &alreadySentTask, in: completedSnapshot))
+        XCTAssertTrue(LiveVoiceContext.replyChunks(for: &alreadySentTask, in: completedSnapshot, includeWrittenFallback: true).isEmpty)
+
+        // Verify Local multi-run acp_message turns (where events[] still holds replies) never duplicate via written fallback.
+        let localMultiRunJSON = """
+        {"session":{"id":"local-1","title":"Local Thread","status":"idle"},
+         "messages":[
+          {"seq":1,"role":"user","content":"Check files","created_at":"2026-12-06T12:34:00Z",
+           "blocks":[{"type":"voice_context","id":"call-local","request_id":"req-3"}]},
+          {"seq":2,"role":"assistant","content":"Checking files. Done.","created_at":"2026-12-06T12:34:05Z"}
+         ],
+         "events":[
+          {"seq":10,"session_id":"local-1","type":"acp_message","at":"2026-12-06T12:34:02Z",
+           "projection_key":"acp_text:local-1:run1","content":"Checking files. "},
+          {"seq":11,"session_id":"local-1","type":"acp_message","at":"2026-12-06T12:34:04Z",
+           "projection_key":"acp_text:local-1:run2","content":"Done."},
+          {"seq":12,"session_id":"local-1","type":"acp","at":"2026-12-06T12:34:05Z","acp":{"id":"local-1","state":"idle"}}
+         ],
+         "latest_event_seq":12}
+        """
+        var localTask = LiveVoiceTask(id: "req-3", callID: "call-local", delegationID: "del-local-1")
+        localTask.userMessageSeq = 1
+        localTask.userCreatedAt = "2026-12-06T12:34:00Z"
+        localTask.output["acp_text:local-1:run1"] = "Checking files. "
+        localTask.output["acp_text:local-1:run2"] = "Done."
+        let localSnapshot = try JSONDecoder().decode(LiveVoiceContext.Snapshot.self, from: Data(localMultiRunJSON.utf8))
+        XCTAssertTrue(LiveVoiceContext.replyChunks(for: &localTask, in: localSnapshot, includeWrittenFallback: true).isEmpty)
     }
 
     func testLiveVoiceAdmissionDeduplicatesSecondHandoffOnSameUserTurn() {

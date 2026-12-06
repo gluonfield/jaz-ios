@@ -271,7 +271,11 @@ final class LiveVoiceTaskStream {
                 ? update.state == "completed"
                 : !isBot
             if shouldDeliverReplies {
-                let rawChunks = LiveVoiceContext.replyChunks(for: &task, in: snapshot)
+                let rawChunks = LiveVoiceContext.replyChunks(
+                    for: &task,
+                    in: snapshot,
+                    includeWrittenFallback: finished && update.state == "completed"
+                )
                 let chunks = (isBot && finished) ? Array(rawChunks.suffix(1)) : rawChunks
                 for chunk in chunks {
                     emitItem(LiveVoiceArbiter.Item(
@@ -281,20 +285,6 @@ final class LiveVoiceTaskStream {
                         speak: true,
                         delegationID: task.delegationID,
                         sourceSeq: chunk.seq,
-                        appendOnFold: true
-                    ))
-                }
-                if finished,
-                   update.state == "completed",
-                   !isBot,
-                   let tail = LiveVoiceContext.completedReplyTail(for: &task, in: snapshot) {
-                    emitItem(LiveVoiceArbiter.Item(
-                        kind: .taskResult,
-                        key: "task:\(task.id)",
-                        text: tail.text,
-                        speak: true,
-                        delegationID: task.delegationID,
-                        sourceSeq: tail.seq,
                         appendOnFold: true
                     ))
                 }

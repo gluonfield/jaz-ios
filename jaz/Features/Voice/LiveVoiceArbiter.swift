@@ -61,8 +61,7 @@ final class LiveVoiceArbiter {
     private var activeUserTurnID: String?
     private var activeAssistantTurnID: String?
     private var settleTask: Task<Void, Never>?
-    private var callerSilenceTask: Task<Void, Never>?
-    private var assistantSilenceTask: Task<Void, Never>?
+    private var floorSilenceTask: Task<Void, Never>?
 
     init(
         settleDelay: Duration = .milliseconds(250),
@@ -89,8 +88,7 @@ final class LiveVoiceArbiter {
         activeUserTurnID = nil
         activeAssistantTurnID = nil
         cancelSettle()
-        cancelCallerSilence()
-        cancelAssistantSilence()
+        cancelFloorSilence()
         owed.removeAll()
         lineState = .dead
     }
@@ -99,14 +97,14 @@ final class LiveVoiceArbiter {
         if userTurnCount == 0 {
             userTurnCount = 1
         }
-        if userSpeaking {
-            scheduleCallerSilence()
+        if lineState == .callers {
+            scheduleFloorSilence()
         }
     }
 
     func noteAssistantSpeech() {
-        if assistantSpeaking {
-            scheduleAssistantSilence()
+        if lineState == .busy {
+            scheduleFloorSilence()
         }
     }
 
@@ -121,12 +119,10 @@ final class LiveVoiceArbiter {
         userSpeaking = true
         if !wasUserSpeaking {
             // Barge-in supersedes any in-flight assistant turn under interruption policy.
-            cancelAssistantSilence()
             assistantSpeaking = false
             activeAssistantTurnID = nil
         }
         callerInterrupted()
-        scheduleCallerSilence()
         recomputeState(scheduleSettle: false)
     }
 
@@ -148,12 +144,10 @@ final class LiveVoiceArbiter {
 
     func assistantTurnStarted(turnID: String? = nil) {
         cancelSettle()
-        cancelCallerSilence()
         userSpeaking = false
         activeUserTurnID = nil
         activeAssistantTurnID = turnID
         assistantSpeaking = true
-        scheduleAssistantSilence()
         recomputeState(scheduleSettle: false)
     }
 
@@ -161,7 +155,6 @@ final class LiveVoiceArbiter {
         if let turnID, let activeAssistantTurnID, turnID != activeAssistantTurnID {
             return
         }
-        cancelAssistantSilence()
         assistantSpeaking = false
         activeAssistantTurnID = nil
         recomputeState(scheduleSettle: true)
@@ -250,10 +243,16 @@ final class LiveVoiceArbiter {
             next = .free
         }
         lineState = next
-        if next != .free {
+        if next == .callers || next == .busy {
             cancelSettle()
-        } else if scheduleSettle, !owed.isEmpty {
-            scheduleSettleFlush()
+            scheduleFloorSilence()
+        } else {
+            cancelFloorSilence()
+            if next != .free {
+                cancelSettle()
+            } else if scheduleSettle, !owed.isEmpty {
+                scheduleSettleFlush()
+            }
         }
     }
 
@@ -303,53 +302,51 @@ final class LiveVoiceArbiter {
         if let turnID, let activeUserTurnID, turnID != activeUserTurnID {
             return
         }
-        cancelCallerSilence()
         userSpeaking = false
         activeUserTurnID = nil
         recomputeState(scheduleSettle: true)
     }
 
-    private func scheduleCallerSilence() {
-        cancelCallerSilence()
-        guard alive, userSpeaking, let timeout = callerSilenceTimeout else { return }
-        let expectedTurnID = activeUserTurnID
-        callerSilenceTask = Task { @MainActor [weak self] in
+    private func scheduleFloorSilence() {
+        cancelFloorSilence()
+        guard alive else { return }
+        let owner = lineState
+        let timeout: Duration?
+        let expectedTurnID: String?
+        switch owner {
+        case .callers:
+            timeout = callerSilenceTimeout
+            expectedTurnID = activeUserTurnID
+        case .busy:
+            timeout = assistantSilenceTimeout
+            expectedTurnID = activeAssistantTurnID
+        case .free, .dead:
+            return
+        }
+        guard let timeout else { return }
+        floorSilenceTask = Task { @MainActor [weak self] in
             do {
                 try await Task.sleep(for: timeout)
             } catch {
                 return
             }
-            guard let self, !Task.isCancelled, self.alive, self.userSpeaking,
-                  self.activeUserTurnID == expectedTurnID else { return }
-            self.callerSilenceTask = nil
-            self.releaseCallerTurn(turnID: expectedTurnID)
-        }
-    }
-
-    private func cancelCallerSilence() {
-        callerSilenceTask?.cancel()
-        callerSilenceTask = nil
-    }
-
-    private func scheduleAssistantSilence() {
-        cancelAssistantSilence()
-        guard alive, assistantSpeaking, let timeout = assistantSilenceTimeout else { return }
-        let expectedTurnID = activeAssistantTurnID
-        assistantSilenceTask = Task { @MainActor [weak self] in
-            do {
-                try await Task.sleep(for: timeout)
-            } catch {
-                return
+            guard let self, !Task.isCancelled, self.alive, self.lineState == owner else { return }
+            self.floorSilenceTask = nil
+            switch owner {
+            case .callers:
+                guard self.userSpeaking, self.activeUserTurnID == expectedTurnID else { return }
+                self.releaseCallerTurn(turnID: expectedTurnID)
+            case .busy:
+                guard self.assistantSpeaking, self.activeAssistantTurnID == expectedTurnID else { return }
+                self.assistantTurnEnded(turnID: expectedTurnID)
+            case .free, .dead:
+                break
             }
-            guard let self, !Task.isCancelled, self.alive, self.assistantSpeaking,
-                  self.activeAssistantTurnID == expectedTurnID else { return }
-            self.assistantSilenceTask = nil
-            self.assistantTurnEnded(turnID: expectedTurnID)
         }
     }
 
-    private func cancelAssistantSilence() {
-        assistantSilenceTask?.cancel()
-        assistantSilenceTask = nil
+    private func cancelFloorSilence() {
+        floorSilenceTask?.cancel()
+        floorSilenceTask = nil
     }
 }
