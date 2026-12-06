@@ -24,7 +24,7 @@ final class ConnectionStoreTests: XCTestCase {
 
     override func tearDown() async throws {
         for target in targets {
-            settings.setToken(nil, for: target)
+            settings.setCredentials(token: nil, refreshToken: nil, for: target)
         }
         session.invalidateAndCancel()
         ConnectionURLProtocol.handler = nil
@@ -1237,6 +1237,297 @@ final class ConnectionStoreTests: XCTestCase {
             try keychainAccessibility(service: service, account: account),
             kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String
         )
+
+        // Updating an existing item succeeds atomically and preserves accessibility.
+        XCTAssertTrue(KeychainStore.write("rotated-secret", service: service, account: account))
+        XCTAssertEqual(KeychainStore.readResult(service: service, account: account), .found("rotated-secret"))
+        XCTAssertEqual(
+            try keychainAccessibility(service: service, account: account),
+            kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String
+        )
+    }
+
+    // MARK: - Safari Cookie Sharing & Cloud Refresh Token Lifecycle
+
+    func testSystemBrowserAuthenticationSharesSafariCookiesByDefault() throws {
+        let auth = SystemBrowserAuthentication()
+        XCTAssertFalse(auth.prefersEphemeralWebBrowserSession)
+
+        let url = try XCTUnwrap(URL(string: "https://jaz-cloud.example.invalid/v1/auth/login"))
+        let defaultSession = auth.makeSession(for: url) { _, _ in }
+        XCTAssertFalse(defaultSession.prefersEphemeralWebBrowserSession)
+        XCTAssertTrue(defaultSession.presentationContextProvider === auth)
+
+        let ephemeralAuth = SystemBrowserAuthentication(prefersEphemeralWebBrowserSession: true)
+        let ephemeralSession = ephemeralAuth.makeSession(for: url) { _, _ in }
+        XCTAssertTrue(ephemeralSession.prefersEphemeralWebBrowserSession)
+    }
+
+    func testCloudOIDCExchangePersistsRefreshTokenAndSignOutSendsRefreshToken() async throws {
+        let target = freshTarget()
+        var logoutRefreshToken: String?
+        var logoutAuthorization: String?
+        ConnectionURLProtocol.handler = { request in
+            switch request.url!.path {
+            case "/.well-known/jaz-server":
+                return (200, #"{"ok":true,"mode":"cloud","auth":"oidc","capabilities":{"auth_refresh":true}}"#)
+            case "/v1/auth/exchange":
+                return (200, """
+                {
+                  "token": "exchanged-jwt-1",
+                  "expires_at": "2026-12-07T00:00:00Z",
+                  "refresh_token": "rt_initial_1",
+                  "refresh_expires_at": "2027-01-05T00:00:00Z",
+                  "user": { "user_id": "u-1", "org_id": "org-1", "email": "member@example.invalid", "role": "member" }
+                }
+                """)
+            case "/v1/auth/me":
+                return (200, #"{"user_id":"u-1","org_id":"org-1","org_name":"CAS","email":"member@example.invalid","role":"member"}"#)
+            case "/v1/auth/logout":
+                logoutAuthorization = request.value(forHTTPHeaderField: "Authorization")
+                let body = try JSONDecoder().decode([String: String].self, from: try request.bodyData())
+                logoutRefreshToken = body["refresh_token"]
+                return (200, #"{"ok":true}"#)
+            default:
+                throw URLError(.badURL)
+            }
+        }
+        browserAuth.handler = { url, _ in
+            let state = try self.queryValue("state", in: url)
+            return try XCTUnwrap(URL(string: "jaz://auth/callback#code=code-1&state=\(state)"))
+        }
+
+        let store = makeStore()
+        let error = await store.connect(rawURL: target)
+        XCTAssertNil(error)
+        XCTAssertEqual(settings.token(for: target), "exchanged-jwt-1")
+        XCTAssertEqual(settings.refreshToken(for: target), "rt_initial_1")
+
+        await store.signOut().value
+        XCTAssertEqual(logoutAuthorization, "Bearer exchanged-jwt-1")
+        XCTAssertEqual(logoutRefreshToken, "rt_initial_1")
+        assertSignedOut(store, target: target)
+    }
+
+    func testCloudRelaunchWithExpiredAccessTokenRefreshesSilentlyWithoutLogout() async throws {
+        let target = freshTarget()
+        settings.setCredentials(token: "expired-jwt-1", refreshToken: "rt_1", for: target)
+        settings.setBaseURL(target)
+        settings.upsertEndpoint(url: target, label: "CAS Cloud", mode: .cloud)
+        var refreshCalls = 0
+        ConnectionURLProtocol.handler = { request in
+            switch request.url!.path {
+            case "/v1/auth/me":
+                if request.value(forHTTPHeaderField: "Authorization") == "Bearer expired-jwt-1" {
+                    return (401, #"{"error":"invalid session token","code":"unauthorized"}"#)
+                }
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer fresh-jwt-2")
+                return (200, #"{"user_id":"u-1","org_id":"org-1","org_name":"CAS","email":"member@example.invalid","role":"member"}"#)
+            case "/v1/auth/refresh":
+                refreshCalls += 1
+                let body = try JSONDecoder().decode([String: String].self, from: try request.bodyData())
+                XCTAssertEqual(body["refresh_token"], "rt_1")
+                return (200, """
+                {
+                  "token": "fresh-jwt-2",
+                  "expires_at": "2026-12-07T00:00:00Z",
+                  "refresh_token": "rt_2",
+                  "refresh_expires_at": "2027-01-05T00:00:00Z",
+                  "user": { "user_id": "u-1", "org_id": "org-1", "email": "member@example.invalid", "role": "member" }
+                }
+                """)
+            case "/.well-known/jaz-server":
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer fresh-jwt-2")
+                return (200, #"{"ok":true,"mode":"cloud","auth":"oidc","capabilities":{"auth_refresh":true}}"#)
+            case "/v1/auth/logout":
+                return (200, #"{"ok":true}"#)
+            default:
+                throw URLError(.badURL)
+            }
+        }
+
+        let store = makeStore()
+        await store.finishSavedConnectionVerification()
+
+        XCTAssertEqual(refreshCalls, 1)
+        XCTAssertEqual(store.status, .connected)
+        XCTAssertEqual(settings.token(for: target), "fresh-jwt-2")
+        XCTAssertEqual(settings.refreshToken(for: target), "rt_2")
+        let cloudRepo = try XCTUnwrap(store.repository as? CloudSessionRepository)
+        XCTAssertEqual(cloudRepo.client.currentToken, "fresh-jwt-2")
+        await store.signOut().value
+    }
+
+    func testCloudRelaunchRefreshTransient503PreservesCredentialsAndStaysConnected() async throws {
+        let target = freshTarget()
+        settings.setCredentials(token: "saved-jwt-1", refreshToken: "rt_1", for: target)
+        settings.setBaseURL(target)
+        settings.upsertEndpoint(url: target, label: "CAS Cloud", mode: .cloud)
+        var refreshAttempted = false
+        ConnectionURLProtocol.handler = { request in
+            switch request.url!.path {
+            case "/v1/auth/me":
+                return (401, #"{"error":"invalid session token","code":"unauthorized"}"#)
+            case "/v1/auth/refresh":
+                refreshAttempted = true
+                return (503, #"{"error":"Authentication service temporarily unavailable. Try again."}"#)
+            case "/v1/auth/logout":
+                return (200, #"{"ok":true}"#)
+            default:
+                throw URLError(.badURL)
+            }
+        }
+
+        let store = makeStore()
+        await store.finishSavedConnectionVerification()
+
+        XCTAssertTrue(refreshAttempted)
+        XCTAssertEqual(store.status, .connected)
+        XCTAssertNotNil(store.repository)
+        XCTAssertEqual(settings.token(for: target), "saved-jwt-1")
+        XCTAssertEqual(settings.refreshToken(for: target), "rt_1")
+        await store.signOut().value
+    }
+
+    func testCloudRelaunchRefresh401RevokedClearsBothTokensAndClosesSession() async throws {
+        let target = freshTarget()
+        settings.setCredentials(token: "saved-jwt-1", refreshToken: "rt_revoked", for: target)
+        settings.setBaseURL(target)
+        settings.upsertEndpoint(url: target, label: "CAS Cloud", mode: .cloud)
+        ConnectionURLProtocol.handler = { request in
+            switch request.url!.path {
+            case "/v1/auth/me":
+                return (401, #"{"error":"invalid session token","code":"unauthorized"}"#)
+            case "/v1/auth/refresh":
+                return (401, #"{"error":"refresh token revoked or reused","code":"unauthorized"}"#)
+            case "/v1/auth/logout":
+                return (200, #"{"ok":true}"#)
+            default:
+                throw URLError(.badURL)
+            }
+        }
+
+        let store = makeStore()
+        await store.finishSavedConnectionVerification()
+
+        guard case .failed = store.status else {
+            return XCTFail("Expected failed status when refresh token is rejected with 401")
+        }
+        XCTAssertNil(store.repository)
+        XCTAssertEqual(settings.token(for: target), "")
+        XCTAssertEqual(settings.refreshToken(for: target), "")
+    }
+
+    func testCloudRuntime401RefreshesSingleFlightAndRetriesConcurrentRequests() async throws {
+        let target = freshTarget()
+        settings.setCredentials(token: "jwt-1", refreshToken: "rt_1", for: target)
+        settings.setBaseURL(target)
+        settings.upsertEndpoint(url: target, label: "CAS Cloud", mode: .cloud)
+        var initialMeCalls = 0
+        var refreshCalls = 0
+        let refreshGate = ResponseGate()
+
+        ConnectionURLProtocol.handler = { request in
+            let auth = request.value(forHTTPHeaderField: "Authorization")
+            switch request.url!.path {
+            case "/v1/auth/me":
+                initialMeCalls += 1
+                if initialMeCalls == 1 {
+                    return (200, #"{"user_id":"u-1","org_id":"org-1","org_name":"CAS","email":"member@example.invalid","role":"member"}"#)
+                }
+                if auth == "Bearer jwt-1" {
+                    return (401, #"{"error":"invalid session token","code":"unauthorized"}"#)
+                }
+                XCTAssertEqual(auth, "Bearer jwt-2")
+                return (200, #"{"user_id":"u-1","org_id":"org-1","org_name":"CAS","email":"member@example.invalid","role":"member"}"#)
+            case "/.well-known/jaz-server":
+                return (200, #"{"ok":true,"mode":"cloud","auth":"oidc","capabilities":{"auth_refresh":true}}"#)
+            case "/v1/threads":
+                if auth == "Bearer jwt-1" {
+                    return (401, #"{"error":"invalid session token","code":"unauthorized"}"#)
+                }
+                XCTAssertEqual(auth, "Bearer jwt-2")
+                return (200, #"{"threads":[]}"#)
+            case "/v1/auth/refresh":
+                refreshCalls += 1
+                let body = try JSONDecoder().decode([String: String].self, from: try request.bodyData())
+                XCTAssertEqual(body["refresh_token"], "rt_1")
+                await refreshGate.wait()
+                return (200, """
+                {
+                  "token": "jwt-2",
+                  "expires_at": "2026-12-07T00:00:00Z",
+                  "refresh_token": "rt_2",
+                  "refresh_expires_at": "2027-01-05T00:00:00Z"
+                }
+                """)
+            case "/v1/auth/logout":
+                return (200, #"{"ok":true}"#)
+            default:
+                throw URLError(.badURL)
+            }
+        }
+
+        let store = makeStore()
+        await store.finishSavedConnectionVerification()
+        let repo = try XCTUnwrap(store.repository)
+
+        let first = Task { try await repo.listSessions() }
+        let second = Task { try await repo.authCheck() }
+        try await waitUntil { refreshGate.started }
+        refreshGate.release()
+
+        let sessions = try await first.value
+        let check = try await second.value
+        XCTAssertTrue(sessions.isEmpty)
+        XCTAssertTrue(check.ok)
+        XCTAssertEqual(refreshCalls, 1)
+        XCTAssertEqual(store.status, .connected)
+        XCTAssertEqual(settings.token(for: target), "jwt-2")
+        XCTAssertEqual(settings.refreshToken(for: target), "rt_2")
+        await store.signOut().value
+    }
+
+    func testCloudForegroundRefreshProactivelyRotatesExpiredJWT() async throws {
+        let target = freshTarget()
+        let expiredPayload = Data(#"{"exp":1000000000}"#.utf8)
+            .base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+        let expiredJWT = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.\(expiredPayload).sig"
+
+        settings.setCredentials(token: expiredJWT, refreshToken: "rt_fg_1", for: target)
+        settings.setBaseURL(target)
+        settings.upsertEndpoint(url: target, label: "CAS Cloud", mode: .cloud)
+        var discoveryAuths: [String?] = []
+        var refreshCalls = 0
+        ConnectionURLProtocol.handler = { request in
+            switch request.url!.path {
+            case "/v1/auth/me":
+                return (200, #"{"user_id":"u-1","org_id":"org-1","org_name":"CAS","email":"member@example.invalid","role":"member"}"#)
+            case "/.well-known/jaz-server":
+                discoveryAuths.append(request.value(forHTTPHeaderField: "Authorization"))
+                return (200, #"{"ok":true,"mode":"cloud","auth":"oidc","capabilities":{"auth_refresh":true,"voice":true}}"#)
+            case "/v1/auth/refresh":
+                refreshCalls += 1
+                return (200, #"{"token":"fresh-fg-jwt","refresh_token":"rt_fg_2"}"#)
+            case "/v1/auth/logout":
+                return (200, #"{"ok":true}"#)
+            default:
+                throw URLError(.badURL)
+            }
+        }
+
+        let store = makeStore()
+        await store.finishSavedConnectionVerification()
+        await store.handleDidBecomeActive()
+
+        XCTAssertEqual(refreshCalls, 1)
+        XCTAssertEqual(settings.token(for: target), "fresh-fg-jwt")
+        XCTAssertEqual(settings.refreshToken(for: target), "rt_fg_2")
+        XCTAssertEqual(discoveryAuths.last ?? nil, "Bearer fresh-fg-jwt")
+        await store.signOut().value
     }
 
     // MARK: - Helpers
@@ -1283,6 +1574,7 @@ final class ConnectionStoreTests: XCTestCase {
         XCTAssertNil(store.repository)
         XCTAssertNil(settings.storedBaseURL())
         XCTAssertTrue(settings.token(for: target).isEmpty)
+        XCTAssertTrue(settings.refreshToken(for: target).isEmpty)
     }
 
     private func waitUntil(_ condition: () -> Bool) async throws {

@@ -5,9 +5,26 @@ import Security
 private let keychainLog = Logger(subsystem: "jaz.ios", category: "Keychain")
 
 enum KeychainStore {
+    enum ReadResult: Equatable, Sendable {
+        case found(String)
+        case notFound
+        case unavailable(OSStatus)
+
+        var value: String? {
+            if case let .found(value) = self {
+                return value
+            }
+            return nil
+        }
+    }
+
     static let accessibility = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
 
     static func read(service: String, account: String) -> String? {
+        readResult(service: service, account: account).value
+    }
+
+    static func readResult(service: String, account: String) -> ReadResult {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -19,22 +36,23 @@ enum KeychainStore {
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
         guard status == errSecSuccess else {
-            if status != errSecItemNotFound {
-                keychainLog.error("keychain_read_failed service=\(service, privacy: .public) status=\(status, privacy: .public)")
+            if status == errSecItemNotFound {
+                return .notFound
             }
-            return nil
+            keychainLog.error("keychain_read_failed service=\(service, privacy: .public) status=\(status, privacy: .public)")
+            return .unavailable(status)
         }
         guard let attributes = item as? [String: Any],
               let data = attributes[kSecValueData as String] as? Data,
               let value = String(data: data, encoding: .utf8)
         else {
-            return nil
+            return .notFound
         }
         let storedAccessibility = attributes[kSecAttrAccessible as String] as? String
         if storedAccessibility != (accessibility as String) {
             write(value, service: service, account: account)
         }
-        return value
+        return .found(value)
     }
 
     @discardableResult
@@ -45,9 +63,20 @@ enum KeychainStore {
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
         ]
-        let deleteStatus = SecItemDelete(query as CFDictionary)
-        if deleteStatus != errSecSuccess && deleteStatus != errSecItemNotFound {
-            keychainLog.error("keychain_replace_delete_failed service=\(service, privacy: .public) status=\(deleteStatus, privacy: .public)")
+        let updates: [String: Any] = [
+            kSecAttrAccessible as String: accessibility,
+            kSecValueData as String: data,
+        ]
+        let updateStatus = SecItemUpdate(query as CFDictionary, updates as CFDictionary)
+        if updateStatus == errSecSuccess {
+            return true
+        }
+        if updateStatus != errSecItemNotFound {
+            keychainLog.error("keychain_update_failed service=\(service, privacy: .public) status=\(updateStatus, privacy: .public)")
+            let deleteStatus = SecItemDelete(query as CFDictionary)
+            if deleteStatus != errSecSuccess && deleteStatus != errSecItemNotFound {
+                keychainLog.error("keychain_replace_delete_failed service=\(service, privacy: .public) status=\(deleteStatus, privacy: .public)")
+            }
         }
         var add = query
         add[kSecAttrAccessible as String] = accessibility

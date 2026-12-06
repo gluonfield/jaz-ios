@@ -474,6 +474,7 @@ final class RealJazCloudContractTests: XCTestCase {
           "oidc_issuer": "https://accounts.google.com",
           "public_url": "https://cloud.jaz.test",
           "capabilities": {
+            "auth_refresh": true,
             "apps": true,
             "mcp_apps": true,
             "spaces": true,
@@ -506,10 +507,41 @@ final class RealJazCloudContractTests: XCTestCase {
         """
         let discovery = try JSONDecoder().decode(ServerDiscovery.self, from: Data(discoveryJSON.utf8))
         XCTAssertEqual(discovery.mode, .cloud)
+        XCTAssertEqual(discovery.capabilities?.authRefresh, true)
         XCTAssertEqual(discovery.capabilities?.threadPluginViews, true)
         XCTAssertEqual(discovery.capabilities?.mcpApps, true)
         XCTAssertEqual(discovery.capabilities?.planMode, true)
         XCTAssertEqual(discovery.capabilities?.unifiedLocalExecution, true)
+
+        // POST /v1/auth/exchange and POST /v1/auth/refresh (exact keys from jaz-cloud `handleAuthExchange` / `handleAuthRefresh`)
+        let exchangeJSON = """
+        {
+          "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJleHAiOjE5MDAwMDAwMDB9.sig",
+          "expires_at": "2026-12-07T10:00:00Z",
+          "refresh_token": "rt_contract_123",
+          "refresh_expires_at": "2027-01-05T10:00:00Z",
+          "user": {
+            "user_id": "usr-1",
+            "org_id": "org-1",
+            "email": "member@example.test",
+            "display_name": "Member",
+            "role": "admin",
+            "token_version": 2,
+            "sid": "fam-123"
+          },
+          "resource_ticket": {
+            "token": "ticket-jwt",
+            "expires_at": "2026-12-06T11:00:00Z"
+          }
+        }
+        """
+        let exchange = try JSONDecoder().decode(AuthExchangeResponse.self, from: Data(exchangeJSON.utf8))
+        XCTAssertEqual(exchange.refreshToken, "rt_contract_123")
+        XCTAssertEqual(exchange.expiresAt, "2026-12-07T10:00:00Z")
+        XCTAssertEqual(exchange.refreshExpiresAt, "2027-01-05T10:00:00Z")
+        XCTAssertEqual(exchange.user?.cloudProfile(resourceTicket: exchange.resourceTicket).userID, "usr-1")
+        XCTAssertEqual(exchange.user?.cloudProfile(resourceTicket: exchange.resourceTicket).role, "admin")
+        XCTAssertEqual(exchange.resourceTicket?.token, "ticket-jwt")
 
         // GET /v1/environments (`environmentRepo` emits `base_branch`, not `branch`)
         let envJSON = """

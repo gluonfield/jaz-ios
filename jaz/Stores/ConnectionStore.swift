@@ -25,6 +25,9 @@ final class ConnectionStore {
     private(set) var pendingConnectOrigin: String?
     private var operationID = UUID()
     private var savedConnectionVerification: Task<Void, Never>?
+    private var activeRefreshTasks: [String: Task<SessionRefreshOutcome, Never>] = [:]
+    private var credentialGenerations: [String: UInt64] = [:]
+    private var pendingKeychainRestoreTarget: String?
     @ObservationIgnored var onScopeChange: (() -> Void)?
 
     /// Strictly isolated cache namespace for the current server, workspace, and account.
@@ -156,25 +159,71 @@ final class ConnectionStore {
                 status = .failed("Remote connections require HTTPS")
                 return
             }
-            baseURL = saved
-            let token = settings.token(for: saved)
-            let savedEndpoint = settings.endpoint(for: saved)
-            let savedMode = savedEndpoint?.mode
-            mode = savedMode ?? .local
-            capabilities = savedEndpoint?.capabilities
-            if token.isEmpty {
-                guard mode == .local else { return }
-                status = .checking
+            restoreSavedConnection(for: saved)
+        }
+    }
+
+    private func restoreSavedConnection(for saved: String) {
+        baseURL = saved
+        let tokenRead = settings.tokenReadResult(for: saved)
+        let refreshRead = settings.refreshTokenReadResult(for: saved)
+        let token = tokenRead.value ?? ""
+        let refreshToken = refreshRead.value ?? ""
+        let savedEndpoint = settings.endpoint(for: saved)
+        let savedMode = savedEndpoint?.mode
+        mode = savedMode ?? .local
+        capabilities = savedEndpoint?.capabilities
+        if token.isEmpty {
+            if mode == .cloud {
+                if !refreshToken.isEmpty {
+                    pendingKeychainRestoreTarget = nil
+                    status = .checking
+                } else if case .unavailable = tokenRead {
+                    pendingKeychainRestoreTarget = saved
+                    return
+                } else if case .unavailable = refreshRead {
+                    pendingKeychainRestoreTarget = saved
+                    return
+                } else {
+                    pendingKeychainRestoreTarget = nil
+                    return
+                }
             } else {
-                // A saved credential lets the first requests run alongside verification.
-                repository = makeRepository(baseURL: saved, token: token, mode: mode, resourceTicket: nil)
-                status = .connected
+                pendingKeychainRestoreTarget = nil
+                status = .checking
             }
-            let operation = operationID
-            savedConnectionVerification = Task {
-                await verifyStored(target: saved, token: token, mode: savedMode, operation: operation)
+        } else {
+            pendingKeychainRestoreTarget = nil
+            // A saved credential lets the first requests run alongside verification.
+            repository = makeRepository(baseURL: saved, token: token, mode: mode, resourceTicket: nil)
+            status = .connected
+        }
+        let operation = operationID
+        savedConnectionVerification = Task {
+            await verifyStored(target: saved, token: token, mode: savedMode, operation: operation)
+        }
+    }
+
+    func handleDidBecomeActive() async {
+        if let pending = pendingKeychainRestoreTarget,
+           status == .disconnected,
+           settings.storedBaseURL() == pending {
+            restoreSavedConnection(for: pending)
+        }
+        if status == .connected,
+           mode == .cloud,
+           !baseURL.isEmpty {
+            let liveToken = (repository as? CloudSessionRepository)?.client.currentToken ?? settings.token(for: baseURL)
+            if ServerDiscovery.isTokenNearExpiry(liveToken), settings.hasRefreshToken(for: baseURL) {
+                _ = await refreshCloudSession(
+                    for: baseURL,
+                    failedToken: liveToken,
+                    operation: operationID,
+                    updateActiveSessionOnUnauthorized: true
+                )
             }
         }
+        await refreshCapabilities()
     }
 
     func finishSavedConnectionVerification() async {
@@ -356,14 +405,18 @@ final class ConnectionStore {
 
         let existingMode = settings.endpoint(for: target)?.mode
         let stored = settings.token(for: target)
-        if explicitToken == nil, !stored.isEmpty {
+        let storedRefresh = settings.refreshToken(for: target)
+        if explicitToken == nil, (!stored.isEmpty || (existingMode == .cloud && !storedRefresh.isEmpty)) {
             let outcome = await verify(target: target, token: stored, mode: existingMode)
             guard isCurrent(operation) else { return nil }
             switch outcome {
-            case let .success(verifiedMode, profile, verifiedCapabilities):
+            case let .success(verifiedMode, profile, verifiedCapabilities, effectiveToken):
                 activate(
                     target: target,
-                    token: stored,
+                    token: effectiveToken,
+                    refreshToken: existingMode == .cloud || verifiedMode == .cloud
+                        ? settings.refreshToken(for: target).nilIfEmpty
+                        : nil,
                     mode: verifiedMode ?? existingMode ?? .local,
                     label: resolvedLabel,
                     profile: profile,
@@ -376,7 +429,7 @@ final class ConnectionStore {
                     status = .failed(message)
                     return message
                 }
-                settings.setToken(nil, for: target)
+                settings.setCredentials(token: nil, refreshToken: nil, for: target)
             }
         }
 
@@ -407,6 +460,7 @@ final class ConnectionStore {
             return await verifyAndActivate(
                 target: target,
                 token: token,
+                refreshToken: nil,
                 mode: discovery.mode,
                 label: resolvedLabel,
                 capabilities: discovery.capabilities,
@@ -418,6 +472,7 @@ final class ConnectionStore {
             activate(
                 target: target,
                 token: "",
+                refreshToken: nil,
                 mode: discovery.mode,
                 label: resolvedLabel,
                 profile: nil,
@@ -433,7 +488,9 @@ final class ConnectionStore {
         let current = baseURL
         let wasCloud = mode == .cloud || (!current.isEmpty && settings.endpoint(for: current)?.mode == .cloud)
         let token = current.isEmpty ? "" : settings.token(for: current)
+        let refreshToken = current.isEmpty ? "" : settings.refreshToken(for: current)
         invalidateOperation()
+        pendingKeychainRestoreTarget = nil
         settings.clearBaseURL()
         repository = nil
         baseURL = ""
@@ -444,11 +501,14 @@ final class ConnectionStore {
         guard !current.isEmpty else {
             return Task {}
         }
-        let logoutTask = wasCloud ? revokeRemoteSession(target: current, token: token, after: cleanup) : Task {
-            await cleanup?.value
-        }
+        invalidateRefresh(for: current)
+        let logoutTask = wasCloud
+            ? revokeRemoteSession(target: current, token: token, refreshToken: refreshToken, after: cleanup)
+            : Task {
+                await cleanup?.value
+            }
         TeleportAuthentication.shared.clear(for: current)
-        settings.setToken(nil, for: current)
+        settings.setCredentials(token: nil, refreshToken: nil, for: current)
         return logoutTask
     }
 
@@ -460,9 +520,13 @@ final class ConnectionStore {
         }
         let isCloudEndpoint = settings.endpoint(for: normalized)?.mode == .cloud
         let token = settings.token(for: normalized)
-        let logoutTask = isCloudEndpoint ? revokeRemoteSession(target: normalized, token: token) : Task {}
+        let refreshToken = settings.refreshToken(for: normalized)
+        invalidateRefresh(for: normalized)
+        let logoutTask = isCloudEndpoint
+            ? revokeRemoteSession(target: normalized, token: token, refreshToken: refreshToken)
+            : Task {}
         TeleportAuthentication.shared.clear(for: normalized)
-        settings.setToken(nil, for: normalized)
+        settings.setCredentials(token: nil, refreshToken: nil, for: normalized)
         if settings.storedBaseURL() == normalized {
             settings.clearBaseURL()
         }
@@ -472,6 +536,7 @@ final class ConnectionStore {
     func removeEndpoint(url: String) {
         let normalized = BackendSettings.normalizeBaseURL(url)
         let isActive = normalized == baseURL
+        invalidateRefresh(for: normalized)
         TeleportAuthentication.shared.clear(for: normalized)
         settings.removeEndpoint(url: normalized)
         if isActive {
@@ -487,13 +552,20 @@ final class ConnectionStore {
 
     // MARK: - OIDC & verification
 
-    private func revokeRemoteSession(target: String, token: String, after cleanup: Task<Void, Never>? = nil) -> Task<Void, Never> {
-        guard !token.isEmpty, BackendSettings.isSecureConnection(target) else {
+    private func revokeRemoteSession(
+        target: String,
+        token: String,
+        refreshToken: String = "",
+        after cleanup: Task<Void, Never>? = nil
+    ) -> Task<Void, Never> {
+        let trimmedRefresh = refreshToken.trimmed
+        guard (!token.isEmpty || !trimmedRefresh.isEmpty), BackendSettings.isSecureConnection(target) else {
             return Task {}
         }
         let injectedSession = session
         let client = APIClient(baseURL: target, token: token, session: injectedSession, timeoutSeconds: 5)
-        guard let request = try? client.makeRequest(path: "/v1/auth/logout", method: "POST") else {
+        let body = trimmedRefresh.isEmpty ? nil : (try? JSONEncoder().encode(AuthLogoutRequest(refreshToken: trimmedRefresh)))
+        guard let request = try? client.makeRequest(path: "/v1/auth/logout", method: "POST", body: body) else {
             if injectedSession == nil {
                 client.session.finishTasksAndInvalidate()
                 client.streamingSession.finishTasksAndInvalidate()
@@ -539,6 +611,7 @@ final class ConnectionStore {
             guard isCurrent(operation) else { return nil }
             let credential = try ServerDiscovery.extractOIDCCredential(from: callbackURL, expectedState: state)
             let token: String
+            var exchangedRefreshToken: String?
             var exchangedTicket: AuthResourceTicket?
             switch credential {
             case let .code(code):
@@ -550,6 +623,7 @@ final class ConnectionStore {
                 )
                 guard isCurrent(operation) else { return nil }
                 token = exchanged.token.trimmed
+                exchangedRefreshToken = exchanged.refreshToken?.trimmed.nilIfEmpty
                 exchangedTicket = exchanged.resourceTicket
             case let .token(fragmentToken):
                 token = fragmentToken
@@ -557,6 +631,7 @@ final class ConnectionStore {
             return await verifyAndActivate(
                 target: target,
                 token: token,
+                refreshToken: exchangedRefreshToken,
                 mode: discovery.mode,
                 label: label,
                 capabilities: discovery.capabilities,
@@ -579,6 +654,7 @@ final class ConnectionStore {
     private func verifyAndActivate(
         target: String,
         token: String,
+        refreshToken: String?,
         mode: ServerMode,
         label: String?,
         capabilities: HealthResponse.Capabilities?,
@@ -591,11 +667,16 @@ final class ConnectionStore {
         let outcome = await verify(target: target, token: token, mode: mode, fetchCapabilities: mode == .cloud)
         guard isCurrent(operation) else { return nil }
         switch outcome {
-        case let .success(verifiedMode, profile, verifiedCapabilities):
+        case let .success(verifiedMode, profile, verifiedCapabilities, effectiveToken):
+            let resolvedMode = verifiedMode ?? mode
+            let effectiveRefresh = resolvedMode == .cloud
+                ? (refreshToken?.trimmed.nilIfEmpty ?? settings.refreshToken(for: target).nilIfEmpty)
+                : nil
             activate(
                 target: target,
-                token: token,
-                mode: verifiedMode ?? mode,
+                token: effectiveToken,
+                refreshToken: effectiveRefresh,
+                mode: resolvedMode,
                 label: label,
                 profile: profile,
                 capabilities: verifiedCapabilities ?? capabilities,
@@ -604,7 +685,7 @@ final class ConnectionStore {
             return nil
         case let .failure(message, invalidToken):
             if retainTokenOnTransientFailure && !invalidToken {
-                settings.setToken(token, for: target)
+                settings.setCredentials(token: token, refreshToken: refreshToken, for: target)
                 settings.setBaseURL(target)
                 settings.upsertEndpoint(url: target, label: label, mode: mode)
             }
@@ -616,6 +697,7 @@ final class ConnectionStore {
     private func activate(
         target: String,
         token: String,
+        refreshToken: String?,
         mode: ServerMode,
         label: String?,
         profile: CloudProfile?,
@@ -631,9 +713,14 @@ final class ConnectionStore {
         let existingLabel = settings.endpoint(for: target)?.label.trimmed.nilIfEmpty
         let resolvedLabel = label?.trimmed.nilIfEmpty ?? existingLabel ?? orgName
 
-        if !token.isEmpty || settings.hasToken(for: target) {
-            settings.setToken(token.isEmpty ? nil : token, for: target)
+        if !token.isEmpty || settings.hasToken(for: target) || refreshToken != nil || settings.hasRefreshToken(for: target) {
+            settings.setCredentials(
+                token: token.isEmpty ? nil : token,
+                refreshToken: mode == .cloud ? refreshToken?.trimmed.nilIfEmpty : nil,
+                for: target
+            )
         }
+        pendingKeychainRestoreTarget = nil
         settings.setBaseURL(target)
         settings.upsertEndpoint(
             url: target,
@@ -665,13 +752,131 @@ final class ConnectionStore {
         resourceTicket: AuthResourceTicket?,
         timeoutSeconds: TimeInterval = 30
     ) -> any SessionRepository {
-        let client = APIClient(baseURL: baseURL, token: token, session: session, timeoutSeconds: timeoutSeconds)
+        let operation = operationID
+        let normalizedTarget = BackendSettings.normalizeBaseURL(baseURL)
+        let refresher: SessionTokenRefresher?
+        if mode == .cloud {
+            refresher = { [weak self] failedToken in
+                guard let self else { return .unavailable }
+                return await self.refreshCloudSession(
+                    for: normalizedTarget,
+                    failedToken: failedToken,
+                    operation: operation,
+                    updateActiveSessionOnUnauthorized: true
+                )
+            }
+        } else {
+            refresher = nil
+        }
+        let client = APIClient(
+            baseURL: baseURL,
+            token: token,
+            session: session,
+            timeoutSeconds: timeoutSeconds,
+            sessionRefresher: refresher
+        )
         switch mode {
         case .cloud:
             return CloudSessionRepository(client: client, initialTicket: resourceTicket, capabilities: capabilities)
         case .local:
             return RemoteSessionRepository(client: client)
         }
+    }
+
+    /// Single-flight Cloud refresh per origin so concurrent 401 responses never
+    /// replay a rotated refresh token and trip server-side family revocation.
+    func refreshCloudSession(
+        for target: String,
+        failedToken: String?,
+        operation: UUID? = nil,
+        updateActiveSessionOnUnauthorized: Bool = true
+    ) async -> SessionRefreshOutcome {
+        let normalized = BackendSettings.normalizeBaseURL(target)
+        guard !normalized.isEmpty, BackendSettings.isSecureConnection(normalized) else {
+            return .unavailable
+        }
+        if let failedToken, !failedToken.isEmpty {
+            let stored = settings.token(for: normalized)
+            if !stored.isEmpty && stored != failedToken {
+                if normalized == baseURL, operation.map({ isCurrent($0) }) ?? true {
+                    (repository as? CloudSessionRepository)?.client.updateToken(stored)
+                }
+                return .refreshed(stored)
+            }
+        }
+        if let existingTask = activeRefreshTasks[normalized] {
+            return await existingTask.value
+        }
+        let refreshToken = settings.refreshToken(for: normalized)
+        guard !refreshToken.isEmpty else {
+            return .unavailable
+        }
+        let expectedGeneration = credentialGenerations[normalized, default: 0]
+        let session = self.session
+        let task = Task<SessionRefreshOutcome, Never> { @MainActor [weak self] in
+            guard let self else { return .unavailable }
+            defer { self.activeRefreshTasks.removeValue(forKey: normalized) }
+            do {
+                let refreshed = try await ServerDiscovery.refreshCloudSession(
+                    refreshToken: refreshToken,
+                    at: normalized,
+                    session: session
+                )
+                guard !Task.isCancelled,
+                      self.credentialGenerations[normalized, default: 0] == expectedGeneration
+                else {
+                    return .unavailable
+                }
+                let newToken = refreshed.token.trimmed
+                let nextRefresh = refreshed.refreshToken?.trimmed.nilIfEmpty ?? refreshToken
+                self.settings.setCredentials(token: newToken, refreshToken: nextRefresh, for: normalized)
+                if normalized == self.baseURL, operation.map({ self.isCurrent($0) }) ?? true {
+                    if let cloudRepo = self.repository as? CloudSessionRepository {
+                        cloudRepo.client.updateToken(newToken)
+                        cloudRepo.updateResourceTicket(refreshed.resourceTicket)
+                    }
+                    if let user = refreshed.user {
+                        var updated = user.cloudProfile(resourceTicket: refreshed.resourceTicket)
+                        if updated.orgName == nil {
+                            updated.orgName = self.cloudProfile?.orgName ?? self.settings.endpoint(for: normalized)?.orgName
+                        }
+                        self.cloudProfile = updated
+                    }
+                }
+                return .refreshed(newToken)
+            } catch let error as APIError {
+                guard !Task.isCancelled,
+                      self.credentialGenerations[normalized, default: 0] == expectedGeneration
+                else {
+                    return .unavailable
+                }
+                if case let .http(status, _) = error, status == 401 || status == 403 {
+                    let message = error.localizedDescription
+                    self.settings.setCredentials(token: nil, refreshToken: nil, for: normalized)
+                    if updateActiveSessionOnUnauthorized,
+                       normalized == self.baseURL,
+                       operation.map({ self.isCurrent($0) }) ?? true {
+                        self.repository = nil
+                        self.cloudProfile = nil
+                        self.capabilities = nil
+                        self.status = .failed(message)
+                    }
+                    return .unauthorized(message)
+                }
+                return .transientError(error.localizedDescription)
+            } catch {
+                return .transientError(error.localizedDescription)
+            }
+        }
+        activeRefreshTasks[normalized] = task
+        return await task.value
+    }
+
+    private func invalidateRefresh(for target: String) {
+        let normalized = BackendSettings.normalizeBaseURL(target)
+        guard !normalized.isEmpty else { return }
+        credentialGenerations[normalized, default: 0] &+= 1
+        activeRefreshTasks.removeValue(forKey: normalized)?.cancel()
     }
 
     /// Only the server rejecting the credential closes the app. While it is
@@ -682,7 +887,7 @@ final class ConnectionStore {
         let outcome = await verify(target: target, token: token, mode: mode)
         guard isCurrent(operation) else { return }
         switch outcome {
-        case let .success(verifiedMode, profile, verifiedCapabilities):
+        case let .success(verifiedMode, profile, verifiedCapabilities, effectiveToken):
             let previousScope = cacheScopeKey
             let resolvedMode = verifiedMode ?? mode ?? .local
             if let verifiedCapabilities {
@@ -696,16 +901,19 @@ final class ConnectionStore {
                     self.mode = .cloud
                     repository = makeRepository(
                         baseURL: target,
-                        token: token,
+                        token: effectiveToken,
                         mode: .cloud,
                         resourceTicket: profile?.resourceTicket
                     )
+                    status = .connected
                 } else {
+                    (repository as? CloudSessionRepository)?.client.updateToken(effectiveToken)
                     cloudRepository?.updateResourceTicket(profile?.resourceTicket)
                     (repository as? CloudSessionRepository)?.updateCapabilities(capabilities)
+                    status = .connected
                 }
             } else if repository == nil {
-                repository = makeRepository(baseURL: target, token: token, mode: .local, resourceTicket: nil)
+                repository = makeRepository(baseURL: target, token: effectiveToken, mode: .local, resourceTicket: nil)
                 status = .connected
             }
             let current = settings.endpoint(for: target)
@@ -740,7 +948,7 @@ final class ConnectionStore {
         case let .failure(message, invalidToken):
             guard invalidToken || repository == nil else { return }
             if invalidToken {
-                settings.setToken(nil, for: target)
+                settings.setCredentials(token: nil, refreshToken: nil, for: target)
             }
             repository = nil
             cloudProfile = nil
@@ -750,7 +958,7 @@ final class ConnectionStore {
     }
 
     private enum VerifyOutcome {
-        case success(ServerMode?, profile: CloudProfile?, capabilities: HealthResponse.Capabilities?)
+        case success(ServerMode?, profile: CloudProfile?, capabilities: HealthResponse.Capabilities?, token: String)
         case failure(String, invalidToken: Bool = false)
     }
 
@@ -773,28 +981,87 @@ final class ConnectionStore {
         }
     }
 
-    private func verifyCloud(target: String, token: String, fetchCapabilities: Bool = true) async -> VerifyOutcome {
-        guard !token.trimmed.isEmpty else {
+    private func verifyCloud(
+        target: String,
+        token: String,
+        fetchCapabilities: Bool = true,
+        allowRefresh: Bool = true
+    ) async -> VerifyOutcome {
+        let trimmedToken = token.trimmed
+        if trimmedToken.isEmpty {
+            if allowRefresh, settings.hasRefreshToken(for: target) {
+                return await refreshAndVerifyCloud(
+                    target: target,
+                    failedToken: nil,
+                    fetchCapabilities: fetchCapabilities,
+                    fallbackError: "Sign in to Jaz Cloud to continue."
+                )
+            }
             return .failure("Sign in to Jaz Cloud to continue.", invalidToken: true)
         }
-        let client = APIClient(baseURL: target, token: token, session: session, timeoutSeconds: 10)
+        let client = APIClient(baseURL: target, token: trimmedToken, session: session, timeoutSeconds: 10)
         do {
             let data = try await client.getData("/v1/auth/me", accept: "application/json")
             let profile = try? JSONDecoder().decode(CloudProfile.self, from: data)
-            let capabilities = fetchCapabilities ? await discoveredCapabilities(target, mode: .cloud, token: token) : nil
-            return .success(.cloud, profile: profile, capabilities: capabilities)
+            let capabilities = fetchCapabilities ? await discoveredCapabilities(target, mode: .cloud, token: trimmedToken) : nil
+            return .success(.cloud, profile: profile, capabilities: capabilities, token: trimmedToken)
         } catch let error as APIError {
             if case let .http(status, _) = error {
-                if status == 401 || status == 403 {
+                if status == 401 {
+                    if allowRefresh, settings.hasRefreshToken(for: target) {
+                        return await refreshAndVerifyCloud(
+                            target: target,
+                            failedToken: trimmedToken,
+                            fetchCapabilities: fetchCapabilities,
+                            fallbackError: error.localizedDescription
+                        )
+                    }
+                    return .failure(error.localizedDescription, invalidToken: true)
+                }
+                if status == 403 {
                     return .failure(error.localizedDescription, invalidToken: true)
                 }
                 if status == 404 {
-                    return await verifyCloudHealthzAndAuthCheck(client: client)
+                    return await verifyCloudHealthzAndAuthCheck(
+                        client: client,
+                        target: target,
+                        token: trimmedToken,
+                        fetchCapabilities: fetchCapabilities,
+                        allowRefresh: allowRefresh
+                    )
                 }
             }
             return .failure(error.localizedDescription)
         } catch {
             return .failure(error.localizedDescription)
+        }
+    }
+
+    private func refreshAndVerifyCloud(
+        target: String,
+        failedToken: String?,
+        fetchCapabilities: Bool,
+        fallbackError: String
+    ) async -> VerifyOutcome {
+        switch await refreshCloudSession(
+            for: target,
+            failedToken: failedToken,
+            operation: nil,
+            updateActiveSessionOnUnauthorized: false
+        ) {
+        case let .refreshed(newToken):
+            return await verifyCloud(
+                target: target,
+                token: newToken,
+                fetchCapabilities: fetchCapabilities,
+                allowRefresh: false
+            )
+        case let .unauthorized(message):
+            return .failure(message, invalidToken: true)
+        case let .transientError(message):
+            return .failure(message, invalidToken: false)
+        case .unavailable:
+            return .failure(fallbackError, invalidToken: true)
         }
     }
 
@@ -812,17 +1079,33 @@ final class ConnectionStore {
         return discovery.capabilities
     }
 
-    private func verifyCloudHealthzAndAuthCheck(client: APIClient) async -> VerifyOutcome {
+    private func verifyCloudHealthzAndAuthCheck(
+        client: APIClient,
+        target: String,
+        token: String,
+        fetchCapabilities: Bool,
+        allowRefresh: Bool
+    ) async -> VerifyOutcome {
         do {
             _ = try await client.getData("/healthz", accept: "application/json")
             let check: AuthCheckResponse = try await client.get("/v1/auth/check")
             guard check.ok else {
                 return .failure("Authentication check failed.", invalidToken: true)
             }
-            return .success(.cloud, profile: nil, capabilities: nil)
+            return .success(.cloud, profile: nil, capabilities: nil, token: token)
         } catch let error as APIError {
-            if case let .http(status, _) = error, status == 401 || status == 403 {
-                return .failure(error.localizedDescription, invalidToken: true)
+            if case let .http(status, _) = error {
+                if status == 401, allowRefresh, settings.hasRefreshToken(for: target) {
+                    return await refreshAndVerifyCloud(
+                        target: target,
+                        failedToken: token,
+                        fetchCapabilities: fetchCapabilities,
+                        fallbackError: error.localizedDescription
+                    )
+                }
+                if status == 401 || status == 403 {
+                    return .failure(error.localizedDescription, invalidToken: true)
+                }
             }
             return .failure(error.localizedDescription)
         } catch {
@@ -871,7 +1154,7 @@ final class ConnectionStore {
         }
         // A server from before discovery only has what its health lists.
         let capabilities = fetchCapabilities ? await discovered ?? health.capabilities : nil
-        return .success(.local, profile: nil, capabilities: capabilities)
+        return .success(.local, profile: nil, capabilities: capabilities, token: token)
     }
 
     private static func isUserCancellation(_ error: Error) -> Bool {

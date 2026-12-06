@@ -459,6 +459,7 @@ struct HealthResponse: Decodable, Sendable {
 
     struct Capabilities: Codable, Hashable, Sendable {
         var sessionFileRead: Bool?
+        var authRefresh: Bool?
         var spaces: Bool?
         var boards: Bool?
         var apps: Bool?
@@ -490,6 +491,7 @@ struct HealthResponse: Decodable, Sendable {
 
         enum CodingKeys: String, CodingKey {
             case sessionFileRead = "session_file_read"
+            case authRefresh = "auth_refresh"
             case spaces
             case boards
             case apps

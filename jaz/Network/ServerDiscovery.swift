@@ -54,6 +54,22 @@ struct AuthExchangeRequest: Encodable, Sendable {
     }
 }
 
+struct AuthRefreshRequest: Encodable, Sendable {
+    var refreshToken: String
+
+    enum CodingKeys: String, CodingKey {
+        case refreshToken = "refresh_token"
+    }
+}
+
+struct AuthLogoutRequest: Encodable, Sendable {
+    var refreshToken: String
+
+    enum CodingKeys: String, CodingKey {
+        case refreshToken = "refresh_token"
+    }
+}
+
 nonisolated struct AuthResourceTicket: Codable, Equatable, Sendable {
     var token: String
     var expiresAt: String?
@@ -145,15 +161,33 @@ struct AuthExchangeUser: Decodable, Equatable, Sendable {
         case name
         case role
     }
+
+    func cloudProfile(resourceTicket: AuthResourceTicket? = nil) -> CloudProfile {
+        CloudProfile(
+            userID: (userID ?? id)?.trimmed.nilIfEmpty,
+            orgID: orgID?.trimmed.nilIfEmpty,
+            orgName: orgName?.trimmed.nilIfEmpty,
+            email: email?.trimmed.nilIfEmpty,
+            displayName: (displayName ?? name)?.trimmed.nilIfEmpty,
+            role: role?.trimmed.nilIfEmpty,
+            resourceTicket: resourceTicket
+        )
+    }
 }
 
 struct AuthExchangeResponse: Decodable, Equatable, Sendable {
     var token: String
+    var expiresAt: String?
+    var refreshToken: String?
+    var refreshExpiresAt: String?
     var user: AuthExchangeUser?
     var resourceTicket: AuthResourceTicket?
 
     enum CodingKeys: String, CodingKey {
         case token
+        case expiresAt = "expires_at"
+        case refreshToken = "refresh_token"
+        case refreshExpiresAt = "refresh_expires_at"
         case user
         case resourceTicket = "resource_ticket"
     }
@@ -414,6 +448,49 @@ struct ServerDiscovery: Decodable, Equatable, Sendable {
             throw OIDCAuthError.missingToken
         }
         return response
+    }
+
+    static func refreshCloudSession(
+        refreshToken: String,
+        at baseURL: String,
+        session: URLSession? = nil
+    ) async throws -> AuthExchangeResponse {
+        let trimmedRefresh = refreshToken.trimmed
+        guard !trimmedRefresh.isEmpty else {
+            throw OIDCAuthError.missingToken
+        }
+        let client = APIClient(baseURL: baseURL, token: "", session: session, timeoutSeconds: 10)
+        let response: AuthExchangeResponse = try await client.post(
+            "/v1/auth/refresh",
+            body: AuthRefreshRequest(refreshToken: trimmedRefresh)
+        )
+        guard !response.token.trimmed.isEmpty else {
+            throw OIDCAuthError.missingToken
+        }
+        return response
+    }
+
+    static func jwtExpirationDate(for token: String) -> Date? {
+        let parts = token.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 3, !parts[1].isEmpty else { return nil }
+        var payload = String(parts[1])
+            .replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        let remainder = payload.count % 4
+        if remainder != 0 {
+            payload.append(String(repeating: "=", count: 4 - remainder))
+        }
+        guard let data = Data(base64Encoded: payload),
+              let claims = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let exp = claims["exp"] as? TimeInterval,
+              exp.isFinite, exp > 0
+        else { return nil }
+        return Date(timeIntervalSince1970: exp)
+    }
+
+    static func isTokenNearExpiry(_ token: String, now: Date = .now, leewaySeconds: TimeInterval = 300) -> Bool {
+        guard let expiration = jwtExpirationDate(for: token) else { return false }
+        return expiration.timeIntervalSince(now) <= leewaySeconds
     }
 
     static func constantTimeEquals(_ lhs: String, _ rhs: String) -> Bool {

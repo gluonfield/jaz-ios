@@ -51,7 +51,7 @@ struct jazApp: App {
                         await services.system.activate()
                         services.system.syncConversations()
                     }
-                    Task { await services.connection.refreshCapabilities() }
+                    Task { await services.connection.handleDidBecomeActive() }
                 }
                 .onChange(of: visibleConversationID, initial: true) { _, _ in
                     SystemVisibility.conversationID = scenePhase == .active ? visibleConversationID : nil

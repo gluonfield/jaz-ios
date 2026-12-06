@@ -22,13 +22,44 @@ protocol BrowserAuthenticating {
 
 @MainActor
 final class SystemBrowserAuthentication: NSObject, ASWebAuthenticationPresentationContextProviding, BrowserAuthenticating {
+    typealias SessionFactory = @MainActor (
+        _ url: URL,
+        _ callbackURLScheme: String,
+        _ completionHandler: @escaping ASWebAuthenticationSession.CompletionHandler
+    ) -> ASWebAuthenticationSession
+
+    let prefersEphemeralWebBrowserSession: Bool
     private let explicitAnchor: ASPresentationAnchor?
+    private let sessionFactory: SessionFactory
     private var activeAnchor: ASPresentationAnchor?
     private var session: ASWebAuthenticationSession?
     private var continuation: CheckedContinuation<URL, Error>?
 
-    init(anchor: ASPresentationAnchor? = nil) {
+    init(
+        anchor: ASPresentationAnchor? = nil,
+        prefersEphemeralWebBrowserSession: Bool = false,
+        sessionFactory: SessionFactory? = nil
+    ) {
         self.explicitAnchor = anchor
+        self.prefersEphemeralWebBrowserSession = prefersEphemeralWebBrowserSession
+        self.sessionFactory = sessionFactory ?? { url, callbackURLScheme, completion in
+            ASWebAuthenticationSession(
+                url: url,
+                callbackURLScheme: callbackURLScheme,
+                completionHandler: completion
+            )
+        }
+    }
+
+    func makeSession(
+        for url: URL,
+        callbackURLScheme: String = ServerDiscovery.oidcCallbackScheme,
+        completionHandler: @escaping ASWebAuthenticationSession.CompletionHandler
+    ) -> ASWebAuthenticationSession {
+        let session = sessionFactory(url, callbackURLScheme, completionHandler)
+        session.presentationContextProvider = self
+        session.prefersEphemeralWebBrowserSession = prefersEphemeralWebBrowserSession
+        return session
     }
 
     func authenticate(_ url: URL, callbackURLScheme: String = ServerDiscovery.oidcCallbackScheme) async throws -> URL {
@@ -44,7 +75,7 @@ final class SystemBrowserAuthentication: NSObject, ASWebAuthenticationPresentati
             try Task.checkCancellation()
             return try await withCheckedThrowingContinuation { continuation in
                 self.continuation = continuation
-                let session = ASWebAuthenticationSession(url: url, callbackURLScheme: callbackURLScheme) { url, error in
+                let session = makeSession(for: url, callbackURLScheme: callbackURLScheme) { url, error in
                     Task { @MainActor in
                         if let error {
                             self.finish(.failure(error))
@@ -55,8 +86,6 @@ final class SystemBrowserAuthentication: NSObject, ASWebAuthenticationPresentati
                         }
                     }
                 }
-                session.presentationContextProvider = self
-                session.prefersEphemeralWebBrowserSession = true
                 self.session = session
                 if !session.start() {
                     finish(.failure(BrowserAuthenticationError.cannotStart))

@@ -30,6 +30,7 @@ final class BackendSettings {
     private static let primaryVoiceBotKey = "jaz.primaryVoiceBot"
     private static let cachedVoiceSettingsKey = "jaz.cachedVoiceSettings"
     private let keychainService = "jaz.backendAuth"
+    private let refreshKeychainService = "jaz.backendRefreshAuth"
 
     private(set) var savedEndpoints: [SavedEndpoint] = []
     private var savedVoiceBot: SavedVoiceBot?
@@ -90,12 +91,28 @@ final class BackendSettings {
         storeVoiceBot(nil)
     }
 
+    func tokenReadResult(for baseURL: String) -> KeychainStore.ReadResult {
+        KeychainStore.readResult(service: keychainService, account: Self.normalizeBaseURL(baseURL))
+    }
+
     func token(for baseURL: String) -> String {
-        KeychainStore.read(service: keychainService, account: Self.normalizeBaseURL(baseURL)) ?? ""
+        tokenReadResult(for: baseURL).value ?? ""
     }
 
     func hasToken(for baseURL: String) -> Bool {
         !token(for: baseURL).isEmpty
+    }
+
+    func refreshTokenReadResult(for baseURL: String) -> KeychainStore.ReadResult {
+        KeychainStore.readResult(service: refreshKeychainService, account: Self.normalizeBaseURL(baseURL))
+    }
+
+    func refreshToken(for baseURL: String) -> String {
+        refreshTokenReadResult(for: baseURL).value ?? ""
+    }
+
+    func hasRefreshToken(for baseURL: String) -> Bool {
+        !refreshToken(for: baseURL).isEmpty
     }
 
     func setToken(_ token: String?, for baseURL: String) {
@@ -114,6 +131,23 @@ final class BackendSettings {
         } else {
             KeychainStore.write(value, service: keychainService, account: account)
         }
+    }
+
+    func setRefreshToken(_ refreshToken: String?, for baseURL: String) {
+        let account = Self.normalizeBaseURL(baseURL)
+        let value = refreshToken?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if value.isEmpty {
+            KeychainStore.delete(service: refreshKeychainService, account: account)
+        } else {
+            KeychainStore.write(value, service: refreshKeychainService, account: account)
+        }
+    }
+
+    /// Persists the refresh token before the access token so a crash mid-rotation
+    /// never leaves a rotated access token paired with a stale refresh token.
+    func setCredentials(token: String?, refreshToken: String?, for baseURL: String) {
+        setRefreshToken(refreshToken, for: baseURL)
+        setToken(token, for: baseURL)
     }
 
     private struct SavedVoiceBot: Codable, Equatable {
@@ -252,7 +286,7 @@ final class BackendSettings {
         rememberVoiceSettings(nil, for: normalized)
         savedEndpoints.removeAll { $0.url == normalized }
         persistEndpoints()
-        setToken(nil, for: normalized)
+        setCredentials(token: nil, refreshToken: nil, for: normalized)
         if storedBaseURL() == normalized {
             clearBaseURL()
         }
