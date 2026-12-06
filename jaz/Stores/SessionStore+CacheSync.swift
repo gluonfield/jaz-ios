@@ -70,8 +70,7 @@ extension SessionStore {
             let signature = ChatTimelineSignature(
                 sessionID: id,
                 detailRevision: revision,
-                liveEventRevision: 0,
-                syntheticUserSignatures: []
+                liveEventRevision: 0
             )
             let entry = ChatTimelineCache.buildEntry(
                 messages: cached.messages,

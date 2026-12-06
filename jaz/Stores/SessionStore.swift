@@ -500,22 +500,14 @@ final class SessionStore {
         }
     }
 
-    /// A new thread's first message until the backend records it. A thread the
-    /// backend reports stopped without it (the prompt restored to its queue)
-    /// shows the backend's state instead.
+    /// The first send remains available to identify its saved row. Show the
+    /// optimistic copy only while the agent is starting with an empty transcript.
     func initialTurn(for sessionID: String) -> LiveTurn? {
-        guard let turn = initialTurns[sessionID] else { return nil }
+        guard var turn = initialTurns[sessionID] else { return nil }
         guard let detail = details[sessionID] else { return turn }
-        guard !detail.messages.contains(where: { $0.role == "user" }),
-              detail.session.status.trimmed.lowercased() == "running"
-        else { return nil }
+        turn.isShown = detail.session.status.trimmed.lowercased() == "running" &&
+            !detail.messages.contains(where: { $0.role == "user" })
         return turn
-    }
-
-    func initialSentIdentity(for sessionID: String) -> (sequence: Int, sendID: UUID)? {
-        guard let turn = initialTurns[sessionID],
-              let message = details[sessionID]?.messages.first(where: turn.isCopy) else { return nil }
-        return (message.seq, turn.sendID)
     }
 
     private enum PromptAppend {

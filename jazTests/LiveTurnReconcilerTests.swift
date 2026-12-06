@@ -67,8 +67,7 @@ final class LiveTurnReconcilerTests: XCTestCase {
         XCTAssertEqual(result.messages.count, 1)
     }
 
-    func testGroupedTurnReplacesMatchingUserInsteadOfAppending() {
-        let currentMessage = userMessage(seq: 7, text: "Current", date: turnDate)
+    func testSavedCopyKeepsItsCanonicalContentAndTheSendIdentity() {
         let live = LiveTurn(
             sessionID: "thread",
             user: "Current",
@@ -86,16 +85,18 @@ final class LiveTurnReconcilerTests: XCTestCase {
             ],
             at: turnDate
         )
+        var currentMessage = userMessage(seq: 7, text: "Edited while queued", date: turnDate.addingTimeInterval(1))
+        currentMessage.clientMessageID = live.sendID.uuidString
+        currentMessage.blocks.append(MessageBlock(type: "attachment", id: "attachment", name: "renamed.txt"))
 
         let result = LiveTurnReconciler.reconcile(
             messages: [currentMessage],
             sends: [live]
         )
 
-        XCTAssertEqual(result.messages.count, 1)
-        XCTAssertEqual(result.messages[0].seq, currentMessage.seq)
-        XCTAssertEqual(result.messages[0].blocks.map(\.type), ["text", "attachment"])
-        XCTAssertEqual(result.syntheticUserSignatures.first?.sequence, result.messages[0].seq)
+        currentMessage.displaySendID = live.sendID
+        XCTAssertEqual(result.messages, [currentMessage])
+        XCTAssertEqual(result.sentUsers, [currentMessage])
     }
 
     func testAssistantChangesDoNotChangeSyntheticUserIdentity() {
@@ -111,7 +112,7 @@ final class LiveTurnReconcilerTests: XCTestCase {
         live.appendReasoning("Thinking")
         let after = LiveTurnReconciler.reconcile(messages: [], sends: [live])
 
-        XCTAssertEqual(before.syntheticUserSignatures, after.syntheticUserSignatures)
+        XCTAssertEqual(before.sentUsers, after.sentUsers)
         XCTAssertEqual(before.messages, after.messages)
     }
 

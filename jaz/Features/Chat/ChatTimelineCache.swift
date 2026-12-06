@@ -40,7 +40,7 @@ enum FindMatcher {
 nonisolated struct ChatTimelineEntry: Sendable {
     var signature: ChatTimelineSignature
     var timeline: TimelineBuild
-    var includedMessageIDs: Set<String>
+    var includedSendIDs: Set<UUID>
     var inactiveTurnSections: [String: [TurnSection]]
 
     /// The turns for just-sent messages this entry does not contain yet.
@@ -56,7 +56,10 @@ nonisolated struct ChatTimelineEntry: Sendable {
     }
 
     func missingSentItems(for users: [ChatMessage]) -> [TimelineItem] {
-        users.map(TimelineItem.message).filter { !includedMessageIDs.contains($0.id) }
+        users.compactMap { message in
+            guard let sendID = message.displaySendID, !includedSendIDs.contains(sendID) else { return nil }
+            return .message(message)
+        }
     }
 
     func sections(for turn: TimelineTurn, active: Bool) -> [TurnSection] {
@@ -110,14 +113,14 @@ final class ChatTimelineCache {
             liveEvents: liveEvents,
             sessionID: sessionID
         )
-        let messageIDs = (timeline.items + timeline.anchored).compactMap { item -> String? in
-            guard case .message = item else { return nil }
-            return item.id
+        let includedSendIDs = timeline.items.lazy.compactMap { item -> UUID? in
+            guard case let .message(message) = item else { return nil }
+            return message.displaySendID
         }
         return ChatTimelineEntry(
             signature: signature,
             timeline: timeline,
-            includedMessageIDs: Set(messageIDs),
+            includedSendIDs: Set(includedSendIDs),
             inactiveTurnSections: TranscriptTurnSections.inactiveSectionsByTurnID(for: timeline)
         )
     }
@@ -175,8 +178,7 @@ nonisolated struct ChatTimelineSignature: Equatable, Sendable {
     var sessionID: String
     var detailRevision: Int
     var liveEventRevision: Int
-    var syntheticUserSignatures: [LiveUserSignature] = []
-    var sentIdentities: [Int: UUID] = [:]
+    var sentUsers: [ChatMessage] = []
 
     /// Whether this describes a later state of the same thread.
     func supersedes(_ other: ChatTimelineSignature) -> Bool {
@@ -193,6 +195,5 @@ nonisolated struct ChatTimelineRequest: Sendable {
     var detail: ThreadDetail
     var liveEvents: [SessionEvent]
     var sessionID: String
-    var sentUsers: [ChatMessage] = []
     var deliveries: [UUID: SentMessageDelivery] = [:]
 }

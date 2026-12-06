@@ -73,6 +73,23 @@ final class CanonicalCloudThreadsTests: XCTestCase {
         XCTAssertEqual(streams.events(for: "thread").map(\.seq), [21, 22])
     }
 
+    func testCloudDeltaKeepsTheSequenceOfAReplyThatStartedBeforeTheCursor() async throws {
+        let connection = try await connect(#"{"pagination":true,"sse_resume":true}"#) { request in
+            XCTAssertEqual(Self.query(request)["after_seq"], "20")
+            // Cloud's transcript projector retains the original sequence
+            // when a later event finalizes the assistant message.
+            return Self.json(Self.history(
+                sequence: 19, oldest: 21, checkpoint: 21, earlier: false,
+                head: 21, revision: 1, embedQueue: true, role: "assistant"
+            ))
+        }
+        let repository = try XCTUnwrap(connection.repository)
+        let result = try await repository.sessionMessagesDelta(id: "thread", afterSeq: 20, historyRevision: 1, ifNoneMatch: nil)
+        guard case let .delta(payload) = result else { return XCTFail("Expected a forward delta") }
+        XCTAssertEqual(payload.messages?.map(\.seq), [19])
+        XCTAssertEqual(payload.replayCursor, 21)
+    }
+
     func testSessionReplayCatchesUpThroughDeltasWithoutDroppingAStoredSend() async throws {
         var deltaRequests: [String] = []
         var replayStarted = false
@@ -443,12 +460,13 @@ final class CanonicalCloudThreadsTests: XCTestCase {
     }
 
     private static func history(
-        sequence: Int, oldest: Int, checkpoint: Int, earlier: Bool, head: Int = 40, revision: Int = 0, embedQueue: Bool = false
+        sequence: Int, oldest: Int, checkpoint: Int, earlier: Bool,
+        head: Int = 40, revision: Int = 0, embedQueue: Bool = false, role: String = "user"
     ) -> String {
         #"""
         {"session":{"id":"thread","slug":"thread","status":"idle","runtime":"acp","backend":"cloud",
         "created_at":"2026-11-29T01:00:00Z","updated_at":"2026-11-29T01:00:00Z"},
-        "messages":[{"seq":\#(sequence),"role":"user","content":"Message","created_at":"2026-11-29T01:00:00Z"}],
+        "messages":[{"seq":\#(sequence),"role":"\#(role)","content":"Message","created_at":"2026-11-29T01:00:00Z"}],
         "events":[],"has_earlier":\#(earlier),"oldest_seq":\#(oldest),"server_head":\#(head),
         "replay_cursor":\#(checkpoint),"last_seq":\#(checkpoint),"latest_event_seq":\#(checkpoint),
         "history_revision":\#(revision),"acp_state":"idle"\#(embedQueue ? #","queue":[]"# : "")}

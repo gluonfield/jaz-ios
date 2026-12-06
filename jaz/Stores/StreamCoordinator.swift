@@ -572,8 +572,7 @@ final class StreamCoordinator {
     private func loadCheckpoint(for sessionID: String, covering sequence: Int = 0) async throws -> Int {
         var previous = sessionStore.details[sessionID]?.replayCursor
         while !Task.isCancelled {
-            let canResume = sessionStore.details[sessionID]?.canDeltaSync == true
-            guard await sessionStore.loadThread(id: sessionID, force: !canResume),
+            guard await sessionStore.loadThread(id: sessionID),
                   let cursor = sessionStore.details[sessionID]?.replayCursor else { break }
             if cursor >= sequence { return cursor }
             guard cursor > (previous ?? -1) else { break }

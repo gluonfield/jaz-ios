@@ -345,11 +345,11 @@ final class NewChatLaunchTests: XCTestCase {
         server.messagesState = .recorded
         await store.loadThread(id: "created-1")
 
-        XCTAssertNil(store.initialTurn(for: "created-1"))
+        let settled = try XCTUnwrap(store.initialTurn(for: "created-1"))
+        XCTAssertFalse(settled.isShown)
         let recorded = try XCTUnwrap(store.details["created-1"]?.messages.first)
-        let identity = try XCTUnwrap(store.initialSentIdentity(for: "created-1"))
         let presented = try XCTUnwrap(LiveTurnReconciler.reconcile(
-            messages: [recorded], sends: [], sentIdentities: [identity.sequence: identity.sendID]
+            messages: [recorded], sends: [settled]
         ).sentUsers.first)
         XCTAssertEqual(TimelineItem.message(presented).id, TimelineItem.message(shown).id)
         XCTAssertEqual(recorded.content, shown.content)
@@ -359,13 +359,13 @@ final class NewChatLaunchTests: XCTestCase {
         let launch = NewChatLaunch(submission: messageSubmission(), route: .newChat(projectPath: nil))
         let failure = await launch.perform(store: store)
         XCTAssertNil(failure)
-        XCTAssertNotNil(store.initialTurn(for: "created-1"))
+        XCTAssertEqual(store.initialTurn(for: "created-1")?.isShown, true)
 
         // The agent failed to start and the backend put the prompt back.
         server.messagesState = .restoredToQueue
         await store.loadThread(id: "created-1")
 
-        XCTAssertNil(store.initialTurn(for: "created-1"))
+        XCTAssertEqual(store.initialTurn(for: "created-1")?.isShown, false)
         XCTAssertEqual(store.queuedMessages(for: "created-1").map(\.text), ["Expanded first message"])
     }
 

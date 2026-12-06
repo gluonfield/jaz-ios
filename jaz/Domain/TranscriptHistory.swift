@@ -280,8 +280,9 @@ extension SessionMessagesPayload {
         guard requestedAfterSeq > 0 else { return false }
         let hasItems = !(messages ?? []).isEmpty || !(events ?? []).isEmpty
         guard hasItems else { return false }
-        if let oldest = oldestSeq, oldest > 0, oldest <= requestedAfterSeq {
-            return true
+        if let oldest = oldestSeq, oldest > 0 {
+            // Cloud can finalize a reply that started before this event window.
+            return oldest <= requestedAfterSeq
         }
         if let minMsg = messages?.map(\.seq).min(), minMsg <= requestedAfterSeq {
             return true

@@ -87,7 +87,7 @@ struct ChatView: View {
     /// New Chat that the backend has not recorded.
     private var sendingTurns: [LiveTurn] {
         let sends = streams.sends(for: sessionID)
-        guard sends.isEmpty, let initial = sessionStore.initialTurn(for: sessionID) else { return sends }
+        guard sends.isEmpty, let initial = sessionStore.initialTurn(for: sessionID), initial.isShown else { return sends }
         return [initial]
     }
 
@@ -600,7 +600,7 @@ struct ChatView: View {
         guard let request = timelineRequest(for: detail),
               let entry = timelineEntryToDisplay(for: request)
         else { return [] }
-        return transcriptFindMatches(in: entry, missing: entry.missingSentItems(for: request.sentUsers), query: query)
+        return transcriptFindMatches(in: entry, missing: entry.missingSentItems(for: request.signature.sentUsers), query: query)
     }
 
     /// What the thread's body shows. Opening is one phase however it is
@@ -678,8 +678,9 @@ struct ChatView: View {
         let visibleTurns = timeline.turns.dropFirst(historyStart)
         // A sent message shows before the background timeline rebuild includes
         // it. It is the active turn, so the previous turn stays folded.
-        let missingTurns = grouped ? entry.missingSentTurns(for: request.sentUsers) : []
-        let missingItems = grouped ? [] : entry.missingSentItems(for: request.sentUsers)
+        let sentUsers = request.signature.sentUsers
+        let missingTurns = grouped ? entry.missingSentTurns(for: sentUsers) : []
+        let missingItems = grouped ? [] : entry.missingSentItems(for: sentUsers)
         let displayedTurns = Array(visibleTurns) + missingTurns
         let displayedItems = Array(visibleItems) + missingItems
         let insertedIDs = Set(missingTurns.map(\.id) + missingItems.map(\.id))
@@ -959,22 +960,17 @@ struct ChatView: View {
         guard let detail else { return nil }
         let includeLiveEvents = preparedTimelineEntry?.signature.sessionID == sessionID && runPolicy.showsCurrentWork
         let liveEvents = includeLiveEvents ? streams.events(for: sessionID) : []
-        var sentIdentities = streams.sentIdentities(for: sessionID)
-        if let initial = sessionStore.initialSentIdentity(for: sessionID) {
-            sentIdentities[initial.sequence] = initial.sendID
-        }
         let initial = sessionStore.initialTurn(for: sessionID).map { [$0] } ?? []
         let liveInput = LiveTurnReconciler.reconcile(
             messages: detail.messages,
             sends: initial + streams.trackedSends(for: sessionID),
-            sentIdentities: sentIdentities
+            sentIdentities: streams.sentIdentities(for: sessionID)
         )
         let signature = ChatTimelineSignature(
             sessionID: sessionID,
             detailRevision: detailRevision,
             liveEventRevision: includeLiveEvents ? streams.liveEventRevision(for: sessionID) : 0,
-            syntheticUserSignatures: liveInput.syntheticUserSignatures,
-            sentIdentities: sentIdentities
+            sentUsers: liveInput.sentUsers
         )
         return ChatTimelineRequest(
             signature: signature,
@@ -982,7 +978,6 @@ struct ChatView: View {
             detail: detail,
             liveEvents: liveEvents,
             sessionID: sessionID,
-            sentUsers: liveInput.sentUsers,
             deliveries: liveInput.deliveries
         )
     }
@@ -1051,8 +1046,11 @@ struct ChatView: View {
 
         // A rebuild overtaken by newer changes while it ran still shows a later
         // state than the one on screen; the newer rebuild follows it.
-        let current = !Task.isCancelled && timelineTaskKey == request.signature
-        guard current || preparedTimelineEntry.map({ entry.signature.supersedes($0.signature) }) == true else {
+        let latest = timelineTaskKey
+        let current = !Task.isCancelled && latest == request.signature
+        let advancesHistory = latest?.sentUsers == entry.signature.sentUsers &&
+            preparedTimelineEntry.map { entry.signature.supersedes($0.signature) } == true
+        guard current || advancesHistory else {
             return
         }
 
