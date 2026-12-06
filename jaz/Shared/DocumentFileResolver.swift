@@ -84,12 +84,6 @@ enum DocumentFileResolver {
         spreadsheetExtensions.contains((path as NSString).pathExtension.lowercased())
     }
 
-    /// Whether a link's `#` fragment names a place in the file: a PDF's
-    /// page, or a spreadsheet's worksheet and cells.
-    static func hasPlaces(_ path: String) -> Bool {
-        isPDF(path) || isSpreadsheet(path)
-    }
-
     static func isWord(_ path: String) -> Bool {
         (path as NSString).pathExtension.lowercased() == "docx"
     }
@@ -120,11 +114,9 @@ enum DocumentFileResolver {
         if let scheme = href.wholeMatch(of: /([A-Za-z][A-Za-z0-9+.-]*):.*/)?.1.lowercased(), scheme != "file" {
             return URL(string: href).map(ViewLink.web)
         }
-        guard !href.hasPrefix("#") else { return nil }
-        let hash = href.firstIndex(of: "#") ?? href.endIndex
-        let path = String(href[..<hash])
-        let decoded = (path.removingPercentEncoding ?? path) + href[hash...]
-        guard let reference = FileReferenceParser.parseLoose(decoded) else { return nil }
+        guard !href.hasPrefix("#"), let url = URL(string: href),
+              let reference = FileReferenceParser.reference(from: url, requireAbsolute: false)
+        else { return nil }
         if FileReferenceParser.isAbsoluteFilePath(reference.path) {
             return .file(reference)
         }

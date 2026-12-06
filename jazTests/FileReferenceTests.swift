@@ -2,11 +2,36 @@ import XCTest
 @testable import jaz
 
 final class FileReferenceTests: XCTestCase {
+    func testLiteralHashesSurviveMarkdownFileAndPluginLinks() throws {
+        let path = "/workspace/solved shapes #1.png"
+        for href in [path, URL(fileURLWithPath: path).absoluteString, "/workspace/solved%20shapes%20%231.png"] {
+            let markdown = try AttributedString(markdown: "[Full size](<\(href)>)")
+            let url = try XCTUnwrap(markdown.runs.first?.link)
+            XCTAssertEqual(FileReferenceParser.reference(from: url)?.path, path)
+            XCTAssertEqual(DocumentFileResolver.viewLink(href, relativeTo: nil), .file(FileReference(path: path, line: nil)))
+        }
+        XCTAssertEqual(FileReferenceParser.parse(path)?.path, path)
+        XCTAssertEqual(
+            FileReferenceParser.reference(from: try XCTUnwrap(URL(string: "/workspace/report.pdf%23draft.pdf#page=2"))),
+            FileReference(path: "/workspace/report.pdf#draft.pdf", line: nil, page: 2)
+        )
+    }
+
+    func testTextAnchorUsesTheFilePathAndPreservesTheQuote() throws {
+        let target = "notes%20%23A.md#text=Ship%20date"
+        let expected = FileReference(path: "/workspace/notes #A.md", line: nil, text: "Ship date")
+        let url = try XCTUnwrap(URL(string: target))
+        XCTAssertEqual(DocumentFileResolver.reference(from: url, relativeTo: "/workspace/index.md"), expected)
+        XCTAssertEqual(DocumentFileResolver.viewLink(target, relativeTo: "/workspace/index.md"), .file(expected))
+        XCTAssertEqual(FileReferenceParser.reference(from: try XCTUnwrap(FileReferenceParser.url(for: expected))), expected)
+    }
+
     func testPDFLocationsStaySeparateFromPathsAcrossLinkForms() throws {
         for value in ["/workspace/My%20report.PDF#page=2&text=quoted%20words", "file:///workspace/My%20report.PDF#page=2"] {
             let reference = try XCTUnwrap(FileReferenceParser.reference(from: try XCTUnwrap(URL(string: value))))
             XCTAssertEqual(reference.path, "/workspace/My report.PDF")
             XCTAssertEqual(reference.page, 2)
+            XCTAssertEqual(reference.text, value.contains("&text=") ? "quoted words" : nil)
             XCTAssertNil(reference.line)
             XCTAssertEqual(FileReferenceParser.reference(from: try XCTUnwrap(FileReferenceParser.url(for: reference))), reference)
         }

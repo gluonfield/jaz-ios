@@ -59,6 +59,7 @@ struct DocumentReaderView: View {
                             MarkdownText(
                                 text: file.content ?? "",
                                 fontSize: fontSize,
+                                findHighlight: reference.text.map { TextFindHighlight(query: $0, active: false) },
                                 onOpenFileReference: openLinkedFile,
                                 onOpenWebURL: openDocumentURL
                             )

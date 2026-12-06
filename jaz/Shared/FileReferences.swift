@@ -4,6 +4,7 @@ struct FileReference: Hashable, Sendable {
     var path: String
     var line: Int?
     var page: Int? = nil
+    var text: String? = nil
     /// A spreadsheet's worksheet and cells, as `#Sheet!B7:D9` names them.
     var sheet: String? = nil
     var range: String? = nil
@@ -19,7 +20,7 @@ struct FileReference: Hashable, Sendable {
         if let line {
             return "\(path):\(line)"
         }
-        return path
+        return text.map { "\(path)#text=\($0)" } ?? path
     }
 }
 
@@ -28,7 +29,7 @@ enum FileReferenceParser {
     private static let rawReferencePattern =
         #"(?:file:\/\/\/|\/)(?:[^\s<>(){}]+\/)+[^\s<>(){}]+\.(?:(?i:pdf|"#
         + DocumentFileResolver.spreadsheetExtensions.joined(separator: "|")
-        + #")#[^\s<>(){}]+|[A-Za-z0-9][A-Za-z0-9]*)(?::\d+(?::\d+)?)?"#
+        + #")#[^\s<>(){}]+|[A-Za-z0-9][A-Za-z0-9]*)(?::\d+(?::\d+)?)?(?:#text=[^\s<>(){}]+)?"#
 
     static func parse(_ value: String, requireAbsolute: Bool = true) -> FileReference? {
         var path = value.trimmed
@@ -36,28 +37,25 @@ enum FileReferenceParser {
             path.removeLast()
         }
         guard !path.isEmpty else { return nil }
-        var fragment: String?
-        if let hash = path.firstIndex(of: "#"), DocumentFileResolver.hasPlaces(String(path[..<hash])) {
-            fragment = String(path[path.index(after: hash)...])
-            path = String(path[..<hash])
-        }
-
         if path.lowercased().hasPrefix("file://") {
             guard let url = URL(string: path), url.isFileURL else { return nil }
-            path = url.path
+            return reference(from: url, requireAbsolute: requireAbsolute)
         }
 
+        if let hash = path.firstIndex(of: "#") {
+            let base = String(path[..<hash])
+            let fragment = String(path[path.index(after: hash)...])
+            if let located = locatedReference(base, fragment: fragment, requireAbsolute: requireAbsolute) {
+                return located
+            }
+        }
+        return fileReference(path, requireAbsolute: requireAbsolute)
+    }
+
+    private static func fileReference(_ path: String, requireAbsolute: Bool) -> FileReference? {
         let lineSplit = splitLineSuffix(from: path)
-        path = lineSplit.path
-        if requireAbsolute, !isAbsoluteFilePath(path) {
-            return nil
-        }
-
-        var reference = FileReference(path: path, line: lineSplit.line)
-        if let fragment {
-            locate(fragment, in: &reference)
-        }
-        return reference
+        guard !lineSplit.path.isEmpty, !requireAbsolute || isAbsoluteFilePath(lineSplit.path) else { return nil }
+        return FileReference(path: lineSplit.path, line: lineSplit.line)
     }
 
     static func parseLoose(_ value: String) -> FileReference? {
@@ -123,6 +121,7 @@ enum FileReferenceParser {
             URLQueryItem(name: "path", value: reference.path),
             reference.line.map { URLQueryItem(name: "line", value: String($0)) },
             reference.page.map { URLQueryItem(name: "page", value: String($0)) },
+            reference.text.map { URLQueryItem(name: "text", value: $0) },
             reference.sheet.map { URLQueryItem(name: "sheet", value: $0) },
             reference.range.map { URLQueryItem(name: "range", value: $0) }
         ].compactMap { $0 }
@@ -139,29 +138,39 @@ enum FileReferenceParser {
                 path: path,
                 line: line,
                 page: pageNumber(in: components?.queryItems),
+                text: components?.queryItems?.first { $0.name == "text" }?.value,
                 sheet: components?.queryItems?.first { $0.name == "sheet" }?.value,
                 range: components?.queryItems?.first { $0.name == "range" }?.value
             )
         }
 
-        if url.isFileURL || (url.scheme == nil && url.host == nil) {
-            guard var reference = parse(url.path, requireAbsolute: requireAbsolute) else { return nil }
-            if let fragment = url.fragment(percentEncoded: true) {
-                locate(fragment, in: &reference)
-            }
-            return reference
+        guard url.isFileURL || (url.scheme == nil && url.host == nil) else {
+            return parse(url.absoluteString.removingPercentEncoding ?? url.absoluteString, requireAbsolute: requireAbsolute)
         }
 
-        return parse(url.absoluteString.removingPercentEncoding ?? url.absoluteString, requireAbsolute: requireAbsolute)
+        let path = url.path(percentEncoded: false)
+        guard let fragment = url.fragment(percentEncoded: true), !fragment.isEmpty else {
+            return fileReference(path, requireAbsolute: requireAbsolute)
+        }
+        if let located = locatedReference(path, fragment: fragment, requireAbsolute: requireAbsolute) {
+            return located
+        }
+        let decoded = fragment.removingPercentEncoding ?? fragment
+        if (path as NSString).pathExtension.isEmpty || !(decoded as NSString).pathExtension.isEmpty {
+            return fileReference(path + "#" + decoded, requireAbsolute: requireAbsolute)
+        }
+        return fileReference(path, requireAbsolute: requireAbsolute)
     }
 
-    /// Reads a `#` fragment as the place it names in the file: a PDF's page,
-    /// or a spreadsheet's worksheet and cells as desktop's `resolveFileLink`
-    /// reads them.
-    private static func locate(_ fragment: String, in reference: inout FileReference) {
-        if DocumentFileResolver.isPDF(reference.path) {
-            reference.page = pageNumber(in: URLComponents(string: "?\(fragment)")?.queryItems)
-        } else if DocumentFileResolver.isSpreadsheet(reference.path) {
+    private static func locatedReference(_ path: String, fragment: String, requireAbsolute: Bool) -> FileReference? {
+        guard var reference = fileReference(path, requireAbsolute: requireAbsolute),
+              !(reference.path as NSString).pathExtension.isEmpty
+        else { return nil }
+        let items = URLComponents(string: "?" + fragment)?.queryItems
+        reference.text = items?.first { $0.name == "text" && $0.value?.isEmpty == false }?.value
+        if DocumentFileResolver.isPDF(reference.path), items?.contains(where: { $0.name == "page" }) == true {
+            reference.page = pageNumber(in: items)
+        } else if reference.text == nil, DocumentFileResolver.isSpreadsheet(reference.path) {
             let selection = fragment.removingPercentEncoding ?? fragment
             let split = selection.lastIndex(of: "!")
             let cells = split.map { String(selection[selection.index(after: $0)...]) } ?? selection
@@ -173,7 +182,10 @@ enum FileReferenceParser {
             sheet = sheet.replacingOccurrences(of: "''", with: "'")
             reference.sheet = sheet.isEmpty ? nil : sheet
             reference.range = range
+        } else if reference.text == nil {
+            return nil
         }
+        return reference
     }
 
     private static func pageNumber(in queryItems: [URLQueryItem]?) -> Int? {
