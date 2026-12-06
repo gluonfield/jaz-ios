@@ -6,10 +6,7 @@ import SwiftUI
 
 struct LiveTurnView: View {
     var live: LiveTurn
-    var showsUser = true
-    var userFindID: String
     var assistantFindID: String
-    var userFindHighlight: TextFindHighlight?
     var assistantFindHighlight: TextFindHighlight?
     var onOpenFileReference: (FileReference) -> Void = { _ in }
     var onOpenWebURL: (URL) -> Void = { _ in }
@@ -30,19 +27,6 @@ struct LiveTurnView: View {
                     highlight: liveToolFindHighlight
                 )
             )
-            if showsUser {
-                UserMessageView(
-                    text: live.user,
-                    attachments: live.attachments.map(MessageAttachmentItem.init(live:)),
-                    sessionID: live.sessionID,
-                    findHighlight: userFindHighlight,
-                    reply: live.reply,
-                    delivery: SentMessageDelivery(id: live.sendID, live.delivery),
-                    onOpenFileReference: onOpenFileReference,
-                    onOpenWebURL: onOpenWebURL
-                )
-                .id(userFindID)
-            }
             let streaming = live.isWorking
             let answering = !live.assistant.trimmed.isEmpty
             let toolRunning = live.tools.contains { $0.result == nil }
@@ -78,7 +62,7 @@ struct LiveTurnView: View {
                     TranscriptStatusLabel(text: toolRunning ? "Working" : "Thinking")
                 }
                 // A message the server never took says so beside itself.
-                if let error = showsUser ? live.responseError : live.error {
+                if let error = live.responseError {
                     ErrorNotice(message: error, findHighlight: liveErrorFindHighlight)
                 }
             }

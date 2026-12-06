@@ -12,15 +12,18 @@ nonisolated enum TimelineItem: Identifiable, Hashable, Sendable {
     var id: String {
         switch self {
         case let .message(message):
-            "message:\(message.seq)"
+            if let sendID = message.displaySendID {
+                return "sent:\(sendID)"
+            }
+            return "message:\(message.seq)"
         case let .event(event, index):
-            Self.stableEventID(event, index: index)
+            return Self.stableEventID(event, index: index)
         case let .tools(_, key, _):
-            key
+            return key
         case let .app(_, callID, _):
-            "app-\(callID)"
+            return "app-\(callID)"
         case let .compaction(_, key, _):
-            key
+            return key
         }
     }
 

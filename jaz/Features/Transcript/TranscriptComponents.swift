@@ -36,7 +36,11 @@ struct MessageBubble: View {
                 text: text,
                 attachments: message.blocks
                     .filter { $0.type == "attachment" }
-                    .map(MessageAttachmentItem.init(block:)),
+                    .map { block in
+                        var item = MessageAttachmentItem(block: block)
+                        item.uploading = message.uploadingAttachmentIDs.contains(item.id)
+                        return item
+                    },
                 projectedImages: message.blocks
                     .filter { $0.type == "image" }
                     .compactMap(\.image),
@@ -44,7 +48,7 @@ struct MessageBubble: View {
                 findHighlight: findHighlight,
                 address: message.messageAddress,
                 reply: message.reply,
-                delivery: deliveries[message.seq],
+                delivery: message.displaySendID.flatMap { deliveries[$0] },
                 onOpenFileReference: onOpenFileReference,
                 onOpenWebURL: onOpenWebURL
             )

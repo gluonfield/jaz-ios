@@ -488,7 +488,9 @@ final class SessionStore {
                         uploading: false
                     )
                 },
-                at: at
+                transcriptMatch: connection.isCloud && text.trimmed.isEmpty ? .attachmentNote : .text,
+                at: at,
+                sendID: clientRequestID.flatMap(UUID.init(uuidString:)) ?? UUID()
             )
             // The queue took it; the thread shows it until it is recorded.
             turn.end()
@@ -508,6 +510,12 @@ final class SessionStore {
               detail.session.status.trimmed.lowercased() == "running"
         else { return nil }
         return turn
+    }
+
+    func initialSentIdentity(for sessionID: String) -> (sequence: Int, sendID: UUID)? {
+        guard let turn = initialTurns[sessionID],
+              let message = details[sessionID]?.messages.first(where: turn.isCopy) else { return nil }
+        return (message.seq, turn.sendID)
     }
 
     private enum PromptAppend {

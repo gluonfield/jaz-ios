@@ -99,9 +99,8 @@ struct SentMessageOutbox {
     /// any send left.
     mutating func settle(_ sessionID: String, against messages: [ChatMessage]) -> Bool {
         guard let tracked = entries[sessionID] else { return false }
-        let copies = tracked.map(\.turn).storedCopies(in: messages)
+        let copies = tracked.map(\.turn).storedCopies(in: messages, excluding: identities[sessionID] ?? [:])
         var remaining: [Entry] = []
-        var settledThrough = 0
         for entry in tracked {
             guard entry.turn.ended, let index = copies[entry.turn.sendID] else {
                 remaining.append(entry)
@@ -109,13 +108,8 @@ struct SentMessageOutbox {
             }
             let sequence = messages[index].seq
             identities[sessionID, default: [:]][sequence] = entry.turn.sendID
-            settledThrough = max(settledThrough, sequence)
         }
         guard remaining.count != tracked.count else { return false }
-        // A copy now spoken for cannot also be a later send's of the same words.
-        for index in remaining.indices where copies[remaining[index].turn.sendID] == nil {
-            remaining[index].turn.persistedThroughSequence = max(remaining[index].turn.persistedThroughSequence, settledThrough)
-        }
         entries[sessionID] = remaining.isEmpty ? nil : remaining
         return true
     }

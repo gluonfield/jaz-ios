@@ -8,8 +8,10 @@ nonisolated struct LiveUserSignature: Equatable, Sendable {
         var mimeType: String?
         var size: Int?
         var serverPath: String?
+        var uploading: Bool
     }
 
+    var sendID: UUID
     var sequence: Int
     var text: String
     var reply: MessageReply?
@@ -48,22 +50,12 @@ extension SentMessageDelivery {
 }
 
 struct LiveTurnTimelineInput: Sendable {
-    /// A send an ungrouped thread draws below its transcript.
-    struct SeparateTurn: Sendable {
-        var turn: LiveTurn
-        /// Its message is not among the stored ones, so the turn draws it.
-        var showsUser: Bool
-    }
-
     var messages: [ChatMessage]
-    var separate: [SeparateTurn] = []
     var syntheticUserSignatures: [LiveUserSignature] = []
-    /// The grouped transcript's user messages for the sends, each under the
-    /// sequence its persisted copy takes, so both share one timeline identity.
-    var optimisticUsers: [ChatMessage] = []
-    /// Each sent message still on its way or not sent, by the sequence it
-    /// is drawn under.
-    var deliveries: [Int: SentMessageDelivery] = [:]
+    /// Rows a prepared timeline may still be missing, including sends that
+    /// have settled in the store since that timeline was built.
+    var sentUsers: [ChatMessage] = []
+    var deliveries: [UUID: SentMessageDelivery] = [:]
 }
 
 enum LiveTurnReconciler {
@@ -73,46 +65,52 @@ enum LiveTurnReconciler {
     static func reconcile(
         messages: [ChatMessage],
         sends: [LiveTurn],
-        grouped: Bool
+        sentIdentities: [Int: UUID] = [:]
     ) -> LiveTurnTimelineInput {
-        guard !sends.isEmpty else {
+        guard !sends.isEmpty || !sentIdentities.isEmpty else {
             return LiveTurnTimelineInput(messages: messages)
         }
-        let copies = sends.storedCopies(in: messages)
-
-        guard grouped else {
-            return LiveTurnTimelineInput(
-                messages: messages,
-                separate: sends.map { .init(turn: $0, showsUser: copies[$0.sendID] == nil) }
-            )
+        let copies = sends.storedCopies(in: messages, excluding: sentIdentities)
+        var input = LiveTurnTimelineInput(messages: messages)
+        if !sentIdentities.isEmpty {
+            for index in messages.indices {
+                guard let sendID = sentIdentities[messages[index].seq] else { continue }
+                input.messages[index].displaySendID = sendID
+                input.sentUsers.append(input.messages[index])
+            }
         }
 
-        var input = LiveTurnTimelineInput(messages: messages)
-        // The backend numbers messages per thread, so the next sequences are
-        // the ones the persisted copies will take.
+        // A provisional sequence orders pending rows. Cloud's durable sequence
+        // comes from the event log, so it can jump past this number.
         var nextSequence = (messages.map(\.seq).max() ?? 0) + 1
         for send in sends {
+            let copy = copies[send.sendID]
+            if !send.isShown {
+                if let copy {
+                    input.messages[copy].displaySendID = send.sendID
+                    input.sentUsers.append(input.messages[copy])
+                }
+                continue
+            }
             let synthetic: ChatMessage
-            if let index = copies[send.sendID] {
+            if let index = copy {
                 var adopted = syntheticUserMessage(send, sequence: messages[index].seq)
                 adopted.reactions = messages[index].reactions
+                adopted.uploadingAttachmentIDs = []
                 adopted.isProvisional = false
                 synthetic = adopted
-                if synthetic != messages[index] {
-                    input.syntheticUserSignatures.append(signature(for: send, sequence: synthetic.seq))
-                }
                 input.messages[index] = synthetic
             } else {
                 synthetic = syntheticUserMessage(send, sequence: nextSequence)
                 nextSequence += 1
-                input.syntheticUserSignatures.append(signature(for: send, sequence: synthetic.seq))
                 input.messages.append(synthetic)
             }
-            input.optimisticUsers.append(synthetic)
+            input.syntheticUserSignatures.append(signature(for: send, sequence: synthetic.seq))
+            input.sentUsers.append(synthetic)
             // A message the thread has stored was delivered, whatever the
             // send itself heard back.
-            if copies[send.sendID] == nil {
-                input.deliveries[synthetic.seq] = SentMessageDelivery(id: send.sendID, send.delivery)
+            if copy == nil {
+                input.deliveries[send.sendID] = SentMessageDelivery(id: send.sendID, send.delivery)
             }
         }
         return input
@@ -154,12 +152,15 @@ enum LiveTurnReconciler {
             blocks: (liveTurn.reply.map { [$0.block] } ?? []) + [textBlock] + attachmentBlocks,
             createdAt: ISODate.format(liveTurn.at)
         )
+        message.displaySendID = liveTurn.sendID
+        message.uploadingAttachmentIDs = Set(liveTurn.attachments.filter(\.uploading).map(\.id))
         message.isProvisional = true
         return message
     }
 
     private static func signature(for liveTurn: LiveTurn, sequence: Int) -> LiveUserSignature {
         LiveUserSignature(
+            sendID: liveTurn.sendID,
             sequence: sequence,
             text: liveTurn.user,
             reply: liveTurn.reply,
@@ -171,7 +172,8 @@ enum LiveTurnReconciler {
                     uri: $0.uri,
                     mimeType: $0.mimeType,
                     size: $0.size,
-                    serverPath: $0.serverPath
+                    serverPath: $0.serverPath,
+                    uploading: $0.uploading
                 )
             }
         )

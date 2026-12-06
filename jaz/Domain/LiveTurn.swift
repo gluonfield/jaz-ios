@@ -89,7 +89,11 @@ struct LiveTurn: Hashable, Sendable {
 
     /// Whether `message`, stored after this send began, is its copy.
     func isCopy(_ message: ChatMessage) -> Bool {
-        guard message.seq > persistedThroughSequence, message.role == "user" else { return false }
+        guard message.role == "user" else { return false }
+        if let clientMessageID = message.clientMessageID {
+            return UUID(uuidString: clientMessageID) == sendID
+        }
+        guard message.seq > persistedThroughSequence else { return false }
         if let recordedReply = message.reply, recordedReply != reply { return false }
         switch transcriptMatch {
         case .text:
@@ -131,11 +135,13 @@ extension Array where Element == LiveTurn {
     /// `messages`, by send. Sends take their copies in the order they were
     /// sent, one message each, so two sends of the same words never share a
     /// copy and the later one stays until its own arrives.
-    func storedCopies(in messages: [ChatMessage]) -> [UUID: Int] {
+    func storedCopies(in messages: [ChatMessage], excluding identities: [Int: UUID] = [:]) -> [UUID: Int] {
         var copies: [UUID: Int] = [:]
         var taken: Set<Int> = []
         for send in self {
-            guard let index = messages.indices.first(where: { !taken.contains($0) && send.isCopy(messages[$0]) }) else {
+            let available = messages.indices.lazy.filter { !taken.contains($0) && identities[messages[$0].seq] == nil }
+            guard let index = available.first(where: { messages[$0].clientMessageID != nil && send.isCopy(messages[$0]) })
+                ?? available.first(where: { send.isCopy(messages[$0]) }) else {
                 continue
             }
             taken.insert(index)

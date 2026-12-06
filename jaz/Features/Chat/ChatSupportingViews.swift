@@ -1,11 +1,5 @@
 import SwiftUI
 
-private func liveAttachmentSizeLabel(_ size: Int) -> String {
-    if size < 1_024 { return "\(size) B" }
-    if size < 1_024 * 1_024 { return "\(size / 1_024) KB" }
-    return String(format: "%.1f MB", Double(size) / Double(1_024 * 1_024))
-}
-
 struct ArchivedThreadDock: View {
     var error: String?
     var restoring: Bool
@@ -309,31 +303,14 @@ struct PlanDecisionDockCard: View {
 }
 
 extension LiveTurn {
-    var userSearchableText: String {
-        let attachmentText = attachments.map { attachment in
-            let detail = attachment.uploading ? "Uploading" : attachment.size.map(liveAttachmentSizeLabel) ?? ""
-            return [
-                attachment.name,
-                detail
-            ]
-                .map(\.trimmed)
-                .filter { !$0.isEmpty }
-                .joined(separator: " ")
-        }
-        return ([user] + attachmentText)
-            .filter { !$0.trimmed.isEmpty }
-            .joined(separator: " ")
-    }
-
     var assistantSearchableText: String {
         let toolText = ToolRendering.searchableText(
             groups: ToolRendering.displayGroups(tools: tools)
         )
-        return [reasoning, assistant, toolText, error].compactMap { $0 }
+        return [reasoning, assistant, toolText, responseError].compactMap { $0 }
             .filter { !$0.trimmed.isEmpty }
             .joined(separator: " ")
     }
-
 }
 
 /// Desktop's live status line under a running thread's last turn: what it

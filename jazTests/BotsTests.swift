@@ -301,6 +301,12 @@ final class BotChatTests: XCTestCase {
         XCTAssertEqual(sending.map(\.id), [BotChatBuilder.sentEntryID(live.sendID)])
         XCTAssertEqual(takenOver.map(\.id), sending.map(\.id))
         XCTAssertEqual(settled.map(\.id), sending.map(\.id), "One row from the tap on Send to the stored message")
+
+        let repeatSend = LiveTurn(sessionID: live.sessionID, user: live.user, persistedThroughSequence: 3, at: sentAt)
+        let repeated = BotChatBuilder.build(
+            messages: stored, events: [], sends: [repeatSend], sentIdentities: [4: live.sendID]
+        ).entries
+        XCTAssertEqual(repeated.map(\.id), [live, repeatSend].map { BotChatBuilder.sentEntryID($0.sendID) })
     }
 
     func testEveryMessageOnItsWayShowsWithItsOwnMark() throws {

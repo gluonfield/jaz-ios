@@ -115,7 +115,8 @@ enum CloudEventMapper {
                     content: text,
                     reasoning: nil,
                     blocks: replyBlocks(from: event.payload) + [block],
-                    createdAt: event.createdAt
+                    createdAt: event.createdAt,
+                    clientMessageID: stringField("client_message_id", in: event.payload)
                 ))
 
             case "thinking_delta":

@@ -254,6 +254,9 @@ final class RealJazCloudContractTests: XCTestCase {
     // MARK: - 3. Transcript Messages + Embedded Queue (`storage.QueuedTurn`)
 
     func testCloudTranscriptWithRealEmbeddedQueueDecodesNullAndEmptyMessages() throws {
+        // The Cloud turn admission test asserts that POST /turns carries the
+        // request ID into projectedMessage in both the full and delta history.
+        let requestID = "220D91B0-039D-4566-8CEE-87947C95C5D0"
         let json = """
         {
           "session": {
@@ -275,6 +278,7 @@ final class RealJazCloudContractTests: XCTestCase {
           "messages": [
             {
               "seq": 1,
+              "client_message_id": "\(requestID)",
               "role": "user",
               "from_user": true,
               "content": "Run tests",
@@ -338,6 +342,10 @@ final class RealJazCloudContractTests: XCTestCase {
         let payload = try JSONDecoder().decode(SessionMessagesPayload.self, from: Data(json.utf8))
         XCTAssertEqual(payload.session.id, "th-1")
         XCTAssertEqual(payload.messages?.count, 1)
+        let message = try XCTUnwrap(payload.messages?.first)
+        let turn = LiveTurn(sessionID: payload.session.id, user: message.content, sendID: try XCTUnwrap(UUID(uuidString: requestID)))
+        XCTAssertTrue(turn.isCopy(message))
+        XCTAssertEqual(message.clientMessageID, requestID)
         XCTAssertEqual(payload.messages?.first?.reactions?.first?.emoji, "👍")
         XCTAssertEqual(payload.queue?.count, 3)
         let prompts = (payload.queue ?? []).compactMap(\.prompt)

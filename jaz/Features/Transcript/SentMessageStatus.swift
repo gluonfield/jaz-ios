@@ -13,9 +13,7 @@ enum SentMessageChat: Hashable {
 }
 
 extension EnvironmentValues {
-    /// Each sent message still on its way or not sent, by the sequence the
-    /// transcript draws it under.
-    @Entry var sentMessageDeliveries: [Int: SentMessageDelivery] = [:]
+    @Entry var sentMessageDeliveries: [UUID: SentMessageDelivery] = [:]
     @Entry var sentMessageChat: SentMessageChat?
 }
 

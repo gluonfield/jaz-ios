@@ -40,20 +40,23 @@ enum FindMatcher {
 nonisolated struct ChatTimelineEntry: Sendable {
     var signature: ChatTimelineSignature
     var timeline: TimelineBuild
-    var includedMessageSequences: Set<Int>
+    var includedMessageIDs: Set<String>
     var inactiveTurnSections: [String: [TurnSection]]
 
     /// The turns for just-sent messages this entry does not contain yet.
     /// Each carries the identity the rebuilt timeline gives the same
     /// message, so the bubble appears at once and the rebuild adopts it in
     /// place.
-    func optimisticTurns(for users: [ChatMessage]) -> [TimelineTurn] {
-        users
-            .filter { !includedMessageSequences.contains($0.seq) }
+    func missingSentTurns(for users: [ChatMessage]) -> [TimelineTurn] {
+        missingSentItems(for: users)
             .enumerated()
-            .map { offset, user in
-                TimelineTurn(index: timeline.turns.count + offset, opener: .message(user), items: [])
+            .map { offset, item in
+                TimelineTurn(index: timeline.turns.count + offset, opener: item, items: [])
             }
+    }
+
+    func missingSentItems(for users: [ChatMessage]) -> [TimelineItem] {
+        users.map(TimelineItem.message).filter { !includedMessageIDs.contains($0.id) }
     }
 
     func sections(for turn: TimelineTurn, active: Bool) -> [TurnSection] {
@@ -107,14 +110,14 @@ final class ChatTimelineCache {
             liveEvents: liveEvents,
             sessionID: sessionID
         )
-        let sequences = (timeline.items + timeline.anchored).compactMap { item -> Int? in
-            guard case let .message(message) = item else { return nil }
-            return message.seq
+        let messageIDs = (timeline.items + timeline.anchored).compactMap { item -> String? in
+            guard case .message = item else { return nil }
+            return item.id
         }
         return ChatTimelineEntry(
             signature: signature,
             timeline: timeline,
-            includedMessageSequences: Set(sequences),
+            includedMessageIDs: Set(messageIDs),
             inactiveTurnSections: TranscriptTurnSections.inactiveSectionsByTurnID(for: timeline)
         )
     }
@@ -173,13 +176,14 @@ nonisolated struct ChatTimelineSignature: Equatable, Sendable {
     var detailRevision: Int
     var liveEventRevision: Int
     var syntheticUserSignatures: [LiveUserSignature] = []
+    var sentIdentities: [Int: UUID] = [:]
 
     /// Whether this describes a later state of the same thread.
     func supersedes(_ other: ChatTimelineSignature) -> Bool {
         sessionID == other.sessionID &&
             detailRevision >= other.detailRevision &&
             liveEventRevision >= other.liveEventRevision &&
-            self != other
+            (detailRevision > other.detailRevision || liveEventRevision > other.liveEventRevision)
     }
 }
 
@@ -189,8 +193,6 @@ nonisolated struct ChatTimelineRequest: Sendable {
     var detail: ThreadDetail
     var liveEvents: [SessionEvent]
     var sessionID: String
-    /// The sends an ungrouped thread draws below its transcript.
-    var separate: [LiveTurnTimelineInput.SeparateTurn] = []
-    var optimisticUsers: [ChatMessage] = []
-    var deliveries: [Int: SentMessageDelivery] = [:]
+    var sentUsers: [ChatMessage] = []
+    var deliveries: [UUID: SentMessageDelivery] = [:]
 }

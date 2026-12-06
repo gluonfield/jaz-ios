@@ -75,7 +75,13 @@ final class StreamCoordinator {
     /// Every message sent from this device that the thread's stored messages
     /// do not hold yet, oldest first.
     func sends(for sessionID: String) -> [LiveTurn] {
-        outbox.turns(in: sessionID).filter(\.isShown)
+        trackedSends(for: sessionID).filter(\.isShown)
+    }
+
+    /// Also includes a queue submission that can reach history before
+    /// its optimistic bubble would be shown.
+    func trackedSends(for sessionID: String) -> [LiveTurn] {
+        outbox.turns(in: sessionID)
     }
 
     /// The send each of the thread's stored messages came from, by message
@@ -564,12 +570,16 @@ final class StreamCoordinator {
     }
 
     private func loadCheckpoint(for sessionID: String, covering sequence: Int = 0) async throws -> Int {
-        guard await sessionStore.loadThread(id: sessionID, force: true),
-              let cursor = sessionStore.details[sessionID]?.replayCursor,
-              cursor >= sequence else {
-            throw EventCheckpointError.snapshotUnavailable
+        var previous = sessionStore.details[sessionID]?.replayCursor
+        while !Task.isCancelled {
+            let canResume = sessionStore.details[sessionID]?.canDeltaSync == true
+            guard await sessionStore.loadThread(id: sessionID, force: !canResume),
+                  let cursor = sessionStore.details[sessionID]?.replayCursor else { break }
+            if cursor >= sequence { return cursor }
+            guard cursor > (previous ?? -1) else { break }
+            previous = cursor
         }
-        return cursor
+        throw EventCheckpointError.snapshotUnavailable
     }
 
     private func applyCheckpointedEvent(_ event: SessionEvent, sequence: Int, sessionID: String) async throws -> Int {
@@ -772,12 +782,15 @@ final class StreamCoordinator {
         }
 
         let token = UUID()
+        let checkpointed = connection.supportsSSECheckpoint
         let task = Task { @MainActor [weak self, sessionStore] in
             repeat {
                 if self?.reconciliationTasks[sessionID]?.token == token {
                     self?.reconciliationTasks[sessionID]?.stale = false
                 }
-                await sessionStore.loadThread(id: sessionID, force: true)
+                // A latest-page read can jump past messages during a Cloud
+                // replay backlog. Extend the transcript from its cursor.
+                await sessionStore.loadThread(id: sessionID, force: !checkpointed)
                 guard !Task.isCancelled else { return }
             } while self?.reconciliationTasks[sessionID]?.token == token && self?.reconciliationTasks[sessionID]?.stale == true
             await sessionStore.refreshSessions()

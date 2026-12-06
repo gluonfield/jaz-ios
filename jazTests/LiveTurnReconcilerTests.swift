@@ -19,12 +19,11 @@ final class LiveTurnReconcilerTests: XCTestCase {
 
         let result = LiveTurnReconciler.reconcile(
             messages: [oldMessage],
-            sends: [live],
-            grouped: false
+            sends: [live]
         )
 
-        XCTAssertEqual(result.separate.map(\.showsUser), [true])
-        XCTAssertEqual(result.messages, [oldMessage])
+        XCTAssertEqual(result.messages.map(\.content), [oldMessage.content, live.user])
+        XCTAssertEqual(result.sentUsers.first?.isProvisional, true)
     }
 
     func testGroupedRapidRepeatAppendsInsteadOfReplacingEarlierPrompt() {
@@ -38,8 +37,7 @@ final class LiveTurnReconcilerTests: XCTestCase {
 
         let result = LiveTurnReconciler.reconcile(
             messages: [oldMessage],
-            sends: [live],
-            grouped: true
+            sends: [live]
         )
 
         XCTAssertEqual(result.messages.count, 2)
@@ -47,7 +45,7 @@ final class LiveTurnReconcilerTests: XCTestCase {
         XCTAssertEqual(result.messages[1].seq, oldMessage.seq + 1)
     }
 
-    func testPersistedCurrentPromptSuppressesSeparateLiveDuplicate() {
+    func testPersistedCurrentPromptSuppressesProvisionalDuplicate() {
         let currentMessage = userMessage(
             seq: 2,
             text: "Current",
@@ -62,11 +60,10 @@ final class LiveTurnReconcilerTests: XCTestCase {
 
         let result = LiveTurnReconciler.reconcile(
             messages: [currentMessage],
-            sends: [live],
-            grouped: false
+            sends: [live]
         )
 
-        XCTAssertEqual(result.separate.map(\.showsUser), [false])
+        XCTAssertEqual(result.sentUsers.map(\.isProvisional), [false])
         XCTAssertEqual(result.messages.count, 1)
     }
 
@@ -92,8 +89,7 @@ final class LiveTurnReconcilerTests: XCTestCase {
 
         let result = LiveTurnReconciler.reconcile(
             messages: [currentMessage],
-            sends: [live],
-            grouped: true
+            sends: [live]
         )
 
         XCTAssertEqual(result.messages.count, 1)
@@ -109,11 +105,11 @@ final class LiveTurnReconcilerTests: XCTestCase {
             persistedThroughSequence: 7,
             at: turnDate
         )
-        let before = LiveTurnReconciler.reconcile(messages: [], sends: [live], grouped: true)
+        let before = LiveTurnReconciler.reconcile(messages: [], sends: [live])
 
         live.appendAssistant("Response")
         live.appendReasoning("Thinking")
-        let after = LiveTurnReconciler.reconcile(messages: [], sends: [live], grouped: true)
+        let after = LiveTurnReconciler.reconcile(messages: [], sends: [live])
 
         XCTAssertEqual(before.syntheticUserSignatures, after.syntheticUserSignatures)
         XCTAssertEqual(before.messages, after.messages)
@@ -133,18 +129,14 @@ final class LiveTurnReconcilerTests: XCTestCase {
         var fourth = LiveTurn(sessionID: "thread", user: "Fourth", persistedThroughSequence: 4, at: turnDate.addingTimeInterval(3))
         fourth.accept()
 
-        let grouped = LiveTurnReconciler.reconcile(messages: [stored], sends: [first, second, third, fourth], grouped: true)
+        let grouped = LiveTurnReconciler.reconcile(messages: [stored], sends: [first, second, third, fourth])
 
         XCTAssertEqual(grouped.messages.map(\.seq), [5, 6, 7, 8])
         XCTAssertEqual(grouped.messages.map(\.content), ["First", "Second", "Third", "Fourth"])
         XCTAssertEqual(grouped.deliveries, [
-            6: SentMessageDelivery(id: second.sendID, state: .failed("Backend unavailable")),
-            7: SentMessageDelivery(id: third.sendID, state: .sending),
+            second.sendID: SentMessageDelivery(id: second.sendID, state: .failed("Backend unavailable")),
+            third.sendID: SentMessageDelivery(id: third.sendID, state: .sending),
         ], "A stored message was delivered whatever its send heard, and one the server took carries no mark")
-
-        let separate = LiveTurnReconciler.reconcile(messages: [stored], sends: [first, second, third, fourth], grouped: false)
-        XCTAssertEqual(separate.separate.map(\.turn.sendID), [first, second, third, fourth].map(\.sendID))
-        XCTAssertEqual(separate.separate.map(\.showsUser), [false, true, true, true])
     }
 
     func testSentMessageKeepsOneTimelineIdentityFromTapToPersistence() throws {
@@ -159,22 +151,92 @@ final class LiveTurnReconcilerTests: XCTestCase {
 
         // On tap the displayed timeline predates the send.
         let shown = entry(messages: [earlier], detail: detail)
-        let sent = LiveTurnReconciler.reconcile(messages: [earlier], sends: [live], grouped: true)
-        let optimistic = try XCTUnwrap(shown.optimisticTurns(for: sent.optimisticUsers).first)
+        let sent = LiveTurnReconciler.reconcile(messages: [earlier], sends: [live])
+        let optimistic = try XCTUnwrap(shown.missingSentTurns(for: sent.sentUsers).first)
 
         // The background rebuild adopts the optimistic turn in place.
         let rebuilt = entry(messages: sent.messages, detail: detail)
         XCTAssertEqual(rebuilt.timeline.turns.last?.id, optimistic.id)
-        XCTAssertTrue(rebuilt.optimisticTurns(for: sent.optimisticUsers).isEmpty)
+        XCTAssertTrue(rebuilt.missingSentTurns(for: sent.sentUsers).isEmpty)
 
         // The backend persists the message under the thread's next sequence.
         let persisted = userMessage(seq: 5, text: "Release latest", date: turnDate.addingTimeInterval(0.4))
-        let echoed = LiveTurnReconciler.reconcile(messages: [earlier, persisted], sends: [live], grouped: true)
+        let echoed = LiveTurnReconciler.reconcile(messages: [earlier, persisted], sends: [live])
         XCTAssertEqual(entry(messages: echoed.messages, detail: detail).timeline.turns.map(\.id), rebuilt.timeline.turns.map(\.id))
 
         // After the live turn ends only the persisted message remains.
-        let settled = entry(messages: [earlier, persisted], detail: detail)
+        let settledInput = LiveTurnReconciler.reconcile(
+            messages: [earlier, persisted], sends: [], sentIdentities: [persisted.seq: live.sendID]
+        )
+        let settled = entry(messages: settledInput.messages, detail: detail)
         XCTAssertEqual(settled.timeline.turns.map(\.id), rebuilt.timeline.turns.map(\.id))
+    }
+
+    func testCloudSendStaysVisibleWhileTheStoredCopyWaitsForTheTimelineBuild() throws {
+        let detail = try emptyDetail()
+        let earlier = userMessage(seq: 4, text: "Earlier", date: turnDate.addingTimeInterval(-60))
+        let stored = userMessage(seq: 12, text: "Check the press line", date: turnDate)
+        var live = LiveTurn(sessionID: "thread", user: stored.content, persistedThroughSequence: 4, at: turnDate)
+        let staleEntry = entry(messages: [earlier], detail: detail)
+
+        let sent = LiveTurnReconciler.reconcile(messages: [earlier], sends: [live])
+        let first = try XCTUnwrap(staleEntry.missingSentTurns(for: sent.sentUsers).first)
+        live.accept()
+        let accepted = LiveTurnReconciler.reconcile(messages: [earlier], sends: [live])
+        XCTAssertEqual(staleEntry.missingSentTurns(for: accepted.sentUsers).map(\.id), [first.id])
+
+        // The session SSE reload finds the durable copy before the background build.
+        // In Cloud the event sequences between those messages belong to other events.
+        let echoed = LiveTurnReconciler.reconcile(messages: [earlier, stored], sends: [live])
+        XCTAssertEqual(staleEntry.missingSentTurns(for: echoed.sentUsers).map(\.id), [first.id])
+
+        var outbox = SentMessageOutbox()
+        live.end()
+        outbox.add(live, payload: SendPayload(attachments: [], planRequested: false, voice: false, route: .stream))
+        XCTAssertTrue(outbox.settle(live.sessionID, against: [earlier, stored]))
+        let settled = LiveTurnReconciler.reconcile(
+            messages: [earlier, stored],
+            sends: outbox.turns(in: live.sessionID),
+            sentIdentities: outbox.identities[live.sessionID] ?? [:]
+        )
+        let waitingForBuild = staleEntry.timeline.turns + staleEntry.missingSentTurns(for: settled.sentUsers)
+        let rebuilt = entry(messages: settled.messages, detail: detail)
+        XCTAssertEqual(waitingForBuild.map(\.id), [staleEntry.timeline.turns[0].id, first.id])
+        XCTAssertEqual(rebuilt.timeline.turns.map(\.id), waitingForBuild.map(\.id))
+
+        // If the build already included the provisional send with its old
+        // sequence, neither the echo nor settlement adds a second row.
+        let builtBeforeEcho = entry(messages: sent.messages, detail: detail)
+        XCTAssertTrue(builtBeforeEcho.missingSentTurns(for: echoed.sentUsers).isEmpty)
+        XCTAssertTrue(builtBeforeEcho.missingSentTurns(for: settled.sentUsers).isEmpty)
+        let flatWhileWaiting = staleEntry.timeline.items + staleEntry.missingSentItems(for: settled.sentUsers)
+        XCTAssertEqual(flatWhileWaiting.map(\.id), rebuilt.timeline.items.map(\.id))
+        XCTAssertEqual(settled.sentUsers.first?.messageAddress.replyAnchor, "m12")
+    }
+
+    func testCloudEchoOfTheSameTextOnlySettlesItsOwnSend() throws {
+        var first = LiveTurn(sessionID: "thread", user: "Again", at: turnDate)
+        var second = LiveTurn(sessionID: "thread", user: "Again", at: turnDate)
+        first.end()
+        second.end()
+        var foreign = userMessage(seq: 12, text: "Again", date: turnDate)
+        foreign.clientMessageID = "different-client"
+        var stored = userMessage(seq: 23, text: "Again", date: turnDate)
+        stored.clientMessageID = second.sendID.uuidString.lowercased()
+        var outbox = SentMessageOutbox()
+        let payload = SendPayload(attachments: [], planRequested: false, voice: false, route: .stream)
+        outbox.add(first, payload: payload)
+        outbox.add(second, payload: payload)
+
+        XCTAssertTrue(outbox.settle(first.sessionID, against: [foreign, stored]))
+        XCTAssertEqual(outbox.turns(in: first.sessionID).map(\.sendID), [first.sendID])
+        let rendered = LiveTurnReconciler.reconcile(
+            messages: [foreign, stored],
+            sends: outbox.turns(in: first.sessionID),
+            sentIdentities: outbox.identities[first.sessionID] ?? [:]
+        )
+        XCTAssertEqual(rendered.messages.map(\.displaySendID), [nil, second.sendID, first.sendID])
+        XCTAssertEqual(rendered.messages.map(\.isProvisional), [false, false, true])
     }
 
     private func entry(messages: [ChatMessage], detail: ThreadDetail) -> ChatTimelineEntry {

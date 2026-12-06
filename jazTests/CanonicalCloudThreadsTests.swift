@@ -73,6 +73,58 @@ final class CanonicalCloudThreadsTests: XCTestCase {
         XCTAssertEqual(streams.events(for: "thread").map(\.seq), [21, 22])
     }
 
+    func testSessionReplayCatchesUpThroughDeltasWithoutDroppingAStoredSend() async throws {
+        var deltaRequests: [String] = []
+        var replayStarted = false
+        let caughtUp = expectation(description: "Cloud session event was reconciled")
+        let connection = try await connect(#"{"pagination":true,"sse_resume":true}"#) { request in
+            switch request.url?.path {
+            case "/v1/threads/thread/messages":
+                let after = Self.query(request)["after_seq"]
+                if let after {
+                    deltaRequests.append(after)
+                }
+                if !replayStarted {
+                    if after == "20" { return Self.json("", status: 304) }
+                    return Self.json(Self.history(sequence: 15, oldest: 1, checkpoint: 20, earlier: false, head: 20, revision: 1, embedQueue: true))
+                }
+                if after == "20" {
+                    return Self.json(Self.history(sequence: 21, oldest: 21, checkpoint: 220, earlier: false, head: 223, revision: 1, embedQueue: true))
+                }
+                if after == "220" {
+                    return Self.json(Self.history(sequence: 223, oldest: 221, checkpoint: 223, earlier: false, head: 223, revision: 1, embedQueue: true))
+                }
+                // With a large SSE backlog, a latest-page refresh starts
+                // beyond the cached window and omits the already sent row.
+                return Self.json(Self.history(sequence: 223, oldest: 24, checkpoint: 223, earlier: true, head: 223, revision: 1, embedQueue: true))
+            case "/v1/threads/thread/events":
+                replayStarted = true
+                return (200, "text/event-stream", Self.frame(223, type: "session"))
+            default:
+                throw URLError(.unsupportedURL)
+            }
+        }
+        let sessions = SessionStore(connection: connection, cache: InMemoryThreadCache())
+        let streams = StreamCoordinator(connection: connection, sessionStore: sessions, toastStore: ToastStore())
+        defer { streams.clear() }
+        await sessions.loadThread(id: "thread")
+        await sessions.loadThread(id: "thread")
+        XCTAssertEqual(sessions.details["thread"]?.messages.map(\.seq), [15], "304 keeps the on-screen message")
+
+        let settle = sessions.onTranscriptChange
+        sessions.onTranscriptChange = { id in
+            settle?(id)
+            if sessions.details[id]?.replayCursor == 223 {
+                caughtUp.fulfill()
+            }
+        }
+        defer { sessions.onTranscriptChange = settle }
+        streams.subscribeEvents(for: "thread", afterSeq: 20)
+        await fulfillment(of: [caughtUp], timeout: 5)
+        XCTAssertEqual(deltaRequests, ["20", "20", "220"])
+        XCTAssertEqual(sessions.details["thread"]?.messages.map(\.seq), [15, 21, 223])
+    }
+
     func testColdRecoveryAndQueueRefreshRetryUseTheLastAppliedCheckpoint() async throws {
         var historyReads = 0
         var checkpoints: [String?] = []
@@ -390,14 +442,16 @@ final class CanonicalCloudThreadsTests: XCTestCase {
         return Dictionary(uniqueKeysWithValues: items.compactMap { item in item.value.map { (item.name, $0) } })
     }
 
-    private static func history(sequence: Int, oldest: Int, checkpoint: Int, earlier: Bool) -> String {
+    private static func history(
+        sequence: Int, oldest: Int, checkpoint: Int, earlier: Bool, head: Int = 40, revision: Int = 0, embedQueue: Bool = false
+    ) -> String {
         #"""
         {"session":{"id":"thread","slug":"thread","status":"idle","runtime":"acp","backend":"cloud",
         "created_at":"2026-11-29T01:00:00Z","updated_at":"2026-11-29T01:00:00Z"},
         "messages":[{"seq":\#(sequence),"role":"user","content":"Message","created_at":"2026-11-29T01:00:00Z"}],
-        "events":[],"has_earlier":\#(earlier),"oldest_seq":\#(oldest),"server_head":40,
+        "events":[],"has_earlier":\#(earlier),"oldest_seq":\#(oldest),"server_head":\#(head),
         "replay_cursor":\#(checkpoint),"last_seq":\#(checkpoint),"latest_event_seq":\#(checkpoint),
-        "history_revision":0,"acp_state":"idle"}
+        "history_revision":\#(revision),"acp_state":"idle"\#(embedQueue ? #","queue":[]"# : "")}
         """#
     }
 

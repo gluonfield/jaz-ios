@@ -247,7 +247,7 @@ enum BotChatBuilder {
             case event(SessionEvent)
             case entry(BotChatEntry)
         }
-        let takenOver = copies(of: sends, pending: pending, messages: messages, events: events)
+        let takenOver = copies(of: sends, pending: pending, messages: messages, sentIdentities: sentIdentities, events: events)
         var items: [(date: Date?, index: Int, item: Item)] = []
         var spokenCalls: Set<String> = []
         for message in messages where message.role == "user" {
@@ -464,9 +464,12 @@ enum BotChatBuilder {
     /// person's latest message in the room after it with its words and
     /// uploaded files, newest post first. A local room records a post as a
     /// room message and Jaz Cloud as a stored one.
-    private static func copies(of sends: [LiveTurn], pending: [PendingGroupPost], messages: [ChatMessage], events: [SessionEvent]) -> [String: String] {
+    private static func copies(
+        of sends: [LiveTurn], pending: [PendingGroupPost], messages: [ChatMessage],
+        sentIdentities: [Int: UUID], events: [SessionEvent]
+    ) -> [String: String] {
         var copies: [String: String] = [:]
-        let stored = sends.storedCopies(in: messages)
+        let stored = sends.storedCopies(in: messages, excluding: sentIdentities)
         for send in sends {
             if let index = stored[send.sendID] {
                 copies[entryID(messages[index])] = send.entryID

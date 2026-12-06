@@ -338,9 +338,8 @@ final class NewChatLaunchTests: XCTestCase {
         XCTAssertTrue(store.queuedMessages(for: "created-1").isEmpty, "The claimed prompt must not show as queued")
         let shown = try XCTUnwrap(LiveTurnReconciler.reconcile(
             messages: detail.messages,
-            sends: [turn],
-            grouped: true
-        ).optimisticUsers.first)
+            sends: [turn]
+        ).sentUsers.first)
 
         // The agent has started and the backend recorded its own copy.
         server.messagesState = .recorded
@@ -348,7 +347,11 @@ final class NewChatLaunchTests: XCTestCase {
 
         XCTAssertNil(store.initialTurn(for: "created-1"))
         let recorded = try XCTUnwrap(store.details["created-1"]?.messages.first)
-        XCTAssertEqual(TimelineItem.message(recorded).id, TimelineItem.message(shown).id)
+        let identity = try XCTUnwrap(store.initialSentIdentity(for: "created-1"))
+        let presented = try XCTUnwrap(LiveTurnReconciler.reconcile(
+            messages: [recorded], sends: [], sentIdentities: [identity.sequence: identity.sendID]
+        ).sentUsers.first)
+        XCTAssertEqual(TimelineItem.message(presented).id, TimelineItem.message(shown).id)
         XCTAssertEqual(recorded.content, shown.content)
     }
 
