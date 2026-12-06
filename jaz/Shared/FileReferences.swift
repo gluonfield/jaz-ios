@@ -156,7 +156,7 @@ enum FileReferenceParser {
             return located
         }
         let decoded = fragment.removingPercentEncoding ?? fragment
-        if (path as NSString).pathExtension.isEmpty || !(decoded as NSString).pathExtension.isEmpty {
+        if (path as NSString).pathExtension.isEmpty || path.last?.isWhitespace == true {
             return fileReference(path + "#" + decoded, requireAbsolute: requireAbsolute)
         }
         return fileReference(path, requireAbsolute: requireAbsolute)
@@ -166,11 +166,7 @@ enum FileReferenceParser {
         guard var reference = fileReference(path, requireAbsolute: requireAbsolute),
               !(reference.path as NSString).pathExtension.isEmpty
         else { return nil }
-        let items = URLComponents(string: "?" + fragment)?.queryItems
-        reference.text = items?.first { $0.name == "text" && $0.value?.isEmpty == false }?.value
-        if DocumentFileResolver.isPDF(reference.path), items?.contains(where: { $0.name == "page" }) == true {
-            reference.page = pageNumber(in: items)
-        } else if reference.text == nil, DocumentFileResolver.isSpreadsheet(reference.path) {
+        if DocumentFileResolver.isSpreadsheet(reference.path) {
             let selection = fragment.removingPercentEncoding ?? fragment
             let split = selection.lastIndex(of: "!")
             let cells = split.map { String(selection[selection.index(after: $0)...]) } ?? selection
@@ -182,10 +178,16 @@ enum FileReferenceParser {
             sheet = sheet.replacingOccurrences(of: "''", with: "'")
             reference.sheet = sheet.isEmpty ? nil : sheet
             reference.range = range
-        } else if reference.text == nil {
-            return nil
+            return reference
         }
-        return reference
+
+        let items = URLComponents(string: "?" + fragment)?.queryItems
+        reference.text = items?.first { $0.name == "text" && $0.value?.isEmpty == false }?.value
+        if DocumentFileResolver.isPDF(reference.path), items?.contains(where: { $0.name == "page" }) == true {
+            reference.page = pageNumber(in: items)
+            return reference
+        }
+        return reference.text == nil ? nil : reference
     }
 
     private static func pageNumber(in queryItems: [URLQueryItem]?) -> Int? {

@@ -17,6 +17,13 @@ final class FileReferenceTests: XCTestCase {
         )
     }
 
+    func testDottedDocumentAnchorsStaySeparateFromTheFilePath() throws {
+        let url = try XCTUnwrap(URL(string: "/workspace/notes.md#v1.2"))
+        XCTAssertEqual(FileReferenceParser.reference(from: url)?.path, "/workspace/notes.md")
+        let escaped = try XCTUnwrap(URL(string: "/workspace/notes.md%23v1.2"))
+        XCTAssertEqual(FileReferenceParser.reference(from: escaped)?.path, "/workspace/notes.md#v1.2")
+    }
+
     func testTextAnchorUsesTheFilePathAndPreservesTheQuote() throws {
         let target = "notes%20%23A.md#text=Ship%20date"
         let expected = FileReference(path: "/workspace/notes #A.md", line: nil, text: "Ship date")
@@ -48,6 +55,7 @@ final class FileReferenceTests: XCTestCase {
             ("/workspace/BOQ.xlsx#Line%20level%20cost%20-DG!A21", "Line level cost -DG", "A21"),
             ("/workspace/BOQ.xlsx#'Tom''s sheet'!$b$7:$D$9", "Tom's sheet", "$B$7:$D$9"),
             ("/workspace/BOQ.xlsx#Summary", "Summary", nil),
+            ("/workspace/BOQ.xlsx#text=Summary!A2", "text=Summary", "A2"),
             ("/workspace/BOQ.xlsx#C4", nil, "C4"),
             ("/workspace/rates.csv#B2:C3", nil, "B2:C3"),
         ] as [(String, String?, String?)] {

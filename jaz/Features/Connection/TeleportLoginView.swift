@@ -3,7 +3,7 @@ import SwiftUI
 
 struct TeleportLoginView: View {
     let challenge: TeleportAuthentication.Challenge
-    var makeDiscoverySession = TeleportDirectLogin.makeSession
+    var makeDiscoverySession: () -> URLSession = TeleportDirectLogin.makeSession
     @State private var discoveryAttempt = 0
     @State private var user = ""
     @State private var password = ""
@@ -31,11 +31,6 @@ struct TeleportLoginView: View {
                 } footer: {
                     Text("WebAuthn opens on your Teleport website. Your password is used once and is not saved.")
                 }
-                if running {
-                    ProgressView(status)
-                } else if proxy == nil && error == nil {
-                    ProgressView("Finding Teleport…")
-                }
                 if let error {
                     Text(error).foregroundStyle(.red)
                     if proxy == nil {
@@ -44,6 +39,8 @@ struct TeleportLoginView: View {
                             discoveryAttempt += 1
                         }
                     }
+                } else if running || proxy == nil {
+                    ProgressView(proxy == nil ? "Finding Teleport…" : status)
                 }
             }
             .navigationTitle("Sign in to Teleport")
