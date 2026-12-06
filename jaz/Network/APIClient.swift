@@ -353,16 +353,8 @@ final class APIClient {
         contentType: String
     ) async throws -> T {
         try await withUnauthorizedRetry(path: path) {
-            var request = URLRequest(url: try makeURL(path))
-            request.httpMethod = "PUT"
-            request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-            request.setValue("application/json", forHTTPHeaderField: "Accept")
+            var request = try makeRequest(path: path, method: "PUT", accept: "application/json")
             request.setValue(contentType, forHTTPHeaderField: "Content-Type")
-            request.setValue(ClientPlatformHeader.mobile, forHTTPHeaderField: ClientPlatformHeader.name)
-            let token = currentToken
-            if !token.isEmpty {
-                request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-            }
             let (responseData, response) = try await uploadSession.backendUpload(for: request, from: data) { _ in }
             guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
             guard (200..<300).contains(http.statusCode) else {
@@ -416,16 +408,8 @@ final class APIClient {
             data: data
         )
         return try await withUnauthorizedRetry(path: path) {
-            var request = URLRequest(url: try makeURL(path))
-            request.httpMethod = "POST"
-            request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-            request.setValue("application/json", forHTTPHeaderField: "Accept")
+            var request = try makeRequest(path: path, method: "POST", accept: "application/json")
             request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-            request.setValue(ClientPlatformHeader.mobile, forHTTPHeaderField: ClientPlatformHeader.name)
-            let token = currentToken
-            if !token.isEmpty {
-                request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-            }
             let (responseData, response) = try await uploadSession.backendUpload(for: request, from: body, progress: progress)
             guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
             guard (200..<300).contains(http.statusCode) else {

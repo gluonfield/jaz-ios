@@ -150,6 +150,18 @@ final class BackendSettings {
         setToken(token, for: baseURL)
     }
 
+    /// Rotates a live session's credentials in place without clearing cached
+    /// workspace metadata (primary voice bot, voice settings, shortcut bots).
+    func rotateCredentials(token: String, refreshToken: String?, for baseURL: String) {
+        let account = Self.normalizeBaseURL(baseURL)
+        let accessValue = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !accessValue.isEmpty else { return }
+        if let refreshToken {
+            setRefreshToken(refreshToken, for: account)
+        }
+        KeychainStore.write(accessValue, service: keychainService, account: account)
+    }
+
     private struct SavedVoiceBot: Codable, Equatable {
         let endpoint: String
         let bot: VoiceBot

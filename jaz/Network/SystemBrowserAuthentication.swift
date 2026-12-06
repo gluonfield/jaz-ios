@@ -22,33 +22,18 @@ protocol BrowserAuthenticating {
 
 @MainActor
 final class SystemBrowserAuthentication: NSObject, ASWebAuthenticationPresentationContextProviding, BrowserAuthenticating {
-    typealias SessionFactory = @MainActor (
-        _ url: URL,
-        _ callbackURLScheme: String,
-        _ completionHandler: @escaping ASWebAuthenticationSession.CompletionHandler
-    ) -> ASWebAuthenticationSession
-
     let prefersEphemeralWebBrowserSession: Bool
     private let explicitAnchor: ASPresentationAnchor?
-    private let sessionFactory: SessionFactory
     private var activeAnchor: ASPresentationAnchor?
     private var session: ASWebAuthenticationSession?
     private var continuation: CheckedContinuation<URL, Error>?
 
     init(
         anchor: ASPresentationAnchor? = nil,
-        prefersEphemeralWebBrowserSession: Bool = false,
-        sessionFactory: SessionFactory? = nil
+        prefersEphemeralWebBrowserSession: Bool = false
     ) {
         self.explicitAnchor = anchor
         self.prefersEphemeralWebBrowserSession = prefersEphemeralWebBrowserSession
-        self.sessionFactory = sessionFactory ?? { url, callbackURLScheme, completion in
-            ASWebAuthenticationSession(
-                url: url,
-                callbackURLScheme: callbackURLScheme,
-                completionHandler: completion
-            )
-        }
     }
 
     func makeSession(
@@ -56,7 +41,11 @@ final class SystemBrowserAuthentication: NSObject, ASWebAuthenticationPresentati
         callbackURLScheme: String = ServerDiscovery.oidcCallbackScheme,
         completionHandler: @escaping ASWebAuthenticationSession.CompletionHandler
     ) -> ASWebAuthenticationSession {
-        let session = sessionFactory(url, callbackURLScheme, completionHandler)
+        let session = ASWebAuthenticationSession(
+            url: url,
+            callbackURLScheme: callbackURLScheme,
+            completionHandler: completionHandler
+        )
         session.presentationContextProvider = self
         session.prefersEphemeralWebBrowserSession = prefersEphemeralWebBrowserSession
         return session

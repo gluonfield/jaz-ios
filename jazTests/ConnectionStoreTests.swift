@@ -1521,13 +1521,67 @@ final class ConnectionStoreTests: XCTestCase {
 
         let store = makeStore()
         await store.finishSavedConnectionVerification()
+        let cachedSettings = LiveVoiceSettings(
+            agent: "openai",
+            provider: "openai",
+            voice: "cove",
+            voices: ["cove"],
+            providers: [.init(id: "openai", label: "OpenAI Account", available: true)],
+            serverBotContext: true
+        )
+        let repo = try XCTUnwrap(store.repository)
+        store.rememberVoiceSettings(cachedSettings, from: repo)
         await store.handleDidBecomeActive()
 
         XCTAssertEqual(refreshCalls, 1)
         XCTAssertEqual(settings.token(for: target), "fresh-fg-jwt")
         XCTAssertEqual(settings.refreshToken(for: target), "rt_fg_2")
         XCTAssertEqual(discoveryAuths.last ?? nil, "Bearer fresh-fg-jwt")
+        XCTAssertEqual(store.cachedVoiceSettings, cachedSettings)
         await store.signOut().value
+    }
+
+    func testCloudRuntime401RevokedRefreshTokenClosesActiveSessionAndClearsCredentials() async throws {
+        let target = freshTarget()
+        settings.setCredentials(token: "jwt-live-1", refreshToken: "rt-live-1", for: target)
+        settings.setBaseURL(target)
+        settings.upsertEndpoint(url: target, label: "CAS Cloud", mode: .cloud)
+        ConnectionURLProtocol.handler = { request in
+            switch request.url!.path {
+            case "/v1/auth/me":
+                return (200, #"{"user_id":"u-1","org_id":"org-1","org_name":"CAS","email":"member@example.invalid","role":"member"}"#)
+            case "/.well-known/jaz-server":
+                return (200, #"{"ok":true,"mode":"cloud","auth":"oidc","capabilities":{"auth_refresh":true}}"#)
+            case "/v1/threads":
+                return (401, #"{"error":"invalid session token","code":"unauthorized"}"#)
+            case "/v1/auth/refresh":
+                return (401, #"{"error":"refresh token revoked or reused","code":"unauthorized"}"#)
+            case "/v1/auth/logout":
+                return (200, #"{"ok":true}"#)
+            default:
+                throw URLError(.badURL)
+            }
+        }
+
+        let store = makeStore()
+        await store.finishSavedConnectionVerification()
+        let repo = try XCTUnwrap(store.repository)
+
+        do {
+            _ = try await repo.listSessions()
+            XCTFail("Expected 401 failure when refresh token is revoked")
+        } catch let error as APIError {
+            guard case .http(status: 401, _) = error else {
+                return XCTFail("Expected HTTP 401, got \(error)")
+            }
+        }
+
+        guard case .failed = store.status else {
+            return XCTFail("Expected active session to transition to failed after refresh 401")
+        }
+        XCTAssertNil(store.repository)
+        XCTAssertEqual(settings.token(for: target), "")
+        XCTAssertEqual(settings.refreshToken(for: target), "")
     }
 
     // MARK: - Helpers
