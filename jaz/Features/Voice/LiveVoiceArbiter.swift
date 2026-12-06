@@ -53,6 +53,7 @@ final class LiveVoiceArbiter {
 
     private let settleDelay: Duration
     private let callerSilenceTimeout: Duration?
+    private let assistantSilenceTimeout: Duration?
     private let deliver: (Item) -> Void
     private var alive = false
     private var userSpeaking = false
@@ -61,14 +62,17 @@ final class LiveVoiceArbiter {
     private var activeAssistantTurnID: String?
     private var settleTask: Task<Void, Never>?
     private var callerSilenceTask: Task<Void, Never>?
+    private var assistantSilenceTask: Task<Void, Never>?
 
     init(
         settleDelay: Duration = .milliseconds(250),
         callerSilenceTimeout: Duration? = .milliseconds(1_500),
+        assistantSilenceTimeout: Duration? = .seconds(5),
         deliver: @escaping (Item) -> Void
     ) {
         self.settleDelay = settleDelay
         self.callerSilenceTimeout = callerSilenceTimeout
+        self.assistantSilenceTimeout = assistantSilenceTimeout
         self.deliver = deliver
     }
 
@@ -86,6 +90,7 @@ final class LiveVoiceArbiter {
         activeAssistantTurnID = nil
         cancelSettle()
         cancelCallerSilence()
+        cancelAssistantSilence()
         owed.removeAll()
         lineState = .dead
     }
@@ -96,6 +101,12 @@ final class LiveVoiceArbiter {
         }
         if userSpeaking {
             scheduleCallerSilence()
+        }
+    }
+
+    func noteAssistantSpeech() {
+        if assistantSpeaking {
+            scheduleAssistantSilence()
         }
     }
 
@@ -110,6 +121,7 @@ final class LiveVoiceArbiter {
         userSpeaking = true
         if !wasUserSpeaking {
             // Barge-in supersedes any in-flight assistant turn under interruption policy.
+            cancelAssistantSilence()
             assistantSpeaking = false
             activeAssistantTurnID = nil
         }
@@ -141,6 +153,7 @@ final class LiveVoiceArbiter {
         activeUserTurnID = nil
         activeAssistantTurnID = turnID
         assistantSpeaking = true
+        scheduleAssistantSilence()
         recomputeState(scheduleSettle: false)
     }
 
@@ -148,6 +161,7 @@ final class LiveVoiceArbiter {
         if let turnID, let activeAssistantTurnID, turnID != activeAssistantTurnID {
             return
         }
+        cancelAssistantSilence()
         assistantSpeaking = false
         activeAssistantTurnID = nil
         recomputeState(scheduleSettle: true)
@@ -315,5 +329,27 @@ final class LiveVoiceArbiter {
     private func cancelCallerSilence() {
         callerSilenceTask?.cancel()
         callerSilenceTask = nil
+    }
+
+    private func scheduleAssistantSilence() {
+        cancelAssistantSilence()
+        guard alive, assistantSpeaking, let timeout = assistantSilenceTimeout else { return }
+        let expectedTurnID = activeAssistantTurnID
+        assistantSilenceTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(for: timeout)
+            } catch {
+                return
+            }
+            guard let self, !Task.isCancelled, self.alive, self.assistantSpeaking,
+                  self.activeAssistantTurnID == expectedTurnID else { return }
+            self.assistantSilenceTask = nil
+            self.assistantTurnEnded(turnID: expectedTurnID)
+        }
+    }
+
+    private func cancelAssistantSilence() {
+        assistantSilenceTask?.cancel()
+        assistantSilenceTask = nil
     }
 }

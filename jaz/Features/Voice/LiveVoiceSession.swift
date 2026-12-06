@@ -702,6 +702,8 @@ final class LiveVoiceSession {
             }
             if !isFinal, message.role == "user" {
                 arbiter?.noteCallerSpeech()
+            } else if !isFinal, message.role == "assistant" {
+                arbiter?.noteAssistantSpeech()
             }
             if transition.clearDuck {
                 handleAssistantSpeechStarted((transition.clearDuck, transition.ended), turnID: turnID)

@@ -443,6 +443,42 @@ nonisolated enum LiveVoiceContext {
         return chunks
     }
 
+    /// Recovers any unsent final assistant message text when a completed Jaz Cloud
+    /// snapshot flushes `assistant_delta` out of `events[]` into `messages[]`.
+    static func completedReplyTail(for task: inout LiveVoiceTask, in snapshot: Snapshot) -> (text: String, seq: Int)? {
+        guard snapshot.session.sourceType != "bot",
+              let userSeq = task.userMessageSeq,
+              let userAt = task.userCreatedAt,
+              !task.output.isEmpty
+        else { return nil }
+
+        let window = taskWindow(userSeq: userSeq, userCreatedAt: userAt, snapshot: snapshot)
+        guard let writtenMessage = window.after.last(where: { message in
+            message.role == "assistant" && (window.nextUser == nil || message.seq < (window.nextUser?.seq ?? Int.max))
+        }) else { return nil }
+
+        let rawWritten = writtenMessage.content
+        let trimmedWritten = rawWritten.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedWritten.isEmpty else { return nil }
+
+        for sent in task.output.values {
+            let trimmedSent = sent.trimmingCharacters(in: .whitespacesAndNewlines)
+            if sent == rawWritten || trimmedSent == trimmedWritten || sent.hasSuffix(rawWritten) {
+                return nil
+            }
+        }
+
+        let longestPrefix = task.output.values
+            .filter { !$0.isEmpty && rawWritten.hasPrefix($0) }
+            .max(by: { $0.count < $1.count })
+        let delta = longestPrefix.map { String(rawWritten.dropFirst($0.count)) } ?? rawWritten
+        guard !delta.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+
+        task.output["message:\(writtenMessage.seq)"] = rawWritten
+        task.outputSeq = max(task.outputSeq, writtenMessage.seq)
+        return (delta, writtenMessage.seq)
+    }
+
     static func taskUpdate(for task: inout LiveVoiceTask, in snapshot: Snapshot) -> TaskUpdate {
         if task.userMessageSeq == nil {
             if let matched = snapshot.messages.first(where: { message in

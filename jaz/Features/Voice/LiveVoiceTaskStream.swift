@@ -284,6 +284,20 @@ final class LiveVoiceTaskStream {
                         appendOnFold: true
                     ))
                 }
+                if finished,
+                   update.state == "completed",
+                   !isBot,
+                   let tail = LiveVoiceContext.completedReplyTail(for: &task, in: snapshot) {
+                    emitItem(LiveVoiceArbiter.Item(
+                        kind: .taskResult,
+                        key: "task:\(task.id)",
+                        text: tail.text,
+                        speak: true,
+                        delegationID: task.delegationID,
+                        sourceSeq: tail.seq,
+                        appendOnFold: true
+                    ))
+                }
             }
 
             let progress = "\(update.state):\(update.text)"

@@ -56,6 +56,122 @@ final class LiveVoiceBargeInAndArbiterTests: XCTestCase {
         XCTAssertEqual(delivered.first?.text, "After assistant")
     }
 
+    func testLineArbiterReleasesBusyOnAssistantSilenceTimeoutAndExtendsOnSpeech() async throws {
+        var delivered: [LiveVoiceArbiter.Item] = []
+        let arbiter = LiveVoiceArbiter(
+            settleDelay: .milliseconds(20),
+            callerSilenceTimeout: .milliseconds(80),
+            assistantSilenceTimeout: .milliseconds(90)
+        ) { item in
+            delivered.append(item)
+        }
+        arbiter.providerReady()
+
+        arbiter.assistantTurnStarted(turnID: "a-stuck")
+        XCTAssertEqual(arbiter.lineState, .busy)
+        arbiter.submit(.init(kind: .taskResult, key: "task:cloud-1", text: "Turn finished cleanly.", speak: true, delegationID: "del-1", sourceSeq: 91))
+        XCTAssertTrue(delivered.isEmpty)
+
+        try await Task.sleep(for: .milliseconds(45))
+        arbiter.noteAssistantSpeech()
+        XCTAssertEqual(arbiter.lineState, .busy, "Assistant transcript chunks must extend assistant silence timeout")
+        XCTAssertTrue(delivered.isEmpty)
+
+        try await waitUntil { delivered.count == 1 }
+        XCTAssertEqual(arbiter.lineState, .free)
+        XCTAssertEqual(delivered.first?.text, "Turn finished cleanly.")
+        XCTAssertEqual(delivered.first?.delegationID, "del-1")
+    }
+
+    func testCloudRegularThreadDeliversCompletedReplyTailAfterSnapshotFlushesAssistantDelta() async throws {
+        var emitted: [LiveVoiceArbiter.Item] = []
+        var onEvent: (@MainActor (LiveVoiceContext.EventInfo) -> Void)?
+        var snapshotIndex = 0
+        let threadID = "3fd54d7e-62d0-490f-a248-5746a2e6c567"
+
+        let snapshots = [
+            // Initial idle snapshot
+            """
+            {"session":{"id":"\(threadID)","title":"Cloud Thread","status":"idle"},"messages":[],"events":[],"latest_event_seq":84}
+            """,
+            // Running snapshot after user spoke; voice_context links the task to seq 85
+            """
+            {"session":{"id":"\(threadID)","title":"Cloud Thread","status":"running"},
+             "messages":[{"seq":85,"role":"user","content":"Fix the steer bug","created_at":"2026-12-06T12:34:00Z",
+              "blocks":[{"type":"voice_context","id":"call-cloud","request_id":"req-1"}]}],
+             "events":[],"latest_event_seq":85}
+            """,
+            // Completed Cloud snapshot: projectTranscriptWindow flushed assistant_delta into messages[] and omitted acp_message from events[]
+            """
+            {"session":{"id":"\(threadID)","title":"Cloud Thread","status":"idle"},
+             "messages":[
+              {"seq":85,"role":"user","content":"Fix the steer bug","created_at":"2026-12-06T12:34:00Z",
+               "blocks":[{"type":"voice_context","id":"call-cloud","request_id":"req-1"}]},
+              {"seq":88,"role":"assistant","content":"Checked staging. Fixed the steer bug.","created_at":"2026-12-06T12:34:05Z"}
+             ],
+             "events":[
+              {"seq":89,"session_id":"\(threadID)","type":"acp","at":"2026-12-06T12:34:05Z","acp":{"id":"\(threadID)","state":"idle"}}
+             ],
+             "latest_event_seq":89}
+            """
+        ]
+
+        let stream = LiveVoiceTaskStream(
+            callID: "call-cloud",
+            readSnapshot: { _ in
+                let idx = min(snapshotIndex, snapshots.count - 1)
+                snapshotIndex += 1
+                return try JSONDecoder().decode(LiveVoiceContext.Snapshot.self, from: Data(snapshots[idx].utf8))
+            },
+            subscribeEvents: { _, eventHandler, _ in
+                onEvent = eventHandler
+                return {}
+            },
+            emitItem: { emitted.append($0) },
+            onState: { _, _, _ in }
+        )
+        defer { stream.stop() }
+
+        _ = try await stream.loadInitialContext().value
+        stream.start()
+
+        stream.follow(LiveVoiceTask(id: "req-1", callID: "call-cloud", delegationID: "del-cloud-1"))
+        try await waitUntil { snapshotIndex == 2 }
+
+        // SSE delivers partial assistant_delta projected as Cloud `acp` with `acp.assistant`.
+        let rawDelta = try JSONDecoder().decode(
+            LiveVoiceContext.EventInfo.self,
+            from: Data("""
+            {"seq":86,"session_id":"\(threadID)","type":"acp","at":"2026-12-06T12:34:02Z",
+             "acp":{"id":"\(threadID)","state":"running","assistant":"Checked staging. "}}
+            """.utf8)
+        )
+        let normalized = LiveVoiceContext.normalizeStreamedCloudEvent(rawDelta, sessionID: threadID)
+        onEvent?(normalized)
+        try await waitUntil { emitted.count == 1 }
+        XCTAssertEqual(emitted[0].text, "Checked staging. ")
+
+        // Turn completes and triggers snapshot refresh where full text now lives in messages[] only.
+        let sessionRefresh = try JSONDecoder().decode(
+            LiveVoiceContext.EventInfo.self,
+            from: Data("""
+            {"seq":89,"session_id":"\(threadID)","type":"session","at":"2026-12-06T12:34:05Z"}
+            """.utf8)
+        )
+        onEvent?(sessionRefresh)
+        try await waitUntil { snapshotIndex == 3 && emitted.count == 2 }
+        XCTAssertEqual(emitted.map(\.text), ["Checked staging. ", "Fixed the steer bug."])
+        XCTAssertEqual(emitted[1].delegationID, "del-cloud-1")
+
+        // Verify exact-already-sent reply emits nil (no duplicate).
+        var alreadySentTask = LiveVoiceTask(id: "req-2", callID: "call-cloud", delegationID: "del-cloud-2")
+        alreadySentTask.userMessageSeq = 85
+        alreadySentTask.userCreatedAt = "2026-12-06T12:34:00Z"
+        alreadySentTask.output["acp_text:\(threadID):live"] = "Checked staging. Fixed the steer bug."
+        let completedSnapshot = try JSONDecoder().decode(LiveVoiceContext.Snapshot.self, from: Data(snapshots[2].utf8))
+        XCTAssertNil(LiveVoiceContext.completedReplyTail(for: &alreadySentTask, in: completedSnapshot))
+    }
+
     func testLiveVoiceAdmissionDeduplicatesSecondHandoffOnSameUserTurn() {
         let recorder = LiveVoiceRecorder(callID: "call-dedup-del")
         var submitted: [(id: String, delegationID: String?, text: String)] = []
