@@ -3,11 +3,13 @@ import SwiftUI
 
 struct TeleportLoginView: View {
     let challenge: TeleportAuthentication.Challenge
+    var makeDiscoverySession = TeleportDirectLogin.makeSession
+    @State private var discoveryAttempt = 0
     @State private var user = ""
     @State private var password = ""
     @State private var proxy: TeleportDirectLogin?
     @State private var error: String?
-    @State private var status = "Finding Teleport…"
+    @State private var status = ""
     @State private var running = false
     @State private var loginTask: Task<Void, Never>?
 
@@ -29,8 +31,20 @@ struct TeleportLoginView: View {
                 } footer: {
                     Text("WebAuthn opens on your Teleport website. Your password is used once and is not saved.")
                 }
-                if running || proxy == nil { ProgressView(status) }
-                if let error { Text(error).foregroundStyle(.red) }
+                if running {
+                    ProgressView(status)
+                } else if proxy == nil && error == nil {
+                    ProgressView("Finding Teleport…")
+                }
+                if let error {
+                    Text(error).foregroundStyle(.red)
+                    if proxy == nil {
+                        Button("Retry") {
+                            self.error = nil
+                            discoveryAttempt += 1
+                        }
+                    }
+                }
             }
             .navigationTitle("Sign in to Teleport")
             .navigationBarTitleDisplayMode(.inline)
@@ -42,17 +56,22 @@ struct TeleportLoginView: View {
                     }
                 }
             }
-            .task { await discover() }
+            .task(id: discoveryAttempt) { await discover() }
             .onDisappear { loginTask?.cancel() }
         }
         .interactiveDismissDisabled()
     }
 
     private func discover() async {
-        let session = TeleportDirectLogin.makeSession()
+        let session = makeDiscoverySession()
         defer { session.invalidateAndCancel() }
-        do { proxy = try await TeleportDirectLogin.discover(origin: challenge.origin, session: session) }
-        catch { self.error = error.localizedDescription; status = "Discovery failed" }
+        do {
+            let discovered = try await TeleportDirectLogin.discover(origin: challenge.origin, session: session)
+            try Task.checkCancellation()
+            proxy = discovered
+        } catch {
+            if !Task.isCancelled { self.error = error.localizedDescription }
+        }
     }
 
     private func signIn(_ login: TeleportDirectLogin) async {

@@ -3,6 +3,31 @@ import XCTest
 @testable import jaz
 
 final class TeleportDirectLoginTests: XCTestCase {
+    @MainActor
+    func testDiscoveryFailureStopsLoadingAndRetryShowsTheLoginForm() async throws {
+        DirectProtocol.requests = []
+        DirectProtocol.fail = "/health"
+        let challenge = TeleportAuthentication.Challenge(origin: URL(string: "https://app.example.org")!)
+        let view = TeleportLoginView(challenge: challenge, makeDiscoverySession: makeSession)
+        let (window, _) = try showInWindow(view, size: CGSize(width: 402, height: 874))
+        defer {
+            window.isHidden = true
+            AccessibilityAutomation.restore()
+            DirectProtocol.fail = nil
+        }
+        XCTAssertTrue(AccessibilityAutomation.turnOn())
+        let failureScreen = try await recognizedText(in: window, showing: "Retry")
+        XCTAssertTrue(failureScreen.contains("Retry"))
+        XCTAssertFalse(failureScreen.contains("Finding Teleport"))
+
+        DirectProtocol.fail = nil
+        let retried = await window.activate("Retry")
+        XCTAssertTrue(retried)
+        let found = await layoutSettles(window) { window.containsAccessibilityElement("Teleport username") }
+        XCTAssertTrue(found, "Successful retry should show the login form")
+        XCTAssertEqual(DirectProtocol.requests.map { $0.url?.path }, ["/health", "/health"])
+    }
+
     func testEnvelopeAuthenticatesCiphertextAndRejectsWrongKey() throws {
         let envelope = TeleportBrowserEnvelope()
         let response = try seal(["browser_mfa_webauthn_response": ["id": "credential", "type": "public-key"]], key: envelope.key)
