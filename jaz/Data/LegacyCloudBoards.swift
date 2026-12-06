@@ -100,7 +100,7 @@ nonisolated struct LegacyCloudBoardDetail: Decodable, Sendable {
                 title: title ?? loopName?.nilIfEmpty ?? "Widget",
                 kind: appKind,
                 loopID: loopID,
-                currentVersion: currentVersion,
+                contentKey: publishedAppID == nil ? nil : currentVersion.flatMap { $0 > 0 ? .legacyRevision($0) : nil },
                 updatedAt: widgetUpdatedAt ?? updatedAt
             )
             let loop = loopID?.nilIfEmpty.map {
@@ -114,7 +114,7 @@ nonisolated struct LegacyCloudBoardDetail: Decodable, Sendable {
             }
             return BoardTile(
                 app: app, x: x, y: y, w: w, h: h, loop: loop, lastError: lastError,
-                legacyWidgetID: publishedAppID == nil ? widgetID : nil
+                legacyWidgetVersion: publishedAppID == nil ? currentVersion : nil
             )
         }
     }

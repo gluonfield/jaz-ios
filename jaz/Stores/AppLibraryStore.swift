@@ -269,8 +269,7 @@ final class AppLibraryStore {
         }
     }
 
-    /// Reads an app's entry file. A published version never changes, so one
-    /// read serves every view of it; a failed read is tried again when asked.
+    /// Reads an app's entry file once per bundle. A failed read can be retried.
     func loadContent(_ source: AppContentSource) async {
         guard let repo = connection.appLibraryRepository else { return }
         let library = library(for: repo)

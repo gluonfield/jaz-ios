@@ -105,8 +105,8 @@ struct BoardDetailView: View {
                                 canRunLoop: canEditBoard,
                                 repository: connection.appLibraryRepository
                             )
-                            // A new version is a new page, with what that version declares.
-                            .id(item.currentVersion)
+                            // Rebuild the tile and its bridge when its content changes.
+                            .id(item.contentSource)
                         }
                     }
                     .padding(.horizontal, 14)
@@ -142,7 +142,7 @@ private struct BoardTileCard: View {
         self.boardID = boardID
         self.item = item
         self.canRunLoop = canRunLoop
-        let host = item.legacyWidgetID == nil ? AppBridgeHost(app: item.app, repository: repository) : nil
+        let host = item.legacyWidgetVersion == nil ? AppBridgeHost(app: item.app, repository: repository) : nil
         _bridge = State(initialValue: host)
     }
 
@@ -155,7 +155,7 @@ private struct BoardTileCard: View {
         if item.hasFailed {
             return JazTheme.danger
         }
-        return item.currentVersion > 0 ? JazTheme.primary : JazTheme.ink3
+        return item.contentSource != nil ? JazTheme.primary : JazTheme.ink3
     }
 
     var body: some View {
@@ -293,7 +293,7 @@ private struct BoardTileCard: View {
                     .foregroundStyle(JazTheme.ink3)
                     .multilineTextAlignment(.center)
                 Button("Retry") {
-                    Task { await library.loadContent(source) }
+                    Task { await library.loadBoard(id: boardID, force: true) }
                 }
                 .font(JazFont.ui(12, weight: .semibold))
             }
@@ -306,14 +306,7 @@ private struct BoardTileCard: View {
     }
 
     private var metadataLabel: String {
-        if item.currentVersion <= 0 {
-            return "Not rendered yet"
-        }
-        var parts = ["v\(item.currentVersion)"]
-        let relative = RelativeTime.string(from: item.app.updatedAt ?? item.loop?.lastRunAt)
-        if !relative.isEmpty {
-            parts.append(relative)
-        }
-        return parts.joined(separator: " · ")
+        guard item.contentSource != nil else { return "Not rendered yet" }
+        return RelativeTime.string(from: item.app.updatedAt ?? item.loop?.lastRunAt)
     }
 }

@@ -5,7 +5,7 @@ import Foundation
 nonisolated struct PendingAppDraft: Hashable, Sendable {
     var draftID: String
     var bundleSHA256: String
-    /// The app this draft is the next version of.
+    /// The app this draft updates.
     var targetAppID: String?
     var title: String
     var kind: AppKind

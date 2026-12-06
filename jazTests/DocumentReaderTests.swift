@@ -489,7 +489,7 @@ final class DocumentReaderTests: XCTestCase {
             <rect x="546" y="20" width="198" height="144" rx="10" stroke-width="1"/>
             <text class="th" x="645" y="44" text-anchor="middle">Durable Cloud State</text>
             <text class="ts" x="645" y="72" text-anchor="middle">Postgres 16:</text>
-            <text class="ts" x="645" y="90" text-anchor="middle">apps, app_versions, app_acl,</text>
+            <text class="ts" x="645" y="90" text-anchor="middle">apps, app_acl,</text>
             <text class="ts" x="645" y="106" text-anchor="middle">app_kv, app_grants</text>
             <text class="ts" x="645" y="132" text-anchor="middle">Private GCS Bucket:</text>
             <text class="ts" x="645" y="150" text-anchor="middle">orgs/{org}/apps/{id}/v{n}/*</text>

@@ -601,8 +601,8 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
 
     func appContent(_ source: AppContentSource) async throws -> AppContent {
         switch source {
-        case let .app(id, version):
-            return try await publishedApps.content(id: id, version: version)
+        case let .app(id, contentKey):
+            return try await publishedApps.content(id: id, contentKey: contentKey)
         case let .legacyWidget(id, version):
             return .html(try await widgetContentHTML(id: id, version: version))
         }

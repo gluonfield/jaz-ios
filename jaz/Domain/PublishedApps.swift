@@ -32,7 +32,7 @@ nonisolated struct PublishedApp: Decodable, Identifiable, Hashable, Sendable {
     var description: String?
     var kind: String?
     var loopID: String?
-    var currentVersion: Int?
+    var contentKey: AppContentSource.BundleKey?
     var visibility: String?
     var ownerDisplayName: String?
     var isOwner: Bool?
@@ -53,11 +53,9 @@ nonisolated struct PublishedApp: Decodable, Identifiable, Hashable, Sendable {
     var isOwn: Bool { isOwner == true || isPersonal }
     var canEditBoard: Bool { canEdit ?? isOwner ?? false }
 
-    /// What the app shows, once it has a published version. A board shows
-    /// its tiles instead.
     var contentSource: AppContentSource? {
-        guard !isBoard, let version = currentVersion, version > 0 else { return nil }
-        return .app(id: id, version: version)
+        guard !isBoard, let contentKey else { return nil }
+        return .app(id: id, contentKey: contentKey)
     }
 
     var visibilityLabel: String {
@@ -74,7 +72,8 @@ nonisolated struct PublishedApp: Decodable, Identifiable, Hashable, Sendable {
         case description
         case kind
         case loopID = "loop_id"
-        case currentVersion = "current_version"
+        case bundleSHA256 = "bundle_sha256"
+        case legacyContentRevision = "current_version"
         case visibility
         case ownerDisplayName = "owner_display_name"
         case isOwner = "is_owner"
@@ -96,7 +95,13 @@ nonisolated extension PublishedApp {
         description = try container.decodeIfPresent(String.self, forKey: .description)
         kind = try container.decodeIfPresent(String.self, forKey: .kind)
         loopID = try container.decodeIfPresent(String.self, forKey: .loopID)
-        currentVersion = try container.decodeIfPresent(Int.self, forKey: .currentVersion)
+        if let digest = try container.decodeIfPresent(String.self, forKey: .bundleSHA256)?.nilIfEmpty {
+            contentKey = .digest(digest)
+        } else {
+            contentKey = try container.decodeIfPresent(Int.self, forKey: .legacyContentRevision).flatMap {
+                $0 > 0 ? .legacyRevision($0) : nil
+            }
+        }
         visibility = try container.decodeIfPresent(String.self, forKey: .visibility)
         ownerDisplayName = try container.decodeIfPresent(String.self, forKey: .ownerDisplayName)
         isOwner = try container.decodeIfPresent(Bool.self, forKey: .isOwner)
@@ -175,17 +180,24 @@ nonisolated struct PublishedAppResponse: Decodable, Sendable {
 nonisolated struct AppContentTicket: Decodable, Sendable {
     var ticket: String
     var entryPath: String
+    var bundleSHA256: String?
 
     enum CodingKeys: String, CodingKey {
         case ticket
         case entryPath = "entry_path"
+        case bundleSHA256 = "bundle_sha256"
     }
 }
 
-/// Where an app's entry file is read from: a published version, or the
+/// Where an app's entry file is read from: a published bundle, or the
 /// widget an older Cloud board still holds.
 nonisolated enum AppContentSource: Hashable, Sendable {
-    case app(id: String, version: Int)
+    enum BundleKey: Hashable, Sendable {
+        case digest(String)
+        case legacyRevision(Int)
+    }
+
+    case app(id: String, contentKey: BundleKey)
     case legacyWidget(id: String, version: Int)
 }
 
@@ -253,24 +265,22 @@ nonisolated struct BoardTile: Decodable, Identifiable, Sendable {
     var h: Int?
     var loop: Loop?
     var lastError: String?
-    var legacyWidgetID: String? = nil
+    var legacyWidgetVersion: Int? = nil
 
     enum CodingKeys: String, CodingKey {
         case app, x, y, w, h, loop
         case lastError = "last_error"
     }
 
-    var id: String { legacyWidgetID ?? app.id }
+    var id: String { app.id }
     var loopID: String? { loop?.id.nilIfEmpty ?? app.loopID?.nilIfEmpty }
-    var currentVersion: Int { app.currentVersion ?? 0 }
     var isRunning: Bool { loop?.lastRunStatus == "running" || loop?.lastRunStatus == "starting" }
     var hasFailed: Bool { loop?.lastRunStatus == "error" || loop?.lastRunStatus == "failed" || lastError?.isEmpty == false }
 
     var contentSource: AppContentSource? {
-        guard currentVersion > 0 else { return nil }
-        if let legacyWidgetID {
-            return .legacyWidget(id: legacyWidgetID, version: currentVersion)
+        if let legacyWidgetVersion, legacyWidgetVersion > 0 {
+            return .legacyWidget(id: id, version: legacyWidgetVersion)
         }
-        return .app(id: app.id, version: currentVersion)
+        return app.contentSource
     }
 }

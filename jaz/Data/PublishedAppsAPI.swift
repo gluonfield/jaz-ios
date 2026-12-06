@@ -25,8 +25,8 @@ extension AppLibraryRepository {
 
     func appContent(_ source: AppContentSource) async throws -> AppContent {
         switch source {
-        case let .app(id, version):
-            try await publishedApps.content(id: id, version: version)
+        case let .app(id, contentKey):
+            try await publishedApps.content(id: id, contentKey: contentKey)
         case .legacyWidget:
             throw APIError.invalidResponse
         }
@@ -64,7 +64,7 @@ struct PublishedAppsAPI {
     }
 
     /// Saves a staged draft the person approved, as a private app or as the
-    /// next version of its target, which keeps the sharing it already has.
+    /// update to its target, which keeps the sharing it already has.
     func save(draft: PendingAppDraft) async throws -> PublishedApp {
         struct Request: Encodable {
             var draftID: String
@@ -116,11 +116,17 @@ struct PublishedAppsAPI {
 
     /// An app's entry file, read with a ticket that stands in for the
     /// person's own credentials.
-    func content(id: String, version: Int) async throws -> AppContent {
-        let ticket: AppContentTicket = try await client.post(Self.queryPath(
-            Self.path(id, "ticket"),
-            queryItems: [URLQueryItem(name: "version", value: String(version))]
-        ))
+    enum ContentError: LocalizedError {
+        case changed
+
+        var errorDescription: String? { "This app changed. Reload it to see the current content." }
+    }
+
+    func content(id: String, contentKey: AppContentSource.BundleKey) async throws -> AppContent {
+        let ticket: AppContentTicket = try await client.post(Self.path(id, "ticket"))
+        if case let .digest(expected) = contentKey, ticket.bundleSHA256 != expected {
+            throw ContentError.changed
+        }
         let data = try await client.getData(
             Self.queryPath(
                 RemoteSessionRepository.pathComponentPath(["app-content", id]),

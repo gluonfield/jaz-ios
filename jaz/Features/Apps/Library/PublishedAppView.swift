@@ -14,6 +14,7 @@ struct PublishedAppView: View {
                     BoardDetailView(boardID: appID)
                 } else {
                     AppContentView(app: app)
+                        .id(app.contentSource)
                 }
             } else if library.hasLoaded || library.error != nil {
                 ContentUnavailableView(
@@ -37,7 +38,7 @@ struct PublishedAppView: View {
     }
 }
 
-/// What a page or a document shows: its current version's entry file.
+/// What a page or a document shows: the published bundle's entry file.
 private struct AppContentView: View {
     let app: PublishedApp
 
@@ -79,7 +80,7 @@ private struct AppContentView: View {
         case let .loaded(.html(code)):
             // A page keeps its state until it is reloaded or published again.
             AppPageView(app: app, code: code, repository: connection.appLibraryRepository)
-                .id([restarts, app.currentVersion ?? 0])
+                .id(restarts)
         case let .loaded(.markdown(text)):
             AppDocumentView(text: text)
         case let .failed(message):
@@ -101,7 +102,7 @@ private struct AppContentView: View {
                 ContentUnavailableView(
                     "Not published yet",
                     systemImage: "hourglass",
-                    description: Text(app.loopID?.isEmpty == false ? "Its routine has not run yet." : "This app has no version to show.")
+                    description: Text(app.loopID?.isEmpty == false ? "Its routine has not run yet." : "This app has no published content.")
                 )
             } else {
                 Color.clear
@@ -109,7 +110,7 @@ private struct AppContentView: View {
         }
     }
 
-    /// Reads the library again, so a version published meanwhile is the one
+    /// Reads the library again, so content published meanwhile is what is
     /// shown, and tries a failed read once more.
     private func reload() async {
         await library.refresh()

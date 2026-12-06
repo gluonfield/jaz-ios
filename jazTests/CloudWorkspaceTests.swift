@@ -550,7 +550,7 @@ final class CloudWorkspaceTests: XCTestCase {
         let detail = try await repo.boardDetail(id: "brd_1")
         XCTAssertEqual(detail.app.title, "My Focus")
         XCTAssertEqual(detail.layout.tiles.map(\.contentSource), [
-            .legacyWidget(id: "wid_1", version: 3), .app(id: "app_2", version: 2)
+            .legacyWidget(id: "wid_1", version: 3), .app(id: "app_2", contentKey: .legacyRevision(2))
         ])
 
         let item = try XCTUnwrap(detail.layout.tiles.first)
@@ -596,7 +596,7 @@ final class CloudWorkspaceTests: XCTestCase {
                 {
                   "font_scale":1.2,"grid_cols":6,"row_height":120,
                   "tiles":[
-                    {"app":{"id":"app_1","kind":"artifact","loop_id":"loop_1","title":"Build Status","current_version":3},
+                    {"app":{"id":"app_1","kind":"artifact","loop_id":"loop_1","title":"Build Status","current_version":3,"bundle_sha256":"builds-digest"},
                      "widget_id":"wid_old",
                      "loop":{"id":"loop_1","name":"Build loop","status":"active","last_run_status":"running"},
                      "x":1,"y":2,"w":3,"h":4},
@@ -608,12 +608,12 @@ final class CloudWorkspaceTests: XCTestCase {
                 """#)
             case ("POST", "/v1/apps/app_1/ticket"):
                 issuedTickets.append(url.path)
-                XCTAssertEqual(query, [URLQueryItem(name: "version", value: "3")])
+                XCTAssertNil(query)
                 XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer cloud-jwt")
-                return (200, "application/json", #"{"ticket":"routine+ticket","entry_path":"index.html"}"#)
+                return (200, "application/json", #"{"ticket":"routine+ticket","entry_path":"index.html","bundle_sha256":"builds-digest"}"#)
             case ("POST", "/v1/apps/app_2/ticket"):
                 issuedTickets.append(url.path)
-                XCTAssertEqual(query, [URLQueryItem(name: "version", value: "2")])
+                XCTAssertNil(query)
                 return (200, "application/json", #"{"ticket":"standalone-ticket","entry_path":"Notes.md"}"#)
             case ("GET", "/app-content/app_1"):
                 XCTAssertEqual(query, [URLQueryItem(name: "ticket", value: "routine+ticket")])
@@ -637,7 +637,7 @@ final class CloudWorkspaceTests: XCTestCase {
         XCTAssertEqual(library.apps.map(\.isOwn), [true, false], "Only an app someone else shared is not the person's own")
         XCTAssertTrue(library.apps.first?.canEditBoard == true)
         XCTAssertNil(library.apps[0].contentSource, "A board shows tiles, not an entry file")
-        XCTAssertEqual(library.apps[1].contentSource, .app(id: "app_2", version: 2))
+        XCTAssertEqual(library.apps[1].contentSource, .app(id: "app_2", contentKey: .legacyRevision(2)))
 
         let created = try await library.createBoard(name: "Releases", visibility: "team")
         XCTAssertEqual(created.id, "brd_2")
@@ -657,10 +657,15 @@ final class CloudWorkspaceTests: XCTestCase {
         XCTAssertTrue(detail.layout.tiles[0].isRunning)
         XCTAssertTrue(detail.layout.tiles[2].hasFailed)
         XCTAssertEqual(library.contents, [
-            .app(id: "app_1", version: 3): .loaded(.html("<div>Builds green</div>")),
-            .app(id: "app_2", version: 2): .loaded(.markdown("# Notes"))
+            .app(id: "app_1", contentKey: .digest("builds-digest")): .loaded(.html("<div>Builds green</div>")),
+            .app(id: "app_2", contentKey: .legacyRevision(2)): .loaded(.markdown("# Notes"))
         ])
         XCTAssertEqual(issuedTickets.sorted(), ["/v1/apps/app_1/ticket", "/v1/apps/app_2/ticket"])
+
+        let staleContent = AppContentSource.app(id: "app_1", contentKey: .digest("older-build"))
+        await library.loadContent(staleContent)
+        XCTAssertEqual(library.contents[staleContent], .failed("This app changed. Reload it to see the current content."))
+        XCTAssertEqual(issuedTickets.last, "/v1/apps/app_1/ticket")
     }
 
     func testResetWhileBoardAppLoadsDiscardsThePendingContent() async throws {
@@ -724,7 +729,7 @@ final class CloudWorkspaceTests: XCTestCase {
         let apps = try await repo.listApps()
 
         XCTAssertEqual(apps.map(\.appKind), [.artifact, .artifact, .document, .board])
-        XCTAssertEqual(apps.map(\.contentSource), [nil, nil, .app(id: "app_3", version: 4), nil])
+        XCTAssertEqual(apps.map(\.contentSource), [nil, nil, .app(id: "app_3", contentKey: .legacyRevision(4)), nil])
         XCTAssertEqual(apps[1].loopID, "loop_2")
         XCTAssertEqual(apps[2].capabilities, ["storage:personal"])
     }
