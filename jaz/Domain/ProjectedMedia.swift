@@ -1,6 +1,6 @@
 import Foundation
 
-struct ProjectedImage: Codable, Hashable, Sendable {
+nonisolated struct ProjectedImage: Codable, Hashable, Sendable {
     var url: String?
     var mediaType: String?
     var base64: String?
@@ -58,7 +58,7 @@ struct ProjectedImage: Codable, Hashable, Sendable {
     }
 }
 
-struct ProjectedCitation: Codable, Hashable, Sendable {
+nonisolated struct ProjectedCitation: Codable, Hashable, Sendable {
     var type: String?
     var url: String?
     var title: String?

@@ -80,13 +80,23 @@ extension ThreadDetail {
         if !deltaEvents.isEmpty {
             events = Self.mergeEventPages(events, deltaEvents)
         }
+        let finalizedReply = payload.finalizedReplySequence
+        if let finalizedReply {
+            // Cloud saves a rendered message through the last fragment of its reply.
+            events.removeAll {
+                $0.type == "acp_message" && $0.sessionID == session.id &&
+                    ($0.durableSequence.map { $0 <= finalizedReply } ?? false)
+            }
+        }
         if let incomingActivity = payload.activity, !incomingActivity.isEmpty {
             activity = incomingActivity
         }
 
         if let nextState = payload.acpState { acpState = nextState }
         if let nextOp = payload.acpActiveOperation { acpActiveOperation = nextOp }
-        if let nextAssistant = payload.acpAssistant { acpAssistant = nextAssistant }
+        if payload.acpAssistant != nil || finalizedReply != nil {
+            acpAssistant = payload.acpAssistant
+        }
         if let nextThought = payload.acpThought { acpThought = nextThought }
         if let nextModes = payload.acpModes { acpModes = nextModes }
         if let nextPlan = payload.acpPlan { acpPlan = nextPlan }
@@ -249,7 +259,12 @@ extension ThreadDetail {
         for event in earlier + later {
             let id = pageEventID(event)
             if let index = indices[id] {
-                result[index] = event
+                let existing = result[index]
+                if let seq = event.durableSequence, seq == existing.durableSequence {
+                    result[index] = SessionEventLogic.preferredDuplicate(existing: existing, incoming: event)
+                } else {
+                    result[index] = event
+                }
             } else {
                 indices[id] = result.count
                 result.append(event)

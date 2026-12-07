@@ -58,8 +58,6 @@ def render(schemas):
             optional = key not in schema["required"] or (name == "SessionEvent" and key == "seq")
             kind = swift_type(props[key], schemas)
             lines.append(f"    var {swift_name(key)}: {kind}" + ("? = nil" if optional else ""))
-            if name == "SessionEvent" and key == "room_message":
-                lines.append("    var roomMessageAddress: MessageAddress? = nil")
         lines.extend(["", "    enum CodingKeys: String, CodingKey {"])
         for key in keys:
             member = swift_name(key)

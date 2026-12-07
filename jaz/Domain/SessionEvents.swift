@@ -179,7 +179,7 @@ nonisolated enum SessionEventLogic {
         var coalesceIndexes: [String: Int] = [:]
 
         func clearIndexes(for event: SessionEvent, at index: Int) {
-            if let seq = event.seq {
+            if let seq = event.durableSequence {
                 let key = EventSeqKey(sessionID: event.sessionID, seq: seq)
                 if seqIndexes[key] == index {
                     seqIndexes.removeValue(forKey: key)
@@ -192,7 +192,7 @@ nonisolated enum SessionEventLogic {
         }
 
         func indexEvent(_ event: SessionEvent, at index: Int) {
-            if let seq = event.seq {
+            if let seq = event.durableSequence {
                 seqIndexes[EventSeqKey(sessionID: event.sessionID, seq: seq)] = index
             }
             let key = eventCoalesceKey(event)
@@ -202,16 +202,16 @@ nonisolated enum SessionEventLogic {
         }
 
         for event in events {
-            if let seq = event.seq {
+            if let seq = event.durableSequence {
                 let key = EventSeqKey(sessionID: event.sessionID, seq: seq)
-                if seq != 0, let index = seqIndexes[key] {
+                if let index = seqIndexes[key] {
                     let next = preferredDuplicate(existing: out[index], incoming: event)
                     clearIndexes(for: out[index], at: index)
                     out[index] = next
                     indexEvent(next, at: index)
                     continue
                 }
-                if seq != 0, !seenSeqs.insert(key).inserted {
+                if !seenSeqs.insert(key).inserted {
                     continue
                 }
             }
@@ -227,7 +227,7 @@ nonisolated enum SessionEventLogic {
             let key = eventCoalesceKey(event)
             if !key.isEmpty, let index = coalesceIndexes[key] {
                 clearIndexes(for: out[index], at: index)
-                let next = mergeACPText(out[index], event) ?? event
+                let next = updateProjection(out[index], with: event)
                 out[index] = next
                 indexEvent(next, at: index)
                 continue
@@ -416,8 +416,8 @@ nonisolated enum SessionEventLogic {
     }
 
     static func merge(_ previous: [SessionEvent], with event: SessionEvent) -> [SessionEvent] {
-        if let seq = event.seq, seq != 0,
-           let index = previous.firstIndex(where: { $0.seq == seq && $0.sessionID == event.sessionID }) {
+        if let seq = event.durableSequence,
+           let index = previous.firstIndex(where: { $0.durableSequence == seq && $0.sessionID == event.sessionID }) {
             var next = previous
             next[index] = preferredDuplicate(existing: next[index], incoming: event)
             return next
@@ -430,11 +430,8 @@ nonisolated enum SessionEventLogic {
         let key = eventCoalesceKey(event)
         guard !key.isEmpty else { return previous + [event] }
         if let index = previous.firstIndex(where: { eventCoalesceKey($0) == key }) {
-            if let seq = event.seq, seq != 0, (previous[index].seq ?? 0) > seq {
-                return previous
-            }
             var next = previous
-            next[index] = mergeACPText(next[index], event) ?? event
+            next[index] = updateProjection(next[index], with: event)
             return next
         }
         return previous + [event]
@@ -562,8 +559,22 @@ nonisolated enum SessionEventLogic {
         return !(acp.plan ?? []).contains { planStepState($0) == .active }
     }
 
+    private static func isOlderProjection(_ event: SessionEvent, than existing: SessionEvent) -> Bool {
+        guard event.sessionID == existing.sessionID,
+              let incoming = event.durableSequence,
+              let previous = existing.durableSequence
+        else { return false }
+        return incoming < previous
+    }
+
+    private static func updateProjection(_ existing: SessionEvent, with event: SessionEvent) -> SessionEvent {
+        if isOlderProjection(event, than: existing) { return existing }
+        return mergeACPText(existing, event) ?? event
+    }
+
     private static func mergeACPText(_ previous: SessionEvent?, _ event: SessionEvent) -> SessionEvent? {
         guard var previous,
+              !isOlderProjection(event, than: previous),
               canMergeACPText(previous, event),
               let eventACP = event.acp
         else { return nil }
@@ -606,9 +617,12 @@ nonisolated enum SessionEventLogic {
         return previousACP.id == eventACP.id
     }
 
-    private static func preferredDuplicate(existing: SessionEvent, incoming: SessionEvent) -> SessionEvent {
-        if incoming.projectionKey != nil, incoming.projectionOp == "replace" {
-            return incoming
+    static func preferredDuplicate(existing: SessionEvent, incoming: SessionEvent) -> SessionEvent {
+        if let key = incoming.projectionKey {
+            if incoming.projectionOp == "replace" { return incoming }
+            if incoming.projectionOp == "append", existing.projectionKey == key, existing.projectionOp == "replace" {
+                return existing
+            }
         }
         guard existing.type == incoming.type,
               ["acp_message", "acp_thought"].contains(existing.type),

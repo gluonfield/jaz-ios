@@ -77,10 +77,9 @@ nonisolated struct MessageAddress: Hashable, Sendable {
 
 extension SessionEvent {
     nonisolated var messageAddress: MessageAddress {
-        if let roomMessageAddress { return roomMessageAddress }
         guard roomMessage != nil || type == "acp_message" else { return MessageAddress() }
         let projectionAnchor = projectionKey?.nilIfEmpty.map { "e\($0)" }
-        let eventAnchor = projectionAnchor ?? seq.map { "e\(sessionID):\($0)" }
+        let eventAnchor = projectionAnchor ?? durableSequence.map { "e\(sessionID):\($0)" }
         let sourceAnchor = sourceSeq.map { "e\(sessionID):\($0)" }
         let anchor = messageID ?? projectionAnchor ?? sourceAnchor ?? eventAnchor
         return MessageAddress(replyAnchor: anchor, alternateAnchor: eventAnchor, reactionID: anchor, reactions: reactions ?? [])

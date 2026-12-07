@@ -113,6 +113,41 @@ final class CanonicalCloudThreadsTests: XCTestCase {
         XCTAssertEqual(sessions.details["thread"]?.replayCursor, 20)
     }
 
+    func testCloudDeltaReplacesReplyPreviewsWithTheSavedMessage() async throws {
+        let connection = try await connect(#"{"pagination":true,"sse_resume":true}"#) { request in
+            XCTAssertEqual(request.url?.path, "/v1/threads/thread/messages")
+            if let after = Self.query(request)["after_seq"] {
+                XCTAssertEqual(after, "20")
+                return Self.json(Self.history(
+                    sequence: 21, oldest: 21, checkpoint: 22, earlier: false,
+                    head: 22, revision: 2, embedQueue: true, role: "assistant"
+                ))
+            }
+            return Self.json(Self.history(
+                sequence: 15, oldest: 1, checkpoint: 20, earlier: false,
+                head: 20, revision: 2, embedQueue: true
+            ).replacingOccurrences(of: #""events":[]"#, with: #"""
+            "acp_assistant":"Draft reply",
+            "events":[
+              {"seq":19,"session_id":"thread","type":"acp_thought","at":"2026-11-29T01:00:00Z"},
+              {"seq":20,"session_id":"thread","type":"acp_message","content":"Draft reply","at":"2026-11-29T01:00:00Z"}
+            ]
+            """#))
+        }
+        let sessions = SessionStore(connection: connection, cache: InMemoryThreadCache())
+        let loaded = await sessions.loadThread(id: "thread")
+        XCTAssertTrue(loaded)
+        XCTAssertEqual(sessions.details["thread"]?.events.map(\.type), ["acp_thought", "acp_message"])
+
+        let refreshed = await sessions.loadThread(id: "thread")
+        XCTAssertTrue(refreshed)
+        let detail = try XCTUnwrap(sessions.details["thread"])
+        XCTAssertEqual(detail.messages.map(\.seq), [15, 21])
+        XCTAssertEqual(detail.events.map(\.type), ["acp_thought"])
+        XCTAssertNil(detail.acpAssistant)
+        XCTAssertEqual(detail.replayCursor, 22)
+    }
+
     func testCloudDeltaKeepsTheSequenceOfAReplyThatStartedBeforeTheCursor() async throws {
         let connection = try await connect(#"{"pagination":true,"sse_resume":true}"#) { request in
             XCTAssertEqual(Self.query(request)["after_seq"], "20")

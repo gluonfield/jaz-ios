@@ -15,7 +15,6 @@ nonisolated struct SessionEvent: Codable, Hashable, Sendable {
     var projectionKey: String? = nil
     var projectionOp: String? = nil
     var roomMessage: RoomMessageEvent? = nil
-    var roomMessageAddress: MessageAddress? = nil
     var messageID: String? = nil
     var reactions: [MessageReaction]? = nil
     var botActivity: BotActivityEvent? = nil

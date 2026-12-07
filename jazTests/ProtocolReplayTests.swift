@@ -8,12 +8,7 @@ final class ProtocolReplayTests: XCTestCase {
             "bot-chat", "bot-group", "metadata-rename", "mode-b", "multi-chunk-media", "reconnect", "streaming", "voice-tail",
         ] {
             try XCTContext.runActivity(named: name) { _ in
-                let bundle = Bundle(for: Self.self)
-                let url = try XCTUnwrap(
-                    bundle.url(forResource: name, withExtension: "json", subdirectory: "ProtocolReplay")
-                        ?? bundle.url(forResource: name, withExtension: "json")
-                )
-                let trace = try JSONDecoder().decode(Trace.self, from: Data(contentsOf: url))
+                let trace = try loadTrace(name)
                 XCTAssertEqual(trace.live.count, trace.prefix.count)
                 for index in trace.live.indices {
                     let prefix = Array(trace.live[...index])
@@ -42,6 +37,27 @@ final class ProtocolReplayTests: XCTestCase {
                 }
             }
         }
+    }
+
+    func testDelayedAppendKeepsTheProjectedSnapshotAndItsCursor() throws {
+        let trace = try loadTrace("streaming")
+        let prefix = try XCTUnwrap(trace.live.first)
+        let suffix = trace.live[1]
+        var snapshot = try XCTUnwrap(SessionEventLogic.coalesce([prefix, suffix]).first)
+        snapshot.projectionOp = "replace"
+
+        XCTAssertEqual(SessionEventLogic.merge([snapshot], with: prefix), [snapshot])
+        XCTAssertEqual(SessionEventLogic.coalesce([snapshot, prefix]), [snapshot])
+        XCTAssertEqual(SessionEventLogic.merge([snapshot], with: suffix), [snapshot])
+    }
+
+    private func loadTrace(_ name: String) throws -> Trace {
+        let bundle = Bundle(for: Self.self)
+        let url = try XCTUnwrap(
+            bundle.url(forResource: name, withExtension: "json", subdirectory: "ProtocolReplay")
+                ?? bundle.url(forResource: name, withExtension: "json")
+        )
+        return try JSONDecoder().decode(Trace.self, from: Data(contentsOf: url))
     }
 
     private func visibleText(_ events: [SessionEvent]) -> [String] {

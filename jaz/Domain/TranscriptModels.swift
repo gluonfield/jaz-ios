@@ -30,6 +30,7 @@ struct SessionMessagesPayload: Codable, Sendable {
     var queue: [CloudThreadQueue.Item]? = nil
     /// Non-wire response ETag attached by `APIClient.getConditional`.
     var etag: String? = nil
+    var finalizedReplySequence: Int? = nil
 
     nonisolated var historyValidators: HistoryValidators? {
         guard let metadataETag, let historyView else { return nil }
@@ -202,8 +203,13 @@ struct Attachment: Codable, Identifiable, Hashable, Sendable {
 }
 
 extension SessionEvent: Identifiable {
+    nonisolated var durableSequence: Int? {
+        guard let seq, seq != 0 else { return nil }
+        return seq
+    }
+
     var id: String {
-        if let seq { return "\(sessionID):\(seq)" }
+        if let seq = durableSequence { return "\(sessionID):\(seq)" }
         if let permission { return "\(type):\(permission.id)" }
         if let acp { return "\(type):\(acp.id):\(at)" }
         return "\(sessionID):\(type):\(at)"
