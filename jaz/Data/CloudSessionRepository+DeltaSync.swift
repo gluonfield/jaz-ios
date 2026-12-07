@@ -33,8 +33,7 @@ extension CloudSessionRepository {
             case let .notModified(etag):
                 return .notModified(etag: etag)
             case let .modified(rawPayload, etag):
-                var finalized = try await finalizeMessagesPayload(rawPayload, threadID: id, etag: etag)
-                finalized.finalizedReplySequence = finalized.messages?.lazy.filter { $0.role == "assistant" }.map(\.seq).max()
+                let finalized = try await finalizeMessagesPayload(rawPayload, threadID: id, etag: etag)
                 if finalized.isFullPageIgnoringAfterSeq(afterSeq) {
                     return .full(finalized)
                 }

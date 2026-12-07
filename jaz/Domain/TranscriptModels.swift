@@ -30,7 +30,6 @@ struct SessionMessagesPayload: Codable, Sendable {
     var queue: [CloudThreadQueue.Item]? = nil
     /// Non-wire response ETag attached by `APIClient.getConditional`.
     var etag: String? = nil
-    var finalizedReplySequence: Int? = nil
 
     nonisolated var historyValidators: HistoryValidators? {
         guard let metadataETag, let historyView else { return nil }

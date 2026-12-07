@@ -858,19 +858,6 @@ final class LiveVoiceDuplexWaveTests: XCTestCase {
         XCTAssertEqual(session.settings?.provider, "openai-api-key")
     }
 
-    func testCloudNormalThreadStreamedACPEventNormalizesAssistantReply() throws {
-        let rawJSON = Data(#"""
-        {"seq":21,"session_id":"thr_9","type":"acp","at":"2026-11-29T10:10:00Z",
-         "acp":{"id":"thr_9","state":"running","assistant":"Revenue grew 18% YoY."}}
-        """#.utf8)
-        let decoded = try JSONDecoder().decode(LiveVoiceContext.EventInfo.self, from: rawJSON)
-        let normalized = LiveVoiceContext.normalizeStreamedCloudEvent(decoded, sessionID: "thr_9")
-        XCTAssertEqual(normalized.type, "acp_message")
-        XCTAssertEqual(normalized.content, "Revenue grew 18% YoY.")
-        XCTAssertEqual(normalized.projectionKey, "acp_text:thr_9:live")
-        XCTAssertEqual(normalized.projectionOp, "replace")
-    }
-
     func testCloudActionButtonStaysBackgroundOnlyAndRespectsVoiceCapability() async throws {
         // Hard requirement: Action Button / Control Center intents must remain strictly background-only.
         XCTAssertFalse(StartJazVoiceIntent.openAppWhenRun)

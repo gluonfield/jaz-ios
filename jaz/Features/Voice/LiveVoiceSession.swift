@@ -841,9 +841,8 @@ final class LiveVoiceSession {
                 guard self?.disposed == false else { return }
                 onConnection(true)
                 do {
-                    for try await rawEvent in backend.streamEvents(sessionID: sessionID, afterSeq: cursor) {
+                    for try await event in backend.streamEvents(sessionID: sessionID, afterSeq: cursor) {
                         guard !Task.isCancelled, self?.disposed == false else { return }
-                        let event = backend.normalizeEvent(rawEvent, sessionID: sessionID)
                         cursor = max(cursor, event.seq)
                         onEvent(event)
                     }

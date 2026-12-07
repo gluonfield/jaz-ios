@@ -138,16 +138,16 @@ final class LiveVoiceBargeInAndArbiterTests: XCTestCase {
         stream.follow(LiveVoiceTask(id: "req-1", callID: "call-cloud", delegationID: "del-cloud-1"))
         try await waitUntil { snapshotIndex == 2 }
 
-        // SSE delivers partial assistant_delta projected as Cloud `acp` with `acp.assistant`.
-        let rawDelta = try JSONDecoder().decode(
+        let projectionKey = "acp_text:\(threadID):\(threadID):acp_message:86:86"
+        let delta = try JSONDecoder().decode(
             LiveVoiceContext.EventInfo.self,
             from: Data("""
-            {"seq":86,"session_id":"\(threadID)","type":"acp","at":"2026-12-06T12:34:02Z",
-             "acp":{"id":"\(threadID)","state":"running","assistant":"Checked staging. "}}
+            {"seq":86,"session_id":"\(threadID)","type":"acp_message","at":"2026-12-06T12:34:02Z",
+             "content":"Checked staging. ","projection_key":"\(projectionKey)","projection_op":"append",
+             "acp":{"id":"\(threadID)","state":"running","text_run_id":"86"}}
             """.utf8)
         )
-        let normalized = LiveVoiceContext.normalizeStreamedCloudEvent(rawDelta, sessionID: threadID)
-        onEvent?(normalized)
+        onEvent?(delta)
         try await waitUntil { emitted.count == 1 }
         XCTAssertEqual(emitted[0].text, "Checked staging. ")
 
@@ -167,7 +167,7 @@ final class LiveVoiceBargeInAndArbiterTests: XCTestCase {
         var alreadySentTask = LiveVoiceTask(id: "req-2", callID: "call-cloud", delegationID: "del-cloud-2")
         alreadySentTask.userMessageSeq = 85
         alreadySentTask.userCreatedAt = "2026-12-06T12:34:00Z"
-        alreadySentTask.output["acp_text:\(threadID):live"] = "Checked staging. Fixed the steer bug."
+        alreadySentTask.output[projectionKey] = "Checked staging. Fixed the steer bug."
         let completedSnapshot = try JSONDecoder().decode(LiveVoiceContext.Snapshot.self, from: Data(snapshots[2].utf8))
         XCTAssertTrue(LiveVoiceContext.replyChunks(for: &alreadySentTask, in: completedSnapshot, includeWrittenFallback: true).isEmpty)
 

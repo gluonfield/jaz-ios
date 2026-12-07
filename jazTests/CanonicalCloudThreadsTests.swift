@@ -113,14 +113,21 @@ final class CanonicalCloudThreadsTests: XCTestCase {
         XCTAssertEqual(sessions.details["thread"]?.replayCursor, 20)
     }
 
-    func testCloudDeltaReplacesReplyPreviewsWithTheSavedMessage() async throws {
+    func testCloudDeltaConflictReloadsTheFinalizedReplyWithoutTheDraft() async throws {
+        var requests: [String?] = []
         let connection = try await connect(#"{"pagination":true,"sse_resume":true}"#) { request in
             XCTAssertEqual(request.url?.path, "/v1/threads/thread/messages")
-            if let after = Self.query(request)["after_seq"] {
+            let query = Self.query(request)
+            requests.append(query["after_seq"])
+            if let after = query["after_seq"] {
                 XCTAssertEqual(after, "20")
+                XCTAssertEqual(query["history_revision"], "2")
+                return Self.json(#"{"error":"session history changed"}"#, status: 409)
+            }
+            if requests.count > 1 {
                 return Self.json(Self.history(
                     sequence: 21, oldest: 21, checkpoint: 22, earlier: false,
-                    head: 22, revision: 2, embedQueue: true, role: "assistant"
+                    head: 22, revision: 3, embedQueue: true, role: "assistant"
                 ))
             }
             return Self.json(Self.history(
@@ -129,40 +136,56 @@ final class CanonicalCloudThreadsTests: XCTestCase {
             ).replacingOccurrences(of: #""events":[]"#, with: #"""
             "acp_assistant":"Draft reply",
             "events":[
-              {"seq":19,"session_id":"thread","type":"acp_thought","at":"2026-11-29T01:00:00Z"},
-              {"seq":20,"session_id":"thread","type":"acp_message","content":"Draft reply","at":"2026-11-29T01:00:00Z"}
+              {"seq":20,"session_id":"thread","type":"acp_message","content":"Draft reply","at":"2026-11-29T01:00:00Z",
+               "projection_key":"acp_text:thread:thread:acp_message:20:20","projection_op":"replace"}
             ]
             """#))
         }
         let sessions = SessionStore(connection: connection, cache: InMemoryThreadCache())
         let loaded = await sessions.loadThread(id: "thread")
         XCTAssertTrue(loaded)
-        XCTAssertEqual(sessions.details["thread"]?.events.map(\.type), ["acp_thought", "acp_message"])
+        XCTAssertEqual(sessions.details["thread"]?.events.map(\.content), ["Draft reply"])
 
         let refreshed = await sessions.loadThread(id: "thread")
         XCTAssertTrue(refreshed)
         let detail = try XCTUnwrap(sessions.details["thread"])
-        XCTAssertEqual(detail.messages.map(\.seq), [15, 21])
-        XCTAssertEqual(detail.events.map(\.type), ["acp_thought"])
+        XCTAssertEqual(requests, [nil, "20", nil])
+        XCTAssertEqual(detail.messages.map(\.seq), [21])
+        XCTAssertTrue(detail.events.isEmpty)
         XCTAssertNil(detail.acpAssistant)
         XCTAssertEqual(detail.replayCursor, 22)
+        XCTAssertEqual(detail.historyRevision, 3)
     }
 
-    func testCloudDeltaKeepsTheSequenceOfAReplyThatStartedBeforeTheCursor() async throws {
+    func testCloudDeltaPreservesCanonicalModeBReplyWhenALaterTurnFinalizes() async throws {
         let connection = try await connect(#"{"pagination":true,"sse_resume":true}"#) { request in
-            XCTAssertEqual(Self.query(request)["after_seq"], "20")
-            // Cloud's transcript projector retains the original sequence
-            // when a later event finalizes the assistant message.
+            XCTAssertEqual(request.url?.path, "/v1/threads/thread/messages")
+            if let after = Self.query(request)["after_seq"] {
+                XCTAssertEqual(after, "20")
+                return Self.json(Self.history(
+                    sequence: 21, oldest: 21, checkpoint: 22, earlier: false,
+                    head: 22, revision: 3, embedQueue: true, role: "assistant"
+                ))
+            }
             return Self.json(Self.history(
-                sequence: 19, oldest: 21, checkpoint: 21, earlier: false,
-                head: 21, revision: 1, embedQueue: true, role: "assistant"
-            ))
+                sequence: 15, oldest: 1, checkpoint: 20, earlier: false,
+                head: 20, revision: 3, embedQueue: true
+            ).replacingOccurrences(of: #""events":[]"#, with: #"""
+            "events":[
+              {"seq":19,"session_id":"thread","type":"acp_message","content":"Mode B reply","at":"2026-11-29T01:00:00Z",
+               "projection_key":"acp_text:thread:thread:acp_message:19:19","projection_op":"replace"}
+            ]
+            """#))
         }
-        let repository = try XCTUnwrap(connection.repository)
-        let result = try await repository.sessionMessagesDelta(id: "thread", afterSeq: 20, historyRevision: 1, historyView: nil, ifNoneMatch: nil)
-        guard case let .delta(payload) = result else { return XCTFail("Expected a forward delta") }
-        XCTAssertEqual(payload.messages?.map(\.seq), [19])
-        XCTAssertEqual(payload.replayCursor, 21)
+        let sessions = SessionStore(connection: connection, cache: InMemoryThreadCache())
+        let loaded = await sessions.loadThread(id: "thread")
+        XCTAssertTrue(loaded)
+        let refreshed = await sessions.loadThread(id: "thread")
+        XCTAssertTrue(refreshed)
+        let detail = try XCTUnwrap(sessions.details["thread"])
+        XCTAssertEqual(detail.messages.map(\.seq), [15, 21])
+        XCTAssertEqual(detail.events.map(\.content), ["Mode B reply"])
+        XCTAssertEqual(detail.replayCursor, 22)
     }
 
     func testSessionReplayCatchesUpThroughDeltasWithoutDroppingAStoredSend() async throws {

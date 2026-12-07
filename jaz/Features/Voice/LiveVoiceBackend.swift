@@ -110,10 +110,6 @@ struct LiveVoiceBackend {
         return client.streamGet(path, as: LiveVoiceContext.EventInfo.self, replay: replay)
     }
 
-    func normalizeEvent(_ event: LiveVoiceContext.EventInfo, sessionID: String) -> LiveVoiceContext.EventInfo {
-        endpoints.isCloud ? LiveVoiceContext.normalizeStreamedCloudEvent(event, sessionID: sessionID) : event
-    }
-
     func postAgentInput(sessionID: String, task: LiveVoiceTask, text: String, context: String) async throws {
         struct VoiceContextBlock: Encodable {
             let type: String

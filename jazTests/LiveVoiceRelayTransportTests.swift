@@ -136,7 +136,7 @@ final class LiveVoiceRelayTransportTests: XCTestCase {
         webSocket.autoReplyPing = true
         webSocket.setClientRequestHandler(queue) { _, headers in
             XCTAssertEqual(headers.first { $0.name.lowercased() == "authorization" }?.value, "Bearer fixture-device-token")
-            XCTAssertEqual(headers.first { $0.name.lowercased() == "x-jaz-client-platform" }?.value, "mobile")
+            XCTAssertNil(headers.first { $0.name.lowercased() == "x-jaz-client-platform" })
             return NWProtocolWebSocket.Response(status: .accept, subprotocol: nil)
         }
         let parameters = NWParameters.tcp
