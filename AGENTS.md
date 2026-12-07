@@ -16,8 +16,8 @@ typically live at `../jaz` and `../jaz-cloud`).
   mocked JSON alone.** In particular, pay close attention to `json.RawMessage`
   fields (which serialize as JSON objects/arrays/`null`, not quoted strings — e.g.
   `runtime_ref_json`, `avatar`, `trigger`, `message`, `folder_grants`), `omitzero`
-  timestamps, `nil` Go slices serializing as `null`, and filename/endpoint aliases
-  (e.g. Cloud bot files `"instructions"` / `"memory"` vs Local `"BOTS.md"` / `"MEMORY.md"`).
+  timestamps, `nil` Go slices serializing as `null`, and shared bot file
+  names `BOTS.md` and `MEMORY.md`.
 - **Add contract-decoding tests grounded in real backend payloads** (see
   `jazTests/RealJazCloudContractTests.swift`) whenever changing DTOs or endpoints.
 

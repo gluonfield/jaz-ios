@@ -105,7 +105,7 @@ final class RealJazCloudContractTests: XCTestCase {
 
         let session = makeSession { request in
             XCTAssertEqual(request.url?.path, "/v1/threads")
-            XCTAssertEqual(request.value(forHTTPHeaderField: ClientPlatformHeader.name), ClientPlatformHeader.mobile)
+            XCTAssertNil(request.value(forHTTPHeaderField: "X-Jaz-Client-Platform"))
             return Self.jsonResponse(url: request.url!, body: payload)
         }
         let repo = CloudSessionRepository(client: APIClient(baseURL: "https://cloud.jaz.test", token: "tok", session: session))
@@ -186,7 +186,7 @@ final class RealJazCloudContractTests: XCTestCase {
         XCTAssertEqual(created.status, "running")
     }
 
-    // MARK: - 2. Bot Identity Files (`"instructions"` & `"memory"` on Jaz Cloud)
+    // MARK: - 2. Bot Identity Files (`"BOTS.md"` & `"MEMORY.md"` on Jaz Cloud)
 
     func testCloudBotFilesListAndSavePreserveWireFilenames() async throws {
         let savedPaths = OSAllocatedUnfairLock<[String]>(initialState: [])
@@ -198,14 +198,14 @@ final class RealJazCloudContractTests: XCTestCase {
                 {
                   "files": [
                     {
-                      "name": "instructions",
+                      "name": "BOTS.md",
                       "label": "Bot Instructions",
                       "content": "# Prime\\nCoordinate work.",
                       "version": "v1-abc123",
                       "updated_at": "2026-12-03T03:00:00Z"
                     },
                     {
-                      "name": "memory",
+                      "name": "MEMORY.md",
                       "label": "Bot Memory",
                       "content": "",
                       "version": ""
@@ -214,11 +214,11 @@ final class RealJazCloudContractTests: XCTestCase {
                 }
                 """)
             }
-            if request.httpMethod == "PUT" && path == "/v1/bots/bot_prime/files/instructions" {
+            if request.httpMethod == "PUT" && path == "/v1/bots/bot_prime/files/BOTS.md" {
                 savedPaths.withLock { $0.append(path) }
                 return Self.jsonResponse(url: request.url!, body: """
                 {
-                  "name": "instructions",
+                  "name": "BOTS.md",
                   "label": "Bot Instructions",
                   "content": "# Prime\\nUpdated rules.",
                   "version": "v2-def456",
@@ -235,19 +235,19 @@ final class RealJazCloudContractTests: XCTestCase {
         XCTAssertEqual(files.count, 2)
 
         let agents = try XCTUnwrap(files.first { $0.name == .agents })
-        XCTAssertEqual(agents.filename, .instructions)
+        XCTAssertEqual(agents.filename, .bots)
         XCTAssertEqual(agents.content, "# Prime\nCoordinate work.")
         XCTAssertEqual(agents.version, "v1-abc123")
 
         let memory = try XCTUnwrap(files.first { $0.name == .memory })
-        XCTAssertEqual(memory.filename, .cloudMemory)
+        XCTAssertEqual(memory.filename, .memory)
         XCTAssertEqual(memory.content, "")
         XCTAssertNil(memory.updatedAt)
 
         let saved = try await api.save(botID: "bot_prime", file: agents, content: "# Prime\nUpdated rules.")
-        XCTAssertEqual(savedPaths.withLock { $0 }, ["/v1/bots/bot_prime/files/instructions"])
+        XCTAssertEqual(savedPaths.withLock { $0 }, ["/v1/bots/bot_prime/files/BOTS.md"])
         XCTAssertEqual(saved.name, .agents)
-        XCTAssertEqual(saved.filename, .instructions)
+        XCTAssertEqual(saved.filename, .bots)
         XCTAssertEqual(saved.version, "v2-def456")
     }
 
@@ -331,7 +331,7 @@ final class RealJazCloudContractTests: XCTestCase {
           ],
           "has_earlier": false,
           "oldest_seq": 1,
-          "server_head": 3,
+          "server_head_seq": 3,
           "replay_cursor": 3,
           "last_seq": 3,
           "history_revision": 1,

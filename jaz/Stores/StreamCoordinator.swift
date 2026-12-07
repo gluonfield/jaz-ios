@@ -590,7 +590,7 @@ final class StreamCoordinator {
             return sequence
         case "session", "assistant", "agent_switch":
             break
-        case "acp" where Self.isTerminal(event):
+        case "acp" where Self.isTerminal(event), "room_message" where Self.isTerminal(event):
             break
         default:
             await handleSessionEvent(event, sessionID: sessionID)
@@ -677,7 +677,7 @@ final class StreamCoordinator {
             await reconcileSession(sessionID)
         }
 
-        if event.type == "acp", Self.isTerminal(event) {
+        if ["acp", "room_message"].contains(event.type), Self.isTerminal(event) {
             await reconcileSession(sessionID)
             liveEvents[sessionID] = nil
             liveEventActivity[sessionID] = nil

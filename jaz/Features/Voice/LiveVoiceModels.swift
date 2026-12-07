@@ -48,13 +48,7 @@ nonisolated struct LiveVoiceSnapshot: Decodable, Sendable {
     private let payload: SessionMessagesPayload?
 
     var history: ThreadDetail? {
-        history(isCloud: false)
-    }
-
-    func history(isCloud: Bool) -> ThreadDetail? {
-        guard let payload else { return nil }
-        let normalized = isCloud ? CloudEventMapper.normalizeMessagesPayload(payload) : payload
-        return ThreadDetail(payload: normalized)
+        payload.map(ThreadDetail.init(payload:))
     }
 
     init(from decoder: Decoder) throws {

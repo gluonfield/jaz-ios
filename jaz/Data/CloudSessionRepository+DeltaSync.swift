@@ -7,20 +7,13 @@ extension CloudSessionRepository {
         id: String,
         ifNoneMatch: String?
     ) async throws -> APIClient.ConditionalGetResult<SessionMessagesPayload> {
-        let path = capabilities?.pagination == true ? historyPath(id: id) : Self.threadPath(id, "messages")
-        do {
-            switch try await client.getConditional(path, ifNoneMatch: ifNoneMatch) as APIClient.ConditionalGetResult<SessionMessagesPayload> {
-            case let .notModified(etag):
-                return .notModified(etag: etag)
-            case let .modified(rawPayload, etag):
-                let finalized = try await finalizeMessagesPayload(rawPayload, threadID: id, etag: etag)
-                return .modified(finalized, etag: etag)
-            }
-        } catch let error as APIError where capabilities?.pagination != true && Self.isMissingRoute(error) {
-            var legacy = try await legacySessionMessages(id: id)
-            recordPayloadState(legacy, threadID: id)
-            show(try await loadQueue(id: id), in: &legacy.session)
-            return .modified(legacy, etag: nil)
+        let path = historyPath(id: id)
+        switch try await client.getConditional(path, ifNoneMatch: ifNoneMatch) as APIClient.ConditionalGetResult<SessionMessagesPayload> {
+        case let .notModified(etag):
+            return .notModified(etag: etag)
+        case let .modified(rawPayload, etag):
+            let finalized = try await finalizeMessagesPayload(rawPayload, threadID: id, etag: etag)
+            return .modified(finalized, etag: etag)
         }
     }
 
@@ -28,12 +21,13 @@ extension CloudSessionRepository {
         id: String,
         afterSeq: Int,
         historyRevision: Int,
+        historyView: String? = nil,
         ifNoneMatch: String?
     ) async throws -> SessionMessagesDeltaResult {
         guard afterSeq >= 0, historyRevision > 0 else {
             return .full(try await sessionMessages(id: id))
         }
-        let path = deltaHistoryPath(id: id, afterSeq: afterSeq, historyRevision: historyRevision)
+        let path = deltaHistoryPath(id: id, afterSeq: afterSeq, historyRevision: historyRevision, historyView: historyView)
         do {
             switch try await client.getConditional(path, ifNoneMatch: ifNoneMatch) as APIClient.ConditionalGetResult<SessionMessagesPayload> {
             case let .notModified(etag):
@@ -52,14 +46,14 @@ extension CloudSessionRepository {
         }
     }
 
-    private func deltaHistoryPath(id: String, afterSeq: Int, historyRevision: Int) -> String {
+    private func deltaHistoryPath(id: String, afterSeq: Int, historyRevision: Int, historyView: String?) -> String {
         Self.queryPath(
             Self.threadPath(id, "messages"),
             queryItems: [
                 URLQueryItem(name: "limit", value: "200"),
                 URLQueryItem(name: "after_seq", value: String(afterSeq)),
                 URLQueryItem(name: "history_revision", value: String(historyRevision)),
-            ]
+            ] + (historyView.map { [URLQueryItem(name: "history_view", value: $0)] } ?? [])
         )
     }
 
@@ -68,7 +62,7 @@ extension CloudSessionRepository {
         threadID: String,
         etag: String?
     ) async throws -> SessionMessagesPayload {
-        var payload = CloudEventMapper.normalizeMessagesPayload(raw)
+        var payload = raw
         payload.etag = etag
         recordPayloadState(payload, threadID: threadID)
         // Modern Cloud servers embed `queue` in `/v1/threads/{id}/messages`,

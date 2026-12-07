@@ -175,6 +175,7 @@ nonisolated enum SessionEventLogic {
         var out: [SessionEvent] = []
         out.reserveCapacity(events.count)
         var seqIndexes: [EventSeqKey: Int] = [:]
+        var seenSeqs = Set<EventSeqKey>()
         var coalesceIndexes: [String: Int] = [:]
 
         func clearIndexes(for event: SessionEvent, at index: Int) {
@@ -203,11 +204,14 @@ nonisolated enum SessionEventLogic {
         for event in events {
             if let seq = event.seq {
                 let key = EventSeqKey(sessionID: event.sessionID, seq: seq)
-                if let index = seqIndexes[key] {
+                if seq != 0, let index = seqIndexes[key] {
                     let next = preferredDuplicate(existing: out[index], incoming: event)
                     clearIndexes(for: out[index], at: index)
                     out[index] = next
                     indexEvent(next, at: index)
+                    continue
+                }
+                if seq != 0, !seenSeqs.insert(key).inserted {
                     continue
                 }
             }
@@ -412,7 +416,7 @@ nonisolated enum SessionEventLogic {
     }
 
     static func merge(_ previous: [SessionEvent], with event: SessionEvent) -> [SessionEvent] {
-        if let seq = event.seq,
+        if let seq = event.seq, seq != 0,
            let index = previous.firstIndex(where: { $0.seq == seq && $0.sessionID == event.sessionID }) {
             var next = previous
             next[index] = preferredDuplicate(existing: next[index], incoming: event)
@@ -426,6 +430,9 @@ nonisolated enum SessionEventLogic {
         let key = eventCoalesceKey(event)
         guard !key.isEmpty else { return previous + [event] }
         if let index = previous.firstIndex(where: { eventCoalesceKey($0) == key }) {
+            if let seq = event.seq, seq != 0, (previous[index].seq ?? 0) > seq {
+                return previous
+            }
             var next = previous
             next[index] = mergeACPText(next[index], event) ?? event
             return next
@@ -566,7 +573,11 @@ nonisolated enum SessionEventLogic {
             previous.content = (previous.content ?? "") + (event.content ?? "")
         }
         if var acp = previous.acp {
-            acp.state = eventACP.state
+            if !eventACP.state.isEmpty { acp.state = eventACP.state }
+            if !eventACP.agent.isEmpty { acp.agent = eventACP.agent }
+            acp.title = eventACP.title ?? acp.title
+            acp.images = appendDistinct(acp.images, eventACP.images)
+            acp.citations = appendDistinct(acp.citations, eventACP.citations)
             acp.stopReason = eventACP.stopReason ?? acp.stopReason
             acp.error = eventACP.error ?? acp.error
             if event.type == "acp_thought" {
@@ -575,6 +586,12 @@ nonisolated enum SessionEventLogic {
             previous.acp = acp
         }
         return previous
+    }
+
+    private static func appendDistinct<T: Hashable>(_ previous: [T]?, _ next: [T]?) -> [T]? {
+        guard let next, !next.isEmpty else { return previous }
+        var seen = Set<T>()
+        return ((previous ?? []) + next).filter { seen.insert($0).inserted }
     }
 
     private static func canMergeACPText(_ previous: SessionEvent, _ event: SessionEvent) -> Bool {

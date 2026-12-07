@@ -164,8 +164,6 @@ final class CloudModelRoutingContractTests: XCTestCase {
         XCTAssertEqual(mappedSession.status, "error")
         XCTAssertEqual(mappedSession.error, "codex_oauth api error (status 400): model not supported")
 
-        // When a server puts the error only on acp_error (omitting session.error),
-        // normalizeMessagesPayload backfills session.error so ChatView never collapses to "Unknown error.".
         let rawMessages = #"""
         {
           "session": {
@@ -173,6 +171,7 @@ final class CloudModelRoutingContractTests: XCTestCase {
             "slug": "thr_failed_1",
             "title": "How bot works",
             "status": "error",
+            "error": "upstream quota exceeded",
             "runtime": "acp",
             "model_provider": "acp:codex",
             "model": "gpt-6.2-sol",
@@ -186,7 +185,7 @@ final class CloudModelRoutingContractTests: XCTestCase {
         }
         """#
         let decodedPayload = try JSONDecoder().decode(SessionMessagesPayload.self, from: Data(rawMessages.utf8))
-        let normalized = CloudEventMapper.normalizeMessagesPayload(decodedPayload)
+        let normalized = decodedPayload
         XCTAssertEqual(normalized.session.status, "error")
         XCTAssertEqual(normalized.session.error, "upstream quota exceeded")
         XCTAssertEqual(normalized.acpError, "upstream quota exceeded")

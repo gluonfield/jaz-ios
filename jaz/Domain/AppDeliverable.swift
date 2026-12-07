@@ -210,6 +210,7 @@ nonisolated enum AppTool {
 /// `saveApp`.
 nonisolated struct AppBundleInput: Encodable, Hashable, Sendable {
     var sourceThreadID: String?
+    var sourceKey: String? = nil
     var title: String
     var kind: AppKind
     var html: String?
@@ -218,12 +219,15 @@ nonisolated struct AppBundleInput: Encodable, Hashable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case sourceThreadID = "source_thread_id"
+        case sourceKey = "source_key"
         case title, kind, html, markdown, capabilities
     }
 
     static func artifact(_ artifact: ArtifactEvent, sourceThreadID: String?) -> AppBundleInput {
-        AppBundleInput(
+        let hash = artifact.widgetCode.utf16.reduce(Int32.zero) { ($0 &* 31) &+ Int32($1) }
+        return AppBundleInput(
             sourceThreadID: sourceThreadID?.nilIfEmpty,
+            sourceKey: "artifact:\(artifact.title):\(hash)",
             title: artifact.title.trimmed.nilIfEmpty ?? "Artifact",
             kind: .artifact,
             html: artifact.widgetCode
@@ -235,6 +239,7 @@ nonisolated struct AppBundleInput: Encodable, Hashable, Sendable {
         let heading = markdown.firstMatch(of: /(?m)^#[ \t]+(.+)$/).map { String($0.1).trimmed }
         return AppBundleInput(
             sourceThreadID: sourceThreadID?.nilIfEmpty,
+            sourceKey: path.nilIfEmpty,
             title: heading?.nilIfEmpty ?? (path as NSString).lastPathComponent.nilIfEmpty ?? "Document",
             kind: .document,
             markdown: markdown

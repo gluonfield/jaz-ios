@@ -494,7 +494,7 @@ private final class NewChatTestServer {
             let id = path.components(separatedBy: "/")[3]
             if path.hasSuffix("/attachments") {
                 XCTAssertEqual(request.httpMethod, "POST")
-                XCTAssertEqual(request.value(forHTTPHeaderField: ClientPlatformHeader.name), ClientPlatformHeader.mobile)
+                XCTAssertNil(request.value(forHTTPHeaderField: "X-Jaz-Client-Platform"))
                 XCTAssertTrue(request.value(forHTTPHeaderField: "Content-Type")?.hasPrefix("multipart/form-data; boundary=") == true)
                 uploadTargets.append(id)
                 uploadBodies.append(try requestData(request))

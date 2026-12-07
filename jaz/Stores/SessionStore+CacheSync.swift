@@ -234,11 +234,12 @@ extension SessionStore {
         fetchStart: Date,
         overallStart: Date
     ) async throws -> Bool {
-        let deltaTag = cached.etagAfterSeq == cursor ? cached.etag : nil
+        let deltaTag = cached.historyValidators?.metadataETag ?? (cached.etagAfterSeq == cursor ? cached.etag : nil)
         let outcome = try await repository.sessionMessagesDelta(
             id: id,
             afterSeq: cursor,
             historyRevision: revision,
+            historyView: cached.historyValidators?.historyView,
             ifNoneMatch: deltaTag
         )
         guard !Task.isCancelled, connection.repository === repository else {

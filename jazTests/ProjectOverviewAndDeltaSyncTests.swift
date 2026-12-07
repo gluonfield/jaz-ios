@@ -800,7 +800,7 @@ final class ProjectOverviewAndDeltaSyncTests: XCTestCase {
           "queue": \#(queueJSON),
           "has_earlier": false,
           "oldest_seq": \#(oldestSeq),
-          "server_head": \#(head),
+          "server_head_seq": \#(head),
           "replay_cursor": \#(head),
           "last_seq": \#(head),
           "history_revision": \#(revision),
@@ -835,7 +835,7 @@ final class ProjectOverviewAndDeltaSyncTests: XCTestCase {
           "events": [],
           "has_earlier": false,
           \#(oldestField)
-          "server_head": \#(head),
+          "server_head_seq": \#(head),
           "replay_cursor": \#(head),
           "last_seq": \#(head),
           "history_revision": \#(revision),

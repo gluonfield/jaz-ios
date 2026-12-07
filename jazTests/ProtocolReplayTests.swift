@@ -1,0 +1,98 @@
+import CryptoKit
+import XCTest
+@testable import jaz
+
+final class ProtocolReplayTests: XCTestCase {
+    func testPinnedProtocolReplay() throws {
+        for name in [
+            "bot-chat", "bot-group", "metadata-rename", "mode-b", "multi-chunk-media", "reconnect", "streaming", "voice-tail",
+        ] {
+            try XCTContext.runActivity(named: name) { _ in
+                let bundle = Bundle(for: Self.self)
+                let url = try XCTUnwrap(
+                    bundle.url(forResource: name, withExtension: "json", subdirectory: "ProtocolReplay")
+                        ?? bundle.url(forResource: name, withExtension: "json")
+                )
+                let trace = try JSONDecoder().decode(Trace.self, from: Data(contentsOf: url))
+                XCTAssertEqual(trace.live.count, trace.prefix.count)
+                for index in trace.live.indices {
+                    let prefix = Array(trace.live[...index])
+                    let projected = SessionEventLogic.coalesce(prefix)
+                    XCTAssertEqual(visibleText(projected), trace.prefix[index])
+                }
+                if let expected = trace.projected {
+                    let projected = SessionEventLogic.coalesce(trace.live).sorted { ($0.seq ?? 0) < ($1.seq ?? 0) }
+                    XCTAssertEqual(projected, expected)
+                }
+                if let resume = trace.resumeAfter {
+                    let prefix = trace.live.filter { ($0.seq ?? 0) <= resume }
+                    let tail = trace.live.filter { ($0.seq ?? 0) > resume }
+                    let replayed = prefix + tail + Array(prefix.prefix(1))
+                    XCTAssertEqual(visibleText(SessionEventLogic.coalesce(replayed)), trace.prefix.last)
+                }
+                for page in trace.pages {
+                    let encoded = try JSONEncoder.sorted.encode(page.want.session)
+                    let digest = SHA256.hash(data: encoded).map { String(format: "%02x", $0) }.joined()
+                    XCTAssertEqual(page.want.validators.metadataETag, "\"\(digest)\"")
+                    XCTAssertEqual(page.want.validators.historyView, "\(page.want.cursor.historyRevision)-\(digest)")
+                    XCTAssertLessThanOrEqual(page.want.cursor.replayCursor, page.want.cursor.serverHead)
+                    for event in page.want.events {
+                        XCTAssertLessThanOrEqual(event.seq ?? 0, page.want.cursor.replayCursor)
+                    }
+                }
+            }
+        }
+    }
+
+    private func visibleText(_ events: [SessionEvent]) -> [String] {
+        events.sorted { ($0.seq ?? 0) < ($1.seq ?? 0) }.compactMap { event in
+            if let room = event.roomMessage { return room.text }
+            if let voice = event.voice { return voice.text }
+            if event.type == "acp_thought" { return event.acp?.thought }
+            let text = event.content ?? ""
+            return text.isEmpty ? nil : text
+        }
+    }
+
+    private struct Trace: Decodable {
+        var live: [SessionEvent]
+        var prefix: [[String]]
+        var projected: [SessionEvent]?
+        var resumeAfter: Int?
+        var pages: [Page]
+
+        enum CodingKeys: String, CodingKey {
+            case live, prefix, projected, pages
+            case resumeAfter = "resume_after"
+        }
+    }
+
+    private struct Page: Decodable {
+        var want: Expected
+    }
+
+    private struct Expected: Decodable {
+        let cursor: HistoryCursor
+        let validators: HistoryValidators
+        let session: [String: String]
+        let events: [SessionEvent]
+
+        enum CodingKeys: String, CodingKey { case session, events }
+
+        init(from decoder: Decoder) throws {
+            cursor = try HistoryCursor(from: decoder)
+            validators = try HistoryValidators(from: decoder)
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            session = try container.decode([String: String].self, forKey: .session)
+            events = try container.decode([SessionEvent].self, forKey: .events)
+        }
+    }
+}
+
+private extension JSONEncoder {
+    static var sorted: JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return encoder
+    }
+}

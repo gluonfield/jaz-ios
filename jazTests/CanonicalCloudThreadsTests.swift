@@ -33,10 +33,10 @@ final class CanonicalCloudThreadsTests: XCTestCase {
             case "/v1/threads/thread/messages":
                 let query = request.url?.query
                 historyRequests.append(query)
-                if query == "limit=200&before_seq=12" {
-                    return Self.json(Self.history(sequence: 4, oldest: 1, checkpoint: 11, earlier: false))
+                if query == "limit=200&before_seq=12&history_revision=1" {
+                    return Self.json(Self.history(sequence: 4, oldest: 1, checkpoint: 11, earlier: false, revision: 1))
                 }
-                return Self.json(Self.history(sequence: 15, oldest: 12, checkpoint: 20, earlier: true))
+                return Self.json(Self.history(sequence: 15, oldest: 12, checkpoint: 20, earlier: true, revision: 1))
             case "/v1/threads/thread/events":
                 replayHeaders.append(request.value(forHTTPHeaderField: "Last-Event-ID"))
                 replayQueries.append(request.url?.query)
@@ -67,10 +67,50 @@ final class CanonicalCloudThreadsTests: XCTestCase {
         for _ in 0..<100 where streams.events(for: "thread").last?.seq != 22 {
             try await Task.sleep(for: .milliseconds(20))
         }
-        XCTAssertEqual(historyRequests, ["limit=200", "limit=200&before_seq=12"])
+        XCTAssertEqual(historyRequests, ["limit=200", "limit=200&before_seq=12&history_revision=1"])
         XCTAssertEqual(Array(replayHeaders.prefix(2)), ["20", "21"])
         XCTAssertEqual(Array(replayQueries.prefix(2)), ["format=session&after_seq=20", "format=session&after_seq=21"])
         XCTAssertEqual(streams.events(for: "thread").map(\.seq), [21, 22])
+    }
+
+    func testSameCursorRenameInvalidatesCachedHistoryMetadata() async throws {
+        var reads = 0
+        let connection = try await connect(#"{"pagination":true,"sse_resume":true}"#) { request in
+            XCTAssertEqual(request.url?.path, "/v1/threads/thread/messages")
+            reads += 1
+            let original = Self.history(
+                sequence: 15, oldest: 1, checkpoint: 20, earlier: false,
+                head: 20, revision: 7, embedQueue: true
+            )
+            let first = original.replacingOccurrences(
+                of: #""messages":"#, with: #""history_view":"7-before","metadata_etag":"\"before\"","messages":"#
+            )
+            if reads == 1 { return Self.json(first) }
+            let renamed = reads > 3
+            XCTAssertEqual(Self.query(request)["after_seq"], "20")
+            XCTAssertEqual(Self.query(request)["history_revision"], "7")
+            XCTAssertEqual(Self.query(request)["history_view"], renamed ? "7-after" : "7-before")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "If-None-Match"), renamed ? #""after""# : #""before""#)
+            if reads == 2 || renamed { return Self.json("", status: 304) }
+            return Self.json(#"""
+            {
+              "session":{"id":"thread","slug":"thread","title":"Renamed","status":"idle","runtime":"acp","backend":"cloud",
+                         "created_at":"2026-12-07T12:00:00Z","updated_at":"2026-12-07T12:01:00Z"},
+              "messages":[],"events":[],"queue":[],"history_revision":7,"server_head_seq":20,"replay_cursor":20,
+              "oldest_seq":0,"has_earlier":false,"latest_event_seq":20,"acp_state":"idle",
+              "history_view":"7-after","metadata_etag":"\"after\""
+            }
+            """#)
+        }
+        let sessions = SessionStore(connection: connection, cache: InMemoryThreadCache())
+        for _ in 1...4 {
+            let loaded = await sessions.loadThread(id: "thread")
+            XCTAssertTrue(loaded)
+        }
+        XCTAssertEqual(reads, 4)
+        XCTAssertEqual(sessions.details["thread"]?.session.title, "Renamed")
+        XCTAssertEqual(sessions.details["thread"]?.messages.map(\.seq), [15])
+        XCTAssertEqual(sessions.details["thread"]?.replayCursor, 20)
     }
 
     func testCloudDeltaKeepsTheSequenceOfAReplyThatStartedBeforeTheCursor() async throws {
@@ -84,7 +124,7 @@ final class CanonicalCloudThreadsTests: XCTestCase {
             ))
         }
         let repository = try XCTUnwrap(connection.repository)
-        let result = try await repository.sessionMessagesDelta(id: "thread", afterSeq: 20, historyRevision: 1, ifNoneMatch: nil)
+        let result = try await repository.sessionMessagesDelta(id: "thread", afterSeq: 20, historyRevision: 1, historyView: nil, ifNoneMatch: nil)
         guard case let .delta(payload) = result else { return XCTFail("Expected a forward delta") }
         XCTAssertEqual(payload.messages?.map(\.seq), [19])
         XCTAssertEqual(payload.replayCursor, 21)
@@ -467,7 +507,7 @@ final class CanonicalCloudThreadsTests: XCTestCase {
         {"session":{"id":"thread","slug":"thread","status":"idle","runtime":"acp","backend":"cloud",
         "created_at":"2026-11-29T01:00:00Z","updated_at":"2026-11-29T01:00:00Z"},
         "messages":[{"seq":\#(sequence),"role":"\#(role)","content":"Message","created_at":"2026-11-29T01:00:00Z"}],
-        "events":[],"has_earlier":\#(earlier),"oldest_seq":\#(oldest),"server_head":\#(head),
+        "events":[],"has_earlier":\#(earlier),"oldest_seq":\#(oldest),"server_head_seq":\#(head),
         "replay_cursor":\#(checkpoint),"last_seq":\#(checkpoint),"latest_event_seq":\#(checkpoint),
         "history_revision":\#(revision),"acp_state":"idle"\#(embedQueue ? #","queue":[]"# : "")}
         """#

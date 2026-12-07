@@ -23,11 +23,18 @@ struct SessionMessagesPayload: Codable, Sendable {
     var latestEventSeq: Int?
     var oldestSeq: Int?
     var serverHead: Int?
+    var historyView: String? = nil
+    var metadataETag: String? = nil
     var replayCursor: Int?
     var lastSeq: Int?
     var queue: [CloudThreadQueue.Item]? = nil
     /// Non-wire response ETag attached by `APIClient.getConditional`.
     var etag: String? = nil
+
+    nonisolated var historyValidators: HistoryValidators? {
+        guard let metadataETag, let historyView else { return nil }
+        return HistoryValidators(historyView: historyView, metadataETag: metadataETag)
+    }
 
     nonisolated var checkpoint: Int? { replayCursor ?? lastSeq ?? latestEventSeq }
 
@@ -53,7 +60,9 @@ struct SessionMessagesPayload: Codable, Sendable {
         case historyRevision = "history_revision"
         case latestEventSeq = "latest_event_seq"
         case oldestSeq = "oldest_seq"
-        case serverHead = "server_head"
+        case serverHead = "server_head_seq"
+        case historyView = "history_view"
+        case metadataETag = "metadata_etag"
         case replayCursor = "replay_cursor"
         case lastSeq = "last_seq"
         case queue
@@ -192,49 +201,7 @@ struct Attachment: Codable, Identifiable, Hashable, Sendable {
     }
 }
 
-struct SessionEvent: Codable, Identifiable, Hashable, Sendable {
-    var seq: Int? = nil
-    var sourceSeq: Int? = nil
-    var sessionID: String
-    var type: String
-    var content: String? = nil
-    var acp: ACPEvent? = nil
-    var plan: PlanEvent? = nil
-    var permission: ACPPermission? = nil
-    var presentation: PresentationEvent? = nil
-    var at: String
-    var projectionKey: String? = nil
-    var projectionOp: String? = nil
-    var roomMessage: RoomMessageEvent? = nil
-    var roomMessageAddress: MessageAddress? = nil
-    var messageID: String? = nil
-    var reactions: [MessageReaction]? = nil
-    var botActivity: BotActivityEvent? = nil
-    var loopCreated: LoopCreatedEvent? = nil
-    var goal: ThreadGoal? = nil
-    var voice: LiveVoiceMessage? = nil
-
-    enum CodingKeys: String, CodingKey {
-        case seq
-        case sessionID = "session_id"
-        case sourceSeq = "source_seq"
-        case type
-        case content
-        case acp
-        case plan
-        case permission
-        case presentation = "artifact"
-        case at
-        case projectionKey = "projection_key"
-        case projectionOp = "projection_op"
-        case reactions
-        case messageID = "message_id"
-        case roomMessage = "room_message"
-        case botActivity = "bot_activity"
-        case loopCreated = "loop_created"
-        case goal, voice
-    }
-
+extension SessionEvent: Identifiable {
     var id: String {
         if let seq { return "\(sessionID):\(seq)" }
         if let permission { return "\(type):\(permission.id)" }

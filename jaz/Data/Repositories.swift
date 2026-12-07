@@ -23,6 +23,7 @@ protocol SessionRepository: AnyObject {
         id: String,
         afterSeq: Int,
         historyRevision: Int,
+        historyView: String?,
         ifNoneMatch: String?
     ) async throws -> SessionMessagesDeltaResult
     func uploadAttachment(
@@ -108,6 +109,7 @@ extension SessionRepository {
         id: String,
         afterSeq: Int,
         historyRevision: Int,
+        historyView: String?,
         ifNoneMatch: String?
     ) async throws -> SessionMessagesDeltaResult {
         .full(try await sessionMessages(id: id))
@@ -741,6 +743,7 @@ nonisolated struct ThreadDetail: Codable, Hashable, Sendable {
     var latestPageEventBoundary: Int
     var etag: String?
     var etagAfterSeq: Int?
+    var historyValidators: HistoryValidators?
 
     private enum CodingKeys: String, CodingKey {
         case session
@@ -766,6 +769,7 @@ nonisolated struct ThreadDetail: Codable, Hashable, Sendable {
         case latestPageEventBoundary
         case etag
         case etagAfterSeq
+        case historyValidators
     }
 
     init(from decoder: Decoder) throws {
@@ -793,6 +797,7 @@ nonisolated struct ThreadDetail: Codable, Hashable, Sendable {
         latestPageEventBoundary = try container.decode(Int.self, forKey: .latestPageEventBoundary)
         etag = try container.decodeIfPresent(String.self, forKey: .etag)
         etagAfterSeq = try container.decodeIfPresent(Int.self, forKey: .etagAfterSeq)
+        historyValidators = try container.decodeIfPresent(HistoryValidators.self, forKey: .historyValidators)
         sessionUpdated = ParsedTimestamp(raw: session.updatedAt)
         latestActivity = Self.latestActivity(events: events, activity: activity)
         latestUserMessage = Self.latestUserMessage(messages: messages)
@@ -832,6 +837,7 @@ nonisolated struct ThreadDetail: Codable, Hashable, Sendable {
         historyRevision = payload.historyRevision
         latestEventSeq = payload.latestEventSeq
         serverHead = payload.serverHead
+        historyValidators = payload.historyValidators
         replayCursor = payload.replayCursor ?? payload.lastSeq
         latestPageEventBoundary = payload.oldestSeq ?? payload.beforeEventSeq ?? 0
         etag = payload.etag

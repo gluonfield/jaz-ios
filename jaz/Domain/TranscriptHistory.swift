@@ -107,6 +107,7 @@ extension ThreadDetail {
         if let cursor = payload.replayCursor ?? payload.lastSeq {
             replayCursor = max(replayCursor ?? 0, cursor)
         }
+        historyValidators = payload.historyValidators
         let advancedHead = deltaSyncCursor ?? requestedAfterSeq
         if advancedHead == requestedAfterSeq, let nextTag = payload.etag {
             etag = nextTag

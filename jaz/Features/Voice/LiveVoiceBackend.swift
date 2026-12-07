@@ -93,7 +93,7 @@ struct LiveVoiceBackend {
         let path = endpoints.snapshotPath(sessionID: sessionID)
         if initial {
             let snapshot: LiveVoiceSnapshot = try await client.get(path)
-            return (snapshot.context, snapshot.history(isCloud: endpoints.isCloud))
+            return (snapshot.context, snapshot.history)
         }
         let context: LiveVoiceContext.Snapshot = try await client.get(path)
         return (context, nil)

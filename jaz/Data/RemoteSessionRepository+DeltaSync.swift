@@ -20,6 +20,7 @@ extension RemoteSessionRepository {
         id: String,
         afterSeq: Int,
         historyRevision: Int,
+        historyView: String? = nil,
         ifNoneMatch: String?
     ) async throws -> SessionMessagesDeltaResult {
         guard afterSeq >= 0, historyRevision > 0 else {
@@ -31,7 +32,7 @@ extension RemoteSessionRepository {
                 URLQueryItem(name: "limit", value: "200"),
                 URLQueryItem(name: "after_seq", value: String(afterSeq)),
                 URLQueryItem(name: "history_revision", value: String(historyRevision)),
-            ]
+            ] + (historyView.map { [URLQueryItem(name: "history_view", value: $0)] } ?? [])
         )
         do {
             switch try await client.getConditional(path, ifNoneMatch: ifNoneMatch) as APIClient.ConditionalGetResult<SessionMessagesPayload> {

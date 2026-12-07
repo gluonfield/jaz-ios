@@ -761,7 +761,7 @@ final class LocalCacheAndIncrementalSyncTests: XCTestCase {
         return """
         {"session":{"id":"\(id)","slug":"\(id)","status":"idle","runtime":"acp","backend":"cloud",
          "created_at":"2026-11-30T09:00:00Z","updated_at":"2026-11-30T10:00:00Z","last_attention_at":"2026-11-30T10:00:00Z"},
-         "messages":[\(msgs)],"events":[],"has_earlier":false,"oldest_seq":1,"server_head":\(checkpoint),
+         "messages":[\(msgs)],"events":[],"has_earlier":false,"oldest_seq":1,"server_head_seq":\(checkpoint),
          "replay_cursor":\(checkpoint),"last_seq":\(checkpoint),"latest_event_seq":\(checkpoint),
          "history_revision":\(revision),"acp_state":"idle"}
         """

@@ -3,11 +3,6 @@ import os
 
 private let apiPerformanceLog = Logger(subsystem: "jaz.ios", category: "APIPerformance")
 
-enum ClientPlatformHeader {
-    static let name = "X-Jaz-Client-Platform"
-    static let mobile = "mobile"
-}
-
 enum APIError: LocalizedError, Equatable {
     case invalidURL(String)
     case invalidResponse
@@ -487,7 +482,6 @@ final class APIClient {
         }
         var request = URLRequest(url: url)
         request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        request.setValue(ClientPlatformHeader.mobile, forHTTPHeaderField: ClientPlatformHeader.name)
         let token = currentToken
         if !token.isEmpty {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
@@ -849,7 +843,6 @@ final class APIClient {
         request.httpMethod = method
         request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         request.setValue(accept, forHTTPHeaderField: "Accept")
-        request.setValue(ClientPlatformHeader.mobile, forHTTPHeaderField: ClientPlatformHeader.name)
         let token = currentToken
         if !token.isEmpty {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")

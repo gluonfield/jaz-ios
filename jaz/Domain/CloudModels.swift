@@ -156,22 +156,18 @@ nonisolated struct CloudThreadsResponse: Decodable, Sendable {
 
 nonisolated struct CloudThreadDetailResponse: Decodable, Sendable {
     var thread: CloudThread
-    var events: [CloudSessionEvent]?
 
     enum CodingKeys: String, CodingKey {
         case thread
-        case events
     }
 
     init(from decoder: Decoder) throws {
         if let container = try? decoder.container(keyedBy: CodingKeys.self),
            let wrapped = try? container.decode(CloudThread.self, forKey: .thread) {
             thread = wrapped
-            events = try container.decodeIfPresent([CloudSessionEvent].self, forKey: .events)
             return
         }
         thread = try CloudThread(from: decoder)
-        events = nil
     }
 }
 

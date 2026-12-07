@@ -68,6 +68,20 @@ final class AppDeliverableTests: XCTestCase {
 
     // MARK: - Reading publish_app
 
+    func testSaveAsAppEncodesStableSourceKeys() throws {
+        let document = AppBundleInput.document(markdown: "# Plan", path: "/work/plan.md", sourceThreadID: "thread")
+        let artifact = AppBundleInput.artifact(
+            ArtifactEvent(title: "Clock", widgetCode: "abc"),
+            sourceThreadID: "thread"
+        )
+        let encode = JSONEncoder()
+        let documentBody = try XCTUnwrap(JSONSerialization.jsonObject(with: encode.encode(document)) as? [String: Any])
+        let artifactBody = try XCTUnwrap(JSONSerialization.jsonObject(with: encode.encode(artifact)) as? [String: Any])
+        XCTAssertEqual(documentBody["source_thread_id"] as? String, "thread")
+        XCTAssertEqual(documentBody["source_key"] as? String, "/work/plan.md")
+        XCTAssertEqual(artifactBody["source_key"] as? String, "artifact:Clock:96354")
+    }
+
     func testPublishAppReadsAsItsAppOrItsDraftHoweverAnAgentWrapsTheResult() throws {
         let savedText = #"{"note":"Saved","app_id":"app_1","title":" Habit tracker ","kind":"artifact","version":1}"#
         let direct = call(output: .string(savedText))

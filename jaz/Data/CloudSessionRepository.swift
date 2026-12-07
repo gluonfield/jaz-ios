@@ -244,41 +244,21 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         }
     }
 
-    func historyPath(id: String, beforeSeq: Int? = nil) -> String {
+    func historyPath(id: String, before cursor: TranscriptHistoryCursor? = nil) -> String {
         var query = [URLQueryItem(name: "limit", value: "200")]
-        if let beforeSeq {
+        if let cursor, let beforeSeq = cursor.beforeSeq {
             query.append(URLQueryItem(name: "before_seq", value: String(beforeSeq)))
+            query.append(URLQueryItem(name: "history_revision", value: String(cursor.historyRevision)))
         }
         return Self.queryPath(Self.threadPath(id, "messages"), queryItems: query)
     }
 
-    func legacySessionMessages(id: String) async throws -> SessionMessagesPayload {
-        let threadPath = Self.pathComponentPath(["v1", "threads", id])
-        let detail: CloudThreadDetailResponse = try await client.get(threadPath)
-        let events: [CloudSessionEvent]
-        if let embedded = detail.events {
-            events = embedded
-        } else {
-            let eventsPath = Self.queryPath(
-                Self.pathComponentPath(["v1", "threads", id, "events"]),
-                queryItems: [
-                    URLQueryItem(name: "after_seq", value: "0"),
-                    URLQueryItem(name: "once", value: "1"),
-                ]
-            )
-            let raw = try await client.getData(eventsPath, accept: "text/event-stream")
-            events = CloudEventMapper.parseSSEEvents(from: raw)
-        }
-        recordThreadState(detail.thread)
-        return CloudEventMapper.projectSnapshot(thread: detail.thread, events: events)
-    }
-
     func sessionMessages(id: String, before cursor: TranscriptHistoryCursor) async throws -> SessionMessagesPayload {
-        guard capabilities?.pagination == true, let beforeSeq = cursor.beforeSeq else {
+        guard capabilities?.pagination == true, cursor.beforeSeq != nil else {
             throw APIError.unsupported("Earlier history is unavailable on this server.")
         }
-        let page: SessionMessagesPayload = try await client.get(historyPath(id: id, beforeSeq: beforeSeq))
-        return CloudEventMapper.normalizeMessagesPayload(page)
+        let page: SessionMessagesPayload = try await client.get(historyPath(id: id, before: cursor))
+        return page
     }
 
     func setSessionArchived(id: String, archived: Bool) async throws -> JazSession {
@@ -486,12 +466,12 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
                         if let seq = rawEvent.seq {
                             self?.recordHead(seq, for: sessionID)
                         }
-                        if rawEvent.type == "user_message" {
+                        if rawEvent.type == "session" {
                             self?.setStatus("running", for: sessionID)
                         } else if let state = rawEvent.acp?.state.trimmed, !state.isEmpty {
                             self?.setStatus(CloudEventMapper.normalizeThreadStatus(state), for: sessionID)
                         }
-                        continuation.yield(CloudEventMapper.normalizeStreamedSessionEvent(rawEvent, threadID: sessionID))
+                        continuation.yield(rawEvent)
                     }
                     continuation.finish()
                 } catch {
