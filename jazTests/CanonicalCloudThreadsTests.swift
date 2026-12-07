@@ -113,6 +113,41 @@ final class CanonicalCloudThreadsTests: XCTestCase {
         XCTAssertEqual(sessions.details["thread"]?.replayCursor, 20)
     }
 
+    func testEarlierCloudHistoryRetriesWithTheRefreshedRevision() async throws {
+        var queries: [String?] = []
+        let connection = try await connect(#"{"pagination":true,"sse_resume":true}"#) { request in
+            XCTAssertEqual(request.url?.path, "/v1/threads/thread/messages")
+            queries.append(request.url?.query)
+            switch request.url?.query {
+            case "limit=200" where queries.count == 1:
+                return Self.json(Self.history(sequence: 18, oldest: 12, checkpoint: 20, earlier: true, revision: 2, embedQueue: true))
+            case "limit=200&before_seq=12&history_revision=2":
+                return Self.json(#"{"error":"session history changed"}"#, status: 409)
+            case "limit=200":
+                return Self.json(Self.history(sequence: 22, oldest: 13, checkpoint: 22, earlier: true, revision: 3, embedQueue: true))
+            case "limit=200&before_seq=13&history_revision=3":
+                return Self.json(Self.history(sequence: 4, oldest: 1, checkpoint: 12, earlier: false, revision: 3, embedQueue: true))
+            default:
+                throw URLError(.unsupportedURL)
+            }
+        }
+        let sessions = SessionStore(connection: connection, cache: InMemoryThreadCache())
+        let loaded = await sessions.loadThread(id: "thread")
+        XCTAssertTrue(loaded)
+        await sessions.loadEarlierMessages(id: "thread")
+
+        XCTAssertEqual(queries, [
+            "limit=200", "limit=200&before_seq=12&history_revision=2",
+            "limit=200", "limit=200&before_seq=13&history_revision=3"
+        ])
+        let detail = try XCTUnwrap(sessions.details["thread"])
+        XCTAssertEqual(detail.messages.map(\.seq), [4, 22])
+        XCTAssertEqual(detail.historyRevision, 3)
+        XCTAssertEqual(detail.replayCursor, 22)
+        XCTAssertFalse(detail.hasEarlier)
+        XCTAssertNil(sessions.historyErrors["thread"])
+    }
+
     func testCloudDeltaConflictReloadsTheFinalizedReplyWithoutTheDraft() async throws {
         var requests: [String?] = []
         let connection = try await connect(#"{"pagination":true,"sse_resume":true}"#) { request in

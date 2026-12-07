@@ -26,4 +26,5 @@ jobs:
             -parallel-testing-enabled NO -derivedDataPath "$PWD/runs/derived" \
             -only-testing:jazTests/ProtocolReplayTests \
             -only-testing:jazTests/CanonicalCloudThreadsTests \
-            CODE_SIGNING_ALLOWED=NO
+            -only-testing:jazTests/LiveVoiceRelayTransportTests \
+            CODE_SIGN_IDENTITY=-

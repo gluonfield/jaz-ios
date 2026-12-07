@@ -14,7 +14,7 @@ final class ThreadHistoryPagination {
             return
         }
         guard connection.supportsPagination, let repository = connection.repository,
-              let cursor = sessions.details[id]?.historyCursor else { return }
+              let initialCursor = sessions.details[id]?.historyCursor else { return }
 
         let token = UUID()
         errors[id] = nil
@@ -22,29 +22,41 @@ final class ThreadHistoryPagination {
             defer {
                 if loads[id]?.id == token { loads[id] = nil }
             }
-            let reactionRevision = sessions.messageReactions.revision
-            do {
-                let payload = try await repository.sessionMessages(id: id, before: cursor)
-                guard !Task.isCancelled, connection.repository === repository,
-                      var detail = sessions.details[id], detail.historyCursor == cursor
-                else {
+            var cursor = initialCursor
+            for attempt in 0..<2 {
+                let reactionRevision = sessions.messageReactions.revision
+                do {
+                    let payload = try await repository.sessionMessages(id: id, before: cursor)
+                    guard !Task.isCancelled, connection.repository === repository,
+                          var detail = sessions.details[id], detail.historyCursor == cursor
+                    else { return }
+                    if cursor.historyRevision == payload.historyRevision {
+                        detail.prependHistory(payload)
+                        sessions.messageReactions.acceptSnapshot(payload, through: reactionRevision)
+                        sessions.setDetail(detail, for: id)
+                        return
+                    }
+                } catch APIError.http(status: 409, message: _) {
+                    // The cursor belongs to an older history revision.
+                } catch {
+                    guard !Task.isCancelled, connection.repository === repository else { return }
+                    errors[id] = error.localizedDescription
                     return
                 }
-                guard cursor.historyRevision == payload.historyRevision else {
-                    await sessions.loadThread(id: id, force: true)
-                    return
+                guard !Task.isCancelled, connection.repository === repository else { return }
+                if attempt == 0 {
+                    if sessions.details[id]?.historyCursor == cursor {
+                        await sessions.loadThread(id: id, force: true)
+                        guard !Task.isCancelled, connection.repository === repository else { return }
+                    }
+                    guard let refreshed = sessions.details[id]?.historyCursor else { return }
+                    if refreshed != cursor {
+                        cursor = refreshed
+                        continue
+                    }
                 }
-                detail.prependHistory(payload)
-                sessions.messageReactions.acceptSnapshot(payload, through: reactionRevision)
-                sessions.setDetail(detail, for: id)
-            } catch APIError.http(status: 409, message: _) {
-                guard !Task.isCancelled, connection.repository === repository else { return }
-                await sessions.loadThread(id: id, force: true)
-                guard !Task.isCancelled, connection.repository === repository else { return }
                 errors[id] = "The conversation changed. Try loading earlier messages again."
-            } catch {
-                guard !Task.isCancelled, connection.repository === repository else { return }
-                errors[id] = error.localizedDescription
+                return
             }
         }
         loads[id] = (token, task)
