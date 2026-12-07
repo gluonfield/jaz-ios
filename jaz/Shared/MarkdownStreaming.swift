@@ -4,15 +4,24 @@ import SwiftUI
 struct StreamingMarkdownText: View {
     var chunks: [String]
     var tail: String
+    /// The reply may still be arriving. Once it grows, its unfinished end is
+    /// held back or closed and what it adds fades in; text that is there when
+    /// it first shows is drawn at once.
+    var streaming = false
     var fontSize: CGFloat = 16
     var findHighlight: TextFindHighlight?
     var documentCards = false
     var onOpenFileReference: (FileReference) -> Void = { _ in }
     var onOpenWebURL: (URL) -> Void = { _ in }
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var lengthAtFirst: Int?
+
     var body: some View {
+        let length = chunks.reduce(tail.utf8.count) { $0 + $1.utf8.count }
+        let arriving = streaming && lengthAtFirst.map { length > $0 } == true
         VStack(alignment: .leading, spacing: 9) {
-            ForEach(renderSegments) { segment in
+            ForEach(renderSegments(arriving: arriving)) { segment in
                 MarkdownText(
                     text: segment.text,
                     fontSize: fontSize,
@@ -24,13 +33,15 @@ struct StreamingMarkdownText: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .environment(\.streamReveal, arriving && !reduceMotion ? .words : nil)
+        .onAppear { lengthAtFirst = length }
     }
 
-    private var renderSegments: [StreamingMarkdownRenderSegment] {
+    private func renderSegments(arriving: Bool) -> [StreamingMarkdownRenderSegment] {
         var segments: [StreamingMarkdownRenderSegment] = []
         var occurrenceOffset = 0
 
-        func append(id: String, text: String) {
+        func append(id: Int, text: String) {
             let segmentHighlight = findHighlight?.offset(by: occurrenceOffset)
             segments.append(StreamingMarkdownRenderSegment(id: id, text: text, findHighlight: segmentHighlight))
             if findHighlight != nil {
@@ -39,17 +50,20 @@ struct StreamingMarkdownText: View {
         }
 
         for index in chunks.indices {
-            append(id: "chunk-\(index)", text: chunks[index])
+            append(id: index, text: chunks[index])
         }
+        let tail = arriving ? MarkdownStreamingTail.shown(tail) : tail
         if !tail.trimmed.isEmpty {
-            append(id: "tail-\(chunks.count)", text: tail)
+            append(id: chunks.count, text: tail)
         }
         return segments
     }
 }
 
 private struct StreamingMarkdownRenderSegment: Identifiable {
-    var id: String
+    /// Its place in the reply, which the end keeps once it settles, so its
+    /// views carry on instead of being drawn again.
+    var id: Int
     var text: String
     var findHighlight: TextFindHighlight?
 }

@@ -548,6 +548,7 @@ private struct MarkdownTable: View {
     var onOpenWebURL: (URL) -> Void
 
     @State private var cardWidth: CGFloat = 0
+    @Environment(\.streamReveal) private var reveal
 
     private var columnCount: Int {
         max(header.count, rows.map(\.count).max() ?? 0)
@@ -614,6 +615,7 @@ private struct MarkdownTable: View {
                     onOpenWebURL: onOpenWebURL
                 )
                 .equatable()
+                .environment(\.streamReveal, reveal.map { _ in .whole })
                 .padding(.vertical, fontSize * 0.6)
                 .padding(.leading, column == 0 ? 0 : fontSize * 0.75)
                 .padding(.trailing, column == cells.count - 1 ? 0 : fontSize * 0.75)

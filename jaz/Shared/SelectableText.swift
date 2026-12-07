@@ -21,6 +21,7 @@ struct SelectableText: UIViewRepresentable {
     @Environment(\.inlineMessageSelection) private var inlineSelection
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openURL) private var openURL
+    @Environment(\.streamReveal) private var reveal
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
@@ -48,6 +49,7 @@ struct SelectableText: UIViewRepresentable {
         coordinator.messageText = messageText
         coordinator.render(
             Coordinator.Content(text: text, lineSpacing: lineSpacing, alignment: alignment, colorScheme: colorScheme),
+            revealing: reveal,
             in: view
         )
     }
@@ -90,14 +92,23 @@ struct SelectableText: UIViewRepresentable {
         var sizes: [CGFloat: CGSize] = [:]
         private var content: Content?
         private weak var view: UITextView?
+        private let fade = TextRevealFade()
 
         /// Setting the text clears the reader's selection, so it is set only
-        /// when the content itself changes.
-        func render(_ next: Content, in view: UITextView) {
+        /// when the content itself changes. Under a streaming reply, what the
+        /// change adds after the text already drawn fades in.
+        func render(_ next: Content, revealing reveal: StreamReveal?, in view: UITextView) {
             self.view = view
             guard next != content else { return }
             content = next
+            let shown = view.attributedText.string
             draw()
+            let text = view.attributedText.string
+            guard let reveal, text.hasPrefix(shown) else { return fade.stop() }
+            let added = NSRange(location: shown.utf16.count, length: text.utf16.count - shown.utf16.count)
+            if added.length > 0 {
+                fade.reveal(added, as: reveal, in: view)
+            }
         }
 
         private func draw() {

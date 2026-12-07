@@ -131,8 +131,10 @@ struct EventRow: View {
     }
 
     private func text(_ content: String) -> some View {
-        BoundedMarkdownText(
-            text: content,
+        StreamingMarkdownText(
+            chunks: [],
+            tail: content,
+            streaming: active,
             findHighlight: findHighlight,
             documentCards: true,
             onOpenFileReference: onOpenFileReference,

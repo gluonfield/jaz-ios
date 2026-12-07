@@ -43,6 +43,7 @@ struct LiveTurnView: View {
                     StreamingMarkdownText(
                         chunks: live.assistantMarkdownChunks,
                         tail: live.assistantMarkdownTail,
+                        streaming: streaming,
                         findHighlight: liveAssistantFindHighlight,
                         documentCards: true,
                         onOpenFileReference: onOpenFileReference,

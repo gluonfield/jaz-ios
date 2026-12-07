@@ -70,7 +70,37 @@ final class StreamingTranscriptTests: XCTestCase {
         var glided: Bool
     }
 
-    private func streamAnswer(into thread: Thread) async throws -> Run {
+    /// A reply that streams fades its new words in once: no raw Markdown
+    /// shows on the way, the answers already in the thread stay as they are,
+    /// and no text that has been shown fades again.
+    func testAStreamedAnswerFadesInOnceWithoutRawMarkdown() async throws {
+        let window = try await open(.short)
+        let history = NSHashTable<UITextView>.weakObjects()
+        window.descendants(of: UITextView.self).forEach(history.add)
+        let shownThrough = NSMapTable<UITextView, NSNumber>.weakToStrongObjects()
+        var faded = false
+        for (index, piece) in pieces(of: answer, size: 14).enumerated() {
+            EventStreamURLProtocol.send(try Thread.short.eventLine(seq: 1000 + index, text: piece))
+            try await Task.sleep(for: .milliseconds(40))
+            for view in window.descendants(of: UITextView.self) {
+                let text = view.attributedText.string
+                XCTAssertNil(text.rangeOfCharacter(from: CharacterSet(charactersIn: "|*`[]#")), "Raw Markdown showed: \(text)")
+                guard let start = fading(in: view).first?.range.location else {
+                    shownThrough.setObject(text.utf16.count as NSNumber, forKey: view)
+                    continue
+                }
+                faded = true
+                XCTAssertFalse(history.contains(view), "An answer already in the thread faded: \(text)")
+                XCTAssertGreaterThanOrEqual(start, shownThrough.object(forKey: view)?.intValue ?? 0, "Text already shown faded again: \(text)")
+                shownThrough.setObject(start as NSNumber, forKey: view)
+            }
+        }
+        XCTAssertTrue(faded, "The streamed answer never faded in")
+        let finished = await settles { self.text(in: window, contains: "Closing line.") }
+        XCTAssertTrue(finished, "The answer never finished streaming")
+    }
+
+    private func open(_ thread: Thread) async throws -> UIWindow {
         EventStreamURLProtocol.close()
         streams?.clear()
         window?.isHidden = true
@@ -87,6 +117,11 @@ final class StreamingTranscriptTests: XCTestCase {
         }
         XCTAssertTrue(opened, "The thread never opened its event stream")
         try await Task.sleep(for: .milliseconds(500))
+        return shown.window
+    }
+
+    private func streamAnswer(into thread: Thread) async throws -> Run {
+        let window = try await open(thread)
 
         let meter = MainThreadMeter()
         var glided = false
@@ -94,14 +129,14 @@ final class StreamingTranscriptTests: XCTestCase {
         for (index, piece) in pieces(of: answer, size: 28).enumerated() {
             EventStreamURLProtocol.send(try thread.eventLine(seq: 1000 + index, text: piece))
             try await Task.sleep(for: .milliseconds(100))
-            glided = glided || shown.window.descendants(of: UIScrollView.self).contains { scrollView in
+            glided = glided || window.descendants(of: UIScrollView.self).contains { scrollView in
                 let drawn = scrollView.layer.presentation()?.bounds.minY ?? scrollView.bounds.minY
                 return drawn < scrollView.bounds.minY - 1
             }
         }
         try await Task.sleep(for: .milliseconds(500))
         meter.stop()
-        XCTAssertTrue(text(in: shown.window, contains: "Closing line."), "The answer never finished streaming")
+        XCTAssertTrue(text(in: window, contains: "Closing line."), "The answer never finished streaming")
         return Run(busy: meter.busy, glided: glided)
     }
 
