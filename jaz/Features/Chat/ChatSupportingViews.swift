@@ -386,6 +386,54 @@ struct TranscriptStatusLabel: View {
     }
 }
 
+extension View {
+    /// Carries the transcript's live status line down as the reply above it
+    /// grows: the line is drawn where it was and glides to where it now
+    /// belongs, instead of being redrawn a line lower.
+    func glidesBelowGrowingContent() -> some View {
+        modifier(StatusLineGlide())
+    }
+}
+
+/// A reply grows by whole lines, and nothing animates that layout change:
+/// the text view above simply becomes taller. This follows the line's place
+/// in the transcript and moves it there on the spring a pinned transcript
+/// rises on, so at the bottom edge the two cancel and the line holds still
+/// while the reply scrolls up above it.
+private struct StatusLineGlide: ViewModifier {
+    /// Further than this is not a reply growing: history loaded above, or a
+    /// large block arriving. The line is drawn at its new place at once.
+    private static let longestGlide: CGFloat = 320
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// Where the line belongs: its top edge in the transcript's content.
+    @State private var place: CGFloat?
+    /// Where it is drawn, catching up with its place.
+    @State private var drawn: CGFloat = 0
+
+    func body(content: Content) -> some View {
+        content
+            // The two offsets cancel once settled. A move changes the inner
+            // one at once and the outer one over the glide, so the line
+            // starts from where it was drawn, and a move that arrives during
+            // a glide carries on from wherever the line had reached.
+            .offset(y: -(place ?? drawn))
+            .offset(y: drawn)
+            .onGeometryChange(for: CGFloat.self) { proxy in
+                proxy.frame(in: .named(TranscriptScrollContent.space)).minY
+            } action: { y in
+                // Content only pushes the line down as it grows. Moving up
+                // follows whatever shrank above it.
+                let pushed = place.map { y - $0 } ?? 0
+                let glides = !reduceMotion && pushed > 0.5 && pushed <= Self.longestGlide
+                place = y
+                withAnimation(glides ? TranscriptSettle.animation : nil) {
+                    drawn = y
+                }
+            }
+    }
+}
+
 struct MessageFocusHighlight: ViewModifier {
     var active: Bool
 

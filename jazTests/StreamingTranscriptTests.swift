@@ -100,6 +100,52 @@ final class StreamingTranscriptTests: XCTestCase {
         XCTAssertTrue(finished, "The answer never finished streaming")
     }
 
+    /// A reply grows a line at a time. In a thread that does not fill the
+    /// screen the status line under it is carried down to its new place
+    /// rather than redrawn there, also when the next line arrives before it
+    /// has settled.
+    func testTheStatusLineGlidesDownAsAReplyGrows() async throws {
+        let tops = try await statusLineTops(streamingInto: .fresh)
+        let rest = try XCTUnwrap(tops.first)
+        let end = try XCTUnwrap(tops.last)
+        XCTAssertGreaterThan(end - rest, 200, "The reply never pushed the status line down: \(tops)")
+        let steps = zip(tops, tops.dropFirst()).map { $1 - $0 }
+        XCTAssertLessThan(steps.max() ?? 0, 40, "The status line jumped: \(tops)")
+        XCTAssertGreaterThan(Set(tops.map { ($0 * 2).rounded() }).count, 40, "The status line was redrawn at each place: \(tops)")
+        XCTAssertGreaterThan(steps.min() ?? 0, -3, "The status line moved back up: \(tops)")
+    }
+
+    /// At the bottom of a thread that fills the screen the transcript rises
+    /// under a growing reply. The status line keeps its place at the bottom
+    /// edge: it is not drawn a line lower and brought back up.
+    func testTheStatusLineKeepsItsPlaceAtTheBottomEdge() async throws {
+        let tops = try await statusLineTops(streamingInto: .long)
+        let rest = try XCTUnwrap(tops.first)
+        XCTAssertEqual(try XCTUnwrap(tops.last), rest, accuracy: 0.5)
+        // The reply grows by 25 to 111 points at a time here, and a line
+        // that only rode the transcript would be drawn that much lower. The
+        // two glides are read a frame apart, which shows as a few points.
+        XCTAssertLessThan((tops.max() ?? 0) - rest, 25, "The status line dropped below its place: \(tops)")
+        XCTAssertLessThan(rest - (tops.min() ?? 0), 50, "The status line rose off its place: \(tops)")
+    }
+
+    /// Where the status line is drawn in every frame while six sentences
+    /// stream into a thread, some arriving while the line is still moving.
+    private func statusLineTops(streamingInto thread: Thread) async throws -> [CGFloat] {
+        let window = try await open(thread)
+        let line = StatusLineFrames(window: window)
+        line.start()
+        try await Task.sleep(for: .milliseconds(100))
+        for index in 0..<6 {
+            EventStreamURLProtocol.send(try thread.eventLine(seq: 1000 + index, text: "The press line ran its second shift and the scrap rate held steady through it. "))
+            try await Task.sleep(for: .milliseconds(index.isMultiple(of: 2) ? 150 : 300))
+        }
+        try await Task.sleep(for: .milliseconds(800))
+        line.stop()
+        XCTAssertGreaterThan(line.tops.count, 60, "Too few frames to tell")
+        return line.tops
+    }
+
     private func open(_ thread: Thread) async throws -> UIWindow {
         EventStreamURLProtocol.close()
         streams?.clear()
@@ -142,6 +188,44 @@ final class StreamingTranscriptTests: XCTestCase {
 
     private func text(in window: UIWindow, contains needle: String) -> Bool {
         window.descendants(of: UITextView.self).contains { $0.attributedText.string.contains(needle) }
+    }
+}
+
+/// Samples where the transcript's live status line is drawn on every display
+/// frame. SwiftUI draws the line's label into a drawing layer of its own, the
+/// lowest one in the transcript while a reply streams.
+@MainActor
+private final class StatusLineFrames: NSObject {
+    private let window: UIWindow
+    private var link: CADisplayLink?
+    /// The label's top edge in the window, frame by frame.
+    private(set) var tops: [CGFloat] = []
+
+    init(window: UIWindow) {
+        self.window = window
+    }
+
+    func start() {
+        link = CADisplayLink(target: self, selector: #selector(sample))
+        link?.add(to: .main, forMode: .common)
+    }
+
+    func stop() {
+        link?.invalidate()
+        link = nil
+    }
+
+    @objc private func sample() {
+        guard let transcript = window.descendants(of: UIScrollView.self).first(where: { $0.bounds.height > 300 }) else { return }
+        let windowLayer = window.layer.presentation() ?? window.layer
+        func labels(under layer: CALayer) -> [CGFloat] {
+            let drawn = layer.presentation() ?? layer
+            let own = String(describing: type(of: layer)) == "CGDrawingLayer" ? [drawn.convert(drawn.bounds, to: windowLayer).minY] : []
+            return own + (layer.sublayers ?? []).flatMap(labels)
+        }
+        if let lowest = labels(under: transcript.layer).max() {
+            tops.append(lowest)
+        }
     }
 }
 
@@ -267,11 +351,14 @@ Closing line.
 /// A running thread whose earlier answers each hold the same Markdown, with
 /// the latest question still waiting for its answer.
 private enum Thread: String {
+    /// A thread just started: its first question and nothing else.
+    case fresh
     case short
     case long
 
     private var exchanges: Int {
         switch self {
+        case .fresh: 0
         case .short: 1
         case .long: 14
         }
@@ -281,7 +368,7 @@ private enum Thread: String {
         let now = Date()
         let formatter = ISO8601DateFormatter()
         var messages: [[String: Any]] = []
-        for index in 1...exchanges {
+        for index in stride(from: 1, through: exchanges, by: 1) {
             let asked = now.addingTimeInterval(Double(index - exchanges) * 60 - 60)
             messages.append(["seq": index * 2 - 1, "role": "user", "content": "Question \(index). How is the press line doing?", "blocks": [], "created_at": formatter.string(from: asked)])
             messages.append(["seq": index * 2, "role": "assistant", "content": "Answer \(index).\n\n\(answer)", "blocks": [], "created_at": formatter.string(from: asked.addingTimeInterval(30))])

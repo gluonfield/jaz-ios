@@ -893,6 +893,7 @@ struct ChatView: View {
                                     lastActivityDate: livenessLastActivityDate
                                 )
                                 .padding(.top, displayedTurns.isEmpty ? 0 : TranscriptRhythm.statusLineInset)
+                                .glidesBelowGrowingContent()
                                 .transition(.liveStatus(reduceMotion: reduceMotion))
                             }
                         }

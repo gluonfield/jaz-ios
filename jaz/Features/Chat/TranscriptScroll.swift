@@ -11,11 +11,34 @@ private let keyboardSizedGrowth: CGFloat = 150
 /// The iOS 26 keyboard's motion as measured frame by frame in the simulator:
 /// critically damped with a 0.28 s response.
 private let keyboardMotion = Animation.spring(response: 0.28, dampingFraction: 1)
-/// How content added at the pinned bottom edge settles into place.
-private let settleDuration: TimeInterval = 0.32
-private let settleBounce: CGFloat = 0.14
+/// How content added at the pinned bottom edge settles into place, and how
+/// the status line under a growing reply follows it down. One spring for
+/// both: at the bottom edge the two motions cancel and the line holds still.
+enum TranscriptSettle {
+    static let duration: TimeInterval = 0.32
+    static let bounce: CGFloat = 0.14
+    static let animation = Animation(StackedSpring(spring: Spring(duration: duration, bounce: bounce)))
+}
+
+/// A spring that is added to one still under way, as the transcript's own
+/// glides are. SwiftUI's springs instead take over the one under way, which
+/// follows another path whenever two overlap.
+private struct StackedSpring: CustomAnimation {
+    let spring: Spring
+
+    func animate<V: VectorArithmetic>(value: V, time: TimeInterval, context: inout AnimationContext<V>) -> V? {
+        guard time < spring.settlingDuration else { return nil }
+        return spring.value(target: value, time: time)
+    }
+}
 /// How the transcript glides back to its latest message.
 private let bottomGlide = Animation.easeOut(duration: 0.22)
+
+/// The transcript's content, as a coordinate space: where a row sits in it
+/// changes as content above the row grows, not as the reader scrolls.
+enum TranscriptScrollContent {
+    static let space = "transcript-content"
+}
 
 /// Owns the one sticky choice behind transcript size-change anchoring.
 /// Content updates never resume following; only the reader does, by sending,
@@ -296,6 +319,7 @@ struct TranscriptScrollContainer<Content: View>: View {
     var body: some View {
         ScrollView {
             content
+                .coordinateSpace(.named(TranscriptScrollContent.space))
                 .background(TranscriptAppearance(glide: settleGlide) {
                     guard sizeChangeAnchor == .bottom, phase == .idle else { return }
                     position.scrollTo(edge: .bottom)
@@ -432,7 +456,7 @@ private final class TranscriptSettleGlide {
     /// rise into place. Glides still under way carry on beneath a new one.
     func start(from shift: CGFloat) {
         guard let scrollView = anchor?.enclosingScrollView else { return }
-        let glide = CASpringAnimation(perceptualDuration: settleDuration, bounce: settleBounce)
+        let glide = CASpringAnimation(perceptualDuration: TranscriptSettle.duration, bounce: TranscriptSettle.bounce)
         glide.keyPath = "bounds.origin.y"
         glide.isAdditive = true
         glide.fromValue = -shift

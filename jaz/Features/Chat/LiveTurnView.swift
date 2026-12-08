@@ -61,6 +61,7 @@ struct LiveTurnView: View {
                 )
                 if streaming && !reasoningLive && (!answering || toolRunning) {
                     TranscriptStatusLabel(text: toolRunning ? "Working" : "Thinking")
+                        .glidesBelowGrowingContent()
                 }
                 // A message the server never took says so beside itself.
                 if let error = live.responseError {
