@@ -45,8 +45,11 @@ nonisolated struct MessageReply: Encodable, Hashable, Sendable {
     }
 
     static func excerpt(_ text: String) -> String {
-        let trimmed = text.trimmed
-        return trimmed.count > 500 ? String(trimmed.prefix(500)).trimmed + "…" : trimmed
+        let trimmedStart = text.drop(while: \.isWhitespace)
+        let prefix = trimmedStart.prefix(500)
+        let excerpt = String(prefix).trimmed
+        let hasMore = trimmedStart[prefix.endIndex...].contains { !$0.isWhitespace }
+        return hasMore ? excerpt + "…" : excerpt
     }
 }
 

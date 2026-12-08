@@ -36,8 +36,7 @@ struct LiveTurn: Hashable, Sendable {
     var attachments: [LiveAttachment] = []
     var transcriptMatch: TranscriptMatch = .text
     var assistant: String = ""
-    var assistantMarkdownChunks: [String] = []
-    var assistantMarkdownTail: String = ""
+    private(set) var assistantMarkdown = MarkdownStreamingBuffer()
     var reasoning: String = ""
     var tools: [LiveTool] = []
     private(set) var delivery = Delivery.sending
@@ -109,9 +108,7 @@ struct LiveTurn: Hashable, Sendable {
     mutating func appendAssistant(_ delta: String) {
         guard !delta.isEmpty else { return }
         assistant += delta
-        let split = MarkdownStreamingBuffer.append(delta, to: assistantMarkdownTail)
-        assistantMarkdownChunks.append(contentsOf: split.chunks)
-        assistantMarkdownTail = split.tail
+        assistantMarkdown.append(delta)
     }
 
     mutating func appendReasoning(_ delta: String) {

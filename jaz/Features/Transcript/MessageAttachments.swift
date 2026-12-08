@@ -97,10 +97,12 @@ struct UserMessageView: View, Equatable {
                         alignment: .trailing
                     )
                 }
-                if !text.trimmed.isEmpty {
-                    SelectableText(text: MentionText.attributed(text, fontSize: 16, findHighlight: findHighlight))
-                        .messageBubble(look)
-                        .environment(\.messageText, text)
+                if text.contains(where: { !$0.isWhitespace }) {
+                    TranscriptTextPieces(text: text, alignment: .trailing, findHighlight: findHighlight) { piece, highlight in
+                        SelectableText(text: MentionText.attributed(piece, fontSize: 16, findHighlight: highlight))
+                    }
+                    .messageBubble(look)
+                    .environment(\.messageText, text)
                 }
                 if let delivery, case let .failed(reason) = delivery.state {
                     SentMessageFailure(sendID: delivery.id, reason: reason)

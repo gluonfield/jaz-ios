@@ -41,8 +41,8 @@ struct LiveTurnView: View {
                 )
                 if answering {
                     StreamingMarkdownText(
-                        chunks: live.assistantMarkdownChunks,
-                        tail: live.assistantMarkdownTail,
+                        chunks: live.assistantMarkdown.chunks,
+                        tail: live.assistantMarkdown.tail,
                         streaming: streaming,
                         findHighlight: liveAssistantFindHighlight,
                         documentCards: true,

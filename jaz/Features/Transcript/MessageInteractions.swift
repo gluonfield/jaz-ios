@@ -246,9 +246,18 @@ private struct MessageInteractionRow<Content: View>: View {
     /// taller than leaves the menu its room.
     private var lifted: some View {
         let height = min(size.height, Self.liftHeight)
-        return content
-            .frame(width: size.width, height: size.height, alignment: .top)
-            .frame(height: height, alignment: .top)
+        return Group {
+            if target.text.utf8.count > TranscriptTextBudget.inlineBytes {
+                Text(MessageReply.excerpt(target.text))
+                    .font(JazFont.ui(16))
+                    .foregroundStyle(JazTheme.ink)
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                content.frame(height: size.height, alignment: .top)
+            }
+        }
+            .frame(width: size.width, height: height, alignment: .top)
             .mask {
                 if size.height > height {
                     LinearGradient(

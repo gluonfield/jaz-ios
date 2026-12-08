@@ -766,7 +766,10 @@ struct ChatView: View {
                     onUserScrollSettled: { transcriptScrollPolicy.userScrollSettled(atBottom: $0) },
                     onTap: dismissKeyboard
                 ) {
-                    VStack(alignment: .leading, spacing: TranscriptRhythm.turnGap) {
+                    TranscriptHistoryStack(
+                        lazy: effectiveVisibleCount > baselineVisibleHistory || (findActive && historyCount > baselineVisibleHistory),
+                        spacing: TranscriptRhythm.turnGap
+                    ) {
                         if timelineEmpty && !runPolicy.showsCurrentWork {
                             EmptyThreadView()
                         }
@@ -844,7 +847,7 @@ struct ChatView: View {
                         } else {
                             let items = displayedItems
                             let gaps = TranscriptRhythm.flatGaps(for: items)
-                            VStack(alignment: .leading, spacing: 0) {
+                            TranscriptHistoryStack(lazy: items.count > initialVisibleItems, spacing: 0) {
                                 ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
                                     timelineView(
                                         item,
@@ -1210,7 +1213,7 @@ struct ChatView: View {
         let hiddenSectionCount = max(0, allSections.count - visibleLimit)
         let sections = Array(allSections.dropFirst(hiddenSectionCount))
         let gaps = TranscriptRhythm.gaps(for: sections)
-        VStack(alignment: .leading, spacing: 0) {
+        TranscriptHistoryStack(lazy: sections.count > initialVisibleSectionsPerTurn, spacing: 0) {
             if hiddenSectionCount > 0 {
                 EarlierHistoryButton(hiddenCount: hiddenSectionCount, unit: "events in this turn") {
                     revealMoreSections(in: turn, sectionCount: allSections.count, currentLimit: visibleLimit)

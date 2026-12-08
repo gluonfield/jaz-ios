@@ -70,7 +70,7 @@ struct MessageBubble: View {
                     onOpenWebURL: onOpenWebURL
                 )
                 VStack(alignment: .leading, spacing: 8) {
-                    if !text.trimmed.isEmpty {
+                    if text.contains(where: { !$0.isWhitespace }) {
                         BoundedMarkdownText(
                             text: text,
                             findHighlight: bodyFindHighlight,

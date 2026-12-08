@@ -191,7 +191,7 @@ struct TranscriptViewport: Equatable {
 /// return. An offset carried up off the edge with no finger and no bar
 /// arriving is the reader's (VoiceOver bringing a message into view): it
 /// rests where it was put.
-struct TranscriptBottomHold {
+struct TranscriptBottomHold: Equatable {
     /// How long a transcript may stay short of its edge before it is looked
     /// at: longer than the animations that move it there.
     static let patience: Duration = .milliseconds(250)
@@ -231,7 +231,9 @@ struct TranscriptBottomHold {
         switch rest {
         case .bottom:
             guard gap > transcriptPinTolerance else { return }
-            rest = .strayed(gap: gap, reviewAt: now + Self.patience, carriedAt: offsetChange < -0.5 ? now : nil)
+            let contentStayed = abs(new.contentHeight - old.contentHeight) <= 0.5
+            let carriedAt = offsetChange < -0.5 && contentStayed ? now : nil
+            rest = .strayed(gap: gap, reviewAt: now + Self.patience, carriedAt: carriedAt)
         case .strayed(_, let reviewAt, let carriedAt):
             guard gap > transcriptPinTolerance else {
                 rest = .bottom
@@ -342,15 +344,17 @@ struct TranscriptScrollContainer<Content: View>: View {
         .onScrollGeometryChange(for: TranscriptViewport.self) { geometry in
             TranscriptViewport(geometry)
         } action: { old, new in
-            isNearBottom = new.isNearBottom
-            atBottom = new.isAtBottom
+            if isNearBottom != new.isNearBottom { isNearBottom = new.isNearBottom }
+            if atBottom != new.isAtBottom { atBottom = new.isAtBottom }
             // A changed first item means the change is at the top (history
             // window), where the anchor already keeps the view still.
             let changedAtBottom = settledLeadingID == leadingContentID
-            settledLeadingID = leadingContentID
+            if !changedAtBottom { settledLeadingID = leadingContentID }
             guard phase == .idle else { return }
             if sizeChangeAnchor != nil {
-                hold.observe(from: old, to: new, at: .now)
+                var nextHold = hold
+                nextHold.observe(from: old, to: new, at: .now)
+                if nextHold != hold { hold = nextHold }
                 if changedAtBottom {
                     settle(old.pinnedContentShift(after: new))
                 }
@@ -380,8 +384,8 @@ struct TranscriptScrollContainer<Content: View>: View {
             if newPhase == .interacting {
                 onUserInteraction()
             } else if newPhase == .idle {
-                hold.scrolled(restingAtBottom: atBottom)
                 if oldPhase == .interacting || oldPhase == .decelerating {
+                    hold.scrolled(restingAtBottom: atBottom)
                     onUserScrollSettled(atBottom)
                 }
                 if atBottom {

@@ -54,28 +54,13 @@ struct SelectableText: UIViewRepresentable {
         )
     }
 
-    /// Any width between the longest line and the width offered breaks the
-    /// lines in the same places, so the text takes its longest line's width;
-    /// the extra point absorbs rounding between the two measurements.
-    ///
-    /// Stacks ask the same widths many times per layout pass, so each answer
-    /// is kept until the text changes.
+    static func dismantleUIView(_ view: TranscriptTextView, coordinator: Coordinator) {
+        coordinator.stop()
+        view.delegate = nil
+    }
+
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: TranscriptTextView, context: Context) -> CGSize? {
-        let limit = proposal.width ?? .greatestFiniteMagnitude
-        guard limit > 0 else { return nil }
-        if let size = context.coordinator.sizes[limit] {
-            return size
-        }
-        let longestLine = uiView.attributedText.boundingRect(
-            with: CGSize(width: limit, height: .greatestFiniteMagnitude),
-            options: [.usesLineFragmentOrigin, .usesFontLeading],
-            context: nil
-        ).width
-        let width = min(limit, ceil(longestLine) + 1)
-        let height = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
-        let size = CGSize(width: width, height: ceil(height))
-        context.coordinator.sizes[limit] = size
-        return size
+        context.coordinator.size(proposedWidth: proposal.width, in: uiView)
     }
 
     final class Coordinator: NSObject, UITextViewDelegate {
@@ -88,10 +73,19 @@ struct SelectableText: UIViewRepresentable {
 
         var openURL = OpenURLAction { _ in .systemAction }
         var messageText: String?
-        /// Sizes measured for the drawn text, by the width offered.
-        var sizes: [CGFloat: CGSize] = [:]
         private var content: Content?
-        private weak var view: UITextView?
+        private var sizes: [CGFloat: CGSize] = [:]
+
+        func size(proposedWidth: CGFloat?, in view: TranscriptTextView) -> CGSize {
+            let limit = TranscriptTextView.layoutWidth(proposedWidth)
+            if let cached = sizes[limit] { return cached }
+            let size = view.transcriptSize(proposedWidth: limit)
+            if sizes.count >= 8 { sizes.removeAll() }
+            sizes[limit] = size
+            return size
+        }
+        private weak var view: TranscriptTextView?
+        private var faviconTask: Task<Void, Never>?
         private let fade = TextRevealFade()
         /// How the reply was arriving when the text last changed. The change
         /// that ends a reply brings its last words, which arrive as the
@@ -101,43 +95,68 @@ struct SelectableText: UIViewRepresentable {
         /// Setting the text clears the reader's selection, so it is set only
         /// when the content itself changes. Under a streaming reply, what the
         /// change adds after the text already drawn fades in.
-        func render(_ next: Content, revealing reveal: StreamReveal?, in view: UITextView) {
+        func render(_ next: Content, revealing reveal: StreamReveal?, in view: TranscriptTextView) {
             self.view = view
             guard next != content else { return }
             content = next
+            faviconTask?.cancel()
+            faviconTask = nil
             let arriving = reveal ?? lastReveal
             lastReveal = reveal
-            if let added = draw(), let arriving {
+            if let added = draw(loadFavicons: true, tracksReveal: arriving != nil), let arriving {
                 fade.reveal(added, as: arriving, in: view)
             }
+        }
+
+        func stop() {
+            faviconTask?.cancel()
+            fade.stop()
+            view = nil
         }
 
         /// Sets the text view's text and answers what that added after the
         /// text already drawn, when adding is all it did. Words still fading
         /// in carry on where the text before them is unchanged.
-        @discardableResult
-        private func draw() -> NSRange? {
+        private func draw(loadFavicons: Bool, tracksReveal: Bool) -> NSRange? {
             guard let content, let view else { return nil }
-            var pending: [URL] = []
+            var pending: [String: URL] = [:]
             let text = SelectableTextRendering.attributedString(
                 content.text,
                 lineSpacing: content.lineSpacing,
                 alignment: content.alignment,
                 traits: view.traitCollection
             ) { url in
-                pending.append(url)
-            }
-            let shown = view.attributedText.string
-            let unchanged = shown.commonPrefix(with: text.string, options: .literal).utf16.count
-            sizes = [:]
-            view.attributedText = text
-            fade.carryOn(through: unchanged)
-            for url in pending {
-                Task { @MainActor [weak self] in
-                    _ = await FaviconCache.shared.image(for: url)
-                    self?.draw()
+                if loadFavicons, pending.count < 12, let host = FaviconSource.host(for: url) {
+                    pending[host] = url
                 }
             }
+            let shown = tracksReveal ? view.attributedText.string : ""
+            let unchanged = tracksReveal ? shown.commonPrefix(with: text.string, options: .literal).utf16.count : 0
+            let selection = view.selectedRange
+            sizes.removeAll(keepingCapacity: true)
+            view.attributedText = text
+            if tracksReveal {
+                fade.carryOn(through: unchanged)
+            } else {
+                fade.stop()
+            }
+            if !loadFavicons, NSMaxRange(selection) <= text.length {
+                view.selectedRange = selection
+            }
+            if !pending.isEmpty {
+                let urls = Array(pending.values)
+                faviconTask = Task { [weak self] in
+                    var hasNewImage = false
+                    for url in urls {
+                        guard !Task.isCancelled else { return }
+                        let image = await FaviconCache.shared.image(for: url)
+                        hasNewImage = hasNewImage || image != nil
+                    }
+                    guard hasNewImage, !Task.isCancelled else { return }
+                    _ = self?.draw(loadFavicons: false, tracksReveal: false)
+                }
+            }
+            guard tracksReveal else { return nil }
             guard unchanged == shown.utf16.count, text.length > unchanged else { return nil }
             return NSRange(location: unchanged, length: text.length - unchanged)
         }
@@ -170,6 +189,35 @@ struct SelectableText: UIViewRepresentable {
 /// Copies the selection as the text the reader sees: link icons are pictures,
 /// not characters to paste.
 final class TranscriptTextView: UITextView {
+    /// SwiftUI probes with nil, zero and infinity. Only pass finite,
+    /// practical container dimensions into TextKit.
+    static func layoutWidth(_ proposedWidth: CGFloat?) -> CGFloat {
+        let naturalLimit: CGFloat = 2_048
+        let limit = min(proposedWidth ?? naturalLimit, naturalLimit)
+        return limit.isFinite && limit >= 1 ? limit : 0
+    }
+
+    func transcriptSize(proposedWidth: CGFloat?) -> CGSize {
+        let limit = Self.layoutWidth(proposedWidth)
+        guard limit > 0 else { return .zero }
+
+        // A short bubble hugs its text. Long prose takes the available width
+        // and needs only the TextKit layout pass, with no preliminary sizing.
+        let width: CGFloat
+        if attributedText.length <= 512 {
+            let bounds = attributedText.boundingRect(
+                with: CGSize(width: limit, height: 32_768),
+                options: [.usesLineFragmentOrigin, .usesFontLeading],
+                context: nil
+            )
+            width = min(limit, ceil(bounds.width) + 1)
+        } else {
+            width = limit
+        }
+        let height = sizeThatFits(CGSize(width: width, height: 1)).height
+        return CGSize(width: width, height: ceil(height))
+    }
+
     var inlineSelection = true {
         didSet {
             if oldValue != inlineSelection { updateSelectionGestures() }
@@ -188,6 +236,8 @@ final class TranscriptTextView: UITextView {
     }
 
     override func copy(_ sender: Any?) {
+        guard selectedRange.location != NSNotFound,
+              NSMaxRange(selectedRange) <= attributedText.length else { return }
         let selection = attributedText.attributedSubstring(from: selectedRange)
         UIPasteboard.general.string = SelectableTextRendering.plainText(selection)
     }

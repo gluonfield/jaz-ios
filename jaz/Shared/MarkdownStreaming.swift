@@ -18,22 +18,29 @@ struct StreamingMarkdownText: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.showsArrivals) private var showsArrivals
     @State private var lengthAtFirst: Int?
+    @State private var projection = StreamingMarkdownProjection()
 
     var body: some View {
         let length = chunks.reduce(tail.utf8.count) { $0 + $1.utf8.count }
         // Nothing of a reply that appears while the reader watches was there before.
         let lengthBefore = lengthAtFirst ?? (showsArrivals ? 0 : length)
         let arriving = streaming && length > lengthBefore
-        VStack(alignment: .leading, spacing: 9) {
-            ForEach(renderSegments(arriving: arriving)) { segment in
-                MarkdownText(
-                    text: segment.text,
-                    fontSize: fontSize,
-                    findHighlight: segment.findHighlight,
-                    documentCards: documentCards,
-                    onOpenFileReference: onOpenFileReference,
-                    onOpenWebURL: onOpenWebURL
-                )
+        let projected = chunks.isEmpty && (streaming || projection.hasSource) && length > TranscriptTextBudget.backgroundParseBytes
+            ? projection.value(for: tail)
+            : nil
+        let renderChunks = projected?.chunks ?? chunks
+        let renderTail = projected?.tail ?? tail
+        return Group {
+            if length > TranscriptTextBudget.backgroundParseBytes, !renderChunks.isEmpty {
+                MarkdownViewport(following: streaming) {
+                    LazyVStack(alignment: .leading, spacing: 9) {
+                        segments(chunks: renderChunks, tail: renderTail, arriving: arriving)
+                    }
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 9) {
+                    segments(chunks: renderChunks, tail: renderTail, arriving: arriving)
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -41,7 +48,21 @@ struct StreamingMarkdownText: View {
         .onAppear { lengthAtFirst = lengthBefore }
     }
 
-    private func renderSegments(arriving: Bool) -> [StreamingMarkdownRenderSegment] {
+    private func segments(chunks: [String], tail: String, arriving: Bool) -> some View {
+        ForEach(renderSegments(chunks: chunks, tail: tail)) { segment in
+            MarkdownText(
+                text: segment.text,
+                fontSize: fontSize,
+                findHighlight: segment.findHighlight,
+                documentCards: documentCards,
+                repairingTail: arriving && segment.id == chunks.count,
+                onOpenFileReference: onOpenFileReference,
+                onOpenWebURL: onOpenWebURL
+            )
+        }
+    }
+
+    private func renderSegments(chunks: [String], tail: String) -> [StreamingMarkdownRenderSegment] {
         var segments: [StreamingMarkdownRenderSegment] = []
         var occurrenceOffset = 0
 
@@ -56,8 +77,7 @@ struct StreamingMarkdownText: View {
         for index in chunks.indices {
             append(id: index, text: chunks[index])
         }
-        let tail = arriving ? MarkdownStreamingTail.shown(tail) : tail
-        if !tail.trimmed.isEmpty {
+        if tail.contains(where: { !$0.isWhitespace }) {
             append(id: chunks.count, text: tail)
         }
         return segments

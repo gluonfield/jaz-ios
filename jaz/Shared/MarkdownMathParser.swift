@@ -1,11 +1,11 @@
 import Foundation
 
-struct MarkdownMathBlockParse: Equatable {
+nonisolated struct MarkdownMathBlockParse: Equatable {
     var expression: String
     var nextIndex: Int
 }
 
-enum MarkdownMathParser {
+nonisolated enum MarkdownMathParser {
     static func parseBlock(lines: [String], index: Int) -> MarkdownMathBlockParse? {
         parseDelimitedBlock(lines: lines, index: index, opening: "$$", closing: "$$")
             ?? parseDelimitedBlock(lines: lines, index: index, opening: "\\[", closing: "\\]")

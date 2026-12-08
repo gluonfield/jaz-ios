@@ -8,31 +8,69 @@ struct MarkdownText: View {
     var fontSize: CGFloat = 16
     var findHighlight: TextFindHighlight?
     var documentCards = false
+    var repairingTail = false
+    @Environment(\.isInMarkdownViewport) private var inViewport
     var onOpenFileReference: (FileReference) -> Void = { _ in }
     var onOpenWebURL: (URL) -> Void = { _ in }
 
+    @State private var prepared: [MarkdownBlock] = []
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            ForEach(MarkdownBlockParser.cachedParse(text)) { block in
-                MarkdownBlockView(
-                    kind: block.kind,
-                    fontSize: fontSize,
-                    findHighlight: findHighlight,
-                    documentCards: documentCards,
-                    onOpenFileReference: onOpenFileReference,
-                    onOpenWebURL: onOpenWebURL
-                )
-                .equatable()
+        if text.utf8.count > TranscriptTextBudget.backgroundParseBytes {
+            largeBody
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .task(id: text) {
+                guard let blocks = try? await MarkdownRenderWorker.shared.parse(text),
+                      !Task.isCancelled else { return }
+                prepared = blocks
             }
+        } else {
+            let source = repairingTail ? MarkdownStreamingTail.shown(text) : text
+            VStack(alignment: .leading, spacing: 9) {
+                blocks(MarkdownBlockParser.cachedParse(source))
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    @ViewBuilder
+    private var largeBody: some View {
+        if prepared.count == 1, let block = prepared.first, case .code = block.kind {
+            blocks(prepared)
+        } else if inViewport {
+            lazyBlocks
+        } else {
+            MarkdownViewport(following: repairingTail) { lazyBlocks }
+        }
+    }
+
+    private var lazyBlocks: some View {
+        LazyVStack(alignment: .leading, spacing: 9) {
+            blocks(prepared)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func blocks(_ blocks: [MarkdownBlock]) -> some View {
+        ForEach(blocks) { block in
+            MarkdownBlockView(
+                kind: block.kind,
+                fontSize: fontSize,
+                findHighlight: findHighlight,
+                documentCards: documentCards,
+                onOpenFileReference: onOpenFileReference,
+                onOpenWebURL: onOpenWebURL
+            )
+            .equatable()
+        }
     }
 
     /// Whether `text` holds a block with no width of its own: a table, code,
     /// a picture or a document card takes the width offered, where words
     /// take the width they need.
     static func fillsWidth(_ text: String) -> Bool {
-        MarkdownBlockParser.cachedParse(text).contains { block in
+        if text.utf8.count > TranscriptTextBudget.inlineBytes { return true }
+        return MarkdownBlockParser.cachedParse(text).contains { block in
             switch block.kind {
             case let .prose(value): DocumentFileResolver.documentLink(in: value) != nil
             case .heading, .list, .quote, .footnotes: false
@@ -67,7 +105,7 @@ private struct MarkdownBlockView: View, Equatable {
     var body: some View {
         switch kind {
         case let .prose(value):
-            if documentCards, let sessionID, let link = DocumentFileResolver.documentLink(in: value) {
+            if documentCards, value.utf8.count <= TranscriptTextBudget.inlineBytes, let sessionID, let link = DocumentFileResolver.documentLink(in: value) {
                 MarkdownDocumentCard(sessionID: sessionID, link: link, onOpen: onOpenFileReference)
             } else {
                 MarkdownProseText(
@@ -99,7 +137,11 @@ private struct MarkdownBlockView: View, Equatable {
                 MarkdownCodeBlock(language: language, code: value, findHighlight: findHighlight)
             }
         case let .math(value):
-            MarkdownMathBlock(expression: value, findHighlight: findHighlight)
+            if value.utf8.count <= TranscriptTextBudget.inlineBytes {
+                MarkdownMathBlock(expression: value, findHighlight: findHighlight)
+            } else {
+                MarkdownCodeBlock(language: "LaTeX", code: value, findHighlight: findHighlight)
+            }
         case let .heading(level, value):
             MarkdownHeading(
                 level: level,
@@ -210,6 +252,18 @@ struct MarkdownProseText: View, Equatable {
     /// Prose is selected in place; only inline math needs the flow layout,
     /// which draws each equation as its own view.
     var body: some View {
+        if text.utf8.count > TranscriptTextBudget.inlineBytes {
+            TranscriptTextPieces(text: text, alignment: textAlignment, findHighlight: findHighlight) { piece, highlight in
+                self.piece(piece, highlight: highlight).inline
+            }
+            .frame(maxWidth: .infinity, alignment: frameAlignment)
+        } else {
+            inline
+        }
+    }
+
+    @ViewBuilder
+    private var inline: some View {
         if let mathContent {
             MarkdownInlineFlowText(
                 content: mathContent,
@@ -232,14 +286,14 @@ struct MarkdownProseText: View, Equatable {
             styleSignature: styleSignature,
             skillSignature: skillSignature
         ) {
-            baseAttributed
+            baseAttributed(linkedSource)
         }
         TextFindHighlighter.apply(to: &value, highlight: findHighlight)
         return value
     }
 
-    private var baseAttributed: AttributedString {
-        let segments = MentionCodec.decode(linkedSource)
+    private func baseAttributed(_ linked: String) -> AttributedString {
+        let segments = MentionCodec.decode(linked)
         var value = AttributedString()
 
         for segment in segments {
@@ -254,7 +308,7 @@ struct MarkdownProseText: View, Equatable {
     }
 
     private var mathContent: MarkdownInlineContent? {
-        guard linkedSource.contains("\\(") && linkedSource.contains("\\)") else {
+        guard text.contains("\\(") && text.contains("\\)") else {
             return nil
         }
         let content = MarkdownInlineContent.parse(
@@ -279,6 +333,13 @@ struct MarkdownProseText: View, Equatable {
 
     private func proseAttributedString(_ source: String) -> AttributedString {
         MarkdownInlineStyle.attributedString(source, fontSize: fontSize, weight: weight, foreground: foreground, baseURL: documentPath.map { URL(fileURLWithPath: $0) })
+    }
+
+    private func piece(_ text: String, highlight: TextFindHighlight?) -> Self {
+        var part = self
+        part.text = text
+        part.findHighlight = highlight
+        return part
     }
 
     private var linkedSource: String {
@@ -409,8 +470,20 @@ private struct MarkdownList: View {
     var onOpenWebURL: (URL) -> Void
 
     var body: some View {
+        if block.items.count <= 32 {
+            listRows(block.items.indices)
+        } else {
+            LazyVStack(alignment: .leading, spacing: 6) {
+                ForEach(Array(stride(from: 0, to: block.items.count, by: 32)), id: \.self) { start in
+                    listRows(start..<min(start + 32, block.items.count))
+                }
+            }
+        }
+    }
+
+    private func listRows(_ indices: Range<Int>) -> some View {
         Grid(alignment: .topLeading, horizontalSpacing: 8, verticalSpacing: 6) {
-            ForEach(block.items.indices, id: \.self) { offset in
+            ForEach(indices, id: \.self) { offset in
                 let item = block.items[offset]
                 GridRow {
                     markerView(for: item, offset: offset)
@@ -451,13 +524,20 @@ private struct MarkdownList: View {
                 .padding(.top, 2)
                 .accessibilityLabel(checked ? "Completed task" : "Pending task")
         } else {
-            Text(block.orderedStart.map { "\($0 + offset)." } ?? "•")
+            Text(marker(at: offset))
                 .font(block.orderedStart == nil ? JazFont.ui(fontSize, weight: .semibold) : JazFont.mono(fontSize - 1))
                 .foregroundStyle(JazTheme.ink3)
                 .padding(.top, 1)
                 .textSelection(.disabled)
         }
     }
+
+    private func marker(at offset: Int) -> String {
+        guard let start = block.orderedStart else { return "•" }
+        let (number, overflow) = start.addingReportingOverflow(offset)
+        return "\(overflow ? Int.max : number)."
+    }
+
 }
 
 private struct MarkdownQuote: View {
@@ -503,7 +583,7 @@ private struct MarkdownFootnoteList: View {
     var onOpenWebURL: (URL) -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        LazyVStack(alignment: .leading, spacing: 8) {
             ForEach(definitions) { definition in
                 HStack(alignment: .top, spacing: 8) {
                     Text("[\(definition.number)]")
@@ -561,28 +641,26 @@ private struct MarkdownTable: View {
     var body: some View {
         let widths = MarkdownTableColumns.widths(
             header: normalized(header),
-            rows: rows.map(normalized),
+            rows: rows.prefix(32).map(normalized),
             fontSize: fontSize,
             available: cardWidth - cardPadding.leading - cardPadding.trailing
         )
-        ScrollView(.horizontal, showsIndicators: false) {
-            Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
-                row(normalized(header), widths: widths, header: true)
-                Rectangle()
-                    .fill(JazTheme.border)
-                    .frame(height: 1.5)
-                ForEach(rows.indices, id: \.self) { index in
-                    if index > 0 {
-                        Rectangle()
-                            .fill(JazTheme.border)
-                            .frame(height: 0.5)
-                    }
-                    row(normalized(rows[index]), widths: widths, header: false)
+        let tall = rows.count > 32
+        ScrollView(tall ? [.horizontal, .vertical] : .horizontal, showsIndicators: tall) {
+            if tall {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    tableRows(widths: widths)
                 }
+                .padding(cardPadding)
+            } else {
+                VStack(alignment: .leading, spacing: 0) {
+                    tableRows(widths: widths)
+                }
+                .padding(cardPadding)
             }
-            .padding(cardPadding)
         }
-        .scrollDisabled(widths.reduce(0, +) <= cardWidth - cardPadding.leading - cardPadding.trailing + 0.5)
+        .frame(height: tall ? 360 : nil)
+        .scrollDisabled(!tall && widths.reduce(0, +) <= cardWidth - cardPadding.leading - cardPadding.trailing + 0.5)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: JazTheme.radiusCard, style: .continuous)
@@ -600,8 +678,26 @@ private struct MarkdownTable: View {
         }
     }
 
+    @ViewBuilder
+    private func tableRows(widths: [CGFloat]) -> some View {
+        row(normalized(header), widths: widths, header: true)
+        Rectangle()
+            .fill(JazTheme.border)
+            .frame(height: 1.5)
+        ForEach(rows.indices, id: \.self) { index in
+            VStack(alignment: .leading, spacing: 0) {
+                if index > 0 {
+                    Rectangle()
+                        .fill(JazTheme.border)
+                        .frame(height: 0.5)
+                }
+                row(normalized(rows[index]), widths: widths, header: false)
+            }
+        }
+    }
+
     private func row(_ cells: [String], widths: [CGFloat], header: Bool) -> some View {
-        GridRow {
+        HStack(alignment: .top, spacing: 0) {
             ForEach(cells.indices, id: \.self) { column in
                 let alignment = column < alignments.count ? alignments[column] : .leading
                 MarkdownProseText(
@@ -644,7 +740,7 @@ enum MarkdownTableColumns {
         for (index, cells) in ([header] + rows).enumerated() {
             let font = UIFont.systemFont(ofSize: fontSize * JazFont.scale, weight: index == 0 ? .semibold : .regular)
             for column in columns where column < cells.count {
-                let text = plainText(cells[column])
+                let text = plainText(String(cells[column].prefix(512)))
                 let padding = fontSize * 0.75 * (column == 0 || column == header.count - 1 ? 1 : 2)
                 preferred[column] = max(preferred[column], measure(text, font: font) + padding)
                 let longestWord = text.split(whereSeparator: \.isWhitespace).map { measure(String($0), font: font) }.max() ?? 0
@@ -749,10 +845,13 @@ private struct MarkdownCodeBlock: View {
             Divider().overlay(JazTheme.border)
 
             ScrollView([.horizontal, .vertical]) {
-                Text(renderedCode)
-                    .textSelection(.enabled)
-                    .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                TranscriptTextPieces(text: code.isEmpty ? " " : code, findHighlight: findHighlight) { piece, highlight in
+                    Text(renderedCode(piece, highlight: highlight))
+                        .textSelection(.enabled)
+                }
+                .environment(\.isInMarkdownViewport, true)
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .topLeading)
             }
             .frame(maxHeight: markdownCodeBlockMaxHeight)
             .background(JazTheme.bg)
@@ -777,13 +876,13 @@ private struct MarkdownCodeBlock: View {
         return attributed
     }
 
-    private var renderedCode: AttributedString {
+    private func renderedCode(_ piece: String, highlight: TextFindHighlight?) -> AttributedString {
         var attributed = CodeSyntaxHighlighter.attributedText(
-            code.isEmpty ? " " : code,
+            piece,
             language: language,
             fontSize: 12
         )
-        TextFindHighlighter.apply(to: &attributed, highlight: findHighlight)
+        TextFindHighlighter.apply(to: &attributed, highlight: highlight)
         return attributed
     }
 }

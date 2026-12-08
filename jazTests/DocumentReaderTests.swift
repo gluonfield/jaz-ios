@@ -705,13 +705,15 @@ final class DocumentReaderTests: XCTestCase {
         XCTAssertNil(DocumentFileResolver.artifact(language: "jaz-artifact Empty", code: "   \n  "))
 
         // Streaming buffer must not split inside a tilde fence, and splits cleanly once closed (including CRLF).
-        let partial = MarkdownStreamingBuffer.append("~~~jaz-artifact Demo\n<svg>\n\n<rect/>", to: "")
-        XCTAssertTrue(partial.chunks.isEmpty)
-        let completed = MarkdownStreamingBuffer.append("\n</svg>\n~~~\nNext", to: partial.tail)
-        XCTAssertEqual(completed.chunks.count, 1)
-        XCTAssertTrue(completed.chunks[0].hasPrefix("~~~jaz-artifact Demo"))
-        XCTAssertEqual(completed.tail, "Next")
-        let crlfStream = MarkdownStreamingBuffer.append("~~~jaz-artifact CRLF\r\n<svg/>\r\n~~~\r\nTail", to: "")
+        var buffer = MarkdownStreamingBuffer()
+        buffer.append("~~~jaz-artifact Demo\n<svg>\n\n<rect/>")
+        XCTAssertTrue(buffer.chunks.isEmpty)
+        buffer.append("\n</svg>\n~~~\nNext")
+        XCTAssertEqual(buffer.chunks.count, 1)
+        XCTAssertTrue(buffer.chunks[0].hasPrefix("~~~jaz-artifact Demo"))
+        XCTAssertEqual(buffer.tail, "Next")
+        var crlfStream = MarkdownStreamingBuffer()
+        crlfStream.append("~~~jaz-artifact CRLF\r\n<svg/>\r\n~~~\r\nTail")
         XCTAssertEqual(crlfStream.chunks.count, 1)
         XCTAssertEqual(crlfStream.tail, "Tail")
 

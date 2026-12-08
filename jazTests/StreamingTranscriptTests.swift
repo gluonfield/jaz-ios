@@ -64,6 +64,50 @@ final class StreamingTranscriptTests: XCTestCase {
         XCTAssertTrue(run.glided, "The transcript was never drawn below its resting place")
     }
 
+    func testHugeMarkdownHistoryOpensScrollsAndKeepsStreaming() async throws {
+        let window = try await open(.huge)
+        let transcript = try XCTUnwrap(window.descendants(of: UIScrollView.self).first { $0.contentSize.height > 900 })
+        XCTAssertTrue(transcript.isAtBottom, transcript.geometryDescription)
+
+        // Each of the recent turns contains thousands of Markdown blocks. The
+        // transcript must not build native text views for the whole window.
+        XCTAssertLessThan(window.descendants(of: TranscriptTextView.self).count, 150)
+        transcript.setContentOffset(
+            CGPoint(x: 0, y: transcript.bottomOffset - 420),
+            animated: false
+        )
+        let reachedHistory = await settles {
+            window.descendants(of: UIScrollView.self).contains { $0 !== transcript && $0.contentSize.height > 10_000 }
+        }
+        XCTAssertTrue(reachedHistory, transcript.geometryDescription)
+        let report = try XCTUnwrap(window.descendants(of: UIScrollView.self).last {
+            $0 !== transcript && $0.contentSize.height > 10_000
+        })
+        let reachedReportEnd = await settles {
+            if !report.isAtBottom {
+                report.setContentOffset(CGPoint(x: 0, y: report.bottomOffset), animated: false)
+            }
+            return self.text(in: window, contains: "End of archived report 180")
+        }
+        XCTAssertTrue(reachedReportEnd, report.geometryDescription)
+        XCTAssertLessThan(window.descendants(of: TranscriptTextView.self).count, 150)
+
+        transcript.setContentOffset(CGPoint(x: 0, y: transcript.bottomOffset), animated: false)
+        let began = ContinuousClock.now
+        let paragraph = "**New result**. " + String(repeating: "Measurements arrived without a pause. ", count: 90) + "\n\n"
+        for index in 0..<16 {
+            EventStreamURLProtocol.send(try Thread.huge.eventLine(seq: 1000 + index, text: paragraph))
+            try await Task.sleep(for: .milliseconds(80))
+        }
+        EventStreamURLProtocol.send(try Thread.huge.eventLine(seq: 1016, text: "Final stress-test result."))
+        let finished = await settles(within: .seconds(12)) {
+            self.text(in: window, contains: "Final stress-test result.") && transcript.isAtBottom
+        }
+        XCTAssertTrue(finished, transcript.geometryDescription)
+        XCTAssertLessThan(began.duration(to: .now), .seconds(16))
+        XCTAssertLessThan(window.descendants(of: TranscriptTextView.self).count, 150)
+    }
+
     private struct Run {
         /// Seconds the main run loop spent working while the answer streamed.
         var busy: Double
@@ -355,12 +399,14 @@ private enum Thread: String {
     case fresh
     case short
     case long
+    case huge
 
     private var exchanges: Int {
         switch self {
         case .fresh: 0
         case .short: 1
         case .long: 14
+        case .huge: 180
         }
     }
 
@@ -371,7 +417,11 @@ private enum Thread: String {
         for index in stride(from: 1, through: exchanges, by: 1) {
             let asked = now.addingTimeInterval(Double(index - exchanges) * 60 - 60)
             messages.append(["seq": index * 2 - 1, "role": "user", "content": "Question \(index). How is the press line doing?", "blocks": [], "created_at": formatter.string(from: asked)])
-            messages.append(["seq": index * 2, "role": "assistant", "content": "Answer \(index).\n\n\(answer)", "blocks": [], "created_at": formatter.string(from: asked.addingTimeInterval(30))])
+            let reply = self == .huge && index > exchanges - 14
+                ? String(repeating: "**Archived measurement**. Press output and temperatures were normal.\n\n", count: 2_000) +
+                    "End of archived report \(index)."
+                : answer
+            messages.append(["seq": index * 2, "role": "assistant", "content": "Answer \(index).\n\n\(reply)", "blocks": [], "created_at": formatter.string(from: asked.addingTimeInterval(30))])
         }
         let latest = formatter.string(from: now)
         messages.append(["seq": exchanges * 2 + 1, "role": "user", "content": "And today?", "blocks": [], "created_at": latest])

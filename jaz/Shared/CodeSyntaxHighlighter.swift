@@ -46,7 +46,7 @@ enum CodeSyntaxHighlighter {
         cache.setObject(
             CodeSyntaxCacheEntry(value: value),
             forKey: key,
-            cost: max(1, text.utf16.count * 4)
+            cost: max(1, text.utf16.count * 4 + value.runs.count * 160)
         )
         return value
     }
@@ -67,7 +67,7 @@ enum CodeSyntaxHighlighter {
         cache.setObject(
             CodeSyntaxCacheEntry(value: value),
             forKey: key,
-            cost: max(1, line.utf16.count * 4)
+            cost: max(1, line.utf16.count * 4 + value.runs.count * 160)
         )
         return value
     }
@@ -92,6 +92,7 @@ enum CodeSyntaxHighlighter {
             return plain(line, fontSize: fontSize)
         }
 
+        let languageKeywords = keywords(for: language)
         var output = AttributedString()
         var cursor = line.startIndex
         while cursor < line.endIndex {
@@ -120,7 +121,7 @@ enum CodeSyntaxHighlighter {
             if isIdentifierStart(character) {
                 let end = identifierEnd(in: line, from: cursor)
                 let word = String(line[cursor..<end])
-                output += segment(word, role: role(for: word, language: language), fontSize: fontSize)
+                output += segment(word, role: role(for: word, keywords: languageKeywords), fontSize: fontSize)
                 cursor = end
                 continue
             }
@@ -193,7 +194,7 @@ enum CodeSyntaxHighlighter {
         }
     }
 
-    private static func role(for word: String, language: String) -> Role {
+    private static func role(for word: String, keywords: Set<String>) -> Role {
         let normalized = word.lowercased()
         if literals.contains(normalized) {
             return .literal
@@ -201,7 +202,7 @@ enum CodeSyntaxHighlighter {
         if typeNames.contains(word) || typeNames.contains(normalized) {
             return .type
         }
-        if keywords(for: language).contains(normalized) {
+        if keywords.contains(normalized) {
             return .keyword
         }
         return .base

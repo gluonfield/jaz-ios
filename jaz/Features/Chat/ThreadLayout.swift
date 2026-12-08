@@ -103,3 +103,19 @@ struct ThreadToolbar: ToolbarContent {
         }
     }
 }
+
+/// Measure the small opening window exactly. Once the reader reveals more
+/// history or searches across pages, measure the expanded rows on demand.
+struct TranscriptHistoryStack<Content: View>: View {
+    var lazy: Bool
+    var spacing: CGFloat
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        if lazy {
+            LazyVStack(alignment: .leading, spacing: spacing) { content }
+        } else {
+            VStack(alignment: .leading, spacing: spacing) { content }
+        }
+    }
+}

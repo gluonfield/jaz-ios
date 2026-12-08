@@ -86,17 +86,27 @@ final class TextRevealFade {
         var start: CFTimeInterval
     }
 
+    private static let pieceLimit = 48
+    private static let revealUTF16Limit = 1_024
     private var pieces: [Piece] = []
+    private var painted: NSRange?
     private var pacing = StreamRevealPacing()
     private var link: CADisplayLink?
     private weak var view: UITextView?
 
     func reveal(_ range: NSRange, as reveal: StreamReveal, in view: UITextView, now: CFTimeInterval = CACurrentMediaTime()) {
         self.view = view
+        guard range.length <= Self.revealUTF16Limit else { return }
         let ranges = switch reveal {
         case .words: Self.word?.matches(in: view.attributedText.string, range: range).map(\.range) ?? [range]
         case .whole: [range]
         }
+        guard !ranges.isEmpty else { return }
+        if pieces.count + ranges.count > Self.pieceLimit {
+            clearPaint()
+            pieces.removeAll()
+        }
+        guard ranges.count <= Self.pieceLimit else { return }
         // Pieces still waiting are in text order at the end; they and the
         // new ones share the pace, the first starting now.
         let waiting = pieces.firstIndex { $0.start > now } ?? pieces.count
@@ -117,6 +127,7 @@ final class TextRevealFade {
     /// drops what was drawn: pieces before `length` carry on fading and the
     /// rest shows as it now reads.
     func carryOn(through length: Int, now: CFTimeInterval = CACurrentMediaTime()) {
+        painted = nil
         guard !pieces.isEmpty else { return }
         pieces.removeAll { NSMaxRange($0.range) > length }
         draw(at: now)
@@ -133,9 +144,10 @@ final class TextRevealFade {
             pieces = []
             return finish()
         }
-        layout.removeRenderingAttribute(.foregroundColor, for: layout.documentRange)
+        clearPaint()
         pieces.removeAll { now >= $0.start + Self.duration }
         for piece in pieces {
+            painted = painted.map { NSUnionRange($0, piece.range) } ?? piece.range
             let shown = Self.eased(max(0, now - piece.start) / Self.duration)
             view.textStorage.enumerateAttribute(.foregroundColor, in: piece.range) { color, range, _ in
                 guard let color = color as? UIColor, let textRange = layout.textRange(for: range) else { return }
@@ -144,6 +156,19 @@ final class TextRevealFade {
         }
         view.subviews.forEach { $0.redrawText() }
         if pieces.isEmpty { finish() }
+    }
+
+    private func clearPaint() {
+        defer { painted = nil }
+        guard let painted, let layout = view?.textLayoutManager,
+              let range = layout.textRange(for: painted) else { return }
+        layout.removeRenderingAttribute(.foregroundColor, for: range)
+    }
+
+    func stop() {
+        clearPaint()
+        pieces.removeAll()
+        finish()
     }
 
     private func finish() {

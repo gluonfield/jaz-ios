@@ -1,6 +1,6 @@
 import SwiftUI
 
-struct MarkdownFootnoteDefinition: Identifiable, Hashable {
+nonisolated struct MarkdownFootnoteDefinition: Identifiable, Hashable, Sendable {
     var number: Int
     var label: String
     var text: String
@@ -8,18 +8,18 @@ struct MarkdownFootnoteDefinition: Identifiable, Hashable {
     var id: String { "\(number):\(label)" }
 }
 
-struct MarkdownListItem: Hashable {
+nonisolated struct MarkdownListItem: Hashable, Sendable {
     var text: String
     var taskState: Bool?
     var children: [MarkdownListBlock] = []
 }
 
-struct MarkdownListBlock: Hashable {
+nonisolated struct MarkdownListBlock: Hashable, Sendable {
     var orderedStart: Int?
     var items: [MarkdownListItem]
 }
 
-enum MarkdownTableAlignment: Hashable {
+nonisolated enum MarkdownTableAlignment: Hashable, Sendable {
     case leading
     case center
     case trailing
@@ -41,8 +41,8 @@ enum MarkdownTableAlignment: Hashable {
     }
 }
 
-struct MarkdownBlock: Identifiable {
-    enum Kind: Equatable {
+nonisolated struct MarkdownBlock: Identifiable, Sendable {
+    enum Kind: Equatable, Sendable {
         case prose(String)
         case code(language: String?, String)
         case math(String)
@@ -148,13 +148,13 @@ enum MarkdownProseAttributedCache {
         cache.setObject(
             MarkdownAttributedCacheEntry(value: value),
             forKey: key,
-            cost: max(1, text.utf16.count * 4)
+            cost: max(1, text.utf16.count * 4 + value.runs.count * 160)
         )
         return value
     }
 }
 
-nonisolated struct MarkdownCodeFence: Equatable {
+nonisolated struct MarkdownCodeFence: Hashable, Sendable {
     let marker: Character
     let length: Int
     let indent: Int
@@ -206,7 +206,7 @@ nonisolated struct MarkdownCodeFence: Equatable {
 }
 
 /// Shared line-by-line state machine for CommonMark fenced code blocks.
-nonisolated struct MarkdownFenceTracker {
+nonisolated struct MarkdownFenceTracker: Hashable, Sendable {
     enum Transition: Equatable {
         case opened(MarkdownCodeFence)
         case closed(MarkdownCodeFence)
@@ -232,15 +232,15 @@ nonisolated struct MarkdownFenceTracker {
     }
 }
 
-enum MarkdownBlockParser {
-    private static let cache: NSCache<MarkdownBlockCacheKey, MarkdownBlockCacheEntry> = {
+nonisolated enum MarkdownBlockParser {
+    @MainActor private static let cache: NSCache<MarkdownBlockCacheKey, MarkdownBlockCacheEntry> = {
         let cache = NSCache<MarkdownBlockCacheKey, MarkdownBlockCacheEntry>()
         cache.countLimit = 700
         cache.totalCostLimit = 8 * 1024 * 1024
         return cache
     }()
 
-    static func cachedParse(_ text: String) -> [MarkdownBlock] {
+    @MainActor static func cachedParse(_ text: String) -> [MarkdownBlock] {
         let key = MarkdownBlockCacheKey(text: text)
         if let cached = cache.object(forKey: key) {
             return cached.blocks
@@ -298,6 +298,7 @@ enum MarkdownBlockParser {
         }
 
         while index < lines.count {
+            guard !Task.isCancelled else { return [] }
             let line = lines[index]
             switch fences.advance(line: line) {
             case .opened:
@@ -462,12 +463,14 @@ enum MarkdownBlockParser {
                 while cursor < lines.count {
                     let continuation = lines[cursor]
                     if continuation.trimmed.isEmpty {
-                        if nextNonEmptyLineIsFootnoteContinuation(lines: lines, after: cursor) {
-                            body.append("")
-                            cursor += 1
-                            continue
+                        var next = cursor + 1
+                        while next < lines.count, lines[next].allSatisfy(\.isWhitespace) {
+                            next += 1
                         }
-                        break
+                        guard next < lines.count, leadingIndent(lines[next]) >= 2 else { break }
+                        body.append(contentsOf: repeatElement("", count: next - cursor))
+                        cursor = next
+                        continue
                     }
                     guard leadingIndent(continuation) >= 2 else { break }
                     body.append(continuation.trimmingCharacters(in: .whitespaces))
@@ -525,19 +528,6 @@ enum MarkdownBlockParser {
         guard !rawLabel.isEmpty else { return nil }
         let text = String(trimmed[close.upperBound...]).trimmed
         return (rawLabel, text)
-    }
-
-    private static func nextNonEmptyLineIsFootnoteContinuation(lines: [String], after index: Int) -> Bool {
-        var cursor = index + 1
-        while cursor < lines.count {
-            let line = lines[cursor]
-            if line.trimmed.isEmpty {
-                cursor += 1
-                continue
-            }
-            return leadingIndent(line) >= 2
-        }
-        return false
     }
 
     private static func normalizedFootnoteLabel(_ label: String) -> String {
@@ -704,6 +694,7 @@ enum MarkdownBlockParser {
     }
 
     private static func isRule(_ line: String) -> Bool {
+        guard let marker = line.first, marker == "-" || marker == "_" || marker == "*" else { return false }
         let compact = line.replacingOccurrences(of: " ", with: "")
         guard compact.count >= 3 else { return false }
         guard let first = compact.first, ["-", "_", "*"].contains(first) else { return false }
@@ -745,7 +736,8 @@ enum MarkdownBlockParser {
         lines: [String],
         index: Int,
         baseIndent: Int,
-        ordered: Bool
+        ordered: Bool,
+        depth: Int = 0
     ) -> (block: MarkdownListBlock, nextIndex: Int) {
         var cursor = index
         var items: [MarkdownListItem] = []
@@ -761,20 +753,21 @@ enum MarkdownBlockParser {
                     break
                 }
 
-                if item.indent > baseIndent {
+                if item.indent > baseIndent, depth < 24 {
                     guard !items.isEmpty else { break }
                     let nested = parseListLevel(
                         lines: lines,
                         index: cursor,
                         baseIndent: item.indent,
-                        ordered: item.number != nil
+                        ordered: item.number != nil,
+                        depth: depth + 1
                     )
                     items[items.count - 1].children.append(nested.block)
                     cursor = nested.nextIndex
                     continue
                 }
 
-                guard (item.number != nil) == ordered else { break }
+                guard (item.number != nil) == ordered || depth == 24 else { break }
                 if orderedStart == nil {
                     orderedStart = item.number
                 }
@@ -817,18 +810,15 @@ enum MarkdownBlockParser {
             return (indent, nil, String(trimmed.dropFirst(marker.count)).trimmed)
         }
 
-        let characters = Array(trimmed)
-        var cursor = 0
-        while cursor < characters.count, characters[cursor].isNumber {
-            cursor += 1
-        }
-        guard cursor > 0,
-              cursor + 1 < characters.count,
-              characters[cursor] == "." || characters[cursor] == ")",
-              characters[cursor + 1].isWhitespace,
-              let number = Int(String(characters[..<cursor]))
+        let digits = trimmed.prefix(while: \.isNumber)
+        guard !digits.isEmpty, digits.utf8.count <= 19,
+              digits.endIndex < trimmed.endIndex,
+              trimmed[digits.endIndex] == "." || trimmed[digits.endIndex] == ")",
+              let number = Int(digits)
         else { return nil }
-        return (indent, number, String(characters.dropFirst(cursor + 2)).trimmed)
+        let separator = trimmed.index(after: digits.endIndex)
+        guard separator < trimmed.endIndex, trimmed[separator].isWhitespace else { return nil }
+        return (indent, number, String(trimmed[trimmed.index(after: separator)...]).trimmed)
     }
 
     private static func leadingIndent(_ line: String) -> Int {
@@ -870,6 +860,8 @@ enum MarkdownBlockParser {
     }
 
     private static func tableDividerAlignments(_ line: String) -> [MarkdownTableAlignment]? {
+        // Avoid allocating a cell array for an ordinary prose or code line.
+        guard let first = line.first(where: { !$0.isWhitespace }), "|:-".contains(first) else { return nil }
         let cells = tableCells(line)
         guard !cells.isEmpty else { return nil }
         var alignments: [MarkdownTableAlignment] = []
