@@ -126,7 +126,7 @@ final class NewChatLaunch {
                 planRequested: submission.planRequested,
                 attachments: submission.attachments,
                 at: startedAt,
-                clientRequestID: submissionID.uuidString
+                sendID: submissionID
             )
         } catch {
             return error.localizedDescription

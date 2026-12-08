@@ -34,10 +34,10 @@ private struct StackedSpring: CustomAnimation {
 /// How the transcript glides back to its latest message.
 private let bottomGlide = Animation.easeOut(duration: 0.22)
 
-/// The transcript's content, as a coordinate space: where a row sits in it
-/// changes as content above the row grows, not as the reader scrolls.
-enum TranscriptScrollContent {
-    static let space = "transcript-content"
+extension CoordinateSpaceProtocol where Self == NamedCoordinateSpace {
+    /// The transcript's content: where a row sits in it changes as content
+    /// above the row grows, not as the reader scrolls.
+    static var transcriptContent: NamedCoordinateSpace { .named("transcript-content") }
 }
 
 /// Owns the one sticky choice behind transcript size-change anchoring.
@@ -319,7 +319,7 @@ struct TranscriptScrollContainer<Content: View>: View {
     var body: some View {
         ScrollView {
             content
-                .coordinateSpace(.named(TranscriptScrollContent.space))
+                .coordinateSpace(.transcriptContent)
                 .background(TranscriptAppearance(glide: settleGlide) {
                     guard sizeChangeAnchor == .bottom, phase == .idle else { return }
                     position.scrollTo(edge: .bottom)

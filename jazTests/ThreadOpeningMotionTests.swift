@@ -71,19 +71,20 @@ final class ThreadOpeningMotionTests: XCTestCase {
 
     /// The last answer's on-screen top edge and opacity, every frame from the
     /// chat view appearing until it has been still for a while.
-    private func sampleLastAnswer(preload: Bool) async throws -> [TextFrames.Sample] {
+    private func sampleLastAnswer(preload: Bool) async throws -> [TextViewFrames.Sample] {
         if preload {
             await sessions.loadThread(id: threadID)
         }
         let toasts = ToastStore()
         streams = StreamCoordinator(connection: connection, sessionStore: sessions, toastStore: toasts)
-        let frames = TextFrames(prefix: "Answer \(exchanges).")
         let shown = try showInWindow(
             chatView(sessionID: threadID, connection: connection, sessions: sessions, streams: streams, toasts: toasts, defaults: defaults),
             size: CGSize(width: 402, height: 874)
         )
         window = shown.window
-        frames.start(in: shown.window)
+        let prefix = "Answer \(exchanges)."
+        let frames = TextViewFrames(in: shown.window) { $0.hasPrefix(prefix) }
+        frames.start()
         defer { frames.stop() }
         let deadline = ContinuousClock.now.advanced(by: .seconds(4))
         while ContinuousClock.now < deadline {
@@ -94,50 +95,6 @@ final class ThreadOpeningMotionTests: XCTestCase {
         }
         XCTAssertFalse(frames.samples.isEmpty, "The last answer never appeared")
         return frames.samples
-    }
-}
-
-/// Samples a text view's presentation geometry on every display frame.
-@MainActor
-private final class TextFrames: NSObject {
-    struct Sample: Equatable {
-        var y: CGFloat
-        var alpha: Float
-    }
-
-    private let prefix: String
-    private var window: UIWindow?
-    private var link: CADisplayLink?
-    private(set) var samples: [Sample] = []
-
-    init(prefix: String) {
-        self.prefix = prefix
-    }
-
-    func start(in window: UIWindow) {
-        self.window = window
-        link = CADisplayLink(target: self, selector: #selector(sample))
-        link?.add(to: .main, forMode: .common)
-    }
-
-    func stop() {
-        link?.invalidate()
-        link = nil
-    }
-
-    @objc private func sample() {
-        guard let window,
-              let view = window.descendants(of: UITextView.self).first(where: { $0.attributedText.string.hasPrefix(prefix) })
-        else { return }
-        let layer = view.layer.presentation() ?? view.layer
-        let windowLayer = window.layer.presentation() ?? window.layer
-        var alpha: Float = 1
-        var node: UIView? = view
-        while let current = node {
-            alpha *= (current.layer.presentation() ?? current.layer).opacity
-            node = current.superview
-        }
-        samples.append(Sample(y: layer.convert(layer.bounds, to: windowLayer).minY, alpha: alpha))
     }
 }
 

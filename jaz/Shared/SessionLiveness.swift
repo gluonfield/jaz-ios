@@ -2,8 +2,9 @@ import Foundation
 
 enum SessionRunSignal: Hashable, Sendable {
     case idle
-    case live(TimeInterval)
-    case quiet(TimeInterval?)
+    /// Heard from recently enough to count as work under way.
+    case live
+    /// Silent for long enough to look stuck, for this long when known.
     case stale(TimeInterval?)
 
     var isStale: Bool {
@@ -12,18 +13,12 @@ enum SessionRunSignal: Hashable, Sendable {
     }
 
     var countsAsCurrentWork: Bool {
-        switch self {
-        case .live, .quiet:
-            return true
-        case .idle, .stale:
-            return false
-        }
+        self == .live
     }
 }
 
 @MainActor
 enum SessionLiveness {
-    private static let liveInterval: TimeInterval = 30
     private static let staleInterval: TimeInterval = 120
 
     static func signal(running: Bool, updatedAt: String, lastActivityAt: String?, now: Date = .now) -> SessionRunSignal {
@@ -46,9 +41,7 @@ enum SessionLiveness {
             return .stale(nil)
         }
         let age = max(0, now.timeIntervalSince(activity))
-        if age <= liveInterval { return .live(age) }
-        if age <= staleInterval { return .quiet(age) }
-        return .stale(age)
+        return age <= staleInterval ? .live : .stale(age)
     }
 
     static func latestEventTime(_ first: String?, _ second: String?) -> Date? {

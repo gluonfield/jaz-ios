@@ -93,7 +93,7 @@ final class NewThreadFirstMessageTests: XCTestCase {
 
     /// Sends the first message as New Chat does, then opens the thread as
     /// New Chat hands over to it, sampling from the frame it appears in.
-    private func openCreatedThread() async throws -> MessageFrames {
+    private func openCreatedThread() async throws -> TextViewFrames {
         let launch = NewChatLaunch(submission: NewChatSubmission(
             agent: "codex", project: nil, worktree: false, model: "fixture-model", reasoningEffort: "",
             prompt: message, mentionTokens: [:], attachments: [], planRequested: false,
@@ -111,19 +111,18 @@ final class NewThreadFirstMessageTests: XCTestCase {
         )
         window = shown.window
         shown.host.view.layoutIfNeeded()
-        let frames = MessageFrames(text: message, window: shown.window)
+        let frames = TextViewFrames(in: shown.window) { [message] in $0 == message }
         frames.start()
         return frames
     }
 
-    private func assertTheMessageNeverLeft(_ frames: MessageFrames, line: UInt = #line) {
+    private func assertTheMessageNeverLeft(_ frames: TextViewFrames, line: UInt = #line) {
         let samples = frames.samples
         XCTAssertGreaterThan(samples.count, 20, "Too few frames to tell", line: line)
-        let missing = samples.indices.filter { samples[$0].view == nil }
-        XCTAssertTrue(missing.isEmpty, "The message was off screen in frames \(missing) of \(samples.count)", line: line)
+        XCTAssertEqual(frames.missed, 0, "The message was off screen in \(frames.missed) frames beside \(samples.count)", line: line)
         let faint = samples.filter { $0.alpha < 0.99 }.map(\.alpha)
         XCTAssertTrue(faint.isEmpty, "The message faded: \(faint)", line: line)
-        let rows = Set(samples.compactMap(\.view))
+        let rows = Set(samples.map(\.view))
         XCTAssertEqual(rows.count, 1, "The message was drawn again as another row", line: line)
         let tops = samples.map(\.y)
         XCTAssertLessThanOrEqual((tops.max() ?? 0) - (tops.min() ?? 0), 0.5, "The message moved: \(tops)", line: line)
@@ -173,56 +172,3 @@ final class NewThreadFirstMessageTests: XCTestCase {
 }
 
 private let threadID = "created"
-
-/// Samples the text view that draws a message on every display frame: which
-/// view it is, where it sits and how opaque it is drawn.
-@MainActor
-private final class MessageFrames: NSObject {
-    struct Sample {
-        var view: ObjectIdentifier?
-        var y: CGFloat = 0
-        var alpha: Float = 0
-    }
-
-    private let text: String
-    private let window: UIWindow
-    private var link: CADisplayLink?
-    private(set) var samples: [Sample] = []
-
-    init(text: String, window: UIWindow) {
-        self.text = text
-        self.window = window
-    }
-
-    /// Takes the frame on screen now, then every frame after it.
-    func start() {
-        sample()
-        link = CADisplayLink(target: self, selector: #selector(sample))
-        link?.add(to: .main, forMode: .common)
-    }
-
-    func stop() {
-        link?.invalidate()
-        link = nil
-    }
-
-    @objc private func sample() {
-        guard let view = window.descendants(of: UITextView.self).first(where: { $0.attributedText.string == text }) else {
-            samples.append(Sample())
-            return
-        }
-        let layer = view.layer.presentation() ?? view.layer
-        let windowLayer = window.layer.presentation() ?? window.layer
-        var alpha: Float = 1
-        var node: UIView? = view
-        while let current = node {
-            alpha *= (current.layer.presentation() ?? current.layer).opacity
-            node = current.superview
-        }
-        samples.append(Sample(
-            view: ObjectIdentifier(view),
-            y: layer.convert(layer.bounds, to: windowLayer).minY,
-            alpha: alpha
-        ))
-    }
-}

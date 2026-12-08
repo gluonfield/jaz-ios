@@ -130,6 +130,13 @@ struct LiveAttachment: Identifiable, Hashable, Sendable {
     var uploading: Bool
 }
 
+extension LiveAttachment {
+    /// A file as it was picked, shown from the copy on the phone.
+    init(_ upload: AttachmentUpload, uploading: Bool) {
+        self.init(id: upload.id, name: upload.name, mimeType: upload.mimeType, size: upload.size, uploading: uploading)
+    }
+}
+
 extension Array where Element == LiveTurn {
     /// The stored message that is each send's copy, as its index in
     /// `messages`, by send. Sends take their copies in the order they were

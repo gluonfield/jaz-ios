@@ -52,6 +52,8 @@ struct StreamRevealPacing {
     static let usualGap: CFTimeInterval = 0.16
     /// A pause in the reply is not its pace; neither is a double delivery.
     static let gapLimits: ClosedRange<CFTimeInterval> = 0.08...0.32
+    /// How far each batch moves the pace towards its own gap.
+    private static let follow = 0.4
 
     private var gap = usualGap
     private var lastArrival: CFTimeInterval?
@@ -61,7 +63,7 @@ struct StreamRevealPacing {
     mutating func beat(for waiting: Int, at now: CFTimeInterval) -> CFTimeInterval {
         if let lastArrival {
             let seen = min(max(now - lastArrival, Self.gapLimits.lowerBound), Self.gapLimits.upperBound)
-            gap += (seen - gap) * 0.4
+            gap += (seen - gap) * Self.follow
         }
         lastArrival = now
         return min(Self.longestBeat, gap / Double(max(1, waiting)))
@@ -111,16 +113,12 @@ final class TextRevealFade {
         }
     }
 
-    /// The text changed from `length` on. Pieces before that carry on
-    /// fading; the rest is drawn as it now reads.
-    func keep(through length: Int) {
-        pieces.removeAll { NSMaxRange($0.range) > length }
-    }
-
-    /// Draws the fade again after the text view's text was set, which drops
-    /// what it was drawing.
-    func redraw(now: CFTimeInterval = CACurrentMediaTime()) {
+    /// The text view's text was set again, unchanged up to `length`. That
+    /// drops what was drawn: pieces before `length` carry on fading and the
+    /// rest shows as it now reads.
+    func carryOn(through length: Int, now: CFTimeInterval = CACurrentMediaTime()) {
         guard !pieces.isEmpty else { return }
+        pieces.removeAll { NSMaxRange($0.range) > length }
         draw(at: now)
     }
 

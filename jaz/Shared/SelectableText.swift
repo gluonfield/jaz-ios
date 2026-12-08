@@ -105,22 +105,19 @@ struct SelectableText: UIViewRepresentable {
             self.view = view
             guard next != content else { return }
             content = next
-            let shown = view.attributedText.string
-            draw()
-            let text = view.attributedText.string
             let arriving = reveal ?? lastReveal
             lastReveal = reveal
-            guard let arriving, text.hasPrefix(shown) else { return }
-            let added = NSRange(location: shown.utf16.count, length: text.utf16.count - shown.utf16.count)
-            if added.length > 0 {
+            if let added = draw(), let arriving {
                 fade.reveal(added, as: arriving, in: view)
             }
         }
 
-        /// Sets the text view's text. Words still fading in carry on where
-        /// the text before them is unchanged.
-        private func draw() {
-            guard let content, let view else { return }
+        /// Sets the text view's text and answers what that added after the
+        /// text already drawn, when adding is all it did. Words still fading
+        /// in carry on where the text before them is unchanged.
+        @discardableResult
+        private func draw() -> NSRange? {
+            guard let content, let view else { return nil }
             var pending: [URL] = []
             let text = SelectableTextRendering.attributedString(
                 content.text,
@@ -130,16 +127,19 @@ struct SelectableText: UIViewRepresentable {
             ) { url in
                 pending.append(url)
             }
-            fade.keep(through: view.attributedText.string.commonPrefix(with: text.string, options: .literal).utf16.count)
+            let shown = view.attributedText.string
+            let unchanged = shown.commonPrefix(with: text.string, options: .literal).utf16.count
             sizes = [:]
             view.attributedText = text
-            fade.redraw()
+            fade.carryOn(through: unchanged)
             for url in pending {
                 Task { @MainActor [weak self] in
                     _ = await FaviconCache.shared.image(for: url)
                     self?.draw()
                 }
             }
+            guard unchanged == shown.utf16.count, text.length > unchanged else { return nil }
+            return NSRange(location: unchanged, length: text.length - unchanged)
         }
 
         func textView(_ textView: UITextView, primaryActionFor textItem: UITextItem, defaultAction: UIAction) -> UIAction? {

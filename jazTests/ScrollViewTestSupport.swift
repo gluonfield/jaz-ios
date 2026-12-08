@@ -230,3 +230,58 @@ struct ScrollHarness<Content: View>: View {
         .frame(maxHeight: .infinity, alignment: .top)
     }
 }
+
+/// Samples the text view that draws some text on every display frame: which
+/// view it is, where it sits in the window and how opaque it is drawn.
+@MainActor
+final class TextViewFrames: NSObject {
+    struct Sample: Equatable {
+        var view: ObjectIdentifier
+        var y: CGFloat
+        var alpha: Float
+    }
+
+    private let window: UIWindow
+    private let matches: (String) -> Bool
+    private var link: CADisplayLink?
+    private(set) var samples: [Sample] = []
+    /// Frames in which no text view drew the text.
+    private(set) var missed = 0
+
+    init(in window: UIWindow, where matches: @escaping (String) -> Bool) {
+        self.window = window
+        self.matches = matches
+    }
+
+    /// Takes the frame on screen now, then every frame after it.
+    func start() {
+        sample()
+        link = CADisplayLink(target: self, selector: #selector(sample))
+        link?.add(to: .main, forMode: .common)
+    }
+
+    func stop() {
+        link?.invalidate()
+        link = nil
+    }
+
+    @objc private func sample() {
+        guard let view = window.descendants(of: UITextView.self).first(where: { matches($0.attributedText.string) }) else {
+            missed += 1
+            return
+        }
+        let layer = view.layer.presentation() ?? view.layer
+        let windowLayer = window.layer.presentation() ?? window.layer
+        var alpha: Float = 1
+        var node: UIView? = view
+        while let current = node {
+            alpha *= (current.layer.presentation() ?? current.layer).opacity
+            node = current.superview
+        }
+        samples.append(Sample(
+            view: ObjectIdentifier(view),
+            y: layer.convert(layer.bounds, to: windowLayer).minY,
+            alpha: alpha
+        ))
+    }
+}

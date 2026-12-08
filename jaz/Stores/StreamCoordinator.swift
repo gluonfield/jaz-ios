@@ -554,9 +554,7 @@ final class StreamCoordinator {
             user: user,
             reply: reply,
             persistedThroughSequence: sessionStore.details[sessionID]?.messages.map(\.seq).max() ?? 0,
-            attachments: payload.attachments.map {
-                LiveAttachment(id: $0.id, name: $0.name, mimeType: $0.mimeType, size: $0.size, uploading: true)
-            },
+            attachments: payload.attachments.map { LiveAttachment($0, uploading: true) },
             transcriptMatch: transcriptMatch,
             isShown: isShown
         )

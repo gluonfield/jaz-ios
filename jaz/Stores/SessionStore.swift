@@ -460,14 +460,14 @@ final class SessionStore {
         planRequested: Bool,
         attachments: [AttachmentUpload],
         at: Date,
-        clientRequestID: String? = nil
+        sendID: UUID
     ) async -> String? {
         switch await appendPrompt(
             sessionID: sessionID,
             text: text,
             planRequested: planRequested,
             attachments: attachments,
-            clientRequestID: clientRequestID
+            clientRequestID: sendID.uuidString
         ) {
         case let .failed(message):
             return message
@@ -489,7 +489,7 @@ final class SessionStore {
                     )
                 },
                 at: at,
-                sendID: clientRequestID.flatMap(UUID.init(uuidString:)) ?? UUID()
+                sendID: sendID
             )
             return nil
         }
@@ -512,9 +512,7 @@ final class SessionStore {
         await showFirstMessage(
             sessionID: sessionID,
             text: text,
-            attachments: attachments.map {
-                LiveAttachment(id: $0.id, name: $0.name, mimeType: $0.mimeType, size: $0.size, uploading: false)
-            },
+            attachments: attachments.map { LiveAttachment($0, uploading: false) },
             at: at,
             sendID: sendID
         )

@@ -397,38 +397,37 @@ extension View {
 
 /// A reply grows by whole lines, and nothing animates that layout change:
 /// the text view above simply becomes taller. This follows the line's place
-/// in the transcript and moves it there on the spring a pinned transcript
-/// rises on, so at the bottom edge the two cancel and the line holds still
-/// while the reply scrolls up above it.
+/// in the transcript and carries it there on the spring a pinned transcript
+/// rises on, so at the bottom edge the two cancel and the line keeps its
+/// place while the reply scrolls up above it.
 private struct StatusLineGlide: ViewModifier {
     /// Further than this is not a reply growing: history loaded above, or a
     /// large block arriving. The line is drawn at its new place at once.
     private static let longestGlide: CGFloat = 320
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    /// Where the line belongs: its top edge in the transcript's content.
-    @State private var place: CGFloat?
-    /// Where it is drawn, catching up with its place.
-    @State private var drawn: CGFloat = 0
+    /// How far growing content has pushed the line down.
+    @State private var pushed: CGFloat = 0
+    /// How far of that the line has been carried, on its way to all of it.
+    @State private var carried: CGFloat = 0
 
     func body(content: Content) -> some View {
         content
-            // The two offsets cancel once settled. A move changes the inner
-            // one at once and the outer one over the glide, so the line
-            // starts from where it was drawn, and a move that arrives during
-            // a glide carries on from wherever the line had reached.
-            .offset(y: -(place ?? drawn))
-            .offset(y: drawn)
+            // A push takes the line back by its length at once and carries
+            // it forward over the glide, so the line starts from where it
+            // was drawn. One that arrives during a glide adds to it.
+            .offset(y: -pushed)
+            .offset(y: carried)
             .onGeometryChange(for: CGFloat.self) { proxy in
-                proxy.frame(in: .named(TranscriptScrollContent.space)).minY
-            } action: { y in
-                // Content only pushes the line down as it grows. Moving up
-                // follows whatever shrank above it.
-                let pushed = place.map { y - $0 } ?? 0
-                let glides = !reduceMotion && pushed > 0.5 && pushed <= Self.longestGlide
-                place = y
-                withAnimation(glides ? TranscriptSettle.animation : nil) {
-                    drawn = y
+                proxy.frame(in: .transcriptContent).minY
+            } action: { before, now in
+                // Only growth carries the line. Moving up, it follows
+                // whatever shrank above it.
+                let push = now - before
+                guard !reduceMotion, push > 0.5, push <= Self.longestGlide else { return }
+                pushed += push
+                withAnimation(TranscriptSettle.animation) {
+                    carried += push
                 }
             }
     }

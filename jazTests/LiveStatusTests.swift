@@ -8,9 +8,7 @@ final class LiveStatusTests: XCTestCase {
     /// "Working" stands alone while the run is heard from. Only a run that
     /// looks stuck says how long it has been silent.
     func testOnlyAStuckRunSaysHowLongItHasBeenSilent() {
-        XCTAssertEqual(SessionLiveness.detailText(for: .live(3), retrying: false), "")
-        XCTAssertEqual(SessionLiveness.detailText(for: .quiet(75), retrying: false), "")
-        XCTAssertEqual(SessionLiveness.detailText(for: .quiet(nil), retrying: false), "")
+        XCTAssertEqual(SessionLiveness.detailText(for: .live, retrying: false), "")
         XCTAssertEqual(SessionLiveness.detailText(for: .stale(600), retrying: false), "no updates for 10m")
         XCTAssertEqual(SessionLiveness.detailText(for: .stale(nil), retrying: false), "no recent updates")
         XCTAssertEqual(SessionLiveness.detailText(for: .stale(300), retrying: true), "")
