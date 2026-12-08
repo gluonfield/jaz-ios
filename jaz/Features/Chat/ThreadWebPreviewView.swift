@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct ThreadWebPreviewView: View {
+    @Environment(ConnectionStore.self) private var connection
     @Environment(ThreadContextStore.self) private var context
     @Environment(SessionStore.self) private var sessions
     @Environment(\.openURL) private var openURL
@@ -9,13 +10,31 @@ struct ThreadWebPreviewView: View {
     var initialURL: URL?
 
     @State private var address = ""
-    @State private var url: URL?
+    @State private var destination: PreviewDestination?
     @State private var loading = false
     @State private var error: String?
     @State private var canGoBack = false
     @State private var canGoForward = false
     @State private var command: PreviewWebCommand?
     @State private var requestID: UUID?
+
+    private struct PreviewIdentity: Hashable {
+        var revision: UUID
+        var scope: String?
+    }
+
+    private struct PreviewDestination {
+        var url: URL
+        var identity: PreviewIdentity
+    }
+
+    private var identity: PreviewIdentity {
+        PreviewIdentity(revision: connection.connectionRevision, scope: connection.cacheScopeKey)
+    }
+
+    private var url: URL? {
+        destination?.identity == identity ? destination?.url : nil
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -87,6 +106,16 @@ struct ThreadWebPreviewView: View {
         .task {
             if let initialURL { open(initialURL) }
         }
+        .onChange(of: identity) {
+            destination = nil
+            requestID = nil
+            address = ""
+            error = nil
+            loading = false
+            canGoBack = false
+            canGoForward = false
+            command = nil
+        }
     }
 
     private var suggestions: [URL] {
@@ -107,6 +136,7 @@ struct ThreadWebPreviewView: View {
 
     private func open(_ target: URL) {
         let token = UUID()
+        let startingIdentity = identity
         requestID = token
         address = target.absoluteString
         error = nil
@@ -114,11 +144,11 @@ struct ThreadWebPreviewView: View {
         Task {
             do {
                 let resolved = try await context.previewURL(for: target)
-                guard requestID == token else { return }
-                url = resolved
+                guard requestID == token, identity == startingIdentity else { return }
+                destination = PreviewDestination(url: resolved, identity: startingIdentity)
                 loading = false
             } catch {
-                guard requestID == token else { return }
+                guard requestID == token, identity == startingIdentity else { return }
                 loading = false
                 self.error = error.localizedDescription
             }

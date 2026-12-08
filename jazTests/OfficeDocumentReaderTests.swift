@@ -83,6 +83,20 @@ final class OfficeDocumentReaderTests: XCTestCase {
         XCTAssertEqual(cell, "502000")
     }
 
+    func testDocumentViewerBlocksNavigationAwayFromTheBundle() async throws {
+        let web = try await open(FileReference(path: "/workspace/rates.csv", line: nil))
+        let drawn = await web.value(of: "Boolean(document.querySelector('[role=gridcell]'))", becomes: "true")
+        XCTAssertTrue(drawn)
+        let page = try XCTUnwrap(Bundle.main.url(forResource: "document-viewer", withExtension: "html"))
+        XCTAssertEqual(web.url, page)
+
+        _ = try await web.evaluateJavaScript("location.assign('about:blank'); 0")
+        let stayed = await settles { web.url == page && !web.isLoading }
+        XCTAssertTrue(stayed)
+        let stillDrawn = await web.value(of: "Boolean(document.querySelector('[role=gridcell]'))", becomes: "true")
+        XCTAssertTrue(stillDrawn)
+    }
+
     func testAWordDocumentIsLaidOutAsPagesAPhoneCanZoom() async throws {
         let web = try await open(FileReference(path: "/workspace/Statement.docx", line: nil))
         let text = "document.querySelector('iframe')?.contentDocument?.body?.innerText?.replace(/\\s+/g, ' ').trim()"

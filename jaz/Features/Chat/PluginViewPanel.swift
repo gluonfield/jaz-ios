@@ -36,6 +36,7 @@ struct PluginViewPanel: View {
                     live: ArtifactLiveState(data: file.json, agentState: agentState),
                     viewState: saver.latest,
                     contentInset: 0,
+                    sandboxedNavigation: true,
                     actions: ArtifactActions(
                         openLink: openLink,
                         sendPrompt: onSendPrompt,

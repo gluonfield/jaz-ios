@@ -40,7 +40,7 @@ struct ArtifactWebView: UIViewRepresentable {
     var viewState: String?
     var scrollEnabled = true
     var contentInset: CGFloat = 14
-    var sandboxedNavigation = false
+    var sandboxedNavigation = true
     /// What answers a published app's `window.jaz`; nil for a page without one.
     var appBridge: AppBridgeHost?
     var actions = ArtifactActions()
@@ -82,7 +82,6 @@ struct ArtifactWebView: UIViewRepresentable {
         let coordinator = context.coordinator
         coordinator.actions = actions
         coordinator.onHeightChange = onHeightChange
-        coordinator.sandboxedNavigation = sandboxedNavigation
         webView.scrollView.isScrollEnabled = scrollEnabled
         webView.scrollView.pinchGestureRecognizer?.isEnabled = scrollEnabled
         webView.scrollView.contentInset = UIEdgeInsets(
@@ -115,7 +114,6 @@ struct ArtifactWebView: UIViewRepresentable {
         @Binding var error: String?
         var actions = ArtifactActions()
         var onHeightChange: (CGFloat) -> Void = { _ in }
-        var sandboxedNavigation = false
         weak var webView: WKWebView?
         private(set) var loaded: Page?
         private var loadedBaseURL: URL?
@@ -186,6 +184,8 @@ struct ArtifactWebView: UIViewRepresentable {
 
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
             guard message.frameInfo.isMainFrame,
+                  let loadedBaseURL,
+                  message.frameInfo.request.url == loadedBaseURL,
                   let body = message.body as? [String: Any],
                   let type = body["type"] as? String
             else { return }
@@ -236,7 +236,7 @@ struct ArtifactWebView: UIViewRepresentable {
             decidePolicyFor navigationAction: WKNavigationAction,
             decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void
         ) {
-            guard sandboxedNavigation else {
+            guard loaded?.sandboxedNavigation != false else {
                 decisionHandler(.allow)
                 return
             }

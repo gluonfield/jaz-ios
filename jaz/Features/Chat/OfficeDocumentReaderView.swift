@@ -83,12 +83,13 @@ private struct DocumentViewerWebView: UIViewRepresentable {
         configuration.websiteDataStore = .nonPersistent()
         configuration.userContentController.add(context.coordinator, name: "jazViewer")
         let webView = WKWebView(frame: .zero, configuration: configuration)
+        webView.navigationDelegate = context.coordinator
         webView.isOpaque = false
         webView.backgroundColor = .clear
         webView.scrollView.backgroundColor = .clear
         webView.scrollView.bounces = false
         context.coordinator.webView = webView
-        if let page = Bundle.main.url(forResource: "document-viewer", withExtension: "html") {
+        if let page = context.coordinator.pageURL {
             webView.loadFileURL(page, allowingReadAccessTo: page)
         } else {
             Task { @MainActor in onUnreadable("The document viewer is missing from this build.") }
@@ -111,7 +112,8 @@ private struct DocumentViewerWebView: UIViewRepresentable {
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "jazViewer")
     }
 
-    final class Coordinator: NSObject, WKScriptMessageHandler {
+    final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
+        let pageURL = Bundle.main.url(forResource: "document-viewer", withExtension: "html")
         var onDrawn: (UUID) -> Void = { _ in }
         var onUnreadable: (String) -> Void = { _ in }
         weak var webView: WKWebView?
@@ -120,6 +122,27 @@ private struct DocumentViewerWebView: UIViewRepresentable {
         private var themeCSS = ""
         private var shownDocument: UUID?
         private var shownTheme: String?
+
+        func webView(
+            _ webView: WKWebView,
+            decidePolicyFor navigationAction: WKNavigationAction,
+            decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void
+        ) {
+            guard let pageURL, let target = navigationAction.targetFrame else {
+                decisionHandler(.cancel)
+                return
+            }
+            let url = navigationAction.request.url
+            if target.isMainFrame {
+                decisionHandler(url == pageURL ? .allow : .cancel)
+            } else {
+                // WordFileView builds its sandboxed iframe from an inline srcdoc.
+                let inlineDocument = url?.absoluteString == "about:srcdoc" &&
+                    navigationAction.sourceFrame.isMainFrame &&
+                    navigationAction.sourceFrame.request.url == pageURL
+                decisionHandler(inlineDocument ? .allow : .cancel)
+            }
+        }
 
         /// Themes the page and opens the document once the page can take them.
         func show(_ document: OfficeDocument, themeCSS: String) {
@@ -141,6 +164,8 @@ private struct DocumentViewerWebView: UIViewRepresentable {
 
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
             guard message.frameInfo.isMainFrame,
+                  let pageURL,
+                  message.frameInfo.request.url == pageURL,
                   let body = message.body as? [String: Any],
                   let type = body["type"] as? String
             else { return }

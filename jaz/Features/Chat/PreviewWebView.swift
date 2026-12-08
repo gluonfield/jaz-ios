@@ -73,7 +73,7 @@ struct PreviewWebView: UIViewRepresentable {
 
     func makeUIView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = .default()
+        configuration.websiteDataStore = .nonPersistent()
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
         let webView = WKWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = context.coordinator
@@ -82,6 +82,23 @@ struct PreviewWebView: UIViewRepresentable {
         context.coordinator.loadedURL = url
         webView.load(URLRequest(url: url))
         return webView
+    }
+
+    static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
+        webView.stopLoading()
+        webView.navigationDelegate = nil
+    }
+
+    static func allowsNavigation(to url: URL?) -> Bool {
+        guard let url else { return false }
+        switch url.scheme?.lowercased() {
+        case "http", "https":
+            return url.host?.isEmpty == false
+        case "about":
+            return url.absoluteString == "about:blank"
+        default:
+            return false
+        }
     }
 
     func updateUIView(_ webView: WKWebView, context: Context) {
@@ -156,12 +173,24 @@ struct PreviewWebView: UIViewRepresentable {
             decidePolicyFor navigationAction: WKNavigationAction,
             decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
         ) {
-            if navigationAction.targetFrame == nil, let url = navigationAction.request.url {
-                webView.load(URLRequest(url: url))
+            guard PreviewWebView.allowsNavigation(to: navigationAction.request.url) else {
+                decisionHandler(.cancel)
+                return
+            }
+            if navigationAction.targetFrame == nil {
+                webView.load(navigationAction.request)
                 decisionHandler(.cancel)
                 return
             }
             decisionHandler(.allow)
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            decidePolicyFor navigationResponse: WKNavigationResponse,
+            decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void
+        ) {
+            decisionHandler(PreviewWebView.allowsNavigation(to: navigationResponse.response.url) ? .allow : .cancel)
         }
 
         func syncState(_ webView: WKWebView) {
