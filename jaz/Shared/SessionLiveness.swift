@@ -19,19 +19,6 @@ enum SessionRunSignal: Hashable, Sendable {
             return false
         }
     }
-
-    var age: TimeInterval? {
-        switch self {
-        case .idle:
-            return nil
-        case let .live(age):
-            return age
-        case let .quiet(age):
-            return age
-        case let .stale(age):
-            return age
-        }
-    }
 }
 
 @MainActor
@@ -83,22 +70,12 @@ enum SessionLiveness {
         }
     }
 
-    /// Desktop's words beside the status: how recently the run was heard from.
+    /// What a run that looks stuck says beside its status: how long it has
+    /// been silent. A run heard from recently, or one whose provider is
+    /// retrying, shows its status alone.
     static func detailText(for signal: SessionRunSignal, retrying: Bool) -> String {
-        let age = signal.age.map(ElapsedTime.compact) ?? ""
-        if retrying {
-            return age.isEmpty ? "" : "- \(age) ago"
-        }
-        switch signal {
-        case .idle:
-            return ""
-        case .live:
-            return age.isEmpty ? "- live" : "- live \(age) ago"
-        case .quiet:
-            return age.isEmpty ? "- quiet" : "- quiet for \(age)"
-        case .stale:
-            return age.isEmpty ? "no recent updates" : "no updates for \(age)"
-        }
+        guard !retrying, case let .stale(age) = signal else { return "" }
+        return age.map { "no updates for \(ElapsedTime.compact($0))" } ?? "no recent updates"
     }
 
     /// Desktop's status for a running thread, before any provider retry

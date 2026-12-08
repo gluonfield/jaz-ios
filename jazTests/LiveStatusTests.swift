@@ -5,13 +5,15 @@ import XCTest
 /// state, and the thread data that reaches it on the phone.
 @MainActor
 final class LiveStatusTests: XCTestCase {
-    func testDetailSaysHowRecentlyTheRunWasHeardFrom() {
-        XCTAssertEqual(SessionLiveness.detailText(for: .live(3), retrying: false), "- live 3s ago")
-        XCTAssertEqual(SessionLiveness.detailText(for: .quiet(75), retrying: false), "- quiet for 1m")
-        XCTAssertEqual(SessionLiveness.detailText(for: .quiet(nil), retrying: false), "- quiet")
+    /// "Working" stands alone while the run is heard from. Only a run that
+    /// looks stuck says how long it has been silent.
+    func testOnlyAStuckRunSaysHowLongItHasBeenSilent() {
+        XCTAssertEqual(SessionLiveness.detailText(for: .live(3), retrying: false), "")
+        XCTAssertEqual(SessionLiveness.detailText(for: .quiet(75), retrying: false), "")
+        XCTAssertEqual(SessionLiveness.detailText(for: .quiet(nil), retrying: false), "")
         XCTAssertEqual(SessionLiveness.detailText(for: .stale(600), retrying: false), "no updates for 10m")
         XCTAssertEqual(SessionLiveness.detailText(for: .stale(nil), retrying: false), "no recent updates")
-        XCTAssertEqual(SessionLiveness.detailText(for: .stale(300), retrying: true), "- 5m ago")
+        XCTAssertEqual(SessionLiveness.detailText(for: .stale(300), retrying: true), "")
         XCTAssertEqual(SessionLiveness.detailText(for: .idle, retrying: false), "")
     }
 

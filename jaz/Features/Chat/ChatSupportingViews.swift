@@ -313,9 +313,9 @@ extension LiveTurn {
     }
 }
 
-/// Desktop's live status line under a running thread's last turn: what it
-/// is doing and how recently it was heard from, or a red alert once it looks
-/// stuck or its provider is retrying.
+/// The live status line under a running thread's last turn: what it is
+/// doing, on its own while the run is heard from, or a red alert once it
+/// looks stuck or its provider is retrying.
 struct SessionLivenessIndicator: View {
     var agent: String?
     var starting = false
