@@ -70,6 +70,7 @@ final class AppServices {
             projects?.hydrateOverview(projectID: id)
         }
         connection.onScopeChange = { [weak sessions, weak bots, weak projects] in
+            TranscriptImageStore.shared.reset()
             sessions?.reloadForActiveScope()
             bots?.reloadForActiveScope()
             projects?.reloadForActiveScope()
@@ -153,11 +154,7 @@ final class AppServices {
 
     @discardableResult
     func signOut() -> Task<Void, Never> {
-        TranscriptImageStore.shared.clearCaches()
-        let activeBaseURL = connection.baseURL
-        if !activeBaseURL.isEmpty {
-            threadCache.purgeServer(activeBaseURL)
-        }
+        purgeServerCaches(connection.baseURL)
         let cleanup = resetSessionState(purgeCache: true)
         return connection.signOut(after: cleanup)
     }
@@ -167,14 +164,12 @@ final class AppServices {
         if endpoint.url == connection.baseURL {
             return signOut()
         }
-        TranscriptImageStore.shared.clearCaches()
-        threadCache.purgeServer(endpoint.url)
+        purgeServerCaches(endpoint.url)
         return connection.signOut(url: endpoint.url)
     }
 
     func removeEndpoint(_ endpoint: SavedEndpoint) {
-        TranscriptImageStore.shared.clearCaches()
-        threadCache.purgeServer(endpoint.url)
+        purgeServerCaches(endpoint.url)
         if endpoint.url == connection.baseURL {
             resetSessionState(purgeCache: true)
         }
@@ -183,6 +178,13 @@ final class AppServices {
 
     func flushCache() async {
         await threadCache.flush()
+    }
+
+    private func purgeServerCaches(_ baseURL: String) {
+        threadCache.purgeServer(baseURL)
+        TranscriptImageStore.shared.reset()
+        // Also clears the default disk store used by earlier image sessions.
+        URLCache.shared.removeAllCachedResponses()
     }
 
     @discardableResult

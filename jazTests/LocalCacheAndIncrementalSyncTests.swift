@@ -105,7 +105,9 @@ final class LocalCacheAndIncrementalSyncTests: XCTestCase {
 
     func testSignOutClearsTheURLCache() async throws {
         let previousCache = URLCache.shared
-        let cache = URLCache(memoryCapacity: 16_384, diskCapacity: 0)
+        let directory = tempDir.appending(path: "http-cache", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let cache = URLCache(memoryCapacity: 0, diskCapacity: 16 * 1_024 * 1_024, directory: directory)
         URLCache.shared = cache
         defer { URLCache.shared = previousCache }
         let services = AppServices(defaults: defaults, session: transport, cacheFileURL: dbURL)
@@ -115,10 +117,11 @@ final class LocalCacheAndIncrementalSyncTests: XCTestCase {
             url: url,
             statusCode: 200,
             httpVersion: "HTTP/1.1",
-            headerFields: ["Content-Type": "image/png", "Cache-Control": "max-age=3600"]
+            headerFields: ["Content-Type": "image/png", "Cache-Control": "public, max-age=3600", "Content-Length": "256"]
         ))
-        cache.storeCachedResponse(CachedURLResponse(response: response, data: Data([1]), storagePolicy: .allowedInMemoryOnly), for: request)
-        XCTAssertNotNil(cache.cachedResponse(for: request))
+        cache.storeCachedResponse(CachedURLResponse(response: response, data: Data(repeating: 1, count: 256)), for: request)
+        let stored = await settles { cache.currentDiskUsage > 0 && cache.cachedResponse(for: request) != nil }
+        XCTAssertTrue(stored, "The fixture must be readable from the disk-only cache")
         await services.signOut().value
         let cleared = await settles { cache.cachedResponse(for: request) == nil }
         XCTAssertTrue(cleared)

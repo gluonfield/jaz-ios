@@ -28,7 +28,6 @@ struct PluginPageView: View {
                     error: $pageError,
                     live: ArtifactLiveState(data: JSONValue.object(["items": page.items]).text),
                     contentInset: 0,
-                    sandboxedNavigation: true,
                     actions: ArtifactActions(openLink: openLink, sendPrompt: startThread)
                 )
                 .ignoresSafeArea(.container, edges: .bottom)

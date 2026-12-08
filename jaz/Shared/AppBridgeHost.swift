@@ -36,7 +36,7 @@ final class AppBridgeHost: NSObject, WKScriptMessageHandlerWithReply {
         _ userContentController: WKUserContentController,
         didReceive message: WKScriptMessage
     ) async -> (Any?, String?) {
-        guard message.frameInfo.isMainFrame,
+        guard ArtifactWebView.isDocumentFrame(message.frameInfo),
               let body = message.body as? [String: Any],
               let method = body["method"] as? String,
               case let .object(params)? = (body["params"] as? String).flatMap(JSONValue.init(text:))

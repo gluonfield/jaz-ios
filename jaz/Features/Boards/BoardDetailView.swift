@@ -262,7 +262,6 @@ private struct BoardTileCard: View {
                     code: html,
                     error: $renderError,
                     contentInset: 12,
-                    sandboxedNavigation: true,
                     appBridge: bridge,
                     onHeightChange: { measured in
                         guard measured > 0 else { return }

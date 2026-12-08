@@ -32,6 +32,8 @@ struct ArtifactActions {
 /// states reach the running page without reloading it, as on desktop, so
 /// what the person has typed into it stays.
 struct ArtifactWebView: UIViewRepresentable {
+    private static let documentURL = URL(string: "https://widget.local/")
+
     var code: String
     @Binding var error: String?
     var live = ArtifactLiveState()
@@ -40,11 +42,15 @@ struct ArtifactWebView: UIViewRepresentable {
     var viewState: String?
     var scrollEnabled = true
     var contentInset: CGFloat = 14
-    var sandboxedNavigation = true
     /// What answers a published app's `window.jaz`; nil for a page without one.
     var appBridge: AppBridgeHost?
     var actions = ArtifactActions()
     var onHeightChange: (CGFloat) -> Void = { _ in }
+
+    static func isDocumentFrame(_ frame: WKFrameInfo) -> Bool {
+        guard let documentURL else { return false }
+        return frame.isMainFrame && frame.request.url == documentURL
+    }
 
     func makeCoordinator() -> Coordinator {
         Coordinator(error: $error)
@@ -93,7 +99,6 @@ struct ArtifactWebView: UIViewRepresentable {
         let page = Coordinator.Page(
             code: code,
             colorScheme: context.environment.colorScheme,
-            sandboxedNavigation: sandboxedNavigation,
             hostScript: appBridge?.script ?? ""
         )
         if coordinator.loaded != page {
@@ -116,22 +121,17 @@ struct ArtifactWebView: UIViewRepresentable {
         var onHeightChange: (CGFloat) -> Void = { _ in }
         weak var webView: WKWebView?
         private(set) var loaded: Page?
-        private var loadedBaseURL: URL?
         private var allowInitialNavigation = false
         /// What the running page holds, once it has loaded.
         private var shown: ArtifactLiveState?
         private var built = ArtifactLiveState()
         private var live = ArtifactLiveState()
 
-        private static let artifactOrigin = URL(string: "https://artifact.local/")
-        private static let widgetOrigin = URL(string: "https://widget.local/")
-
         /// What a page is built from, apart from its data: a change in
         /// either loads it again.
         struct Page: Equatable {
             var code: String
             var colorScheme: ColorScheme
-            var sandboxedNavigation: Bool
             var hostScript = ""
         }
 
@@ -150,10 +150,8 @@ struct ArtifactWebView: UIViewRepresentable {
                 viewState: viewState,
                 hostScript: next.hostScript
             )
-            let baseURL = next.sandboxedNavigation ? Self.widgetOrigin : Self.artifactOrigin
-            loadedBaseURL = baseURL
             allowInitialNavigation = true
-            webView?.loadHTMLString(document, baseURL: baseURL)
+            webView?.loadHTMLString(document, baseURL: ArtifactWebView.documentURL)
         }
 
         /// Brings the running page up to `live`; a page still loading catches
@@ -183,9 +181,8 @@ struct ArtifactWebView: UIViewRepresentable {
         }
 
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-            guard message.frameInfo.isMainFrame,
-                  let loadedBaseURL,
-                  message.frameInfo.request.url == loadedBaseURL,
+            guard loaded != nil,
+                  ArtifactWebView.isDocumentFrame(message.frameInfo),
                   let body = message.body as? [String: Any],
                   let type = body["type"] as? String
             else { return }
@@ -236,14 +233,10 @@ struct ArtifactWebView: UIViewRepresentable {
             decidePolicyFor navigationAction: WKNavigationAction,
             decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void
         ) {
-            guard loaded?.sandboxedNavigation != false else {
-                decisionHandler(.allow)
-                return
-            }
             if allowInitialNavigation,
                navigationAction.navigationType == .other,
                navigationAction.targetFrame?.isMainFrame == true,
-               let baseURL = loadedBaseURL,
+               let baseURL = ArtifactWebView.documentURL,
                navigationAction.request.url == baseURL {
                 allowInitialNavigation = false
                 decisionHandler(.allow)

@@ -149,7 +149,6 @@ private struct AppPageView: View {
             code: code,
             error: $pageError,
             contentInset: ArtifactDocumentBuilder.appPageInset(for: code),
-            sandboxedNavigation: true,
             appBridge: bridge,
             actions: ArtifactActions(openLink: openLink)
         )

@@ -213,21 +213,19 @@ nonisolated final class LocalCacheDatabase: @unchecked Sendable {
         writerQueue.sync {
             do {
                 try prepareProtectedStorage()
-                try protectDatabaseFiles()
+                if try !configureConnections() {
+                    cacheDatabaseLog.error("sqlite_cache_recovering path=\(self.fileURL.lastPathComponent, privacy: .public)")
+                    removeDatabaseFiles()
+                    _ = try configureConnections()
+                }
             } catch {
                 cacheDatabaseLog.error("sqlite_cache_protection_failed error=\(error.localizedDescription, privacy: .public)")
-                return
-            }
-            if !configureConnections() {
-                cacheDatabaseLog.error("sqlite_cache_recovering path=\(self.fileURL.lastPathComponent, privacy: .public)")
-                removeDatabaseFiles()
-                _ = configureConnections()
             }
         }
     }
 
     private var databasePaths: [String] {
-        ["", "-wal", "-shm"].map { fileURL.path + $0 }
+        ["", "-wal", "-shm", "-journal"].map { fileURL.path + $0 }
     }
 
     private func prepareProtectedStorage() throws {
@@ -237,6 +235,7 @@ nonisolated final class LocalCacheDatabase: @unchecked Sendable {
         var resources = URLResourceValues()
         resources.isExcludedFromBackup = true
         try directory.setResourceValues(resources)
+        try protectDatabaseFiles()
     }
 
     private func protectDatabaseFiles() throws {
@@ -249,18 +248,32 @@ nonisolated final class LocalCacheDatabase: @unchecked Sendable {
         }
     }
 
-    private func configureConnections() -> Bool {
-        closeConnections()
-        let protection = SQLITE_OPEN_FILEPROTECTION_COMPLETEUNTILFIRSTUSERAUTHENTICATION
-        var writer: OpaquePointer?
-        let openFlags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX | protection
-        guard sqlite3_open_v2(fileURL.path, &writer, openFlags, nil) == SQLITE_OK, let writer else {
-            if let writer {
-                sqlite3_close_v2(writer)
+    private func openProtectedConnection(flags: Int32) -> OpaquePointer? {
+        var connection: OpaquePointer?
+        let protectedFlags = flags | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_FILEPROTECTION_COMPLETEUNTILFIRSTUSERAUTHENTICATION
+        guard sqlite3_open_v2(fileURL.path, &connection, protectedFlags, nil) == SQLITE_OK else {
+            if let connection {
+                sqlite3_close_v2(connection)
             }
+            return nil
+        }
+        return connection
+    }
+
+    private func configureConnections() throws -> Bool {
+        guard let writer = openProtectedConnection(flags: SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE) else {
             return false
         }
-
+        // Until setup succeeds, this function owns both handles.
+        var pendingReader: OpaquePointer?
+        defer {
+            if writerDB == nil {
+                if let pendingReader {
+                    sqlite3_close_v2(pendingReader)
+                }
+                sqlite3_close_v2(writer)
+            }
+        }
         let setupPRAGMAs = """
         PRAGMA busy_timeout = 2000;
         PRAGMA journal_mode = WAL;
@@ -269,39 +282,19 @@ nonisolated final class LocalCacheDatabase: @unchecked Sendable {
         PRAGMA foreign_keys = ON;
         """
         guard Self.exec(writer, sql: setupPRAGMAs),
-              migrateSchema(writer)
+              migrateSchema(writer),
+              let reader = openProtectedConnection(flags: SQLITE_OPEN_READONLY)
         else {
-            sqlite3_close_v2(writer)
             return false
         }
-
-        var reader: OpaquePointer?
-        let readerFlags = SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX | protection
-        guard sqlite3_open_v2(fileURL.path, &reader, readerFlags, nil) == SQLITE_OK, let reader else {
-            if let reader {
-                sqlite3_close_v2(reader)
-            }
-            sqlite3_close_v2(writer)
-            return false
-        }
-
+        pendingReader = reader
         guard Self.exec(reader, sql: "PRAGMA busy_timeout = 500; PRAGMA query_only = ON;") else {
-            sqlite3_close_v2(reader)
-            sqlite3_close_v2(writer)
             return false
         }
 
-        // Cover both legacy files before opening and WAL sidecars created by
-        // SQLite during setup. The open flags protect subsequent creations.
-        do {
-            try protectDatabaseFiles()
-        } catch {
-            sqlite3_close_v2(reader)
-            sqlite3_close_v2(writer)
-            cacheDatabaseLog.error("sqlite_cache_protection_failed error=\(error.localizedDescription, privacy: .public)")
-            return false
-        }
-
+        // Cover WAL sidecars created during setup. The open flags protect any
+        // SQLite creates later.
+        try protectDatabaseFiles()
         writerDB = writer
         readerLock.withLock { $0 = reader }
         return true

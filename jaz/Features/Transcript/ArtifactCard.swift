@@ -392,7 +392,6 @@ private struct ArtifactPage: View {
             live: ArtifactLiveState(data: artifact.data?.text),
             scrollEnabled: scrollEnabled,
             contentInset: contentInset,
-            sandboxedNavigation: true,
             actions: ArtifactActions(
                 openLink: onOpenLink,
                 sendPrompt: { text, _ in onSendPrompt(text) }

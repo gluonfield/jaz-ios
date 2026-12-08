@@ -21,7 +21,21 @@ final class PublicWebImageRequestTests: XCTestCase {
     }
 
     func testRedirectsReapplyURLAndDNSChecks() async throws {
-        let image = PublicWebImageRequest(hostCheck: { $0 == "public.example" })
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let image = PublicWebImageRequest(session: session, hostCheck: { $0 == "public.example" })
+        let original = try XCTUnwrap(URL(string: "https://public.example/original"))
+        let task = session.dataTask(with: original)
+        let response = try XCTUnwrap(HTTPURLResponse(url: original, statusCode: 302, httpVersion: nil, headerFields: nil))
+
+        func redirect(to url: URL) async -> URLRequest? {
+            await withCheckedContinuation { continuation in
+                image.urlSession(session, task: task, willPerformHTTPRedirection: response, newRequest: URLRequest(url: url)) {
+                    continuation.resume(returning: $0)
+                }
+            }
+        }
+
         for address in [
             "http://public.example/image",
             "https://user:password@public.example/image",
@@ -31,11 +45,11 @@ final class PublicWebImageRequestTests: XCTestCase {
             "https://[::1]/image",
         ] {
             let url = try XCTUnwrap(URL(string: address))
-            let redirect = await image.redirectRequest(URLRequest(url: url))
-            XCTAssertNil(redirect, address)
+            let approved = await redirect(to: url)
+            XCTAssertNil(approved, address)
         }
         let url = try XCTUnwrap(URL(string: "https://public.example/image"))
-        let redirect = await image.redirectRequest(URLRequest(url: url))
-        XCTAssertEqual(redirect?.url, url)
+        let approved = await redirect(to: url)
+        XCTAssertEqual(approved?.url, url)
     }
 }

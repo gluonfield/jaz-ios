@@ -5,7 +5,7 @@ import XCTest
 
 @MainActor
 final class WebViewSecurityTests: XCTestCase {
-    func testArtifactsSandboxByDefault() async throws {
+    func testArtifactsBlockNavigation() async throws {
         let view = ArtifactWebView(code: "<p>Trusted artifact</p>", error: .constant(nil))
         let (window, _) = try showInWindow(view, size: CGSize(width: 390, height: 650))
         defer { window.isHidden = true }
@@ -25,7 +25,6 @@ final class WebViewSecurityTests: XCTestCase {
         let view = ArtifactWebView(
             code: "<p>Trusted artifact</p>",
             error: .constant(nil),
-            sandboxedNavigation: false,
             actions: ArtifactActions(sendPrompt: { text, _ in prompts.append(text) })
         )
         let (window, _) = try showInWindow(view, size: CGSize(width: 390, height: 650))
@@ -38,7 +37,9 @@ final class WebViewSecurityTests: XCTestCase {
         let received = await settles { prompts == ["Trusted artifact"] }
         XCTAssertTrue(received)
 
-        for address in ["https://artifact.local/other", "https://foreign.invalid/"] {
+        // Disable navigation policy here to exercise the bridge's own gate.
+        web.navigationDelegate = nil
+        for address in ["https://widget.local/other", "https://foreign.invalid/"] {
             let url = try XCTUnwrap(URL(string: address))
             web.loadHTMLString("<p>Other document</p>", baseURL: url)
             let otherLoaded = await web.reads("Other document")
@@ -67,27 +68,15 @@ final class WebViewSecurityTests: XCTestCase {
         configuration.protocolClasses = [StubBackendURLProtocol.self]
         let transport = URLSession(configuration: configuration)
         defer { transport.invalidateAndCancel() }
-        StubBackendURLProtocol.handler = { request in
-            XCTAssertEqual(request.httpMethod, "DELETE")
-            XCTAssertEqual(request.url?.path, "/v1/mobile/push")
-            return (204, Data())
-        }
-        defer { StubBackendURLProtocol.handler = nil }
         let suite = "WebViewSecurityTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let cacheURL = FileManager.default.temporaryDirectory.appending(path: "\(suite)/cache.sqlite")
-        defer { try? FileManager.default.removeItem(at: cacheURL.deletingLastPathComponent()) }
-        let services = AppServices(defaults: defaults, session: transport, cacheFileURL: cacheURL)
+        let connection = ConnectionStore(settings: BackendSettings(defaults: defaults), session: transport)
         let endpoint = "https://\(UUID().uuidString).preview.invalid"
-        let error = await services.connect(rawURL: endpoint, bearerToken: "test-token")
+        let error = await connection.connect(rawURL: endpoint, bearerToken: "test-token")
         XCTAssertNil(error)
 
-        let view = ThreadWebPreviewView(sessionID: "thread", initialURL: URL(string: "about:blank"))
-            .environment(services.connection)
-            .environment(services.sessions)
-            .environment(services.threadContext)
-        let (window, _) = try showInWindow(view, size: CGSize(width: 390, height: 650))
+        let window = try showPreview(connection)
         defer { window.isHidden = true }
         let web = try await findWebView(in: window)
         let loaded = await settles { web.url?.absoluteString == "about:blank" && !web.isLoading }
@@ -97,10 +86,49 @@ final class WebViewSecurityTests: XCTestCase {
         let stayed = await settles { web.url?.absoluteString == "about:blank" && !web.isLoading }
         XCTAssertTrue(stayed)
 
-        await services.signOut().value
-        await services.flushCache()
+        await connection.signOut().value
         let removed = await layoutSettles(window) { window.descendants(of: WKWebView.self).isEmpty }
         XCTAssertTrue(removed)
+    }
+
+    func testPreviewDiscardsItsInitialURLWhenTheAccountChangesOnTheSameServer() async throws {
+        let suite = "WebViewSecurityTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let connection = ConnectionStore(settings: BackendSettings(defaults: defaults))
+        let endpoint = "https://account.preview.invalid"
+        func activate(user: String) {
+            connection.activate(
+                target: endpoint,
+                token: "",
+                refreshToken: nil,
+                mode: .cloud,
+                label: nil,
+                profile: CloudProfile(userID: user, orgID: "org"),
+                capabilities: nil,
+                resourceTicket: nil
+            )
+        }
+        activate(user: "first")
+        let revision = connection.connectionRevision
+        let window = try showPreview(connection)
+        defer { window.isHidden = true }
+        let web = try await findWebView(in: window)
+        let loaded = await settles { web.url?.absoluteString == "about:blank" && !web.isLoading }
+        XCTAssertTrue(loaded)
+
+        activate(user: "second")
+        XCTAssertEqual(connection.connectionRevision, revision)
+        let removed = await layoutSettles(window) { window.descendants(of: WKWebView.self).isEmpty }
+        XCTAssertTrue(removed, "A new account must neither keep the previous page nor reopen its URL")
+    }
+
+    private func showPreview(_ connection: ConnectionStore) throws -> UIWindow {
+        let view = ThreadWebPreviewView(sessionID: "thread", initialURL: URL(string: "about:blank"))
+            .environment(connection)
+            .environment(SessionStore(connection: connection, cache: InMemoryThreadCache()))
+            .environment(ThreadContextStore(connection: connection))
+        return try showInWindow(view, size: CGSize(width: 390, height: 650)).window
     }
 
     private func findWebView(in window: UIWindow) async throws -> WKWebView {

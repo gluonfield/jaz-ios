@@ -2,38 +2,43 @@ import SwiftUI
 
 struct ThreadWebPreviewView: View {
     @Environment(ConnectionStore.self) private var connection
+    @State private var didOpenInitialURL = false
+
+    var sessionID: String
+    var initialURL: URL?
+
+    private struct Scope: Hashable {
+        var revision: UUID
+        var account: String?
+    }
+
+    var body: some View {
+        ThreadWebPreviewContent(sessionID: sessionID, initialURL: initialURL, didOpenInitialURL: $didOpenInitialURL)
+            .id(Scope(revision: connection.connectionRevision, account: connection.cacheScopeKey))
+    }
+}
+
+private struct ThreadWebPreviewContent: View {
     @Environment(ThreadContextStore.self) private var context
     @Environment(SessionStore.self) private var sessions
     @Environment(\.openURL) private var openURL
 
     var sessionID: String
     var initialURL: URL?
+    @Binding var didOpenInitialURL: Bool
 
     @State private var address = ""
-    @State private var destination: PreviewDestination?
+    @State private var url: URL?
     @State private var loading = false
     @State private var error: String?
     @State private var canGoBack = false
     @State private var canGoForward = false
     @State private var command: PreviewWebCommand?
-    @State private var requestID: UUID?
+    @State private var request: PreviewRequest?
 
-    private struct PreviewIdentity: Hashable {
-        var revision: UUID
-        var scope: String?
-    }
-
-    private struct PreviewDestination {
+    private struct PreviewRequest: Equatable {
+        let id = UUID()
         var url: URL
-        var identity: PreviewIdentity
-    }
-
-    private var identity: PreviewIdentity {
-        PreviewIdentity(revision: connection.connectionRevision, scope: connection.cacheScopeKey)
-    }
-
-    private var url: URL? {
-        destination?.identity == identity ? destination?.url : nil
     }
 
     var body: some View {
@@ -104,17 +109,13 @@ struct ThreadWebPreviewView: View {
             }
         }
         .task {
+            guard !didOpenInitialURL else { return }
+            didOpenInitialURL = true
             if let initialURL { open(initialURL) }
         }
-        .onChange(of: identity) {
-            destination = nil
-            requestID = nil
-            address = ""
-            error = nil
-            loading = false
-            canGoBack = false
-            canGoForward = false
-            command = nil
+        .task(id: request) { [request] in
+            guard let request else { return }
+            await resolve(request)
         }
     }
 
@@ -135,23 +136,21 @@ struct ThreadWebPreviewView: View {
     }
 
     private func open(_ target: URL) {
-        let token = UUID()
-        let startingIdentity = identity
-        requestID = token
         address = target.absoluteString
         error = nil
         loading = true
-        Task {
-            do {
-                let resolved = try await context.previewURL(for: target)
-                guard requestID == token, identity == startingIdentity else { return }
-                destination = PreviewDestination(url: resolved, identity: startingIdentity)
-                loading = false
-            } catch {
-                guard requestID == token, identity == startingIdentity else { return }
-                loading = false
-                self.error = error.localizedDescription
-            }
+        request = PreviewRequest(url: target)
+    }
+
+    private func resolve(_ request: PreviewRequest) async {
+        do {
+            let resolved = try await context.previewURL(for: request.url)
+            guard !Task.isCancelled, self.request == request else { return }
+            url = resolved
+        } catch {
+            guard !Task.isCancelled, self.request == request else { return }
+            self.error = error.localizedDescription
         }
+        loading = false
     }
 }

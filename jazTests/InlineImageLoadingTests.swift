@@ -16,8 +16,7 @@ final class InlineImageLoadingTests: XCTestCase {
         configuration.protocolClasses = [StubBackendURLProtocol.self]
         transport = URLSession(configuration: configuration)
         store = TranscriptImageStore(
-            webSession: transport,
-            publicWebImage: PublicWebImageRequest(hostCheck: { $0 == "cdn.thirdparty.invalid" })
+            publicWebImage: PublicWebImageRequest(session: transport, hostCheck: { $0 == "cdn.thirdparty.invalid" })
         )
         defaultsSuiteName = "InlineImageLoadingTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsSuiteName))

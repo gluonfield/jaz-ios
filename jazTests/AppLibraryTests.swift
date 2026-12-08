@@ -313,6 +313,31 @@ final class AppLibraryTests: XCTestCase {
         XCTAssertTrue(kept, "The app finds what it stored when it opens again")
     }
 
+    func testPublishedAppBridgeRejectsAnotherDocument() async throws {
+        let page = try await open("app_tracker")
+        let ready = await page.value(of: "typeof window.jaz?.storage?.set", becomes: "function")
+        XCTAssertTrue(ready)
+
+        page.navigationDelegate = nil
+        let otherURL = try XCTUnwrap(URL(string: "https://foreign.invalid/"))
+        page.loadHTMLString("<p>Other document</p>", baseURL: otherURL)
+        let loaded = await page.reads("Other document")
+        XCTAssertTrue(loaded)
+
+        let result = try await page.callAsyncJavaScript(
+            """
+            return await window.webkit.messageHandlers.jazAppBridge.postMessage({
+              method: 'storage.set',
+              params: JSON.stringify({key: 'outside', value: 'changed'})
+            }).then(() => 'accepted', (error) => String(error))
+            """,
+            arguments: [:],
+            contentWorld: .page
+        ) as? String
+        XCTAssertTrue(result?.contains("Malformed window.jaz call") == true, result ?? "")
+        XCTAssertNil(storage["personal/outside"])
+    }
+
     func testADocumentReadsNativelyWithItsArtifactDrawn() async throws {
         await library.refresh()
         navigation.showPublishedApp("app_brief")

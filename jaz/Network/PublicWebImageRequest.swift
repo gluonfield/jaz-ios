@@ -13,13 +13,30 @@ nonisolated final class PublicWebImageRequest: NSObject, URLSessionTaskDelegate,
         queue.maxConcurrentOperationCount = 4
         return queue
     }()
+    private let session: URLSession
     private let hostCheck: HostCheck
 
-    init(hostCheck: @escaping HostCheck = PublicWebImageRequest.resolvesOnlyToPublicAddresses) {
+    init(
+        session: URLSession? = nil,
+        hostCheck: @escaping HostCheck = PublicWebImageRequest.resolvesOnlyToPublicAddresses
+    ) {
+        self.session = session ?? Self.makeSession()
         self.hostCheck = hostCheck
     }
 
-    func fetch(_ url: URL, session: URLSession) async -> Data? {
+    private static func makeSession() -> URLSession {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.urlCache = nil
+        configuration.httpMaximumConnectionsPerHost = 12
+        configuration.timeoutIntervalForRequest = 20
+        configuration.timeoutIntervalForResource = 45
+        configuration.httpCookieStorage = nil
+        configuration.httpShouldSetCookies = false
+        configuration.urlCredentialStorage = nil
+        return URLSession(configuration: configuration)
+    }
+
+    func fetch(_ url: URL) async -> Data? {
         guard await allows(url), !Task.isCancelled else { return nil }
         var request = URLRequest(url: url)
         request.httpShouldHandleCookies = false
@@ -56,13 +73,12 @@ nonisolated final class PublicWebImageRequest: NSObject, URLSessionTaskDelegate,
         completionHandler: @escaping @Sendable (URLRequest?) -> Void
     ) {
         Task {
-            completionHandler(await redirectRequest(request))
+            guard let url = request.url, await allows(url) else {
+                completionHandler(nil)
+                return
+            }
+            completionHandler(request)
         }
-    }
-
-    func redirectRequest(_ request: URLRequest) async -> URLRequest? {
-        guard let url = request.url, await allows(url), !Task.isCancelled else { return nil }
-        return request
     }
 
     private func allows(_ url: URL) async -> Bool {
@@ -115,17 +131,16 @@ nonisolated final class PublicWebImageRequest: NSObject, URLSessionTaskDelegate,
         switch Int32(address.pointee.sa_family) {
         case AF_INET:
             let ipv4 = address.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr }
-            let value = UInt32(bigEndian: ipv4.s_addr)
-            let first = value >> 24
-            let second = (value >> 16) & 255
-            let prefix = value >> 8
-            return first != 0 && first != 10 && first != 127 && first < 224 &&
-                !(first == 100 && (64...127).contains(second)) &&
-                !(first == 169 && second == 254) &&
-                !(first == 172 && (16...31).contains(second)) &&
-                !(first == 192 && second == 168) &&
-                !(first == 198 && (18...19).contains(second)) &&
-                ![0xC00000, 0xC00002, 0xC05863, 0xC63364, 0xCB0071].contains(prefix)
+            return withUnsafeBytes(of: ipv4) { bytes in
+                switch (bytes[0], bytes[1], bytes[2]) {
+                case (0, _, _), (10, _, _), (127, _, _), (224...255, _, _),
+                     (100, 64...127, _), (169, 254, _), (172, 16...31, _), (192, 168, _),
+                     (192, 0, 0), (192, 0, 2), (192, 88, 99), (198, 18...19, _), (198, 51, 100), (203, 0, 113):
+                    return false
+                default:
+                    return true
+                }
+            }
         case AF_INET6:
             let ipv6 = address.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { $0.pointee.sin6_addr }
             return withUnsafeBytes(of: ipv6) { bytes in

@@ -151,30 +151,23 @@ final class TranscriptImageStore {
 
     private let images = NSCache<NSString, UIImage>()
     private let bytes = NSCache<NSString, NSData>()
-    private let webSession: URLSession
     private let publicWebImage: PublicWebImageRequest
     private let dataLoads = MainActorCoalescer<Data>()
     private let imageLoads = MainActorCoalescer<UIImage>()
     private var fileKeys: [String: Set<String>] = [:]
 
-    init(webSession: URLSession? = nil, publicWebImage: PublicWebImageRequest = PublicWebImageRequest()) {
+    init(publicWebImage: PublicWebImageRequest = PublicWebImageRequest()) {
         images.totalCostLimit = 64 * 1_024 * 1_024
         bytes.totalCostLimit = 32 * 1_024 * 1_024
-        self.webSession = webSession ?? Self.makeDefaultWebSession()
         self.publicWebImage = publicWebImage
     }
 
-    func clearCaches() {
+    func reset() {
         dataLoads.cancelAll()
         imageLoads.cancelAll()
         fileKeys.removeAll()
         bytes.removeAllObjects()
         images.removeAllObjects()
-        webSession.configuration.urlCache?.removeAllCachedResponses()
-        // Address the disk store used by earlier releases, even though the
-        // public image session now caches decoded images only in memory.
-        URLCache(memoryCapacity: 0, diskCapacity: 64 * 1_024 * 1_024).removeAllCachedResponses()
-        URLCache.shared.removeAllCachedResponses()
     }
 
     func cachedImage(for source: TranscriptImageSource, tier: TranscriptImageTier) -> UIImage? {
@@ -273,7 +266,6 @@ final class TranscriptImageStore {
         }
 
         let key = source.key
-        let webSession = self.webSession
         let publicWebImage = self.publicWebImage
         return await dataLoads.run(key: key) {
             let fetched: Data?
@@ -287,7 +279,7 @@ final class TranscriptImageStore {
                     guard Self.isBackendImagePath(path) else { return nil }
                     fetched = try? await repository.authenticatedData(for: url)
                 } else {
-                    fetched = await publicWebImage.fetch(url, session: webSession)
+                    fetched = await publicWebImage.fetch(url)
                 }
             case .webSVG, .dataURI:
                 fetched = nil
@@ -337,19 +329,6 @@ final class TranscriptImageStore {
             let ratio = CGFloat(maxPixelSize) / max(natural.width, natural.height)
             return CGSize(width: (natural.width * ratio).rounded(), height: (natural.height * ratio).rounded())
         }
-    }
-
-    private static func makeDefaultWebSession() -> URLSession {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.urlCache = nil
-        configuration.httpMaximumConnectionsPerHost = 12
-        configuration.timeoutIntervalForRequest = 20
-        configuration.timeoutIntervalForResource = 45
-        configuration.waitsForConnectivity = false
-        configuration.httpCookieStorage = nil
-        configuration.httpShouldSetCookies = false
-        configuration.urlCredentialStorage = nil
-        return URLSession(configuration: configuration)
     }
 
     private static func isBackendImagePath(_ pathAndQuery: String) -> Bool {
