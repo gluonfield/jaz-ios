@@ -921,6 +921,7 @@ struct ChatView: View {
                     }
                     .scrollTargetLayout()
                     .transcriptColumn()
+                    .marksArrivals()
                     .environment(\.transcriptSessionID, sessionID)
                     .environment(\.sentMessageDeliveries, request.deliveries)
                     .environment(\.sentMessageChat, .thread(sessionID))

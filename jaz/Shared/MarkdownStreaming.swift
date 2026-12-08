@@ -5,8 +5,9 @@ struct StreamingMarkdownText: View {
     var chunks: [String]
     var tail: String
     /// The reply may still be arriving. Once it grows, its unfinished end is
-    /// held back or closed and what it adds fades in; text that is there when
-    /// it first shows is drawn at once.
+    /// held back or closed and what it adds fades in. Text that is there when
+    /// its transcript opens is drawn at once; a reply that begins in an open
+    /// transcript fades in from its first word.
     var streaming = false
     var fontSize: CGFloat = 16
     var findHighlight: TextFindHighlight?
@@ -15,11 +16,14 @@ struct StreamingMarkdownText: View {
     var onOpenWebURL: (URL) -> Void = { _ in }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.showsArrivals) private var showsArrivals
     @State private var lengthAtFirst: Int?
 
     var body: some View {
         let length = chunks.reduce(tail.utf8.count) { $0 + $1.utf8.count }
-        let arriving = streaming && lengthAtFirst.map { length > $0 } == true
+        // Nothing of a reply that appears while the reader watches was there before.
+        let lengthBefore = lengthAtFirst ?? (showsArrivals ? 0 : length)
+        let arriving = streaming && length > lengthBefore
         VStack(alignment: .leading, spacing: 9) {
             ForEach(renderSegments(arriving: arriving)) { segment in
                 MarkdownText(
@@ -34,7 +38,7 @@ struct StreamingMarkdownText: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .environment(\.streamReveal, arriving && !reduceMotion ? .words : nil)
-        .onAppear { lengthAtFirst = length }
+        .onAppear { lengthAtFirst = lengthBefore }
     }
 
     private func renderSegments(arriving: Bool) -> [StreamingMarkdownRenderSegment] {

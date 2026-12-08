@@ -93,6 +93,10 @@ struct SelectableText: UIViewRepresentable {
         private var content: Content?
         private weak var view: UITextView?
         private let fade = TextRevealFade()
+        /// How the reply was arriving when the text last changed. The change
+        /// that ends a reply brings its last words, which arrive as the
+        /// rest did.
+        private var lastReveal: StreamReveal?
 
         /// Setting the text clears the reader's selection, so it is set only
         /// when the content itself changes. Under a streaming reply, what the
@@ -104,18 +108,21 @@ struct SelectableText: UIViewRepresentable {
             let shown = view.attributedText.string
             draw()
             let text = view.attributedText.string
-            guard let reveal, text.hasPrefix(shown) else { return fade.stop() }
+            let arriving = reveal ?? lastReveal
+            lastReveal = reveal
+            guard let arriving, text.hasPrefix(shown) else { return }
             let added = NSRange(location: shown.utf16.count, length: text.utf16.count - shown.utf16.count)
             if added.length > 0 {
-                fade.reveal(added, as: reveal, in: view)
+                fade.reveal(added, as: arriving, in: view)
             }
         }
 
+        /// Sets the text view's text. Words still fading in carry on where
+        /// the text before them is unchanged.
         private func draw() {
             guard let content, let view else { return }
             var pending: [URL] = []
-            sizes = [:]
-            view.attributedText = SelectableTextRendering.attributedString(
+            let text = SelectableTextRendering.attributedString(
                 content.text,
                 lineSpacing: content.lineSpacing,
                 alignment: content.alignment,
@@ -123,6 +130,10 @@ struct SelectableText: UIViewRepresentable {
             ) { url in
                 pending.append(url)
             }
+            fade.keep(through: view.attributedText.string.commonPrefix(with: text.string, options: .literal).utf16.count)
+            sizes = [:]
+            view.attributedText = text
+            fade.redraw()
             for url in pending {
                 Task { @MainActor [weak self] in
                     _ = await FaviconCache.shared.image(for: url)
