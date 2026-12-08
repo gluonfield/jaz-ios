@@ -76,6 +76,54 @@ final class LocalCacheAndIncrementalSyncTests: XCTestCase {
         XCTAssertEqual(recovered.detail(for: "t1")?.messages.map(\.seq), [1, 2])
     }
 
+    func testSQLiteProtectsExistingDatabaseAndLiveWALFiles() async throws {
+        do {
+            let existing = LocalCacheDatabase(fileURL: dbURL)
+            existing.writeThreadList(scopeKey: "scope", payload: Data([1]))
+            await existing.flush()
+        }
+        try FileManager.default.setAttributes([.protectionKey: FileProtectionType.none], ofItemAtPath: dbURL.path)
+        let reopened = LocalCacheDatabase(fileURL: dbURL)
+        XCTAssertEqual(reopened.readThreadList(scopeKey: "scope"), Data([1]))
+        reopened.writeThreadList(scopeKey: "scope", payload: Data([2]))
+        await reopened.flush()
+        XCTAssertEqual(reopened.readThreadList(scopeKey: "scope"), Data([2]))
+        XCTAssertEqual(try tempDir.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
+        for suffix in ["", "-wal", "-shm"] {
+            let path = dbURL.path + suffix
+            XCTAssertTrue(FileManager.default.fileExists(atPath: path))
+            #if !targetEnvironment(simulator)
+            let attributes = try FileManager.default.attributesOfItem(atPath: path)
+            XCTAssertEqual(
+                attributes[.protectionKey] as? String,
+                FileProtectionType.completeUntilFirstUserAuthentication.rawValue,
+                suffix
+            )
+            #endif
+        }
+    }
+
+    func testSignOutClearsTheURLCache() async throws {
+        let previousCache = URLCache.shared
+        let cache = URLCache(memoryCapacity: 16_384, diskCapacity: 0)
+        URLCache.shared = cache
+        defer { URLCache.shared = previousCache }
+        let services = AppServices(defaults: defaults, session: transport, cacheFileURL: dbURL)
+        let url = try XCTUnwrap(URL(string: endpoint + "/image.png"))
+        let request = URLRequest(url: url)
+        let response = try XCTUnwrap(HTTPURLResponse(
+            url: url,
+            statusCode: 200,
+            httpVersion: "HTTP/1.1",
+            headerFields: ["Content-Type": "image/png", "Cache-Control": "max-age=3600"]
+        ))
+        cache.storeCachedResponse(CachedURLResponse(response: response, data: Data([1]), storagePolicy: .allowedInMemoryOnly), for: request)
+        XCTAssertNotNil(cache.cachedResponse(for: request))
+        await services.signOut().value
+        let cleared = await settles { cache.cachedResponse(for: request) == nil }
+        XCTAssertTrue(cleared)
+    }
+
     // MARK: - 2. Strict Workspace / Server / Account Isolation
 
     func testStrictIsolationAcrossServersWorkspacesAndAccounts() async throws {

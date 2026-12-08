@@ -211,6 +211,13 @@ nonisolated final class LocalCacheDatabase: @unchecked Sendable {
 
     private func openAndMigrate() {
         writerQueue.sync {
+            do {
+                try prepareProtectedStorage()
+                try protectDatabaseFiles()
+            } catch {
+                cacheDatabaseLog.error("sqlite_cache_protection_failed error=\(error.localizedDescription, privacy: .public)")
+                return
+            }
             if !configureConnections() {
                 cacheDatabaseLog.error("sqlite_cache_recovering path=\(self.fileURL.lastPathComponent, privacy: .public)")
                 removeDatabaseFiles()
@@ -219,18 +226,34 @@ nonisolated final class LocalCacheDatabase: @unchecked Sendable {
         }
     }
 
+    private var databasePaths: [String] {
+        ["", "-wal", "-shm"].map { fileURL.path + $0 }
+    }
+
+    private func prepareProtectedStorage() throws {
+        let manager = FileManager.default
+        var directory = fileURL.deletingLastPathComponent()
+        try manager.createDirectory(at: directory, withIntermediateDirectories: true)
+        var resources = URLResourceValues()
+        resources.isExcludedFromBackup = true
+        try directory.setResourceValues(resources)
+    }
+
+    private func protectDatabaseFiles() throws {
+        let manager = FileManager.default
+        for path in databasePaths where manager.fileExists(atPath: path) {
+            try manager.setAttributes(
+                [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
+                ofItemAtPath: path
+            )
+        }
+    }
+
     private func configureConnections() -> Bool {
         closeConnections()
-        let directory = fileURL.deletingLastPathComponent()
-        do {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        } catch {
-            cacheDatabaseLog.error("sqlite_mkdir_failed error=\(error.localizedDescription, privacy: .public)")
-            return false
-        }
-
+        let protection = SQLITE_OPEN_FILEPROTECTION_COMPLETEUNTILFIRSTUSERAUTHENTICATION
         var writer: OpaquePointer?
-        let openFlags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
+        let openFlags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX | protection
         guard sqlite3_open_v2(fileURL.path, &writer, openFlags, nil) == SQLITE_OK, let writer else {
             if let writer {
                 sqlite3_close_v2(writer)
@@ -253,7 +276,7 @@ nonisolated final class LocalCacheDatabase: @unchecked Sendable {
         }
 
         var reader: OpaquePointer?
-        let readerFlags = SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX
+        let readerFlags = SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX | protection
         guard sqlite3_open_v2(fileURL.path, &reader, readerFlags, nil) == SQLITE_OK, let reader else {
             if let reader {
                 sqlite3_close_v2(reader)
@@ -265,6 +288,17 @@ nonisolated final class LocalCacheDatabase: @unchecked Sendable {
         guard Self.exec(reader, sql: "PRAGMA busy_timeout = 500; PRAGMA query_only = ON;") else {
             sqlite3_close_v2(reader)
             sqlite3_close_v2(writer)
+            return false
+        }
+
+        // Cover both legacy files before opening and WAL sidecars created by
+        // SQLite during setup. The open flags protect subsequent creations.
+        do {
+            try protectDatabaseFiles()
+        } catch {
+            sqlite3_close_v2(reader)
+            sqlite3_close_v2(writer)
+            cacheDatabaseLog.error("sqlite_cache_protection_failed error=\(error.localizedDescription, privacy: .public)")
             return false
         }
 
@@ -291,8 +325,8 @@ nonisolated final class LocalCacheDatabase: @unchecked Sendable {
     private func removeDatabaseFiles() {
         closeConnections()
         let manager = FileManager.default
-        for suffix in ["", "-wal", "-shm"] {
-            try? manager.removeItem(atPath: fileURL.path + suffix)
+        for path in databasePaths {
+            try? manager.removeItem(atPath: path)
         }
     }
 

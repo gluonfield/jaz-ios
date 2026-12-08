@@ -153,6 +153,7 @@ final class AppServices {
 
     @discardableResult
     func signOut() -> Task<Void, Never> {
+        TranscriptImageStore.shared.clearCaches()
         let activeBaseURL = connection.baseURL
         if !activeBaseURL.isEmpty {
             threadCache.purgeServer(activeBaseURL)
@@ -166,11 +167,13 @@ final class AppServices {
         if endpoint.url == connection.baseURL {
             return signOut()
         }
+        TranscriptImageStore.shared.clearCaches()
         threadCache.purgeServer(endpoint.url)
         return connection.signOut(url: endpoint.url)
     }
 
     func removeEndpoint(_ endpoint: SavedEndpoint) {
+        TranscriptImageStore.shared.clearCaches()
         threadCache.purgeServer(endpoint.url)
         if endpoint.url == connection.baseURL {
             resetSessionState(purgeCache: true)

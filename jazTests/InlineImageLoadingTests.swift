@@ -15,7 +15,10 @@ final class InlineImageLoadingTests: XCTestCase {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [StubBackendURLProtocol.self]
         transport = URLSession(configuration: configuration)
-        store = TranscriptImageStore(webSession: transport)
+        store = TranscriptImageStore(
+            webSession: transport,
+            publicWebImage: PublicWebImageRequest(hostCheck: { $0 == "cdn.thirdparty.invalid" })
+        )
         defaultsSuiteName = "InlineImageLoadingTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsSuiteName))
         connection = ConnectionStore(settings: BackendSettings(defaults: defaults), session: transport)
@@ -329,6 +332,7 @@ final class InlineImageLoadingTests: XCTestCase {
 
         let sameOriginURL = try XCTUnwrap(URL(string: "\(connection.baseURL)/v1/sessions/s1/file?path=inline.png&raw=1"))
         let thirdPartyURL = try XCTUnwrap(URL(string: "https://cdn.thirdparty.invalid/assets/photo.png"))
+        let nonImageEndpoint = try XCTUnwrap(URL(string: "\(connection.baseURL)/v1/auth/me"))
 
         StubBackendURLProtocol.handler = { request in
             let url = try XCTUnwrap(request.url)
@@ -341,6 +345,9 @@ final class InlineImageLoadingTests: XCTestCase {
                 thirdPartyCookiesAllowed = request.httpShouldHandleCookies
                 return (200, png)
             }
+            if url == nonImageEndpoint {
+                XCTFail("Transcript images cannot call unrelated backend endpoints")
+            }
             return (404, Data())
         }
 
@@ -351,6 +358,9 @@ final class InlineImageLoadingTests: XCTestCase {
         )
         XCTAssertNotNil(sameOriginImage)
         XCTAssertEqual(sameOriginAuth, "Bearer test-token", "Same-origin web images must authenticate with Bearer token")
+
+        let nonImage = await store.image(for: .webImage(nonImageEndpoint), tier: .inline, repository: connection.repository)
+        XCTAssertNil(nonImage)
 
         let thirdPartyImage = await store.image(
             for: .webImage(thirdPartyURL),
