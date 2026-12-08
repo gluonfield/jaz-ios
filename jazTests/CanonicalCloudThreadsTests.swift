@@ -461,6 +461,14 @@ final class CanonicalCloudThreadsTests: XCTestCase {
             if request.url?.path == "/v1/models" {
                 return Self.json(#"{"models":[{"profile_id":"\#(profile)","agent":"codex","provider":"openai","models":["fixture-model"]}]}"#)
             }
+            // The created thread is loaded so it opens showing its first message.
+            if request.httpMethod == "GET", request.url?.path == "/v1/threads/created/messages" {
+                return Self.json(#"""
+                {"session":{"id":"created","slug":"created","status":"running","runtime":"acp","backend":"cloud",
+                "created_at":"2026-11-29T01:00:00Z","updated_at":"2026-11-29T01:00:00Z"},
+                "messages":[],"events":[],"queue":[],"has_earlier":false,"acp_state":"starting"}
+                """#)
+            }
             guard request.httpMethod == "POST", request.url?.path == "/v1/threads" else {
                 XCTFail("Unexpected follow-up request")
                 throw URLError(.unsupportedURL)
@@ -490,7 +498,8 @@ final class CanonicalCloudThreadsTests: XCTestCase {
         let result = await launch.perform(store: store)
         XCTAssertNil(result)
         XCTAssertEqual(launch.sessionID, "created")
-        XCTAssertEqual(store.sessions.first?.openingTurnID, "turn")
+        XCTAssertEqual(store.initialTurn(for: "created")?.user, message, "The created thread opens showing its first message")
+        XCTAssertNotNil(store.details["created"], "The thread is loaded before it opens")
         let duplicate = await launch.perform(store: store)
         XCTAssertNil(duplicate)
         XCTAssertEqual(posted.count, 2)

@@ -55,7 +55,7 @@ final class NewChatLaunch {
     /// When the message was sent; the thread shows it from this moment.
     let startedAt: Date
     private let route: NavigationStore.Route?
-    private let submissionID = UUID().uuidString
+    private let submissionID = UUID()
     private var createSession: SessionCreation?
     private var createdSession: JazSession?
     var sessionID: String? { createdSession?.id }
@@ -100,22 +100,33 @@ final class NewChatLaunch {
                         deviceGrantID: submission.deviceGrantID,
                         personalSourcesEnabled: submission.personalSourcesEnabled,
                         openingTurn: canonical ? submission.openingTurn : nil,
-                        creationID: canonical ? submissionID : nil
+                        creationID: canonical ? submissionID.uuidString : nil
                     )
                     createSession = create
                 }
                 createdSession = try await create()
                 createSession = nil
             }
-            guard active, let createdSession, createdSession.openingTurnID == nil,
+            guard active, let createdSession,
                   case let .message(message) = submission.intent else { return nil }
+            if createdSession.openingTurnID != nil {
+                // Created with its first message: the thread opens showing it.
+                await store.adoptOpeningTurn(
+                    sessionID: createdSession.id,
+                    text: message,
+                    attachments: submission.attachments,
+                    at: startedAt,
+                    sendID: submissionID
+                )
+                return nil
+            }
             return await store.startThread(
                 sessionID: createdSession.id,
                 text: message,
                 planRequested: submission.planRequested,
                 attachments: submission.attachments,
                 at: startedAt,
-                clientRequestID: submissionID
+                clientRequestID: submissionID.uuidString
             )
         } catch {
             return error.localizedDescription

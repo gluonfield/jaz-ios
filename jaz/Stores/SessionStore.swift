@@ -474,9 +474,9 @@ final class SessionStore {
         case .skipped:
             return nil
         case let .queued(uploaded):
-            var turn = LiveTurn(
+            await showFirstMessage(
                 sessionID: sessionID,
-                user: text.trimmed,
+                text: text,
                 attachments: uploaded.map {
                     LiveAttachment(
                         id: $0.id,
@@ -488,16 +488,61 @@ final class SessionStore {
                         uploading: false
                     )
                 },
-                transcriptMatch: connection.isCloud && text.trimmed.isEmpty ? .attachmentNote : .text,
                 at: at,
                 sendID: clientRequestID.flatMap(UUID.init(uuidString:)) ?? UUID()
             )
-            // The queue took it; the thread shows it until it is recorded.
-            turn.end()
-            initialTurns[sessionID] = turn
-            await loadThread(id: sessionID)
             return nil
         }
+    }
+
+    /// Keeps showing the first message of a thread Jaz Cloud created
+    /// together with its opening turn. The message is already the thread's,
+    /// stored under `sendID`, so nothing is queued; its pictures show from
+    /// the copies sent.
+    func adoptOpeningTurn(
+        sessionID: String,
+        text: String,
+        attachments: [AttachmentUpload],
+        at: Date,
+        sendID: UUID
+    ) async {
+        for attachment in attachments {
+            TranscriptImageStore.shared.seedUpload(attachment, as: attachment.id, sessionID: sessionID)
+        }
+        await showFirstMessage(
+            sessionID: sessionID,
+            text: text,
+            attachments: attachments.map {
+                LiveAttachment(id: $0.id, name: $0.name, mimeType: $0.mimeType, size: $0.size, uploading: false)
+            },
+            at: at,
+            sendID: sendID
+        )
+    }
+
+    /// Holds a new thread's first message as sent and loads the thread, so
+    /// it opens with the message already in place: the thread shows this
+    /// copy from its first frame until its stored messages hold the
+    /// message, and draws that as the same row.
+    private func showFirstMessage(
+        sessionID: String,
+        text: String,
+        attachments: [LiveAttachment],
+        at: Date,
+        sendID: UUID
+    ) async {
+        var turn = LiveTurn(
+            sessionID: sessionID,
+            user: text.trimmed,
+            attachments: attachments,
+            transcriptMatch: connection.isCloud && text.trimmed.isEmpty ? .attachmentNote : .text,
+            at: at,
+            sendID: sendID
+        )
+        // The server took it; the thread shows it until it is recorded.
+        turn.end()
+        initialTurns[sessionID] = turn
+        await loadThread(id: sessionID)
     }
 
     /// The first send remains available to identify its saved row. Show the
