@@ -275,6 +275,34 @@ final class CanonicalCloudThreadsTests: XCTestCase {
         XCTAssertEqual(sessions.details["thread"]?.messages.map(\.seq), [15, 21, 223])
     }
 
+    func testSwarmUpdateRefreshesTheBoardWithoutEnteringTranscript() async throws {
+        let connection = try await connect(#"{"sse_resume":true,"swarm":true}"#) { request in
+            switch request.url?.path {
+            case "/v1/threads/thread/events":
+                return (200, "text/event-stream", Self.frame(21, type: "swarm_updated"))
+            case "/v1/threads/thread/swarm":
+                XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.hasPrefix("Bearer ") == true)
+                return Self.json(#"{"thread_id":"thread","title":"Review","head_seq":0,"members":[],"messages":[]}"#)
+            default:
+                throw URLError(.unsupportedURL)
+            }
+        }
+        let sessions = SessionStore(connection: connection, cache: InMemoryThreadCache())
+        let streams = StreamCoordinator(connection: connection, sessionStore: sessions, toastStore: ToastStore())
+        defer { streams.clear() }
+        XCTAssertTrue(connection.supportsSwarm)
+        streams.subscribeEvents(for: "thread", afterSeq: 20)
+        for _ in 0..<50 {
+            if streams.swarmRevisions["thread", default: 0] > 0 { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertGreaterThan(streams.swarmRevisions["thread", default: 0], 0)
+        XCTAssertTrue(streams.events(for: "thread").isEmpty)
+        let api = try XCTUnwrap(connection.repository?.swarmAPI)
+        let overview = try await api.overview(sessionID: "thread")
+        XCTAssertEqual(overview?.title, "Review")
+    }
+
     func testColdRecoveryAndQueueRefreshRetryUseTheLastAppliedCheckpoint() async throws {
         var historyReads = 0
         var checkpoints: [String?] = []

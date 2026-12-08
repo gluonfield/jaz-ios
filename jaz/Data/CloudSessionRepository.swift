@@ -34,6 +34,7 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
     }
 
     let client: APIClient
+    var swarmAPI: SwarmAPI? { SwarmAPI(client: client) }
 
     var baseURL: String { client.baseURL }
 

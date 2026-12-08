@@ -469,6 +469,7 @@ struct HealthResponse: Decodable, Sendable {
         var widgets: Bool?
         var threadControls: Bool?
         var threadPluginViews: Bool?
+        var swarm: Bool?
         var threadSearch: Bool?
         var pagination: Bool?
         var sseResume: Bool?
@@ -501,6 +502,7 @@ struct HealthResponse: Decodable, Sendable {
             case widgets
             case threadControls = "thread_controls"
             case threadPluginViews = "thread_plugin_views"
+            case swarm
             case threadSearch = "thread_search"
             case pagination, push, voice, environments, memory, feed, github
             case cloudEnvironments = "cloud_environments"

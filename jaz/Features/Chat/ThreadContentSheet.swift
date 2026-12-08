@@ -2,6 +2,7 @@ import SwiftUI
 
 enum ThreadContentDestination: Hashable, Identifiable {
     case overview
+    case swarm
     case files
     case file(FileReference)
     case preview(URL?)
@@ -19,6 +20,7 @@ struct ThreadContentSheet: View {
 
     var sessionID: String
     var destination: ThreadContentDestination
+    var swarmOverview: SwarmOverview? = nil
     /// What the thread's agent is doing, for a plugin's view to follow.
     var agentState = ArtifactAgentState.idle
     var onSendPrompt: (String, [AttachmentUpload]) -> Void = { _, _ in }
@@ -42,6 +44,8 @@ struct ThreadContentSheet: View {
             switch destination {
             case .overview:
                 ThreadOverviewView(sessionID: sessionID)
+            case .swarm:
+                SwarmOverviewView(sessionID: sessionID, overview: swarmOverview)
             case .files:
                 ThreadFilesView(sessionID: sessionID, onOpenFile: openFile)
             case let .file(reference):

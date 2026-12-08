@@ -39,6 +39,24 @@ final class ProtocolReplayTests: XCTestCase {
         }
     }
 
+    func testPinnedSwarmOverviewDecodesPlanRosterAndScreenshots() throws {
+        let bundle = Bundle(for: Self.self)
+        let url = try XCTUnwrap(
+            bundle.url(forResource: "swarm-overview", withExtension: "json", subdirectory: "ProtocolReplay")
+                ?? bundle.url(forResource: "swarm-overview", withExtension: "json")
+        )
+        let overview = try JSONDecoder().decode(SwarmOverview.self, from: Data(contentsOf: url))
+        XCTAssertEqual(overview.threadID, "root")
+        XCTAssertEqual(overview.plan?.goal.title, "Verify changes")
+        XCTAssertEqual(overview.plan?.groups?.first?.tasks.first?.member, "review")
+        XCTAssertEqual(overview.members.map(\.state), [.working, .waiting])
+        XCTAssertEqual(overview.members.last?.model, "neon")
+        XCTAssertEqual(overview.members.last?.lastReadSeq, 0)
+        XCTAssertEqual(overview.messages.first?.mentions, ["review"])
+        XCTAssertEqual(overview.messages.first?.screenshots, ["runs/result.png"])
+        XCTAssertEqual(overview.headSeq, overview.messages.last?.seq)
+    }
+
     func testDelayedAppendKeepsTheProjectedSnapshotAndItsCursor() throws {
         let trace = try loadTrace("streaming")
         let prefix = try XCTUnwrap(trace.live.first)

@@ -19,6 +19,13 @@ private func liveAssistantFindID(_ turn: LiveTurn) -> String {
     "live-turn:assistant:\(turn.sendID.uuidString)"
 }
 
+private struct ThreadSwarmKey: Hashable {
+    let sessionID: String
+    let repository: ObjectIdentifier?
+    let enabled: Bool
+    let revision: Int
+}
+
 private struct PluginViewsKey: Hashable {
     var sessionID: String
     var running: Bool
@@ -36,6 +43,7 @@ struct ChatView: View {
 
     var sessionID: String
 
+    @State private var swarmSnapshot: (repository: ObjectIdentifier, thread: String, overview: SwarmOverview)?
     @State private var loading = true
     @State private var visibleHistoryCount = 0
     @State private var findOpen = false
@@ -114,6 +122,31 @@ struct ChatView: View {
         session?.isACP == true
     }
 
+    private var swarmOverview: SwarmOverview? {
+        guard connection.supportsSwarm, let repository = connection.repository,
+              let swarmSnapshot, swarmSnapshot.repository == ObjectIdentifier(repository),
+              swarmSnapshot.thread == sessionID else { return nil }
+        return swarmSnapshot.overview
+    }
+
+    private func loadSwarmOverview() async {
+        guard connection.supportsSwarm, let repository = connection.repository,
+              let api = repository.swarmAPI else {
+            swarmSnapshot = nil
+            return
+        }
+        do {
+            let overview = try await api.overview(sessionID: sessionID)
+            try Task.checkCancellation()
+            guard connection.repository === repository else { return }
+            swarmSnapshot = overview.map { (ObjectIdentifier(repository), sessionID, $0) }
+        } catch APIError.http(401, _), APIError.http(403, _) {
+            if !Task.isCancelled { swarmSnapshot = nil }
+        } catch {
+            // A temporary refresh failure preserves the visible board.
+        }
+    }
+
     var body: some View {
         ThreadScaffold {
             bodyContent
@@ -136,6 +169,7 @@ struct ChatView: View {
                     onNewChat: { navigation.showNewChat() },
                     onFind: toggleFind,
                     onShowOverview: { contentDestination = .overview },
+                    onShowSwarm: swarmOverview == nil ? nil : { contentDestination = .swarm },
                     onShowFiles: { contentDestination = .files },
                     onShowPreview: { contentDestination = .preview(nil) },
                     onShowTokenUsage: { showTokenUsage = true },
@@ -161,6 +195,7 @@ struct ChatView: View {
             archivedActionError = nil
             restoringArchived = false
             contentDestination = nil
+            swarmSnapshot = nil
             transcriptNearBottom = true
             transcriptScrollPosition = ScrollPosition(idType: String.self)
             transcriptScrollPolicy.reset()
@@ -171,11 +206,18 @@ struct ChatView: View {
             ThreadContentSheet(
                 sessionID: sessionID,
                 destination: destination,
+                swarmOverview: swarmOverview,
                 agentState: pluginViewAgentState,
                 onSendPrompt: { text, attachments in sendComposerMessage(text, false, attachments) }
             )
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
+        }
+        .task(id: ThreadSwarmKey(
+            sessionID: sessionID, repository: connection.repository.map(ObjectIdentifier.init), enabled: connection.supportsSwarm,
+            revision: streams.swarmRevisions[sessionID, default: 0]
+        )) {
+            await loadSwarmOverview()
         }
         // A view shown during a turn is in the thread's menu once the turn ends.
         .task(id: PluginViewsKey(sessionID: sessionID, running: runPolicy.running)) {

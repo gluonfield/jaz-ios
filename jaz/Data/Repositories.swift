@@ -2,6 +2,7 @@ import Foundation
 
 protocol SessionRepository: AnyObject {
     var baseURL: String { get }
+    var swarmAPI: SwarmAPI? { get }
 
     func health() async throws -> HealthResponse
     func authCheck() async throws -> AuthCheckResponse
@@ -97,6 +98,7 @@ enum SessionMessagesDeltaResult: Sendable {
 }
 
 extension SessionRepository {
+    var swarmAPI: SwarmAPI? { nil }
     func sessionMessagesConditional(
         id: String,
         ifNoneMatch: String?
@@ -142,6 +144,7 @@ extension SessionRepository {
 
 final class RemoteSessionRepository: SessionRepository {
     let client: APIClient
+    var swarmAPI: SwarmAPI? { SwarmAPI(client: client) }
 
     var baseURL: String { client.baseURL }
 

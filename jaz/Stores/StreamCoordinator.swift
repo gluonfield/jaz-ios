@@ -54,6 +54,7 @@ final class StreamCoordinator {
     private(set) var liveEvents: [String: [SessionEvent]] = [:]
     private(set) var liveEventActivity: [String: ParsedTimestamp] = [:]
     private(set) var liveTurnRevisions: [String: Int] = [:]
+    private(set) var swarmRevisions: [String: Int] = [:]
     private(set) var liveEventRevisions: [String: Int] = [:]
     private(set) var cancellingSessionIDs: Set<String> = []
 
@@ -170,6 +171,7 @@ final class StreamCoordinator {
                     // A failed read or an incomplete stream retries from the last applied event.
                 }
                 guard !Task.isCancelled, self?.connection.repository === repository else { break }
+                self?.swarmRevisions[sessionID, default: 0] += 1
                 if !checkpointed { await self?.reconcileSession(sessionID) }
 
                 do {
@@ -498,6 +500,7 @@ final class StreamCoordinator {
             subscription.task.cancel()
         }
         eventSubscriptions = [:]
+        swarmRevisions = [:]
     }
 
     /// Whether `turn` is the newest send of its thread, whose reply the
@@ -619,6 +622,10 @@ final class StreamCoordinator {
     }
 
     private func handleSessionEvent(_ event: SessionEvent, sessionID: String) async {
+        if event.type == "swarm_updated" {
+            swarmRevisions[sessionID, default: 0] += 1
+            return
+        }
         if event.type == "message_reactions_updated" {
             sessionStore.messageReactions.apply(event, threadID: sessionID)
             return

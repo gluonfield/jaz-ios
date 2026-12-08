@@ -38,6 +38,7 @@ struct ThreadToolbar: ToolbarContent {
     var onNewChat: () -> Void
     var onFind: () -> Void = {}
     var onShowOverview: () -> Void = {}
+    var onShowSwarm: (() -> Void)?
     var onShowFiles: () -> Void = {}
     var onShowPreview: () -> Void = {}
     var onShowTokenUsage: () -> Void = {}
@@ -84,6 +85,12 @@ struct ThreadToolbar: ToolbarContent {
 
                 Button(action: onShowOverview) {
                     Label("Overview", systemImage: "info.circle")
+                }
+
+                if let onShowSwarm {
+                    Button(action: onShowSwarm) {
+                        Label("Swarm overview", systemImage: "point.3.connected.trianglepath.dotted")
+                    }
                 }
 
                 Button(action: onShowTokenUsage) {
