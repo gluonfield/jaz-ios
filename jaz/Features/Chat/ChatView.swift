@@ -140,8 +140,6 @@ struct ChatView: View {
             try Task.checkCancellation()
             guard connection.repository === repository else { return }
             swarmSnapshot = overview.map { (ObjectIdentifier(repository), sessionID, $0) }
-        } catch APIError.http(401, _), APIError.http(403, _) {
-            if !Task.isCancelled { swarmSnapshot = nil }
         } catch {
             // A temporary refresh failure preserves the visible board.
         }
@@ -207,6 +205,7 @@ struct ChatView: View {
                 sessionID: sessionID,
                 destination: destination,
                 swarmOverview: swarmOverview,
+                onSwarmUnavailable: { swarmSnapshot = nil },
                 agentState: pluginViewAgentState,
                 onSendPrompt: { text, attachments in sendComposerMessage(text, false, attachments) }
             )

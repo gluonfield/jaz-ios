@@ -12,13 +12,15 @@ struct SwarmAPI {
         }
         do {
             return try await client.get(components.string ?? path)
-        } catch APIError.http(404, _) {
+        } catch APIError.http(401, _), APIError.http(403, _), APIError.http(404, _) {
             return nil
         }
     }
 
     func screenshot(sessionID: String, sequence: Int, index: Int) async throws -> Data {
-        try await client.getData("\(path(sessionID))/screenshots/\(sequence)/\(index)", accept: "image/*")
+        let data = try await client.getData("\(path(sessionID))/screenshots/\(sequence)/\(index)", accept: "image/*")
+        guard data.count <= 20 << 20 else { throw APIError.invalidResponse }
+        return data
     }
 
     private func path(_ sessionID: String) -> String {

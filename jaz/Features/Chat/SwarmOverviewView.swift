@@ -4,99 +4,120 @@ struct SwarmOverviewView: View {
     @Environment(ConnectionStore.self) private var connection
     let sessionID: String
     let overview: SwarmOverview?
-    @State private var history: [SwarmMessage] = []
-    @State private var loadingOlder = false
+    let onUnavailable: () -> Void
+
+    private struct Scope: Hashable {
+        let repository: ObjectIdentifier
+        let sessionID: String
+    }
+
+    var body: some View {
+        if let overview, let repository = connection.repository, let api = repository.swarmAPI {
+            SwarmBoardView(sessionID: sessionID, overview: overview, api: api, onUnavailable: onUnavailable)
+                .id(Scope(repository: ObjectIdentifier(repository), sessionID: sessionID))
+        } else {
+            ContentUnavailableView("Swarm unavailable", systemImage: "point.3.connected.trianglepath.dotted")
+                .navigationTitle("Swarm overview")
+        }
+    }
+}
+
+private struct SwarmBoardView: View {
+    let sessionID: String
+    let overview: SwarmOverview
+    let api: SwarmAPI
+    let onUnavailable: () -> Void
+    @State private var history: [Int: SwarmMessage] = [:]
+    @State private var olderRequest: Int?
     @State private var loadFailed = false
 
     private var messages: [SwarmMessage] {
-        let merged = Dictionary((history + (overview?.messages ?? [])).map { ($0.seq, $0) }, uniquingKeysWith: { _, latest in latest })
+        var merged = history
+        for message in overview.messages {
+            merged[message.seq] = message
+        }
         return merged.values.sorted { $0.seq > $1.seq }
     }
 
     var body: some View {
-        Group {
-            if let overview {
-                let feed = messages
-                List {
-                    if let plan = overview.plan {
-                        Section("Goal") {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Label(plan.goal.title, systemImage: plan.done == true ? "checkmark.circle.fill" : "target")
-                                    .font(.headline)
-                                if let detail = plan.goal.line, !detail.isEmpty {
-                                    Text(detail).foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                        ForEach(Array((plan.groups ?? []).enumerated()), id: \.offset) { _, group in
-                            Section(group.title) {
-                                ForEach(Array(group.tasks.enumerated()), id: \.offset) { _, task in
-                                    HStack(alignment: .top) {
-                                        Image(systemName: task.done == true ? "checkmark.circle.fill" : "circle")
-                                            .accessibilityLabel(task.done == true ? "Complete" : "Open")
-                                        VStack(alignment: .leading, spacing: 4) {
-                                            Text(task.title)
-                                            if let member = task.member {
-                                                Text("@\(member)").font(.caption).foregroundStyle(.secondary)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
+        let feed = messages
+        List {
+            if let plan = overview.plan {
+                Section("Goal") {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Label(plan.goal.title, systemImage: plan.done == true ? "checkmark.circle.fill" : "target")
+                            .font(.headline)
+                        if let detail = plan.goal.line, !detail.isEmpty {
+                            Text(detail).foregroundStyle(.secondary)
                         }
                     }
-
-                    Section("Members") {
-                        ForEach(overview.members, id: \.threadID) { member in
-                            memberRow(member)
-                        }
-                    }
-
-                    Section("Board") {
-                        if feed.isEmpty {
-                            Text("No posts yet").foregroundStyle(.secondary)
-                        }
-                        ForEach(feed, id: \.seq) { message in
-                            VStack(alignment: .leading, spacing: 6) {
-                                stamp(message)
-                                Text(message.text).textSelection(.enabled)
-                            }
-                        }
-                        if let before = beforeGap(in: feed) {
-                            Button(loadFailed ? "Retry loading older posts" : "Load older posts") {
-                                Task { await loadOlder(before: before) }
-                            }
-                            .disabled(loadingOlder)
-                        }
-                    }
-
-                    let captures = feed.filter { $0.screenshots?.isEmpty == false }
-                    if !captures.isEmpty {
-                        Section("Screenshots") {
-                            ForEach(captures, id: \.seq) { message in
-                                VStack(alignment: .leading, spacing: 8) {
-                                    stamp(message)
-                                    ForEach(Array((message.screenshots ?? []).enumerated()), id: \.offset) { index, path in
-                                        SwarmScreenshotView(
-                                            sessionID: sessionID, sequence: message.seq, index: index, path: path
-                                        )
+                }
+                ForEach(Array((plan.groups ?? []).enumerated()), id: \.offset) { _, group in
+                    Section(group.title) {
+                        ForEach(Array(group.tasks.enumerated()), id: \.offset) { _, task in
+                            HStack(alignment: .top) {
+                                Image(systemName: task.done == true ? "checkmark.circle.fill" : "circle")
+                                    .accessibilityLabel(task.done == true ? "Complete" : "Open")
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(task.title)
+                                    if let member = task.member {
+                                        Text("@\(member)").font(.caption).foregroundStyle(.secondary)
                                     }
                                 }
                             }
                         }
                     }
                 }
-                .navigationTitle(overview.title.isEmpty ? "Swarm overview" : overview.title)
-                .onChange(of: overview.messages) { previous, _ in
-                    history = Array(Dictionary((history + previous).map { ($0.seq, $0) }, uniquingKeysWith: { _, recent in recent }).values)
+            }
+
+            Section("Members") {
+                ForEach(overview.members, id: \.threadID) { member in
+                    memberRow(member)
                 }
-            } else {
-                ContentUnavailableView("Swarm unavailable", systemImage: "point.3.connected.trianglepath.dotted")
-                    .navigationTitle("Swarm overview")
+            }
+
+            Section("Board") {
+                if feed.isEmpty {
+                    Text("No posts yet").foregroundStyle(.secondary)
+                }
+                ForEach(feed, id: \.seq) { message in
+                    VStack(alignment: .leading, spacing: 6) {
+                        stamp(message)
+                        Text(message.text).textSelection(.enabled)
+                    }
+                }
+                if let before = beforeGap(in: feed) {
+                    Button(loadFailed ? "Retry loading older posts" : "Load older posts") {
+                        olderRequest = before
+                    }
+                    .disabled(olderRequest != nil)
+                }
+            }
+
+            let captures = feed.filter { $0.screenshots?.isEmpty == false }
+            if !captures.isEmpty {
+                Section("Screenshots") {
+                    ForEach(captures, id: \.seq) { message in
+                        VStack(alignment: .leading, spacing: 8) {
+                            stamp(message)
+                            ForEach(Array((message.screenshots ?? []).enumerated()), id: \.offset) { index, path in
+                                SwarmScreenshotView(
+                                    api: api, sessionID: sessionID, sequence: message.seq, index: index, path: path
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
-        .onChange(of: overview == nil) { _, unavailable in
-            if unavailable { history = [] }
+        .navigationTitle(overview.title.isEmpty ? "Swarm overview" : overview.title)
+        .onChange(of: overview.messages) { previous, _ in
+            for message in previous {
+                history[message.seq] = message
+            }
+        }
+        .task(id: olderRequest) {
+            if let olderRequest { await loadOlder(before: olderRequest) }
         }
     }
 
@@ -142,22 +163,26 @@ struct SwarmOverviewView: View {
     }
 
     private func loadOlder(before: Int) async {
-        guard !loadingOlder, let api = connection.repository?.swarmAPI else { return }
-        loadingOlder = true
         loadFailed = false
-        defer { loadingOlder = false }
+        defer { olderRequest = nil }
         do {
-            if let page = try await api.overview(sessionID: sessionID, before: before) {
-                history.append(contentsOf: page.messages)
+            let page = try await api.overview(sessionID: sessionID, before: before)
+            try Task.checkCancellation()
+            guard let page else {
+                onUnavailable()
+                return
+            }
+            for message in page.messages {
+                history[message.seq] = message
             }
         } catch {
-            loadFailed = true
+            if !Task.isCancelled { loadFailed = true }
         }
     }
 }
 
 private struct SwarmScreenshotView: View {
-    @Environment(ConnectionStore.self) private var connection
+    let api: SwarmAPI
     let sessionID: String
     let sequence: Int
     let index: Int
@@ -185,12 +210,16 @@ private struct SwarmScreenshotView: View {
             }
         }
         .task {
-            guard image == nil, !failed, let api = connection.repository?.swarmAPI else { return }
+            guard image == nil, !failed else { return }
             do {
                 let data = try await api.screenshot(sessionID: sessionID, sequence: sequence, index: index)
                 try Task.checkCancellation()
-                image = UIImage(data: data)
-                failed = image == nil
+                let preview = await Task.detached(priority: .utility) {
+                    TranscriptImageStore.downsample(data, maxPixelSize: TranscriptImageTier.thumbnail.rawValue)
+                }.value
+                try Task.checkCancellation()
+                image = preview
+                failed = preview == nil
             } catch {
                 if !Task.isCancelled { failed = true }
             }

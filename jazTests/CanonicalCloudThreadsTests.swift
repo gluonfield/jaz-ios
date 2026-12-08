@@ -303,6 +303,18 @@ final class CanonicalCloudThreadsTests: XCTestCase {
         XCTAssertEqual(overview?.title, "Review")
     }
 
+    func testSwarmPaginationTreatsRevokedAccessAsUnavailable() async throws {
+        let connection = try await connect(#"{"swarm":true}"#) { request in
+            XCTAssertEqual(request.url?.path, "/v1/threads/thread/swarm")
+            XCTAssertEqual(request.url?.query, "before_seq=24")
+            XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.hasPrefix("Bearer ") == true)
+            return Self.json(#"{"error":"forbidden"}"#, status: 403)
+        }
+        let api = try XCTUnwrap(connection.repository?.swarmAPI)
+        let overview = try await api.overview(sessionID: "thread", before: 24)
+        XCTAssertNil(overview)
+    }
+
     func testColdRecoveryAndQueueRefreshRetryUseTheLastAppliedCheckpoint() async throws {
         var historyReads = 0
         var checkpoints: [String?] = []
