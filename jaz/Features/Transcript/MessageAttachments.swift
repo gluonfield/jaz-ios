@@ -98,8 +98,14 @@ struct UserMessageView: View, Equatable {
                     )
                 }
                 if text.contains(where: { !$0.isWhitespace }) {
-                    TranscriptTextPieces(text: text, alignment: .trailing, findHighlight: findHighlight) { piece, highlight in
-                        SelectableText(text: MentionText.attributed(piece, fontSize: 16, findHighlight: highlight))
+                    Group {
+                        if text.utf8.count > TranscriptTextBudget.inlineBytes {
+                            LongMessagePreview(excerpt: MessageReply.excerpt(text)) {
+                                MessageSelectionSheet(text: text)
+                            }
+                        } else {
+                            SelectableText(text: MentionText.attributed(text, fontSize: 16, findHighlight: findHighlight))
+                        }
                     }
                     .messageBubble(look)
                     .environment(\.messageText, text)

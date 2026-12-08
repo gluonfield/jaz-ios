@@ -94,6 +94,8 @@ final class TextRevealFade {
     private var link: CADisplayLink?
     private weak var view: UITextView?
 
+    var isActive: Bool { !pieces.isEmpty }
+
     func reveal(_ range: NSRange, as reveal: StreamReveal, in view: UITextView, now: CFTimeInterval = CACurrentMediaTime()) {
         self.view = view
         guard range.length <= Self.revealUTF16Limit else { return }

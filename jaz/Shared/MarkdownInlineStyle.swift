@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 enum MarkdownInlineStyle {
-    private static let linkDetector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+    private nonisolated static let linkDetector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
     /// How a link looks wherever it is drawn. The underline, not the colour,
     /// marks it, as on desktop, since the primary colour is the ink colour; a
     /// softer ink keeps the line below the label. UIKit's copy of the line is
@@ -23,9 +23,23 @@ enum MarkdownInlineStyle {
         foreground: Color = JazTheme.ink,
         baseURL: URL? = nil
     ) -> AttributedString {
+        styled(syntax(source, baseURL: baseURL), fontSize: fontSize, weight: weight, foreground: foreground)
+    }
+
+    static func styled(
+        _ syntax: AttributedString,
+        fontSize: CGFloat,
+        weight: Font.Weight,
+        foreground: Color
+    ) -> AttributedString {
+        var attributed = syntax
+        apply(to: &attributed, fontSize: fontSize, weight: weight, foreground: foreground)
+        return attributed
+    }
+
+    nonisolated static func syntax(_ source: String, baseURL: URL?) -> AttributedString {
         var attributed = parse(source, baseURL: baseURL)
         linkifyWebURLs(in: &attributed)
-        apply(to: &attributed, fontSize: fontSize, weight: weight, foreground: foreground)
         if baseURL != nil {
             let links = attributed.runs.compactMap { run in run.link.map { (run.range, $0) } }
             for (range, url) in links where url.relativeString.hasPrefix("#") {
@@ -35,7 +49,7 @@ enum MarkdownInlineStyle {
         return attributed
     }
 
-    private static func parse(_ source: String, baseURL: URL?) -> AttributedString {
+    private nonisolated static func parse(_ source: String, baseURL: URL?) -> AttributedString {
         let options = AttributedString.MarkdownParsingOptions(
             interpretedSyntax: .inlineOnlyPreservingWhitespace,
             appliesSourcePositionAttributes: true
@@ -43,8 +57,10 @@ enum MarkdownInlineStyle {
         guard let parsed = try? AttributedString(markdown: source, options: options, baseURL: baseURL) else {
             return AttributedString(source)
         }
+        guard parsed.runs.contains(where: { $0.link != nil }) else { return parsed }
         var result = AttributedString()
         for run in parsed.runs {
+            guard !Task.isCancelled else { return AttributedString() }
             var fragment = AttributedString(parsed[run.range])
             // Foundation removes formatting inside link labels. Its source range
             // lets the same parser recover that label without reparsing link syntax.
@@ -71,7 +87,7 @@ enum MarkdownInlineStyle {
         return result
     }
 
-    private static func linkLabelSource(in source: String, range: Range<String.Index>) -> String {
+    private nonisolated static func linkLabelSource(in source: String, range: Range<String.Index>) -> String {
         // Source positions omit the delimiters of code spans at a label's edges.
         // Include the complete backtick run so the canonical parser sees the span.
         var lower = range.lowerBound
@@ -85,8 +101,9 @@ enum MarkdownInlineStyle {
         return String(source[lower..<upper])
     }
 
-    private static func linkifyWebURLs(in attributed: inout AttributedString) {
+    private nonisolated static func linkifyWebURLs(in attributed: inout AttributedString) {
         let text = String(attributed.characters)
+        guard text.contains("://") || text.range(of: "www.", options: .caseInsensitive) != nil else { return }
         let matches = linkDetector?.matches(in: text, range: NSRange(text.startIndex..., in: text)) ?? []
         for match in matches {
             guard let url = match.url, FaviconSource.host(for: url) != nil,

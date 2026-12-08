@@ -246,6 +246,7 @@ nonisolated enum MarkdownBlockParser {
             return cached.blocks
         }
         let blocks = parse(text)
+        guard !Task.isCancelled else { return blocks }
         cache.setObject(
             MarkdownBlockCacheEntry(blocks: blocks),
             forKey: key,
@@ -450,7 +451,7 @@ nonisolated enum MarkdownBlockParser {
         var cursor = 0
         var fences = MarkdownFenceTracker()
 
-        while cursor < lines.count {
+        while cursor < lines.count, !Task.isCancelled {
             let line = lines[cursor]
             if case .outside = fences.advance(line: line), let start = footnoteDefinitionStart(line) {
                 let normalized = normalizedFootnoteLabel(start.label)
@@ -460,7 +461,7 @@ nonisolated enum MarkdownBlockParser {
                 }
                 cursor += 1
 
-                while cursor < lines.count {
+                while cursor < lines.count, !Task.isCancelled {
                     let continuation = lines[cursor]
                     if continuation.trimmed.isEmpty {
                         var next = cursor + 1
@@ -490,6 +491,7 @@ nonisolated enum MarkdownBlockParser {
             cursor += 1
         }
 
+        guard !Task.isCancelled else { return ([], [], [:]) }
         let knownLabels = Set(rawDefinitions.map { normalizedFootnoteLabel($0.label) })
         let referenceOrder = orderedFootnoteLabels(in: contentLines, knownLabels: knownLabels)
         var referenceNumbers: [String: Int] = [:]
@@ -542,6 +544,7 @@ nonisolated enum MarkdownBlockParser {
         var fences = MarkdownFenceTracker()
 
         for line in lines {
+            guard !Task.isCancelled else { return [] }
             guard case .outside = fences.advance(line: line) else { continue }
             for label in footnoteReferenceLabels(in: line) where knownLabels.contains(label) {
                 labels.append(label)
@@ -705,7 +708,7 @@ nonisolated enum MarkdownBlockParser {
         guard isQuoteLine(lines[index]) else { return nil }
         var out: [String] = []
         var cursor = index
-        while cursor < lines.count, isQuoteLine(lines[cursor]) {
+        while cursor < lines.count, !Task.isCancelled, isQuoteLine(lines[cursor]) {
             var line = lines[cursor].trimmingCharacters(in: .whitespaces)
             if line.hasPrefix(">") {
                 line.removeFirst()
@@ -743,7 +746,7 @@ nonisolated enum MarkdownBlockParser {
         var items: [MarkdownListItem] = []
         var orderedStart: Int?
 
-        while cursor < lines.count {
+        while cursor < lines.count, !Task.isCancelled {
             let line = lines[cursor]
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if trimmed.isEmpty { break }
@@ -848,7 +851,7 @@ nonisolated enum MarkdownBlockParser {
         guard !header.isEmpty else { return nil }
         var rows: [[String]] = []
         var cursor = index + 2
-        while cursor < lines.count {
+        while cursor < lines.count, !Task.isCancelled {
             let line = lines[cursor]
             guard line.contains("|"), !line.trimmed.isEmpty else { break }
             let cells = tableCells(line)

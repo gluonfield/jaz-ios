@@ -111,12 +111,12 @@ private struct MarkdownInlineHighlightCursor {
     }
 }
 
-struct InlineMathSegment: Hashable {
+nonisolated struct InlineMathSegment: Hashable {
     var text: String
     var isMath: Bool
 }
 
-enum InlineMathSegmenter {
+nonisolated enum InlineMathSegmenter {
     static func parse(_ source: String) -> [InlineMathSegment] {
         guard source.contains("\\(") else {
             return source.isEmpty ? [] : [InlineMathSegment(text: source, isMath: false)]
@@ -142,15 +142,14 @@ enum InlineMathSegmenter {
             if !inInlineCode,
                source[cursor...].hasPrefix("\\(") {
                 let expressionStart = source.index(cursor, offsetBy: 2)
-                if let closeRange = source.range(of: "\\)", range: expressionStart..<source.endIndex) {
-                    let expression = String(source[expressionStart..<closeRange.lowerBound]).trimmed
-                    if !expression.isEmpty {
-                        appendPlain(upTo: cursor)
-                        segments.append(InlineMathSegment(text: expression, isMath: true))
-                        cursor = closeRange.upperBound
-                        plainStart = cursor
-                        continue
-                    }
+                guard let closeRange = source.range(of: "\\)", range: expressionStart..<source.endIndex) else { break }
+                let expression = String(source[expressionStart..<closeRange.lowerBound]).trimmed
+                if !expression.isEmpty {
+                    appendPlain(upTo: cursor)
+                    segments.append(InlineMathSegment(text: expression, isMath: true))
+                    cursor = closeRange.upperBound
+                    plainStart = cursor
+                    continue
                 }
             }
 

@@ -1,17 +1,17 @@
 import SwiftUI
 import UIKit
 
-struct Mention: Hashable, Sendable {
+nonisolated struct Mention: Hashable, Sendable {
     var sigil: Character
     var name: String
     var target: String
 
-    var botID: String? {
+    @MainActor var botID: String? {
         BotDirectory.botID(fromTarget: target)
     }
 }
 
-struct MentionSegment: Hashable, Sendable {
+nonisolated struct MentionSegment: Hashable, Sendable {
     var text: String
     var mention: Mention?
 }
@@ -118,12 +118,12 @@ enum MentionCodec {
         decode(text).map(\.text).joined()
     }
 
-    static func encode(sigil: Character, name: String, target: String) -> String {
+    nonisolated static func encode(sigil: Character, name: String, target: String) -> String {
         let destination = target.contains(where: \.isWhitespace) ? "<\(target)>" : target
         return "[\(sigil)\(name)](\(destination))"
     }
 
-    static func decode(_ text: String) -> [MentionSegment] {
+    nonisolated static func decode(_ text: String) -> [MentionSegment] {
         var segments: [MentionSegment] = []
         var plainStart = text.startIndex
         var cursor = text.startIndex
@@ -287,20 +287,21 @@ enum MentionCodec {
         return segments
     }
 
-    private static func parseMention(in text: String, at start: String.Index) -> (mention: Mention, end: String.Index)? {
+    private nonisolated static func parseMention(in text: String, at start: String.Index) -> (mention: Mention, end: String.Index)? {
         guard text[start] == "[" else { return nil }
         let sigilIndex = text.index(after: start)
         guard sigilIndex < text.endIndex else { return nil }
         let sigil = text[sigilIndex]
         guard sigil == "$" || sigil == "@" else { return nil }
-        guard let labelEndRange = text.range(of: "](", range: sigilIndex..<text.endIndex) else { return nil }
-
         let nameStart = text.index(after: sigilIndex)
-        let name = String(text[nameStart..<labelEndRange.lowerBound])
-        guard !name.isEmpty, !name.contains("\n"), !name.contains("[") else { return nil }
-
-        let targetStart = labelEndRange.upperBound
-        guard let targetEnd = text[targetStart..<text.endIndex].firstIndex(of: ")") else { return nil }
+        guard let labelEnd = text[nameStart...].firstIndex(where: { $0 == "]" || $0 == "[" || $0.isNewline }),
+              labelEnd > nameStart, text[labelEnd] == "]" else { return nil }
+        let opening = text.index(after: labelEnd)
+        guard opening < text.endIndex, text[opening] == "(" else { return nil }
+        let name = String(text[nameStart..<labelEnd])
+        let targetStart = text.index(after: opening)
+        guard let targetEnd = text[targetStart...].firstIndex(where: { $0 == ")" || $0.isNewline }),
+              text[targetEnd] == ")" else { return nil }
         var target = String(text[targetStart..<targetEnd])
         if target.hasPrefix("<"), target.hasSuffix(">") {
             target.removeFirst()

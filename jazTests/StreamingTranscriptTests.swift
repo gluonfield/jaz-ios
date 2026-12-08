@@ -33,6 +33,7 @@ final class StreamingTranscriptTests: XCTestCase {
     }
 
     override func tearDown() async throws {
+        AccessibilityAutomation.restore()
         EventStreamURLProtocol.close()
         streams?.clear()
         window?.isHidden = true
@@ -76,13 +77,17 @@ final class StreamingTranscriptTests: XCTestCase {
             CGPoint(x: 0, y: transcript.bottomOffset - 420),
             animated: false
         )
-        let reachedHistory = await settles {
-            window.descendants(of: UIScrollView.self).contains { $0 !== transcript && $0.contentSize.height > 10_000 }
+        XCTAssertFalse(transcript.descendants(of: UIScrollView.self).contains {
+            $0.isScrollEnabled && $0.contentSize.height > $0.bounds.height + 1
+        }, "An inline message should leave vertical scrolling to the transcript")
+        let activated = await window.activate("Read full message")
+        XCTAssertTrue(activated, transcript.geometryDescription)
+        func readerScroll() -> UIScrollView? {
+            window.descendants(of: UIScrollView.self).first { $0 !== transcript && $0.contentSize.height > 10_000 }
         }
-        XCTAssertTrue(reachedHistory, transcript.geometryDescription)
-        let report = try XCTUnwrap(window.descendants(of: UIScrollView.self).last {
-            $0 !== transcript && $0.contentSize.height > 10_000
-        })
+        let reachedReader = await settles { readerScroll() != nil }
+        XCTAssertTrue(reachedReader)
+        let report = try XCTUnwrap(readerScroll())
         let reachedReportEnd = await settles {
             if !report.isAtBottom {
                 report.setContentOffset(CGPoint(x: 0, y: report.bottomOffset), animated: false)
@@ -92,7 +97,29 @@ final class StreamingTranscriptTests: XCTestCase {
         XCTAssertTrue(reachedReportEnd, report.geometryDescription)
         XCTAssertLessThan(window.descendants(of: TranscriptTextView.self).count, 150)
 
+        let selectsText = await window.activate("Select Text")
+        XCTAssertTrue(selectsText)
+        let hasFullSource = await settles {
+            window.descendants(of: UITextView.self).contains { view in
+                view.accessibilityIdentifier == "message-selection-text" &&
+                    view.isSelectable &&
+                    view.text.contains("End of archived report 180") &&
+                    view.text.contains("**Archived measurement**")
+            }
+        }
+        XCTAssertTrue(hasFullSource)
+        let closedSelection = await window.activate("Done")
+        XCTAssertTrue(closedSelection)
+        let selectionDismissed = await settles {
+            !window.descendants(of: UITextView.self).contains { $0.accessibilityIdentifier == "message-selection-text" }
+        }
+        XCTAssertTrue(selectionDismissed)
+        let closedReader = await window.activate("Done")
+        XCTAssertTrue(closedReader)
+        let readerDismissed = await settles { readerScroll() == nil }
+        XCTAssertTrue(readerDismissed)
         transcript.setContentOffset(CGPoint(x: 0, y: transcript.bottomOffset), animated: false)
+
         let began = ContinuousClock.now
         let paragraph = "**New result**. " + String(repeating: "Measurements arrived without a pause. ", count: 90) + "\n\n"
         for index in 0..<16 {

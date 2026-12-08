@@ -74,13 +74,13 @@ enum DocumentFileResolver {
         ["md", "markdown", "mdown", "mkd"].contains((path as NSString).pathExtension.lowercased())
     }
 
-    static func isPDF(_ path: String) -> Bool {
+    nonisolated static func isPDF(_ path: String) -> Bool {
         (path as NSString).pathExtension.lowercased() == "pdf"
     }
 
-    static let spreadsheetExtensions = ["csv", "tsv", "xlsx", "xls", "xlsm", "xlsb", "ods"]
+    nonisolated static let spreadsheetExtensions = ["csv", "tsv", "xlsx", "xls", "xlsm", "xlsb", "ods"]
 
-    static func isSpreadsheet(_ path: String) -> Bool {
+    nonisolated static func isSpreadsheet(_ path: String) -> Bool {
         spreadsheetExtensions.contains((path as NSString).pathExtension.lowercased())
     }
 

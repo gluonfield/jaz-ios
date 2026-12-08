@@ -24,7 +24,7 @@ struct FileReference: Hashable, Sendable {
     }
 }
 
-enum FileReferenceParser {
+nonisolated enum FileReferenceParser {
     private static let localURLScheme = "jaz-file-reference"
     private static let rawReferencePattern =
         #"(?:file:\/\/\/|\/)(?:[^\s<>(){}]+\/)+[^\s<>(){}]+\.(?:(?i:pdf|"#
@@ -79,7 +79,7 @@ enum FileReferenceParser {
             plain = ""
         }
 
-        while cursor < source.endIndex {
+        while cursor < source.endIndex, !Task.isCancelled {
             if !inInlineCode, let linkEnd = markdownLinkEnd(in: source, at: cursor) {
                 flushPlain()
                 output += String(source[cursor..<linkEnd])
@@ -196,7 +196,8 @@ enum FileReferenceParser {
     }
 
     private static func linkifyPlainSegment(_ value: String) -> String {
-        guard let regex = try? NSRegularExpression(pattern: rawReferencePattern) else { return value }
+        guard value.contains("/"), !Task.isCancelled,
+              let regex = try? NSRegularExpression(pattern: rawReferencePattern) else { return value }
         let nsRange = NSRange(value.startIndex..<value.endIndex, in: value)
         var output = ""
         var lastIndex = value.startIndex
@@ -241,7 +242,7 @@ enum FileReferenceParser {
     private static func closingBracket(in source: String, from start: String.Index) -> String.Index? {
         var cursor = start
         var escaped = false
-        while cursor < source.endIndex {
+        while cursor < source.endIndex, !Task.isCancelled {
             let character = source[cursor]
             defer { cursor = source.index(after: cursor) }
 
@@ -253,7 +254,7 @@ enum FileReferenceParser {
                 escaped = true
                 continue
             }
-            if character == "\n" { return nil }
+            if character.isNewline || character == "[" { return nil }
             if character == "]" { return cursor }
         }
         return nil
@@ -265,7 +266,7 @@ enum FileReferenceParser {
         var angleDestination = false
         var nestedParentheses = 0
 
-        while cursor < source.endIndex {
+        while cursor < source.endIndex, !Task.isCancelled {
             let character = source[cursor]
             defer { cursor = source.index(after: cursor) }
 

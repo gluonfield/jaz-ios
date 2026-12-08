@@ -46,7 +46,7 @@ struct FaviconView: View {
 }
 
 enum FaviconSource {
-    static func host(for url: URL) -> String? {
+    nonisolated static func host(for url: URL) -> String? {
         guard ["https", "http"].contains(url.scheme?.lowercased() ?? ""),
               let host = url.host?.lowercased(), !host.isEmpty else {
             return nil

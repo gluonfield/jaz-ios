@@ -1,59 +1,73 @@
-import Foundation
+import SwiftUI
 
-/// A render unit bounds the work done by inline Markdown, TextKit and syntax
-/// highlighting in one layout pass. Keep source intact for Copy Message.
 nonisolated enum TranscriptTextBudget {
     static let inlineBytes = 4_096
-    static let backgroundParseBytes = 16_384
+    static let documentBytes = 16_384
 
     static func pieces(_ source: String) -> [String] {
-        guard source.utf8.count > inlineBytes else { return [source] }
-        var pieces: [String] = []
-        var start = source.startIndex
-        while start < source.endIndex {
+        if source.isEmpty { return [source] }
+        return ranges(in: source).map { String(source[$0]) }
+    }
+
+    static func ranges<C: Collection>(in characters: C) -> [Range<C.Index>] where C.Element == Character {
+        var ranges: [Range<C.Index>] = []
+        var start = characters.startIndex
+        while start != characters.endIndex {
             guard !Task.isCancelled else { return [] }
             var end = start
-            var lineBreak: String.Index?
-            var wordBreak: String.Index?
-            var remaining = inlineBytes
-            while end < source.endIndex, remaining > 0 {
-                let character = source[end]
-                remaining -= character.utf8.count
-                end = source.index(after: end)
-                if character.isNewline { lineBreak = end }
-                if character.isWhitespace { wordBreak = end }
-            }
-            if end < source.endIndex {
-                let halfway = inlineBytes / 2
-                if let lineBreak, source[start..<lineBreak].utf8.count >= halfway {
-                    end = lineBreak
-                } else if let wordBreak, source[start..<wordBreak].utf8.count >= halfway {
-                    end = wordBreak
+            var lineBreak: C.Index?
+            var wordBreak: C.Index?
+            var bytes = 0
+            while end != characters.endIndex, bytes < inlineBytes {
+                let character = characters[end]
+                bytes += character.utf8.count
+                characters.formIndex(after: &end)
+                if bytes >= inlineBytes / 2 {
+                    if character.isNewline { lineBreak = end }
+                    if character.isWhitespace { wordBreak = end }
                 }
             }
-            pieces.append(String(source[start..<end]))
+            if end != characters.endIndex {
+                end = lineBreak ?? wordBreak ?? end
+            }
+            ranges.append(start..<end)
             start = end
         }
-        return pieces
+        return ranges
     }
 }
 
-/// One large parse at a time, beside the UI. View task cancellation also
-/// cancels queued requests and tells a running block parse to stop.
-actor MarkdownRenderWorker {
-    static let shared = MarkdownRenderWorker()
+/// Keep the request beside its result. A reused row displays only the result
+/// for its current input, even if a cancelled task races with replacement.
+struct PreparedMarkdownContent<Input: Equatable & Sendable, Output: Sendable, Content: View>: View {
+    let input: Input
+    let prepare: @Sendable (Input) -> Output
+    @ViewBuilder var content: (Output?) -> Content
 
-    func parse(_ source: String) throws -> [MarkdownBlock] {
-        try Task.checkCancellation()
-        let blocks = autoreleasepool { MarkdownBlockParser.parse(source) }
-        try Task.checkCancellation()
-        return blocks
+    @State private var result: MarkdownRenderResult<Input, Output>?
+
+    var body: some View {
+        content(result?.value(for: input))
+            .task(id: input) {
+                let job = Task.detached(priority: .userInitiated) {
+                    autoreleasepool { prepare(input) }
+                }
+                let value = await withTaskCancellationHandler {
+                    await job.value
+                } onCancel: {
+                    job.cancel()
+                }
+                guard !Task.isCancelled else { return }
+                result = MarkdownRenderResult(input: input, output: value)
+            }
     }
+}
 
-    func pieces(_ source: String) throws -> [String] {
-        try Task.checkCancellation()
-        let pieces = TranscriptTextBudget.pieces(source)
-        try Task.checkCancellation()
-        return pieces
+nonisolated struct MarkdownRenderResult<Input: Equatable, Output> {
+    let input: Input
+    let output: Output
+
+    func value(for currentInput: Input) -> Output? {
+        input == currentInput ? output : nil
     }
 }

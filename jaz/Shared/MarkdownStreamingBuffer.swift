@@ -55,26 +55,3 @@ nonisolated struct MarkdownStreamingBuffer: Hashable, Sendable {
         lineStart -= removed
     }
 }
-
-
-/// An ACP row receives accumulated snapshots. Reuse the buffer across
-/// appends and rebuild when a backend replaces the row's text.
-final class StreamingMarkdownProjection {
-    private var source = ""
-    private var buffer = MarkdownStreamingBuffer()
-
-    var hasSource: Bool { !source.isEmpty }
-
-    func value(for text: String) -> MarkdownStreamingBuffer {
-        guard text != source else { return buffer }
-        if text.utf8.starts(with: source.utf8) {
-            let delta = text.utf8.dropFirst(source.utf8.count)
-            buffer.append(String(decoding: delta, as: UTF8.self))
-        } else {
-            buffer = MarkdownStreamingBuffer()
-            buffer.append(text)
-        }
-        source = text
-        return buffer
-    }
-}

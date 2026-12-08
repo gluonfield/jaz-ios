@@ -103,7 +103,8 @@ struct SelectableText: UIViewRepresentable {
             faviconTask = nil
             let arriving = reveal ?? lastReveal
             lastReveal = reveal
-            if let added = draw(loadFavicons: true, tracksReveal: arriving != nil), let arriving {
+            let tracksReveal = arriving != nil || fade.isActive
+            if let added = draw(loadFavicons: true, tracksReveal: tracksReveal), let arriving {
                 fade.reveal(added, as: arriving, in: view)
             }
         }
@@ -152,8 +153,8 @@ struct SelectableText: UIViewRepresentable {
                         let image = await FaviconCache.shared.image(for: url)
                         hasNewImage = hasNewImage || image != nil
                     }
-                    guard hasNewImage, !Task.isCancelled else { return }
-                    _ = self?.draw(loadFavicons: false, tracksReveal: false)
+                    guard let self, hasNewImage, !Task.isCancelled else { return }
+                    _ = self.draw(loadFavicons: false, tracksReveal: self.fade.isActive)
                 }
             }
             guard tracksReveal else { return nil }

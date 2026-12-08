@@ -63,7 +63,7 @@ struct DocumentReaderView: View {
                                 onOpenFileReference: openLinkedFile,
                                 onOpenWebURL: openDocumentURL
                             )
-                            .environment(\.isInMarkdownViewport, true)
+                            .environment(\.readsFullMarkdown, true)
                             .environment(\.markdownFilePath, file.path)
                             .environment(\.markdownArtifactMode, .live)
                             .environment(\.markdownOpenAnchor, { proxy.scrollTo($0, anchor: .top) })

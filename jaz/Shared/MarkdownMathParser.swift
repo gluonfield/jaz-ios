@@ -35,7 +35,7 @@ nonisolated enum MarkdownMathParser {
         }
 
         var cursor = index + 1
-        while cursor < lines.count {
+        while cursor < lines.count, !Task.isCancelled {
             let current = lines[cursor]
             if let closeRange = current.range(of: closing) {
                 let beforeClose = String(current[..<closeRange.lowerBound])

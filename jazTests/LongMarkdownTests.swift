@@ -26,20 +26,74 @@ final class LongMarkdownTests: XCTestCase {
         XCTAssertEqual(blocks.first?.kind, .code(language: "swift", String(repeating: line + "\n", count: 499) + line))
     }
 
-    func testStreamingProjectionKeepsSettledChunksAndAcceptsReplacements() {
-        let projection = StreamingMarkdownProjection()
-        let source = "## First finding\n\nUnfinished"
-        let initial = projection.value(for: source)
-        XCTAssertEqual(initial.chunks, ["## First finding\n\n"])
-        XCTAssertEqual(initial.tail, "Unfinished")
+    func testPreparedInlinePreservesMarkdownAcrossLayoutPieces() throws {
+        let emphasis = String(repeating: "emphasis 👩🏽‍💻 ", count: 800).trimmingCharacters(in: .whitespaces)
+        let code = String(repeating: "inline-code ", count: 500).trimmingCharacters(in: .whitespaces)
+        let label = String(repeating: "link label ", count: 400).trimmingCharacters(in: .whitespaces)
+        let url = try XCTUnwrap(URL(string: "https://example.invalid/report"))
+        let source = "**" + emphasis + "** `" + code + "` [" + label + "](\(url.absoluteString)) \\(x^2\\)"
+        let prepared = MarkdownInlineRequest(source: source, baseURL: nil, skills: []).prepare()
+        var strong = ""
+        var monospace = ""
+        var linked = ""
+        var math: [String] = []
+        for row in prepared {
+            switch row {
+            case let .math(expression):
+                math.append(expression)
+            case let .text(fragments):
+                XCTAssertLessThanOrEqual(fragments.map(\.text).joined().utf8.count, TranscriptTextBudget.inlineBytes)
+                for case let .syntax(syntax) in fragments {
+                    for run in syntax.runs {
+                        let text = String(syntax[run.range].characters)
+                        if run.inlinePresentationIntent?.contains(.stronglyEmphasized) == true { strong += text }
+                        if run.inlinePresentationIntent?.contains(.code) == true { monospace += text }
+                        if run.link == url { linked += text }
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(strong, emphasis)
+        XCTAssertEqual(monospace, code)
+        XCTAssertEqual(linked, label)
+        XCTAssertEqual(math, ["x^2"])
+    }
 
-        let appended = projection.value(for: source + " thought.\n\nNext")
-        XCTAssertEqual(appended.chunks, ["## First finding\n\n", "Unfinished thought.\n\n"])
-        XCTAssertEqual(appended.tail, "Next")
+    func testReplacedPreparationCancelsOldWorkAndDisplaysOnlyNewResult() async throws {
+        let started = expectation(description: "old parse started")
+        let cancelled = expectation(description: "old parse observed cancellation")
+        let oldResult = "Old prepared paragraph"
+        let newResult = "New prepared paragraph"
 
-        let replaced = projection.value(for: "Replaced answer")
-        XCTAssertTrue(replaced.chunks.isEmpty)
-        XCTAssertEqual(replaced.tail, "Replaced answer")
+        let prepare: @Sendable (String) -> String = { input in
+            guard input == "old" else { return newResult }
+            started.fulfill()
+            let deadline = ContinuousClock.now + .seconds(2)
+            while !Task.isCancelled, ContinuousClock.now < deadline {
+                Thread.sleep(forTimeInterval: 0.005)
+            }
+            if Task.isCancelled { cancelled.fulfill() }
+            return oldResult
+        }
+        func content(for input: String) -> some View {
+            PreparedMarkdownContent(input: input, prepare: prepare) { result in
+                SelectableText(text: AttributedString(result ?? "Preparing"))
+            }
+        }
+
+        let (window, host) = try showInWindow(content(for: "old"), size: CGSize(width: 390, height: 480))
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        await fulfillment(of: [started], timeout: 3)
+        host.rootView = content(for: "new")
+        let displayed = await layoutSettles(host.view) {
+            window.descendants(of: TranscriptTextView.self).contains { $0.text == newResult }
+        }
+        XCTAssertTrue(displayed)
+        await fulfillment(of: [cancelled], timeout: 3)
+        XCTAssertFalse(window.descendants(of: TranscriptTextView.self).contains { $0.text == oldResult })
     }
 
     func testLargeTextPiecesKeepAllUnicodeAndBoundTheLayoutInputs() {
