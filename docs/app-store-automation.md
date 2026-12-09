@@ -4,7 +4,7 @@ The workflow is inactive until explicitly enabled. Once enabled, each successful
 
 ## Versions and release notes
 
-Xcode Cloud's gated post-clone script sets **both the app and widget** to `0.4.<Cloud build number>` and matching build number. For example, Cloud build 23 becomes `0.4.23 (23)`. The source project is unchanged outside the temporary Cloud checkout. Change `version_prefix` in `release/app-store.json` for a new major/minor series; it must remain higher than previous releases. The submission job verifies the actual uploaded marketing and build versions. [Xcode Cloud variables](https://developer.apple.com/documentation/xcode/environment-variable-reference)
+Xcode Cloud's gated post-clone script sets **the app and its widget and share extensions** to `0.4.<Cloud build number>` and matching build number. For example, Cloud build 23 becomes `0.4.23 (23)`. The source project is unchanged outside the temporary Cloud checkout. Change `version_prefix` in `release/app-store.json` for a new major/minor series; it must remain higher than previous releases. The submission job verifies the actual uploaded marketing and build versions. [Xcode Cloud variables](https://developer.apple.com/documentation/xcode/environment-variable-reference)
 
 The exact default What's New text is `- Small bug fixes`. For significant changes, update `whats_new` before merging; optional `localized_whats_new` entries override it by locale, for example `en-US`. Notes are read from the **archived commit**, including when another merge happens during review. Every existing localization receives notes. [Apple guideline 2.3.12](https://developer.apple.com/app-store/review/guidelines/#accurate-metadata)
 

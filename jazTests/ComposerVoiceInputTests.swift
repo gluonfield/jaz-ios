@@ -10,7 +10,8 @@ final class ComposerVoiceInputTests: XCTestCase {
         XCTAssertEqual(ComposerPrimaryAction.resolve(running: false, hasContent: true, voiceAvailable: true), .send)
         XCTAssertEqual(ComposerPrimaryAction.resolve(running: true, hasContent: false, voiceAvailable: true), .stop)
         XCTAssertEqual(ComposerPrimaryAction.resolve(running: true, hasContent: true, voiceAvailable: true), .send)
-        XCTAssertEqual(ComposerPrimaryAction.resolve(running: false, hasContent: false, voiceAvailable: false), .send)
+        XCTAssertEqual(ComposerPrimaryAction.resolve(running: false, hasContent: false, voiceAvailable: false), .none)
+        XCTAssertEqual(ComposerPrimaryAction.resolve(running: false, hasContent: true, voiceAvailable: false), .send)
     }
 
     func testDictatedTextJoinsTheDraftWithNaturalSpacing() {

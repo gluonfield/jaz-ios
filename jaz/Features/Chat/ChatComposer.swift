@@ -14,6 +14,7 @@ struct ComposerMessaging: Equatable {
 
 /// What the composer's main button does for the current draft.
 enum ComposerPrimaryAction: Equatable {
+    case none
     case stop
     case voice
     case send
@@ -25,7 +26,7 @@ enum ComposerPrimaryAction: Equatable {
         if running {
             return .stop
         }
-        return voiceAvailable ? .voice : .send
+        return voiceAvailable ? .voice : .none
     }
 }
 
@@ -107,14 +108,7 @@ struct ChatComposer: View, Equatable {
             perform: handleDrop
         )
         .attachmentSources($attachmentSource, failure: $importError, attach: attach)
-        .alert("Could not dictate", isPresented: Binding(
-            get: { dictation.error != nil },
-            set: { if !$0 { dictation.error = nil } }
-        )) {
-            Button("OK", role: .cancel) { dictation.error = nil }
-        } message: {
-            Text(dictation.error ?? "")
-        }
+        .composerDictationError(dictation)
         .onChange(of: scenePhase) { _, phase in
             if phase == .background {
                 dictation.finish()
@@ -258,18 +252,12 @@ struct ChatComposer: View, Equatable {
                     persistDraft()
                 }
 
-                Button(action: startDictation) {
-                    Image(systemName: "mic")
-                        .font(.jazSystem(21, weight: .medium))
-                        .foregroundStyle(JazTheme.ink)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(PressableButtonStyle())
-                .disabled(listeningElsewhere)
-                .accessibilityLabel("Dictate")
+                ComposerRecordButton(action: startDictation)
+                    .disabled(listeningElsewhere)
 
                 switch primaryAction {
+                case .none:
+                    EmptyView()
                 case .stop:
                     Button(action: onCancel) {
                         Image(systemName: stopping ? "ellipsis" : "square.fill")
@@ -330,6 +318,7 @@ struct ChatComposer: View, Equatable {
             }
             .animation(.easeOut(duration: 0.16), value: planRequested)
             .accessibilityHidden(isDictating)
+            .allowsHitTesting(!isDictating)
             .opacity(isDictating ? 0 : 1)
             .overlay {
                 if externalDictationActive, let botDictation {

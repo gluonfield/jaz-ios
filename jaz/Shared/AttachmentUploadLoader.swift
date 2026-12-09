@@ -7,6 +7,39 @@ import UniformTypeIdentifiers
 enum AttachmentUploadLoader {
     static let droppedFileTypeIdentifiers = [UTType.fileURL.identifier]
 
+    /// Reads a committed share batch away from the UI and uses the actual
+    /// image type, not the host's suggested filename or UTI.
+    nonisolated static func sharedPhotos(in batch: URL) -> (uploads: [AttachmentUpload], skippedPhotos: Bool) {
+        guard let files = try? SharedPhotoInbox.files(in: batch), !files.isEmpty else { return ([], true) }
+        var remainingBytes = SharedPhotoInbox.maximumBatchBytes
+        var uploads: [AttachmentUpload] = []
+        for url in files.prefix(SharedPhotoInbox.maximumPhotos) {
+            guard let bytes = try? SharedPhotoInbox.photoSize(url), bytes <= remainingBytes else { continue }
+            remainingBytes -= bytes
+            guard let data = try? Data(contentsOf: url), data.count == bytes,
+                  let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+                  CGImageSourceGetCount(source) > 0,
+                  let sourceType = CGImageSourceGetType(source),
+                  let type = UTType(sourceType as String), type.conforms(to: .image)
+            else { continue }
+            // HEIC from Photos is often already smaller than JPEG, but isn't
+            // an inline turn image. Convert it (and other still image formats)
+            // even when the result is larger than the original.
+            let isInlineImage = type.preferredMIMEType.map(UploadPicture.inlineMIMETypes.contains) ?? false
+            let compact = UploadPicture.compact(data, onlyIfSmaller: isInlineImage)
+            guard compact != nil || isInlineImage else { continue }
+            let output = compact?.data ?? data
+            let outputType = compact?.type ?? type
+            uploads.append(AttachmentUpload(
+                name: "shared-photo-\(UUID().uuidString.prefix(8)).\(outputType.preferredFilenameExtension ?? "image")",
+                mimeType: outputType.preferredMIMEType,
+                size: output.count,
+                data: output
+            ))
+        }
+        return (uploads, uploads.count != files.count)
+    }
+
     /// Loads one photo-library selection. Photos have no filename, so one
     /// is made from the content type.
     static func load(from item: PhotosPickerItem) async throws -> AttachmentUpload? {
@@ -117,24 +150,27 @@ enum AttachmentUploadLoader {
 nonisolated enum UploadPicture {
     static let maxPixelSize = 2_048
     static let quality = 0.8
+    static let inlineMIMETypes: Set<String> = ["image/png", "image/jpeg", "image/gif", "image/webp"]
 
     /// The picture scaled to fit `maxPixelSize` and encoded again: JPEG, or
-    /// PNG when it has transparency. Nil when that is no smaller, or the
-    /// data is not one still picture.
-    static func compact(_ data: Data) -> (data: Data, type: UTType)? {
+    /// PNG when it has transparency. Keep existing supported animations and
+    /// smaller files unless the caller needs the input converted.
+    static func compact(_ data: Data, onlyIfSmaller: Bool = true) -> (data: Data, type: UTType)? {
         let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
         guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions),
-              CGImageSourceGetCount(source) == 1
+              CGImageSourceGetCount(source) > 0,
+              !onlyIfSmaller || CGImageSourceGetCount(source) == 1
         else { return nil }
+        let index = CGImageSourceGetPrimaryImageIndex(source)
         let options = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
         ] as CFDictionary
-        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options) else { return nil }
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, index, options) else { return nil }
         // Asked of the file: turning a photo upright redraws it with an
         // alpha channel it never had.
-        let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any]
         let type: UTType = properties?[kCGImagePropertyHasAlpha] as? Bool == true ? .png : .jpeg
         let encoded = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(encoded, type.identifier as CFString, 1, nil) else {
@@ -143,7 +179,7 @@ nonisolated enum UploadPicture {
         CGImageDestinationAddImage(
             destination, image, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary
         )
-        guard CGImageDestinationFinalize(destination), encoded.length < data.count else { return nil }
+        guard CGImageDestinationFinalize(destination), !onlyIfSmaller || encoded.length < data.count else { return nil }
         return (encoded as Data, type)
     }
 }

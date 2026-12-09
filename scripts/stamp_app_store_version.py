@@ -36,10 +36,10 @@ def stamp(root, environment):
         f"CURRENT_PROJECT_VERSION = {number};",
         updated,
     )
-    if marketing_count != 4 or build_count != 4:
-        raise ValueError("Expected Debug and Release settings for the app and widget; inspect the project before releasing.")
+    if marketing_count != 6 or build_count != 6:
+        raise ValueError("Expected Debug and Release settings for the app, widget, and share extension; inspect the project before releasing.")
     project.write_text(updated)
-    print(f"App and widget archive version: {prefix}.{number} ({number}).")
+    print(f"App and extension archive version: {prefix}.{number} ({number}).")
 
 
 if __name__ == "__main__":

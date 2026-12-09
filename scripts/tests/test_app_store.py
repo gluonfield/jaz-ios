@@ -417,7 +417,7 @@ class BoundaryTests(unittest.TestCase):
             self.assertEqual(claims["aud"], "appstoreconnect-v1")
             self.assertLessEqual(claims["exp"] - claims["iat"], 1200)
 
-    def test_stamp_changes_all_app_and_widget_configurations_and_is_gated(self):
+    def test_stamp_changes_app_and_both_extension_configurations_and_is_gated(self):
         with tempfile.TemporaryDirectory(dir=app_store.ROOT / "runs/app-store-automation") as directory:
             root = Path(directory)
             (root / "jaz.xcodeproj").mkdir()
@@ -433,8 +433,8 @@ class BoundaryTests(unittest.TestCase):
                 stamp(root, {**environment, "CI_BRANCH": "feature"})
                 self.assertEqual(project.read_text(), original)
                 stamp(root, environment)
-            self.assertEqual(project.read_text().count("MARKETING_VERSION = 0.4.23;"), 4)
-            self.assertEqual(project.read_text().count("CURRENT_PROJECT_VERSION = 23;"), 4)
+            self.assertEqual(project.read_text().count("MARKETING_VERSION = 0.4.23;"), 6)
+            self.assertEqual(project.read_text().count("CURRENT_PROJECT_VERSION = 23;"), 6)
             with self.assertRaises(ValueError):
                 stamp(root, {**environment, "CI_PULL_REQUEST_NUMBER": "1"})
             with self.assertRaises(ValueError):

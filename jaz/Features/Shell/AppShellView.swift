@@ -13,7 +13,9 @@ struct AppShellView: View {
     @Environment(BotStore.self) private var bots
     @Environment(NavigationStore.self) private var navigation
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.scenePhase) private var scenePhase
 
+    @State private var sharedPhotoBatches: [URL] = []
     @State private var columnVisibility: NavigationSplitViewVisibility = .automatic
 
     var body: some View {
@@ -23,6 +25,28 @@ struct AppShellView: View {
             } else {
                 splitShell
             }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if !sharedPhotoBatches.isEmpty, connection.canWriteWorkspace, !isNewChatOpen {
+                Button {
+                    navigation.showNewChat()
+                } label: {
+                    Label("Add shared photos to a new chat", systemImage: "photo.on.rectangle")
+                        .font(.subheadline.weight(.medium))
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .background(JazTheme.surface)
+            }
+        }
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
+            let batches = await Task.detached {
+                try? SharedPhotoInbox.batches(in: SharedPhotoInbox.root())
+            }.value
+            guard !Task.isCancelled, let batches else { return }
+            sharedPhotoBatches = batches
         }
         .task {
             await sessionStore.refreshSessions()
@@ -62,6 +86,11 @@ struct AppShellView: View {
             guard let sessionID else { return }
             _ = await feedStore.markSeen(sessionID: sessionID)
         }
+    }
+
+    private var isNewChatOpen: Bool {
+        if case .newChat = navigation.route { return true }
+        return false
     }
 
     /// A regular width lists in the sidebar and opens beside it. The Apps
@@ -147,7 +176,7 @@ struct AppShellView: View {
             ProjectDetailView(projectID: id)
                 .id(id)
         case let .newChat(projectPath):
-            NewChatView(initialProjectPath: projectPath)
+            NewChatView(initialProjectPath: projectPath, sharedPhotoBatches: $sharedPhotoBatches)
         case let .session(id):
             ChatView(sessionID: id)
         case .appLibrary:

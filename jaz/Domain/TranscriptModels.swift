@@ -175,7 +175,7 @@ struct MessageBlock: Codable, Identifiable, Hashable, Sendable {
     }
 }
 
-struct AttachmentUpload: Identifiable, Hashable, Sendable {
+nonisolated struct AttachmentUpload: Identifiable, Hashable, Sendable {
     var id: String = UUID().uuidString
     var name: String
     var mimeType: String?

@@ -1,5 +1,34 @@
 import SwiftUI
 
+struct ComposerRecordButton: View {
+    var action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "mic")
+                .font(.jazSystem(21, weight: .medium))
+                .foregroundStyle(JazTheme.ink)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PressableButtonStyle())
+        .accessibilityLabel("Record dictation")
+    }
+}
+
+extension View {
+    func composerDictationError(_ dictation: ComposerDictation) -> some View {
+        alert("Could not dictate", isPresented: Binding(
+            get: { dictation.error != nil },
+            set: { if !$0 { dictation.error = nil } }
+        )) {
+            Button("OK", role: .cancel) { dictation.error = nil }
+        } message: {
+            Text(dictation.error ?? "")
+        }
+    }
+}
+
 /// Replaces the composer's row while dictating: cancel, live meter/status, and finish
 /// (plus direct send when hosting a background bot dictation inside the same surface).
 struct ComposerDictationControls: View {

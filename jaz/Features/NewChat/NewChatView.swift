@@ -15,9 +15,14 @@ struct NewChatView: View {
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    @Environment(BotDictationStore.self) private var botDictation: BotDictationStore?
+    @Environment(\.scenePhase) private var scenePhase
+
+    @Binding private var sharedPhotoBatches: [URL]
     private let initialProjectPath: String?
 
     @State private var configuration: NewChatConfiguration
+    @State private var dictation = ComposerDictation()
     @State private var prompt = ""
     @State private var planRequested = false
     @State private var sending = false
@@ -38,7 +43,8 @@ struct NewChatView: View {
     @State private var draftRestored = false
     @FocusState private var promptFocused: Bool
 
-    init(initialProjectPath: String? = nil) {
+    init(initialProjectPath: String? = nil, sharedPhotoBatches: Binding<[URL]> = .constant([])) {
+        _sharedPhotoBatches = sharedPhotoBatches
         self.initialProjectPath = initialProjectPath
         _configuration = State(initialValue: NewChatConfiguration(initialProjectPath: initialProjectPath))
     }
@@ -166,7 +172,16 @@ struct NewChatView: View {
             }
         }
         .onDisappear {
+            dictation.cancel()
             abandonLaunch()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { dictation.finish() }
+        }
+        .composerDictationError(dictation)
+        .task(id: sharedPhotoBatchToImport) {
+            guard let batch = sharedPhotoBatchToImport else { return }
+            await importSharedPhotos(in: batch)
         }
         .task(id: normalizedFileRoot) {
             guard let normalizedFileRoot else { return }
@@ -396,6 +411,10 @@ struct NewChatView: View {
             MentionTokenChips(tokens: visibleMentionTokens, onRemove: removeMention)
             mentionSuggestions
 
+            if sharedPhotoBatchToImport != nil {
+                ProgressView("Adding shared photos…")
+                    .font(.footnote)
+            }
             composerCard
 
             if let error {
@@ -432,7 +451,7 @@ struct NewChatView: View {
                 .padding(.top, 8)
                 .padding(.bottom, 4)
                 .frame(minHeight: 48)
-                .disabled(!configuration.hasAgent)
+                .disabled(!configuration.hasAgent || dictation.phase != nil)
 
                 HStack(spacing: 4) {
                     Menu {
@@ -446,6 +465,10 @@ struct NewChatView: View {
                                     Label("Worktree", systemImage: "arrow.triangle.branch")
                                 }
                             }
+                            Button("Start voice conversation", systemImage: "waveform") {
+                                Task { await startVoice() }
+                            }
+                            .disabled(!canStartVoice || hasContent || botDictation?.recording != nil)
                         }
                     } label: {
                         Image(systemName: "plus")
@@ -459,8 +482,6 @@ struct NewChatView: View {
                     .menuOrder(.fixed)
                     .accessibilityLabel("Composer options")
                     .accessibilityValue(planRequested ? "Plan mode on" : "Plan mode off")
-
-                    Spacer(minLength: 0)
 
                     Button {
                         modelPickerPresented = true
@@ -480,6 +501,7 @@ struct NewChatView: View {
                         .foregroundStyle(JazTheme.ink)
                         .lineLimit(1)
                         .truncationMode(.middle)
+                        .frame(maxWidth: verticalSizeClass == .compact ? 160 : nil, alignment: .leading)
                         .frame(minHeight: 44)
                         .contentShape(Rectangle())
                     }
@@ -489,37 +511,41 @@ struct NewChatView: View {
                     .accessibilityValue([configuration.modelLabel, configuration.reasoningEffortLabel]
                         .filter { !$0.isEmpty }.joined(separator: ", "))
 
-                    if !connection.isCloud && prompt.trimmed.isEmpty && attachments.isEmpty {
+                    Spacer(minLength: 0)
+
+                    ComposerRecordButton {
+                        promptFocused = false
+                        dictation.start { transcript in
+                            prompt = ComposerDictation.inserting(transcript, into: prompt)
+                        }
+                    }
+                    .disabled(sending || !configuration.hasAgent || botDictation?.recording != nil)
+
+                    if hasContent {
                         Button {
-                            Task { await startVoice() }
+                            Task { await send() }
                         } label: {
-                            Image(systemName: "waveform")
-                                .font(.jazSystem(21, weight: .medium))
-                                .foregroundStyle(JazTheme.ink)
+                            Image(systemName: "arrow.up")
+                                .font(.jazSystem(21, weight: .bold))
+                                .foregroundStyle(JazTheme.bg)
+                                .frame(width: 36, height: 36)
+                                .background(Circle().fill(JazTheme.ink.opacity(canSend ? 1 : 0.5)))
                                 .frame(width: 44, height: 44)
-                                .contentShape(Rectangle())
+                                .contentShape(Circle())
                         }
                         .buttonStyle(PressableButtonStyle())
-                        .disabled(!canStartVoice)
-                        .accessibilityLabel("Start voice conversation")
+                        .disabled(!canSend)
+                        .keyboardShortcut(.return, modifiers: .command)
+                        .accessibilityLabel("Send message")
                     }
-
-                    Button {
-                        Task { await send() }
-                    } label: {
-                        Image(systemName: "arrow.up")
-                            .font(.jazSystem(21, weight: .bold))
-                            .foregroundStyle(JazTheme.bg)
-                            .liveShimmer(active: sending, color: JazTheme.bg)
-                            .frame(width: 36, height: 36)
-                            .background(Circle().fill(JazTheme.ink.opacity(canSend || sending ? 1 : 0.5)))
-                            .frame(width: 44, height: 44)
-                            .contentShape(Circle())
+                }
+                .accessibilityHidden(dictation.phase != nil)
+                .allowsHitTesting(dictation.phase == nil)
+                .opacity(dictation.phase == nil ? 1 : 0)
+                .overlay {
+                    if dictation.phase != nil {
+                        ComposerDictationControls(dictation: dictation)
                     }
-                    .buttonStyle(PressableButtonStyle())
-                    .disabled(!canSend)
-                    .keyboardShortcut(.return, modifiers: .command)
-                    .accessibilityLabel("Send message")
                 }
                 .fixedSize(horizontal: verticalSizeClass == .compact, vertical: false)
             }
@@ -553,11 +579,41 @@ struct NewChatView: View {
         }
     }
 
+    private var hasContent: Bool {
+        !prompt.trimmed.isEmpty || !attachments.isEmpty
+    }
+
+    private var sharedPhotoBatchToImport: URL? {
+        guard scenePhase == .active, connection.canWriteWorkspace, !sending,
+              case .newChat = navigation.route else { return nil }
+        return sharedPhotoBatches.first
+    }
+
+    private func importSharedPhotos(in batch: URL) async {
+        let result = await Task.detached(priority: .userInitiated) {
+            AttachmentUploadLoader.sharedPhotos(in: batch)
+        }.value
+        guard !Task.isCancelled, sharedPhotoBatchToImport == batch else { return }
+        do {
+            // Only retire this batch if this composer is still ready to receive it.
+            try FileManager.default.removeItem(at: batch)
+            attachments.append(contentsOf: result.uploads)
+            if result.skippedPhotos { importError = SharedPhotoInbox.Failure.unsupported.localizedDescription }
+        } catch {
+            if (error as? CocoaError)?.code != .fileNoSuchFile {
+                importError = error.localizedDescription
+            }
+        }
+        sharedPhotoBatches.removeAll { $0 == batch }
+    }
+
     private var canSend: Bool {
         connection.canWriteWorkspace
             && !selectedProjectIsReadOnly
             && !sending
-            && (!prompt.trimmed.isEmpty || !attachments.isEmpty)
+            && dictation.phase == nil
+            && sharedPhotoBatchToImport == nil
+            && hasContent
             && configuration.hasAgent
             && configuration.enabledAgents.contains(configuration.selectedAgent)
             && !configuration.projectLaunchBlocked
@@ -568,6 +624,8 @@ struct NewChatView: View {
         connection.canWriteWorkspace
             && !selectedProjectIsReadOnly
             && !sending
+            && dictation.phase == nil
+            && sharedPhotoBatchToImport == nil
             && configuration.hasAgent
             && configuration.enabledAgents.contains(configuration.selectedAgent)
             && !configuration.projectLaunchBlocked
@@ -666,7 +724,7 @@ struct NewChatView: View {
     }
 
     private func startVoice() async {
-        guard canStartVoice else { return }
+        guard canStartVoice, !hasContent, botDictation?.recording == nil else { return }
         promptFocused = false
         await submit(captureSubmission(voice: true))
     }

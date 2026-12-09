@@ -32,9 +32,8 @@ struct NewChatSubmission: Equatable {
               attachments.count <= 5,
               attachments.reduce(0, { $0 + $1.data.count }) <= 8 * 1024 * 1024 else { return nil }
 
-        let imageTypes = ["image/png", "image/jpeg", "image/gif", "image/webp"]
         let images = attachments.compactMap { attachment -> OpeningTurn.Image? in
-            guard let type = attachment.mimeType, imageTypes.contains(type),
+            guard let type = attachment.mimeType, UploadPicture.inlineMIMETypes.contains(type),
                   !attachment.data.isEmpty, attachment.data.count <= 3 * 1024 * 1024 else { return nil }
             return OpeningTurn.Image(mediaType: type, base64: attachment.data)
         }
