@@ -14,16 +14,11 @@ func highlightedInlineText(
 }
 
 func containsFindQuery(_ text: String, highlight: TextFindHighlight?) -> Bool {
-    guard let query = highlight?.query.trimmed, !query.isEmpty else { return false }
-    return text.range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+    TextFindHighlighter.contains(in: text, highlight: highlight)
 }
 
 func findSnippet(in text: String, query: String, context: Int) -> String? {
-    let trimmedQuery = query.trimmed
-    guard !trimmedQuery.isEmpty,
-          let range = text.range(of: trimmedQuery, options: [.caseInsensitive, .diacriticInsensitive]) else {
-        return nil
-    }
+    guard let range = FindQuery(query).ranges(in: text).first else { return nil }
 
     let lower = text.index(range.lowerBound, offsetBy: -context, limitedBy: text.startIndex) ?? text.startIndex
     let upper = text.index(range.upperBound, offsetBy: context, limitedBy: text.endIndex) ?? text.endIndex

@@ -14,8 +14,22 @@ struct MarkdownText: View {
     var body: some View {
         Group {
             if text.utf8.count > TranscriptTextBudget.documentBytes, !readsFullMarkdown {
-                LongMessagePreview(excerpt: MessageReply.excerpt(text), fontSize: fontSize) {
-                    MarkdownReaderSheet(source: text) { document }
+                LongMessagePreview(
+                    excerpt: MessageReply.excerpt(text),
+                    fontSize: fontSize,
+                    findExcerpt: findHighlight.flatMap { highlight in
+                        FindExcerpt.make(in: MarkdownFindSource.passages(in: text), highlight: highlight)
+                    }
+                ) {
+                    MarkdownReaderSheet(source: text) {
+                        MarkdownText(
+                            text: text,
+                            fontSize: fontSize,
+                            documentCards: documentCards,
+                            onOpenFileReference: onOpenFileReference,
+                            onOpenWebURL: onOpenWebURL
+                        )
+                    }
                 }
             } else {
                 document
@@ -33,7 +47,7 @@ struct MarkdownText: View {
                 }
             }
         } else {
-            let source = repairingTail ? MarkdownStreamingTail.shown(text) : text
+            let source = repairingTail && findHighlight == nil ? MarkdownStreamingTail.shown(text) : text
             VStack(alignment: .leading, spacing: 9) {
                 blocks(MarkdownBlockParser.cachedParse(source))
             }
@@ -41,11 +55,15 @@ struct MarkdownText: View {
     }
 
     private func blocks(_ blocks: [MarkdownBlock]) -> some View {
-        ForEach(blocks) { block in
+        var cursor = FindPassageCursor(highlight: findHighlight)
+        let highlights = blocks.map { block in
+            findHighlight.flatMap { _ in cursor.take(MarkdownFindSource.passages(of: block.kind)) }
+        }
+        return ForEach(Array(blocks.enumerated()), id: \.element.id) { index, block in
             MarkdownBlockView(
                 kind: block.kind,
                 fontSize: fontSize,
-                findHighlight: findHighlight,
+                findHighlight: highlights[index],
                 documentCards: documentCards,
                 onOpenFileReference: onOpenFileReference,
                 onOpenWebURL: onOpenWebURL
@@ -95,7 +113,7 @@ private struct MarkdownBlockView: View, Equatable {
     var body: some View {
         switch kind {
         case let .prose(value):
-            if documentCards, value.utf8.count <= TranscriptTextBudget.inlineBytes, let sessionID, let link = DocumentFileResolver.documentLink(in: value) {
+            if findHighlight == nil, documentCards, value.utf8.count <= TranscriptTextBudget.inlineBytes, let sessionID, let link = DocumentFileResolver.documentLink(in: value) {
                 MarkdownDocumentCard(sessionID: sessionID, link: link, onOpen: openFile)
             } else {
                 MarkdownProseText(
@@ -110,6 +128,8 @@ private struct MarkdownBlockView: View, Equatable {
             // A map draws natively wherever it appears; an artifact's web view
             // runs only where artifacts are live.
             switch (DocumentFileResolver.embed(language: language, code: value), artifactMode) {
+            case (.some, _) where findHighlight != nil:
+                findContext
             case let (.map(map), .preview):
                 MarkdownEmbedPreviewRow(title: map.title, kind: "Map")
             case let (.map(map), _):
@@ -127,7 +147,9 @@ private struct MarkdownBlockView: View, Equatable {
                 MarkdownCodeBlock(language: language, code: value, findHighlight: findHighlight)
             }
         case let .math(value):
-            if value.utf8.count <= TranscriptTextBudget.inlineBytes {
+            if findHighlight != nil {
+                findContext
+            } else if value.utf8.count <= TranscriptTextBudget.inlineBytes {
                 MarkdownMathBlock(expression: value, findHighlight: findHighlight)
             } else {
                 MarkdownCodeBlock(language: "LaTeX", code: value, findHighlight: findHighlight)
@@ -170,15 +192,19 @@ private struct MarkdownBlockView: View, Equatable {
                 onOpenWebURL: openWeb
             )
         case let .image(alt, source, title):
-            MarkdownImageBlock(
-                alt: alt,
-                source: source,
-                title: title,
-                fontSize: fontSize,
-                findHighlight: findHighlight,
-                onOpenFileReference: openFile,
-                onOpenWebURL: openWeb
-            )
+            if findHighlight != nil {
+                findContext
+            } else {
+                MarkdownImageBlock(
+                    alt: alt,
+                    source: source,
+                    title: title,
+                    fontSize: fontSize,
+                    findHighlight: nil,
+                    onOpenFileReference: openFile,
+                    onOpenWebURL: openWeb
+                )
+            }
         case let .footnotes(definitions):
             MarkdownFootnoteList(
                 definitions: definitions,
@@ -187,6 +213,12 @@ private struct MarkdownBlockView: View, Equatable {
                 onOpenFileReference: openFile,
                 onOpenWebURL: openWeb
             )
+        }
+    }
+
+    @ViewBuilder private var findContext: some View {
+        if let findHighlight, let excerpt = FindExcerpt.make(in: MarkdownFindSource.passages(of: kind), highlight: findHighlight) {
+            FindExcerptText(excerpt: excerpt, fontSize: fontSize)
         }
     }
 
@@ -258,7 +290,10 @@ struct MarkdownProseText: View, Equatable {
 
     var body: some View {
         Group {
-            if text.utf8.count > TranscriptTextBudget.inlineBytes {
+            if let findHighlight, text.utf8.count > TranscriptTextBudget.inlineBytes,
+               let excerpt = FindExcerpt.make(in: MarkdownFindSource.inline(text), highlight: findHighlight) {
+                FindExcerptText(excerpt: excerpt, fontSize: fontSize)
+            } else if text.utf8.count > TranscriptTextBudget.inlineBytes {
                 let request = MarkdownInlineRequest(
                     source: text,
                     baseURL: documentPath.map { URL(fileURLWithPath: $0) },
@@ -267,7 +302,7 @@ struct MarkdownProseText: View, Equatable {
                 PreparedMarkdownContent(input: request, prepare: { $0.prepare() }) { rows in
                     formattedRows(rows ?? [])
                 }
-            } else if let mathContent {
+            } else if findHighlight == nil, let mathContent {
                 MarkdownInlineFlowText(
                     content: mathContent,
                     frameAlignment: frameAlignment,
@@ -477,7 +512,7 @@ private struct MarkdownList: View {
     var onOpenWebURL: (URL) -> Void
 
     var body: some View {
-        if block.items.count <= 32 {
+        if block.items.count <= 32 || findHighlight != nil {
             listRows(block.items.indices)
         } else {
             LazyVStack(alignment: .leading, spacing: 6) {
@@ -489,7 +524,15 @@ private struct MarkdownList: View {
     }
 
     private func listRows(_ indices: Range<Int>) -> some View {
-        Grid(alignment: .topLeading, horizontalSpacing: 8, verticalSpacing: 6) {
+        var cursor = FindPassageCursor(highlight: findHighlight)
+        let highlights = block.items.map { item in
+            let text = findHighlight.flatMap { _ in cursor.take(MarkdownFindSource.inline(item.text)) }
+            let children = item.children.map { child in
+                findHighlight.flatMap { _ in cursor.take(MarkdownFindSource.listPassages(child)) }
+            }
+            return (text, children)
+        }
+        return Grid(alignment: .topLeading, horizontalSpacing: 8, verticalSpacing: 6) {
             ForEach(indices, id: \.self) { offset in
                 let item = block.items[offset]
                 GridRow {
@@ -500,7 +543,7 @@ private struct MarkdownList: View {
                     MarkdownProseText(
                         text: item.text,
                         fontSize: fontSize,
-                        findHighlight: findHighlight,
+                        findHighlight: highlights[offset].0,
                         onOpenFileReference: onOpenFileReference,
                         onOpenWebURL: onOpenWebURL
                     )
@@ -512,7 +555,7 @@ private struct MarkdownList: View {
                     MarkdownList(
                         block: item.children[childIndex],
                         fontSize: fontSize,
-                        findHighlight: findHighlight,
+                        findHighlight: highlights[offset].1[childIndex],
                         onOpenFileReference: onOpenFileReference,
                         onOpenWebURL: onOpenWebURL
                     )
@@ -590,8 +633,12 @@ private struct MarkdownFootnoteList: View {
     var onOpenWebURL: (URL) -> Void
 
     var body: some View {
-        LazyVStack(alignment: .leading, spacing: 8) {
-            ForEach(definitions) { definition in
+        var cursor = FindPassageCursor(highlight: findHighlight)
+        let highlights = definitions.map { definition in
+            findHighlight.flatMap { _ in cursor.take(MarkdownFindSource.inline(MarkdownFindSource.footnoteText(definition))) }
+        }
+        return VStack(alignment: .leading, spacing: 8) {
+            ForEach(Array(definitions.enumerated()), id: \.element.id) { index, definition in
                 HStack(alignment: .top, spacing: 8) {
                     Text("[\(definition.number)]")
                         .font(JazFont.mono(max(10, fontSize - 2), weight: .semibold))
@@ -600,10 +647,10 @@ private struct MarkdownFootnoteList: View {
                         .padding(.top, 1)
                         .textSelection(.enabled)
                     MarkdownProseText(
-                        text: definition.text.isEmpty ? definition.label : definition.text,
+                        text: MarkdownFindSource.footnoteText(definition),
                         fontSize: max(11, fontSize - 1),
                         foreground: JazTheme.ink2,
-                        findHighlight: findHighlight,
+                        findHighlight: highlights[index],
                         onOpenFileReference: onOpenFileReference,
                         onOpenWebURL: onOpenWebURL
                     )

@@ -14,7 +14,7 @@ struct ThinkingDisclosure: View {
 
     var body: some View {
         let thought = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let effectiveOpen = open || containsFindQuery(thought, highlight: findHighlight)
+        let effectiveOpen = open || (findHighlight.map { MarkdownFindSource.count(in: thought, query: $0.matcher) > 0 } ?? false)
         if !thought.isEmpty {
             VStack(alignment: .leading, spacing: 0) {
                 Button {

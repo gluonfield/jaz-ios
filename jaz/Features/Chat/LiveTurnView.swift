@@ -6,7 +6,6 @@ import SwiftUI
 
 struct LiveTurnView: View {
     var live: LiveTurn
-    var assistantFindID: String
     var assistantFindHighlight: TextFindHighlight?
     var onOpenFileReference: (FileReference) -> Void = { _ in }
     var onOpenWebURL: (URL) -> Void = { _ in }
@@ -14,19 +13,9 @@ struct LiveTurnView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            let liveAssistantFindHighlight = assistantFindHighlight?.offset(
-                by: TextFindHighlighter.occurrenceCount(in: live.reasoning, highlight: assistantFindHighlight)
-            )
-            let liveToolFindHighlight = liveAssistantFindHighlight?.offset(
-                by: TextFindHighlighter.occurrenceCount(in: live.assistant, highlight: liveAssistantFindHighlight)
-            )
+            let search = assistantFindHighlight.map { _ in TranscriptFindContent(live: live) }
+            let highlights = search?.highlights(assistantFindHighlight)
             let liveToolRows = ToolRendering.displayGroups(tools: live.tools)
-            let liveErrorFindHighlight = liveToolFindHighlight?.offset(
-                by: TextFindHighlighter.occurrenceCount(
-                    in: ToolRendering.searchableText(groups: liveToolRows),
-                    highlight: liveToolFindHighlight
-                )
-            )
             let streaming = live.isWorking
             let answering = !live.assistant.trimmed.isEmpty
             let toolRunning = live.tools.contains { $0.result == nil }
@@ -35,7 +24,7 @@ struct LiveTurnView: View {
                 ThinkingDisclosure(
                     text: live.reasoning,
                     pending: reasoningLive,
-                    findHighlight: assistantFindHighlight,
+                    findHighlight: highlights?.reasoning,
                     onOpenFileReference: onOpenFileReference,
                     onOpenWebURL: onOpenWebURL
                 )
@@ -44,7 +33,7 @@ struct LiveTurnView: View {
                         chunks: live.assistantMarkdown.chunks,
                         tail: live.assistantMarkdown.tail,
                         streaming: streaming,
-                        findHighlight: liveAssistantFindHighlight,
+                        findHighlight: highlights?.body,
                         documentCards: true,
                         onOpenFileReference: onOpenFileReference,
                         onOpenWebURL: onOpenWebURL
@@ -55,7 +44,7 @@ struct LiveTurnView: View {
                 ToolDisplayRows(
                     groups: liveToolRows,
                     active: true,
-                    findHighlight: liveToolFindHighlight,
+                    findHighlight: nil,
                     onOpenWebURL: onOpenWebURL,
                     onArtifactPrompt: onArtifactPrompt
                 )
@@ -65,10 +54,12 @@ struct LiveTurnView: View {
                 }
                 // A message the server never took says so beside itself.
                 if let error = live.responseError {
-                    ErrorNotice(message: error, findHighlight: liveErrorFindHighlight)
+                    ErrorNotice(message: error)
+                }
+                if let search {
+                    TranscriptFindDetails(passages: search.details, highlight: highlights?.details)
                 }
             }
-            .id(assistantFindID)
         }
     }
 }

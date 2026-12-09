@@ -401,8 +401,12 @@ enum ToolRendering {
     }
 
     static func searchableText(calls: [ACPToolCall]) -> String {
+        findPassages(calls: calls).joined(separator: " ")
+    }
+
+    static func findPassages(calls: [ACPToolCall]) -> [String] {
         let summary = showsRunSummary(calls) ? [toolRunLabel(calls)] : []
-        return (summary + calls.map { searchableText(call: $0) }).joined(separator: " ")
+        return summary + calls.flatMap { findPassages(call: $0) }
     }
 
     /// Whether a run is drawn as a summary line over its calls. Only a lone call
@@ -415,6 +419,10 @@ enum ToolRendering {
     }
 
     static func searchableText(call: ACPToolCall) -> String {
+        findPassages(call: call).joined(separator: " ")
+    }
+
+    private static func findPassages(call: ACPToolCall) -> [String] {
         let rendered = presentation(for: call)
         return [
             rendered.label,
@@ -424,7 +432,6 @@ enum ToolRendering {
         ]
         .compactMap { $0?.trimmed }
         .filter { !$0.isEmpty }
-        .joined(separator: " ")
     }
 
     static func formattedValue(_ value: JSONValue) -> String {

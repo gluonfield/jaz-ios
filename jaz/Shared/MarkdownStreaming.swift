@@ -26,14 +26,22 @@ struct StreamingMarkdownText: View {
         let lengthBefore = lengthAtFirst ?? (showsArrivals ? 0 : length)
         let arriving = streaming && length > lengthBefore
         return Group {
-            if length > TranscriptTextBudget.documentBytes {
+            if let findHighlight {
+                MarkdownText(
+                    text: messageText ?? chunks.joined() + tail,
+                    fontSize: fontSize,
+                    findHighlight: findHighlight,
+                    documentCards: documentCards,
+                    onOpenFileReference: onOpenFileReference,
+                    onOpenWebURL: onOpenWebURL
+                )
+            } else if length > TranscriptTextBudget.documentBytes {
                 LongMessagePreview(excerpt: excerpt, fontSize: fontSize) {
                     let source = messageText ?? chunks.joined() + tail
                     MarkdownReaderSheet(source: source, startsAtBottom: streaming) {
                         MarkdownText(
                             text: source,
                             fontSize: fontSize,
-                            findHighlight: findHighlight,
                             documentCards: documentCards,
                             onOpenFileReference: onOpenFileReference,
                             onOpenWebURL: onOpenWebURL
@@ -47,7 +55,7 @@ struct StreamingMarkdownText: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .environment(\.streamReveal, arriving && !reduceMotion ? .words : nil)
+        .environment(\.streamReveal, arriving && !reduceMotion && findHighlight == nil ? .words : nil)
         .onAppear { lengthAtFirst = lengthBefore }
     }
 
@@ -61,45 +69,15 @@ struct StreamingMarkdownText: View {
     }
 
     private func segments(arriving: Bool) -> some View {
-        ForEach(renderSegments()) { segment in
+        ForEach(0..<(chunks.count + (tail.contains(where: { !$0.isWhitespace }) ? 1 : 0)), id: \.self) { index in
             MarkdownText(
-                text: segment.text,
+                text: index == chunks.count ? tail : chunks[index],
                 fontSize: fontSize,
-                findHighlight: segment.findHighlight,
                 documentCards: documentCards,
-                repairingTail: arriving && segment.id == chunks.count,
+                repairingTail: arriving && index == chunks.count,
                 onOpenFileReference: onOpenFileReference,
                 onOpenWebURL: onOpenWebURL
             )
         }
     }
-
-    private func renderSegments() -> [StreamingMarkdownRenderSegment] {
-        var segments: [StreamingMarkdownRenderSegment] = []
-        var occurrenceOffset = 0
-
-        func append(id: Int, text: String) {
-            let segmentHighlight = findHighlight?.offset(by: occurrenceOffset)
-            segments.append(StreamingMarkdownRenderSegment(id: id, text: text, findHighlight: segmentHighlight))
-            if findHighlight != nil {
-                occurrenceOffset += TextFindHighlighter.occurrenceCount(in: text, highlight: findHighlight)
-            }
-        }
-
-        for index in chunks.indices {
-            append(id: index, text: chunks[index])
-        }
-        if tail.contains(where: { !$0.isWhitespace }) {
-            append(id: chunks.count, text: tail)
-        }
-        return segments
-    }
-}
-
-private struct StreamingMarkdownRenderSegment: Identifiable {
-    /// Its place in the reply, which the end keeps once it settles, so its
-    /// views carry on instead of being drawn again.
-    var id: Int
-    var text: String
-    var findHighlight: TextFindHighlight?
 }

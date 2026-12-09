@@ -24,12 +24,13 @@ struct MarkdownTable: View {
 
     var body: some View {
         let tall = rows.count > 32
-        let visibleRows = tall ? rows.prefix(3) : rows[...]
+        let search = searchHighlights
+        let visibleRows = tall ? rows[previewRange(activeRow: search.activeRow)] : rows[...]
         VStack(alignment: .leading, spacing: 0) {
-            let widths = columnWidths(available: cardWidth)
+            let widths = columnWidths(available: cardWidth, additionalRows: visibleRows)
             ScrollView(.horizontal, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 0) {
-                    tableRows(visibleRows, widths: widths)
+                    tableRows(visibleRows, widths: widths, highlights: search.rows)
                 }
                 .padding(cardPadding)
             }
@@ -78,19 +79,47 @@ struct MarkdownTable: View {
         return ([header, divider] + rows).map { "| " + $0.joined(separator: " | ") + " |" }.joined(separator: "\n")
     }
 
-    private func columnWidths(available: CGFloat) -> [CGFloat] {
+    private func columnWidths(available: CGFloat, additionalRows: ArraySlice<[String]> = []) -> [CGFloat] {
         let columns = columnCount
         return MarkdownTableColumns.widths(
             header: normalized(header, columns: columns),
-            rows: rows.prefix(32).map { normalized($0, columns: columns) },
+            rows: (Array(rows.prefix(32)) + additionalRows).map { normalized($0, columns: columns) },
             fontSize: fontSize,
             available: available - cardPadding.leading - cardPadding.trailing
         )
     }
 
+    private func previewRange(activeRow: Int?) -> Range<Int> {
+        let start = min(max(0, (activeRow ?? 0) - 1), rows.count - 3)
+        return start..<(start + 3)
+    }
+
+    private var searchHighlights: (rows: [[TextFindHighlight?]], activeRow: Int?) {
+        guard let findHighlight else { return ([], nil) }
+        var cursor = FindPassageCursor(highlight: findHighlight)
+        var activeRow: Int?
+        let highlights = ([header] + rows).enumerated().map { index, row in
+            row.map { cell in
+                let text = MarkdownFindSource.inline(cell)
+                let highlight = cursor.take(text)
+                if let highlight, highlight.includesActive(in: highlight.matcher.ranges(in: text).count), index > 0 {
+                    activeRow = index - 1
+                }
+                return highlight
+            }
+        }
+        // For a passive hit below the preview, reveal the first matching row.
+        let first = highlights.firstIndex { $0.contains(where: { $0 != nil }) }
+        return (highlights, activeRow ?? first.flatMap { $0 > 0 ? $0 - 1 : nil })
+    }
+
     @ViewBuilder
-    private func tableRows(_ visibleRows: ArraySlice<[String]>, widths: [CGFloat]) -> some View {
-        row(normalized(header, columns: widths.count), widths: widths, header: true)
+    private func tableRows(
+        _ visibleRows: ArraySlice<[String]>,
+        widths: [CGFloat],
+        highlights: [[TextFindHighlight?]] = []
+    ) -> some View {
+        row(normalized(header, columns: widths.count), widths: widths, header: true, highlights: highlights.first ?? [])
         Rectangle()
             .fill(JazTheme.border)
             .frame(height: 1.5)
@@ -101,12 +130,17 @@ struct MarkdownTable: View {
                         .fill(JazTheme.border)
                         .frame(height: 0.5)
                 }
-                row(normalized(visibleRows[index], columns: widths.count), widths: widths, header: false)
+                row(
+                    normalized(visibleRows[index], columns: widths.count),
+                    widths: widths,
+                    header: false,
+                    highlights: highlights.isEmpty ? [] : highlights[index + 1]
+                )
             }
         }
     }
 
-    private func row(_ cells: [String], widths: [CGFloat], header: Bool) -> some View {
+    private func row(_ cells: [String], widths: [CGFloat], header: Bool, highlights: [TextFindHighlight?]) -> some View {
         HStack(alignment: .top, spacing: 0) {
             ForEach(cells.indices, id: \.self) { column in
                 let alignment = column < alignments.count ? alignments[column] : .leading
@@ -116,7 +150,7 @@ struct MarkdownTable: View {
                     weight: header ? .semibold : .regular,
                     frameAlignment: alignment.frameAlignment,
                     textAlignment: alignment.textAlignment,
-                    findHighlight: findHighlight,
+                    findHighlight: column < highlights.count ? highlights[column] : nil,
                     onOpenFileReference: onOpenFileReference,
                     onOpenWebURL: onOpenWebURL
                 )

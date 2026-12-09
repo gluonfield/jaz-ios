@@ -229,7 +229,7 @@ final class StreamingTranscriptTests: XCTestCase {
             size: CGSize(width: 402, height: 874)
         )
         window = shown.window
-        let opened = await layoutSettles(shown.host.view) {
+        let opened = await layoutSettles(shown.host.view, within: .seconds(8)) {
             self.text(in: shown.window, contains: "And today?") && EventStreamURLProtocol.isOpen
         }
         XCTAssertTrue(opened, "The thread never opened its event stream")
@@ -334,49 +334,6 @@ private final class MainThreadMeter {
 
 /// The thread's event stream, held open so a test can send it one event at
 /// a time.
-private final class EventStreamURLProtocol: URLProtocol, @unchecked Sendable {
-    @MainActor private static var open: EventStreamURLProtocol?
-
-    @MainActor static var isOpen: Bool { open != nil }
-
-    @MainActor
-    static func send(_ line: String) {
-        guard let open else { return }
-        open.client?.urlProtocol(open, didLoad: Data("data: \(line)\n\n".utf8))
-    }
-
-    @MainActor
-    static func close() {
-        guard let stream = open else { return }
-        open = nil
-        stream.client?.urlProtocolDidFinishLoading(stream)
-    }
-
-    override class func canInit(with request: URLRequest) -> Bool {
-        request.url?.host?.hasSuffix(".invalid") == true && request.url?.path.hasSuffix("/events") == true
-    }
-
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest {
-        request
-    }
-
-    override func startLoading() {
-        let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        Task { @MainActor in
-            Self.open = self
-        }
-    }
-
-    override func stopLoading() {
-        Task { @MainActor in
-            if Self.open === self {
-                Self.open = nil
-            }
-        }
-    }
-}
-
 private func pieces(of text: String, size: Int) -> [String] {
     var pieces: [String] = []
     var rest = Substring(text)

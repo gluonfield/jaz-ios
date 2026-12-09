@@ -302,17 +302,6 @@ struct PlanDecisionDockCard: View {
     }
 }
 
-extension LiveTurn {
-    var assistantSearchableText: String {
-        let toolText = ToolRendering.searchableText(
-            groups: ToolRendering.displayGroups(tools: tools)
-        )
-        return [reasoning, assistant, toolText, responseError].compactMap { $0 }
-            .filter { !$0.trimmed.isEmpty }
-            .joined(separator: " ")
-    }
-}
-
 /// The live status line under a running thread's last turn: what it is
 /// doing, on its own while the run is heard from, or a red alert once it
 /// looks stuck or its provider is retrying.

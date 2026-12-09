@@ -1,42 +1,5 @@
 import Foundation
 
-struct FindMatch: Hashable, Sendable {
-    var id: String
-    var occurrence: Int
-}
-
-enum FindMatcher {
-    static func cacheKey(for query: String) -> String {
-        query
-            .trimmed
-            .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
-    }
-
-    static func matches(id: String, text: String, needle: String) -> [FindMatch] {
-        let count = occurrenceCount(in: text, needle: needle)
-        guard count > 0 else { return [] }
-        return (0..<count).map { FindMatch(id: id, occurrence: $0) }
-    }
-
-    static func occurrenceCount(in haystack: String, needle: String) -> Int {
-        let needle = needle.trimmed
-        guard !needle.isEmpty, !haystack.isEmpty else { return 0 }
-
-        var count = 0
-        var cursor = haystack.startIndex
-        while cursor < haystack.endIndex,
-              let range = haystack.range(
-                of: needle,
-                options: [.caseInsensitive, .diacriticInsensitive],
-                range: cursor..<haystack.endIndex
-              ) {
-            count += 1
-            cursor = range.upperBound
-        }
-        return count
-    }
-}
-
 nonisolated struct ChatTimelineEntry: Sendable {
     var signature: ChatTimelineSignature
     var timeline: TimelineBuild
@@ -79,8 +42,10 @@ final class ChatTimelineCache {
 
     private var cachedFindSignature: ChatTimelineSignature?
     private var cachedFindGrouped = false
-    private var cachedFindQuery = ""
+    private var cachedFindRunningTurnID: String?
+    private var cachedFindQuery = FindQuery("")
     private var cachedFindMatches: [FindMatch] = []
+    private var cachedAnchoredFindMatches: [FindMatch] = []
     private var lastRefresh: ContinuousClock.Instant?
 
     func reset() {
@@ -125,53 +90,53 @@ final class ChatTimelineCache {
         )
     }
 
-    func findMatches(entry: ChatTimelineEntry, query: String, groupTurns: Bool) -> [FindMatch] {
-        let needle = query.trimmed
-        let cacheKey = FindMatcher.cacheKey(for: needle)
-        guard !needle.isEmpty else { return [] }
+    func findMatches(
+        entry: ChatTimelineEntry,
+        query: FindQuery,
+        groupTurns: Bool,
+        runningTurnID: String?
+    ) -> (history: [FindMatch], anchored: [FindMatch]) {
         if cachedFindSignature == entry.signature,
            cachedFindGrouped == groupTurns,
-           cachedFindQuery == cacheKey {
-            return cachedFindMatches
+           cachedFindRunningTurnID == runningTurnID,
+           cachedFindQuery == query {
+            return (cachedFindMatches, cachedAnchoredFindMatches)
         }
 
-        let matches = Self.findMatches(timeline: entry.timeline, needle: needle, groupTurns: groupTurns)
+        let timeline = entry.timeline
+        let items = groupTurns ? timeline.turns.flatMap { turn in
+            entry.sections(for: turn, active: turn.id == runningTurnID).flatMap { section in
+                switch section {
+                case let .item(item): [item]
+                case let .work(items, _, _): items
+                }
+            }
+        } : timeline.items
+        func matches(_ items: [TimelineItem]) -> [FindMatch] {
+            items.flatMap { item in
+                let content = TranscriptFindContent(item: item, timeline: timeline, sessionID: entry.signature.sessionID)
+                return Self.findMatches(id: item.id, content: content, query: query)
+            }
+        }
         cachedFindSignature = entry.signature
         cachedFindGrouped = groupTurns
-        cachedFindQuery = cacheKey
-        cachedFindMatches = matches
-        return matches
+        cachedFindRunningTurnID = runningTurnID
+        cachedFindQuery = query
+        cachedFindMatches = matches(items)
+        cachedAnchoredFindMatches = matches(timeline.anchored)
+        return (cachedFindMatches, cachedAnchoredFindMatches)
+    }
+
+    static func findMatches(id: String, content: TranscriptFindContent, query: FindQuery) -> [FindMatch] {
+        (0..<content.count(query: query)).map { FindMatch(id: id, occurrence: $0) }
     }
 
     private func resetFindCache() {
         cachedFindSignature = nil
-        cachedFindGrouped = false
-        cachedFindQuery = ""
         cachedFindMatches = []
+        cachedAnchoredFindMatches = []
     }
 
-    private static func findMatches(timeline: TimelineBuild, needle: String, groupTurns: Bool) -> [FindMatch] {
-        let anchoredMatches = timeline.anchored.flatMap { item in
-            FindMatcher.matches(id: item.id, text: item.searchableText, needle: needle)
-        }
-        if groupTurns {
-            let turnMatches = timeline.turns.flatMap { turn -> [FindMatch] in
-                var matches: [FindMatch] = []
-                if let opener = turn.opener {
-                    matches += FindMatcher.matches(id: opener.id, text: opener.searchableText, needle: needle)
-                }
-                matches += turn.items.flatMap { item in
-                    FindMatcher.matches(id: item.id, text: item.searchableText, needle: needle)
-                }
-                return matches
-            }
-            return turnMatches + anchoredMatches
-        }
-        let itemMatches = timeline.items.flatMap { item in
-            FindMatcher.matches(id: item.id, text: item.searchableText, needle: needle)
-        }
-        return itemMatches + anchoredMatches
-    }
 }
 
 nonisolated struct ChatTimelineSignature: Equatable, Sendable {

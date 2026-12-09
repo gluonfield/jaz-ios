@@ -172,7 +172,7 @@ struct ArtifactCard: View {
     }
 
     private var sourceFindSnippet: String? {
-        guard let query = findHighlight?.normalizedQuery, !query.isEmpty else { return nil }
+        guard let query = findHighlight?.matcher.text, !query.isEmpty else { return nil }
         return findSnippet(in: artifact.widgetCode, query: query, context: 72)
     }
 

@@ -285,6 +285,7 @@ struct TranscriptScrollContainer<Content: View>: View {
     @Binding private var isNearBottom: Bool
 
     private let sizeChangeAnchor: UnitPoint?
+    private let preservesBottomOnResize: Bool
     private let leadingContentID: String?
     private let onUserInteraction: () -> Void
     private let onUserScrollSettled: (Bool) -> Void
@@ -302,6 +303,7 @@ struct TranscriptScrollContainer<Content: View>: View {
         position: Binding<ScrollPosition>,
         isNearBottom: Binding<Bool>,
         sizeChangeAnchor: UnitPoint?,
+        preservesBottomOnResize: Bool = true,
         leadingContentID: String? = nil,
         onUserInteraction: @escaping () -> Void,
         onUserScrollSettled: @escaping (Bool) -> Void = { _ in },
@@ -311,6 +313,7 @@ struct TranscriptScrollContainer<Content: View>: View {
         _position = position
         _isNearBottom = isNearBottom
         self.sizeChangeAnchor = sizeChangeAnchor
+        self.preservesBottomOnResize = preservesBottomOnResize
         self.leadingContentID = leadingContentID
         self.onUserInteraction = onUserInteraction
         self.onUserScrollSettled = onUserScrollSettled
@@ -360,7 +363,7 @@ struct TranscriptScrollContainer<Content: View>: View {
                 }
                 return
             }
-            guard let offset = old.offsetKeepingBottomEdge(after: new) else { return }
+            guard preservesBottomOnResize, let offset = old.offsetKeepingBottomEdge(after: new) else { return }
             if new.height - old.height >= keyboardSizedGrowth {
                 // The viewport grows before the closing keyboard moves, and a
                 // tap on this scroll view that closed it cuts short any scroll
@@ -388,7 +391,7 @@ struct TranscriptScrollContainer<Content: View>: View {
                     hold.scrolled(restingAtBottom: atBottom)
                     onUserScrollSettled(atBottom)
                 }
-                if atBottom {
+                if atBottom, preservesBottomOnResize {
                     // Within the edge's tolerance is not on it, and only a
                     // transcript on its edge follows what arrives next.
                     position.scrollTo(edge: .bottom)
@@ -403,7 +406,7 @@ struct TranscriptScrollContainer<Content: View>: View {
         .task(id: hold.reviewAt) {
             guard let reviewAt = hold.reviewAt else { return }
             try? await Task.sleep(until: reviewAt, clock: .continuous)
-            guard !Task.isCancelled, phase == .idle, hold.mustReturn(at: .now) else { return }
+            guard !Task.isCancelled, sizeChangeAnchor == .bottom, phase == .idle, hold.mustReturn(at: .now) else { return }
             position.glideToBottom(reduceMotion: reduceMotion, animation: bottomGlide)
         }
         // A fade over the title, never a mask: a mask would also cut off the

@@ -10,10 +10,17 @@ struct MarkdownCodeBlock: View {
     @State private var copied = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        var cursor = FindPassageCursor(highlight: findHighlight)
+        let languageHighlight = cursor.take(languageLabel)
+        let codeHighlight = cursor.take(code)
+        return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
-                Text(renderedLanguageLabel)
-                    .lineLimit(1)
+                if let languageHighlight {
+                    SelectableText(text: renderedLanguageLabel(highlight: languageHighlight))
+                } else {
+                    Text(renderedLanguageLabel(highlight: nil))
+                        .lineLimit(1)
+                }
                 Spacer(minLength: 8)
                 Button {
                     UIPasteboard.general.string = code
@@ -41,10 +48,21 @@ struct MarkdownCodeBlock: View {
             Divider().overlay(JazTheme.border)
 
             ScrollView(.horizontal, showsIndicators: false) {
-                Text(renderedCode(excerpt, highlight: findHighlight))
-                    .fixedSize(horizontal: true, vertical: false)
-                    .textSelection(.enabled)
-                    .padding(10)
+                Group {
+                    if let codeHighlight {
+                        let excerpt = hasMore ? FindExcerpt.make(in: code, highlight: codeHighlight) : nil
+                        if let excerpt {
+                            SelectableText(text: excerpt.applying(to: selectableCode(excerpt.text)))
+                        } else {
+                            SelectableText(text: selectableCode(code, highlight: codeHighlight))
+                        }
+                    } else {
+                        Text(renderedCode(excerpt, highlight: nil))
+                            .textSelection(.enabled)
+                    }
+                }
+                .fixedSize(horizontal: true, vertical: false)
+                .padding(10)
             }
             if hasMore {
                 Button("Read full code", systemImage: "arrow.up.right.square") { readsCode = true }
@@ -87,16 +105,23 @@ struct MarkdownCodeBlock: View {
     }
 
     private var languageLabel: String {
-        let value = language?.trimmed ?? ""
-        return value.isEmpty ? "code" : value
+        MarkdownFindSource.codeLanguage(language)
     }
 
-    private var renderedLanguageLabel: AttributedString {
+    private func renderedLanguageLabel(highlight: TextFindHighlight?) -> AttributedString {
         var attributed = AttributedString(languageLabel)
         attributed.font = JazFont.mono(10, weight: .medium)
+        attributed.uiKit.font = UIFont.monospacedSystemFont(ofSize: 10 * JazFont.scale, weight: .medium)
         attributed.foregroundColor = JazTheme.ink3
-        TextFindHighlighter.apply(to: &attributed, highlight: findHighlight)
+        TextFindHighlighter.apply(to: &attributed, highlight: highlight)
         return attributed
+    }
+
+    private func selectableCode(_ code: String, highlight: TextFindHighlight? = nil) -> AttributedString {
+        var text = renderedCode(code, highlight: nil)
+        text.uiKit.font = UIFont.monospacedSystemFont(ofSize: 12 * JazFont.scale, weight: .regular)
+        TextFindHighlighter.apply(to: &text, highlight: highlight)
+        return text
     }
 
     private func renderedCode(_ piece: String, highlight: TextFindHighlight?) -> AttributedString {

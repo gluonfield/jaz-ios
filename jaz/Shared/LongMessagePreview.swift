@@ -22,6 +22,7 @@ struct LongMessagePreview<Reader: View>: View {
     var label = "Read full message"
     var excerpt: String
     var fontSize: CGFloat = 16
+    var findExcerpt: FindExcerpt?
     @ViewBuilder var reader: () -> Reader
 
     private struct Presentation: Identifiable {
@@ -34,7 +35,11 @@ struct LongMessagePreview<Reader: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            SelectableText(text: MentionText.attributed(excerpt, fontSize: fontSize))
+            if let findExcerpt {
+                FindExcerptText(excerpt: findExcerpt, fontSize: fontSize)
+            } else {
+                SelectableText(text: MentionText.attributed(excerpt, fontSize: fontSize))
+            }
             Button {
                 presentation = Presentation(reader: reader())
             } label: {

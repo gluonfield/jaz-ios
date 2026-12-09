@@ -909,3 +909,14 @@ extension ChatMessage {
         return blockText.isEmpty ? content : blockText
     }
 }
+
+extension ChatMessage {
+    var displayReasoning: String {
+        let blockText = blocks
+            .filter { $0.type == "reasoning" }
+            .compactMap { $0.text?.trimmed }
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n\n")
+        return blockText.isEmpty ? (reasoning ?? "") : blockText
+    }
+}

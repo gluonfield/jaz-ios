@@ -5,10 +5,7 @@ struct WorkSectionView: View {
     var duration: TimeInterval
     var timeline: TimelineBuild
     var currentSessionID: String
-    var forceOpen = false
-    var findQuery = ""
-    var findMatches: Set<String> = []
-    var activeFindMatch: FindMatch?
+    var find = ThreadFindResults.empty
     var onOpenSession: (String) -> Void = { _ in }
     var onOpenFileReference: (FileReference) -> Void = { _ in }
     var onOpenWebURL: (URL) -> Void = { _ in }
@@ -20,7 +17,7 @@ struct WorkSectionView: View {
     @State private var open = false
 
     private var effectiveOpen: Bool {
-        open || forceOpen || containsReplyTarget
+        open || items.contains { find.rowIDs.contains($0.id) } || containsReplyTarget
     }
 
     private var containsReplyTarget: Bool {
@@ -46,7 +43,7 @@ struct WorkSectionView: View {
 
             if effectiveOpen {
                 let gaps = TranscriptRhythm.gaps(for: items)
-                LazyVStack(alignment: .leading, spacing: 0) {
+                TranscriptHistoryStack(lazy: !items.contains { $0.id == find.target?.match.id }, spacing: 0) {
                     ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
                         Group {
                             switch item {
@@ -54,26 +51,26 @@ struct WorkSectionView: View {
                                 MessageBubble(
                                     message: message,
                                     sessionID: currentSessionID,
-                                    findHighlight: textFindHighlight(for: findState(for: item.id), itemID: item.id),
+                                    findHighlight: find.highlight(for: item.id),
                                     onOpenFileReference: onOpenFileReference,
                                     onOpenWebURL: onOpenWebURL,
                                     onArtifactPrompt: onArtifactPrompt
                                 )
-                                .modifier(FindMatchHighlight(state: findState(for: item.id)))
+                                .modifier(FindMatchHighlight(state: find.state(for: item.id)))
                                 .id(item.id)
                             case .event, .tools, .app, .compaction:
                                 EventRow(
                                     item: item,
                                     timeline: timeline,
                                     currentSessionID: currentSessionID,
-                                    findHighlight: textFindHighlight(for: findState(for: item.id), itemID: item.id),
+                                    findHighlight: find.highlight(for: item.id),
                                     onOpenSession: onOpenSession,
                                     onOpenFileReference: onOpenFileReference,
                                     onOpenWebURL: onOpenWebURL,
                                     onArtifactPrompt: onArtifactPrompt,
                                     errorAction: itemActions.errorAction(for: item.id)
                                 )
-                                .modifier(FindMatchHighlight(state: findState(for: item.id)))
+                                .modifier(FindMatchHighlight(state: find.state(for: item.id)))
                                 .id(item.id)
                             }
                         }
@@ -99,15 +96,4 @@ struct WorkSectionView: View {
         return "\(remainingSeconds)s"
     }
 
-    private func findState(for id: String) -> FindMatchState {
-        guard findMatches.contains(id) else { return .none }
-        return id == activeFindMatch?.id ? .active : .passive
-    }
-
-    private func textFindHighlight(for state: FindMatchState, itemID: String) -> TextFindHighlight? {
-        let query = findQuery.trimmed
-        guard state != .none, !query.isEmpty else { return nil }
-        let activeOccurrence = state == .active && activeFindMatch?.id == itemID ? activeFindMatch?.occurrence : nil
-        return TextFindHighlight(query: query, active: state == .active, activeOccurrence: activeOccurrence)
-    }
 }

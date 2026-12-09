@@ -41,108 +41,6 @@ nonisolated enum TimelineItem: Identifiable, Hashable, Sendable {
         ISODate.parse(at)?.timeIntervalSince1970 ?? 0
     }
 
-    var searchableText: String {
-        switch self {
-        case let .message(message):
-            return messageSearchableText(message)
-        case let .tools(calls, _, _):
-            return toolSearchableText(calls)
-        case let .app(app, _, _):
-            return app.searchableText
-        case .compaction:
-            return "Context compaction"
-        case let .event(event, _):
-            var parts: [String] = [event.type, event.content].compactMap { $0 }
-            if let acp = event.acp {
-                parts += [acp.agent, acp.title, acp.slug, acp.assistant, acp.thought, acp.error].compactMap { $0 }
-                parts += (acp.plan ?? []).map(\.content)
-                if let calls = acp.toolCalls, !calls.isEmpty {
-                    parts.append(toolSearchableText(calls))
-                }
-            }
-            if let plan = event.plan {
-                parts.append(plan.explanation ?? "")
-                parts += (plan.plan ?? []).map(\.content)
-            }
-            if let permission = event.permission {
-                parts += [permission.title, permission.status, permission.selectedOptionID].compactMap { $0 }
-                parts += (permission.options ?? []).map(\.name)
-                parts += (permission.locations ?? []).map { location in
-                    [location.path, location.line.map(String.init)].compactMap { $0 }.joined(separator: ":")
-                }
-                parts += (permission.questions ?? []).flatMap { question in
-                    [question.header, question.question].compactMap { $0 } +
-                        (question.options ?? []).flatMap { option in
-                            [option.label, option.description].compactMap { $0 }
-                        }
-                }
-            }
-            switch event.presentation?.surface {
-            case let .artifact(artifact):
-                parts += [artifact.title, artifact.artifactType, artifact.widgetCode].compactMap { $0 }
-                parts += artifact.loadingMessages ?? []
-            case let .view(view):
-                parts.append(view.title)
-            case .canvas:
-                parts.append("Canvas")
-            case let .map(map):
-                parts.append(map.title)
-                parts += map.places.flatMap { [$0.name, $0.category, $0.address, $0.note].compactMap { $0 } }
-            case nil:
-                break
-            }
-            return parts.joined(separator: " ")
-        }
-    }
-
-    private func toolSearchableText(_ calls: [ACPToolCall]) -> String {
-        ToolRendering.searchableText(calls: calls)
-    }
-
-    private func messageSearchableText(_ message: ChatMessage) -> String {
-        let textBlocks = message.blocks
-            .filter { $0.type == "text" }
-            .compactMap { $0.text?.trimmed }
-            .filter { !$0.isEmpty }
-            .joined(separator: "\n\n")
-        let renderedText = textBlocks.isEmpty ? message.content : textBlocks
-
-        let reasoningBlocks = message.blocks
-            .filter { $0.type == "reasoning" }
-            .compactMap { $0.text?.trimmed }
-            .filter { !$0.isEmpty }
-            .joined(separator: "\n\n")
-        let renderedReasoning = reasoningBlocks.isEmpty ? (message.reasoning ?? "") : reasoningBlocks
-
-        let attachmentText = message.blocks
-            .filter { $0.type == "attachment" }
-            .map { block in
-                [
-                    block.name ?? block.id,
-                    block.size.map(timelineAttachmentSizeLabel)
-                ]
-                    .compactMap { $0?.trimmed }
-                    .filter { !$0.isEmpty }
-                    .joined(separator: " ")
-            }
-
-        let toolText = ToolRendering.searchableText(
-            groups: ToolRendering.displayGroups(blocks: message.blocks)
-        )
-
-        let ordered: [String]
-        if message.role == "assistant" {
-            ordered = [renderedReasoning, renderedText, toolText]
-        } else {
-            ordered = [renderedText] + attachmentText
-        }
-
-        return ordered
-            .map(\.trimmed)
-            .filter { !$0.isEmpty }
-            .joined(separator: " ")
-    }
-
     private static func stableEventID(_ event: SessionEvent, index: Int) -> String {
         let surfaceKey = SessionEventLogic.surfaceKey(event)
         if !surfaceKey.isEmpty {
@@ -158,12 +56,6 @@ nonisolated enum TimelineItem: Identifiable, Hashable, Sendable {
         }
         return "\(event.sessionID):\(event.type):live:\(index)"
     }
-}
-
-nonisolated private func timelineAttachmentSizeLabel(_ size: Int) -> String {
-    if size < 1_024 { return "\(size) B" }
-    if size < 1_024 * 1_024 { return "\(size / 1_024) KB" }
-    return String(format: "%.1f MB", Double(size) / Double(1_024 * 1_024))
 }
 
 nonisolated struct TimelineTurn: Identifiable, Hashable, Sendable {

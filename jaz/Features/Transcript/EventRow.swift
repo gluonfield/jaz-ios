@@ -21,23 +21,30 @@ struct EventRow: View {
     @Environment(ConnectionStore.self) private var connection: ConnectionStore?
 
     var body: some View {
+        let search = findHighlight.map { _ in
+            TranscriptFindContent(item: item, timeline: timeline, sessionID: currentSessionID)
+        }
+        let highlights = search?.highlights(findHighlight)
+        VStack(alignment: .leading, spacing: 8) {
+            row(reasoningHighlight: highlights?.reasoning, bodyHighlight: highlights?.body)
+            if let search {
+                TranscriptFindDetails(passages: search.details, highlight: highlights?.details)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func row(reasoningHighlight: TextFindHighlight?, bodyHighlight: TextFindHighlight?) -> some View {
         switch item {
         case let .event(event, _):
-            VStack(alignment: .leading, spacing: 8) {
-                if showsChildHeader {
-                    ChildAgentHeader(event: event, findHighlight: findHighlight)
-                }
-                eventView(event)
+            if showsChildHeader {
+                ChildAgentHeader(event: event, findHighlight: nil)
             }
+            eventView(event, reasoningHighlight: reasoningHighlight, bodyHighlight: bodyHighlight)
         case let .tools(calls, _, _):
-            ToolRunSummary(
-                calls: calls,
-                active: active,
-                findHighlight: findHighlight,
-                onOpenWebURL: onOpenWebURL
-            )
+            ToolRunSummary(calls: calls, active: active, findHighlight: nil, onOpenWebURL: onOpenWebURL)
         case let .app(app, _, _):
-            AppDeliverableCard(deliverable: app, findHighlight: findHighlight)
+            AppDeliverableCard(deliverable: app, findHighlight: nil)
         case let .compaction(compaction, _, _):
             ContextCompactionDivider(compaction: compaction, active: active)
         case .message:
@@ -50,7 +57,11 @@ struct EventRow: View {
     }
 
     @ViewBuilder
-    private func eventView(_ event: SessionEvent) -> some View {
+    private func eventView(
+        _ event: SessionEvent,
+        reasoningHighlight: TextFindHighlight?,
+        bodyHighlight: TextFindHighlight?
+    ) -> some View {
         if let permission = event.permission, event.type == "permission_request",
            !SessionEventLogic.isPlanApprovalPermission(permission) {
             // Plan-approval permissions fall through to the plan surface below so
@@ -60,14 +71,14 @@ struct EventRow: View {
                 permission: permission,
                 resolution: timeline.permissionResolutions[permission.id],
                 onOpenFileReference: onOpenFileReference,
-                findHighlight: findHighlight
+                findHighlight: nil
             )
         } else if let surface = SessionEventLogic.planSurface(from: event) {
             PlanCard(
                 surface: surface,
                 currentSessionID: currentSessionID,
                 showsApprovalControls: false,
-                findHighlight: findHighlight,
+                findHighlight: nil,
                 onOpenFileReference: onOpenFileReference,
                 onOpenWebURL: onOpenWebURL
             )
@@ -77,7 +88,7 @@ struct EventRow: View {
                 onOpenFileReference: onOpenFileReference,
                 onOpenWebURL: onOpenWebURL,
                 onArtifactPrompt: onArtifactPrompt,
-                findHighlight: findHighlight
+                findHighlight: nil
             )
         } else if event.type == "acp_thought", let thought = event.acp?.thought {
             // An event's ACP state is the job's state when it was recorded, so
@@ -86,7 +97,7 @@ struct EventRow: View {
             ThinkingDisclosure(
                 text: thought,
                 pending: active,
-                findHighlight: findHighlight,
+                findHighlight: reasoningHighlight,
                 onOpenFileReference: onOpenFileReference,
                 onOpenWebURL: onOpenWebURL
             )
@@ -98,7 +109,7 @@ struct EventRow: View {
             )
         } else if event.type == "acp_message", let content = event.content {
             let address = assistantAddress(event)
-            text(content)
+            text(content, highlight: bodyHighlight)
                 .messageInteractions(MessageInteractionTarget(address: address, role: .assistant, text: content))
         } else if let acp = event.acp,
                   acp.toolCalls?.isEmpty == false,
@@ -106,19 +117,19 @@ struct EventRow: View {
             ToolRunSummary(
                 calls: acp.toolCalls ?? [],
                 active: active,
-                findHighlight: findHighlight,
+                findHighlight: nil,
                 onOpenWebURL: onOpenWebURL
             )
         } else if let acp = event.acp, acp.error?.isEmpty == false {
-            ErrorNotice(message: acp.error ?? "Agent failed.", findHighlight: findHighlight, action: errorAction)
+            ErrorNotice(message: acp.error ?? "Agent failed.", findHighlight: nil, action: errorAction)
         } else if let content = event.content, !content.trimmed.isEmpty {
-            text(content)
+            text(content, highlight: bodyHighlight)
         } else if let assistant = event.acp?.assistant, !assistant.trimmed.isEmpty {
-            text(assistant)
+            text(assistant, highlight: bodyHighlight)
         } else if let acp = event.acp,
                   SessionEventLogic.isACPStateRunning(acp.state),
                   acp.id != currentSessionID {
-            ChildRunLink(event: event, findHighlight: findHighlight, onOpenSession: onOpenSession)
+            ChildRunLink(event: event, findHighlight: nil, onOpenSession: onOpenSession)
         }
     }
 
@@ -130,12 +141,12 @@ struct EventRow: View {
         return address
     }
 
-    private func text(_ content: String) -> some View {
+    private func text(_ content: String, highlight: TextFindHighlight?) -> some View {
         StreamingMarkdownText(
             chunks: [],
             tail: content,
             streaming: active,
-            findHighlight: findHighlight,
+            findHighlight: highlight,
             documentCards: true,
             onOpenFileReference: onOpenFileReference,
             onOpenWebURL: onOpenWebURL

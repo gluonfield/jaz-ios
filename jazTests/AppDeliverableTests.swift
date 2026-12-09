@@ -144,7 +144,8 @@ final class AppDeliverableTests: XCTestCase {
         XCTAssertEqual(lifted, .saved(id: "app_1", title: "Habit tracker", kind: .artifact))
         XCTAssertEqual(callID, "call-app")
         XCTAssertEqual(flow[1].id, "app-call-app")
-        XCTAssertTrue(flow[1].searchableText.contains("Habit tracker"))
+        let search = TranscriptFindContent(item: flow[1], timeline: timeline, sessionID: threadID)
+        XCTAssertEqual(search.count(query: FindQuery("Habit tracker")), 1)
 
         let folded = TimelineBuilder.classifyTurnItems(flow, timeline: timeline)
         XCTAssertEqual(folded.work.map(\.id), [flow[0].id], "Only the tool run folds under Worked for")

@@ -5,11 +5,14 @@ final class ToolDisplayFindTests: XCTestCase {
     func testPersistedAndLiveDocumentsIncludeOnlyRenderedGroupSummaries() throws {
         let message = try fixtureMessage()
         let live = fixtureLive(message: message)
-        let expected = "Read reasoning Read assistant Read files Read Read Read chart html <div>Read data</div> Read a file Read Read result"
+        let expected = ["Read files", "Read", "Read", "Read chart", "html", "<div>Read data</div>", "Read a file", "Read", "Read result"]
+        let saved = TranscriptFindContent(message: message)
+        let running = TranscriptFindContent(live: live)
 
-        XCTAssertEqual(TimelineItem.message(message).searchableText, expected)
-        XCTAssertEqual(live.assistantSearchableText, expected + " Read error")
-        XCTAssertEqual(TextFindHighlighter.occurrenceCount(in: expected, query: "Read"), 10)
+        XCTAssertEqual(saved.details, expected)
+        XCTAssertEqual(running.details, expected + ["Read error"])
+        XCTAssertEqual(saved.count(query: FindQuery("Read")), 10)
+        XCTAssertEqual(running.count(query: FindQuery("Read")), 11)
     }
 
     func testRunAndArtifactOffsetsIncludeTheSummaryExactlyOnce() throws {
@@ -47,10 +50,11 @@ final class ToolDisplayFindTests: XCTestCase {
             LiveTool(id: "first", name: "read")
         ])
 
-        XCTAssertEqual(live.assistantSearchableText, "Read a file Read")
+        XCTAssertEqual(TranscriptFindContent(live: live).details, ["Read a file", "Read"])
         live.tools.append(LiveTool(id: "second", name: "read"))
-        XCTAssertEqual(live.assistantSearchableText, "Read files Read Read")
-        XCTAssertEqual(TextFindHighlighter.occurrenceCount(in: live.assistantSearchableText, query: "Read"), 3)
+        let content = TranscriptFindContent(live: live)
+        XCTAssertEqual(content.details, ["Read files", "Read", "Read"])
+        XCTAssertEqual(content.count(query: FindQuery("Read")), 3)
     }
 
     func testInvalidArtifactIndexesItsVisibleErrorInsteadOfHiddenArguments() {

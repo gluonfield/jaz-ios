@@ -20,16 +20,9 @@ struct MessageBubble: View {
         message.displayText
     }
 
-    private var reasoning: String {
-        let blockText = message.blocks
-            .filter { $0.type == "reasoning" }
-            .compactMap { $0.text?.trimmed }
-            .filter { !$0.isEmpty }
-            .joined(separator: "\n\n")
-        return blockText.isEmpty ? (message.reasoning ?? "") : blockText
-    }
-
     var body: some View {
+        let search = findHighlight.map { _ in TranscriptFindContent(message: message) }
+        let highlights = search?.highlights(findHighlight)
         switch message.role {
         case "user":
             UserMessageView(
@@ -45,7 +38,8 @@ struct MessageBubble: View {
                     .filter { $0.type == "image" }
                     .compactMap(\.image),
                 sessionID: sessionID,
-                findHighlight: findHighlight,
+                findHighlight: highlights?.body,
+                findDetails: search.map { TranscriptFindDetails(passages: $0.details, highlight: highlights?.details) },
                 address: message.messageAddress,
                 reply: message.reply,
                 delivery: message.displaySendID.flatMap { deliveries[$0] },
@@ -54,8 +48,6 @@ struct MessageBubble: View {
             )
             .equatable()
         case "assistant":
-            let bodyFindHighlight = findHighlight?.offset(by: TextFindHighlighter.occurrenceCount(in: reasoning, highlight: findHighlight))
-            let toolFindHighlight = bodyFindHighlight?.offset(by: TextFindHighlighter.occurrenceCount(in: text, highlight: bodyFindHighlight))
             let toolRows = ToolRendering.displayGroups(blocks: message.blocks)
             let projectedImages = message.blocks
                 .filter { $0.type == "image" }
@@ -64,8 +56,8 @@ struct MessageBubble: View {
                 .flatMap { $0.citations ?? [] }
             VStack(alignment: .leading, spacing: 8) {
                 ThinkingDisclosure(
-                    text: reasoning,
-                    findHighlight: findHighlight,
+                    text: message.displayReasoning,
+                    findHighlight: highlights?.reasoning,
                     onOpenFileReference: onOpenFileReference,
                     onOpenWebURL: onOpenWebURL
                 )
@@ -73,7 +65,7 @@ struct MessageBubble: View {
                     if text.contains(where: { !$0.isWhitespace }) {
                         BoundedMarkdownText(
                             text: text,
-                            findHighlight: bodyFindHighlight,
+                            findHighlight: highlights?.body,
                             documentCards: true,
                             onOpenFileReference: onOpenFileReference,
                             onOpenWebURL: onOpenWebURL
@@ -100,10 +92,13 @@ struct MessageBubble: View {
                 }
                 ToolDisplayRows(
                     groups: toolRows,
-                    findHighlight: toolFindHighlight,
+                    findHighlight: nil,
                     onOpenWebURL: onOpenWebURL,
                     onArtifactPrompt: onArtifactPrompt
                 )
+                if let search {
+                    TranscriptFindDetails(passages: search.details, highlight: highlights?.details)
+                }
             }
             .frame(maxWidth: 720, alignment: .leading)
         default:

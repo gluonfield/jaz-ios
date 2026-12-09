@@ -96,3 +96,56 @@ extension URLRequest {
         return data
     }
 }
+
+/// Holds a stubbed event stream open and delivers entries as the test sends them.
+final class EventStreamURLProtocol: URLProtocol, @unchecked Sendable {
+    @MainActor private static var open: EventStreamURLProtocol?
+
+    @MainActor static var isOpen: Bool { open != nil }
+
+    @MainActor
+    static func send(_ line: String) {
+        guard let open else { return }
+        open.client?.urlProtocol(open, didLoad: Data("data: \(line)\n\n".utf8))
+    }
+
+    @MainActor
+    static func heartbeat() {
+        guard let open else { return }
+        open.client?.urlProtocol(open, didLoad: Data(": keep-alive\n\n".utf8))
+    }
+
+    @MainActor
+    static func close() {
+        guard let stream = open else { return }
+        open = nil
+        stream.client?.urlProtocolDidFinishLoading(stream)
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool {
+        request.url?.host?.hasSuffix(".invalid") == true && request.url?.path.hasSuffix("/events") == true
+    }
+
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest {
+        request
+    }
+
+    override func startLoading() {
+        let response = HTTPURLResponse(
+            url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1",
+            headerFields: ["Content-Type": "text/event-stream"]
+        )!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        Task { @MainActor in
+            Self.open = self
+        }
+    }
+
+    override func stopLoading() {
+        Task { @MainActor in
+            if Self.open === self {
+                Self.open = nil
+            }
+        }
+    }
+}

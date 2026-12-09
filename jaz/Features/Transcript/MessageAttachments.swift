@@ -47,6 +47,7 @@ struct UserMessageView: View, Equatable {
     var projectedImages: [ProjectedImage] = []
     var sessionID: String?
     var findHighlight: TextFindHighlight?
+    var findDetails: TranscriptFindDetails?
     var look = MessageBubbleLook.prompt
     var address = MessageAddress()
     var reply: MessageReply?
@@ -63,6 +64,7 @@ struct UserMessageView: View, Equatable {
             lhs.projectedImages == rhs.projectedImages &&
             lhs.sessionID == rhs.sessionID &&
             lhs.findHighlight == rhs.findHighlight &&
+            lhs.findDetails == rhs.findDetails &&
             lhs.look == rhs.look &&
             lhs.address == rhs.address &&
             lhs.reply == rhs.reply &&
@@ -76,20 +78,17 @@ struct UserMessageView: View, Equatable {
     }
 
     var body: some View {
-        let attachmentFindHighlight = findHighlight?.offset(
-            by: TextFindHighlighter.occurrenceCount(in: text, highlight: findHighlight)
-        )
         MessageRow(edge: .trailing, widthLimit: look.widthLimit(in:)) {
             VStack(alignment: .trailing, spacing: 6) {
                 if !attachments.isEmpty {
                     MessageAttachmentsView(
                         attachments: attachments,
                         sessionID: sessionID,
-                        findHighlight: attachmentFindHighlight,
                         onOpenFileReference: onOpenFileReference,
                         onOpenWebURL: onOpenWebURL
                     )
                 }
+                findDetails
                 if !projectedImages.isEmpty {
                     ProjectedImagesView(
                         images: projectedImages,
@@ -100,7 +99,12 @@ struct UserMessageView: View, Equatable {
                 if text.contains(where: { !$0.isWhitespace }) {
                     Group {
                         if text.utf8.count > TranscriptTextBudget.inlineBytes {
-                            LongMessagePreview(excerpt: MessageReply.excerpt(text)) {
+                            LongMessagePreview(
+                                excerpt: MessageReply.excerpt(text),
+                                findExcerpt: findHighlight.flatMap {
+                                    FindExcerpt.make(in: MentionCodec.plainText(text), highlight: $0)
+                                }
+                            ) {
                                 MessageSelectionSheet(text: text)
                             }
                         } else {
@@ -141,43 +145,35 @@ struct UserMessageView: View, Equatable {
 private struct MessageAttachmentsView: View {
     var attachments: [MessageAttachmentItem]
     var sessionID: String?
-    var findHighlight: TextFindHighlight?
     var onOpenFileReference: (FileReference) -> Void
     var onOpenWebURL: (URL) -> Void
 
     @State private var viewerSelection: ImageViewerSelection?
 
     var body: some View {
-        let entries = findEntries
-        let images = entries.filter { $0.item.isImage && sessionID != nil }
-        let files = entries.filter { !($0.item.isImage && sessionID != nil) }
+        let images = attachments.filter { $0.isImage && sessionID != nil }
+        let files = attachments.filter { !($0.isImage && sessionID != nil) }
         VStack(alignment: .trailing, spacing: 6) {
             if !images.isEmpty, let sessionID {
                 let side: CGFloat = images.count == 1 ? 180 : 104
                 FlowLayout(spacing: 6, horizontalAlignment: .trailing) {
-                    ForEach(images, id: \.item.id) { entry in
+                    ForEach(images) { item in
                         Button {
-                            viewerSelection = ImageViewerSelection(id: entry.item.id)
+                            viewerSelection = ImageViewerSelection(id: item.id)
                         } label: {
                             TranscriptImageTile(
-                                source: .attachment(sessionID: sessionID, attachmentID: entry.item.id),
+                                source: .attachment(sessionID: sessionID, attachmentID: item.id),
                                 side: side
                             )
+                                .opacity(item.uploading ? 0.55 : 1)
                                 .overlay {
-                                    if entry.matchesFind {
-                                        RoundedRectangle(cornerRadius: JazTheme.radiusControl, style: .continuous)
-                                            .strokeBorder(JazTheme.primary, lineWidth: 2)
-                                    }
-                                }
-                                .opacity(entry.item.uploading ? 0.55 : 1)
-                                .overlay {
-                                    if entry.item.uploading {
-                                        SentUploadProgress(uploadID: entry.item.id)
+                                    if item.uploading {
+                                        SentUploadProgress(uploadID: item.id)
                                     }
                                 }
                         }
                         .buttonStyle(PressableButtonStyle())
-                        .accessibilityLabel("Image, \(entry.item.name)")
+                        .accessibilityLabel("Image, \(item.name)")
                         .accessibilityHint("Opens the image")
                     }
                 }
@@ -185,9 +181,9 @@ private struct MessageAttachmentsView: View {
                     TranscriptImageViewer(
                         images: images.map {
                             TranscriptViewerImage(
-                                source: .attachment(sessionID: sessionID, attachmentID: $0.item.id),
-                                name: $0.item.name,
-                                size: $0.item.size
+                                source: .attachment(sessionID: sessionID, attachmentID: $0.id),
+                                name: $0.name,
+                                size: $0.size
                             )
                         },
                         selection: TranscriptImageSource.attachment(sessionID: sessionID, attachmentID: selection.id).key
@@ -196,14 +192,14 @@ private struct MessageAttachmentsView: View {
             }
             if !files.isEmpty {
                 FlowLayout(spacing: 6, horizontalAlignment: .trailing) {
-                    ForEach(files, id: \.item.id) { entry in
+                    ForEach(files) { item in
                         AttachmentActionChip(
-                            name: entry.item.name,
-                            detail: entry.item.detail,
-                            uri: entry.item.uri,
-                            serverPath: entry.item.serverPath,
-                            uploadID: entry.item.uploading ? entry.item.id : nil,
-                            findHighlight: entry.findHighlight,
+                            name: item.name,
+                            detail: item.detail,
+                            uri: item.uri,
+                            serverPath: item.serverPath,
+                            uploadID: item.uploading ? item.id : nil,
+                            findHighlight: nil,
                             onOpenFileReference: onOpenFileReference,
                             onOpenWebURL: onOpenWebURL
                         )
@@ -213,24 +209,6 @@ private struct MessageAttachmentsView: View {
         }
     }
 
-    /// Find counts attachment names and sizes in message order, including
-    /// images whose names are drawn only as an outline highlight.
-    private var findEntries: [AttachmentFindEntry] {
-        var offset = 0
-        return attachments.map { item in
-            let highlight = findHighlight?.offset(by: offset)
-            let matches = TextFindHighlighter.occurrenceCount(in: item.name, highlight: findHighlight) +
-                TextFindHighlighter.occurrenceCount(in: item.detail, highlight: findHighlight)
-            offset += matches
-            return AttachmentFindEntry(item: item, findHighlight: highlight, matchesFind: matches > 0)
-        }
-    }
-}
-
-private struct AttachmentFindEntry {
-    var item: MessageAttachmentItem
-    var findHighlight: TextFindHighlight?
-    var matchesFind: Bool
 }
 
 private struct ImageViewerSelection: Identifiable {

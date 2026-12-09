@@ -22,6 +22,7 @@ struct SelectableText: UIViewRepresentable {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openURL) private var openURL
     @Environment(\.streamReveal) private var reveal
+    @Environment(\.threadFindScroll) private var findScroll
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
@@ -44,6 +45,7 @@ struct SelectableText: UIViewRepresentable {
 
     func updateUIView(_ view: TranscriptTextView, context: Context) {
         view.inlineSelection = inlineSelection
+        view.findScroll = findScroll
         let coordinator = context.coordinator
         coordinator.openURL = openURL
         coordinator.messageText = messageText
@@ -136,6 +138,7 @@ struct SelectableText: UIViewRepresentable {
             let selection = view.selectedRange
             sizes.removeAll(keepingCapacity: true)
             view.attributedText = text
+            view.updateFindRange()
             if tracksReveal {
                 fade.carryOn(through: unchanged)
             } else {
@@ -219,6 +222,31 @@ final class TranscriptTextView: UITextView {
         return CGSize(width: width, height: ceil(height))
     }
 
+    weak var findScroll: ThreadFindScroll?
+    private(set) var findRange: NSRange?
+    private(set) var findTarget: ThreadFindTarget?
+
+    func updateFindRange() {
+        findRange = nil
+        findTarget = nil
+        guard findScroll != nil else { return }
+        attributedText.enumerateAttribute(
+            SelectableTextRendering.findKey,
+            in: NSRange(location: 0, length: attributedText.length)
+        ) { value, range, _ in
+            guard let target = value as? ThreadFindTarget else { return }
+            findTarget = target
+            findRange = findRange.map { NSUnionRange($0, range) } ?? range
+        }
+        findScroll?.register(self)
+        setNeedsLayout()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        findScroll?.layout(self)
+    }
+
     var inlineSelection = true {
         didSet {
             if oldValue != inlineSelection { updateSelectionGestures() }
@@ -248,6 +276,7 @@ final class TranscriptTextView: UITextView {
 /// styles carry, and an icon before each web link or file reference.
 enum SelectableTextRendering {
     /// Marks a link icon and the gap after it, which copying leaves out.
+    static let findKey = NSAttributedString.Key(ThreadFindAttribute.name)
     private static let linkIconKey = NSAttributedString.Key("jaz.linkIcon")
 
     static func plainText(_ text: NSAttributedString) -> String {
@@ -298,6 +327,9 @@ enum SelectableTextRendering {
             .paragraphStyle: paragraph,
             .foregroundColor: resolved(run.swiftUI.foregroundColor ?? JazTheme.ink, traits),
         ]
+        if let target = run[ThreadFindAttribute.self] {
+            attributes[findKey] = target
+        }
         if let background = run.swiftUI.backgroundColor {
             attributes[.backgroundColor] = resolved(background, traits)
         }
