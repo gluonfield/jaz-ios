@@ -471,8 +471,8 @@ final class CloudWorkspaceTests: XCTestCase {
         }
 
         let repo = CloudSessionRepository(client: APIClient(baseURL: baseURL, token: "cloud-jwt", session: session))
-        let list = try await repo.listApps()
-        let detail = try await repo.boardDetail(id: boardID)
+        let list = try await repo.publishedApps.list()
+        let detail = try await repo.publishedApps.board(id: boardID)
         XCTAssertEqual(list, [detail.app])
         XCTAssertEqual(detail.app.visibility, "selected")
         XCTAssertEqual(detail.app.ownerDisplayName, "Owner")
@@ -485,7 +485,7 @@ final class CloudWorkspaceTests: XCTestCase {
         XCTAssertEqual([routine.x, routine.y, routine.w, routine.h], [2, 3, 2, 3])
         let source = try XCTUnwrap(routine.app.contentSource)
         XCTAssertEqual(source.contentKey, .digest(digest))
-        let content = try await repo.appContent(source)
+        let content = try await repo.publishedApps.content(source)
         XCTAssertEqual(content, .html("<div>Current £12</div>"))
         let waiting = try XCTUnwrap(detail.layout.tiles.first { $0.loopID == "waiting" })
         XCTAssertNil(waiting.app.contentSource)
@@ -549,7 +549,7 @@ final class CloudWorkspaceTests: XCTestCase {
         }
         let repo = CloudSessionRepository(client: APIClient(baseURL: baseURL, token: "cloud-jwt", session: session))
 
-        let apps = try await repo.listApps()
+        let apps = try await repo.publishedApps.list()
 
         XCTAssertEqual(apps.map(\.appKind), [.artifact, .artifact, .document, .board])
         XCTAssertEqual(apps.map(\.contentSource), [nil, nil, .init(id: "app_3", contentKey: .legacyRevision(4)), nil])
@@ -582,32 +582,32 @@ final class CloudWorkspaceTests: XCTestCase {
         }
         let repo = CloudSessionRepository(client: APIClient(baseURL: baseURL, token: "cloud-jwt", session: session))
 
-        let apps = try await repo.listApps()
+        let apps = try await repo.publishedApps.list()
         XCTAssertTrue(apps.isEmpty)
 
         do {
-            _ = try await repo.createBoard(name: "Releases", visibility: "private")
+            _ = try await repo.publishedApps.createBoard(name: "Releases", visibility: "private")
             XCTFail("Expected the create error")
         } catch let error as APIError {
             XCTAssertEqual(error, .http(status: 503, message: "Backend unavailable"))
         }
 
         do {
-            _ = try await repo.boardDetail(id: "brd_1")
+            _ = try await repo.publishedApps.board(id: "brd_1")
             XCTFail("Expected the forbidden response")
         } catch let error as APIError {
             XCTAssertEqual(error, .http(status: 403, message: "forbidden"))
         }
 
         do {
-            _ = try await repo.boardDetail(id: "brd_2")
+            _ = try await repo.publishedApps.board(id: "brd_2")
             XCTFail("Expected the App metadata error")
         } catch let error as APIError {
             XCTAssertEqual(error, .http(status: 404, message: "app not found"))
         }
 
         do {
-            _ = try await repo.boardDetail(id: "brd_3")
+            _ = try await repo.publishedApps.board(id: "brd_3")
             XCTFail("Expected the board layout error")
         } catch let error as APIError {
             XCTAssertEqual(error, .http(status: 404, message: "board not found"))

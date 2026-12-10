@@ -4,28 +4,6 @@ import Foundation
 /// and what an app's page asks of Jaz while it runs.
 protocol AppLibraryRepository: SessionRepository {
     var publishedApps: PublishedAppsAPI { get }
-    func listApps() async throws -> [PublishedApp]
-    func boardDetail(id: String) async throws -> BoardView
-    func createBoard(name: String, visibility: String) async throws -> PublishedApp
-    func appContent(_ source: AppContentSource) async throws -> AppContent
-}
-
-extension AppLibraryRepository {
-    func listApps() async throws -> [PublishedApp] {
-        try await publishedApps.list()
-    }
-
-    func boardDetail(id: String) async throws -> BoardView {
-        try await publishedApps.board(id: id)
-    }
-
-    func createBoard(name: String, visibility: String) async throws -> PublishedApp {
-        try await publishedApps.createBoard(name: name, visibility: visibility)
-    }
-
-    func appContent(_ source: AppContentSource) async throws -> AppContent {
-        try await publishedApps.content(source)
-    }
 }
 
 extension RemoteSessionRepository: AppLibraryRepository {

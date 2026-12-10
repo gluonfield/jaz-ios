@@ -124,7 +124,7 @@ final class AppLibraryStore {
         guard let repo = connection.appLibraryRepository, declared != false else { return }
         let library = library(for: repo)
         guard library.listLoad == nil else { return }
-        let request = Task { try await repo.listApps() }
+        let request = Task { try await repo.publishedApps.list() }
         library.listLoad = .init(task: request)
         library.listError = nil
         defer { library.listLoad = nil }
@@ -168,16 +168,7 @@ final class AppLibraryStore {
 
     @discardableResult
     func createBoard(name: String, visibility: String = "private") async throws -> PublishedApp {
-        guard connection.canWriteWorkspace else {
-            throw ConnectionStore.viewerReadOnlyError
-        }
-        guard let repo = connection.appLibraryRepository else { throw APIError.missingRepository }
-        let library = library(for: repo)
-        let created = try await repo.createBoard(name: name.trimmed, visibility: visibility)
-        guard currentLibrary === library else { throw CancellationError() }
-        library.upsert(created)
-        library.listLoad?.created.append(created)
-        return created
+        try await save { try await $0.createBoard(name: name.trimmed, visibility: visibility) }
     }
 
     /// The apps saved from a thread, once its chat has read them.
@@ -197,7 +188,7 @@ final class AppLibraryStore {
     /// Saves an artifact or a document to the person's Apps in one step.
     @discardableResult
     func saveApp(_ bundle: AppBundleInput) async throws -> PublishedApp {
-        let saved = try await save { try await $0.publishedApps.save(bundle) }
+        let saved = try await save { try await $0.save(bundle) }
         if let threadID = bundle.sourceThreadID, let library = currentLibrary {
             library.threadApps[threadID, default: []].append(saved)
         }
@@ -208,18 +199,18 @@ final class AppLibraryStore {
     /// what it asks for.
     @discardableResult
     func saveDraft(_ draft: PendingAppDraft) async throws -> PublishedApp {
-        let saved = try await save { try await $0.publishedApps.save(draft: draft) }
+        let saved = try await save { try await $0.save(draft: draft) }
         currentLibrary?.savedDrafts[draft.draftID] = saved
         return saved
     }
 
-    private func save(_ request: (any AppLibraryRepository) async throws -> PublishedApp) async throws -> PublishedApp {
+    private func save(_ request: (PublishedAppsAPI) async throws -> PublishedApp) async throws -> PublishedApp {
         guard connection.canWriteWorkspace else {
             throw ConnectionStore.viewerReadOnlyError
         }
         guard let repo = connection.appLibraryRepository else { throw APIError.missingRepository }
         let library = library(for: repo)
-        let saved = try await request(repo)
+        let saved = try await request(repo.publishedApps)
         guard currentLibrary === library else { throw CancellationError() }
         library.upsert(saved)
         library.listLoad?.created.append(saved)
@@ -240,7 +231,7 @@ final class AppLibraryStore {
         let library = library(for: repo)
         guard force || library.boardLoads[id] == nil else { return }
         library.boardLoads[id]?.cancel()
-        let request = Task { try await repo.boardDetail(id: id) }
+        let request = Task { try await repo.publishedApps.board(id: id) }
         library.boardLoads[id] = request
         library.boardErrors[id] = nil
         defer {
@@ -280,7 +271,7 @@ final class AppLibraryStore {
         case let .loading(pending):
             request = pending
         case .failed, nil:
-            request = Task { try await repo.appContent(source) }
+            request = Task { try await repo.publishedApps.content(source) }
             library.contents[source] = .loading(request)
         }
         let result = await request.result
