@@ -19,7 +19,7 @@ enum MarkdownFindSource {
     }()
 
     static func count(in source: String, query: FindQuery) -> Int {
-        countMatches(in: passages(in: source), query: query)
+        query.count(in: passages(in: source))
     }
 
     static func passages(in source: String) -> [String] {
@@ -34,10 +34,6 @@ enum MarkdownFindSource {
         return values
     }
 
-    static func countMatches(in passages: [String], query: FindQuery) -> Int {
-        passages.reduce(0) { $0 + query.ranges(in: $1).count }
-    }
-
     static func passages(of kind: MarkdownBlock.Kind) -> [String] {
         switch kind {
         case let .prose(text), let .heading(_, text), let .quote(text):
@@ -47,12 +43,9 @@ enum MarkdownFindSource {
         case let .table(header, _, rows):
             return ([header] + rows).flatMap { $0.map(inline) }
         case let .code(language, code):
-            if let embed = DocumentFileResolver.embed(language: language, code: code) {
-                switch embed {
-                case let .artifact(artifact): return [artifact.title]
-                case let .map(map):
-                    return [map.title] + map.places.flatMap { [$0.name, $0.address, $0.category, $0.note].compactMap { $0 } }
-                }
+            // Thread Markdown draws artifact fences as code and maps natively.
+            if case let .map(map) = DocumentFileResolver.embed(language: language, code: code) {
+                return mapPassages(map)
             }
             return [codeLanguage(language), code]
         case let .math(expression):
@@ -66,7 +59,11 @@ enum MarkdownFindSource {
         }
     }
 
-    static func listPassages(_ list: MarkdownListBlock) -> [String] {
+    static func mapPassages(_ map: PlaceMap) -> [String] {
+        [map.title] + map.places.flatMap { [$0.name, $0.category, $0.address, $0.note].compactMap { $0 } }
+    }
+
+    nonisolated static func listPassages(_ list: MarkdownListBlock) -> [String] {
         list.items.flatMap { [inline($0.text)] + $0.children.flatMap(listPassages) }
     }
 
@@ -78,7 +75,7 @@ enum MarkdownFindSource {
         language?.trimmed.nilIfEmpty ?? "code"
     }
 
-    static func inline(_ source: String) -> String {
+    nonisolated static func inline(_ source: String) -> String {
         let linked = FileReferenceParser.markdownLinkifyFileReferences(in: source)
         return MentionCodec.decode(linked).map { segment in
             if segment.mention != nil { return segment.text }
@@ -96,30 +93,36 @@ struct FindPassageCursor {
 
     mutating func take(_ passages: [String]) -> TextFindHighlight? {
         guard let current = highlight else { return nil }
-        let count = MarkdownFindSource.countMatches(in: passages, query: current.matcher)
-        highlight = current.offset(by: count)
-        return count > 0 ? current : nil
+        return take(count: current.matcher.count(in: passages))
     }
 
     mutating func take(_ passage: String) -> TextFindHighlight? {
-        take([passage])
+        guard let current = highlight else { return nil }
+        return take(count: current.matcher.count(in: passage))
+    }
+
+    mutating func take(count: Int) -> TextFindHighlight? {
+        guard count > 0, let current = highlight else { return nil }
+        highlight = current.offset(by: count)
+        return current
     }
 }
 
 extension FindExcerpt {
     static func make(in passages: [String], highlight: TextFindHighlight) -> Self? {
         var cursor = FindPassageCursor(highlight: highlight)
-        var first: Self?
+        var first: (String, TextFindHighlight)?
         for passage in passages {
-            guard let offset = cursor.take(passage) else { continue }
-            if offset.includesActive(in: offset.matcher.ranges(in: passage).count) {
+            let count = highlight.matcher.count(in: passage)
+            guard let offset = cursor.take(count: count) else { continue }
+            if highlight.localOccurrence == nil || offset.includesActive(in: count) {
                 return make(in: passage, highlight: offset)
             }
             if first == nil {
-                first = make(in: passage, highlight: offset)
+                first = (passage, offset)
             }
         }
-        return first
+        return first.flatMap { make(in: $0.0, highlight: $0.1) }
     }
 }
 

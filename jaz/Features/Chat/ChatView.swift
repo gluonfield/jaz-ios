@@ -15,10 +15,6 @@ private let visibleTurnSectionBatch = 120
 /// Threads up to this size build their timeline within a frame, so they open
 /// at once instead of behind the opening outline while the background build runs.
 private let immediateTimelineItemLimit = 24
-private func liveAssistantFindID(_ turn: LiveTurn) -> String {
-    "live-turn:assistant:\(turn.sendID.uuidString)"
-}
-
 private struct ThreadSwarmKey: Hashable {
     let sessionID: String
     let repository: ObjectIdentifier?
@@ -147,8 +143,10 @@ struct ChatView: View {
     }
 
     var body: some View {
-        ThreadScaffold {
-            bodyContent
+        let phase = transcriptPhase
+        let find = findResults(for: phase)
+        return ThreadScaffold {
+            bodyContent(phase, find: find)
         } dock: {
             composerDock
         }
@@ -180,7 +178,7 @@ struct ChatView: View {
             .environment(\.openPublishedApp, OpenPublishedAppAction(sessionID: sessionID) { contentDestination = .app($0) })
             .safeAreaBar(edge: .top, spacing: 0) {
                 if findOpen {
-                    findBar
+                    findBar(find)
                 }
             }
         .onChange(of: sessionID) { previousSessionID, _ in
@@ -532,91 +530,21 @@ struct ChatView: View {
         return error
     }
 
-    private var findBar: some View {
-        let matches = currentFindMatches
-        let hasQuery = !FindQuery(findQuery).isEmpty
-        let activeMatch = findSelection.index(in: matches).map { $0 + 1 } ?? 0
-        let loadingHistory = hasQuery && sessionStore.loadingEarlierMessages.contains(sessionID)
-
-        return HStack(spacing: 2) {
-            Image(systemName: "magnifyingglass")
-                .font(.jazSystem(21, weight: .regular))
-                .foregroundStyle(JazTheme.ink)
-                .frame(width: 44, height: 44)
-                .accessibilityHidden(true)
-            TextField("Find in thread", text: Binding(
+    private func findBar(_ results: ThreadFindResults) -> some View {
+        ThreadFindBar(
+            query: Binding(
                 get: { findQuery },
                 set: { value in
                     if FindQuery(value) != FindQuery(findQuery) { findSelection = ThreadFindSelection() }
                     findQuery = value
                 }
-            ))
-                .font(.jazSystem(18))
-                .foregroundStyle(JazTheme.ink)
-                .textFieldStyle(.plain)
-                .autocorrectionDisabled()
-                .textInputAutocapitalization(.never)
-                .focused($findFocused)
-                .submitLabel(.search)
-                .onSubmit {
-                    findSelection.move(by: 1, in: matches)
-                }
-                .accessibilityLabel("Find in thread")
-            Text(hasQuery ? "\(activeMatch)/\(matches.count)" : "")
-                .font(.jazSystem(12, weight: .medium).monospacedDigit())
-                .foregroundStyle(JazTheme.ink3)
-                .frame(minWidth: 32, alignment: .trailing)
-                .accessibilityIdentifier("thread-find-count")
-            if loadingHistory {
-                ProgressView()
-                    .controlSize(.small)
-                    .accessibilityLabel("Searching earlier messages")
-            }
-            Button {
-                findSelection.move(by: -1, in: matches)
-            } label: {
-                Image(systemName: "chevron.up")
-                    .font(.jazSystem(15, weight: .semibold))
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(JazTheme.ink)
-            .disabled(matches.isEmpty)
-            .accessibilityLabel("Previous match")
-            .keyboardShortcut(.upArrow, modifiers: .command)
-            Button {
-                findSelection.move(by: 1, in: matches)
-            } label: {
-                Image(systemName: "chevron.down")
-                    .font(.jazSystem(15, weight: .semibold))
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(JazTheme.ink)
-            .disabled(matches.isEmpty)
-            .accessibilityLabel("Next match")
-            .keyboardShortcut(.downArrow, modifiers: .command)
-            Button {
-                closeFind()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.jazSystem(15, weight: .semibold))
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(JazTheme.ink)
-            .accessibilityLabel("Close thread search")
-            .keyboardShortcut(.cancelAction)
-        }
-        .jazInputSurface()
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .task {
-            findFocused = true
-        }
+            ),
+            focused: $findFocused,
+            results: results,
+            loadingHistory: !results.query.isEmpty && sessionStore.loadingEarlierMessages.contains(sessionID),
+            move: { findSelection.move(by: $0, in: results.matches) },
+            close: closeFind
+        )
         .task(id: findHistorySessionID) {
             guard let id = findHistorySessionID else { return }
             while !Task.isCancelled, let cursor = sessionStore.details[id]?.historyCursor {
@@ -655,15 +583,21 @@ struct ChatView: View {
         findFocused = false
     }
 
-    private var currentFindMatches: [FindMatch] {
+    private func findResults(for phase: TranscriptPhase) -> ThreadFindResults {
+        guard findOpen else { return .empty }
         let query = FindQuery(findQuery)
-        guard findOpen, !query.isEmpty, detail != nil else { return [] }
-        guard let request = timelineRequest(for: detail),
-              let entry = timelineEntryToDisplay(for: request)
-        else { return [] }
-        let users = request.signature.sentUsers
-        let running = RunningTurn(turns: entry.timeline.turns + entry.missingSentTurns(for: users), policy: runPolicy)
-        return transcriptFindMatches(in: entry, missing: entry.missingSentItems(for: users), query: query, runningTurnID: running?.id)
+        guard !query.isEmpty, case let .ready(_, request, entry) = phase else {
+            return ThreadFindResults(query: query, matches: ThreadFindMatches(), selection: findSelection)
+        }
+        let matches = timelineCache.findMatches(
+            entry: entry,
+            query: query,
+            groupTurns: groupTurns,
+            runPolicy: runPolicy,
+            sentUsers: request.signature.sentUsers,
+            liveTurns: sendingTurns
+        )
+        return ThreadFindResults(query: query, matches: matches, selection: findSelection)
     }
 
     /// What the thread's body shows. Opening is one phase however it is
@@ -694,8 +628,8 @@ struct ChatView: View {
     }
 
     @ViewBuilder
-    private var bodyContent: some View {
-        switch transcriptPhase {
+    private func bodyContent(_ phase: TranscriptPhase, find: ThreadFindResults) -> some View {
+        switch phase {
         case .opening:
             ThreadOpeningPlaceholder()
                 .transition(.threadOpeningPlaceholder)
@@ -704,7 +638,7 @@ struct ChatView: View {
                 await sessionStore.loadThread(id: sessionID, force: true)
             }
         case let .ready(detail, request, entry):
-            transcript(detail, entry: entry, request: request)
+            transcript(detail, entry: entry, request: request, find: find)
                 .id(sessionID)
                 .transition(.threadTranscript)
         case .empty:
@@ -716,14 +650,14 @@ struct ChatView: View {
     private func transcript(
         _ detail: ThreadDetail,
         entry: ChatTimelineEntry,
-        request: ChatTimelineRequest
+        request: ChatTimelineRequest,
+        find: ThreadFindResults
     ) -> some View {
         let grouped = groupTurns
         let separateTurns = grouped ? [] : sendingTurns
         let renderSeparateLiveTurn = !separateTurns.isEmpty
         let timeline = entry.timeline
-        let findQuery = FindQuery(findQuery)
-        let findActive = findOpen && !findQuery.isEmpty
+        let findActive = !find.query.isEmpty
         let historyCount = grouped ? timeline.turns.count : timeline.items.count
         let baselineVisibleHistory = grouped ? initialVisibleTurns : initialVisibleItems
         let historyBatchSize = grouped ? visibleTurnBatch : visibleItemBatch
@@ -748,16 +682,6 @@ struct ChatView: View {
         let displayedItems = Array(visibleItems) + missingItems
         let insertedIDs = Set(missingTurns.map(\.id) + missingItems.map(\.id))
         let runningTurn = RunningTurn(turns: displayedTurns, policy: runPolicy)
-        let missingUsers = missingTurns.compactMap(\.opener) + missingItems
-        let findMatches = findActive
-            ? transcriptFindMatches(in: entry, missing: missingUsers, query: findQuery, runningTurnID: runningTurn?.id)
-            : []
-        let activeFindMatch = findSelection.index(in: findMatches).map { findMatches[$0] }
-        let find = ThreadFindResults(
-            query: findQuery,
-            rowIDs: Set(findMatches.map(\.id)),
-            target: activeFindMatch.map { ThreadFindTarget(query: findQuery, match: $0, revision: findSelection.revision) }
-        )
         let timelineEmpty = displayedItems.isEmpty && displayedTurns.isEmpty && timeline.anchored.isEmpty && !renderSeparateLiveTurn
         let livenessUpdatedAtDate = detail.sessionUpdated?.date ?? ISODate.parse(detail.session.updatedAt)
         let livenessLastActivityDate = ChatRunPolicy.lastActivity(sessionID: sessionID, detail: detail, streams: streams)?.date
@@ -789,7 +713,10 @@ struct ChatView: View {
                     sizeChangeAnchor: findOpen ? nil : transcriptScrollPolicy.sizeChangeAnchor,
                     preservesBottomOnResize: !findOpen,
                     leadingContentID: grouped ? displayedTurns.first?.id : visibleItems.first?.id,
-                    onUserInteraction: { transcriptScrollPolicy.stopFollowing() },
+                    onUserInteraction: {
+                        transcriptScrollPolicy.stopFollowing()
+                        findScroll.clear()
+                    },
                     onUserScrollSettled: { transcriptScrollPolicy.userScrollSettled(atBottom: $0 && !findActive) },
                     onTap: dismissKeyboard
                 ) {
@@ -894,7 +821,7 @@ struct ChatView: View {
 
                         if renderSeparateLiveTurn {
                             ForEach(separateTurns, id: \.sendID) { turn in
-                                let assistantFindID = liveAssistantFindID(turn)
+                                let assistantFindID = turn.assistantFindID
                                 LiveTurnView(
                                     live: turn,
                                     assistantFindHighlight: find.highlight(for: assistantFindID),
@@ -949,7 +876,7 @@ struct ChatView: View {
                         }
                     }
                     .scrollTargetLayout()
-                    .environment(\.threadFindScroll, findScroll)
+                    .environment(\.threadFindScroll, find.target == nil ? nil : findScroll)
                     .transcriptColumn()
                     .marksArrivals()
                     .environment(\.transcriptSessionID, sessionID)
@@ -995,7 +922,9 @@ struct ChatView: View {
             }
             .task(id: find.target) {
                 guard !Task.isCancelled else { return }
-                findSelection.retain(activeFindMatch)
+                if findSelection.selected != find.target?.match {
+                    findSelection.retain(find.target?.match)
+                }
                 guard let target = find.target else {
                     findScroll.clear()
                     return
@@ -1003,19 +932,18 @@ struct ChatView: View {
                 transcriptScrollPolicy.stopFollowing()
                 let rowID = target.match.id
                 let turnIndex = grouped ? displayedTurns.firstIndex {
-                    $0.opener?.id == rowID || $0.items.contains { $0.id == rowID }
+                    $0.contains(itemID: rowID)
                 } : nil
                 let rowIndex = grouped ? turnIndex : displayedItems.firstIndex { $0.id == rowID }
                 if let rowIndex {
                     visibleHistoryCount = max(visibleHistoryCount, historyCount - rowIndex)
                 }
                 let mountID = turnIndex.map { displayedTurns[$0].id } ?? rowID
-                let animation: Animation? = reduceMotion ? nil : .easeOut(duration: 0.2)
-                findScroll.select(target, animated: !reduceMotion) { mounted in
-                    withAnimation(animation, completionCriteria: .removed) {
+                findScroll.select(target, animated: !reduceMotion) {
+                    var transaction = Transaction()
+                    transaction.disablesAnimations = true
+                    withTransaction(transaction) {
                         proxy.scrollTo(mountID, anchor: .center)
-                    } completion: {
-                        mounted()
                     }
                 }
             }
@@ -1159,23 +1087,6 @@ struct ChatView: View {
         return visibleItems.first?.id
     }
 
-    private func transcriptFindMatches(
-        in entry: ChatTimelineEntry,
-        missing: [TimelineItem],
-        query: FindQuery,
-        runningTurnID: String?
-    ) -> [FindMatch] {
-        let stored = timelineCache.findMatches(entry: entry, query: query, groupTurns: groupTurns, runningTurnID: runningTurnID)
-        let sent = missing.flatMap { item in
-            let content = TranscriptFindContent(item: item, timeline: entry.timeline, sessionID: sessionID)
-            return ChatTimelineCache.findMatches(id: item.id, content: content, query: query)
-        }
-        let live = groupTurns ? [] : sendingTurns.flatMap { turn in
-            ChatTimelineCache.findMatches(id: liveAssistantFindID(turn), content: TranscriptFindContent(live: turn), query: query)
-        }
-        return stored.history + sent + live + stored.anchored
-    }
-
     private func dismissKeyboard() {
         findFocused = false
 #if canImport(UIKit)
@@ -1188,7 +1099,6 @@ struct ChatView: View {
         messageActions.jump = .init(id: request.token, anchor: MessageAddress.savedAnchor(request.seq))
     }
 
-    @ViewBuilder
     private func timelineView(
         _ item: TimelineItem,
         timeline: TimelineBuild,
@@ -1196,32 +1106,18 @@ struct ChatView: View {
         find: ThreadFindResults,
         itemActions: TimelineItemActions = .none
     ) -> some View {
-        switch item {
-        case let .message(message):
-            MessageBubble(
-                message: message,
-                sessionID: sessionID,
-                findHighlight: find.highlight(for: item.id),
-                onOpenFileReference: openFileReference,
-                onOpenWebURL: openPreviewURL,
-                onArtifactPrompt: sendArtifactPrompt
-            )
-            .modifier(FindMatchHighlight(state: find.state(for: item.id)))
-        case .event, .tools, .app, .compaction:
-            EventRow(
-                item: item,
-                timeline: timeline,
-                currentSessionID: sessionID,
-                active: active,
-                findHighlight: find.highlight(for: item.id),
-                onOpenSession: { navigation.selectSession($0) },
-                onOpenFileReference: openFileReference,
-                onOpenWebURL: openPreviewURL,
-                onArtifactPrompt: sendArtifactPrompt,
-                errorAction: itemActions.errorAction(for: item.id)
-            )
-            .modifier(FindMatchHighlight(state: find.state(for: item.id)))
-        }
+        TranscriptTimelineRow(
+            item: item,
+            timeline: timeline,
+            sessionID: sessionID,
+            active: active,
+            find: find,
+            errorAction: itemActions.errorAction(for: item.id),
+            onOpenSession: { navigation.selectSession($0) },
+            onOpenFileReference: openFileReference,
+            onOpenWebURL: openPreviewURL,
+            onArtifactPrompt: sendArtifactPrompt
+        )
     }
 
     @ViewBuilder
@@ -1236,7 +1132,7 @@ struct ChatView: View {
         replySectionLimit: Int? = nil
     ) -> some View {
         let containsTarget = find.target.map { target in
-            turn.opener?.id == target.match.id || turn.items.contains { $0.id == target.match.id }
+            turn.contains(itemID: target.match.id)
         } ?? false
         let allSections = entry.sections(for: turn, active: turn.id == running?.id)
         let visibleLimit = max(

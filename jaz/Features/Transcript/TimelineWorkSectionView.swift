@@ -17,7 +17,7 @@ struct WorkSectionView: View {
     @State private var open = false
 
     private var effectiveOpen: Bool {
-        open || items.contains { find.rowIDs.contains($0.id) } || containsReplyTarget
+        open || items.contains { find.matches.contains($0.id) } || containsReplyTarget
     }
 
     private var containsReplyTarget: Bool {
@@ -45,35 +45,18 @@ struct WorkSectionView: View {
                 let gaps = TranscriptRhythm.gaps(for: items)
                 TranscriptHistoryStack(lazy: !items.contains { $0.id == find.target?.match.id }, spacing: 0) {
                     ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                        Group {
-                            switch item {
-                            case let .message(message):
-                                MessageBubble(
-                                    message: message,
-                                    sessionID: currentSessionID,
-                                    findHighlight: find.highlight(for: item.id),
-                                    onOpenFileReference: onOpenFileReference,
-                                    onOpenWebURL: onOpenWebURL,
-                                    onArtifactPrompt: onArtifactPrompt
-                                )
-                                .modifier(FindMatchHighlight(state: find.state(for: item.id)))
-                                .id(item.id)
-                            case .event, .tools, .app, .compaction:
-                                EventRow(
-                                    item: item,
-                                    timeline: timeline,
-                                    currentSessionID: currentSessionID,
-                                    findHighlight: find.highlight(for: item.id),
-                                    onOpenSession: onOpenSession,
-                                    onOpenFileReference: onOpenFileReference,
-                                    onOpenWebURL: onOpenWebURL,
-                                    onArtifactPrompt: onArtifactPrompt,
-                                    errorAction: itemActions.errorAction(for: item.id)
-                                )
-                                .modifier(FindMatchHighlight(state: find.state(for: item.id)))
-                                .id(item.id)
-                            }
-                        }
+                        TranscriptTimelineRow(
+                            item: item,
+                            timeline: timeline,
+                            sessionID: currentSessionID,
+                            find: find,
+                            errorAction: itemActions.errorAction(for: item.id),
+                            onOpenSession: onOpenSession,
+                            onOpenFileReference: onOpenFileReference,
+                            onOpenWebURL: onOpenWebURL,
+                            onArtifactPrompt: onArtifactPrompt
+                        )
+                        .id(item.id)
                         .padding(.top, gaps[index])
                     }
                 }
@@ -95,5 +78,4 @@ struct WorkSectionView: View {
         if minutes > 0 { return "\(minutes)m \(remainingSeconds)s" }
         return "\(remainingSeconds)s"
     }
-
 }

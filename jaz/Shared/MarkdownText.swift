@@ -125,34 +125,18 @@ private struct MarkdownBlockView: View, Equatable {
                 )
             }
         case let .code(language, value):
-            // A map draws natively wherever it appears; an artifact's web view
-            // runs only where artifacts are live.
-            switch (DocumentFileResolver.embed(language: language, code: value), artifactMode) {
-            case (.some, _) where findHighlight != nil:
-                findContext
-            case let (.map(map), .preview):
-                MarkdownEmbedPreviewRow(title: map.title, kind: "Map")
-            case let (.map(map), _):
-                PlaceMapView(map: map, findHighlight: findHighlight)
-            case let (.artifact(artifact), .preview):
-                MarkdownEmbedPreviewRow(title: artifact.title, kind: "Interactive artifact")
-            case let (.artifact(artifact), .live):
-                ArtifactCard(
-                    artifact: artifact,
-                    onOpenFileReference: openFile,
-                    onOpenURL: openWeb,
-                    findHighlight: findHighlight
-                )
-            default:
-                MarkdownCodeBlock(language: language, code: value, findHighlight: findHighlight)
-            }
+            codeBlock(language: language, value: value)
         case let .math(value):
-            if findHighlight != nil {
-                findContext
-            } else if value.utf8.count <= TranscriptTextBudget.inlineBytes {
-                MarkdownMathBlock(expression: value, findHighlight: findHighlight)
+            if value.utf8.count <= TranscriptTextBudget.inlineBytes {
+                withFindContext {
+                    MarkdownMathBlock(expression: value, findHighlight: nil)
+                }
             } else {
-                MarkdownCodeBlock(language: "LaTeX", code: value, findHighlight: findHighlight)
+                // The source is indexed as a single math passage without a
+                // language header. Keep that same passage available in Find.
+                withFindContext {
+                    MarkdownCodeBlock(language: "LaTeX", code: value, findHighlight: nil)
+                }
             }
         case let .heading(level, value):
             MarkdownHeading(
@@ -192,9 +176,7 @@ private struct MarkdownBlockView: View, Equatable {
                 onOpenWebURL: openWeb
             )
         case let .image(alt, source, title):
-            if findHighlight != nil {
-                findContext
-            } else {
+            withFindContext {
                 MarkdownImageBlock(
                     alt: alt,
                     source: source,
@@ -216,9 +198,33 @@ private struct MarkdownBlockView: View, Equatable {
         }
     }
 
-    @ViewBuilder private var findContext: some View {
+    @ViewBuilder
+    private func codeBlock(language: String?, value: String) -> some View {
+        switch (DocumentFileResolver.embed(language: language, code: value), artifactMode) {
+        case let (.map(map), .preview):
+            withFindContext { MarkdownEmbedPreviewRow(title: map.title, kind: "Map") }
+        case let (.map(map), _):
+            withFindContext { PlaceMapView(map: map, findHighlight: nil) }
+        case let (.artifact(artifact), .preview):
+            withFindContext { MarkdownEmbedPreviewRow(title: artifact.title, kind: "Interactive artifact") }
+        case let (.artifact(artifact), .live):
+            withFindContext {
+                ArtifactCard(artifact: artifact, onOpenFileReference: openFile, onOpenURL: openWeb)
+            }
+        default:
+            MarkdownCodeBlock(language: language, code: value, findHighlight: findHighlight)
+        }
+    }
+
+    @ViewBuilder
+    private func withFindContext<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         if let findHighlight, let excerpt = FindExcerpt.make(in: MarkdownFindSource.passages(of: kind), highlight: findHighlight) {
-            FindExcerptText(excerpt: excerpt, fontSize: fontSize)
+            VStack(alignment: .leading, spacing: 6) {
+                content()
+                FindExcerptText(excerpt: excerpt, fontSize: fontSize)
+            }
+        } else {
+            content()
         }
     }
 

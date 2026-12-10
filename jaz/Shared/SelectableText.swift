@@ -239,12 +239,6 @@ final class TranscriptTextView: UITextView {
             findRange = findRange.map { NSUnionRange($0, range) } ?? range
         }
         findScroll?.register(self)
-        setNeedsLayout()
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        findScroll?.layout(self)
     }
 
     var inlineSelection = true {
@@ -275,8 +269,8 @@ final class TranscriptTextView: UITextView {
 /// Draws the transcript's styled text for UIKit: the fonts and colours its
 /// styles carry, and an icon before each web link or file reference.
 enum SelectableTextRendering {
-    /// Marks a link icon and the gap after it, which copying leaves out.
     static let findKey = NSAttributedString.Key(ThreadFindAttribute.name)
+    /// Marks a link icon and the gap after it, which copying leaves out.
     private static let linkIconKey = NSAttributedString.Key("jaz.linkIcon")
 
     static func plainText(_ text: NSAttributedString) -> String {

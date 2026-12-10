@@ -44,7 +44,6 @@ struct LiveTurnView: View {
                 ToolDisplayRows(
                     groups: liveToolRows,
                     active: true,
-                    findHighlight: nil,
                     onOpenWebURL: onOpenWebURL,
                     onArtifactPrompt: onArtifactPrompt
                 )

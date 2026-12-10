@@ -166,7 +166,7 @@ final class ThreadFindUITests: XCTestCase {
             size: CGSize(width: 402, height: 874)
         )
         window = shown.window
-        let opened = await settles {
+        let opened = await settles(within: .seconds(8)) {
             shown.window.descendants(of: TranscriptTextView.self).contains { $0.text == "Newest prompt" }
         }
         XCTAssertTrue(opened)

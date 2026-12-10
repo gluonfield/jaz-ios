@@ -88,7 +88,6 @@ struct UserMessageView: View, Equatable {
                         onOpenWebURL: onOpenWebURL
                     )
                 }
-                findDetails
                 if !projectedImages.isEmpty {
                     ProjectedImagesView(
                         images: projectedImages,
@@ -114,6 +113,7 @@ struct UserMessageView: View, Equatable {
                     .messageBubble(look)
                     .environment(\.messageText, text)
                 }
+                findDetails
                 if let delivery, case let .failed(reason) = delivery.state {
                     SentMessageFailure(sendID: delivery.id, reason: reason)
                 }

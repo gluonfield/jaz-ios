@@ -38,11 +38,13 @@ struct EventRow: View {
         switch item {
         case let .event(event, _):
             if showsChildHeader {
-                ChildAgentHeader(event: event, findHighlight: nil)
+                ChildAgentHeader(event: event)
             }
             eventView(event, reasoningHighlight: reasoningHighlight, bodyHighlight: bodyHighlight)
         case let .tools(calls, _, _):
-            ToolRunSummary(calls: calls, active: active, findHighlight: nil, onOpenWebURL: onOpenWebURL)
+            if !calls.isEmpty {
+                ToolRunDisclosure(calls: calls, active: active, onOpenWebURL: onOpenWebURL)
+            }
         case let .app(app, _, _):
             AppDeliverableCard(deliverable: app, findHighlight: nil)
         case let .compaction(compaction, _, _):
@@ -62,10 +64,8 @@ struct EventRow: View {
         reasoningHighlight: TextFindHighlight?,
         bodyHighlight: TextFindHighlight?
     ) -> some View {
-        if let permission = event.permission, event.type == "permission_request",
-           !SessionEventLogic.isPlanApprovalPermission(permission) {
-            // Plan-approval permissions fall through to the plan surface below so
-            // they render as the plan card, not a generic allow/reject prompt.
+        switch TranscriptEventPresentation(event: event, sessionID: currentSessionID) {
+        case let .permission(permission):
             PermissionCard(
                 event: event,
                 permission: permission,
@@ -73,7 +73,7 @@ struct EventRow: View {
                 onOpenFileReference: onOpenFileReference,
                 findHighlight: nil
             )
-        } else if let surface = SessionEventLogic.planSurface(from: event) {
+        case let .plan(surface):
             PlanCard(
                 surface: surface,
                 currentSessionID: currentSessionID,
@@ -82,7 +82,7 @@ struct EventRow: View {
                 onOpenFileReference: onOpenFileReference,
                 onOpenWebURL: onOpenWebURL
             )
-        } else if event.type == "artifact", let surface = event.presentation?.surface {
+        case let .presented(surface):
             PresentedSurfaceView(
                 surface: surface,
                 onOpenFileReference: onOpenFileReference,
@@ -90,10 +90,7 @@ struct EventRow: View {
                 onArtifactPrompt: onArtifactPrompt,
                 findHighlight: nil
             )
-        } else if event.type == "acp_thought", let thought = event.acp?.thought {
-            // An event's ACP state is the job's state when it was recorded, so
-            // every thought of a running turn reads "running". As on desktop,
-            // only the running turn's trailing thought is still under way.
+        case let .thought(thought):
             ThinkingDisclosure(
                 text: thought,
                 pending: active,
@@ -101,35 +98,21 @@ struct EventRow: View {
                 onOpenFileReference: onOpenFileReference,
                 onOpenWebURL: onOpenWebURL
             )
-        } else if event.type == "acp_image", let images = event.acp?.images, !images.isEmpty {
-            ProjectedImagesView(
-                images: images,
-                sessionID: currentSessionID,
-                alignment: .leading
-            )
-        } else if event.type == "acp_message", let content = event.content {
-            let address = assistantAddress(event)
+        case let .images(images):
+            ProjectedImagesView(images: images, sessionID: currentSessionID, alignment: .leading)
+        case let .assistant(content):
             text(content, highlight: bodyHighlight)
-                .messageInteractions(MessageInteractionTarget(address: address, role: .assistant, text: content))
-        } else if let acp = event.acp,
-                  acp.toolCalls?.isEmpty == false,
-                  !SessionEventLogic.isParentChildACPEvent(event, pageSessionID: currentSessionID) {
-            ToolRunSummary(
-                calls: acp.toolCalls ?? [],
-                active: active,
-                findHighlight: nil,
-                onOpenWebURL: onOpenWebURL
-            )
-        } else if let acp = event.acp, acp.error?.isEmpty == false {
-            ErrorNotice(message: acp.error ?? "Agent failed.", findHighlight: nil, action: errorAction)
-        } else if let content = event.content, !content.trimmed.isEmpty {
+                .messageInteractions(MessageInteractionTarget(address: assistantAddress(event), role: .assistant, text: content))
+        case let .tools(calls):
+            ToolRunDisclosure(calls: calls, active: active, onOpenWebURL: onOpenWebURL)
+        case let .failure(error):
+            ErrorNotice(message: error, action: errorAction)
+        case let .text(content):
             text(content, highlight: bodyHighlight)
-        } else if let assistant = event.acp?.assistant, !assistant.trimmed.isEmpty {
-            text(assistant, highlight: bodyHighlight)
-        } else if let acp = event.acp,
-                  SessionEventLogic.isACPStateRunning(acp.state),
-                  acp.id != currentSessionID {
-            ChildRunLink(event: event, findHighlight: nil, onOpenSession: onOpenSession)
+        case let .childRun(id, label):
+            ChildRunLink(label: label) { onOpenSession(id) }
+        case .none:
+            EmptyView()
         }
     }
 
@@ -256,28 +239,21 @@ private struct PresentedPanelRow: View {
 
 private struct ChildAgentHeader: View {
     var event: SessionEvent
-    var findHighlight: TextFindHighlight?
 
     var body: some View {
         if let acp = event.acp {
             HStack(spacing: 6) {
-                Text(highlightedInlineText(
-                    AgentLabel.name(acp.agent),
-                    font: JazFont.mono(12, weight: .semibold),
-                    color: JazTheme.ink3,
-                    findHighlight: findHighlight
-                ))
+                Text(AgentLabel.name(acp.agent))
+                    .font(JazFont.mono(12, weight: .semibold))
+                    .foregroundStyle(JazTheme.ink3)
 
                 if let title = headerTitle(acp) {
                     Text("·")
                         .font(JazFont.ui(12))
                         .foregroundStyle(JazTheme.ink3)
-                    Text(highlightedInlineText(
-                        title,
-                        font: JazFont.ui(12),
-                        color: JazTheme.ink3,
-                        findHighlight: findHighlight
-                    ))
+                    Text(title)
+                        .font(JazFont.ui(12))
+                        .foregroundStyle(JazTheme.ink3)
                         .lineLimit(1)
                 }
 
@@ -313,70 +289,30 @@ private struct ChildAgentHeader: View {
 }
 
 private struct ChildRunLink: View {
-    var event: SessionEvent
-    var findHighlight: TextFindHighlight?
-    var onOpenSession: (String) -> Void
+    var label: String
+    var open: () -> Void
 
     var body: some View {
-        if let acp = event.acp {
-            let label = "\(AgentLabel.name(acp.agent)) is working on \(childLabel(acp))"
-            Button {
-                onOpenSession(acp.id)
-            } label: {
-                HStack(spacing: 8) {
-                    Text(highlightedInlineText(
-                        label,
-                        font: JazFont.mono(12),
-                        color: JazTheme.ink3,
-                        findHighlight: findHighlight
-                    ))
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
+        Button(action: open) {
+            HStack(spacing: 8) {
+                Text(label)
+                    .font(JazFont.mono(12))
+                    .foregroundStyle(JazTheme.ink3)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
 
-                    Spacer(minLength: 8)
+                Spacer(minLength: 8)
 
-                    Image(systemName: "chevron.right")
-                        .font(.jazSystem(11, weight: .bold))
-                        .foregroundStyle(JazTheme.ink3)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-                .background(
-                    RoundedRectangle(cornerRadius: JazTheme.radiusControl, style: .continuous)
-                        .fill(JazTheme.bg)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: JazTheme.radiusControl, style: .continuous)
-                        .strokeBorder(JazTheme.border, lineWidth: 0.5)
-                )
+                Image(systemName: "chevron.right")
+                    .font(.jazSystem(11, weight: .bold))
+                    .foregroundStyle(JazTheme.ink3)
             }
-            .buttonStyle(PressableButtonStyle())
-            .accessibilityLabel(label)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(RoundedRectangle(cornerRadius: JazTheme.radiusControl).fill(JazTheme.bg))
+            .overlay(RoundedRectangle(cornerRadius: JazTheme.radiusControl).strokeBorder(JazTheme.border, lineWidth: 0.5))
         }
-    }
-
-    private func childLabel(_ acp: ACPEvent) -> String {
-        let title = acp.title?.trimmed ?? ""
-        if !title.isEmpty { return title }
-        let slug = acp.slug.trimmed
-        return slug.isEmpty ? "child task" : slug
-    }
-}
-
-private struct ToolRunSummary: View {
-    var calls: [ACPToolCall]
-    var active = false
-    var findHighlight: TextFindHighlight?
-    var onOpenWebURL: (URL) -> Void
-
-    var body: some View {
-        if !calls.isEmpty {
-            ToolRunDisclosure(
-                calls: calls,
-                active: active,
-                findHighlight: findHighlight,
-                onOpenWebURL: onOpenWebURL
-            )
-        }
+        .buttonStyle(PressableButtonStyle())
+        .accessibilityLabel(label)
     }
 }

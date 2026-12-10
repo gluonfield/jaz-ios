@@ -36,6 +36,36 @@ final class ThreadFindTests: XCTestCase {
         XCTAssertEqual(MarkdownFindSource.count(in: source, query: FindQuery("---")), 0)
     }
 
+    func testArtifactFenceIndexesTheSourceDrawnInAThread() {
+        let source = """
+        ```jaz-artifact Test panel
+        <section data-marker="source token"></section>
+        ```
+        """
+        XCTAssertEqual(MarkdownFindSource.count(in: source, query: FindQuery("source token")), 1)
+        XCTAssertEqual(MarkdownFindSource.count(in: source, query: FindQuery("test panel")), 1)
+    }
+
+    func testEventIndexesTheSurfaceDrawnInsteadOfHiddenPayloadFields() throws {
+        let event = try JSONDecoder().decode(SessionEvent.self, from: Data(#"""
+        {
+          "seq":2, "session_id":"thread", "type":"acp_message", "at":"2026-12-09T16:00:01Z",
+          "content":"Displayed **response**",
+          "acp":{
+            "id":"thread", "slug":"thread", "agent":"codex", "session_id":"native", "state":"completed",
+            "assistant":"Hidden response", "thought":"Hidden thought",
+            "tool_calls":[{"id":"tool","title":"Hidden tool","status":"completed"}]
+          }
+        }
+        """#.utf8))
+        let item = TimelineItem.event(event, index: 0)
+        let timeline = TimelineBuilder.build(messages: [], events: [event], sessionID: "thread")
+        let source = TranscriptFindContent(item: item, timeline: timeline, sessionID: "thread")
+
+        XCTAssertEqual(source.count(query: FindQuery("displayed response")), 1)
+        XCTAssertEqual(source.count(query: FindQuery("hidden")), 0)
+    }
+
     func testFullMessageCountAndExcerptAgreePastTheDisplayBudget() throws {
         let source = "café start\n\n" + String(repeating: "An unrelated line.\n\n", count: 1_000) + "Cafe\u{301} end"
         let query = FindQuery("CAFÉ")
@@ -67,16 +97,17 @@ final class ThreadFindTests: XCTestCase {
     }
 
     func testSelectionWrapsAndStaysOnSameOccurrenceWhenHistoryArrives() {
-        let a = FindMatch(id: "a", occurrence: 0)
-        let b = FindMatch(id: "a", occurrence: 1)
-        let earlier = FindMatch(id: "earlier", occurrence: 0)
+        let row = ThreadFindMatches.Row(id: "a", count: 2)
+        let earlier = ThreadFindMatches.Row(id: "earlier", count: 1)
+        let original = ThreadFindMatches([row])
+        let expanded = ThreadFindMatches([earlier, row])
         var selection = ThreadFindSelection()
-        XCTAssertEqual(selection.index(in: [a, b]), 0)
-        selection.move(by: -1, in: [a, b])
-        XCTAssertEqual(selection.index(in: [a, b]), 1)
-        XCTAssertEqual(selection.index(in: [earlier, a, b]), 2)
-        selection.move(by: 1, in: [earlier, a, b])
-        XCTAssertEqual(selection.index(in: [earlier, a, b]), 0)
-        XCTAssertNil(selection.index(in: []))
+        XCTAssertEqual(selection.index(in: original), 0)
+        selection.move(by: -1, in: original)
+        XCTAssertEqual(selection.index(in: original), 1)
+        XCTAssertEqual(selection.index(in: expanded), 2)
+        selection.move(by: 1, in: expanded)
+        XCTAssertEqual(selection.index(in: expanded), 0)
+        XCTAssertNil(selection.index(in: ThreadFindMatches()))
     }
 }

@@ -70,6 +70,10 @@ nonisolated struct TimelineTurn: Identifiable, Hashable, Sendable {
         return "turn:\(index)"
     }
 
+    func contains(itemID: String) -> Bool {
+        opener?.id == itemID || items.contains { $0.id == itemID }
+    }
+
     /// The agent's tool calls in this turn, from its events and tool runs.
     var toolCallIDs: Set<String> {
         Set(items.flatMap { item -> [String] in

@@ -40,16 +40,23 @@ final class ChatTimelineCache {
     /// quiet moment would hold the transcript until the agent paused.
     static let refreshInterval: Duration = .milliseconds(160)
 
-    private var cachedFindSignature: ChatTimelineSignature?
-    private var cachedFindGrouped = false
-    private var cachedFindRunningTurnID: String?
-    private var cachedFindQuery = FindQuery("")
-    private var cachedFindMatches: [FindMatch] = []
-    private var cachedAnchoredFindMatches: [FindMatch] = []
+    private struct FindKey: Equatable {
+        var signature: ChatTimelineSignature
+        var query: FindQuery
+        var groupTurns: Bool
+        var runningTurnID: String?
+    }
+
+    private struct FindRows {
+        var history: [ThreadFindMatches.Row]
+        var anchored: [ThreadFindMatches.Row]
+    }
+
+    private var cachedFind: (key: FindKey, rows: FindRows)?
     private var lastRefresh: ContinuousClock.Instant?
 
     func reset() {
-        resetFindCache()
+        cachedFind = nil
         lastRefresh = nil
     }
 
@@ -94,49 +101,53 @@ final class ChatTimelineCache {
         entry: ChatTimelineEntry,
         query: FindQuery,
         groupTurns: Bool,
-        runningTurnID: String?
-    ) -> (history: [FindMatch], anchored: [FindMatch]) {
-        if cachedFindSignature == entry.signature,
-           cachedFindGrouped == groupTurns,
-           cachedFindRunningTurnID == runningTurnID,
-           cachedFindQuery == query {
-            return (cachedFindMatches, cachedAnchoredFindMatches)
-        }
-
+        runPolicy: ChatRunPolicy,
+        sentUsers: [ChatMessage],
+        liveTurns: [LiveTurn]
+    ) -> ThreadFindMatches {
+        let missing = entry.missingSentItems(for: sentUsers)
+        let running = groupTurns
+            ? RunningTurn(turns: entry.timeline.turns + entry.missingSentTurns(for: sentUsers), policy: runPolicy)
+            : nil
+        let key = FindKey(signature: entry.signature, query: query, groupTurns: groupTurns, runningTurnID: running?.id)
         let timeline = entry.timeline
-        let items = groupTurns ? timeline.turns.flatMap { turn in
-            entry.sections(for: turn, active: turn.id == runningTurnID).flatMap { section in
-                switch section {
-                case let .item(item): [item]
-                case let .work(items, _, _): items
-                }
-            }
-        } : timeline.items
-        func matches(_ items: [TimelineItem]) -> [FindMatch] {
-            items.flatMap { item in
+
+        func rows(_ items: [TimelineItem]) -> [ThreadFindMatches.Row] {
+            items.compactMap { item in
                 let content = TranscriptFindContent(item: item, timeline: timeline, sessionID: entry.signature.sessionID)
-                return Self.findMatches(id: item.id, content: content, query: query)
+                let count = content.count(query: query)
+                return count > 0 ? .init(id: item.id, count: count) : nil
             }
         }
-        cachedFindSignature = entry.signature
-        cachedFindGrouped = groupTurns
-        cachedFindRunningTurnID = runningTurnID
-        cachedFindQuery = query
-        cachedFindMatches = matches(items)
-        cachedAnchoredFindMatches = matches(timeline.anchored)
-        return (cachedFindMatches, cachedAnchoredFindMatches)
-    }
 
-    static func findMatches(id: String, content: TranscriptFindContent, query: FindQuery) -> [FindMatch] {
-        (0..<content.count(query: query)).map { FindMatch(id: id, occurrence: $0) }
+        let stored: FindRows
+        if let cachedFind, cachedFind.key == key {
+            stored = cachedFind.rows
+        } else {
+            let items = groupTurns ? timeline.turns.flatMap { turn in
+                entry.sections(for: turn, active: turn.id == running?.id).flatMap(\.searchItems)
+            } : timeline.items
+            stored = FindRows(history: rows(items), anchored: rows(timeline.anchored))
+            cachedFind = (key, stored)
+        }
+        let live = groupTurns ? [] : liveTurns.map { turn in
+            ThreadFindMatches.Row(id: turn.assistantFindID, count: TranscriptFindContent(live: turn).count(query: query))
+        }
+        return ThreadFindMatches(stored.history + rows(missing) + live + stored.anchored)
     }
+}
 
-    private func resetFindCache() {
-        cachedFindSignature = nil
-        cachedFindMatches = []
-        cachedAnchoredFindMatches = []
+private extension TurnSection {
+    var searchItems: [TimelineItem] {
+        switch self {
+        case let .item(item): [item]
+        case let .work(items, _, _): items
+        }
     }
+}
 
+extension LiveTurn {
+    var assistantFindID: String { "live-turn:assistant:\(sendID.uuidString)" }
 }
 
 nonisolated struct ChatTimelineSignature: Equatable, Sendable {

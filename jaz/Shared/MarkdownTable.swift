@@ -81,9 +81,11 @@ struct MarkdownTable: View {
 
     private func columnWidths(available: CGFloat, additionalRows: ArraySlice<[String]> = []) -> [CGFloat] {
         let columns = columnCount
+        let afterSample = additionalRows.indices.drop(while: { $0 < 32 })
+        let sample = Array(rows.prefix(32)) + afterSample.map { additionalRows[$0] }
         return MarkdownTableColumns.widths(
             header: normalized(header, columns: columns),
-            rows: (Array(rows.prefix(32)) + additionalRows).map { normalized($0, columns: columns) },
+            rows: sample.map { normalized($0, columns: columns) },
             fontSize: fontSize,
             available: available - cardPadding.leading - cardPadding.trailing
         )
@@ -100,9 +102,9 @@ struct MarkdownTable: View {
         var activeRow: Int?
         let highlights = ([header] + rows).enumerated().map { index, row in
             row.map { cell in
-                let text = MarkdownFindSource.inline(cell)
-                let highlight = cursor.take(text)
-                if let highlight, highlight.includesActive(in: highlight.matcher.ranges(in: text).count), index > 0 {
+                let count = findHighlight.matcher.count(in: MarkdownFindSource.inline(cell))
+                let highlight = cursor.take(count: count)
+                if let highlight, highlight.includesActive(in: count), index > 0 {
                     activeRow = index - 1
                 }
                 return highlight

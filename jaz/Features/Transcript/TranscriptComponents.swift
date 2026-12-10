@@ -92,7 +92,6 @@ struct MessageBubble: View {
                 }
                 ToolDisplayRows(
                     groups: toolRows,
-                    findHighlight: nil,
                     onOpenWebURL: onOpenWebURL,
                     onArtifactPrompt: onArtifactPrompt
                 )

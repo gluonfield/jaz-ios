@@ -1,21 +1,39 @@
 import SwiftUI
 
 nonisolated struct FindQuery: Hashable, Sendable {
+    private static let invisibleScalars = CharacterSet.whitespacesAndNewlines
+        .union(.nonBaseCharacters)
+        .union(.controlCharacters)
+
     let text: String
     private let hasVisibleBase: Bool
 
     init(_ text: String) {
         self.text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let invisible = CharacterSet.whitespacesAndNewlines.union(.nonBaseCharacters).union(.controlCharacters)
-        hasVisibleBase = self.text.unicodeScalars.contains { !invisible.contains($0) }
+        hasVisibleBase = self.text.unicodeScalars.contains { !Self.invisibleScalars.contains($0) }
     }
 
     var isEmpty: Bool { text.isEmpty }
 
     func ranges(in source: String) -> [Range<String.Index>] {
-        guard hasVisibleBase else { return [] }
-        let utf16 = source as NSString
         var ranges: [Range<String.Index>] = []
+        forEachRange(in: source) { ranges.append($0) }
+        return ranges
+    }
+
+    func count(in source: String) -> Int {
+        var count = 0
+        forEachRange(in: source) { _ in count += 1 }
+        return count
+    }
+
+    func count(in passages: [String]) -> Int {
+        passages.reduce(0) { $0 + count(in: $1) }
+    }
+
+    private func forEachRange(in source: String, visit: (Range<String.Index>) -> Void) {
+        guard hasVisibleBase else { return }
+        let utf16 = source as NSString
         var start = 0
         while start < utf16.length {
             let match = utf16.range(
@@ -29,11 +47,10 @@ nonisolated struct FindQuery: Hashable, Sendable {
             let glyphs = utf16.rangeOfComposedCharacterSequences(for: match)
             guard NSMaxRange(glyphs) > start else { break }
             if let range = Range(glyphs, in: source) {
-                ranges.append(range)
+                visit(range)
             }
             start = NSMaxRange(glyphs)
         }
-        return ranges
     }
 }
 
@@ -91,7 +108,7 @@ enum TextFindHighlighter {
     }
 
     static func occurrenceCount(in text: String, highlight: TextFindHighlight?) -> Int {
-        highlight?.matcher.ranges(in: text).count ?? 0
+        highlight?.matcher.count(in: text) ?? 0
     }
 
     static func contains(in text: String, highlight: TextFindHighlight?) -> Bool {
@@ -106,7 +123,7 @@ enum TextFindHighlighter {
     }
 
     static func occurrenceCount(in text: String, query: String) -> Int {
-        FindQuery(query).ranges(in: text).count
+        FindQuery(query).count(in: text)
     }
 
     static func backgroundColor(active: Bool) -> Color {
