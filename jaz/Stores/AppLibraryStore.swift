@@ -256,7 +256,7 @@ final class AppLibraryStore {
                 library.apps[index] = board.app
             }
             await withTaskGroup(of: Void.self) { group in
-                for source in board.layout.tiles.compactMap(\.contentSource) {
+                for source in board.layout.tiles.compactMap(\.app.contentSource) {
                     group.addTask { @MainActor in
                         guard self.currentLibrary === library, library.boardLoads[id] == request else { return }
                         await self.loadContent(source)

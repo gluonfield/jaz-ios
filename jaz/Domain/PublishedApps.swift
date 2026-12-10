@@ -55,7 +55,7 @@ nonisolated struct PublishedApp: Decodable, Identifiable, Hashable, Sendable {
 
     var contentSource: AppContentSource? {
         guard !isBoard, let contentKey else { return nil }
-        return .app(id: id, contentKey: contentKey)
+        return AppContentSource(id: id, contentKey: contentKey)
     }
 
     var visibilityLabel: String {
@@ -189,16 +189,15 @@ nonisolated struct AppContentTicket: Decodable, Sendable {
     }
 }
 
-/// Where an app's entry file is read from: a published bundle, or the
-/// widget an older Cloud board still holds.
-nonisolated enum AppContentSource: Hashable, Sendable {
+/// Identifies an app's published entry file and its cached content.
+nonisolated struct AppContentSource: Hashable, Sendable {
     enum BundleKey: Hashable, Sendable {
         case digest(String)
         case legacyRevision(Int)
     }
 
-    case app(id: String, contentKey: BundleKey)
-    case legacyWidget(id: String, version: Int)
+    let id: String
+    let contentKey: BundleKey
 }
 
 /// An app's entry file, as its viewer draws it.
@@ -223,13 +222,6 @@ nonisolated struct BoardLayout: Decodable, Sendable {
         case gridCols = "grid_cols"
         case rowHeight = "row_height"
         case tiles
-    }
-
-    init(fontScale: Double?, gridCols: Int?, rowHeight: Int?, tiles: [BoardTile]) {
-        self.fontScale = fontScale
-        self.gridCols = gridCols
-        self.rowHeight = rowHeight
-        self.tiles = tiles
     }
 
     init(from decoder: Decoder) throws {
@@ -265,7 +257,6 @@ nonisolated struct BoardTile: Decodable, Identifiable, Sendable {
     var h: Int?
     var loop: Loop?
     var lastError: String?
-    var legacyWidgetVersion: Int? = nil
 
     enum CodingKeys: String, CodingKey {
         case app, x, y, w, h, loop
@@ -276,11 +267,4 @@ nonisolated struct BoardTile: Decodable, Identifiable, Sendable {
     var loopID: String? { loop?.id.nilIfEmpty ?? app.loopID?.nilIfEmpty }
     var isRunning: Bool { loop?.lastRunStatus == "running" || loop?.lastRunStatus == "starting" }
     var hasFailed: Bool { loop?.lastRunStatus == "error" || loop?.lastRunStatus == "failed" || lastError?.isEmpty == false }
-
-    var contentSource: AppContentSource? {
-        if let legacyWidgetVersion, legacyWidgetVersion > 0 {
-            return .legacyWidget(id: id, version: legacyWidgetVersion)
-        }
-        return app.contentSource
-    }
 }

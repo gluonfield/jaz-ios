@@ -24,12 +24,7 @@ extension AppLibraryRepository {
     }
 
     func appContent(_ source: AppContentSource) async throws -> AppContent {
-        switch source {
-        case let .app(id, contentKey):
-            try await publishedApps.content(id: id, contentKey: contentKey)
-        case .legacyWidget:
-            throw APIError.invalidResponse
-        }
+        try await publishedApps.content(source)
     }
 }
 
@@ -41,9 +36,8 @@ extension RemoteSessionRepository: AppLibraryRepository {
 struct PublishedAppsAPI {
     let client: APIClient
 
-    func list(kind: AppKind? = nil) async throws -> [PublishedApp] {
-        let path = Self.queryPath("/v1/apps", queryItems: kind.map { [URLQueryItem(name: "kind", value: $0.rawValue)] } ?? [])
-        let response: PublishedAppList = try await client.get(path)
+    func list() async throws -> [PublishedApp] {
+        let response: PublishedAppList = try await client.get("/v1/apps")
         return response.apps
     }
 
@@ -90,13 +84,9 @@ struct PublishedAppsAPI {
         return response.app
     }
 
-    func boardLayout(id: String) async throws -> BoardLayout {
-        try await client.get(Self.path(id, "board"))
-    }
-
     func board(id: String) async throws -> BoardView {
         async let metadata = app(id: id)
-        let layout = try await boardLayout(id: id)
+        let layout: BoardLayout = try await client.get(Self.path(id, "board"))
         let app = try await metadata
         guard app.isBoard, app.id == id else { throw APIError.invalidResponse }
         return BoardView(app: app, layout: layout)
@@ -122,14 +112,14 @@ struct PublishedAppsAPI {
         var errorDescription: String? { "This app changed. Reload it to see the current content." }
     }
 
-    func content(id: String, contentKey: AppContentSource.BundleKey) async throws -> AppContent {
-        let ticket: AppContentTicket = try await client.post(Self.path(id, "ticket"))
-        if case let .digest(expected) = contentKey, ticket.bundleSHA256 != expected {
+    func content(_ source: AppContentSource) async throws -> AppContent {
+        let ticket: AppContentTicket = try await client.post(Self.path(source.id, "ticket"))
+        if case let .digest(expected) = source.contentKey, ticket.bundleSHA256 != expected {
             throw ContentError.changed
         }
         let data = try await client.getData(
             Self.queryPath(
-                RemoteSessionRepository.pathComponentPath(["app-content", id]),
+                RemoteSessionRepository.pathComponentPath(["app-content", source.id]),
                 queryItems: [URLQueryItem(name: "ticket", value: ticket.ticket)]
             ),
             includeCredentials: false

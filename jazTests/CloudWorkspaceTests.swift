@@ -302,10 +302,8 @@ final class CloudWorkspaceTests: XCTestCase {
         XCTAssertTrue(capturedRequests.contains(where: { $0.method == "POST" && $0.path == "/v1/threads/thr_new/cancel" }))
     }
 
-    func testCloudSpacesBoardsSandboxedWidgetsAndTicketRefresh() async throws {
+    func testCloudSpacesListAndCreate() async throws {
         let baseURL = freshTarget()
-        var widgetTicketsSeen: [String?] = []
-        var upgraded = false
 
         CloudWorkspaceURLProtocol.handler = { request in
             let method = request.httpMethod ?? "GET"
@@ -319,128 +317,17 @@ final class CloudWorkspaceTests: XCTestCase {
                 return (201, "application/json", #"""
                 {"id":"spc_2","name":"Product","visibility":"private","created_at":"2026-11-23T10:05:00Z"}
                 """#)
-            case ("GET", "/v1/apps"):
-                guard request.url?.query == "kind=board" else {
-                    XCTAssertNil(request.url?.query)
-                    return (200, "application/json", #"{"apps":[{"id":"app_1","title":"Report","kind":"document","current_version":1}]}"#)
-                }
-                if upgraded {
-                    return (200, "application/json", #"{"apps":[]}"#)
-                }
-                return (400, "application/json", #"{"error":"kind must be artifact or document"}"#)
-            case ("POST", "/v1/apps"):
-                XCTAssertTrue(upgraded)
-                return (201, "application/json", #"{"app":{"id":"brd_new","title":"After upgrade","kind":"board"}}"#)
-            case ("POST", "/v1/boards"):
-                XCTAssertFalse(upgraded)
-                return (201, "application/json", #"{"id":"brd_3","name":"Iterations","visibility":"private"}"#)
-            case ("GET", "/v1/apps/brd_1/board"):
-                if upgraded {
-                    return (200, "application/json", #"{"tiles":[]}"#)
-                }
-                return (404, "text/plain", "404 page not found")
-            case ("GET", "/v1/apps/brd_1"):
-                if upgraded {
-                    return (200, "application/json", #"{"app":{"id":"brd_1","title":"Migrated board","kind":"board"}}"#)
-                }
-                return (404, "application/json", #"{"error":"app not found"}"#)
-            case ("GET", "/v1/boards"):
-                return (200, "application/json", #"""
-                {"boards":[
-                  {"id":"brd_1","name":"My Focus","visibility":"private","widget_count":1,"updated_at":"2026-11-23T10:00:00Z"},
-                  {"id":"brd_2","name":"Ops Team","visibility":"team","widget_count":2,"updated_at":"2026-11-23T10:10:00Z"}
-                ]}
-                """#)
-            case ("GET", "/v1/boards/brd_1"):
-                XCTAssertFalse(upgraded)
-                return (200, "application/json", #"""
-                {
-                  "board": {"id":"brd_1","name":"My Focus","visibility":"private"},
-                  "widgets": [
-                    {
-                      "id": "item_1",
-                      "board_id": "brd_1",
-                      "widget_id": "wid_1",
-                      "title": "Build Status",
-                      "current_version": 3,
-                      "loop_id": "loop_1",
-                      "widget_kind": "loop",
-                      "updated_at": "2026-11-23T10:09:00Z"
-                    },
-                    {
-                      "widget_id":"wid_2","app_id":"app_2","loop_id":"loop_2",
-                      "title":"Published legacy tile","current_version":2
-                    }
-                  ]
-                }
-                """#)
-            case ("GET", "/v1/widgets/wid_1/content"):
-                let components = URLComponents(url: try XCTUnwrap(request.url), resolvingAgainstBaseURL: false)
-                XCTAssertEqual(components?.queryItems?.first(where: { $0.name == "version" })?.value, "3")
-                let ticket = components?.queryItems?.first(where: { $0.name == "ticket" })?.value
-                widgetTicketsSeen.append(ticket)
-                if ticket == "stale-ticket" {
-                    return (401, "application/json", #"{"error":"ticket expired"}"#)
-                }
-                XCTAssertEqual(ticket, "fresh-ticket")
-                return (200, "text/html", "<div>All checks green</div>")
-            case ("GET", "/v1/auth/me"):
-                return (200, "application/json", #"""
-                {
-                  "user_id": "usr_1",
-                  "org_id": "org_1",
-                  "org_name": "CAS",
-                  "email": "member@example.invalid",
-                  "resource_ticket": {"token": "fresh-ticket", "expires_at": "2099-01-01T00:00:00Z"}
-                }
-                """#)
             default:
                 throw URLError(.badURL)
             }
         }
 
-        let staleTicket = AuthResourceTicket(token: "stale-ticket", expiresAt: "2099-01-01T00:00:00Z")
-        let repo = CloudSessionRepository(
-            client: APIClient(baseURL: baseURL, token: "cloud-jwt", session: session),
-            initialTicket: staleTicket
-        )
+        let repo = CloudSessionRepository(client: APIClient(baseURL: baseURL, token: "cloud-jwt", session: session))
 
         let spaces = try await repo.listSpaces()
         XCTAssertEqual(spaces.map(\.name), ["Engineering"])
         let createdSpace = try await repo.createSpace(name: "Product", visibility: "private")
         XCTAssertEqual(createdSpace.id, "spc_2")
-
-        let createdBoard = try await repo.createBoard(name: "Iterations")
-        XCTAssertEqual(createdBoard.title, "Iterations")
-        XCTAssertTrue(createdBoard.isBoard)
-
-        let apps = try await repo.listApps()
-        XCTAssertEqual(apps.map(\.id), ["app_1", "brd_1", "brd_2"], "An older Cloud's boards join its apps")
-        let boards = apps.filter(\.isBoard)
-        XCTAssertEqual(boards.count, 2)
-        XCTAssertTrue(boards[0].isPersonal)
-        XCTAssertFalse(boards[1].isPersonal)
-
-        let detail = try await repo.boardDetail(id: "brd_1")
-        XCTAssertEqual(detail.app.title, "My Focus")
-        XCTAssertEqual(detail.layout.tiles.map(\.contentSource), [
-            .legacyWidget(id: "wid_1", version: 3), .app(id: "app_2", contentKey: .legacyRevision(2))
-        ])
-
-        let item = try XCTUnwrap(detail.layout.tiles.first)
-        XCTAssertEqual(item.loopID, "loop_1")
-        let source = try XCTUnwrap(item.contentSource)
-        let content = try await repo.appContent(source)
-        XCTAssertEqual(content, .html("<div>All checks green</div>"))
-        XCTAssertEqual(widgetTicketsSeen, ["stale-ticket", "fresh-ticket"])
-
-        upgraded = true
-        let upgradedApps = try await repo.listApps()
-        XCTAssertEqual(upgradedApps.map(\.id), ["app_1"], "A Cloud that keeps boards as apps is not asked for the old ones")
-        let migrated = try await repo.boardDetail(id: "brd_1")
-        XCTAssertEqual(migrated.app.title, "Migrated board")
-        let composite = try await repo.createBoard(name: "After upgrade")
-        XCTAssertEqual(composite.id, "brd_new")
     }
 
     func testCompositeBoardListCreateAndPublishedTilesUseApps() async throws {
@@ -471,7 +358,6 @@ final class CloudWorkspaceTests: XCTestCase {
                   "font_scale":1.2,"grid_cols":6,"row_height":120,
                   "tiles":[
                     {"app":{"id":"app_1","kind":"artifact","loop_id":"loop_1","title":"Build Status","current_version":3,"bundle_sha256":"builds-digest"},
-                     "widget_id":"wid_old",
                      "loop":{"id":"loop_1","name":"Build loop","status":"active","last_run_status":"running"},
                      "x":1,"y":2,"w":3,"h":4},
                     {"app":{"id":"app_2","kind":"document","title":"Notes","current_version":2}},
@@ -511,7 +397,7 @@ final class CloudWorkspaceTests: XCTestCase {
         XCTAssertEqual(library.apps.map(\.isOwn), [true, false], "Only an app someone else shared is not the person's own")
         XCTAssertTrue(library.apps.first?.canEditBoard == true)
         XCTAssertNil(library.apps[0].contentSource, "A board shows tiles, not an entry file")
-        XCTAssertEqual(library.apps[1].contentSource, .app(id: "app_2", contentKey: .legacyRevision(2)))
+        XCTAssertEqual(library.apps[1].contentSource, .init(id: "app_2", contentKey: .legacyRevision(2)))
 
         let created = try await library.createBoard(name: "Releases", visibility: "team")
         XCTAssertEqual(created.id, "brd_2")
@@ -531,15 +417,78 @@ final class CloudWorkspaceTests: XCTestCase {
         XCTAssertTrue(detail.layout.tiles[0].isRunning)
         XCTAssertTrue(detail.layout.tiles[2].hasFailed)
         XCTAssertEqual(library.contents, [
-            .app(id: "app_1", contentKey: .digest("builds-digest")): .loaded(.html("<div>Builds green</div>")),
-            .app(id: "app_2", contentKey: .legacyRevision(2)): .loaded(.markdown("# Notes"))
+            .init(id: "app_1", contentKey: .digest("builds-digest")): .loaded(.html("<div>Builds green</div>")),
+            .init(id: "app_2", contentKey: .legacyRevision(2)): .loaded(.markdown("# Notes"))
         ])
         XCTAssertEqual(issuedTickets.sorted(), ["/v1/apps/app_1/ticket", "/v1/apps/app_2/ticket"])
 
-        let staleContent = AppContentSource.app(id: "app_1", contentKey: .digest("older-build"))
+        let staleContent = AppContentSource(id: "app_1", contentKey: .digest("older-build"))
         await library.loadContent(staleContent)
         XCTAssertEqual(library.contents[staleContent], .failed("This app changed. Reload it to see the current content."))
         XCTAssertEqual(issuedTickets.last, "/v1/apps/app_1/ticket")
+    }
+
+    func testMigratedBoardReadsLayoutSharingAndInlineHTMLThroughApps() async throws {
+        let baseURL = freshTarget()
+        let boardID = "a8a8f50125e99e34e87ff3d27e"
+        let routineID = "1a542d95a41b612e560ecddd1a"
+        let digest = "2bb67a0286d36b3a0cc8420d4246c8dea41e928d98b704420fc96cf20354899e"
+        // From GetAppForUser and GetBoardView after migration 023, using
+        // the member in Cloud's TestBoardsAsAppsMigrationPreservesLayoutACLAndHTML.
+        let board = #"{"id":"\#(boardID)","title":"Legacy board","kind":"board","visibility":"selected","owner_display_name":"Owner","current_version":0,"status":"active"}"#
+        CloudWorkspaceURLProtocol.handler = { request in
+            let url = try XCTUnwrap(request.url)
+            switch (request.httpMethod ?? "GET", url.path) {
+            case ("GET", "/v1/apps"):
+                XCTAssertNil(url.query)
+                return (200, "application/json", #"{"apps":[\#(board)]}"#)
+            case ("GET", "/v1/apps/\(boardID)"):
+                return (200, "application/json", #"{"app":\#(board)}"#)
+            case ("GET", "/v1/apps/\(boardID)/board"):
+                return (200, "application/json", #"""
+                {
+                  "font_scale":1.25,"grid_cols":6,"row_height":120,
+                  "tiles":[
+                    {"app":{"id":"test-pinned-app","title":"Pinned artifact","kind":"artifact","visibility":"team","current_version":1},
+                     "x":0,"y":0,"w":2,"h":3},
+                    {"app":{"id":"\#(routineID)","loop_id":"routine","title":"Legacy routine","kind":"artifact","visibility":"private",
+                            "current_version":3,"bundle_sha256":"\#(digest)","entry_path":"index.html"},
+                     "x":2,"y":3,"w":2,"h":3,"loop":{"id":"routine","name":"Routine","status":"active"}},
+                    {"app":{"id":"d6a6ea861b11d76db88627080e","loop_id":"waiting","title":"Waiting routine","kind":"artifact","current_version":0},
+                     "x":4,"y":3,"w":2,"h":3,"loop":{"id":"waiting","name":"Waiting routine","status":"active"}}
+                  ]
+                }
+                """#)
+            case ("POST", "/v1/apps/\(routineID)/ticket"):
+                return (200, "application/json", #"{"ticket":"app-ticket","entry_path":"index.html","bundle_sha256":"\#(digest)"}"#)
+            case ("GET", "/app-content/\(routineID)"):
+                XCTAssertEqual(url.query, "ticket=app-ticket")
+                return (200, "text/html", "<div>Current £12</div>")
+            default:
+                XCTFail("Unexpected request \(request.httpMethod ?? "") \(url.path)")
+                throw URLError(.badURL)
+            }
+        }
+
+        let repo = CloudSessionRepository(client: APIClient(baseURL: baseURL, token: "cloud-jwt", session: session))
+        let list = try await repo.listApps()
+        let detail = try await repo.boardDetail(id: boardID)
+        XCTAssertEqual(list, [detail.app])
+        XCTAssertEqual(detail.app.visibility, "selected")
+        XCTAssertEqual(detail.app.ownerDisplayName, "Owner")
+        XCTAssertFalse(detail.app.isOwn)
+        XCTAssertFalse(detail.app.canEditBoard)
+        XCTAssertEqual(detail.layout.fontScale, 1.25)
+        XCTAssertEqual(detail.layout.gridCols, 6)
+        XCTAssertEqual(detail.layout.rowHeight, 120)
+        let routine = try XCTUnwrap(detail.layout.tiles.first { $0.loopID == "routine" })
+        XCTAssertEqual([routine.x, routine.y, routine.w, routine.h], [2, 3, 2, 3])
+        let source = try XCTUnwrap(routine.app.contentSource)
+        XCTAssertEqual(source.contentKey, .digest(digest))
+        let content = try await repo.appContent(source)
+        XCTAssertEqual(content, .html("<div>Current £12</div>"))
+        let waiting = try XCTUnwrap(detail.layout.tiles.first { $0.loopID == "waiting" })
+        XCTAssertNil(waiting.app.contentSource)
     }
 
     func testResetWhileBoardAppLoadsDiscardsThePendingContent() async throws {
@@ -551,13 +500,13 @@ final class CloudWorkspaceTests: XCTestCase {
             switch path {
             case "/v1/auth/me":
                 return (200, "application/json", #"{"user_id":"usr_1","org_id":"org_1","org_name":"Workspace","email":"member@example.invalid"}"#)
-            case "/v1/apps/brd_1", "/v1/apps/brd_1/board":
-                return (404, "application/json", #"{"error":"not found"}"#)
-            case "/v1/boards/brd_1":
+            case "/v1/apps/brd_1":
+                return (200, "application/json", #"{"app":{"id":"brd_1","title":"Builds","kind":"board","visibility":"private"}}"#)
+            case "/v1/apps/brd_1/board":
                 return (200, "application/json", #"""
                 {
-                  "board":{"id":"brd_1","name":"Builds","visibility":"private"},
-                  "items":[{"widget_id":"wid_1","loop_id":"loop_1","app_id":"app_1","title":"Status","current_version":1}]
+                  "font_scale":1,"grid_cols":6,"row_height":120,
+                  "tiles":[{"app":{"id":"app_1","loop_id":"loop_1","title":"Status","kind":"artifact","current_version":1},"x":0,"y":0,"w":3,"h":2}]
                 }
                 """#)
             case "/v1/apps/app_1/ticket":
@@ -588,7 +537,7 @@ final class CloudWorkspaceTests: XCTestCase {
         let baseURL = freshTarget()
         CloudWorkspaceURLProtocol.handler = { request in
             XCTAssertEqual(request.url?.path, "/v1/apps")
-            XCTAssertNil(request.url?.query, "A list with a board in it needs no second question")
+            XCTAssertNil(request.url?.query)
             return (200, "application/json", #"""
             {"apps":[
               {"id":"app_1","title":"Legacy"},
@@ -603,16 +552,16 @@ final class CloudWorkspaceTests: XCTestCase {
         let apps = try await repo.listApps()
 
         XCTAssertEqual(apps.map(\.appKind), [.artifact, .artifact, .document, .board])
-        XCTAssertEqual(apps.map(\.contentSource), [nil, nil, .app(id: "app_3", contentKey: .legacyRevision(4)), nil])
+        XCTAssertEqual(apps.map(\.contentSource), [nil, nil, .init(id: "app_3", contentKey: .legacyRevision(4)), nil])
         XCTAssertEqual(apps[1].loopID, "loop_2")
         XCTAssertEqual(apps[2].capabilities, ["storage:personal"])
     }
 
-    func testCompositeBoardErrorsDoNotSwitchToLegacyWrites() async throws {
+    func testBoardOperationsSurfaceAppsAPIErrors() async throws {
         let baseURL = freshTarget()
         CloudWorkspaceURLProtocol.handler = { request in
             switch (request.httpMethod ?? "GET", request.url?.path) {
-            case ("GET", "/v1/apps"):
+            case ("GET", "/v1/apps") where request.url?.query == nil:
                 return (200, "application/json", #"{"apps":[]}"#)
             case ("POST", "/v1/apps"):
                 return (503, "application/json", #"{"error":"Backend unavailable"}"#)
@@ -622,15 +571,22 @@ final class CloudWorkspaceTests: XCTestCase {
                 return (200, "application/json", #"{"tiles":[]}"#)
             case ("GET", "/v1/apps/brd_2"):
                 return (404, "application/json", #"{"error":"app not found"}"#)
+            case ("GET", "/v1/apps/brd_3"):
+                return (200, "application/json", #"{"app":{"id":"brd_3","title":"Removed","kind":"board"}}"#)
+            case ("GET", "/v1/apps/brd_3/board"):
+                return (404, "application/json", #"{"error":"board not found"}"#)
             default:
-                XCTFail("Unexpected fallback to \(request.url?.path ?? "unknown")")
+                XCTFail("Unexpected request \(request.httpMethod ?? "") \(request.url?.path ?? "unknown")")
                 throw URLError(.badURL)
             }
         }
         let repo = CloudSessionRepository(client: APIClient(baseURL: baseURL, token: "cloud-jwt", session: session))
 
+        let apps = try await repo.listApps()
+        XCTAssertTrue(apps.isEmpty)
+
         do {
-            _ = try await repo.createBoard(name: "Releases")
+            _ = try await repo.createBoard(name: "Releases", visibility: "private")
             XCTFail("Expected the create error")
         } catch let error as APIError {
             XCTAssertEqual(error, .http(status: 503, message: "Backend unavailable"))
@@ -648,6 +604,13 @@ final class CloudWorkspaceTests: XCTestCase {
             XCTFail("Expected the App metadata error")
         } catch let error as APIError {
             XCTAssertEqual(error, .http(status: 404, message: "app not found"))
+        }
+
+        do {
+            _ = try await repo.boardDetail(id: "brd_3")
+            XCTFail("Expected the board layout error")
+        } catch let error as APIError {
+            XCTAssertEqual(error, .http(status: 404, message: "board not found"))
         }
     }
 

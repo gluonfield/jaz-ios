@@ -250,10 +250,10 @@ final class AppLibraryTests: XCTestCase {
         let shown = try XCTUnwrap(window)
         XCTAssertFalse(shown.trailingBarSymbols.contains("plus"), "Apps has nothing to create")
 
-        let page = AppPagePreviewRenderer.Key(source: .app(id: "app_tracker", contentKey: .legacyRevision(3)), colorScheme: .dark)
+        let page = AppPagePreviewRenderer.Key(source: .init(id: "app_tracker", contentKey: .legacyRevision(3)), colorScheme: .dark)
         let previewed = await settle {
             AppPagePreviewRenderer.shared.cached(page) != nil
-                && self.library.contents[.app(id: "app_brief", contentKey: .legacyRevision(1))] == .loaded(.markdown(self.brief))
+                && self.library.contents[.init(id: "app_brief", contentKey: .legacyRevision(1))] == .loaded(.markdown(self.brief))
         }
         XCTAssertTrue(previewed, "A card previews the page or document its app opens with")
         XCTAssertTrue(storage.isEmpty, "A preview stores nothing")
@@ -362,8 +362,8 @@ final class AppLibraryTests: XCTestCase {
         navigation.showPublishedApp("brd_ops")
         show(Detail())
         let loaded = await settle {
-            self.library.contents[.app(id: "app_tracker", contentKey: .legacyRevision(3))] == .loaded(.html(self.tracker))
-                && self.library.contents[.app(id: "app_brief", contentKey: .legacyRevision(1))] == .loaded(.markdown(self.brief))
+            self.library.contents[.init(id: "app_tracker", contentKey: .legacyRevision(3))] == .loaded(.html(self.tracker))
+                && self.library.contents[.init(id: "app_brief", contentKey: .legacyRevision(1))] == .loaded(.markdown(self.brief))
         }
         XCTAssertTrue(loaded, "A board draws the same entry files its apps open with")
         XCTAssertEqual(navigationTitle, "Ops board")

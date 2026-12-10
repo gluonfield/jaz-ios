@@ -106,7 +106,7 @@ struct BoardDetailView: View {
                                 repository: connection.appLibraryRepository
                             )
                             // Rebuild the tile and its bridge when its content changes.
-                            .id(item.contentSource)
+                            .id(item.app.contentSource)
                         }
                     }
                     .padding(.horizontal, 14)
@@ -134,16 +134,14 @@ private struct BoardTileCard: View {
 
     @State private var widgetHeight: CGFloat = 220
     @State private var renderError: String?
-    /// What answers the tile's `window.jaz`, as when its app is opened. A
-    /// widget from an older Cloud board is no published app and has none.
-    @State private var bridge: AppBridgeHost?
+    /// What answers the tile's `window.jaz`, as when its app is opened.
+    @State private var bridge: AppBridgeHost
 
     init(boardID: String, item: BoardTile, canRunLoop: Bool, repository: (any AppLibraryRepository)?) {
         self.boardID = boardID
         self.item = item
         self.canRunLoop = canRunLoop
-        let host = item.legacyWidgetVersion == nil ? AppBridgeHost(app: item.app, repository: repository) : nil
-        _bridge = State(initialValue: host)
+        _bridge = State(initialValue: AppBridgeHost(app: item.app, repository: repository))
     }
 
     private var isRunningLoop: Bool {
@@ -155,7 +153,7 @@ private struct BoardTileCard: View {
         if item.hasFailed {
             return JazTheme.danger
         }
-        return item.contentSource != nil ? JazTheme.primary : JazTheme.ink3
+        return item.app.contentSource != nil ? JazTheme.primary : JazTheme.ink3
     }
 
     var body: some View {
@@ -240,7 +238,7 @@ private struct BoardTileCard: View {
                 .background(JazTheme.dangerSoft)
             }
 
-            if let source = item.contentSource {
+            if let source = item.app.contentSource {
                 tileContent(source)
                     .confirmsSharedWrites(of: bridge)
             } else {
@@ -305,7 +303,7 @@ private struct BoardTileCard: View {
     }
 
     private var metadataLabel: String {
-        guard item.contentSource != nil else { return "Not rendered yet" }
+        guard item.app.contentSource != nil else { return "Not rendered yet" }
         return RelativeTime.string(from: item.app.updatedAt ?? item.loop?.lastRunAt)
     }
 }
