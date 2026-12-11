@@ -278,6 +278,34 @@ final class NewChatLaunchTests: XCTestCase {
         XCTAssertEqual(server.creations.first?["reasoning_effort"] as? String, "low")
     }
 
+    func testSharedPhotosAreRetiredOnlyForTheAcceptedSubmission() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let image = try XCTUnwrap(Data(base64Encoded:
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAAEElEQVR4nGL6z8AACAAA//8DCQECWLbVUAAAAABJRU5ErkJggg=="
+        ))
+        let draft = SharedPhotoDraft()
+        let sentBatch = try await stageSharedPhoto(image, in: root, draft: draft)
+        var submission = messageSubmission()
+        submission.attachments = draft.uploads
+        XCTAssertEqual(submission.attachments.count, 1)
+        let launch = NewChatLaunch(submission: submission, route: .newChat(projectPath: nil))
+        let sentIDs = Set(submission.attachments.map(\.id))
+        let retireSentPhotos = { XCTAssertNil(draft.remove(sentIDs)) }
+
+        server.queueStatus = 500
+        let failure = await launch.perform(store: store, onMessageAccepted: retireSentPhotos)
+        XCTAssertNotNil(failure)
+        XCTAssertEqual(try SharedPhotoInbox.batches(in: root), [sentBatch])
+
+        let laterBatch = try await stageSharedPhoto(image, in: root, draft: draft)
+        server.queueStatus = 200
+        let retryFailure = await launch.perform(store: store, onMessageAccepted: retireSentPhotos)
+        XCTAssertNil(retryFailure)
+        XCTAssertEqual(try SharedPhotoInbox.batches(in: root), [laterBatch])
+        XCTAssertEqual(draft.uploads.count, 1)
+    }
+
     func testChangedSubmissionCreatesNewSessionWithoutRetargetingFailedLaunch() async {
         let original = messageSubmission()
         let first = NewChatLaunch(submission: original, route: .newChat(projectPath: nil))
@@ -381,6 +409,17 @@ final class NewChatLaunchTests: XCTestCase {
         XCTAssertTrue(server.queueTargets.isEmpty)
         XCTAssertEqual(server.creations.first?["model"] as? String, "selected-model")
         XCTAssertNil(server.creations.first?["title"])
+    }
+
+    private func stageSharedPhoto(_ image: Data, in root: URL, draft: SharedPhotoDraft) async throws -> URL {
+        let staging = try SharedPhotoInbox.begin(in: root)
+        try image.write(to: staging.appending(path: "0.image"))
+        try SharedPhotoInbox.publish(staging, in: root)
+        try draft.refresh(in: root)
+        let batch = try XCTUnwrap(draft.nextBatch)
+        let failure = await draft.load(batch)
+        XCTAssertNil(failure)
+        return batch
     }
 
     private func reconcile(_ configuration: NewChatConfiguration, preferences: AppPreferences) {

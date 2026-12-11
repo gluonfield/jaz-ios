@@ -460,7 +460,8 @@ final class SessionStore {
         planRequested: Bool,
         attachments: [AttachmentUpload],
         at: Date,
-        sendID: UUID
+        sendID: UUID,
+        onAccepted: () -> Void
     ) async -> String? {
         switch await appendPrompt(
             sessionID: sessionID,
@@ -472,8 +473,9 @@ final class SessionStore {
         case let .failed(message):
             return message
         case .skipped:
-            return nil
+            return "The first message could not be sent."
         case let .queued(uploaded):
+            onAccepted()
             await showFirstMessage(
                 sessionID: sessionID,
                 text: text,
@@ -593,6 +595,7 @@ final class SessionStore {
             if let error = await mutateQueue(sessionID: sessionID, mutation: .append(prompt)) {
                 return .failed(error)
             }
+            guard queueIsCurrent(generation, repository: repository) else { return .skipped }
             return .queued(uploaded)
         } catch {
             return .failed(error.localizedDescription)

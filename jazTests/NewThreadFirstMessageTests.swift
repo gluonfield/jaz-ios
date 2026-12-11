@@ -99,8 +99,10 @@ final class NewThreadFirstMessageTests: XCTestCase {
             prompt: message, mentionTokens: [:], attachments: [], planRequested: false,
             intent: .message(message)
         ), route: nil)
-        let failure = await launch.perform(store: sessions)
+        var accepted = false
+        let failure = await launch.perform(store: sessions) { accepted = true }
         XCTAssertNil(failure)
+        XCTAssertTrue(accepted)
         XCTAssertEqual(launch.sessionID, threadID)
 
         let toasts = ToastStore()

@@ -11,6 +11,7 @@ struct NewChatView: View {
     @Environment(NavigationStore.self) private var navigation
     @Environment(WorkspaceFileStore.self) private var workspaceFiles
     @Environment(SkillCatalogStore.self) private var skillCatalog
+    @Environment(ToastStore.self) private var toasts
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -18,7 +19,7 @@ struct NewChatView: View {
     @Environment(BotDictationStore.self) private var botDictation: BotDictationStore?
     @Environment(\.scenePhase) private var scenePhase
 
-    @Binding private var sharedPhotoBatches: [URL]
+    private let sharedPhotos: SharedPhotoDraft
     private let initialProjectPath: String?
 
     @State private var configuration: NewChatConfiguration
@@ -43,8 +44,8 @@ struct NewChatView: View {
     @State private var draftRestored = false
     @FocusState private var promptFocused: Bool
 
-    init(initialProjectPath: String? = nil, sharedPhotoBatches: Binding<[URL]> = .constant([])) {
-        _sharedPhotoBatches = sharedPhotoBatches
+    init(initialProjectPath: String? = nil, sharedPhotos: SharedPhotoDraft) {
+        self.sharedPhotos = sharedPhotos
         self.initialProjectPath = initialProjectPath
         _configuration = State(initialValue: NewChatConfiguration(initialProjectPath: initialProjectPath))
     }
@@ -181,7 +182,7 @@ struct NewChatView: View {
         .composerDictationError(dictation)
         .task(id: sharedPhotoBatchToImport) {
             guard let batch = sharedPhotoBatchToImport else { return }
-            await importSharedPhotos(in: batch)
+            if let failure = await sharedPhotos.load(batch) { importError = failure }
         }
         .task(id: normalizedFileRoot) {
             guard let normalizedFileRoot else { return }
@@ -433,7 +434,7 @@ struct NewChatView: View {
             ? AnyLayout(HStackLayout(alignment: .bottom, spacing: 4))
             : AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
         return VStack(alignment: .leading, spacing: 6) {
-            DraftAttachmentTiles(attachments: attachments, onRemove: removeAttachment)
+            DraftAttachmentTiles(attachments: draftAttachments, onRemove: removeAttachment)
                 .padding([.horizontal, .top], 4)
             layout {
                 TextField(
@@ -579,32 +580,14 @@ struct NewChatView: View {
         }
     }
 
-    private var hasContent: Bool {
-        !prompt.trimmed.isEmpty || !attachments.isEmpty
-    }
+    private var draftAttachments: [AttachmentUpload] { sharedPhotos.uploads + attachments }
+
+    private var hasContent: Bool { !prompt.trimmed.isEmpty || !draftAttachments.isEmpty }
 
     private var sharedPhotoBatchToImport: URL? {
         guard scenePhase == .active, connection.canWriteWorkspace, !sending,
               case .newChat = navigation.route else { return nil }
-        return sharedPhotoBatches.first
-    }
-
-    private func importSharedPhotos(in batch: URL) async {
-        let result = await Task.detached(priority: .userInitiated) {
-            AttachmentUploadLoader.sharedPhotos(in: batch)
-        }.value
-        guard !Task.isCancelled, sharedPhotoBatchToImport == batch else { return }
-        do {
-            // Only retire this batch if this composer is still ready to receive it.
-            try FileManager.default.removeItem(at: batch)
-            attachments.append(contentsOf: result.uploads)
-            if result.skippedPhotos { importError = SharedPhotoInbox.Failure.unsupported.localizedDescription }
-        } catch {
-            if (error as? CocoaError)?.code != .fileNoSuchFile {
-                importError = error.localizedDescription
-            }
-        }
-        sharedPhotoBatches.removeAll { $0 == batch }
+        return sharedPhotos.nextBatch
     }
 
     private var canSend: Bool {
@@ -756,7 +739,7 @@ struct NewChatView: View {
             reasoningEffort: configuration.reasoningEffortToSend,
             prompt: prompt,
             mentionTokens: mentionTokens,
-            attachments: attachments,
+            attachments: draftAttachments,
             planRequested: !connection.isCloud && planRequested,
             intent: voice ? .voice : .message(MentionCodec.expandMentions(
                 in: prompt.trimmed,
@@ -787,7 +770,11 @@ struct NewChatView: View {
         if !submission.voice {
             showLaunchPreview(for: launch)
         }
-        let failure = await launch.perform(store: sessionStore)
+        let failure = await launch.perform(store: sessionStore) {
+            if let failure = sharedPhotos.remove(Set(submission.attachments.map(\.id))) {
+                toasts.show("Could not clear sent photos from the draft", style: .danger, context: failure)
+            }
+        }
         guard pendingLaunch === launch, launch.owns(route: navigation.route) else { return }
         if let failure {
             withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
@@ -918,6 +905,9 @@ struct NewChatView: View {
 
     private func removeAttachment(_ id: AttachmentUpload.ID) {
         attachments.removeAll { $0.id == id }
+        if let failure = sharedPhotos.remove([id]) {
+            toasts.show("Could not remove the shared photo", style: .danger, context: failure)
+        }
     }
 
     private func handleDrop(_ providers: [NSItemProvider]) -> Bool {

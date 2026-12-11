@@ -75,7 +75,7 @@ final class NewChatLaunch {
         active = false
     }
 
-    func perform(store: SessionStore) async -> String? {
+    func perform(store: SessionStore, onMessageAccepted: () -> Void = {}) async -> String? {
         guard active else { return nil }
         do {
             if createdSession == nil {
@@ -106,10 +106,10 @@ final class NewChatLaunch {
                 createdSession = try await create()
                 createSession = nil
             }
-            guard active, let createdSession,
-                  case let .message(message) = submission.intent else { return nil }
+            guard let createdSession, case let .message(message) = submission.intent else { return nil }
             if createdSession.openingTurnID != nil {
                 // Created with its first message: the thread opens showing it.
+                onMessageAccepted()
                 await store.adoptOpeningTurn(
                     sessionID: createdSession.id,
                     text: message,
@@ -119,13 +119,15 @@ final class NewChatLaunch {
                 )
                 return nil
             }
+            guard active else { return nil }
             return await store.startThread(
                 sessionID: createdSession.id,
                 text: message,
                 planRequested: submission.planRequested,
                 attachments: submission.attachments,
                 at: startedAt,
-                sendID: submissionID
+                sendID: submissionID,
+                onAccepted: onMessageAccepted
             )
         } catch {
             return error.localizedDescription

@@ -15,7 +15,7 @@ struct AppShellView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.scenePhase) private var scenePhase
 
-    @State private var sharedPhotoBatches: [URL] = []
+    @State private var sharedPhotos = SharedPhotoDraft()
     @State private var columnVisibility: NavigationSplitViewVisibility = .automatic
 
     var body: some View {
@@ -27,7 +27,7 @@ struct AppShellView: View {
             }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
-            if !sharedPhotoBatches.isEmpty, connection.canWriteWorkspace, !isNewChatOpen {
+            if sharedPhotos.hasPhotos, connection.canWriteWorkspace, !isNewChatOpen {
                 Button {
                     navigation.showNewChat()
                 } label: {
@@ -42,11 +42,7 @@ struct AppShellView: View {
         }
         .task(id: scenePhase) {
             guard scenePhase == .active else { return }
-            let batches = await Task.detached {
-                try? SharedPhotoInbox.batches(in: SharedPhotoInbox.root())
-            }.value
-            guard !Task.isCancelled, let batches else { return }
-            sharedPhotoBatches = batches
+            try? sharedPhotos.refresh(in: SharedPhotoInbox.root())
         }
         .task {
             await sessionStore.refreshSessions()
@@ -176,7 +172,7 @@ struct AppShellView: View {
             ProjectDetailView(projectID: id)
                 .id(id)
         case let .newChat(projectPath):
-            NewChatView(initialProjectPath: projectPath, sharedPhotoBatches: $sharedPhotoBatches)
+            NewChatView(initialProjectPath: projectPath, sharedPhotos: sharedPhotos)
         case let .session(id):
             ChatView(sessionID: id)
         case .appLibrary:

@@ -4,19 +4,31 @@ import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
+nonisolated struct SharedPhotoUpload: Sendable {
+    let source: URL
+    let upload: AttachmentUpload
+}
+
 enum AttachmentUploadLoader {
     static let droppedFileTypeIdentifiers = [UTType.fileURL.identifier]
 
     /// Reads a committed share batch away from the UI and uses the actual
     /// image type, not the host's suggested filename or UTI.
-    nonisolated static func sharedPhotos(in batch: URL) -> (uploads: [AttachmentUpload], skippedPhotos: Bool) {
-        guard let files = try? SharedPhotoInbox.files(in: batch), !files.isEmpty else { return ([], true) }
+    nonisolated static func sharedPhotos(in batch: URL) throws -> (photos: [SharedPhotoUpload], skippedPhotos: Bool) {
+        let files = try SharedPhotoInbox.files(in: batch)
         var remainingBytes = SharedPhotoInbox.maximumBatchBytes
-        var uploads: [AttachmentUpload] = []
+        var photos: [SharedPhotoUpload] = []
         for url in files.prefix(SharedPhotoInbox.maximumPhotos) {
-            guard let bytes = try? SharedPhotoInbox.photoSize(url), bytes <= remainingBytes else { continue }
+            let bytes: Int
+            do {
+                bytes = try SharedPhotoInbox.photoSize(url)
+            } catch is SharedPhotoInbox.Failure {
+                continue
+            }
+            guard bytes <= remainingBytes else { continue }
             remainingBytes -= bytes
-            guard let data = try? Data(contentsOf: url), data.count == bytes,
+            let data = try Data(contentsOf: url)
+            guard data.count == bytes,
                   let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
                   CGImageSourceGetCount(source) > 0,
                   let sourceType = CGImageSourceGetType(source),
@@ -30,14 +42,14 @@ enum AttachmentUploadLoader {
             guard compact != nil || isInlineImage else { continue }
             let output = compact?.data ?? data
             let outputType = compact?.type ?? type
-            uploads.append(AttachmentUpload(
+            photos.append(SharedPhotoUpload(source: url, upload: AttachmentUpload(
                 name: "shared-photo-\(UUID().uuidString.prefix(8)).\(outputType.preferredFilenameExtension ?? "image")",
                 mimeType: outputType.preferredMIMEType,
                 size: output.count,
                 data: output
-            ))
+            )))
         }
-        return (uploads, uploads.count != files.count)
+        return (photos, photos.isEmpty || photos.count != files.count)
     }
 
     /// Loads one photo-library selection. Photos have no filename, so one

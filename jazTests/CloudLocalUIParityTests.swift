@@ -211,7 +211,7 @@ final class CloudLocalUIParityTests: XCTestCase {
 
     private func makeHostedNewChat(services: AppServices) -> some View {
         NavigationStack {
-            NewChatView()
+            NewChatView(sharedPhotos: SharedPhotoDraft())
         }
         .environment(services)
         .environment(services.preferences)
@@ -222,6 +222,7 @@ final class CloudLocalUIParityTests: XCTestCase {
         .environment(services.navigation)
         .environment(services.workspaceFiles)
         .environment(services.skills)
+        .environment(services.toasts)
     }
 
     private func saveScreenshot(of window: UIWindow, to directory: String, name: String) throws {

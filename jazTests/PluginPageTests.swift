@@ -125,6 +125,7 @@ final class PluginPageTests: XCTestCase {
             .environment(sessions.uploads)
             .environment(WorkspaceFileStore(connection: connection))
             .environment(SkillCatalogStore(connection: connection))
+            .environment(ToastStore())
         window = try showInWindow(view, size: CGSize(width: 393, height: 852)).window
         window?.overrideUserInterfaceStyle = .light
         let appeared = await settle { !self.webViews.isEmpty }
@@ -144,7 +145,7 @@ final class PluginPageTests: XCTestCase {
                 case let .plugin(name):
                     PluginPageView(name: name, refreshEvery: refreshEvery)
                 case .newChat:
-                    NewChatView()
+                    NewChatView(sharedPhotos: SharedPhotoDraft())
                 default:
                     EmptyView()
                 }

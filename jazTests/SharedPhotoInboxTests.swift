@@ -33,10 +33,12 @@ final class SharedPhotoInboxTests: XCTestCase {
         try SharedPhotoInbox.publish(staging, in: root)
         let batch = try XCTUnwrap(SharedPhotoInbox.batches(in: root).first)
 
-        let result = AttachmentUploadLoader.sharedPhotos(in: batch)
+        let result = try AttachmentUploadLoader.sharedPhotos(in: batch)
         XCTAssertTrue(result.skippedPhotos)
-        XCTAssertEqual(result.uploads.count, 1)
-        let photo = try XCTUnwrap(result.uploads.first)
+        XCTAssertEqual(result.photos.count, 1)
+        let sharedPhoto = try XCTUnwrap(result.photos.first)
+        XCTAssertEqual(sharedPhoto.source.lastPathComponent, "0.image")
+        let photo = sharedPhoto.upload
         XCTAssertEqual(photo.mimeType, "image/png")
         XCTAssertTrue(photo.name.hasSuffix(".png"))
         XCTAssertEqual(photo.size, photo.data.count)
@@ -56,10 +58,48 @@ final class SharedPhotoInboxTests: XCTestCase {
         try SharedPhotoInbox.publish(staging, in: root)
         let batch = try XCTUnwrap(SharedPhotoInbox.batches(in: root).first)
 
-        let result = AttachmentUploadLoader.sharedPhotos(in: batch)
+        let result = try AttachmentUploadLoader.sharedPhotos(in: batch)
         XCTAssertFalse(result.skippedPhotos)
-        let photo = try XCTUnwrap(result.uploads.first)
+        let photo = try XCTUnwrap(result.photos.first).upload
         XCTAssertTrue(["image/png", "image/jpeg"].contains(photo.mimeType ?? ""))
+    }
+
+    func testSharedPhotosSurviveReloadAndOnlyTheRemovedTileStaysGone() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let staging = try SharedPhotoInbox.begin(in: root)
+        let png = try XCTUnwrap(Data(base64Encoded: pngFixture))
+        try png.write(to: staging.appending(path: "0.image"))
+        try png.write(to: staging.appending(path: "1.image"))
+        try SharedPhotoInbox.publish(staging, in: root)
+
+        let draft = try await loadDraft(in: root)
+        let ids = draft.uploads.map(\.id)
+        XCTAssertEqual(ids.count, 2)
+        try draft.refresh(in: root)
+        XCTAssertNil(draft.nextBatch)
+        XCTAssertEqual(draft.uploads.map(\.id), ids)
+
+        let reopened = try await loadDraft(in: root)
+        XCTAssertEqual(reopened.uploads.map(\.data), [png, png])
+        XCTAssertNil(reopened.remove([try XCTUnwrap(reopened.uploads.first).id]))
+        let batch = try XCTUnwrap(SharedPhotoInbox.batches(in: root).first)
+        XCTAssertEqual(try SharedPhotoInbox.files(in: batch).map(\.lastPathComponent), ["1.image"])
+
+        let relaunched = try await loadDraft(in: root)
+        XCTAssertEqual(relaunched.uploads.map(\.data), [png])
+        XCTAssertNil(relaunched.remove([try XCTUnwrap(relaunched.uploads.first).id]))
+        XCTAssertTrue(try SharedPhotoInbox.batches(in: root).isEmpty)
+        XCTAssertFalse(relaunched.hasPhotos)
+    }
+
+    private func loadDraft(in root: URL) async throws -> SharedPhotoDraft {
+        let draft = SharedPhotoDraft()
+        try draft.refresh(in: root)
+        let batch = try XCTUnwrap(draft.nextBatch)
+        let failure = await draft.load(batch)
+        XCTAssertNil(failure)
+        return draft
     }
 
     func testAppEmbedsAnImageShareExtensionWithMatchingVersion() throws {
