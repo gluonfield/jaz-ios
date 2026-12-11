@@ -408,7 +408,7 @@ private struct BotStarters: View {
         .padding(.top, 14)
         .padding(.bottom, 8)
         .background(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
+            RoundedRectangle(cornerRadius: JazTheme.radiusBubble, style: .continuous)
                 .fill(JazTheme.surface)
         )
         .padding(.trailing, userMessageLeadingGutter)

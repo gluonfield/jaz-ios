@@ -40,7 +40,7 @@ nonisolated struct MessageAttachmentItem: Identifiable, Hashable, Sendable {
 }
 
 /// Mirrors the desktop `Bubble`: attachments stack above a right-aligned
-/// `rounded-card` text bubble, with a leading gutter so it never fills the row.
+/// `rounded-bubble` text bubble, with a leading gutter so it never fills the row.
 struct UserMessageView: View, Equatable {
     var text: String
     var attachments: [MessageAttachmentItem]

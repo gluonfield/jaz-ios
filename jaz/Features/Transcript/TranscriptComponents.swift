@@ -2,7 +2,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 import WebKit
 
-// Mirrors the frontend `Bubble`: `rounded-card bg-surface px-3.5 py-2.5` with a
+// Mirrors the frontend `Bubble`: `rounded-bubble bg-surface px-3.5 py-2.5` with a
 // leading gutter so the bubble can't fill the full row.
 let userMessageLeadingGutter: CGFloat = 24
 

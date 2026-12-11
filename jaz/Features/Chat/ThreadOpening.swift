@@ -40,7 +40,7 @@ struct ThreadOpeningPlaceholder: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 0) {
                 Spacer(minLength: userMessageLeadingGutter)
-                RoundedRectangle(cornerRadius: JazTheme.radiusCard, style: .continuous)
+                RoundedRectangle(cornerRadius: JazTheme.radiusBubble, style: .continuous)
                     .frame(maxWidth: questionWidth)
                     .frame(height: 40)
             }

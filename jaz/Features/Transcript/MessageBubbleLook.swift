@@ -2,7 +2,6 @@ import SwiftUI
 
 /// How a message bubble is drawn and how much of its row it may take.
 struct MessageBubbleLook: Equatable {
-    var radius: CGFloat
     var inset: CGFloat
     var fill: Color
     /// The share of the row the bubble may take.
@@ -10,18 +9,17 @@ struct MessageBubbleLook: Equatable {
     /// The room always left beside the bubble.
     private var gutter: CGFloat = 0
 
-    /// A thread's prompt, as the frontend `Bubble`: `rounded-card px-3.5
+    /// A thread's prompt, as the frontend `Bubble`: `rounded-bubble px-3.5
     /// py-2.5`, kept off the far edge.
     static let prompt = MessageBubbleLook(
-        radius: JazTheme.radiusCard,
         inset: 14,
         fill: JazTheme.surface2,
         gutter: userMessageLeadingGutter
     )
     /// The person's own message in a bot chat, as the frontend `ChatBubble`:
-    /// `max-w-[84%] rounded-[20px] px-4 py-2.5 bg-bubble-sent`.
-    static let sent = MessageBubbleLook(radius: 20, inset: 16, fill: JazTheme.bubbleSent, share: 0.84)
-    static let received = MessageBubbleLook(radius: 20, inset: 16, fill: JazTheme.surface)
+    /// `max-w-[84%] rounded-bubble px-4 py-2.5 bg-bubble-sent`.
+    static let sent = MessageBubbleLook(inset: 16, fill: JazTheme.bubbleSent, share: 0.84)
+    static let received = MessageBubbleLook(inset: 16, fill: JazTheme.surface)
 
     func widthLimit(in rowWidth: CGFloat) -> CGFloat {
         min(rowWidth * share, rowWidth - gutter)
@@ -33,7 +31,7 @@ extension View {
         padding(.horizontal, look.inset)
             .padding(.vertical, 10)
             .background(
-                RoundedRectangle(cornerRadius: look.radius, style: .continuous)
+                RoundedRectangle(cornerRadius: JazTheme.radiusBubble, style: .continuous)
                     .fill(look.fill)
             )
     }

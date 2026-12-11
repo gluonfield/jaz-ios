@@ -51,6 +51,7 @@ enum JazTheme {
     static let radiusControl: CGFloat = 10
     static let radiusCard: CGFloat = 12
     static let radiusPanel: CGFloat = 16
+    static let radiusBubble: CGFloat = 20
     static let radiusPill: CGFloat = 999
 }
 

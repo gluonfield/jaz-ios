@@ -153,7 +153,7 @@ enum MessageLift: Equatable {
 
     fileprivate var shape: RoundedRectangle {
         let radius: CGFloat = switch self {
-        case let .bubble(look): look.radius
+        case .bubble: JazTheme.radiusBubble
         case .page: 18
         }
         return RoundedRectangle(cornerRadius: radius, style: .continuous)
