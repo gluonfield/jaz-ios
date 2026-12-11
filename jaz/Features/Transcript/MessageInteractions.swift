@@ -145,9 +145,9 @@ struct MessageInteractionHost: ViewModifier {
 }
 
 /// What the system lifts off the page when a message is pressed and held.
-enum MessageLift: Equatable {
+enum MessageLift {
     /// The message is a filled bubble, which lifts as it is.
-    case bubble(MessageBubbleLook)
+    case bubble
     /// The message sits bare on the page, so it lifts on a card of the page's colour.
     case page
 

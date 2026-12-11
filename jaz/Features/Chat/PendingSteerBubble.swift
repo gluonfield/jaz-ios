@@ -39,7 +39,7 @@ struct PendingSteerBubble: View {
             .messageInteractions(
                 MessageInteractionTarget(role: .user, text: prompt.text),
                 quote: prompt.contexts?.lazy.compactMap(MessageReply.init(context:)).first,
-                lift: .bubble(.prompt)
+                lift: .bubble
             )
         }
     }

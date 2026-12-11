@@ -120,7 +120,7 @@ struct UserMessageView: View, Equatable {
             }
             .messageInteractions(
                 MessageInteractionTarget(address: address, role: .user, text: text), quote: reply,
-                lift: bubbleOnly ? .bubble(look) : .page
+                lift: bubbleOnly ? .bubble : .page
             )
             // The mark sits in the room beside the message, so its coming
             // and going moves nothing.

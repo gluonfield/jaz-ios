@@ -397,7 +397,7 @@ final class MessageInteractionTests: XCTestCase {
                     MessageInteractionTarget(
                         address: MessageAddress(replyAnchor: "m3", reactionID: "3"), role: .assistant, text: "Check the link"
                     ),
-                    lift: .bubble(.received)
+                    lift: .bubble
                 )
             Color.clear
                 .frame(width: 200, height: 60)
