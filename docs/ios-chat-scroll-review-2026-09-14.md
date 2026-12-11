@@ -35,10 +35,7 @@ The native fixture exercises the real route and store with frozen backend-shaped
 
 This is a local, unreleased implementation. It sits beside the preexisting uncommitted transcript/model extractions documented in the previous review. A standalone source commit would require including those earlier changes, so the exact five-file correction is preserved as a scoped patch; unrelated source is preserved.
 
-- [Native review and measurements](/Users/wins/.jaz/workspaces/default/jaz-ios/.jaz-attachments/20260914-chat-scroll/native-review.md)
-- [Clean keyboard screenshot](/Users/wins/.jaz/workspaces/default/jaz-ios/.jaz-attachments/20260914-chat-scroll/after-keyboard.png)
-- [Scoped patch](/Users/wins/.jaz/workspaces/default/jaz-ios/.jaz-attachments/20260914-chat-scroll/chat-scroll.patch)
-- [Evidence, test logs, source hashes and independent review](/Users/wins/.jaz/workspaces/default/jaz-ios/.jaz-attachments/20260914-chat-scroll/)
+The local evidence directory `.jaz-attachments/20260914-chat-scroll/` contains the native review (`native-review.md`), keyboard screenshot (`after-keyboard.png`), scoped patch (`chat-scroll.patch`), test logs, source hashes and independent review.
 
 Detailed Xcode results and disposable harness builds remain outside the repository at `/tmp/jaz-ios-chat-scroll-20260914/`.
 
@@ -58,4 +55,4 @@ Latest validation: actual app build, native preview build and **25 focused tests
 
 Compaction uses the existing snapshot-refresh boundary shared with desktop. This change does not add an operation lifecycle: starting compaction in an already-open chat can wait for a fresh snapshot before showing its label. Physical-device activation remains unverified. The standalone suffix formatter is committed; UI/model integration remains local beside the prior refactors.
 
-This follow-up's [patch, final source hashes, screenshots and passing logs](/Users/wins/.jaz/workspaces/default/jaz-ios/.jaz-attachments/20260914-chat-status/) record the latest source for the files it changes. [Thinking screenshot](/Users/wins/.jaz/workspaces/default/jaz-ios/.jaz-attachments/20260914-chat-status/thinking.png).
+The local evidence directory `.jaz-attachments/20260914-chat-status/` contains the follow-up patch, final source hashes, screenshots (including `thinking.png`) and passing logs.
