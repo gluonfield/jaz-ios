@@ -213,9 +213,7 @@ extension CloudEventMapper {
             if let resolvedDefaultModel {
                 index.defaultModelByProfile[profileID] = resolvedDefaultModel
             }
-            let resolvedDefaultEffort = profileDefaultEffort
-                ?? entries.first(where: { $0.value == resolvedDefaultModel })?.reasoning.defaultEffort?.trimmed.nilIfEmpty
-                ?? (hadExplicitReasoning ? nil : "high")
+            let resolvedDefaultEffort = hadExplicitReasoning ? nil : profileDefaultEffort ?? "high"
 
             let optionEffortValues = hadExplicitReasoning ? profileEfforts : legacyDefaultEfforts
             let effortOptions = optionEffortValues.map {

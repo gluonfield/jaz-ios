@@ -12,10 +12,8 @@ struct ReasoningEffortSlider: View {
 
     private let thumb: CGFloat = 32
 
-    /// Desktop's `pickerEffortOptions`: Max stands in as the top stop for a model without xhigh.
     private var stops: [ReasoningEffortOption] {
-        let top = options.contains { $0.value == "xhigh" } ? "xhigh" : "max"
-        return ["low", "medium", "high", top, "ultracode"].compactMap { value in
+        ["low", "medium", "high", "xhigh", "max", "ultracode", "persistent"].compactMap { value in
             options.first { $0.value == value } ?? options.first { value == "ultracode" && $0.value == "ultra" }
         }
     }

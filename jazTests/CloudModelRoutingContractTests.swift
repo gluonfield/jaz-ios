@@ -45,7 +45,18 @@ final class CloudModelRoutingContractTests: XCTestCase {
                       "agent": "codex",
                       "default_model": "gpt-6.2-sol",
                       "default_effort": "high",
-                      "models": ["gpt-6.2-sol", "gpt-6.2-astra"]
+                      "models": [
+                        "gpt-6.2-sol",
+                        {
+                          "value": "gpt-6.3-astra",
+                          "label": "GPT-6.3 Astra",
+                          "reasoning": {
+                            "status": "ready",
+                            "efforts": ["low", "medium", "high", "xhigh", "max"],
+                            "default_effort": "medium"
+                          }
+                        }
+                      ]
                     },
                     {
                       "profile_id": "acp:claude",
@@ -145,6 +156,13 @@ final class CloudModelRoutingContractTests: XCTestCase {
             XCTAssertEqual(createdPayloads.last?["agent"], expected.agent)
             XCTAssertEqual(createdPayloads.last?["model"], expected.model)
         }
+        config.selectAgent("acp:codex", explicit: true, preferences: preferences)
+        config.selectedModel = "gpt-6.3-astra"
+        config.normalizeReasoningEffort()
+        XCTAssertEqual(config.reasoningEffortLabel, "Medium")
+        XCTAssertEqual(config.reasoningEffortToSend, "")
+        config.selectedReasoningEffort = "max"
+        XCTAssertEqual(config.reasoningEffortToSend, "max")
     }
 
     func testCloudFailedThreadPreservesRealErrorOnDetailAndMessagesWithoutUnknownErrorCollapse() async throws {

@@ -105,14 +105,14 @@ final class ModelCatalogTests: XCTestCase {
                           "value": "gpt-6.1-sol", "label": "GPT-6.1 Sol", "aliases": ["sol"],
                           "reasoning": {
                             "status": "ready", "efforts": ["low", "medium", "high", "xhigh"],
-                            "default_effort": "medium"
+                            "default_effort": "low"
                           }
                         },
                         {
-                          "value": "gpt-6-astra", "label": "GPT-6 Astra",
+                          "value": "gpt-6.3-astra", "label": "GPT-6.3 Astra",
                           "reasoning": {
-                            "status": "ready", "efforts": ["medium", "high", "xhigh"],
-                            "default_effort": "xhigh"
+                            "status": "ready", "efforts": ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"],
+                            "default_effort": "medium"
                           }
                         }
                       ]
@@ -134,7 +134,7 @@ final class ModelCatalogTests: XCTestCase {
         XCTAssertEqual(configuration.reasoningEffortToSend, "")
         XCTAssertEqual(configuration.reasoningEffortOptions.map(\.value), ["low", "medium", "high", "xhigh"])
 
-        configuration.selectedModel = "gpt-6-astra"
+        configuration.selectedModel = "gpt-6.3-astra"
         configuration.normalizeReasoningEffort()
         XCTAssertEqual(configuration.reasoningEffortLabel, "High")
         XCTAssertEqual(configuration.reasoningEffortToSend, "")
@@ -146,19 +146,25 @@ final class ModelCatalogTests: XCTestCase {
         configuration.selectedReasoningEffort = ""
         settings.acp["codex"]?.reasoningEffort = ""
         configuration.reconcile(settings: settings, projects: [], preferences: preferences)
+        XCTAssertEqual(configuration.effectiveReasoningEffort, "low")
+        XCTAssertEqual(configuration.reasoningEffortLabel, "Low")
+        XCTAssertEqual(configuration.reasoningEffortToSend, "")
+
+        configuration.selectedModel = "gpt-6.3-astra"
+        configuration.normalizeReasoningEffort()
         XCTAssertEqual(configuration.effectiveReasoningEffort, "medium")
         XCTAssertEqual(configuration.reasoningEffortLabel, "Medium")
         XCTAssertEqual(configuration.reasoningEffortToSend, "")
 
-        configuration.selectedModel = "gpt-6-astra"
-        configuration.normalizeReasoningEffort()
-        XCTAssertEqual(configuration.effectiveReasoningEffort, "xhigh")
-        XCTAssertEqual(configuration.reasoningEffortLabel, "Extra high")
-        XCTAssertEqual(configuration.reasoningEffortToSend, "")
-
-        configuration.selectedReasoningEffort = "high"
-        XCTAssertEqual(configuration.reasoningEffortLabel, "High")
-        XCTAssertEqual(configuration.reasoningEffortToSend, "high")
+        configuration.selectedReasoningEffort = "max"
+        XCTAssertEqual(configuration.reasoningEffortLabel, "Max")
+        XCTAssertEqual(configuration.reasoningEffortToSend, "max")
+        configuration.selectedReasoningEffort = "ultra"
+        XCTAssertEqual(configuration.reasoningEffortLabel, "Ultra")
+        XCTAssertEqual(configuration.reasoningEffortToSend, "ultra")
+        configuration.selectedReasoningEffort = "persistent"
+        XCTAssertEqual(configuration.reasoningEffortLabel, "Persistent")
+        XCTAssertEqual(configuration.reasoningEffortToSend, "persistent")
         configuration.selectedReasoningEffort = ""
         settings.acpOptions?["codex"]?.models?[1].reasoning.defaultEffort = nil
         configuration.reconcile(settings: settings, projects: [], preferences: preferences)

@@ -22,6 +22,7 @@ enum NewChatModelCatalog {
         "xhigh": "Extra high",
         "max": "Max",
         "ultracode": "Ultracode",
+        "persistent": "Persistent",
     ]
 
     static func models(_ catalog: [ModelCatalogEntry], defaultModel: String) -> [ModelCatalogEntry] {
