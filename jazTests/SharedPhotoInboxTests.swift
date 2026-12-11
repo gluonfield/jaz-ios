@@ -80,6 +80,13 @@ final class SharedPhotoInboxTests: XCTestCase {
         XCTAssertNil(draft.nextBatch)
         XCTAssertEqual(draft.uploads.map(\.id), ids)
 
+        let reserved = draft.reserve(Set(ids))
+        XCTAssertEqual(reserved, Set(ids))
+        XCTAssertTrue(draft.uploads.isEmpty, "A reopened composer must not offer in-flight photos")
+        XCTAssertTrue(draft.reserve(Set(ids)).isEmpty)
+        draft.release(reserved)
+        XCTAssertEqual(draft.uploads.map(\.id), ids, "A failed send returns its photos to the draft")
+
         let reopened = try await loadDraft(in: root)
         XCTAssertEqual(reopened.uploads.map(\.data), [png, png])
         XCTAssertNil(reopened.remove([try XCTUnwrap(reopened.uploads.first).id]))

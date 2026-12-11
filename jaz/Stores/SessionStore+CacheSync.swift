@@ -356,6 +356,32 @@ extension SessionStore {
         return true
     }
 
+    func queueSession(_ sessionID: String) -> JazSession? {
+        details[sessionID]?.session ?? sessions.first { $0.id == sessionID }
+    }
+
+    /// Whether the thread shows a server snapshot newer than `snapshot`. One
+    /// stamped earlier was read before it, so its queue is out of date.
+    func showsNewerSnapshot(than snapshot: JazSession) -> Bool {
+        guard let shown = queueSession(snapshot.id).flatMap({ ISODate.parse($0.updatedAt) }),
+              let read = ISODate.parse(snapshot.updatedAt)
+        else {
+            return false
+        }
+        return shown > read
+    }
+
+    /// `snapshot`, keeping the queue the thread shows from a newer one.
+    func keepingNewerQueue(_ snapshot: JazSession) -> JazSession {
+        guard showsNewerSnapshot(than: snapshot), let shown = queueSession(snapshot.id) else {
+            return snapshot
+        }
+        var session = snapshot
+        session.queuedMessages = shown.queuedMessages
+        session.updatedAt = shown.updatedAt
+        return session
+    }
+
     func mergeLiveEvent(_ event: SessionEvent, for sessionID: String) {
         guard var detail = details[sessionID] else {
             return

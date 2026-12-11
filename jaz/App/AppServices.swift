@@ -19,6 +19,7 @@ final class AppServices {
     let apps: MCPAppStore
     let plugins: PluginStore
     let navigation: NavigationStore
+    let sharedPhotos = SharedPhotoDraft()
     let toasts: ToastStore
     let streams: StreamCoordinator
     let bots: BotStore

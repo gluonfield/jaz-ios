@@ -94,13 +94,13 @@ final class NewThreadFirstMessageTests: XCTestCase {
     /// Sends the first message as New Chat does, then opens the thread as
     /// New Chat hands over to it, sampling from the frame it appears in.
     private func openCreatedThread() async throws -> TextViewFrames {
+        var accepted = false
         let launch = NewChatLaunch(submission: NewChatSubmission(
             agent: "codex", project: nil, worktree: false, model: "fixture-model", reasoningEffort: "",
             prompt: message, mentionTokens: [:], attachments: [], planRequested: false,
             intent: .message(message)
-        ), route: nil)
-        var accepted = false
-        let failure = await launch.perform(store: sessions) { accepted = true }
+        ), route: nil) { accepted = true }
+        let failure = await launch.perform(store: sessions)
         XCTAssertNil(failure)
         XCTAssertTrue(accepted)
         XCTAssertEqual(launch.sessionID, threadID)

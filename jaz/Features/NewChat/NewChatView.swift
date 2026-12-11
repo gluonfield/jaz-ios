@@ -751,18 +751,24 @@ struct NewChatView: View {
     }
 
     private func submit(_ submission: NewChatSubmission) async {
+        let photoIDs = sharedPhotos.reserve(Set(submission.attachments.map(\.id)))
         let launch: NewChatLaunch
         if let pendingLaunch, pendingLaunch.submission == submission,
            pendingLaunch.owns(route: navigation.route) {
             launch = pendingLaunch
         } else {
             pendingLaunch?.abandon()
-            launch = NewChatLaunch(submission: submission, route: navigation.route)
+            launch = NewChatLaunch(submission: submission, route: navigation.route) { [sharedPhotos, toasts] in
+                if let failure = sharedPhotos.remove(photoIDs) {
+                    toasts.show("Could not clear sent photos from the draft", style: .danger, context: failure)
+                }
+            }
             pendingLaunch = launch
         }
         sending = true
         error = nil
         defer {
+            sharedPhotos.release(photoIDs)
             if pendingLaunch === launch {
                 sending = false
             }
@@ -770,11 +776,7 @@ struct NewChatView: View {
         if !submission.voice {
             showLaunchPreview(for: launch)
         }
-        let failure = await launch.perform(store: sessionStore) {
-            if let failure = sharedPhotos.remove(Set(submission.attachments.map(\.id))) {
-                toasts.show("Could not clear sent photos from the draft", style: .danger, context: failure)
-            }
-        }
+        let failure = await launch.perform(store: sessionStore)
         guard pendingLaunch === launch, launch.owns(route: navigation.route) else { return }
         if let failure {
             withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {

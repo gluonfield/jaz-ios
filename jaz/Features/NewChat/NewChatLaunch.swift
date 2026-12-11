@@ -54,6 +54,7 @@ final class NewChatLaunch {
     /// When the message was sent; the thread shows it from this moment.
     let startedAt: Date
     private let route: NavigationStore.Route?
+    private let onMessageAccepted: () -> Void
     private let submissionID = UUID()
     private var createSession: SessionCreation?
     private var createdSession: JazSession?
@@ -61,10 +62,16 @@ final class NewChatLaunch {
 
     private var active = true
 
-    init(submission: NewChatSubmission, route: NavigationStore.Route?, startedAt: Date = .now) {
+    init(
+        submission: NewChatSubmission,
+        route: NavigationStore.Route?,
+        startedAt: Date = .now,
+        onMessageAccepted: @escaping () -> Void = {}
+    ) {
         self.submission = submission
         self.route = route
         self.startedAt = startedAt
+        self.onMessageAccepted = onMessageAccepted
     }
 
     func owns(route: NavigationStore.Route?) -> Bool {
@@ -75,7 +82,7 @@ final class NewChatLaunch {
         active = false
     }
 
-    func perform(store: SessionStore, onMessageAccepted: () -> Void = {}) async -> String? {
+    func perform(store: SessionStore) async -> String? {
         guard active else { return nil }
         do {
             if createdSession == nil {
@@ -99,17 +106,17 @@ final class NewChatLaunch {
                         deviceGrantID: submission.deviceGrantID,
                         personalSourcesEnabled: submission.personalSourcesEnabled,
                         openingTurn: canonical ? submission.openingTurn : nil,
-                        creationID: canonical ? submissionID.uuidString : nil
+                        creationID: canonical ? submissionID.uuidString : nil,
+                        onOpeningTurnAccepted: onMessageAccepted
                     )
                     createSession = create
                 }
                 createdSession = try await create()
                 createSession = nil
             }
-            guard let createdSession, case let .message(message) = submission.intent else { return nil }
+            guard active, let createdSession, case let .message(message) = submission.intent else { return nil }
             if createdSession.openingTurnID != nil {
                 // Created with its first message: the thread opens showing it.
-                onMessageAccepted()
                 await store.adoptOpeningTurn(
                     sessionID: createdSession.id,
                     text: message,
@@ -119,7 +126,6 @@ final class NewChatLaunch {
                 )
                 return nil
             }
-            guard active else { return nil }
             return await store.startThread(
                 sessionID: createdSession.id,
                 text: message,

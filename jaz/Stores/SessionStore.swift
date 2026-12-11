@@ -45,7 +45,7 @@ final class SessionStore {
     private var archivingSessionIDs: Set<String> = []
     private var queueGeneration = UUID()
     @ObservationIgnored private var metadataLoad: (id: UUID, task: Task<Void, Never>)?
-    @ObservationIgnored private var queueMutations: [String: (id: UUID, task: Task<String?, Never>)] = [:]
+    @ObservationIgnored private var queueMutations: [String: (id: UUID, task: Task<QueueMutationResult, Never>)] = [:]
     @ObservationIgnored var preparedTimelineCache = PreparedTimelineCache()
 
     init(connection: ConnectionStore, cache: any ThreadCache) {
@@ -266,7 +266,8 @@ final class SessionStore {
         deviceGrantID: String? = nil,
         personalSourcesEnabled: Bool? = nil,
         openingTurn: OpeningTurn? = nil,
-        creationID: String? = nil
+        creationID: String? = nil,
+        onOpeningTurnAccepted: @escaping () -> Void = {}
     ) throws -> SessionCreation {
         guard connection.canWriteWorkspace else { throw ConnectionStore.viewerReadOnlyError }
         guard let repository = connection.repository else { throw APIError.missingRepository }
@@ -294,6 +295,7 @@ final class SessionStore {
             guard self.connection.repository === repository else { throw CancellationError() }
             guard self.connection.canWriteWorkspace else { throw ConnectionStore.viewerReadOnlyError }
             let session = try await create()
+            if session.openingTurnID != nil { onOpeningTurnAccepted() }
             guard self.connection.repository === repository else { throw CancellationError() }
             self.upsertSession(session)
             return session
@@ -474,8 +476,11 @@ final class SessionStore {
             return message
         case .skipped:
             return "The first message could not be sent."
-        case let .queued(uploaded):
+        case let .queued(uploaded, isCurrent):
             onAccepted()
+            guard isCurrent else {
+                return "The first message was sent. Open its thread to continue."
+            }
             await showFirstMessage(
                 sessionID: sessionID,
                 text: text,
@@ -556,9 +561,9 @@ final class SessionStore {
     }
 
     private enum PromptAppend {
-        /// Queued, with its attachments as uploaded.
-        case queued([Attachment])
-        /// Nothing to send, or the connection changed while uploading.
+        /// Accepted by the server. The originating workspace can change before the receipt.
+        case queued([Attachment], isCurrent: Bool)
+        /// Nothing to send, or the request was interrupted without a receipt.
         case skipped
         case failed(String)
     }
@@ -592,18 +597,18 @@ final class SessionStore {
                       clientRequestID: connection.isCloud ? clientRequestID : nil
                   ).normalized
             else { return .skipped }
-            if let error = await mutateQueue(sessionID: sessionID, mutation: .append(prompt)) {
-                return .failed(error)
+            switch await mutateQueue(sessionID: sessionID, mutation: .append(prompt)) {
+            case .applied: return .queued(uploaded, isCurrent: queueIsCurrent(generation, repository: repository))
+            case .skipped: return .skipped
+            case let .failed(message): return .failed(message)
             }
-            guard queueIsCurrent(generation, repository: repository) else { return .skipped }
-            return .queued(uploaded)
         } catch {
             return .failed(error.localizedDescription)
         }
     }
 
     func deleteQueuedPrompt(sessionID: String, id: String) async -> String? {
-        await mutateQueue(sessionID: sessionID, mutation: .delete(id: id))
+        await mutateQueue(sessionID: sessionID, mutation: .delete(id: id)).error
     }
 
     func editQueuedPrompt(sessionID: String, id: String, text: String) async -> String? {
@@ -611,17 +616,17 @@ final class SessionStore {
         guard !trimmed.isEmpty else {
             return nil
         }
-        return await mutateQueue(sessionID: sessionID, mutation: .edit(id: id, text: trimmed))
+        return await mutateQueue(sessionID: sessionID, mutation: .edit(id: id, text: trimmed)).error
     }
 
     func reorderQueuedPrompts(sessionID: String, ids: [String]) async -> String? {
-        await mutateQueue(sessionID: sessionID, mutation: .reorder(ids: ids))
+        await mutateQueue(sessionID: sessionID, mutation: .reorder(ids: ids)).error
     }
 
     func steerQueuedPrompt(sessionID: String, id: String) async -> String? {
         let generation = queueGeneration
         let repository = connection.repository
-        if let error = await mutateQueue(sessionID: sessionID, mutation: .steer(id: id)) {
+        if let error = await mutateQueue(sessionID: sessionID, mutation: .steer(id: id)).error {
             return error
         }
         // Without checkpointed live events the thread is read again to show
@@ -810,15 +815,24 @@ final class SessionStore {
         setDetail(detail, for: session.id, coalesced: true)
     }
 
-    private func mutateQueue(sessionID: String, mutation: QueueMutationRequest) async -> String? {
+    private enum QueueMutationResult {
+        case applied, skipped, failed(String)
+
+        var error: String? {
+            if case let .failed(message) = self { return message }
+            return nil
+        }
+    }
+
+    private func mutateQueue(sessionID: String, mutation: QueueMutationRequest) async -> QueueMutationResult {
         guard connection.canWriteWorkspace else {
-            return ConnectionStore.viewerReadOnlyMessage
+            return .failed(ConnectionStore.viewerReadOnlyMessage)
         }
         guard let repository = connection.repository else {
-            return APIError.missingRepository.localizedDescription
+            return .failed(APIError.missingRepository.localizedDescription)
         }
         if !connection.supportsQueueControls, mutation.requiresQueueControls {
-            return "Queue controls are unavailable on this server."
+            return .failed("Queue controls are unavailable on this server.")
         }
         let previous = queueMutations[sessionID]?.task
         let generation = queueGeneration
@@ -826,7 +840,7 @@ final class SessionStore {
         let task = Task { @MainActor in
             _ = await previous?.value
             guard self.queueIsCurrent(generation, repository: repository) else {
-                return Optional<String>.none
+                return QueueMutationResult.skipped
             }
             return await self.performQueueMutation(
                 sessionID: sessionID,
@@ -848,19 +862,19 @@ final class SessionStore {
         mutation: QueueMutationRequest,
         repository: any SessionRepository,
         generation: UUID
-    ) async -> String? {
+    ) async -> QueueMutationResult {
         let previous = queuedMessages(for: sessionID)
         let optimistic: [QueuedMessage]
         switch mutation.preview(in: previous) {
         case let .update(queue): optimistic = queue
-        case let .invalid(message): return message
-        case .unchanged: return nil
+        case let .invalid(message): return .failed(message)
+        case .unchanged: return .skipped
         }
         setQueuedMessages(optimistic, for: sessionID)
         let optimisticSession = queueSession(sessionID)
         do {
             let receipt = try await repository.mutateQueue(sessionID: sessionID, mutation: mutation)
-            guard queueIsCurrent(generation, repository: repository) else { return nil }
+            guard queueIsCurrent(generation, repository: repository) else { return .applied }
             let unchanged = queueSession(sessionID) == optimisticSession
             switch receipt {
             case let .session(session):
@@ -876,48 +890,26 @@ final class SessionStore {
             }
         } catch {
             guard queueIsCurrent(generation, repository: repository) else {
-                return nil
+                return .skipped
             }
             // The server may have saved a change whose response was lost, so
             // the thread shows the server's queue rather than a guess.
             let server = try? await repository.session(id: sessionID)
             guard queueIsCurrent(generation, repository: repository) else {
-                return nil
+                return .skipped
             }
             guard let server else {
                 if queuedMessages(for: sessionID) == optimistic {
                     setQueuedMessages(previous, for: sessionID)
                 }
-                return error.localizedDescription
+                return .failed(error.localizedDescription)
             }
             applyQueue(of: server)
             guard mutation.isApplied(to: previous, in: QueuedMessage.normalized(server.queuedMessages)) else {
-                return error.localizedDescription
+                return .failed(error.localizedDescription)
             }
         }
-        return nil
-    }
-
-    /// Whether the thread shows a server snapshot newer than `snapshot`. One
-    /// stamped earlier was read before it, so its queue is out of date.
-    func showsNewerSnapshot(than snapshot: JazSession) -> Bool {
-        guard let shown = queueSession(snapshot.id).flatMap({ ISODate.parse($0.updatedAt) }),
-              let read = ISODate.parse(snapshot.updatedAt)
-        else {
-            return false
-        }
-        return shown > read
-    }
-
-    /// `snapshot`, keeping the queue the thread shows from a newer one.
-    func keepingNewerQueue(_ snapshot: JazSession) -> JazSession {
-        guard showsNewerSnapshot(than: snapshot), let shown = queueSession(snapshot.id) else {
-            return snapshot
-        }
-        var session = snapshot
-        session.queuedMessages = shown.queuedMessages
-        session.updatedAt = shown.updatedAt
-        return session
+        return .applied
     }
 
     /// Shows a server snapshot's queue unless the thread shows a newer one.
@@ -926,10 +918,6 @@ final class SessionStore {
             return
         }
         setQueuedMessages(snapshot.queuedMessages ?? [], for: snapshot.id, updatedAt: snapshot.updatedAt)
-    }
-
-    private func queueSession(_ sessionID: String) -> JazSession? {
-        details[sessionID]?.session ?? sessions.first { $0.id == sessionID }
     }
 
     private func queueIsCurrent(_ generation: UUID, repository: any SessionRepository) -> Bool {

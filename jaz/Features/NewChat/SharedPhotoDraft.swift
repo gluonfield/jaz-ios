@@ -5,19 +5,38 @@ import Observation
 @MainActor @Observable
 final class SharedPhotoDraft {
     private struct Batch {
+        enum State {
+            case pending
+            case loaded([SharedPhotoUpload])
+            case unreadable
+        }
+
         let directory: URL
-        var photos: [SharedPhotoUpload]? = nil
+        var state: State = .pending
+
+        var isPending: Bool {
+            if case .pending = state { return true }
+            return false
+        }
+
+        var photos: [SharedPhotoUpload] {
+            if case let .loaded(photos) = state { return photos }
+            return []
+        }
     }
 
     private var batches: [Batch] = []
+    private var submitting: Set<AttachmentUpload.ID> = []
 
-    var hasPhotos: Bool { batches.contains { $0.photos?.isEmpty != true } }
-    var nextBatch: URL? { batches.first { $0.photos == nil }?.directory }
-    var uploads: [AttachmentUpload] { batches.flatMap { $0.photos?.map(\.upload) ?? [] } }
+    var hasPhotos: Bool { nextBatch != nil || !uploads.isEmpty }
+    var nextBatch: URL? { batches.first(where: \.isPending)?.directory }
+    var uploads: [AttachmentUpload] {
+        batches.flatMap(\.photos).map(\.upload).filter { !submitting.contains($0.id) }
+    }
 
     func refresh(in root: URL) throws {
         let loaded = Dictionary(uniqueKeysWithValues: batches.compactMap { batch in
-            batch.photos?.isEmpty == false ? (batch.directory, batch) : nil
+            batch.photos.isEmpty ? nil : (batch.directory, batch)
         })
         batches = try SharedPhotoInbox.batches(in: root).map { loaded[$0] ?? Batch(directory: $0) }
     }
@@ -27,27 +46,39 @@ final class SharedPhotoDraft {
             Result { try AttachmentUploadLoader.sharedPhotos(in: directory) }
         }.value
         guard !Task.isCancelled, let index = batches.firstIndex(where: { $0.directory == directory }),
-              batches[index].photos == nil else { return nil }
+              batches[index].isPending else { return nil }
         do {
             let loaded = try result.get()
             if loaded.photos.isEmpty {
                 try Self.removeFromInbox(directory)
                 batches.remove(at: index)
             } else {
-                batches[index].photos = loaded.photos
+                batches[index].state = .loaded(loaded.photos)
             }
             return loaded.skippedPhotos ? SharedPhotoInbox.Failure.unsupported.localizedDescription : nil
         } catch {
             // Leave files in place after a read failure and retry on the next refresh.
-            batches[index].photos = []
+            batches[index].state = .unreadable
             return error.localizedDescription
         }
     }
 
+    /// A reopened composer can use other photos while the server decides this send.
+    func reserve(_ ids: Set<AttachmentUpload.ID>) -> Set<AttachmentUpload.ID> {
+        let reserved = ids.intersection(uploads.map(\.id))
+        submitting.formUnion(reserved)
+        return reserved
+    }
+
+    func release(_ ids: Set<AttachmentUpload.ID>) {
+        submitting.subtract(ids)
+    }
+
     func remove(_ ids: Set<AttachmentUpload.ID>) -> String? {
+        guard !ids.isEmpty else { return nil }
         var failure: String?
         for index in batches.indices.reversed() {
-            guard let photos = batches[index].photos else { continue }
+            var photos = batches[index].photos
             let removed = photos.filter { ids.contains($0.upload.id) }
             guard !removed.isEmpty else { continue }
             do {
@@ -57,7 +88,8 @@ final class SharedPhotoDraft {
                 } else {
                     for photo in removed {
                         try Self.removeFromInbox(photo.source)
-                        batches[index].photos?.removeAll { $0.upload.id == photo.upload.id }
+                        photos.removeAll { $0.upload.id == photo.upload.id }
+                        batches[index].state = .loaded(photos)
                     }
                 }
             } catch {

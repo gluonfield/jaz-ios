@@ -15,7 +15,6 @@ struct AppShellView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.scenePhase) private var scenePhase
 
-    @State private var sharedPhotos = SharedPhotoDraft()
     @State private var columnVisibility: NavigationSplitViewVisibility = .automatic
 
     var body: some View {
@@ -27,7 +26,7 @@ struct AppShellView: View {
             }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
-            if sharedPhotos.hasPhotos, connection.canWriteWorkspace, !isNewChatOpen {
+            if services.sharedPhotos.hasPhotos, connection.canWriteWorkspace, !isNewChatOpen {
                 Button {
                     navigation.showNewChat()
                 } label: {
@@ -42,7 +41,7 @@ struct AppShellView: View {
         }
         .task(id: scenePhase) {
             guard scenePhase == .active else { return }
-            try? sharedPhotos.refresh(in: SharedPhotoInbox.root())
+            try? services.sharedPhotos.refresh(in: SharedPhotoInbox.root())
         }
         .task {
             await sessionStore.refreshSessions()
@@ -172,7 +171,7 @@ struct AppShellView: View {
             ProjectDetailView(projectID: id)
                 .id(id)
         case let .newChat(projectPath):
-            NewChatView(initialProjectPath: projectPath, sharedPhotos: sharedPhotos)
+            NewChatView(initialProjectPath: projectPath, sharedPhotos: services.sharedPhotos)
         case let .session(id):
             ChatView(sessionID: id)
         case .appLibrary:

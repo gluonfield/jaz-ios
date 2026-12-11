@@ -32,6 +32,7 @@ final class NewChatLaunchTests: XCTestCase {
 
     override func tearDown() async throws {
         server.creationGate?.release()
+        server.queueGate?.release()
         server.settingsGate?.release()
         server.projectsGate?.release()
         store.reset()
@@ -289,21 +290,40 @@ final class NewChatLaunchTests: XCTestCase {
         var submission = messageSubmission()
         submission.attachments = draft.uploads
         XCTAssertEqual(submission.attachments.count, 1)
-        let launch = NewChatLaunch(submission: submission, route: .newChat(projectPath: nil))
         let sentIDs = Set(submission.attachments.map(\.id))
-        let retireSentPhotos = { XCTAssertNil(draft.remove(sentIDs)) }
+        let launch = NewChatLaunch(submission: submission, route: .newChat(projectPath: nil)) {
+            XCTAssertNil(draft.remove(sentIDs))
+        }
 
         server.queueStatus = 500
-        let failure = await launch.perform(store: store, onMessageAccepted: retireSentPhotos)
+        let failure = await launch.perform(store: store)
         XCTAssertNotNil(failure)
         XCTAssertEqual(try SharedPhotoInbox.batches(in: root), [sentBatch])
 
         let laterBatch = try await stageSharedPhoto(image, in: root, draft: draft)
         server.queueStatus = 200
-        let retryFailure = await launch.perform(store: store, onMessageAccepted: retireSentPhotos)
+        let retryFailure = await launch.perform(store: store)
         XCTAssertNil(retryFailure)
         XCTAssertEqual(try SharedPhotoInbox.batches(in: root), [laterBatch])
         XCTAssertEqual(draft.uploads.count, 1)
+    }
+
+    func testQueueReceiptSurvivesWorkspaceChangeWithoutShowingOldThread() async throws {
+        let gate = NewChatTestGate()
+        server.queueGate = gate
+        var accepted = false
+        let launch = NewChatLaunch(submission: messageSubmission(), route: .newChat(projectPath: nil)) {
+            accepted = true
+        }
+        let request = Task { await launch.perform(store: store) }
+        try await waitUntil { gate.started }
+        connection.signOut()
+        gate.release()
+
+        let failure = await request.value
+        XCTAssertNotNil(failure)
+        XCTAssertTrue(accepted)
+        XCTAssertNil(store.initialTurn(for: "created-1"))
     }
 
     func testChangedSubmissionCreatesNewSessionWithoutRetargetingFailedLaunch() async {
@@ -459,6 +479,7 @@ private final class NewChatTestServer {
     var projectsGate: NewChatTestGate?
     var projects = [Project(name: "Requested", path: "/requested", git: true), Project(name: "Remembered", path: "/remembered", git: false)]
     var queueStatus = 200
+    var queueGate: NewChatTestGate?
     var creationGate: NewChatTestGate?
     var creations: [[String: Any]] = []
     var uploadTargets: [String] = []
@@ -544,6 +565,7 @@ private final class NewChatTestServer {
             if path.hasSuffix("/queue") {
                 queueTargets.append(id)
                 queuedMessages.append(try requestBody(request)["message"] as? [String: Any] ?? [:])
+                if let queueGate { await queueGate.wait() }
                 if queueStatus != 200 {
                     return (queueStatus, Data(#"{"error":"Queue unavailable"}"#.utf8))
                 }
