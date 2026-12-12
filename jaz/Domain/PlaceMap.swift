@@ -7,6 +7,11 @@ import Foundation
 nonisolated struct PlaceMap: Codable, Hashable, Sendable {
     var title: String
     var places: [Place]
+
+    /// What a place's pin and card show: its marker, or its number in the list.
+    func markerLabel(at index: Int) -> String {
+        places[index].marker ?? "\(index + 1)"
+    }
 }
 
 nonisolated struct Place: Codable, Hashable, Sendable {
@@ -14,12 +19,11 @@ nonisolated struct Place: Codable, Hashable, Sendable {
     var latitude: Double
     var longitude: Double
     var address: String?
-    var category: String?
+    var marker: String?
     var note: String?
     var rating: Double?
     var reviews: Int?
     var price: String?
-    var url: URL?
 
     /// The place's Google Maps listing, as desktop opens it. On iPhone the
     /// universal link opens the Google Maps app when it is installed.
@@ -60,8 +64,8 @@ nonisolated extension PlaceMap {
 }
 
 nonisolated extension Place {
-    /// A place needs a name and coordinates on the globe; a rating outside
-    /// (0, 5] and a link that is not http or https are left off.
+    /// A place needs a name and coordinates on the globe. A rating outside
+    /// (0, 5] is left off, as is a marker that is not one digit, letter or emoji.
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         guard let name = container.text(.name),
@@ -75,14 +79,13 @@ nonisolated extension Place {
             latitude: latitude,
             longitude: longitude,
             address: container.text(.address),
-            category: container.text(.category),
+            marker: container.text(.marker).flatMap { text in
+                text.count == 1 && text.allSatisfy { $0.isLetter || $0.isNumber || $0.isSymbol } ? text : nil
+            },
             note: container.text(.note),
             rating: container.finite(.rating).flatMap { $0 > 0 && $0 <= 5 ? $0 : nil },
             reviews: container.finite(.reviews).flatMap { $0 > 0 && $0 < Double(Int.max) ? Int($0.rounded()) : nil },
-            price: container.text(.price),
-            url: container.text(.url).flatMap(URL.init(string:)).flatMap { url in
-                ["http", "https"].contains(url.scheme?.lowercased() ?? "") && url.host?.isEmpty == false ? url : nil
-            }
+            price: container.text(.price)
         )
     }
 }

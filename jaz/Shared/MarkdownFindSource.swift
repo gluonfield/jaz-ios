@@ -60,7 +60,7 @@ enum MarkdownFindSource {
     }
 
     static func mapPassages(_ map: PlaceMap) -> [String] {
-        [map.title] + map.places.flatMap { [$0.name, $0.category, $0.address, $0.note].compactMap { $0 } }
+        [map.title] + map.places.flatMap { [$0.name, $0.address, $0.note].compactMap { $0 } }
     }
 
     nonisolated static func listPassages(_ list: MarkdownListBlock) -> [String] {

@@ -50,7 +50,7 @@ structs and handlers, not mocked JSON shapes alone.
 | **Bot Tasks** | A bot's tasks under *Waiting for you*, *In progress*, *Queued*, *Done* and *Stopped*. A task opens to its state, a short brief and its threads, with the full request behind *Full details*. |
 | **Routines** | When each routine runs, its recent runs and *Run now*. A webhook routine shows its URL. |
 | **Apps & Boards** | One library of published apps: *Interactive* pages, *Documents* and *Boards*. Search, filter by kind, and create boards. Sidebar apps and plugin pages open from the menu. |
-| **Maps** | Places from the `show_map` tool or a `jaz-map` Markdown fence draw inline on a MapKit map, with numbered pins, place cards and *Open in Maps* for Apple Maps or Google Maps. |
+| **Maps** | Places from the `show_map` tool or a `jaz-map` Markdown fence draw inline on a MapKit map, with pins numbered or marked by one character, place cards and *Open in Maps* for Apple Maps or Google Maps. |
 | **Artifacts** | Artifacts run inline in a sandboxed web view, open full screen, and can send a prompt back to the thread. |
 | **Documents** | Markdown with tables, highlighted code, LaTeX, diffs and images. Readers for PDF, spreadsheets and Word files, a workspace file browser and a web preview. |
 | **Attachments** | Camera, Photos and Files. A file uploads the moment it is attached, with per-file progress and retry. `@` mentions files and `$` mentions skills. |

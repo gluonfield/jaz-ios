@@ -1,3 +1,4 @@
+import CoreText
 import MapKit
 import SwiftUI
 
@@ -9,7 +10,7 @@ private let placeStreetMeters: CLLocationDistance = 800
 /// Focusing a place zooms in at least this far, as desktop's zoom 14.
 private let placeFocusMeters: CLLocationDistance = 1_600
 
-/// Places on a map with numbered pins and a strip of their cards, as desktop's
+/// Places on a map with marked pins and a strip of their cards, as desktop's
 /// `MapBlock`. Selecting a pin brings its card into view, and tapping a card
 /// centres its pin.
 struct PlaceMapView: View {
@@ -66,9 +67,10 @@ struct PlaceMapView: View {
         Map(position: $camera, interactionModes: [.pan, .zoom], selection: pinSelection) {
             ForEach(map.places.indices, id: \.self) { index in
                 let place = map.places[index]
+                let label = map.markerLabel(at: index)
                 Annotation(place.name, coordinate: place.coordinate, anchor: .center) {
-                    PlacePin(number: index + 1, active: selected == index)
-                        .accessibilityLabel("\(index + 1). \(place.name)")
+                    PlacePin(label: label, active: selected == index)
+                        .accessibilityLabel("\(label). \(place.name)")
                 }
                 .annotationTitles(.hidden)
                 .tag(index)
@@ -111,7 +113,7 @@ struct PlaceMapView: View {
     private func card(_ index: Int) -> some View {
         PlaceCard(
             place: map.places[index],
-            number: index + 1,
+            label: map.markerLabel(at: index),
             active: selected == index,
             findHighlight: findHighlight
         ) {
@@ -145,11 +147,11 @@ struct PlaceMapView: View {
 }
 
 private struct PlacePin: View {
-    var number: Int
+    var label: String
     var active: Bool
 
     var body: some View {
-        PlaceNumber(number: number, diameter: 24)
+        PlaceMarker(label: label, diameter: 24)
             .padding(2)
             .background(Circle().fill(JazTheme.bg))
             .compositingGroup()
@@ -161,66 +163,54 @@ private struct PlacePin: View {
     }
 }
 
-/// A place's number as its pin and its card show it.
-private struct PlaceNumber: View {
-    var number: Int
+/// A place's marker as its pin and its card show it, centred by its ink,
+/// where a line box leaves a "g" low.
+private struct PlaceMarker: View {
+    var label: String
     var diameter: CGFloat
 
     var body: some View {
-        Text("\(number)")
+        Text(label)
             .font(JazFont.ui(diameter / 2, weight: .semibold))
-            .monospacedDigit()
             .foregroundStyle(JazTheme.onPrimary)
+            .offset(y: inkOffset)
             .frame(width: diameter, height: diameter)
             .background(Circle().fill(JazTheme.primary))
+    }
+
+    /// How far down the label moves to centre its ink in place of its line box.
+    private var inkOffset: CGFloat {
+        let font = JazFont.uiFont(diameter / 2, weight: .semibold)
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: label, attributes: [.font: font]))
+        var ascent: CGFloat = 0
+        var descent: CGFloat = 0
+        CTLineGetTypographicBounds(line, &ascent, &descent, nil)
+        return CTLineGetImageBounds(line, nil).midY - (ascent - descent) / 2
     }
 }
 
 private struct PlaceCard: View {
     var place: Place
-    var number: Int
+    var label: String
     var active: Bool
     var findHighlight: TextFindHighlight?
     var onSelect: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .top, spacing: 4) {
-                Button(action: onSelect) {
-                    HStack(alignment: .top, spacing: 10) {
-                        PlaceNumber(number: number, diameter: 20)
-                            .padding(.top, 1)
-                        details
-                    }
+            Button(action: onSelect) {
+                details
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("\(number). \(place.name)")
-                .accessibilityValue(spokenDetails)
-                .accessibilityHint("Shows this place on the map")
-
-                if let url = place.url {
-                    Button {
-                        UIApplication.shared.open(url)
-                    } label: {
-                        Image(systemName: "globe")
-                            .font(.jazSystem(13))
-                            .foregroundStyle(JazTheme.ink3)
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(PressableButtonStyle())
-                    .padding(.top, -12)
-                    .padding(.trailing, -12)
-                    .accessibilityLabel("\(place.name) website")
-                }
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(label). \(place.name)")
+            .accessibilityValue(spokenDetails)
+            .accessibilityHint("Shows this place on the map")
 
             Spacer(minLength: 0)
 
             openInMaps
-                .padding(.leading, 26)
                 .padding(.top, 4)
         }
         .padding(.horizontal, 12)
@@ -247,7 +237,7 @@ private struct PlaceCard: View {
     }
 
     private var spokenDetails: String {
-        [ratingText.map { "Rated \($0)" }, reviewsText.map { "\($0) reviews" }, place.category, place.price, place.address, place.note]
+        [ratingText.map { "Rated \($0)" }, reviewsText.map { "\($0) reviews" }, place.price, place.address, place.note]
             .compactMap { $0 }
             .joined(separator: ", ")
     }
@@ -255,13 +245,16 @@ private struct PlaceCard: View {
     private var details: some View {
         VStack(alignment: .leading, spacing: 6) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(highlightedInlineText(
-                    place.name,
-                    font: JazFont.ui(14, weight: .semibold),
-                    color: JazTheme.ink,
-                    findHighlight: findHighlight
-                ))
-                .lineLimit(1)
+                HStack(spacing: 8) {
+                    PlaceMarker(label: label, diameter: 20)
+                    Text(highlightedInlineText(
+                        place.name,
+                        font: JazFont.ui(14, weight: .semibold),
+                        color: JazTheme.ink,
+                        findHighlight: findHighlight
+                    ))
+                    .lineLimit(1)
+                }
                 facts
             }
             if let address = place.address {
@@ -277,8 +270,7 @@ private struct PlaceCard: View {
 
     @ViewBuilder
     private var facts: some View {
-        let details = [place.category, place.price].compactMap { $0 }.joined(separator: " · ")
-        if ratingText != nil || !details.isEmpty {
+        if ratingText != nil || place.price != nil {
             HStack(spacing: 4) {
                 if let ratingText {
                     Image(systemName: "star.fill")
@@ -291,14 +283,14 @@ private struct PlaceCard: View {
                         Text("(\(reviewsText))")
                             .foregroundStyle(JazTheme.ink3)
                     }
-                    if !details.isEmpty {
+                    if place.price != nil {
                         Text("·")
                             .foregroundStyle(JazTheme.ink3)
                             .accessibilityHidden(true)
                     }
                 }
-                if !details.isEmpty {
-                    Text(highlightedInlineText(details, font: JazFont.ui(12), color: JazTheme.ink2, findHighlight: findHighlight))
+                if let price = place.price {
+                    Text(highlightedInlineText(price, font: JazFont.ui(12), color: JazTheme.ink2, findHighlight: findHighlight))
                         .lineLimit(1)
                 }
             }

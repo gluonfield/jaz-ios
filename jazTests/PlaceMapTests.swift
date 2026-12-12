@@ -23,8 +23,8 @@ final class PlaceMapTests: XCTestCase {
         {"seq":3,"session_id":"thread","type":"artifact","at":"2026-11-27T12:00:03Z","artifact":{"kind":"map","presented":true,"map":{
          "title":"Around King's Cross",
          "places":[{"name":"Caravan King's Cross","latitude":51.5357,"longitude":-0.125,
-          "address":"1 Granary Square, London N1C 4AA","category":"Café","note":"Roastery with a terrace",
-          "rating":4.4,"reviews":3100,"price":"££","url":"https://caravanandco.com"},
+          "address":"1 Granary Square, London N1C 4AA","marker":"☕️","note":"Roastery with a terrace",
+          "rating":4.4,"reviews":3100,"price":"££"},
           {"name":"Dishoom","latitude":51.5362,"longitude":-0.1258}]}}}
         """#.utf8))
 
@@ -38,17 +38,16 @@ final class PlaceMapTests: XCTestCase {
             latitude: 51.5357,
             longitude: -0.125,
             address: "1 Granary Square, London N1C 4AA",
-            category: "Café",
+            marker: "☕️",
             note: "Roastery with a terrace",
             rating: 4.4,
             reviews: 3100,
-            price: "££",
-            url: URL(string: "https://caravanandco.com")
+            price: "££"
         ))
         XCTAssertEqual(map.places[1], Place(name: "Dishoom", latitude: 51.5362, longitude: -0.1258))
     }
 
-    func testOnlyPinnablePlacesAndSafeLinksAreKept() throws {
+    func testOnlyPinnablePlacesAreKept() throws {
         let map = try XCTUnwrap(fencedMap("jaz-map", code: #"""
         {"title":"  ","places":[
           {"name":"  ","latitude":1,"longitude":1},
@@ -58,18 +57,26 @@ final class PlaceMapTests: XCTestCase {
           {"name":"Wrong way round","latitude":0,"longitude":-181},
           {"name":"Text for numbers","latitude":"51.5","longitude":"-0.1"},
           "not a place",
-          {"name":" Kept ","latitude":-33.8568,"longitude":151.2153,"address":"  ","rating":5.2,"reviews":12.6,"url":"javascript:alert(1)","price":""},
-          {"name":"Rated","latitude":0,"longitude":0,"rating":0,"reviews":-3,"url":"ftp://example.com/menu"},
-          {"name":"Linked","latitude":0,"longitude":0,"rating":5,"reviews":12.4,"url":"http://example.com/menu"}
+          {"name":" Kept ","latitude":-33.8568,"longitude":151.2153,"address":"  ","rating":5.2,"reviews":12.6,"price":""},
+          {"name":"Unrated","latitude":0,"longitude":0,"rating":0,"reviews":-3},
+          {"name":"Rated","latitude":0,"longitude":0,"rating":5,"reviews":12.4}
         ]}
         """#))
 
         XCTAssertEqual(map.title, "Map", "An untitled map is called Map")
         XCTAssertEqual(map.places, [
             Place(name: "Kept", latitude: -33.8568, longitude: 151.2153, reviews: 13),
-            Place(name: "Rated", latitude: 0, longitude: 0),
-            Place(name: "Linked", latitude: 0, longitude: 0, rating: 5, reviews: 12, url: URL(string: "http://example.com/menu")),
+            Place(name: "Unrated", latitude: 0, longitude: 0),
+            Place(name: "Rated", latitude: 0, longitude: 0, rating: 5, reviews: 12),
         ])
+    }
+
+    /// As desktop's `lib/maps.ts`: a marker is one digit, letter or emoji.
+    func testAPinShowsItsOneCharacterMarkerOrItsNumber() throws {
+        let markers = [#"" A ""#, #""é""#, #""7""#, #""☕️""#, #""🇬🇧""#, #""👨‍👩‍👧""#, #""1️⃣""#, #""AB""#, #""10""#, #""☕☕""#, #""-""#, #""\u200d""#, #""""#, "5"]
+        let places = markers.map { #"{"name":"Stop","latitude":1,"longitude":1,"marker":\#($0)}"# }.joined(separator: ",")
+        let map = try XCTUnwrap(fencedMap("jaz-map", code: #"{"title":"Stops","places":[\#(places)]}"#))
+        XCTAssertEqual(map.places.indices.map(map.markerLabel), ["A", "é", "7", "☕️", "🇬🇧", "👨‍👩‍👧", "1️⃣", "8", "9", "10", "11", "12", "13", "14"])
     }
 
     /// A map with nothing to pin, or a kind this build does not know, costs
@@ -105,14 +112,14 @@ final class PlaceMapTests: XCTestCase {
     func testAMapSurvivesTheThreadCache() throws {
         let original = try JSONDecoder().decode(SessionEvent.self, from: Data(#"""
         {"seq":3,"session_id":"thread","type":"artifact","at":"2026-11-27T12:00:03Z","artifact":{"kind":"map","map":{"title":"Coffee","places":[
-         {"name":"Caravan","latitude":51.5357,"longitude":-0.125,"address":"1 Granary Square, London","rating":4.4,"reviews":3100,"url":"https://caravanandco.com"}]}}}
+         {"name":"Caravan","latitude":51.5357,"longitude":-0.125,"address":"1 Granary Square, London","marker":"C","rating":4.4,"reviews":3100}]}}}
         """#.utf8))
         let stored = try JSONEncoder().encode(original)
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: stored) as? [String: Any])
         let presentation = try XCTUnwrap(object["artifact"] as? [String: Any])
         let place = try XCTUnwrap(((presentation["map"] as? [String: Any])?["places"] as? [[String: Any]])?.first)
         XCTAssertEqual(presentation["kind"] as? String, "map")
-        XCTAssertEqual(Set(place.keys), ["name", "latitude", "longitude", "address", "rating", "reviews", "url"], "Empty fields are left out, as the backend writes them")
+        XCTAssertEqual(Set(place.keys), ["name", "latitude", "longitude", "address", "marker", "rating", "reviews"], "Empty fields are left out, as the backend writes them")
 
         XCTAssertEqual(try JSONDecoder().decode(SessionEvent.self, from: stored), original)
     }
@@ -312,9 +319,9 @@ final class PlaceMapTests: XCTestCase {
     // MARK: Support
 
     private static let kingsCross = [
-        Place(name: "Caravan King's Cross", latitude: 51.5357, longitude: -0.1253, address: "1 Granary Square, London N1C 4AA", category: "Café", note: "Roastery in the old granary, with a terrace on the square.", rating: 4.4, reviews: 3100, price: "££", url: URL(string: "https://caravanandco.com")),
-        Place(name: "Dishoom King's Cross", latitude: 51.5362, longitude: -0.1259, address: "5 Stable Street, London N1C 4AB", category: "Breakfast", rating: 4.7, reviews: 18_400, price: "££"),
-        Place(name: "Coal Drops Yard", latitude: 51.5355, longitude: -0.1262, address: "Stable Street, London N1C 4DQ", category: "Shops", note: "Victorian coal stores, now shops under a kissing roof."),
+        Place(name: "Caravan King's Cross", latitude: 51.5357, longitude: -0.1253, address: "1 Granary Square, London N1C 4AA", marker: "☕️", note: "Roastery in the old granary, with a terrace on the square.", rating: 4.4, reviews: 3100, price: "££"),
+        Place(name: "Dishoom King's Cross", latitude: 51.5362, longitude: -0.1259, address: "5 Stable Street, London N1C 4AB", marker: "g", rating: 4.7, reviews: 18_400, price: "££"),
+        Place(name: "Coal Drops Yard", latitude: 51.5355, longitude: -0.1262, address: "Stable Street, London N1C 4DQ", note: "Victorian coal stores, now shops under a kissing roof."),
     ]
 
     private static let coffeeThread = #"""
@@ -325,9 +332,9 @@ final class PlaceMapTests: XCTestCase {
        {"name":"Caravan","latitude":51.5101,"longitude":-0.1340,"address":"Granary Square, London"}]}}},
       {"seq":3,"session_id":"thread","type":"acp_tool","at":"2026-11-27T12:00:02Z","acp":{"id":"thread","slug":"coffee","agent":"claude","session_id":"native","state":"running","tool_calls":[{"id":"map","tool_name":"mcp__jaztools__show_map","title":"Locating cafés","status":"completed"}]}},
       {"seq":4,"session_id":"thread","type":"artifact","at":"2026-11-27T12:00:03Z","artifact":{"kind":"map","presented":true,"map":{"title":"Coffee near King's Cross","places":[
-       {"name":"Caravan King's Cross","latitude":51.5357,"longitude":-0.1253,"address":"1 Granary Square, London N1C 4AA","category":"Café","note":"Roastery in the old granary, with a terrace on the square.","rating":4.4,"reviews":3100,"price":"££","url":"https://caravanandco.com"},
-       {"name":"Dishoom King's Cross","latitude":51.5362,"longitude":-0.1259,"address":"5 Stable Street, London N1C 4AB","category":"Breakfast","rating":4.7,"reviews":18400,"price":"££"},
-       {"name":"Coal Drops Yard","latitude":51.5355,"longitude":-0.1262,"address":"Stable Street, London N1C 4DQ","category":"Shops"}]}}},
+       {"name":"Caravan King's Cross","latitude":51.5357,"longitude":-0.1253,"address":"1 Granary Square, London N1C 4AA","note":"Roastery in the old granary, with a terrace on the square.","rating":4.4,"reviews":3100,"price":"££"},
+       {"name":"Dishoom King's Cross","latitude":51.5362,"longitude":-0.1259,"address":"5 Stable Street, London N1C 4AB","rating":4.7,"reviews":18400,"price":"££"},
+       {"name":"Coal Drops Yard","latitude":51.5355,"longitude":-0.1262,"address":"Stable Street, London N1C 4DQ"}]}}},
       {"seq":5,"session_id":"thread","type":"acp_tool","at":"2026-11-27T12:00:03Z","acp":{"id":"thread","slug":"coffee","agent":"claude","session_id":"native","state":"running","tool_calls":[{"id":"corrected","tool_name":"mcp__jaztools__show_map","title":"Locating cafés","status":"completed"}]}},
       {"seq":6,"session_id":"thread","type":"acp_message","content":"Caravan is the pick: good coffee and room to sit.","at":"2026-11-27T12:00:04Z","acp":{"id":"thread","slug":"coffee","agent":"claude","session_id":"native","state":"completed"}}
      ],
