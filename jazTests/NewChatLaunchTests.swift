@@ -35,6 +35,7 @@ final class NewChatLaunchTests: XCTestCase {
         server.queueGate?.release()
         server.settingsGate?.release()
         server.projectsGate?.release()
+        server.startFolderGate?.release()
         store.reset()
         connection.signOut()
         transport.invalidateAndCancel()
@@ -264,17 +265,22 @@ final class NewChatLaunchTests: XCTestCase {
 
     func testCanonicalLocalProjectWorktreeOverrideReachesSessionCreation() async throws {
         let projectID = "prj_0000000000000001"
-        let api = try XCTUnwrap(connection.repository).projectsAPI
-        let folder = try await api.startFolder(projectID: projectID)
-        XCTAssertEqual(folder?.path, "/checkout")
-        XCTAssertEqual(folder?.defaultWorktree, true)
+        let repository = try XCTUnwrap(connection.repository)
+        let target = NewChatWorktree.Target(repository: repository, projectID: projectID)
+        let worktree = NewChatWorktree()
+        await worktree.load(target)
+        XCTAssertEqual(worktree.choice(for: target)?.isOn, true)
 
         var submission = messageSubmission()
         submission.spaceID = projectID
         // Local's CreateRequest.Worktree is *bool. Project placement inherits
         // the starting folder default only when that pointer is nil.
         for choice: Bool? in [nil, false, true] {
-            submission.worktree = choice
+            if let choice {
+                worktree.set(choice, for: target)
+                XCTAssertEqual(worktree.choice(for: target)?.isOn, choice)
+            }
+            submission.worktree = worktree.choice(for: target)?.override
             let launch = NewChatLaunch(submission: submission, route: nil)
             let failure = await launch.perform(store: store)
             XCTAssertNil(failure)
@@ -288,6 +294,42 @@ final class NewChatLaunchTests: XCTestCase {
             }
         }
         XCTAssertEqual(server.creations.count, 3)
+    }
+
+    func testLateStartingFolderCannotReplaceTheSelectedProjectsOverride() async throws {
+        let repository = try XCTUnwrap(connection.repository)
+        let first = NewChatWorktree.Target(repository: repository, projectID: "prj_0000000000000001")
+        let second = NewChatWorktree.Target(repository: repository, projectID: "prj_0000000000000002")
+        let worktree = NewChatWorktree()
+        let gate = NewChatTestGate()
+        server.startFolderGate = gate
+        let pending = Task { await worktree.load(first) }
+        try await waitUntil { gate.started }
+
+        await worktree.load(second)
+        XCTAssertEqual(worktree.choice(for: second)?.isOn, false)
+        worktree.set(true, for: second)
+        gate.release()
+        await pending.value
+
+        XCTAssertNil(worktree.choice(for: first))
+        XCTAssertEqual(worktree.choice(for: second)?.override, true)
+    }
+
+    func testLegacyGitFolderKeepsItsChoiceUntilLeavingGitFolders() async throws {
+        let repository = try XCTUnwrap(connection.repository)
+        let legacy = NewChatWorktree.Target(repository: repository, projectID: nil)
+        let worktree = NewChatWorktree()
+        await worktree.load(legacy)
+        XCTAssertEqual(worktree.choice(for: legacy)?.override, false)
+        worktree.set(true, for: legacy)
+
+        await worktree.load(legacy)
+        XCTAssertEqual(worktree.choice(for: legacy)?.override, true)
+        await worktree.load(nil)
+        XCTAssertNil(worktree.choice(for: legacy))
+        await worktree.load(legacy)
+        XCTAssertEqual(worktree.choice(for: legacy)?.override, false)
     }
 
     func testLocalStartFolderDecodesOffNonGitAndMissingFolders() async throws {
@@ -517,6 +559,7 @@ private final class NewChatTestServer {
     var projectsRequests = 0
     var settingsGate: NewChatTestGate?
     var projectsGate: NewChatTestGate?
+    var startFolderGate: NewChatTestGate?
     var projects = [Project(name: "Requested", path: "/requested", git: true), Project(name: "Remembered", path: "/remembered", git: false)]
     var queueStatus = 200
     var queueGate: NewChatTestGate?
@@ -584,6 +627,7 @@ private final class NewChatTestServer {
             }
             return (200, try JSONSerialization.data(withJSONObject: ["projects": try JSONSerialization.jsonObject(with: JSONEncoder().encode(projects))]))
         case "/v1/spaces/prj_0000000000000001/start-folder":
+            if let startFolderGate { await startFolderGate.wait() }
             return json(#"{"path":"/checkout","default_worktree":true}"#)
         case "/v1/spaces/prj_0000000000000002/start-folder":
             return json(#"{"path":"/checkout","default_worktree":false}"#)

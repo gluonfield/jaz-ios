@@ -9,7 +9,6 @@ final class NewChatConfiguration {
     var selectedSpaceID: String?
     var selectedModel = ""
     var selectedReasoningEffort = ""
-    var worktreeRequested = false
     var executionTarget: CloudExecutionTarget = .cloud
     var selectedEnvironmentID: String? = nil
     var selectedGitRepos: [ProjectGitRepo] = []
@@ -57,10 +56,6 @@ final class NewChatConfiguration {
 
     var projectLaunchBlocked: Bool {
         !projectInitialized
-    }
-
-    var canUseWorktree: Bool {
-        selectedProject?.git == true
     }
 
     var defaultModel: String {
@@ -304,13 +299,6 @@ final class NewChatConfiguration {
         self.projects = projects
         selectedProjectPath = value
         projectInitialized = true
-        projectSelectionChanged()
-    }
-
-    func projectSelectionChanged() {
-        if !canUseWorktree {
-            worktreeRequested = false
-        }
     }
 
     func normalizeReasoningEffort() {
@@ -375,6 +363,5 @@ final class NewChatConfiguration {
                   !projects.contains(where: { $0.path == selectedProjectPath }) {
             selectedProjectPath = ""
         }
-        projectSelectionChanged()
     }
 }

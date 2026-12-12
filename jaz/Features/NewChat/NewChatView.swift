@@ -3,17 +3,6 @@ import UIKit
 import UniformTypeIdentifiers
 
 struct NewChatView: View {
-    private struct LocalProjectKey: Equatable {
-        let projectID: String
-        let repositoryID: ObjectIdentifier
-    }
-
-    private struct ProjectWorktree {
-        let key: LocalProjectKey
-        let defaultValue: Bool
-        var override: Bool?
-    }
-
     @Environment(AppPreferences.self) private var preferences
     @Environment(ConnectionStore.self) private var connection
     @Environment(ProjectStore.self) private var projectStore
@@ -34,7 +23,7 @@ struct NewChatView: View {
     private let initialProjectPath: String?
 
     @State private var configuration: NewChatConfiguration
-    @State private var projectWorktree: ProjectWorktree?
+    @State private var worktree = NewChatWorktree()
     @State private var dictation = ComposerDictation()
     @State private var prompt = ""
     @State private var planRequested = false
@@ -75,28 +64,23 @@ struct NewChatView: View {
         return project.isViewer || project.archived
     }
 
-    private var localProjectKey: LocalProjectKey? {
-        guard !connection.isCloud, !usesLegacyFolderPicker,
-              let id = configuration.selectedSpaceID,
-              let repository = connection.repository else { return nil }
-        return LocalProjectKey(projectID: id, repositoryID: ObjectIdentifier(repository))
-    }
-
-    private var activeProjectWorktree: ProjectWorktree? {
-        guard projectWorktree?.key == localProjectKey else { return nil }
-        return projectWorktree
+    private var worktreeTarget: NewChatWorktree.Target? {
+        guard !connection.isCloud, let repository = connection.repository else { return nil }
+        if usesLegacyFolderPicker {
+            guard configuration.selectedProject?.git == true else { return nil }
+            return .init(repository: repository, projectID: nil)
+        }
+        guard let projectID = configuration.selectedSpaceID else { return nil }
+        return .init(repository: repository, projectID: projectID)
     }
 
     private var worktreeBinding: Binding<Bool>? {
-        if usesLegacyFolderPicker {
-            return configuration.canUseWorktree ? Bindable(configuration).worktreeRequested : nil
-        }
-        guard let worktree = activeProjectWorktree else { return nil }
+        guard let target = worktreeTarget, let choice = worktree.choice(for: target) else { return nil }
         return Binding(
-            get: { activeProjectWorktree?.override ?? worktree.defaultValue },
+            get: { worktree.choice(for: target)?.isOn ?? choice.isOn },
             set: { value in
-                guard activeProjectWorktree?.key == worktree.key else { return }
-                projectWorktree?.override = value
+                guard worktreeTarget == target else { return }
+                worktree.set(value, for: target)
             }
         )
     }
@@ -171,8 +155,8 @@ struct NewChatView: View {
             }
             reconcileConfiguration()
         }
-        .task(id: localProjectKey) { [key = localProjectKey] in
-            await loadProjectWorktree(for: key)
+        .task(id: worktreeTarget) { [target = worktreeTarget] in
+            await worktree.load(target)
         }
         .onChange(of: cloudWorkspace.environments) { _, _ in
             if connection.isCloud {
@@ -190,7 +174,6 @@ struct NewChatView: View {
         .onChange(of: configuration.selectedModel) { _, _ in configuration.normalizeReasoningEffort() }
         .onChange(of: configuration.reasoningEffortOptions) { _, _ in configuration.normalizeReasoningEffort() }
         .onChange(of: configuration.selectedProjectPath) { _, _ in
-            configuration.projectSelectionChanged()
             dismissedMentionStart = nil
         }
         .onChange(of: prompt) { _, value in
@@ -741,16 +724,6 @@ struct NewChatView: View {
         }
     }
 
-    private func loadProjectWorktree(for key: LocalProjectKey?) async {
-        guard !Task.isCancelled, key == localProjectKey else { return }
-        projectWorktree = nil
-        guard let key, let repository = connection.repository else { return }
-        guard let folder = try? await repository.projectsAPI.startFolder(projectID: key.projectID),
-              let defaultValue = folder.defaultWorktree,
-              !Task.isCancelled, key == localProjectKey else { return }
-        projectWorktree = ProjectWorktree(key: key, defaultValue: defaultValue)
-    }
-
     private func send() async {
         guard canSend else { return }
         await submit(captureSubmission(voice: false))
@@ -775,10 +748,6 @@ struct NewChatView: View {
         } else {
             nil
         }
-        // An unset canonical choice lets Local apply the project's current default.
-        let worktree = usesLegacyFolderPicker && configuration.canUseWorktree
-            ? configuration.worktreeRequested
-            : activeProjectWorktree?.override
         return NewChatSubmission(
             agent: configuration.selectedAgent,
             project: usesLegacyFolderPicker ? configuration.selectedProject : nil,
@@ -788,7 +757,7 @@ struct NewChatView: View {
             executorTarget: connection.isCloud ? configuration.executionTarget.executorTargetWire : nil,
             deviceGrantID: connection.isCloud ? configuration.executionTarget.deviceGrantID : nil,
             personalSourcesEnabled: personalSources,
-            worktree: worktree,
+            worktree: worktree.choice(for: worktreeTarget)?.override,
             model: configuration.selectedModel,
             reasoningEffort: configuration.reasoningEffortToSend,
             prompt: prompt,

@@ -513,6 +513,41 @@ final class CanonicalCloudThreadsTests: XCTestCase {
         XCTAssertEqual(images, [["media_type": "image/png", "base64": data.base64EncodedString()]])
     }
 
+    func testCloudCreationOmitsPromptFromTitleWhenSendingASeparateTurn() async throws {
+        let message = "Inspect the first release"
+        var posts: [String] = []
+        let connection = try await connect(#"{"create_with_initial_message":false}"#) { request in
+            switch (request.httpMethod, request.url?.path) {
+            case ("POST", "/v1/threads"):
+                posts.append("thread")
+                let body = try Self.body(request)
+                XCTAssertNil(body["title"])
+                XCTAssertNil(body["initial_message"])
+                return Self.json(#"{"id":"thread","title":"","status":"idle","turn_epoch":0,"created_at":"2026-11-29T01:00:00Z","updated_at":"2026-11-29T01:00:00Z"}"#, status: 201)
+            case ("POST", "/v1/threads/thread/turns"):
+                posts.append("turn")
+                let body = try Self.body(request)
+                XCTAssertEqual(body["text"] as? String, message)
+                return Self.json(#"{"turn":{"id":"first","thread_id":"thread","turn_epoch":1,"status":"queued"},"queued":true}"#, status: 202)
+            case ("GET", "/v1/threads/thread"):
+                return Self.json(Self.thread)
+            case ("GET", "/v1/threads/thread/messages"):
+                return Self.json(Self.history(sequence: 1, oldest: 1, checkpoint: 1, earlier: false, embedQueue: true))
+            default:
+                XCTFail("Unexpected request \(request.httpMethod ?? "") \(request.url?.path ?? "")")
+                throw URLError(.unsupportedURL)
+            }
+        }
+        let store = SessionStore(connection: connection, cache: InMemoryThreadCache())
+        let launch = NewChatLaunch(submission: NewChatSubmission(
+            agent: "codex", project: nil, worktree: nil, model: "fixture-model", reasoningEffort: "",
+            prompt: message, mentionTokens: [:], attachments: [], planRequested: false, intent: .message(message)
+        ), route: nil)
+        let failure = await launch.perform(store: store)
+        XCTAssertNil(failure)
+        XCTAssertEqual(posts, ["thread", "turn"])
+    }
+
     func testCanonicalGitPreservesRepoSelectorRenameAndUnavailablePatch() async throws {
         let connection = try await connect(#"{"git_diff":true}"#) { request in
             switch request.url?.path {

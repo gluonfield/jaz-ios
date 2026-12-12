@@ -27,6 +27,7 @@ struct ProjectsAPI {
         try await client.get(Self.spacePath(id))
     }
 
+    /// Local Jaz includes a worktree default only for a Git starting folder.
     func startFolder(projectID: String) async throws -> StartFolder? {
         try await client.get(Self.spacePath(projectID, "start-folder"))
     }
