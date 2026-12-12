@@ -506,6 +506,7 @@ final class CanonicalCloudThreadsTests: XCTestCase {
         XCTAssertEqual(posted.first, posted.last)
         XCTAssertEqual(posted.first?["model_profile_id"] as? String, "original-profile")
         XCTAssertNotNil(posted.first?["idempotency_key"] as? String)
+        XCTAssertNil(posted.first?["title"])
         let opening = try XCTUnwrap(posted.first?["initial_message"] as? [String: Any])
         XCTAssertEqual(opening["text"] as? String, message)
         let images = try XCTUnwrap(opening["images"] as? [[String: String]])

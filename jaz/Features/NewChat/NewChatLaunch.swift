@@ -95,7 +95,7 @@ final class NewChatLaunch {
                     create = try store.prepareSessionCreation(
                         agent: submission.agent,
                         project: submission.project,
-                        title: submission.initialMessage,
+                        title: store.connection.isCloud ? nil : submission.initialMessage,
                         worktree: submission.worktree,
                         model: submission.model,
                         reasoningEffort: submission.reasoningEffort,

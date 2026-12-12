@@ -197,6 +197,7 @@ final class CloudWorkspaceTests: XCTestCase {
                 """#)
             case ("POST", "/v1/threads"):
                 let payload = try JSONDecoder().decode([String: String].self, from: try request.bodyData())
+                XCTAssertEqual(payload["title"], "Plan Q1")
                 XCTAssertEqual(payload["space_id"], "spc_eng")
                 XCTAssertEqual(payload["model_profile_id"], "prof_sol")
                 XCTAssertEqual(payload["model"], "gpt-6.1-sol")
