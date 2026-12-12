@@ -15,11 +15,13 @@ enum CloudEventMapper {
     ) -> AgentStreamAction {
         switch event.type {
         case "assistant_delta":
+            if valueField("text_run_id", in: event.payload) != nil { return .ignore }
             let delta = deltaText(from: event.payload)
             guard !delta.isEmpty else { return .ignore }
             return .emit(AgentStreamEvent(type: "delta", delta: delta, at: event.createdAt))
 
         case "thinking_delta":
+            if valueField("text_run_id", in: event.payload) != nil { return .ignore }
             let delta = deltaText(from: event.payload)
             guard !delta.isEmpty else { return .ignore }
             return .emit(AgentStreamEvent(type: "reasoning", reasoning: delta, at: event.createdAt))

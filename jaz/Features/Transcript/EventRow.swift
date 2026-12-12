@@ -98,6 +98,9 @@ struct EventRow: View {
                 onOpenFileReference: onOpenFileReference,
                 onOpenWebURL: onOpenWebURL
             )
+        case let .commentary(content):
+            text(content, highlight: bodyHighlight)
+                .foregroundStyle(.secondary)
         case let .images(images):
             ProjectedImagesView(images: images, sessionID: currentSessionID, alignment: .leading)
         case let .assistant(content):

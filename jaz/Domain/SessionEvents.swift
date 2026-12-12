@@ -587,6 +587,7 @@ nonisolated enum SessionEventLogic {
             if !eventACP.state.isEmpty { acp.state = eventACP.state }
             if !eventACP.agent.isEmpty { acp.agent = eventACP.agent }
             acp.title = eventACP.title ?? acp.title
+            acp.assistantPhase = eventACP.assistantPhase ?? acp.assistantPhase
             acp.images = appendDistinct(acp.images, eventACP.images)
             acp.citations = appendDistinct(acp.citations, eventACP.citations)
             acp.stopReason = eventACP.stopReason ?? acp.stopReason

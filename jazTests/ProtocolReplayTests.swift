@@ -5,7 +5,7 @@ import XCTest
 final class ProtocolReplayTests: XCTestCase {
     func testPinnedProtocolReplay() throws {
         for name in [
-            "bot-chat", "bot-group", "metadata-rename", "mode-b", "multi-chunk-media", "reconnect", "streaming", "voice-tail",
+            "assistant-phases", "bot-chat", "bot-group", "metadata-rename", "mode-b", "multi-chunk-media", "reconnect", "streaming", "voice-tail",
         ] {
             try XCTContext.runActivity(named: name) { _ in
                 let trace = try loadTrace(name)
@@ -36,6 +36,28 @@ final class ProtocolReplayTests: XCTestCase {
                     }
                 }
             }
+        }
+    }
+
+    func testAssistantPhasesKeepPartialAndFinalAnswersInlineAfterReloadAndStop() throws {
+        let trace = try loadTrace("assistant-phases")
+        for events in [trace.live, try XCTUnwrap(trace.pages.last).want.events, trace.live.filter { $0.acp?.assistantPhase != "final_answer" }] {
+            let timeline = TimelineBuilder.build(
+                messages: [], events: SessionEventLogic.coalesce(events), sessionID: "assistant-phases"
+            )
+            let turn = try XCTUnwrap(timeline.turns.first)
+            let sections = TranscriptTurnSections.inactiveSections(for: turn, timeline: timeline)
+            guard case let .work(work, _, _) = sections.first,
+                  case let .event(commentary, _) = work.first else {
+                return XCTFail("Expected a commentary row inside the work disclosure")
+            }
+            XCTAssertEqual(commentary.content, "I will check the source.")
+            let visible = sections.compactMap { section -> String? in
+                guard case let .item(.event(event, _)) = section else { return nil }
+                return event.content
+            }
+            let hasFinal = events.contains { $0.acp?.assistantPhase == "final_answer" }
+            XCTAssertEqual(visible, hasFinal ? ["One result.", "Finished."] : ["One result."])
         }
     }
 

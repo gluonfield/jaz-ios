@@ -79,7 +79,7 @@ struct TranscriptFindContent {
                 details += Self.surface(surface)
             case let .thought(thought):
                 reasoning = thought
-            case let .assistant(text), let .text(text):
+            case let .assistant(text), let .text(text), let .commentary(text):
                 body = .markdown(text)
             case let .tools(calls):
                 details += ToolRendering.findPassages(calls: calls)

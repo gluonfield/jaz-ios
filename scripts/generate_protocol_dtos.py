@@ -5,10 +5,10 @@ import json
 from pathlib import Path
 from urllib.request import Request, urlopen
 
-PIN = "dede143888127ec8393db02fba4aee8bc8bf3744"
+PIN = "5810778d18dbd4dbcda4a87965550b3ff1dff63d"
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = (
-    "bot-chat", "bot-group", "metadata-rename", "mode-b",
+    "assistant-phases", "bot-chat", "bot-group", "metadata-rename", "mode-b",
     "multi-chunk-media", "reconnect", "streaming", "voice-tail",
 )
 SWIFT_NAMES = {

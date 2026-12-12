@@ -7,6 +7,7 @@ enum TranscriptEventPresentation {
     case plan(PlanSurface)
     case presented(PresentationEvent.Surface)
     case thought(String)
+    case commentary(String)
     case images([ProjectedImage])
     case assistant(String)
     case tools([ACPToolCall])
@@ -28,7 +29,7 @@ enum TranscriptEventPresentation {
         } else if event.type == "acp_image", let images = event.acp?.images, !images.isEmpty {
             self = .images(images)
         } else if event.type == "acp_message", let content = event.content {
-            self = .assistant(content)
+            self = event.acp?.assistantPhase == "commentary" ? .commentary(content) : .assistant(content)
         } else if let calls = event.acp?.toolCalls, !calls.isEmpty,
                   !SessionEventLogic.isParentChildACPEvent(event, pageSessionID: sessionID) {
             self = .tools(calls)
