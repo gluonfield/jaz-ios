@@ -3,6 +3,16 @@ import Foundation
 /// Unified Projects HTTP client matching the canonical `/v1/spaces` contract
 /// served identically by both Local Jaz (Wave 1+) and Jaz Cloud.
 struct ProjectsAPI {
+    nonisolated struct StartFolder: Decodable, Sendable {
+        let path: String
+        let defaultWorktree: Bool?
+
+        enum CodingKeys: String, CodingKey {
+            case path
+            case defaultWorktree = "default_worktree"
+        }
+    }
+
     let client: APIClient
 
     func list(archived: Bool = false) async throws -> [JazProject] {
@@ -15,6 +25,10 @@ struct ProjectsAPI {
 
     func get(id: String) async throws -> JazProject {
         try await client.get(Self.spacePath(id))
+    }
+
+    func startFolder(projectID: String) async throws -> StartFolder? {
+        try await client.get(Self.spacePath(projectID, "start-folder"))
     }
 
     func create(_ request: ProjectCreateRequest) async throws -> JazProject {

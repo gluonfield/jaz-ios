@@ -55,6 +55,7 @@ final class NewChatLaunchTests: XCTestCase {
         let failure = await launch.perform(store: store)
 
         XCTAssertNil(failure)
+        XCTAssertEqual(server.creations.first?["title"] as? String, "Expanded first message")
         XCTAssertEqual(server.uploadTargets, ["created-1"])
         let body = try XCTUnwrap(server.uploadBodies.first)
         XCTAssertNotNil(body.range(of: image), "The multipart request must contain the original image bytes")
@@ -259,6 +260,45 @@ final class NewChatLaunchTests: XCTestCase {
         )()
         XCTAssertEqual(server.creations.last?["model"] as? String, "restricted-model")
         XCTAssertEqual(server.creations.last?["reasoning_effort"] as? String, "xhigh")
+    }
+
+    func testCanonicalLocalProjectWorktreeOverrideReachesSessionCreation() async throws {
+        let projectID = "prj_0000000000000001"
+        let api = try XCTUnwrap(connection.repository).projectsAPI
+        let folder = try await api.startFolder(projectID: projectID)
+        XCTAssertEqual(folder?.path, "/checkout")
+        XCTAssertEqual(folder?.defaultWorktree, true)
+
+        var submission = messageSubmission()
+        submission.spaceID = projectID
+        // Local's CreateRequest.Worktree is *bool. Project placement inherits
+        // the starting folder default only when that pointer is nil.
+        for choice: Bool? in [nil, false, true] {
+            submission.worktree = choice
+            let launch = NewChatLaunch(submission: submission, route: nil)
+            let failure = await launch.perform(store: store)
+            XCTAssertNil(failure)
+            let creation = try XCTUnwrap(server.creations.last)
+            XCTAssertEqual(creation["space_id"] as? String, projectID)
+            XCTAssertNil(creation["directory"])
+            if let choice {
+                XCTAssertEqual(creation["worktree"] as? Bool, choice)
+            } else {
+                XCTAssertNil(creation["worktree"])
+            }
+        }
+        XCTAssertEqual(server.creations.count, 3)
+    }
+
+    func testLocalStartFolderDecodesOffNonGitAndMissingFolders() async throws {
+        let api = try XCTUnwrap(connection.repository).projectsAPI
+        let off = try await api.startFolder(projectID: "prj_0000000000000002")
+        XCTAssertEqual(off?.defaultWorktree, false)
+        let nonGit = try await api.startFolder(projectID: "prj_0000000000000003")
+        XCTAssertEqual(nonGit?.path, "/plain")
+        XCTAssertNil(nonGit?.defaultWorktree)
+        let missing = try await api.startFolder(projectID: "prj_0000000000000004")
+        XCTAssertNil(missing)
     }
 
     func testQueueFailureRetryKeepsCreatedSessionAndCapturedMessage() async throws {
@@ -543,6 +583,14 @@ private final class NewChatTestServer {
                 return (projectsStatus, Data(#"{"error":"Projects unavailable"}"#.utf8))
             }
             return (200, try JSONSerialization.data(withJSONObject: ["projects": try JSONSerialization.jsonObject(with: JSONEncoder().encode(projects))]))
+        case "/v1/spaces/prj_0000000000000001/start-folder":
+            return json(#"{"path":"/checkout","default_worktree":true}"#)
+        case "/v1/spaces/prj_0000000000000002/start-folder":
+            return json(#"{"path":"/checkout","default_worktree":false}"#)
+        case "/v1/spaces/prj_0000000000000003/start-folder":
+            return json(#"{"path":"/plain"}"#)
+        case "/v1/spaces/prj_0000000000000004/start-folder":
+            return json("null")
         case "/v1/sessions":
             creations.append(try requestBody(request))
             let session = session(id: "created-\(creations.count)")

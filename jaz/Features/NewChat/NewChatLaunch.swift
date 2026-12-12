@@ -16,7 +16,7 @@ struct NewChatSubmission: Equatable {
     var executorTarget: String? = nil
     var deviceGrantID: String? = nil
     var personalSourcesEnabled: Bool? = nil
-    var worktree: Bool
+    var worktree: Bool?
     var model: String
     var reasoningEffort: String
     var prompt: String

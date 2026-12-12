@@ -3,6 +3,17 @@ import UIKit
 import UniformTypeIdentifiers
 
 struct NewChatView: View {
+    private struct LocalProjectKey: Equatable {
+        let projectID: String
+        let repositoryID: ObjectIdentifier
+    }
+
+    private struct ProjectWorktree {
+        let key: LocalProjectKey
+        let defaultValue: Bool
+        var override: Bool?
+    }
+
     @Environment(AppPreferences.self) private var preferences
     @Environment(ConnectionStore.self) private var connection
     @Environment(ProjectStore.self) private var projectStore
@@ -23,6 +34,7 @@ struct NewChatView: View {
     private let initialProjectPath: String?
 
     @State private var configuration: NewChatConfiguration
+    @State private var projectWorktree: ProjectWorktree?
     @State private var dictation = ComposerDictation()
     @State private var prompt = ""
     @State private var planRequested = false
@@ -61,6 +73,32 @@ struct NewChatView: View {
     private var selectedProjectIsReadOnly: Bool {
         guard !usesLegacyFolderPicker, let project = selectedCanonicalProject else { return false }
         return project.isViewer || project.archived
+    }
+
+    private var localProjectKey: LocalProjectKey? {
+        guard !connection.isCloud, !usesLegacyFolderPicker,
+              let id = configuration.selectedSpaceID,
+              let repository = connection.repository else { return nil }
+        return LocalProjectKey(projectID: id, repositoryID: ObjectIdentifier(repository))
+    }
+
+    private var activeProjectWorktree: ProjectWorktree? {
+        guard projectWorktree?.key == localProjectKey else { return nil }
+        return projectWorktree
+    }
+
+    private var worktreeBinding: Binding<Bool>? {
+        if usesLegacyFolderPicker {
+            return configuration.canUseWorktree ? Bindable(configuration).worktreeRequested : nil
+        }
+        guard let worktree = activeProjectWorktree else { return nil }
+        return Binding(
+            get: { activeProjectWorktree?.override ?? worktree.defaultValue },
+            set: { value in
+                guard activeProjectWorktree?.key == worktree.key else { return }
+                projectWorktree?.override = value
+            }
+        )
     }
 
     var body: some View {
@@ -132,6 +170,9 @@ struct NewChatView: View {
                 _ = await (metadata, projectsRefresh)
             }
             reconcileConfiguration()
+        }
+        .task(id: localProjectKey) { [key = localProjectKey] in
+            await loadProjectWorktree(for: key)
         }
         .onChange(of: cloudWorkspace.environments) { _, _ in
             if connection.isCloud {
@@ -429,7 +470,6 @@ struct NewChatView: View {
     }
 
     private var composerCard: some View {
-        @Bindable var configuration = configuration
         let layout = verticalSizeClass == .compact
             ? AnyLayout(HStackLayout(alignment: .bottom, spacing: 4))
             : AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
@@ -461,8 +501,8 @@ struct NewChatView: View {
                             Toggle(isOn: $planRequested) {
                                 Label("Plan Mode", systemImage: "list.bullet.clipboard")
                             }
-                            if configuration.canUseWorktree {
-                                Toggle(isOn: $configuration.worktreeRequested) {
+                            if let worktreeBinding {
+                                Toggle(isOn: worktreeBinding) {
                                     Label("Worktree", systemImage: "arrow.triangle.branch")
                                 }
                             }
@@ -701,6 +741,16 @@ struct NewChatView: View {
         }
     }
 
+    private func loadProjectWorktree(for key: LocalProjectKey?) async {
+        guard !Task.isCancelled, key == localProjectKey else { return }
+        projectWorktree = nil
+        guard let key, let repository = connection.repository else { return }
+        guard let folder = try? await repository.projectsAPI.startFolder(projectID: key.projectID),
+              let defaultValue = folder.defaultWorktree,
+              !Task.isCancelled, key == localProjectKey else { return }
+        projectWorktree = ProjectWorktree(key: key, defaultValue: defaultValue)
+    }
+
     private func send() async {
         guard canSend else { return }
         await submit(captureSubmission(voice: false))
@@ -725,6 +775,10 @@ struct NewChatView: View {
         } else {
             nil
         }
+        // An unset canonical choice lets Local apply the project's current default.
+        let worktree = usesLegacyFolderPicker && configuration.canUseWorktree
+            ? configuration.worktreeRequested
+            : activeProjectWorktree?.override
         return NewChatSubmission(
             agent: configuration.selectedAgent,
             project: usesLegacyFolderPicker ? configuration.selectedProject : nil,
@@ -734,7 +788,7 @@ struct NewChatView: View {
             executorTarget: connection.isCloud ? configuration.executionTarget.executorTargetWire : nil,
             deviceGrantID: connection.isCloud ? configuration.executionTarget.deviceGrantID : nil,
             personalSourcesEnabled: personalSources,
-            worktree: usesLegacyFolderPicker && configuration.canUseWorktree && configuration.worktreeRequested,
+            worktree: worktree,
             model: configuration.selectedModel,
             reasoningEffort: configuration.reasoningEffortToSend,
             prompt: prompt,
