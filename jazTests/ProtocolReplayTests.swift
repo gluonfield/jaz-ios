@@ -41,7 +41,7 @@ final class ProtocolReplayTests: XCTestCase {
 
     func testAssistantPhasesKeepPartialAndFinalAnswersInlineAfterReloadAndStop() throws {
         let trace = try loadTrace("assistant-phases")
-        for events in [trace.live, try XCTUnwrap(trace.pages.last).want.events, trace.live.filter { $0.acp?.assistantPhase != "final_answer" }] {
+        for events in [trace.live, try XCTUnwrap(trace.pages.last).want.events, trace.live.filter { $0.acp?.assistantPhase != .finalAnswer }] {
             let timeline = TimelineBuilder.build(
                 messages: [], events: SessionEventLogic.coalesce(events), sessionID: "assistant-phases"
             )
@@ -56,7 +56,7 @@ final class ProtocolReplayTests: XCTestCase {
                 guard case let .item(.event(event, _)) = section else { return nil }
                 return event.content
             }
-            let hasFinal = events.contains { $0.acp?.assistantPhase == "final_answer" }
+            let hasFinal = events.contains { $0.acp?.assistantPhase == .finalAnswer }
             XCTAssertEqual(visible, hasFinal ? ["One result.", "Finished."] : ["One result."])
         }
     }

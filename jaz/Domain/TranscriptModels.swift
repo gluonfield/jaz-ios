@@ -242,7 +242,7 @@ struct ACPEvent: Codable, Hashable, Sendable {
     var stopReason: String?
     var assistant: String?
     var thought: String?
-    var assistantPhase: String?
+    var assistantPhase: AssistantPhase?
     var error: String?
     var modes: ACPModeState?
     var plan: [PlanEntry]?
@@ -322,7 +322,7 @@ struct ACPEvent: Codable, Hashable, Sendable {
         stopReason = try container.decodeIfPresent(String.self, forKey: .stopReason)
         assistant = try container.decodeIfPresent(String.self, forKey: .assistant)
         thought = try container.decodeIfPresent(String.self, forKey: .thought)
-        assistantPhase = try container.decodeIfPresent(String.self, forKey: .assistantPhase)
+        assistantPhase = try container.decodeIfPresent(String.self, forKey: .assistantPhase).flatMap(AssistantPhase.init(rawValue:))
         error = try container.decodeIfPresent(String.self, forKey: .error)
         modes = try container.decodeIfPresent(ACPModeState.self, forKey: .modes)
         plan = try container.decodeIfPresent([PlanEntry].self, forKey: .plan)

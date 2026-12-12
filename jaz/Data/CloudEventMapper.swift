@@ -14,17 +14,14 @@ enum CloudEventMapper {
         tracker: inout CloudToolTracker
     ) -> AgentStreamAction {
         switch event.type {
-        case "assistant_delta":
-            if valueField("text_run_id", in: event.payload) != nil { return .ignore }
+        case "assistant_delta", "thinking_delta":
+            guard stringField("text_run_id", in: event.payload)?.isEmpty != false else { return .ignore }
             let delta = deltaText(from: event.payload)
             guard !delta.isEmpty else { return .ignore }
+            if event.type == "thinking_delta" {
+                return .emit(AgentStreamEvent(type: "reasoning", reasoning: delta, at: event.createdAt))
+            }
             return .emit(AgentStreamEvent(type: "delta", delta: delta, at: event.createdAt))
-
-        case "thinking_delta":
-            if valueField("text_run_id", in: event.payload) != nil { return .ignore }
-            let delta = deltaText(from: event.payload)
-            guard !delta.isEmpty else { return .ignore }
-            return .emit(AgentStreamEvent(type: "reasoning", reasoning: delta, at: event.createdAt))
 
         case "tool_call":
             let call = tracker.handleCall(event)

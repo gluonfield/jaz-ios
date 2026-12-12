@@ -395,8 +395,8 @@ nonisolated enum TimelineBuilder {
         case let .event(event, index):
             if event.type == "artifact" { return false }
             switch event.acp?.assistantPhase {
-            case "commentary": return true
-            case "partial_answer", "final_answer": return false
+            case .commentary: return true
+            case .partialAnswer, .finalAnswer: return false
             default: break
             }
             if event.type == "acp_thought" || event.type == "acp_message" { return true }
@@ -500,10 +500,7 @@ nonisolated enum TimelineBuilder {
     // and tool runs are not text blocks; artifacts render their own surface.
     private static func itemTextContent(_ item: TimelineItem) -> String? {
         guard case let .event(event, _) = item, event.type != "artifact" else { return nil }
-        switch event.acp?.assistantPhase {
-        case "commentary", "partial_answer", "final_answer": return nil
-        default: break
-        }
+        guard event.acp?.assistantPhase == nil else { return nil }
         let trimmed = event.content?.trimmed ?? ""
         return trimmed.isEmpty ? nil : trimmed
     }
