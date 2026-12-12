@@ -4,6 +4,8 @@ import XCTest
 
 @MainActor
 final class SelectableTextTests: XCTestCase {
+    private static let dotted = NSUnderlineStyle([.single, .patternDot]).rawValue
+
     func testLinkKeepsItsIconButCopyingLeavesTheIconOut() throws {
         let styled = MarkdownInlineStyle.attributedString("Read [the docs](https://selectable-text-fixture.invalid/docs) now", fontSize: 16)
         var missingFavicons: [URL] = []
@@ -44,19 +46,39 @@ final class SelectableTextTests: XCTestCase {
         let name = (rendered.string as NSString).range(of: "deck.pdf")
         let attachment = rendered.attribute(.attachment, at: name.location - 2, effectiveRange: nil) as? NSTextAttachment
         let badge = try XCTUnwrap(attachment?.image?.size)
-        XCTAssertGreaterThan(badge.width, badge.height * 1.2, "The PDF link kept the plain document icon")
-        XCTAssertEqual(rendered.attribute(.underlineStyle, at: name.location, effectiveRange: nil) as? Int, NSUnderlineStyle.single.rawValue)
+        XCTAssertGreaterThan(badge.width, badge.height * 1.2, "The PDF link lost its badge")
+        XCTAssertEqual(rendered.attribute(.underlineStyle, at: name.location, effectiveRange: nil) as? Int, Self.dotted)
         let after = (rendered.string as NSString).range(of: " now")
         XCTAssertNil(rendered.attribute(.underlineStyle, at: after.location, effectiveRange: nil))
         XCTAssertNil(rendered.attribute(.underlineStyle, at: name.location - 2, effectiveRange: nil))
         XCTAssertEqual(SelectableTextRendering.plainText(rendered), "Open deck.pdf now")
     }
 
+    /// Several Markdown files named in one sentence read as a sentence: a
+    /// file other than a PDF has no icon, only its dotted name.
+    func testFileLinkHasNoIcon() throws {
+        let styled = MarkdownInlineStyle.attributedString("Compare [plan.md](/Users/me/plan.md) with [notes.md](/Users/me/notes.md)", fontSize: 16)
+
+        let rendered = SelectableTextRendering.attributedString(
+            styled,
+            lineSpacing: 4,
+            alignment: .leading,
+            traits: UITraitCollection(userInterfaceStyle: .light)
+        ) { XCTFail("A file asked for a favicon: \($0)") }
+
+        XCTAssertEqual(rendered.string, "Compare plan.md with notes.md")
+        for name in ["plan.md", "notes.md"] {
+            let range = (rendered.string as NSString).range(of: name)
+            XCTAssertEqual(rendered.attribute(.link, at: range.location, effectiveRange: nil) as? URL, URL(string: "/Users/me/\(name)"), name)
+            XCTAssertEqual(rendered.attribute(.underlineStyle, at: range.location, effectiveRange: nil) as? Int, Self.dotted, name)
+        }
+    }
+
     /// A web link's favicon alone left its words looking like body text.
-    /// Every link's label is underlined in a softer ink than its words, in
-    /// both appearances; the icon, the words around it and a bot mention,
-    /// which reads as a name, stay plain.
-    func testEveryLinkLabelIsUnderlinedInSoftInk() throws {
+    /// Every link's label carries a dotted line in a softer ink than its
+    /// words, in both appearances; the icon, the words around it and a bot
+    /// mention, which reads as a name, stay plain.
+    func testEveryLinkLabelIsDottedInSoftInk() throws {
         let source = "Read [the docs](https://example.com/docs), mail [us](mailto:hi@example.com) or ask [@Helper](bot:helper) now"
         let styled = MentionText.attributed(source, fontSize: 16)
 
@@ -75,7 +97,7 @@ final class SelectableTextTests: XCTestCase {
                 let range = text.range(of: label)
                 var underlined = NSRange()
                 let lineStyle = rendered.attribute(.underlineStyle, at: range.location, effectiveRange: &underlined)
-                XCTAssertEqual(lineStyle as? Int, NSUnderlineStyle.single.rawValue, label)
+                XCTAssertEqual(lineStyle as? Int, Self.dotted, label)
                 XCTAssertEqual(NSIntersectionRange(underlined, range), range, label)
                 XCTAssertEqual(rendered.attribute(.underlineColor, at: range.location, effectiveRange: nil) as? UIColor, underline, label)
                 let ink = rendered.attribute(.foregroundColor, at: range.location, effectiveRange: nil) as? UIColor

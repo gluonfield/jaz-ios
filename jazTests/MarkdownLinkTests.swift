@@ -18,7 +18,7 @@ final class MarkdownLinkTests: XCTestCase {
         let italic = try XCTUnwrap(label.range(of: "italic"))
         XCTAssertEqual(label[bold].font, JazFont.ui(16, weight: .semibold))
         XCTAssertEqual(label[italic].font, JazFont.ui(16).italic())
-        let underline = Text.LineStyle(pattern: .solid, color: JazTheme.ink3)
+        let underline = Text.LineStyle(pattern: .dot, color: JazTheme.ink3)
         XCTAssertTrue(label.runs.allSatisfy { $0.underlineStyle == underline })
         let plain = segments.filter { $0.url == nil }
         XCTAssertTrue(plain.allSatisfy { $0.text.runs.allSatisfy { $0.underlineStyle == nil } })
@@ -65,11 +65,9 @@ final class MarkdownLinkTests: XCTestCase {
     func testWebAutolinksExcludeCodeEmailAndLocalReferences() throws {
         let source = "https://jaz.chat/docs `https://code.invalid` bare.example.com [mail](mailto:hello@example.com) [file](/tmp/app.swift:12)"
         let segments = MarkdownLinkSegment.parse(MarkdownInlineStyle.attributedString(source, fontSize: 16))
-        let links = segments.compactMap(\.url)
-        XCTAssertEqual(links.count, 2)
-        XCTAssertEqual(links.first?.absoluteString, "https://jaz.chat/docs")
-        XCTAssertEqual(FileReferenceParser.reference(from: try XCTUnwrap(links.last))?.line, 12)
-        XCTAssertNil(FaviconSource.host(for: try XCTUnwrap(links.last)))
+        XCTAssertEqual(segments.compactMap(\.url).map(\.absoluteString), ["https://jaz.chat/docs"])
+        let flowing = segments.filter { $0.url == nil }.flatMap { $0.text.runs.compactMap(\.link) }
+        XCTAssertEqual(flowing.compactMap { FileReferenceParser.reference(from: $0)?.line }, [12])
         XCTAssertTrue(segments.contains {
             $0.url == nil && $0.text.runs.contains { $0.inlinePresentationIntent?.contains(.code) == true }
         })

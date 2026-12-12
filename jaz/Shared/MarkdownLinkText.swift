@@ -1,7 +1,8 @@
 import SwiftUI
 import UIKit
 
-/// A complete link remains one flow item, even when its label has mixed styling.
+/// A link with an icon remains one flow item, even when its label has mixed
+/// styling. Any other link flows with the words around it.
 struct MarkdownLinkSegment {
     var text: AttributedString
     var url: URL?
@@ -25,16 +26,16 @@ struct MarkdownLinkSegment {
     }
 }
 
-/// What a link shows before its label: a badge for a PDF, a page for any
-/// other file, or the site's favicon. Other links have no icon.
+/// What a link shows before its label: a badge for a PDF or the site's
+/// favicon. Other links, other files among them, have no icon.
 enum LinkIcon: Equatable {
     case pdf
-    case file
     case site
 
     init?(_ url: URL) {
         if let file = FileReferenceParser.reference(from: url) {
-            self = DocumentFileResolver.isPDF(file.path) ? .pdf : .file
+            guard DocumentFileResolver.isPDF(file.path) else { return nil }
+            self = .pdf
         } else if FaviconSource.host(for: url) != nil {
             self = .site
         } else {
@@ -43,8 +44,8 @@ enum LinkIcon: Equatable {
     }
 }
 
-/// The icon before a web link or file reference, drawn alike by the flow
-/// layout and by selectable text. Lengths are fractions of the font size.
+/// The icon before a web link or PDF, drawn alike by the flow layout and by
+/// selectable text. Lengths are fractions of the font size.
 enum LinkIconStyle {
     /// A symbol glyph's size within the icon's square.
     static let symbolScale: CGFloat = 0.82
@@ -54,7 +55,6 @@ enum LinkIconStyle {
     static let spacing: CGFloat = 0.24
     static let cornerRadius: CGFloat = 2
     static let borderOpacity: Double = 0.1
-    static let fileOpacity: Double = 0.66
 }
 
 /// The red tag reading PDF that marks a link to a PDF, as mail and file
@@ -97,11 +97,6 @@ struct MarkdownLinkText: View {
                             traits: UITraitCollection(userInterfaceStyle: colorScheme == .dark ? .dark : .light)
                         ))
                         .accessibilityHidden(true)
-                    case .file:
-                        Image(systemName: "doc.text")
-                            .font(.system(size: fontSize * LinkIconStyle.symbolScale))
-                            .foregroundStyle(JazTheme.primary.opacity(LinkIconStyle.fileOpacity))
-                            .accessibilityHidden(true)
                     case .site, nil:
                         FaviconView(url: url, size: fontSize)
                     }

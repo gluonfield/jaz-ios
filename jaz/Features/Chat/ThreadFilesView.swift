@@ -59,7 +59,7 @@ struct ThreadFilesView: View {
                                 }
                                 .padding(.vertical, 3)
                             } icon: {
-                                Image(systemName: DocumentFileResolver.isMarkdown(entry.path) ? "doc.richtext" : "doc.text")
+                                Image(systemName: "doc.text")
                             }
                         }
                     }

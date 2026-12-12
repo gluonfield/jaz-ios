@@ -344,8 +344,8 @@ enum SelectableTextRendering {
         return attributes
     }
 
-    /// The site's favicon, a globe while it loads, a badge for a PDF or a
-    /// document for any other file, followed by the gap before the label.
+    /// The site's favicon, a globe while it loads, or a badge for a PDF,
+    /// followed by the gap before the label.
     private static func icon(
         _ kind: LinkIcon,
         for url: URL,
@@ -362,9 +362,6 @@ enum SelectableTextRendering {
             let badge = PDFBadge.image(height: size * LinkIconStyle.symbolScale, traits: traits)
             image = badge
             frame = badge.size
-        case .file:
-            let color = resolved(JazTheme.primary, traits).withAlphaComponent(LinkIconStyle.fileOpacity)
-            image = symbol("doc.text", size: size, color: color)
         case .site:
             let globe = symbol("globe", size: size, color: resolved(JazTheme.ink3, traits))
             if let favicon = FaviconCache.shared.cachedImage(for: url) {

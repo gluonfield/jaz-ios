@@ -3,15 +3,15 @@ import UIKit
 
 enum MarkdownInlineStyle {
     private nonisolated static let linkDetector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
-    /// How a link looks wherever it is drawn. The underline, not the colour,
-    /// marks it, as on desktop, since the primary colour is the ink colour; a
+    /// How a link looks wherever it is drawn. The primary colour is the ink
+    /// colour, so a dotted line marks it, as on desktop without a tint; a
     /// softer ink keeps the line below the label. UIKit's copy of the line is
     /// built once, so identical text compares equal and keeps its selection.
     private static let linkStyle: AttributeContainer = {
         var style = AttributeContainer()
         style.foregroundColor = JazTheme.primary
-        style.underlineStyle = Text.LineStyle(pattern: .solid, color: JazTheme.ink3)
-        style.uiKit.underlineStyle = .single
+        style.underlineStyle = Text.LineStyle(pattern: .dot, color: JazTheme.ink3)
+        style.uiKit.underlineStyle = [.single, .patternDot]
         style.uiKit.underlineColor = UIColor(JazTheme.ink3)
         return style
     }()
