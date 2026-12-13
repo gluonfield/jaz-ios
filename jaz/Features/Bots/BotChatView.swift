@@ -230,7 +230,9 @@ struct BotChatView: View {
             Task { await bots.postToGroup(bot.id, text: text, attachments: attachments, reply: reply) }
         } else {
             // A message to a running bot steers its turn.
-            streams.sendMessage(sessionID: bot.id, text: text, planRequested: false, attachments: attachments, reply: reply)
+            streams.sendMessage(
+                sessionID: bot.id, text: text, planRequested: false, attachments: attachments, reply: reply, toBot: true
+            )
         }
         if browsing {
             scrollPolicy.scrollToBottom(

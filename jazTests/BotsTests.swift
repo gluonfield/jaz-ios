@@ -710,7 +710,6 @@ final class BotStoreTests: XCTestCase {
             "POST /v1/sessions/group-1/attachments",
             "POST /v1/bots/group-1/messages",
             "GET /v1/sessions/group-1/messages",
-            "GET /v1/threads/group-1/queue",
         ])
         XCTAssertEqual(try server.requests[1].json() as NSDictionary, [
             "text": "[@Planner](bot:bot-a) look",
@@ -873,8 +872,6 @@ private final class BotTestServer {
                 return (postStatus, Data(#"{"error":"post refused"}"#.utf8))
             }
             return (202, Data())
-        case ("GET", "/v1/threads/group-1/queue"):
-            return (200, Data(ThreadWireFixture.queue().utf8))
         case ("GET", "/v1/sessions/group-1/messages"):
             if messagesStatus != 200 {
                 return (messagesStatus, Data(#"{"error":"unavailable"}"#.utf8))

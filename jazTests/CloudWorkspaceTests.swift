@@ -84,9 +84,9 @@ final class CloudWorkspaceTests: XCTestCase {
         var turnRequest: [String: Any] = [:]
         CloudWorkspaceURLProtocol.handler = { request in
             switch (request.httpMethod ?? "GET", request.url?.path ?? "") {
-            case ("POST", "/v1/threads/bot_main/turns"):
+            case ("POST", "/v1/threads/thr_queued/turns"):
                 turnRequest = try XCTUnwrap(JSONSerialization.jsonObject(with: try request.bodyData()) as? [String: Any])
-                return (202, "application/json", ThreadWireFixture.admission("turn_9", thread: "bot_main", request: "send-1", queued: true))
+                return (202, "application/json", ThreadWireFixture.admission("turn_9", thread: "thr_queued", request: "send-1", queued: true))
             default:
                 throw URLError(.badURL)
             }
@@ -94,7 +94,7 @@ final class CloudWorkspaceTests: XCTestCase {
         let repo = CloudSessionRepository(client: APIClient(baseURL: baseURL, token: "cloud-jwt", session: session))
 
         let receipt = try await repo.submitTurn(
-            sessionID: "bot_main",
+            sessionID: "thr_queued",
             request: SubmitTurn(clientRequestID: "send-1", text: "And the paint shop")
         )
         XCTAssertTrue(receipt.queued)

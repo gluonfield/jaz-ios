@@ -65,7 +65,7 @@ extension SessionStore {
             return nil
         }
         let revision = storeHydratedDetail(cached, for: id)
-        if cached.session.sourceType != "bot",
+        if !cached.session.isBotChat,
            cached.messages.count + cached.events.count <= Self.maxSynchronousCachedTimelineItems {
             let signature = ChatTimelineSignature(
                 sessionID: id,
@@ -351,7 +351,7 @@ extension SessionStore {
 
     private func acceptUnchangedHistory(_ id: String, load: Int, repository: any SessionRepository) async throws -> Bool {
         let before = queueSession(id)
-        let queue = connection.isCloud ? nil : try await repository.loadQueue(id: id)
+        let queue = connection.isCloud || before?.isBotChat == true ? nil : try await repository.loadQueue(id: id)
         guard !Task.isCancelled, connection.repository === repository else { throw CancellationError() }
         guard threadLoads.isNewest(load, of: id) else { return false }
         if let queue, before == queueSession(id), before?.queueRevision != queue.revision {

@@ -65,11 +65,7 @@ extension CloudSessionRepository {
         var payload = raw
         payload.etag = etag
         recordPayloadState(payload, threadID: threadID)
-        if let queue = payload.queueSnapshot {
-            payload.session.apply(queue)
-        } else if supportsQueueMutations {
-            payload.session.apply(try await loadQueue(id: threadID))
-        }
+        payload.session = try await withThreadQueue(payload.session, embedded: payload.queueSnapshot)
         return payload
     }
 

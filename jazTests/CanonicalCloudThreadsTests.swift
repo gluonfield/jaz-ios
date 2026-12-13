@@ -275,6 +275,76 @@ final class CanonicalCloudThreadsTests: XCTestCase {
         XCTAssertEqual(sessions.details["thread"]?.messages.map(\.seq), [15, 21, 223])
     }
 
+    func testBusyBotKeepsEachDirectSendUntilItsOwnStoredCopyArrives() async throws {
+        let bot = #"""
+        {"id":"thread","slug":"bot","source_type":"bot","status":"running","runtime":"acp",
+         "created_at":"2026-11-29T01:00:00Z","updated_at":"2026-11-29T01:00:00Z"}
+        """#
+        var ids: [String] = []
+        var saved = 0
+        let connection = try await connect(#"{"queue_mutations":true,"sse_resume":true}"#) { request in
+            switch request.url?.path {
+            case "/v1/threads/thread/messages":
+                let rows = ids.prefix(saved).enumerated().map { index, id in
+                    #"{"seq":\#(index + 2),"role":"user","content":"Again","client_message_id":"\#(id)","created_at":"2026-11-29T01:00:00Z"}"#
+                }
+                return Self.json(#"""
+                {"session":\#(bot),"messages":[\#(rows.joined(separator: ","))],"events":[],"replay_cursor":\#(saved + 1)}
+                """#)
+            case "/v1/threads/thread":
+                return Self.json(bot)
+            case "/v1/threads/thread/turns":
+                XCTAssertEqual(request.httpMethod, "POST")
+                let body = try Self.body(request)
+                XCTAssertEqual(body["text"] as? String, "Again")
+                let id = try XCTUnwrap(body["client_request_id"] as? String)
+                ids.append(id)
+                return Self.json(ThreadWireFixture.admission("active", request: "opening"))
+            case "/v1/threads/thread/events":
+                saved = 2
+                return (200, "text/event-stream", Self.frame(3, type: "session"))
+            case "/v1/threads":
+                return Self.json(#"{"threads":[]}"#)
+            default:
+                XCTFail("Unexpected bot request \(request.url?.path ?? "")")
+                throw URLError(.unsupportedURL)
+            }
+        }
+        let sessions = SessionStore(connection: connection, cache: InMemoryThreadCache())
+        let streams = StreamCoordinator(connection: connection, sessionStore: sessions, toastStore: ToastStore())
+        defer { streams.clear() }
+        await sessions.loadThread(id: "thread")
+        let refreshed = await sessions.refreshSession(id: "thread")
+        XCTAssertTrue(refreshed)
+        let first = streams.sendMessage(sessionID: "thread", text: "Again", planRequested: false, toBot: true)
+        let second = streams.sendMessage(sessionID: "thread", text: "Again", planRequested: false, toBot: true)
+        let pending = streams.sends(for: "thread").map(\.sendID)
+        await first?.value
+        await second?.value
+        XCTAssertEqual(ids, pending.map(\.uuidString))
+        XCTAssertEqual(Set(ids).count, 2)
+        XCTAssertEqual(streams.sends(for: "thread").map(\.delivery), [.accepted, .accepted])
+
+        func log() -> [String] {
+            BotChatBuilder.build(
+                messages: sessions.details["thread"]?.messages ?? [], events: [],
+                sends: streams.sends(for: "thread"), sentIdentities: streams.sentIdentities(for: "thread")
+            ).entries.map(\.id)
+        }
+        let shown = log()
+        XCTAssertEqual(shown.count, 2)
+        saved = 1
+        await sessions.loadThread(id: "thread")
+        XCTAssertEqual(log(), shown)
+        XCTAssertEqual(streams.sends(for: "thread").map(\.sendID), Array(pending.suffix(1)))
+        streams.subscribeEvents(for: "thread", afterSeq: 2)
+        for _ in 0..<100 where !streams.sends(for: "thread").isEmpty {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(streams.sends(for: "thread").isEmpty)
+        XCTAssertEqual(log(), shown)
+    }
+
     func testSwarmUpdateRefreshesTheBoardWithoutEnteringTranscript() async throws {
         let connection = try await connect(#"{"sse_resume":true,"swarm":true}"#) { request in
             switch request.url?.path {

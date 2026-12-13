@@ -58,7 +58,7 @@ extension RemoteSessionRepository {
     ) async throws -> SessionMessagesPayload {
         var payload = raw
         payload.etag = etag
-        payload.session.apply(try await loadQueue(id: payload.session.id))
+        payload.session = try await withThreadQueue(payload.session)
         payload.events = SessionEventLogic.hydrateEventLabels(payload)
         payload.messages = payload.messages ?? []
         payload.activity = payload.activity ?? []

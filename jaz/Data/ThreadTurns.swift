@@ -13,6 +13,17 @@ extension SessionRepository {
         _ = try await submitTurn(sessionID: sessionID, request: SubmitTurn(clientRequestID: UUID().uuidString, text: text))
     }
 
+    func withThreadQueue(_ record: JazSession, embedded: Queue? = nil) async throws -> JazSession {
+        guard !record.isBotChat else { return record }
+        var session = record
+        if let embedded {
+            session.apply(embedded)
+        } else if supportsQueueMutations {
+            session.apply(try await loadQueue(id: record.id))
+        }
+        return session
+    }
+
     func loadQueue(id: String) async throws -> Queue {
         try await client.get(Self.threadPath(id, "queue"))
     }

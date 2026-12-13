@@ -238,10 +238,7 @@ final class RemoteSessionRepository: SessionRepository {
     }
 
     func session(id: String) async throws -> JazSession {
-        async let queue = loadQueue(id: id)
-        var session: JazSession = try await client.get("/v1/sessions/\(id)")
-        session.apply(try await queue)
-        return session
+        try await withThreadQueue(client.get("/v1/sessions/\(id)"))
     }
 
     func sessionMessages(id: String) async throws -> SessionMessagesPayload {

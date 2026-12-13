@@ -176,8 +176,6 @@ final class SheetHeroTests: XCTestCase {
                 return (200, Data(#"{"loops":[]}"#.utf8))
             case ("GET", "/v1/bots/bot-hero/files"):
                 return (200, Data(#"{"files":[]}"#.utf8))
-            case ("GET", "/v1/threads/bot-hero/queue"):
-                return (200, Data(ThreadWireFixture.queue().utf8))
             case ("GET", "/v1/sessions/bot-hero/messages"):
                 return (200, Data(#"{"session":{"id":"bot-hero","slug":"planner","title":"Planner","status":"idle","runtime":"acp","source_type":"bot","created_at":"2026-10-11T08:00:00Z","updated_at":"2026-10-11T09:30:00Z","last_attention_at":"2026-10-11T09:30:00Z"},"messages":[],"events":[]}"#.utf8))
             default:

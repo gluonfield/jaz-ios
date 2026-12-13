@@ -220,17 +220,9 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
     }
 
     func session(id: String) async throws -> JazSession {
-        guard supportsQueueMutations else { return try await sessionRecord(id: id) }
-        async let queue = loadQueue(id: id)
-        var session = try await sessionRecord(id: id)
-        session.apply(try await queue)
-        return session
-    }
-
-    private func sessionRecord(id: String) async throws -> JazSession {
         let detail: CloudThreadDetailResponse = try await client.get(Self.threadPath(id))
         recordThreadState(detail.thread)
-        return CloudModelMapping.session(from: detail.thread)
+        return try await withThreadQueue(CloudModelMapping.session(from: detail.thread))
     }
 
     func sessionMessages(id: String) async throws -> SessionMessagesPayload {

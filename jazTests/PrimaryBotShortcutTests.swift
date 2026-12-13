@@ -46,8 +46,9 @@ final class PrimaryBotShortcutTests: XCTestCase {
                 XCTAssertEqual(request.httpMethod, "POST")
                 let body = try JSONDecoder().decode([String: String].self, from: request.bodyData())
                 XCTAssertEqual(body["text"], "Take a note.")
-                XCTAssertNotNil(body["client_request_id"].flatMap(UUID.init(uuidString:)))
-                return (202, Data(ThreadWireFixture.admission(queued: true).utf8))
+                let id = try XCTUnwrap(body["client_request_id"])
+                XCTAssertNotNil(UUID(uuidString: id))
+                return (201, Data(ThreadWireFixture.admission(thread: "primary", request: id).utf8))
             default:
                 throw URLError(.unsupportedURL)
             }
@@ -62,7 +63,7 @@ final class PrimaryBotShortcutTests: XCTestCase {
         XCTAssertNil(services.navigation.route)
     }
 
-    func testColdCloudShortcutUsesSavedCredentialAndQueuesWithoutStreaming() async throws {
+    func testColdCloudShortcutUsesSavedCredentialAndSendsDirectly() async throws {
         var writes = 0
         ShortcutURLProtocol.handler = { request in
             if request.url?.path == "/.well-known/jaz-server" {
@@ -80,8 +81,9 @@ final class PrimaryBotShortcutTests: XCTestCase {
                 let body = try JSONDecoder().decode([String: String].self, from: request.bodyData())
                 XCTAssertEqual(body["text"], "Take a note.")
                 XCTAssertNil(body["mode"])
-                XCTAssertNotNil(body["client_request_id"].flatMap(UUID.init(uuidString:)))
-                return (202, Data(ThreadWireFixture.admission(queued: true).utf8))
+                let id = try XCTUnwrap(body["client_request_id"])
+                XCTAssertNotNil(UUID(uuidString: id))
+                return (201, Data(ThreadWireFixture.admission(thread: "primary", request: id).utf8))
             default:
                 XCTFail("Unexpected request: \(request)")
                 throw URLError(.unsupportedURL)
@@ -169,7 +171,7 @@ final class PrimaryBotShortcutTests: XCTestCase {
                 for await _ in release {}
                 return (200, Self.bots)
             case "/v1/mobile/push" where request.httpMethod == "DELETE":
-                return (202, Data(ThreadWireFixture.admission(queued: true).utf8))
+                return (204, Data())
             default:
                 XCTFail("Unexpected request: \(request)")
                 throw URLError(.unsupportedURL)
@@ -274,7 +276,8 @@ final class PrimaryBotShortcutTests: XCTestCase {
                 XCTAssertEqual(body["text"], "Cloud note")
                 XCTAssertNil(body["mode"])
                 sends += 1
-                return (202, Data(ThreadWireFixture.admission(queued: true).utf8))
+                let id = try XCTUnwrap(body["client_request_id"])
+                return (201, Data(ThreadWireFixture.admission(thread: "other", request: id).utf8))
             default:
                 XCTFail("Unexpected request: \(request)")
                 throw URLError(.unsupportedURL)
@@ -299,7 +302,7 @@ final class PrimaryBotShortcutTests: XCTestCase {
             case "/v1/bots":
                 return (200, Self.bots)
             case "/v1/auth/logout":
-                return (202, Data(ThreadWireFixture.admission(queued: true).utf8))
+                return (204, Data())
             default:
                 XCTFail("Unexpected request: \(request)")
                 throw URLError(.unsupportedURL)
@@ -345,7 +348,9 @@ final class PrimaryBotShortcutTests: XCTestCase {
                 XCTAssertEqual(request.url?.host, URL(string: self.endpoint)?.host)
                 XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
                 sends += 1
-                return (202, Data(ThreadWireFixture.admission(queued: true).utf8))
+                let body = try JSONDecoder().decode([String: String].self, from: request.bodyData())
+                let id = try XCTUnwrap(body["client_request_id"])
+                return (201, Data(ThreadWireFixture.admission(thread: "other", request: id).utf8))
             default:
                 XCTFail("Unexpected request: \(request)")
                 throw URLError(.unsupportedURL)

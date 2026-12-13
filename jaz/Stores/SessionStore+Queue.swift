@@ -12,6 +12,7 @@ extension SessionStore {
         sessionID: String,
         request: SubmitTurn,
         repository: any SessionRepository,
+        toBot: Bool = false,
         onAccepted: () -> Void = {}
     ) async throws -> String? {
         let generation = queueGeneration
@@ -21,7 +22,7 @@ extension SessionStore {
         do {
             receipt = try await repository.submitTurn(sessionID: sessionID, request: request)
         } catch {
-            guard queueIsCurrent(generation, repository: repository),
+            guard !toBot, queueIsCurrent(generation, repository: repository),
                   let snapshot = try? await repository.loadQueue(id: sessionID),
                   queueIsCurrent(generation, repository: repository),
                   let waiting = snapshot.queue.first(where: { $0.clientRequestID == request.clientRequestID })
@@ -32,7 +33,7 @@ extension SessionStore {
         }
         onAccepted()
         guard queueIsCurrent(generation, repository: repository) else { throw CancellationError() }
-        guard receipt.queued else { return nil }
+        guard !toBot, receipt.queued else { return nil }
         let before = queueSession(sessionID)
         let refreshed = await refreshSession(id: sessionID)
         guard queueIsCurrent(generation, repository: repository) else { throw CancellationError() }

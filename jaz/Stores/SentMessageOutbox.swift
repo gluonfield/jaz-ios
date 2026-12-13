@@ -3,11 +3,16 @@ import Foundation
 /// What a send carries besides its words, kept so it can be sent again.
 struct SendPayload {
     enum Route: Equatable {
-        /// Starts a turn, or joins the one a bot is running.
         case submit
+        case bot
         /// Waits in the queue of a thread that is running a turn; `now`
         /// delivers it into that turn.
         case queue(now: Bool)
+
+        var isDirect: Bool {
+            if case .queue = self { return false }
+            return true
+        }
     }
 
     var attachments: [AttachmentUpload]

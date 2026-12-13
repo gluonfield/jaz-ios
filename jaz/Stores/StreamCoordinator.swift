@@ -208,7 +208,8 @@ final class StreamCoordinator {
         text: String,
         planRequested: Bool,
         attachments: [AttachmentUpload] = [],
-        reply: MessageReply? = nil
+        reply: MessageReply? = nil,
+        toBot: Bool = false
     ) -> Task<Void, Never>? {
         let trimmed = text.trimmed
         guard connection.canWriteWorkspace,
@@ -217,13 +218,14 @@ final class StreamCoordinator {
             return nil
         }
 
+        let route: SendPayload.Route = toBot ? .bot : .submit
         let turn = track(
             sessionID: sessionID,
             user: trimmed,
             reply: reply,
-            payload: SendPayload(attachments: attachments, planRequested: planRequested, route: .submit)
+            payload: SendPayload(attachments: attachments, planRequested: planRequested, route: route)
         )
-        let submission = submit(turn, route: .submit, repository: repository)
+        let submission = submit(turn, route: route, repository: repository)
         return Task { _ = await submission.value }
     }
 
@@ -280,7 +282,7 @@ final class StreamCoordinator {
         let sessionID = turn.sessionID
         let previous = activeSends[sessionID]?.last
         let (acknowledgement, acknowledge) = AsyncStream<Void>.makeStream()
-        if route == .submit {
+        if route.isDirect {
             sessionStore.updateSessionStatus(sessionID: sessionID, status: "running")
         }
         let task = Task { [weak self] in
@@ -294,7 +296,7 @@ final class StreamCoordinator {
             return failure
         }
         activeSends[sessionID, default: []].append(ActiveSend(
-            id: turn.sendID, task: task, acknowledgement: acknowledgement, isStreaming: route == .submit
+            id: turn.sendID, task: task, acknowledgement: acknowledgement, isStreaming: route.isDirect
         ))
         return task
     }
@@ -330,7 +332,9 @@ final class StreamCoordinator {
                 clientRequestID: turn.sendID.uuidString,
                 reply: turn.reply
             )
-            let waitingID = try await sessionStore.admitTurn(sessionID: sessionID, request: request, repository: repository) {
+            let waitingID = try await sessionStore.admitTurn(
+                sessionID: sessionID, request: request, repository: repository, toBot: payload.route == .bot
+            ) {
                 update(turn) { $0.accept() }
             }
             if let waitingID {

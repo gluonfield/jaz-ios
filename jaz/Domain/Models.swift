@@ -150,6 +150,8 @@ struct JazSession: Codable, Identifiable, Hashable, Sendable {
         !(sourceType ?? "").isEmpty
     }
 
+    var isBotChat: Bool { sourceType == "bot" }
+
     var displayTitle: String {
         SessionTitleFormatter.displayTitle(
             title: title,

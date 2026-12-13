@@ -45,8 +45,6 @@ final class BotChatImageTests: XCTestCase {
             switch request.url?.path {
             case "/v1/bots":
                 return (200, try JSONSerialization.data(withJSONObject: ["bots": [["id": botID, "name": "Image Bot", "kind": "bot", "avatar": ["shape": "circle", "color": "gray"], "status": "idle", "unread": false, "updated_at": "2026-10-25T05:00:00Z"]]]))
-            case "/v1/threads/\(botID)/queue":
-                return (200, Data(ThreadWireFixture.queue().utf8))
             case "/v1/sessions/\(botID)/messages":
                 return (200, try history())
             case "/v1/sessions/\(botID)/file", "/v1/sessions/\(botID)/attachments/uploaded":

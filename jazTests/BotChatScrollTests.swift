@@ -18,6 +18,7 @@ final class BotChatScrollTests: XCTestCase {
     /// The server takes no message.
     private var refusesSends = false
     private var savedUser: String?
+    private var clientMessageID: String?
     private var defaults: UserDefaults!
     private var window: UIWindow?
     /// How many messages the bot's history holds.
@@ -68,7 +69,11 @@ final class BotChatScrollTests: XCTestCase {
                     json["events"] = events
                     json["latest_event_seq"] = eventCount + 1
                 } else {
-                    json["messages"] = [["seq": 1, "role": "user", "content": savedUser, "created_at": Date().ISO8601Format(), "blocks": []]]
+                    var message: [String: Any] = [
+                        "seq": 1, "role": "user", "content": savedUser, "created_at": Date().ISO8601Format(), "blocks": []
+                    ]
+                    message["client_message_id"] = clientMessageID
+                    json["messages"] = [message]
                 }
                 return (200, try JSONSerialization.data(withJSONObject: json))
             case "/v1/sessions/\(botChatID)/file":
@@ -87,13 +92,21 @@ final class BotChatScrollTests: XCTestCase {
                 let file = SessionFileRead(path: try XCTUnwrap(path), content: content, size: content.utf8.count)
                 return (200, try JSONEncoder().encode(file))
             case "/v1/threads/\(botChatID)/queue":
-                return (200, Data(ThreadWireFixture.queue().utf8))
+                XCTFail("Bot chat must not contact the thread queue")
+                throw URLError(.unsupportedURL)
             case "/v1/threads/\(botChatID)/turns", "/v1/bots/\(botChatID)/messages":
                 if refusesSends {
                     return (503, Data(#"{"error":"Backend unavailable"}"#.utf8))
                 }
+                if isGroup {
+                    await withCheckedContinuation { heldSends.append($0) }
+                    return (202, Data())
+                }
+                XCTAssertEqual(request.url?.lastPathComponent, "turns")
+                let turn = try JSONDecoder().decode(SubmitTurn.self, from: request.bodyData())
+                clientMessageID = turn.clientRequestID
                 await withCheckedContinuation { heldSends.append($0) }
-                return (200, Data(ThreadWireFixture.admission(thread: botChatID).utf8))
+                return (201, Data(ThreadWireFixture.admission(thread: botChatID, request: turn.clientRequestID).utf8))
             case "/v1/bots":
                 var bot = botChatBot
                 bot.kind = isGroup ? "group" : "bot"
@@ -188,7 +201,7 @@ final class BotChatScrollTests: XCTestCase {
 
     private func send(_ text: String) -> Task<Void, Never>? {
         guard isGroup else {
-            return streams.sendMessage(sessionID: botChatID, text: text, planRequested: false)
+            return streams.sendMessage(sessionID: botChatID, text: text, planRequested: false, toBot: true)
         }
         return Task {
             await bots.postToGroup(botChatID, text: text, attachments: [])
@@ -354,7 +367,7 @@ final class BotChatScrollTests: XCTestCase {
         if isGroup {
             send = Task { await bots.postToGroup(botChatID, text: text, attachments: []) }
         } else {
-            send = streams.sendMessage(sessionID: botChatID, text: text, planRequested: false)
+            send = streams.sendMessage(sessionID: botChatID, text: text, planRequested: false, toBot: true)
         }
         if withKeyboard {
             window.endEditing(true)
