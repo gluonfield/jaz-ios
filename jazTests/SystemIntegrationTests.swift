@@ -343,7 +343,7 @@ final class SystemIntegrationTests: XCTestCase {
                  "latest_event_seq":4}
                 """
                 return (200, Data(body.utf8))
-            case "/v1/threads/primary/events":
+            case "/v1/sessions/primary/events":
                 return (200, Data())
             default:
                 return try await previous(request)
@@ -458,7 +458,7 @@ final class SystemIntegrationTests: XCTestCase {
                 return (201, Data(#"{"provider":"openai","sdp":"v=0\r\nanswer"}"#.utf8))
             case "/v1/sessions/\(sessionID)/messages":
                 return (200, Data(#"{"session":{"id":"\#(sessionID)","title":"Prime","status":"idle"},"messages":[],"events":[],"latest_event_seq":0}"#.utf8))
-            case "/v1/threads/\(sessionID)/events":
+            case "/v1/sessions/\(sessionID)/events":
                 for await _ in events {}
                 return (200, Data())
             default:

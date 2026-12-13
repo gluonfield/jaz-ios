@@ -456,11 +456,14 @@ final class RemoteSessionRepository: SessionRepository {
         ))
     }
 
+    /// The thread's events after `afterSeq`, a count within the thread as
+    /// `/v1/sessions/{id}/messages` gives it. Desktop's `/v1/threads/{id}/events`
+    /// counts across the whole server instead: a cursor from a page read
+    /// here would have it send the thread's entire record again.
     func streamEvents(sessionID: String, afterSeq: Int?) -> AsyncThrowingStream<SessionEvent, Error> {
         let queryItems = afterSeq.map { [URLQueryItem(name: "after_seq", value: String($0))] } ?? []
-        let path = queryItems.isEmpty
-            ? Self.threadPath(sessionID, "events")
-            : Self.queryPath(Self.threadPath(sessionID, "events"), queryItems: queryItems)
+        let events = Self.pathComponentPath(["v1", "sessions", sessionID, "events"])
+        let path = queryItems.isEmpty ? events : Self.queryPath(events, queryItems: queryItems)
         return client.streamGet(path, as: SessionEvent.self)
     }
 

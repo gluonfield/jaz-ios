@@ -103,6 +103,9 @@ final class EventStreamURLProtocol: URLProtocol, @unchecked Sendable {
 
     @MainActor static var isOpen: Bool { open != nil }
 
+    /// The request the open stream answers.
+    @MainActor static var request: URLRequest? { open?.request }
+
     @MainActor
     static func send(_ line: String) {
         guard let open else { return }

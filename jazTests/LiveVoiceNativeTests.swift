@@ -228,7 +228,7 @@ final class LiveVoiceNativeTests: XCTestCase {
                 XCTAssertEqual(body["session_id"], "fast-bot")
                 XCTAssertEqual(body["context"], "")
                 return (201, Data(#"{"provider":"openai","sdp":"v=0\r\nanswer"}"#.utf8))
-            case "/v1/threads/fast-bot/events":
+            case "/v1/sessions/fast-bot/events":
                 if replayAfter == nil {
                     replayAfter = request.url?.query
                     replayStarted.fulfill()

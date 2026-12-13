@@ -27,7 +27,8 @@ nonisolated struct LiveVoiceEndpoints: Equatable, Sendable {
     }
 
     func eventsPath(sessionID: String, afterSeq: Int) -> String {
-        let base = RemoteSessionRepository.threadPath(sessionID, "events")
+        // Each server counts `after_seq` as the snapshot read from it does.
+        let base = RemoteSessionRepository.pathComponentPath(["v1", conversationRoot, sessionID, "events"])
         var query: [URLQueryItem] = []
         if isCloud {
             query.append(URLQueryItem(name: "format", value: "session"))

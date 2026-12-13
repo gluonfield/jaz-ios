@@ -55,7 +55,7 @@ final class BotChatImageTests: XCTestCase {
                     return (200, try JSONEncoder().encode(SessionFileRead(path: filePath, content: "# Opened document", size: 17)))
                 }
                 return (200, imageData)
-            case "/v1/threads/\(botID)/events":
+            case "/v1/sessions/\(botID)/events":
                 await withCheckedContinuation { waiting.append($0) }
                 return (200, Data("data: \(try eventJSON())\n\n".utf8))
             default:

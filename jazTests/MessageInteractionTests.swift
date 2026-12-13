@@ -151,7 +151,7 @@ final class MessageInteractionTests: XCTestCase {
                 let roomReactions = projected && !emitted ? "" : #","message_id":"\#(messageID)","reactions":[\#(snapshot)]"#
                 let room = #"{"seq":3,\#(projection)"session_id":"thread","type":"room_message","at":"\#(self.at)","room_message":{"speaker":"bot","name":"Bot","text":"Check the link"}\#(roomReactions)}"#
                 return self.json(self.history(bot: true, messages: isRoom ? [] : [message], events: isRoom ? [room] : []))
-            case ("GET", "/v1/threads/thread/events"):
+            case ("GET", cloud ? "/v1/threads/thread/events" : "/v1/sessions/thread/events"):
                 if emitted { return (200, "text/event-stream", ": connected\n\n") }
                 emitted = true
                 let sequence = cloud ? #""seq":21,"# : ""

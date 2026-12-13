@@ -350,7 +350,7 @@ final class LiveVoiceBargeInAndArbiterTests: XCTestCase {
                 {"session":{"id":"\(primeID)","title":"Prime","source_type":"bot","status":"idle"},
                  "messages":[],"events":[],"latest_event_seq":5080}
                 """.utf8))
-            case "/v1/threads/\(primeID)/events":
+            case "/v1/sessions/\(primeID)/events":
                 sseAttempt += 1
                 if sseAttempt == 1 {
                     while !replyReady {
@@ -463,7 +463,7 @@ final class LiveVoiceBargeInAndArbiterTests: XCTestCase {
                 return (201, Data(#"{"provider":"openai","voice":"cove","sdp":"v=0\r\nanswer"}"#.utf8))
             case "/v1/sessions/prime-barge/messages":
                 return (200, Data(#"{"session":{"id":"prime-barge","title":"Prime","source_type":"bot","status":"idle"},"messages":[],"events":[],"latest_event_seq":1}"#.utf8))
-            case "/v1/threads/prime-barge/events":
+            case "/v1/sessions/prime-barge/events":
                 for await _ in holdSSE {}
                 return (200, Data())
             case "/v1/sessions/prime-barge/voice/diagnostics":
