@@ -588,6 +588,48 @@ final class MessageInteractionTests: XCTestCase {
         }
     }
 
+    /// The copy returns as its row draws the message at rest. One still
+    /// sunk under the finger, or drawn any other way, gives way to the row
+    /// with a jump.
+    func testADismissedMessageSettlesIntoItsRowAtItsRowsSize() async throws {
+        func findings(_ count: Int) -> String {
+            (1...count).map { "Finding \($0) holds." }.joined(separator: " ")
+        }
+        let said = [
+            ("of a word", "Done."),
+            ("of a few lines", "The press line ran its second shift and the scrap rate held steady. The next audit is on Tuesday morning."),
+            ("that moves to make room for its menu", findings(48)),
+            ("taller than the screen", findings(180)),
+            ("of many paragraphs", (1...12).map { "Part \($0). " + findings(30) }.joined(separator: "\n\n")),
+            ("of one paragraph drawn in pieces", findings(400)),
+        ]
+        for (size, text) in said {
+            try await withChat(.group, botSaying: text) { window, lift, _ in
+                _ = try await lift()
+                // The message has finished rising.
+                try await Task.sleep(for: .milliseconds(600))
+                let frames = LiftedMessageFrames(in: window, drawing: text)
+                frames.start()
+                let dismissed = await window.activate("Dismiss")
+                XCTAssertTrue(dismissed)
+                let settled = await settlesBack(in: window)
+                frames.stop()
+                XCTAssertTrue(settled)
+                XCTAssertGreaterThan(frames.samples.count, 8, "A message \(size) is watched all the way back")
+                XCTAssertEqual(frames.missed, 0, "A message \(size) is drawn lifted in every frame")
+                XCTAssertLessThanOrEqual(
+                    frames.samples.map(\.resize).max() ?? .infinity, 0.5, "A message \(size) keeps its row's size on the way back"
+                )
+                XCTAssertLessThanOrEqual(
+                    frames.samples.last?.offset ?? .infinity, 0.5, "A message \(size) is in its row when its copy leaves"
+                )
+                XCTAssertLessThanOrEqual(
+                    frames.samples.map(\.overdraw).max() ?? .infinity, 0.5, "A message \(size) is not drawn over the chat's bars"
+                )
+            }
+        }
+    }
+
     /// Everything a lifted message can offer: the bar's reactions and the menu's actions.
     private static let offers = ["❤️", "👍", "👎", "😂", "‼️", "✅", "Reply", "Copy", "Select Text"]
 
@@ -714,10 +756,10 @@ final class MessageInteractionTests: XCTestCase {
         // A message is pressed once the thread has opened and a finger on it
         // lands on it.
         let ready = await layoutSettles(host.view) {
-            host.view.descendants(of: UITextView.self).contains { $0.text == text && $0.bounds.width > 0 && Self.receivesTouches($0, in: window) }
+            host.view.descendants(of: UITextView.self).contains { Self.draws(text, in: $0) && $0.bounds.width > 0 && Self.receivesTouches($0, in: window) }
         }
         XCTAssertTrue(ready)
-        let message = try XCTUnwrap(host.view.descendants(of: UITextView.self).first { $0.text == text })
+        let message = try XCTUnwrap(host.view.descendants(of: UITextView.self).first { Self.draws(text, in: $0) && Self.receivesTouches($0, in: window) })
         try await check(window, {
             let held = await SyntheticFinger.hold(Self.pressPoint(on: message, in: window), in: window)
             XCTAssertTrue(held)
@@ -725,6 +767,11 @@ final class MessageInteractionTests: XCTestCase {
             XCTAssertTrue(lifted, "Pressing and holding the message lifts it with its actions")
             return Set(Self.offers.filter(window.containsAccessibilityElement))
         }, requests)
+    }
+
+    /// A long message is drawn in pieces, each by a text view of its own.
+    private static func draws(_ text: String, in view: UITextView) -> Bool {
+        return !view.text.isEmpty && text.contains(view.text)
     }
 
     private static func receivesTouches(_ view: UIView, in window: UIWindow) -> Bool {

@@ -18,6 +18,9 @@ struct MessageLiftLayout {
     var bar: CGRect?
     var menu: CGRect?
 
+    /// The message is too tall for its room, which shows a part of it.
+    var cuts: Bool { message.height < whole.height }
+
     /// `home` is the message as its row drew it and `area` the screen's safe
     /// area, both in one coordinate space. A sent message keeps its bar and
     /// menu on its trailing edge.
@@ -55,6 +58,9 @@ struct MessageLiftOverlay: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var open = false
+    /// The copy starts as small as the finger pressed its row, and settles
+    /// back at the size of the row at rest.
+    @State private var pressed = true
     @State private var picks = 0
     @ScaledMetric(relativeTo: .body) private var rowHeight: CGFloat = 44
     @ScaledMetric(relativeTo: .body) private var menuWidth: CGFloat = 250
@@ -69,7 +75,12 @@ struct MessageLiftOverlay: View {
             let rest = layout(around: card(around: lift.origin, in: proxy), in: proxy)
             // It travels from its row and back; Reduce Motion keeps it where it rests.
             let home = card(around: lift.home, in: proxy)
-            let (message, whole) = open || MessageMotion.reduced ? (rest.message, rest.whole) : (home, home)
+            let lifted = open || MessageMotion.reduced
+            let whole = lifted ? rest.whole : home
+            // A message cut to its room rises out of its whole row, and
+            // returns inside the room: over the chat's bars it would be
+            // drawn where its row is not.
+            let message = lifted || (rest.cuts && !pressed) ? rest.message : home
             ZStack(alignment: .topLeading) {
                 scrim
                 if let bar = rest.bar {
@@ -87,13 +98,17 @@ struct MessageLiftOverlay: View {
             }
             // A row that moves while its message settles back is followed there.
             .animation(MessageMotion.settle, value: lift.home)
+            .onAppear {
+                // The row of a message cut to its room goes on showing the rest of it.
+                lift.covering = !rest.cuts
+                withAnimation(MessageMotion.lift) {
+                    open = true
+                    pressed = false
+                }
+            }
         }
         .sensoryFeedback(.impact(weight: .light), trigger: picks)
         .accessibilityAction(.escape) { close() }
-        .onAppear {
-            lift.covering = true
-            withAnimation(MessageMotion.lift) { open = true }
-        }
     }
 
     /// A frame the message's row reported on screen, as the card around the
@@ -150,7 +165,7 @@ struct MessageLiftOverlay: View {
             }
             .clipShape(lift.look.shape)
             .shadow(color: .black.opacity(open ? 0.2 : 0), radius: 22, y: 10)
-            .scaleEffect(open ? 1 : MessageMotion.pressedScale)
+            .scaleEffect(pressed ? MessageMotion.pressedScale : 1)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
     }
