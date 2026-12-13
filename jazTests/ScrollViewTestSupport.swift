@@ -7,11 +7,11 @@ import XCTest
 
 /// A view shown in its own window on the test host's scene.
 @MainActor
-func showInWindow<Root: View>(_ root: Root, size: CGSize) throws -> (window: UIWindow, host: UIHostingController<Root>) {
+func showInWindow<Root: View>(_ root: Root, size: CGSize? = nil) throws -> (window: UIWindow, host: UIHostingController<Root>) {
     let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
     let host = UIHostingController(rootView: root)
     let window = UIWindow(windowScene: scene)
-    window.frame = CGRect(origin: .zero, size: size)
+    window.frame = CGRect(origin: .zero, size: size ?? scene.screen.bounds.size)
     window.rootViewController = host
     window.isHidden = false
     return (window, host)

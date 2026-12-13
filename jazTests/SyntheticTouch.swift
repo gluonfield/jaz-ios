@@ -31,6 +31,16 @@ struct SyntheticFinger {
         send(.moved, at: point, through: event)
     }
 
+    /// Drag from the current position over successive frames, keeping the finger down.
+    func drag(by translation: CGVector, steps: Int) async throws {
+        let start = touch.location(in: window)
+        for step in 1...steps {
+            let fraction = CGFloat(step) / CGFloat(steps)
+            move(to: CGPoint(x: start.x + translation.dx * fraction, y: start.y + translation.dy * fraction))
+            try await Task.sleep(for: .milliseconds(16))
+        }
+    }
+
     /// Lifts the finger where it is.
     func lift() {
         guard let event = TouchEvents.current else { return }

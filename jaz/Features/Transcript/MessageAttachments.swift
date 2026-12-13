@@ -71,12 +71,6 @@ struct UserMessageView: View, Equatable {
             lhs.delivery == rhs.delivery
     }
 
-    /// The text bubble is all there is, so it lifts as itself.
-    private var bubbleOnly: Bool {
-        if case .failed = delivery?.state { return false }
-        return attachments.isEmpty && projectedImages.isEmpty
-    }
-
     var body: some View {
         MessageRow(edge: .trailing, widthLimit: look.widthLimit(in:)) {
             VStack(alignment: .trailing, spacing: 6) {
@@ -119,8 +113,7 @@ struct UserMessageView: View, Equatable {
                 }
             }
             .messageInteractions(
-                MessageInteractionTarget(address: address, role: .user, text: text), quote: reply,
-                lift: bubbleOnly ? .bubble : .page
+                MessageInteractionTarget(address: address, role: .user, text: text), quote: reply
             )
             // The mark sits in the room beside the message, so its coming
             // and going moves nothing.

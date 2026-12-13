@@ -96,20 +96,17 @@ final class BotChatLiveWorkTests: XCTestCase {
         let bottom = scroll.contentOffset.y
         let start = try messagePoint(in: window, transcript: scroll)
         let finger = try XCTUnwrap(SyntheticFinger(downAt: start, in: window))
-        let steps = 20
-        let step: CGFloat = 16
-        for index in 1...steps {
-            finger.move(to: CGPoint(x: start.x, y: start.y + CGFloat(index) * step))
-            if index.isMultiple(of: 4) {
-                server.report()
-            }
-            try await Task.sleep(for: .milliseconds(16))
+        let distance: CGFloat = 320
+        let reports = 5
+        for _ in 0..<reports {
+            try await finger.drag(by: CGVector(dx: 0, dy: distance / CGFloat(reports)), steps: 4)
+            server.report()
         }
         let dragged = bottom - scroll.contentOffset.y
         // The finger rests before it lifts, so the chat stops where it was put.
         try await Task.sleep(for: .milliseconds(250))
         finger.lift()
-        XCTAssertGreaterThanOrEqual(dragged, CGFloat(steps) * step - 40, "The chat follows the finger: \(scroll.geometryDescription)")
+        XCTAssertGreaterThanOrEqual(dragged, distance - 40, "The chat follows the finger: \(scroll.geometryDescription)")
 
         for _ in 0..<12 {
             server.report()
@@ -119,7 +116,7 @@ final class BotChatLiveWorkTests: XCTestCase {
         let rests = await settles { !scroll.isDragging && !scroll.isDecelerating }
         XCTAssertTrue(rests)
         let rested = scroll.contentOffset.y
-        XCTAssertGreaterThanOrEqual(bottom - rested, CGFloat(steps) * step - 40, "Reports leave the chat where the reader put it")
+        XCTAssertGreaterThanOrEqual(bottom - rested, distance - 40, "Reports leave the chat where the reader put it")
         XCTAssertNil(window.rootViewController?.presentedViewController, "A scroll lifts no message")
 
         let point = try messagePoint(in: window, transcript: scroll)
@@ -164,7 +161,7 @@ final class BotChatLiveWorkTests: XCTestCase {
         .environment(SkillCatalogStore(connection: connection))
         // The chat reads its bot's side chats while the app is in front.
         .environment(\.scenePhase, .active)
-        let (window, host) = try showInWindow(root, size: UIScreen.main.bounds.size)
+        let (window, host) = try showInWindow(root)
         self.window = window
         XCTAssertTrue(AccessibilityAutomation.turnOn())
         let opened = await layoutSettles(host.view, within: .seconds(6)) {
@@ -217,8 +214,7 @@ private struct DesktopEvents {
     private static let serverWideStart = 2_000_000
 
     /// The server-wide count for the stream that was opened, or the thread's own.
-    private var serverWide = false
-    private var sent = 0
+    private var lastSequence = 0
 
     /// The last event of the page the chat reads, counted within the thread.
     var pageEnd: Int { Self.posts + Self.children.count }
@@ -251,34 +247,31 @@ private struct DesktopEvents {
         let url = request.url
         let query = url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }?.queryItems
         let cursor = query?.first { $0.name == "after_seq" }?.value.flatMap(Int.init) ?? 0
-        serverWide = url?.path.hasPrefix("/v1/threads/") == true
-        sent = 0
-        guard serverWide else {
+        guard url?.path.hasPrefix("/v1/threads/") == true else {
             // The page's own events are all at or before a cursor read from it.
             XCTAssertEqual(cursor, pageEnd)
+            lastSequence = pageEnd
             return
         }
         let record = Self.record
         for event in record.enumerated() where Self.serverWideStart + event.offset + 1 > cursor {
             EventStreamURLProtocol.send(event.element(Self.serverWideStart + event.offset + 1))
         }
-        sent = record.count
+        lastSequence = Self.serverWideStart + record.count
         // Stored messages were among them, so the reader is told to read the thread again.
         EventStreamURLProtocol.send(#"{"seq":0,"session_id":"\#(liveWorkBotID)","type":"assistant","at":"0001-01-01T00:00:00Z"}"#)
     }
 
     mutating func postUpdate() {
-        sent += 1
-        let seq = serverWide ? Self.serverWideStart + sent : pageEnd + sent
-        EventStreamURLProtocol.send(Self.post(Self.posts + 1, seq: seq))
+        lastSequence += 1
+        EventStreamURLProtocol.send(Self.post(Self.posts + 1, seq: lastSequence))
     }
 
     /// Each running side chat reports that it is still at work.
     mutating func report() {
         for child in Self.children {
-            sent += 1
-            let seq = serverWide ? Self.serverWideStart + sent : pageEnd + sent
-            EventStreamURLProtocol.send(Self.report(child, state: "running", seq: seq, at: .now))
+            lastSequence += 1
+            EventStreamURLProtocol.send(Self.report(child, state: "running", seq: lastSequence, at: .now))
         }
     }
 

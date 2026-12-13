@@ -54,36 +54,6 @@ struct MessageInteractionContext {
     var botActions: BotMessageActions?
 }
 
-/// One thing a message's words offer.
-private struct MessageAction: Identifiable {
-    var title: String
-    var symbol: String
-    var perform: () -> Void
-
-    var id: String { title }
-
-    /// A reply where the chat takes one, then copying and selecting.
-    static func list(
-        for target: MessageInteractionTarget, in context: MessageInteractionContext, toasts: ToastStore?
-    ) -> [MessageAction] {
-        guard !target.text.isEmpty else { return [] }
-        var actions: [MessageAction] = []
-        if let reply = context.botActions?.reply(for: target) {
-            actions.append(MessageAction(title: "Reply", symbol: "arrowshape.turn.up.left") {
-                context.state.beginReply(reply)
-            })
-        }
-        actions.append(MessageAction(title: "Copy", symbol: "doc.on.doc") {
-            UIPasteboard.general.string = target.text
-            toasts?.show("Copied message", style: .success)
-        })
-        actions.append(MessageAction(title: "Select Text", symbol: "selection.pin.in.out") {
-            context.state.selection = .init(text: target.text)
-        })
-        return actions
-    }
-}
-
 struct BotMessageActions {
     var threadID: String
     var canReply: Bool
@@ -92,10 +62,6 @@ struct BotMessageActions {
     /// Gives or takes back an emoji on the message with this ID, whose
     /// reactions were last seen as the list given.
     var setReaction: (String, String, MessageReactionAction, [MessageReaction]) -> Void
-
-    func reply(for target: MessageInteractionTarget) -> MessageReply? {
-        canReply ? target.reply : nil
-    }
 
     func canReact(to target: MessageInteractionTarget) -> Bool {
         canReact && target.address.reactionID != nil
@@ -176,9 +142,9 @@ struct MessageInteractionHost: ViewModifier {
 
 extension View {
     func messageInteractions(
-        _ target: MessageInteractionTarget, quote: MessageReply? = nil, lift: MessageLift = .page
+        _ target: MessageInteractionTarget, quote: MessageReply? = nil
     ) -> some View {
-        MessageInteractionRow(target: target, quote: quote, lift: lift, content: self)
+        MessageInteractionRow(target: target, quote: quote, content: self)
     }
 }
 
@@ -186,7 +152,6 @@ extension View {
 private struct MessageInteractionRow<Content: View>: View {
     var target: MessageInteractionTarget
     var quote: MessageReply?
-    var lift: MessageLift
     var content: Content
 
     @Environment(\.messageInteractions) private var context
@@ -227,24 +192,37 @@ private struct MessageInteractionRow<Content: View>: View {
 
     @ViewBuilder
     private func actionable(context: MessageInteractionContext) -> some View {
-        let actions = MessageAction.list(for: target, in: context, toasts: toasts)
-        let canReact = context.botActions?.canReact(to: target) == true
-        if actions.isEmpty && !canReact {
+        let reactionActions = context.botActions.flatMap { $0.canReact(to: target) ? $0 : nil }
+        if target.text.isEmpty && reactionActions == nil {
             content
         } else {
-            MessageMenu(lift: lift, content: content) {
-                if let botActions = context.botActions, canReact {
-                    MessageReactionPalette(target: target, botActions: botActions)
+            let actions = textActions(in: context)
+            MessageMenu(content: content) {
+                if let reactionActions {
+                    MessageReactionPalette(target: target, botActions: reactionActions)
                 }
-                ForEach(actions) { action in
-                    Button(action.title, systemImage: action.symbol, action: action.perform)
-                }
+                actions
             }
             .environment(\.inlineMessageSelection, false)
-            .accessibilityActions {
-                ForEach(actions) { action in
-                    Button(action.title, action: action.perform)
+            .accessibilityActions { actions }
+        }
+    }
+
+    /// The same buttons serve the context menu and VoiceOver.
+    @ViewBuilder
+    private func textActions(in context: MessageInteractionContext) -> some View {
+        if !target.text.isEmpty {
+            if context.botActions?.canReply == true, let reply = target.reply {
+                Button("Reply", systemImage: "arrowshape.turn.up.left") {
+                    context.state.beginReply(reply)
                 }
+            }
+            Button("Copy", systemImage: "doc.on.doc") {
+                UIPasteboard.general.string = target.text
+                toasts?.show("Copied message", style: .success)
+            }
+            Button("Select Text", systemImage: "selection.pin.in.out") {
+                context.state.selection = .init(text: target.text)
             }
         }
     }

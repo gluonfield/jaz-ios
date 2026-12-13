@@ -1,15 +1,9 @@
 import SwiftUI
 import UIKit
 
-enum MessageLift {
-    case bubble
-    case page
-}
-
-/// iOS animates from the bounds of the menu source. Bound long posts to
-/// the reading position, with room for a pan to cancel the highlight.
+/// Give the native menu a bounded source for the return animation without
+/// changing the space the message takes up in the transcript.
 struct MessageMenu<Content: View, Menu: View>: View {
-    let lift: MessageLift
     let content: Content
     @ViewBuilder var menu: () -> Menu
 
@@ -17,23 +11,27 @@ struct MessageMenu<Content: View, Menu: View>: View {
     @Environment(\.self) private var environment
 
     var body: some View {
-        content
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.top, -slice.outside.top)
-            .padding(.bottom, -slice.outside.bottom)
-            .contentShape(.interaction, Rectangle())
-            .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: lift == .bubble ? JazTheme.radiusBubble : 0))
+        message(removing: slice.outside)
+            // iOS uses this shape for the whole animation. It must describe
+            // the bounded source here, never the full height of a tall bubble.
+            .contentShape([.interaction, .contextMenuPreview], Rectangle())
             .contextMenu(menuItems: menu) {
-                content
+                // iOS hosts the preview separately. Restore the same stores,
+                // typography and line wrapping the reader sees in the chat.
+                message(removing: slice.preview)
                     .environment(\.self, environment)
-                    .fixedSize(horizontal: false, vertical: true)
                     .frame(width: slice.width)
-                    .padding(.top, -slice.preview.top)
-                    .padding(.bottom, -slice.preview.bottom)
                     .clipped()
             }
             .padding(slice.outside)
             .onGeometryChange(for: Slice.self, of: Slice.init) { slice = $0 }
+    }
+
+    private func message(removing insets: EdgeInsets) -> some View {
+        content
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.top, -insets.top)
+            .padding(.bottom, -insets.bottom)
     }
 
     private nonisolated struct Slice: Equatable {
@@ -44,18 +42,29 @@ struct MessageMenu<Content: View, Menu: View>: View {
         init() {}
 
         init(_ geometry: GeometryProxy) {
-            width = geometry.size.width
-            guard let viewport = geometry.bounds(of: .scrollView(axis: .vertical)),
-                  viewport.height > 0, geometry.size.height > viewport.height * 2 / 3 else { return }
-            let bounds = CGRect(origin: .zero, size: geometry.size)
-            let visible = bounds.intersection(viewport)
+            let size = geometry.size
+            width = size.width
+            guard let viewport = geometry.bounds(of: .scrollView(axis: .vertical)), viewport.height > 0 else { return }
+            // Leave one third of the viewport for actions. Short rows only need their width.
+            let previewHeight = viewport.height * 2 / 3
+            guard size.height > previewHeight else { return }
+            let visible = CGRect(origin: .zero, size: size).intersection(viewport)
             guard !visible.isEmpty else { return }
-            let margin = viewport.height / 2
-            let trim = max(0, visible.height - viewport.height * 2 / 3) / 2
-            let top = visible.minY
-            let bottom = bounds.maxY - visible.maxY
-            outside = EdgeInsets(top: floor(max(0, top - margin)), leading: 0, bottom: floor(max(0, bottom - margin)), trailing: 0)
-            preview = EdgeInsets(top: floor(top + trim), leading: 0, bottom: floor(bottom + trim), trailing: 0)
+
+            // A pan can move the highlighted source before iOS cancels the hold.
+            // Keep a half-screen beyond each edge for that motion. Only the
+            // preview is clipped to the central part of the visible message.
+            outside = insets(around: visible.insetBy(dx: 0, dy: -viewport.height / 2), height: size.height)
+            let trim = max(0, visible.height - previewHeight) / 2
+            preview = insets(around: visible.insetBy(dx: 0, dy: trim), height: size.height)
+        }
+
+        // Whole points prevent fractional layout changes from feeding back into measurement.
+        private func insets(around region: CGRect, height: CGFloat) -> EdgeInsets {
+            EdgeInsets(
+                top: floor(max(0, region.minY)), leading: 0,
+                bottom: floor(max(0, height - region.maxY)), trailing: 0
+            )
         }
     }
 }
@@ -65,18 +74,20 @@ struct MessageReactionPalette: View {
     let target: MessageInteractionTarget
     let botActions: BotMessageActions
 
-    private static let quickReactions = ["❤️", "👍", "👎", "😂", "‼️", "✅"]
+    private static let quickReactions = ["❤️", "👍", "👎", "😂", "‼️", "✅"].map {
+        (emoji: $0, image: UIImage.emoji($0))
+    }
 
     var body: some View {
         let given = botActions.reactions(for: target).filter(\.reactedByMe).map(\.emoji)
         ControlGroup {
-            ForEach(Self.quickReactions, id: \.self) { emoji in
+            ForEach(Self.quickReactions, id: \.emoji) { emoji, image in
                 // A toggle, so the palette marks the emoji already given.
                 Toggle(isOn: Binding(get: { given.contains(emoji) }, set: { _ in botActions.toggle(target, emoji) })) {
                     Label {
                         Text(emoji)
                     } icon: {
-                        Image(uiImage: .emoji(emoji))
+                        Image(uiImage: image)
                     }
                 }
             }
