@@ -465,6 +465,7 @@ struct ACPToolCall: Codable, Identifiable, Hashable, Sendable {
     var status: String?
     var kind: String?
     var toolName: String?
+    var mcp: MCPInvocation?
     var content: [ACPToolContent]?
     var locations: [ACPToolLocation]?
     var rawInput: JSONValue?
@@ -479,6 +480,7 @@ struct ACPToolCall: Codable, Identifiable, Hashable, Sendable {
         case status
         case kind
         case toolName = "tool_name"
+        case mcp
         case content
         case locations
         case rawInput = "raw_input"
@@ -494,6 +496,7 @@ struct ACPToolCall: Codable, Identifiable, Hashable, Sendable {
         status: String? = nil,
         kind: String? = nil,
         toolName: String? = nil,
+        mcp: MCPInvocation? = nil,
         content: [ACPToolContent]? = nil,
         locations: [ACPToolLocation]? = nil,
         rawInput: JSONValue? = nil,
@@ -507,6 +510,7 @@ struct ACPToolCall: Codable, Identifiable, Hashable, Sendable {
         self.status = status
         self.kind = kind
         self.toolName = toolName
+        self.mcp = mcp
         self.content = content
         self.locations = locations
         self.rawInput = rawInput

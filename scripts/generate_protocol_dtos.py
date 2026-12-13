@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 from urllib.request import Request, urlopen
 
-PIN = "e6bda565bd8adf72a6478384b54db38bf352e977"
+PIN = "2307b8837a00d6cab63438bee91f6b2ddfb0a95d"
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = (
     "assistant-phases", "bot-chat", "bot-group", "metadata-rename", "mode-b",
@@ -22,7 +22,7 @@ APP_TYPES = {
     "Reaction": "MessageReaction", "LoopCreatedEvent": "LoopCreatedEvent",
     "BotActivityEvent": "BotActivityEvent", "ACPPermission": "ACPPermission",
     "PlanEvent": "PlanEvent", "ACPEvent": "ACPEvent", "ProjectionOp": "String",
-    "AgentSession": "JSONValue", "AgentTask": "JSONValue", "MCPAppEvent": "JSONValue",
+    "AgentSession": "JSONValue", "AgentTask": "JSONValue", "MCPAppEvent": "MCPAppEvent",
     "ProviderSubagentEvent": "JSONValue", "SideChatEvent": "JSONValue",
 }
 SWARM_TYPES = ("SwarmOverview", "SwarmMember", "SwarmMessage", "SwarmPlan", "SwarmGoal", "SwarmGroup", "SwarmTask")

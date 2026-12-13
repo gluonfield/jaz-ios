@@ -86,6 +86,7 @@ struct BotChatEntry: Identifiable, Hashable, Sendable {
         case presented(PresentationEvent)
         /// An app the bot published, or holds for the person's approval.
         case app(AppDeliverable)
+        case mcpApp(MCPAppEvent)
     }
 
     var id: String
@@ -254,7 +255,7 @@ enum BotChatBuilder {
             items.append((ISODate.parse(message.createdAt), items.count, .message(message)))
         }
         var voiceIndexes: [String: Int] = [:]
-        for event in events {
+        for event in SessionEventLogic.placingMCPApps(events, messages: messages) {
             guard let voice = event.voice else {
                 items.append((ISODate.parse(event.at), items.count, .event(event)))
                 continue
@@ -349,6 +350,8 @@ enum BotChatBuilder {
                     if let shown {
                         entries.append(BotChatEntry(id: key, date: date, content: .activity(shown)))
                     }
+                } else if let app = event.presentedMCPApp {
+                    entries.append(BotChatEntry(id: key, date: date, content: .mcpApp(app)))
                 } else if event.type == "artifact" {
                     if let presentation = event.presentation, presentation.presented == true, presentation.surface != nil {
                         entries.append(BotChatEntry(id: key, date: date, content: .presented(presentation)))

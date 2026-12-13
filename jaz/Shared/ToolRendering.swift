@@ -60,6 +60,7 @@ enum ToolRendering {
         case search
         case image
         case command
+        case mcp
         case tool
     }
 
@@ -307,6 +308,7 @@ enum ToolRendering {
     }
 
     static func category(for call: ACPToolCall) -> Category {
+        if call.pluginCall != nil { return .mcp }
         if agentToolLabel(call) != nil {
             return .agent
         }
@@ -337,12 +339,14 @@ enum ToolRendering {
         ["pending", "in_progress", "in-progress", "running"].contains(normalized(status))
     }
 
-    /// Desktop's run summary: the phrase grows with the run ("Ran a command",
-    /// then "Ran commands, worked with an agent") instead of changing shape.
-    /// A lone call of no known category names the action itself.
     static func toolRunLabel(_ calls: [ACPToolCall]) -> String {
         if !showsRunSummary(calls), let call = calls.first {
             return presentation(for: call).label
+        }
+        if let plugin = calls.first?.pluginCall {
+            let failures = calls.filter { isFailed($0) }.count
+            let label = "\(plugin.pluginName ?? plugin.displayTitle) · \(calls.count) calls"
+            return failures > 0 ? "\(label), \(failures) failed" : label
         }
         var counts: [Category: Int] = [:]
         var order: [Category] = []
@@ -368,7 +372,7 @@ enum ToolRendering {
             case .search: return "searched \(singular ? "once" : "files")"
             case .image: return "viewed \(singular ? "an image" : "images")"
             case .command: return "ran \(singular ? "a command" : "commands")"
-            case .tool: return "used \(singular ? "a tool" : "\(counts[category] ?? 0) tools")"
+            case .mcp, .tool: return "used \(singular ? "a tool" : "\(counts[category] ?? 0) tools")"
             }
         }.joined(separator: ", ")
         let sentence = label.prefix(1).uppercased() + String(label.dropFirst())
@@ -405,17 +409,14 @@ enum ToolRendering {
     }
 
     static func findPassages(calls: [ACPToolCall]) -> [String] {
-        let summary = showsRunSummary(calls) ? [toolRunLabel(calls)] : []
-        return summary + calls.flatMap { findPassages(call: $0) }
+        ACPToolCall.groupedByPlugin(calls).flatMap { group in
+            let summary = showsRunSummary(group) ? [toolRunLabel(group)] : []
+            return summary + group.flatMap { findPassages(call: $0) }
+        }
     }
 
-    /// Whether a run is drawn as a summary line over its calls. Only a lone call
-    /// of no known category is drawn directly, under its own action.
     static func showsRunSummary(_ calls: [ACPToolCall]) -> Bool {
-        guard calls.count == 1, let call = calls.first else {
-            return true
-        }
-        return category(for: call) != .tool
+        calls.count > 1
     }
 
     static func searchableText(call: ACPToolCall) -> String {
@@ -620,6 +621,7 @@ enum ToolRendering {
         command: String,
         description: String
     ) -> String {
+        if let plugin = call.pluginCall { return plugin.displayTitle }
         if let label = agentToolLabel(call) { return label }
         if category == .webSearch { return searchQuery(call).nilIfEmpty ?? "Web search" }
         if category == .webFetch {

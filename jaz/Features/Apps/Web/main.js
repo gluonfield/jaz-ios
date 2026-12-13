@@ -23,47 +23,79 @@ function close() {
   current = undefined
 }
 
-async function open({ title, tool, html, hostContext }) {
+async function open({ title, tool, url, replay, hostContext }) {
   close()
-  const input = {}
+  const input = replay?.arguments ?? {}
   const frame = document.createElement('iframe')
   frame.title = title
-  frame.setAttribute('sandbox', 'allow-scripts allow-forms allow-popups')
+  frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms allow-popups')
   frame.setAttribute('allow', 'clipboard-write')
   document.body.append(frame)
   const target = frame.contentWindow
-  // The entrypoint opens by calling its tool with {}; the app gets that input
-  // and result once it initializes.
-  const result = callTool({ name: tool, arguments: input }).catch((error) => ({
+  // A history replay must never execute the original tool again.
+  const result = replay ? Promise.resolve(replay.result) : callTool({ name: tool, arguments: input }).catch((error) => ({
     content: [{ type: 'text', text: error.message }],
     isError: true,
   }))
-  const bridge = new AppBridge(null, { name: 'Jaz', version: '1' }, { openLinks: {}, serverTools: {}, logging: {} }, { hostContext })
+  const capabilities = { openLinks: {}, serverTools: {}, logging: {} }
+  if (replay) capabilities.message = { text: {} }
+  const bridge = new AppBridge(null, { name: 'Jaz', version: '1' }, capabilities, { hostContext })
+  bridge.onrequestdisplaymode = async () => ({ mode: hostContext.displayMode })
+  if (replay) {
+    bridge.onmessage = async ({ content }) => {
+      const text = content.filter((item) => item.type === 'text').map((item) => item.text).join('\n\n').trim()
+      if (!text || document.activeElement !== frame || !navigator.userActivation?.isActive) return { isError: true }
+      await native.postMessage({ type: 'message', text })
+      return {}
+    }
+  }
   bridge.oncalltool = (params) => callTool(params)
   bridge.onopenlink = async ({ url }) => {
     native.postMessage({ type: 'openLink', url })
     return {}
   }
-  bridge.oninitialized = () => {
+  let explicitSize = false
+  const resize = (height, explicit) => {
+    if (!replay || !Number.isFinite(height) || height <= 0 || (explicitSize && !explicit)) return
+    explicitSize = explicit
+    native.postMessage({ type: 'size', height })
+  }
+  bridge.onsizechange = ({ height }) => resize(height, true)
+  bridge.oninitialized = async () => {
     const modes = bridge.getAppCapabilities()?.availableDisplayModes
-    if (modes && !modes.includes('fullscreen')) {
+    if (modes && !modes.includes(hostContext.displayMode)) {
       native.postMessage({ type: 'unsupported' })
       return
     }
-    void bridge.sendToolInput({ arguments: input })
-    void result.then((value) => bridge.sendToolResult(value))
+    try {
+      await bridge.sendToolInput({ arguments: input })
+      const value = await result
+      if (current?.bridge !== bridge) return
+      if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Missing result')
+      await bridge.sendToolResult({ content: [], ...value })
+    } catch {
+      if (current?.bridge === bridge) native.postMessage({ type: 'failed' })
+      return
+    }
     // The app themes itself as it initializes; two frames let that paint land.
     requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (current?.bridge !== bridge) return
       frame.classList.add('ready')
       native.postMessage({ type: 'ready' })
     }))
   }
-  current = { frame, bridge, hostContext }
+  current = { frame, bridge, hostContext, resize }
   // Listen before the document loads so the app's first ui/initialize lands.
   await bridge.connect(new PostMessageTransport(target, target))
   if (current?.bridge !== bridge) return
-  frame.srcdoc = html
+  frame.src = url
 }
+
+window.addEventListener('message', ({ source, data }) => {
+  if (!current || source !== current.frame.contentWindow || data?.jsonrpc !== '2.0') return
+  if (data.method === 'jaz/intrinsic-height') current.resize(data.params?.height, false)
+  if (data.method === 'jaz/widget-error') native.postMessage({ type: 'failed' })
+})
 
 function setHostContext(hostContext) {
   if (!current) return

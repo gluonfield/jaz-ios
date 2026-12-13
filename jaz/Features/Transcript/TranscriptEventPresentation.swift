@@ -6,6 +6,7 @@ enum TranscriptEventPresentation {
     case permission(ACPPermission)
     case plan(PlanSurface)
     case presented(PresentationEvent.Surface)
+    case mcpApp(MCPAppEvent)
     case thought(String)
     case commentary(String)
     case images([ProjectedImage])
@@ -24,6 +25,8 @@ enum TranscriptEventPresentation {
             self = .plan(plan)
         } else if event.type == "artifact", let surface = event.presentation?.surface {
             self = .presented(surface)
+        } else if let app = event.presentedMCPApp {
+            self = .mcpApp(app)
         } else if event.type == "acp_thought", let thought = event.acp?.thought {
             self = .thought(thought)
         } else if event.type == "acp_image", let images = event.acp?.images, !images.isEmpty {

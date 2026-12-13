@@ -110,7 +110,7 @@ private struct MCPAppStatus: View {
 
 /// Places the host's long-lived web view in a fresh container each time the
 /// app is shown, so leaving and returning keeps the running app.
-private struct MCPAppWebView: UIViewRepresentable {
+struct MCPAppWebView: UIViewRepresentable {
     let webView: WKWebView
 
     func makeUIView(context: Context) -> UIView {

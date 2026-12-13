@@ -71,6 +71,8 @@ struct TranscriptFindContent {
                 details += plan.entries.map(\.content)
             case let .presented(surface):
                 details += Self.surface(surface)
+            case let .mcpApp(app):
+                details += [app.entry.title, app.fallbackText].compactMap { $0 }
             case let .thought(thought):
                 reasoning = thought
             case let .assistant(text), let .text(text), let .commentary(text):

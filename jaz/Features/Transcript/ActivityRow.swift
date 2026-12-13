@@ -37,6 +37,7 @@ enum ActivityRowMetrics {
 /// runs and a chevron when there is something to open.
 struct ActivityRowLabel: View {
     var icon: LucideIcon?
+    var pluginIcon: String?
     var title: String
     var weight: Font.Weight = .regular
     var findHighlight: TextFindHighlight?
@@ -82,7 +83,7 @@ struct ActivityRowLabel: View {
     private var line: some View {
         HStack(spacing: ActivityRowMetrics.symbolSpacing) {
             if let icon {
-                LucideGlyph(icon: icon, size: symbolSize)
+                ActivityIcon(fallback: icon, pluginIcon: pluginIcon, size: symbolSize)
             }
             HStack(spacing: 6) {
                 if let sweptFrom {
@@ -128,5 +129,33 @@ struct ActivityRowLabel: View {
         .truncationMode(.tail)
         .multilineTextAlignment(.leading)
         .liveShimmer(active: shimmers)
+    }
+}
+
+struct ActivityIcon: View {
+    let fallback: LucideIcon
+    var pluginIcon: String?
+    let size: CGFloat
+
+    @State private var image: UIImage?
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(uiImage: image.withRenderingMode(.alwaysOriginal))
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: size, height: size)
+            } else {
+                LucideGlyph(icon: fallback, size: size)
+            }
+        }
+        .accessibilityHidden(true)
+        .task(id: pluginIcon) {
+            image = nil
+            guard let pluginIcon else { return }
+            let drawn = await MCPAppIconRenderer.shared.image(for: pluginIcon, side: 24)
+            if !Task.isCancelled { image = drawn }
+        }
     }
 }

@@ -12,13 +12,15 @@ struct ToolRunDisclosure: View {
     @Environment(\.arrivedToolIDs) private var arrivedToolIDs
 
     var body: some View {
-        ToolRunLine(
-            calls: calls,
-            active: active,
-            findHighlight: findHighlight,
-            arrived: arrivedToolIDs,
-            onOpenWebURL: onOpenWebURL
-        )
+        ForEach(ACPToolCall.groupedByPlugin(calls), id: \.first?.id) { group in
+            ToolRunLine(
+                calls: group,
+                active: active,
+                findHighlight: findHighlight,
+                arrived: arrivedToolIDs,
+                onOpenWebURL: onOpenWebURL
+            )
+        }
     }
 }
 
@@ -39,10 +41,7 @@ func toolFindHighlights(
     return highlights
 }
 
-/// A run of tool calls as desktop's activity log shows it: one line that
-/// grows in place ("Ran a command", then "Ran commands"), opening onto each
-/// call along a rail. A lone call of no known category is its own line,
-/// opening straight onto its details.
+/// A lone call opens its details directly. A run opens onto its calls.
 private struct ToolRunLine: View {
     var calls: [ACPToolCall]
     var active: Bool
@@ -107,6 +106,7 @@ private struct ToolRunLine: View {
             } label: {
                 ActivityRowLabel(
                     icon: ToolRendering.runIcon(calls),
+                    pluginIcon: calls.first?.pluginCall?.icon,
                     title: label,
                     findHighlight: findHighlight,
                     meta: meta,
@@ -127,13 +127,10 @@ private struct ToolRunLine: View {
                 .joined(separator: ", "))
             .accessibilityIdentifier("tool-run-\(calls.first?.id ?? "empty")")
             .onChange(of: label) { previous, current in
-                // A call joining the line mid-turn sweeps in just the phrase it
-                // adds, ending any entrance still under way.
-                guard current.hasPrefix("\(previous), "),
-                      let call = calls.last,
-                      arrived.contains(call.id)
-                else { return }
-                sweptFrom = previous
+                guard calls.count > 1, let call = calls.last, arrived.contains(call.id) else { return }
+                // The first summary replaces the lone action. Later phrases
+                // can share a prefix with the summary already on screen.
+                sweptFrom = current.hasPrefix("\(previous), ") ? previous : ""
             }
 
             if effectiveOpen {
@@ -225,7 +222,7 @@ private struct ToolCallRailRow: View {
                 }
             } label: {
                 HStack(spacing: 6) {
-                    LucideGlyph(icon: presentation.category.icon, size: symbolSize)
+                    ActivityIcon(fallback: presentation.category.icon, pluginIcon: call.pluginCall?.icon, size: symbolSize)
                         .foregroundStyle(JazTheme.ink3)
                         .frame(width: circleSize, height: circleSize)
                         .background(JazTheme.bg, in: Circle())
@@ -317,6 +314,7 @@ extension ToolRendering.Category {
         case .image: .image
         case .read: .fileText
         case .search, .webSearch: .search
+        case .mcp: .layoutDashboard
         case .tool: .circleEllipsis
         case .webFetch: .globe
         }
@@ -334,6 +332,7 @@ extension ToolRendering {
         if categories.contains(.search) { return .search }
         if categories.contains(.image) { return .image }
         if categories.contains(.agent) { return .bot }
+        if categories.contains(.mcp) { return .layoutDashboard }
         return .circleEllipsis
     }
 }

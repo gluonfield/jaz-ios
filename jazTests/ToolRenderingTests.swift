@@ -201,7 +201,7 @@ final class ToolRenderingTests: XCTestCase {
         for call in calls {
             XCTAssertEqual(ToolRendering.category(for: call), .agent)
             XCTAssertEqual(ToolRendering.presentation(for: call).label, "Created an agent")
-            XCTAssertEqual(ToolRendering.toolRunLabel([call]), "Worked with an agent")
+            XCTAssertEqual(ToolRendering.toolRunLabel([call]), "Created an agent")
         }
     }
 
@@ -250,7 +250,7 @@ final class ToolRenderingTests: XCTestCase {
             ACPToolCall(id: "wait", toolName: "codex.wait"),
             ACPToolCall(id: "read", status: "in_progress", toolName: "read")
         ]
-        XCTAssertTrue(ToolRendering.showsRunSummary([calls[1]]))
+        XCTAssertFalse(ToolRendering.showsRunSummary([calls[1]]))
         XCTAssertEqual(ToolRendering.toolRunLabel(calls), "Ran a command, worked with agents, read a file")
     }
 
@@ -296,7 +296,7 @@ final class ToolRenderingTests: XCTestCase {
         let call = try XCTUnwrap(coalesced.first?.acp?.toolCalls?.first)
         XCTAssertNil(call.toolName)
         XCTAssertEqual(ToolRendering.category(for: call), .command)
-        XCTAssertEqual(ToolRendering.toolRunLabel([call]), "Ran a command")
+        XCTAssertEqual(ToolRendering.toolRunLabel([call]), "Check working tree")
         XCTAssertEqual(ToolRendering.presentation(for: call).label, "Check working tree")
         XCTAssertEqual(ToolRendering.presentation(for: call).command, "git status --short")
         XCTAssertEqual(ToolRendering.presentation(for: call).output, .string("working tree clean"))
@@ -321,10 +321,10 @@ final class ToolRenderingTests: XCTestCase {
         let first = ACPToolCall(id: "first", title: "git status", kind: "execute")
         let second = ACPToolCall(id: "second", title: "git log", kind: "execute")
         let read = ACPToolCall(id: "read", title: "Read ChatView.swift", kind: "read")
-        XCTAssertEqual(ToolRendering.toolRunLabel([first]), "Ran a command")
+        XCTAssertEqual(ToolRendering.toolRunLabel([first]), "git status")
         XCTAssertEqual(ToolRendering.toolRunLabel([first, second]), "Ran commands")
         XCTAssertEqual(ToolRendering.toolRunLabel([first, second, read]), "Ran commands, read a file")
-        XCTAssertTrue(ToolRendering.showsRunSummary([first]))
+        XCTAssertFalse(ToolRendering.showsRunSummary([first]))
     }
 
     func testFindIndexReadsTheRunSummaryOnceThenEachCall() {

@@ -1,4 +1,5 @@
 import XCTest
+import SwiftUI
 @testable import jaz
 
 final class MCPAppsTests: XCTestCase {
@@ -6,7 +7,7 @@ final class MCPAppsTests: XCTestCase {
     @MainActor
     func testAnSVGIconIsDrawnAtItsSide() async throws {
         // A fresh icon each run, so the drawing is never read back from disk.
-        let svg = #"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><!-- \#(UUID().uuidString) --><rect width="24" height="24"/></svg>"#
+        let svg = #"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><!-- \#(UUID().uuidString) --><rect width="24" height="24" fill="red"/></svg>"#
         let icon = "data:image/svg+xml;base64,\(Data(svg.utf8).base64EncodedString())"
         let drawn = await MCPAppIconRenderer.shared.image(for: icon, side: 20)
         let image = try XCTUnwrap(drawn)
@@ -18,6 +19,19 @@ final class MCPAppsTests: XCTestCase {
         let centre = try XCTUnwrap(image.cgImage?.cropping(to: middle))
         context?.draw(centre, in: CGRect(x: 0, y: 0, width: 1, height: 1))
         XCTAssertEqual(pixel[3], 255, "The icon's filled square should cover its centre")
+
+        let iconView = ActivityIcon(fallback: .layoutDashboard, pluginIcon: icon, size: 24)
+            .foregroundStyle(.gray)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .ignoresSafeArea()
+        let shown = try showInWindow(iconView, size: CGSize(width: 240, height: 240))
+        defer { shown.window.isHidden = true }
+        let colorPreserved = await layoutSettles(shown.window) {
+            let red = try? shown.window.picture().redness(at: CGPoint(x: 120, y: 120))
+            return (red ?? 0) > 180
+        }
+        if !colorPreserved { add(XCTAttachment(image: shown.window.picture())) }
+        XCTAssertTrue(colorPreserved)
     }
 
     // The shape of a live GET /v1/mcp/apps response (icons shortened), plus a

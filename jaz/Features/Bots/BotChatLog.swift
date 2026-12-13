@@ -535,6 +535,8 @@ private struct BotChatEntryView: View {
                 )
                 .padding(.vertical, 4)
             }
+        case let .mcpApp(app):
+            InlineMCPAppView(app: app, sendPrompt: onArtifactPrompt)
         case let .app(deliverable):
             AppDeliverableCard(deliverable: deliverable)
                 .padding(.vertical, 4)

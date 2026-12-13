@@ -129,13 +129,14 @@ nonisolated enum TimelineBuilder {
         liveEvents: [SessionEvent] = [],
         sessionID: String
     ) -> TimelineBuild {
-        let events = preparedEvents(
+        let prepared = preparedEvents(
             rawEvents: rawEvents,
             ownSnapshot: ownSnapshot,
             childSnapshots: childSnapshots,
             liveEvents: liveEvents,
             sessionID: sessionID
         )
+        let events = SessionEventLogic.placingMCPApps(prepared, messages: messages)
         var permissionResolutions: [String: ACPPermission] = [:]
         var latestPermissionRequest: [String: Int] = [:]
         var latestPlanEvent: [String: Int] = [:]
@@ -194,6 +195,7 @@ nonisolated enum TimelineBuilder {
                latestPermissionRequest[id] != index {
                 return nil
             }
+            if event.type == "mcp_app" { return event.presentedMCPApp == nil ? nil : (event, index) }
             if event.type == "artifact" { return event.presentation?.surface == nil ? nil : (event, index) }
             if let acp = event.acp {
                 let hasPlan = SessionEventLogic.planSurface(from: event) != nil
@@ -372,12 +374,12 @@ nonisolated enum TimelineBuilder {
 
     static func isCollapsibleWork(_ item: TimelineItem, timeline: TimelineBuild) -> Bool {
         switch item {
-        case .tools:
-            return true
+        case let .tools(calls, _, _):
+            return calls.first?.pluginCall == nil
         case .message, .app, .compaction:
             return false
         case let .event(event, index):
-            if event.type == "artifact" { return false }
+            if event.type == "artifact" || event.acp?.toolCalls?.first?.pluginCall != nil { return false }
             switch event.acp?.assistantPhase {
             case .commentary: return true
             case .partialAnswer, .finalAnswer: return false
@@ -488,7 +490,13 @@ nonisolated enum TimelineBuilder {
             }
             out.append(.tools(calls, key: key, at: event.at))
         }
-        return out
+        return out.flatMap { item -> [TimelineItem] in
+            guard case let .tools(calls, _, at) = item, calls.contains(where: { $0.pluginCall != nil }) else { return [item] }
+            return ACPToolCall.groupedByPlugin(calls).compactMap { group in
+                guard let first = group.first else { return nil }
+                return .tools(group, key: "tools-\(first.id)", at: at)
+            }
+        }
     }
 
     /// A published app leaves the tool run that made it and follows it as its

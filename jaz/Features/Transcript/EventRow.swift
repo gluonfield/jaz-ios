@@ -90,6 +90,8 @@ struct EventRow: View {
                 onArtifactPrompt: onArtifactPrompt,
                 findHighlight: nil
             )
+        case let .mcpApp(app):
+            InlineMCPAppView(app: app, sendPrompt: onArtifactPrompt)
         case let .thought(thought):
             ThinkingDisclosure(
                 text: thought,

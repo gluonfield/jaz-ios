@@ -4,11 +4,11 @@ import XCTest
 final class ToolDisplayFindTests: XCTestCase {
     func testDocumentsIncludeOnlyRenderedGroupSummaries() throws {
         let message = try fixtureMessage()
-        let expected = ["Read files", "Read", "Read", "Read chart", "html", "<div>Read data</div>", "Read a file", "Read", "Read result"]
+        let expected = ["Read files", "Read", "Read", "Read chart", "html", "<div>Read data</div>", "Read", "Read result"]
         let saved = TranscriptFindContent(message: message)
 
         XCTAssertEqual(saved.details, expected)
-        XCTAssertEqual(saved.count(query: FindQuery("Read")), 10)
+        XCTAssertEqual(saved.count(query: FindQuery("Read")), 9)
     }
 
     func testRunAndArtifactOffsetsIncludeTheSummaryExactlyOnce() throws {
@@ -24,7 +24,7 @@ final class ToolDisplayFindTests: XCTestCase {
         XCTAssertEqual(groups.map { ToolRendering.searchableText(group: $0) }, [
             "Read files Read Read",
             "Read chart html <div>Read data</div>",
-            "Read a file Read Read result"
+            "Read Read result"
         ])
         XCTAssertEqual(highlights["run:first"]?.occurrenceOffset, 2)
         XCTAssertEqual(highlights["artifact:chart"]?.occurrenceOffset, 5)
@@ -33,7 +33,7 @@ final class ToolDisplayFindTests: XCTestCase {
             in: ToolRendering.searchableText(groups: groups),
             highlight: highlight
         ))
-        XCTAssertEqual(errorOffset.occurrenceOffset, 10)
+        XCTAssertEqual(errorOffset.occurrenceOffset, 9)
     }
 
     func testInvalidArtifactIndexesItsVisibleErrorInsteadOfHiddenArguments() {
@@ -45,7 +45,7 @@ final class ToolDisplayFindTests: XCTestCase {
         XCTAssertEqual(groups.map(\.id), ["artifact:invalid", "run:next"])
         XCTAssertEqual(
             ToolRendering.searchableText(groups: groups),
-            "Could not render artifact: invalid show_artifact input. Read a file Read"
+            "Could not render artifact: invalid show_artifact input. Read"
         )
     }
 
