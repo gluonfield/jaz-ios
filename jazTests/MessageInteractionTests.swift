@@ -468,8 +468,7 @@ final class MessageInteractionTests: XCTestCase {
         let aboveTheComposer = layout(y: 800, height: 80)
         XCTAssertEqual(aboveTheComposer.menu?.maxY, 828, "The menu clears the bottom of the safe area")
         XCTAssertEqual(aboveTheComposer.message, CGRect(x: 16, y: 594, width: 300, height: 80))
-        XCTAssertEqual(aboveTheComposer.hidden.above, 0, "A message that fits is shown whole")
-        XCTAssertEqual(aboveTheComposer.hidden.below, 0)
+        XCTAssertEqual(aboveTheComposer.whole, aboveTheComposer.message, "A message that fits is shown whole")
     }
 
     func testAMessageTooTallForItsRoomFillsItAndKeepsWhatWasOnScreen() {
@@ -488,18 +487,15 @@ final class MessageInteractionTests: XCTestCase {
         XCTAssertEqual(pastBothEdges.message, CGRect(x: 16, y: 138, width: 300, height: 536))
         XCTAssertEqual(pastBothEdges.bar?.minY, 74, "The bar keeps clear of the top of the safe area")
         XCTAssertEqual(pastBothEdges.menu?.maxY, 828, "The menu keeps clear of the bottom of the safe area")
-        XCTAssertEqual(pastBothEdges.hidden.above, 638, "What was on screen stays where it was")
-        XCTAssertEqual(pastBothEdges.hidden.below, 826)
+        XCTAssertEqual(pastBothEdges.whole.minY, -500, "What was on screen stays where it was")
 
         let fromItsOpening = layout(y: 400)
         XCTAssertEqual(fromItsOpening.message, pastBothEdges.message, "A tall message always fills the same room")
-        XCTAssertEqual(fromItsOpening.hidden.above, 0, "Its opening moves up to the top of the room")
-        XCTAssertEqual(fromItsOpening.hidden.below, 1_464)
+        XCTAssertEqual(fromItsOpening.whole.minY, 138, "Its opening moves up to the top of the room")
 
         let toItsEnd = layout(y: -1_700)
         XCTAssertEqual(toItsEnd.message, pastBothEdges.message)
-        XCTAssertEqual(toItsEnd.hidden.above, 1_464)
-        XCTAssertEqual(toItsEnd.hidden.below, 0, "Its end moves down to the bottom of the room")
+        XCTAssertEqual(toItsEnd.whole.maxY, 674, "Its end moves down to the bottom of the room")
     }
 
     func testSelectionSheetUsesOneNativeSelectableTextViewForTheWholeMessage() async throws {
@@ -615,7 +611,7 @@ final class MessageInteractionTests: XCTestCase {
         XCTAssertTrue(window.containsAccessibilityElement("Cancel reply"))
         let words = window.descendants(of: UITextView.self).filter { $0.text == "Check with @Planner" }
         XCTAssertFalse(words.isEmpty)
-        XCTAssertEqual(words.map(\.selectedRange.length), words.map { _ in 0 }, "Holding a message again selects none of its words")
+        XCTAssertTrue(words.allSatisfy { $0.selectedRange.length == 0 }, "Holding a message again selects none of its words")
     }
 
     /// The lifted message has returned to its row and its overlay has left.

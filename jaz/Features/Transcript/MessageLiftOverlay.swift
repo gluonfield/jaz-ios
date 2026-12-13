@@ -10,19 +10,13 @@ struct MessageLiftLayout {
     /// The room between the message and what floats beside it.
     static let gap: CGFloat = 10
 
+    /// The frame the message is drawn in.
     var message: CGRect
-    /// How much of a message too tall for its room runs on, unseen, above
-    /// and below the frame it is drawn in.
-    var hidden: (above: CGFloat, below: CGFloat)
+    /// Where the whole message lies. One too tall for its room runs on,
+    /// unseen, above and below the frame it is drawn in.
+    var whole: CGRect
     var bar: CGRect?
     var menu: CGRect?
-
-    /// The message where its row draws it, before it lifts and once it has
-    /// settled back.
-    init(unlifted home: CGRect) {
-        message = home
-        hidden = (0, 0)
-    }
 
     /// `home` is the message as its row drew it and `area` the screen's safe
     /// area, both in one coordinate space. A sent message keeps its bar and
@@ -44,7 +38,7 @@ struct MessageLiftLayout {
             return CGRect(x: fitted, y: y, width: width, height: size.height)
         }
         message = CGRect(x: home.minX, y: y, width: home.width, height: height)
-        hidden = (y - start, start + home.height - y - height)
+        whole = CGRect(x: home.minX, y: start, width: home.width, height: home.height)
         bar = barSize.map { beside($0, y: y - above) }
         menu = menuSize.map { beside($0, y: y + height + Self.gap) }
     }
@@ -74,19 +68,17 @@ struct MessageLiftOverlay: View {
             // The message rests where it was pressed, so nothing moves under a finger aiming at it.
             let rest = layout(around: card(around: lift.origin, in: proxy), in: proxy)
             // It travels from its row and back; Reduce Motion keeps it where it rests.
-            let shown = open || MessageMotion.reduced
-                ? rest
-                : MessageLiftLayout(unlifted: card(around: lift.home, in: proxy))
+            let home = card(around: lift.home, in: proxy)
+            let (message, whole) = open || MessageMotion.reduced ? (rest.message, rest.whole) : (home, home)
             ZStack(alignment: .topLeading) {
                 scrim
-                    .ignoresSafeArea()
                 if let bar = rest.bar {
                     reactionBar
                         .modifier(Floating(open: open, anchor: trailing ? .bottomTrailing : .bottomLeading))
                         .placed(in: bar)
                 }
-                copy(height: shown.message.height, hidden: shown.hidden)
-                    .placed(in: shown.message)
+                copy(of: whole, showing: message)
+                    .placed(in: message)
                 if let menu = rest.menu {
                     MessageActionMenu(actions: lift.actions, rowHeight: rowHeight) { close(choosing: $0) }
                         .modifier(Floating(open: open, anchor: trailing ? .topTrailing : .topLeading))
@@ -136,24 +128,24 @@ struct MessageLiftOverlay: View {
         }
     }
 
-    /// The message's copy on its card, drawn no taller than the room it
-    /// has. What runs on above and below that room fades out at its edge.
-    private func copy(height: CGFloat, hidden: (above: CGFloat, below: CGFloat)) -> some View {
+    /// The message's copy on its card, lying in `whole` and drawn only
+    /// inside `frame`. Where it runs on past the frame it fades out.
+    private func copy(of whole: CGRect, showing frame: CGRect) -> some View {
         let card = lift.look.card
         let fade: CGFloat = 44
         return lift.preview
             .frame(width: lift.origin.width, height: lift.origin.height, alignment: .top)
             .padding(card.inset)
             .background(card.fill)
-            .offset(y: -hidden.above)
-            .frame(height: height, alignment: .top)
+            .offset(y: whole.minY - frame.minY)
+            .frame(height: frame.height, alignment: .top)
             .mask {
                 VStack(spacing: 0) {
                     LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
-                        .frame(height: hidden.above > 0 ? fade : 0)
+                        .frame(height: whole.minY < frame.minY ? fade : 0)
                     Color.black
                     LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
-                        .frame(height: hidden.below > 0 ? fade : 0)
+                        .frame(height: whole.maxY > frame.maxY ? fade : 0)
                 }
             }
             .clipShape(lift.look.shape)
@@ -163,7 +155,8 @@ struct MessageLiftOverlay: View {
             .accessibilityHidden(true)
     }
 
-    /// The chat stays sharp behind the lifted message, only dimmer.
+    /// The chat stays sharp behind the lifted message, only dimmer, out to
+    /// the screen's edges.
     private var scrim: some View {
         Color.black
             .opacity(colorScheme == .dark ? 0.6 : 0.3)
@@ -175,6 +168,7 @@ struct MessageLiftOverlay: View {
             .accessibilityAddTraits(.isButton)
             .accessibilityAction { close() }
             .accessibilitySortPriority(-1)
+            .ignoresSafeArea()
     }
 
     /// Settles the message back into its row, then leaves.

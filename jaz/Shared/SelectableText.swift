@@ -179,7 +179,7 @@ struct SelectableText: UIViewRepresentable {
             menuConfigurationFor textItem: UITextItem,
             defaultMenu: UIMenu
         ) -> UITextItem.MenuConfiguration? {
-            guard (textView as? TranscriptTextView)?.inlineSelection != false else { return nil }
+            guard let view = textView as? TranscriptTextView, view.inlineSelection else { return nil }
             return UITextItem.MenuConfiguration(menu: defaultMenu)
         }
 
