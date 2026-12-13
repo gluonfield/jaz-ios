@@ -52,7 +52,11 @@ final class PlaceMapTests: XCTestCase {
         {"title":"  ","places":[
           {"name":"  ","latitude":1,"longitude":1},
           {"name":"No coordinates","address":"Somewhere"},
+          {"name":"Null pair","latitude":null,"longitude":null},
           {"name":"Half a pair","latitude":51.5},
+          {"name":"Placeholder","latitude":0,"longitude":0,"address":"1 Test Road, London"},
+          {"name":"Equator","latitude":0,"longitude":30,"address":"Equator Road"},
+          {"name":"Meridian","latitude":51.5,"longitude":0,"address":"Greenwich"},
           {"name":"Off the globe","latitude":91,"longitude":0},
           {"name":"Wrong way round","latitude":0,"longitude":-181},
           {"name":"Text for numbers","latitude":"51.5","longitude":"-0.1"},
@@ -65,6 +69,8 @@ final class PlaceMapTests: XCTestCase {
 
         XCTAssertEqual(map.title, "Map", "An untitled map is called Map")
         XCTAssertEqual(map.places, [
+            Place(name: "Equator", latitude: 0, longitude: 30, address: "Equator Road"),
+            Place(name: "Meridian", latitude: 51.5, longitude: 0, address: "Greenwich"),
             Place(name: "Kept", latitude: -33.8568, longitude: 151.2153, reviews: 13),
             Place(name: "Unrated", latitude: 0, longitude: 0),
             Place(name: "Rated", latitude: 0, longitude: 0, rating: 5, reviews: 12),
@@ -126,19 +132,13 @@ final class PlaceMapTests: XCTestCase {
 
     // MARK: Links
 
-    func testTheGoogleMapsListingLinkMatchesDesktop() throws {
-        let caravan = Place(name: "Caravan", latitude: 51.5357, longitude: -0.1253, address: "1 Granary Square, London")
-        XCTAssertEqual(caravan.googleMapsURL?.absoluteString, "https://www.google.com/maps/search/?api=1&query=Caravan%2C+1+Granary+Square%2C+London")
+    func testExternalMapsOpenTheDisplayedPinEvenWithAnAddress() {
+        let place = Place(name: "Caravan", latitude: 51.5357, longitude: -0.1253, address: "1 Granary Square, London")
+        XCTAssertEqual(place.googleMapsURL?.absoluteString, "https://www.google.com/maps/search/?api=1&query=51.5357%2C-0.1253")
+        let origin = Place(name: "Null Island", latitude: 0, longitude: 0)
+        XCTAssertEqual(origin.googleMapsURL?.absoluteString, "https://www.google.com/maps/search/?api=1&query=0%2C0")
 
-        let pinned = Place(name: "Trailhead", latitude: 51, longitude: -0.125)
-        XCTAssertEqual(pinned.googleMapsURL?.absoluteString, "https://www.google.com/maps/search/?api=1&query=51%2C-0.125", "Without an address the coordinates are the place")
-
-        let accented = Place(name: "Café & Bar", latitude: 0, longitude: 0, address: "Rue d'Été #2")
-        XCTAssertEqual(accented.googleMapsURL?.absoluteString, "https://www.google.com/maps/search/?api=1&query=Caf%C3%A9+%26+Bar%2C+Rue+d%27%C3%89t%C3%A9+%232")
-    }
-
-    func testAppleMapsOpensTheNamedPlaceAtItsCoordinates() {
-        let item = Place(name: "Caravan", latitude: 51.5357, longitude: -0.1253, address: "1 Granary Square, London").mapItem
+        let item = place.mapItem
         XCTAssertEqual(item.name, "Caravan")
         XCTAssertEqual(item.location.coordinate.latitude, 51.5357, accuracy: 1e-9)
         XCTAssertEqual(item.location.coordinate.longitude, -0.1253, accuracy: 1e-9)

@@ -25,27 +25,14 @@ nonisolated struct Place: Codable, Hashable, Sendable {
     var reviews: Int?
     var price: String?
 
-    /// The place's Google Maps listing, as desktop opens it. On iPhone the
-    /// universal link opens the Google Maps app when it is installed.
     var googleMapsURL: URL? {
-        guard let encoded = query.addingPercentEncoding(withAllowedCharacters: Self.formAllowed) else { return nil }
-        return URL(string: "https://www.google.com/maps/search/?api=1&query=\(encoded.replacingOccurrences(of: " ", with: "+"))")
-    }
-
-    /// Google resolves "name, address" to the business listing; without an
-    /// address the coordinates are the only unambiguous place.
-    private var query: String {
-        address.map { "\(name), \($0)" } ?? "\(Self.coordinate(latitude)),\(Self.coordinate(longitude))"
+        URL(string: "https://www.google.com/maps/search/?api=1&query=\(Self.coordinate(latitude))%2C\(Self.coordinate(longitude))")
     }
 
     /// A coordinate as JavaScript prints it, so the link matches desktop's.
     private static func coordinate(_ value: Double) -> String {
-        value == value.rounded() && abs(value) < 1e15 ? String(Int(value)) : String(value)
+        value == value.rounded() ? String(Int(value)) : String(value)
     }
-
-    /// `URLSearchParams` encoding: a space is `+` and only ASCII letters,
-    /// digits and `*-._` stay as they are.
-    private static let formAllowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789*-._ ")
 }
 
 // Reading lives in extensions so both types keep their memberwise
@@ -68,9 +55,11 @@ nonisolated extension Place {
     /// (0, 5] is left off, as is a marker that is not one digit, letter or emoji.
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        let address = container.text(.address)
         guard let name = container.text(.name),
               let latitude = container.finite(.latitude), abs(latitude) <= 90,
-              let longitude = container.finite(.longitude), abs(longitude) <= 180
+              let longitude = container.finite(.longitude), abs(longitude) <= 180,
+              address == nil || latitude != 0 || longitude != 0
         else {
             throw DecodingError.dataCorruptedError(forKey: .name, in: container, debugDescription: "A place needs a name and coordinates")
         }
@@ -78,7 +67,7 @@ nonisolated extension Place {
             name: name,
             latitude: latitude,
             longitude: longitude,
-            address: container.text(.address),
+            address: address,
             marker: container.text(.marker).flatMap { text in
                 text.count == 1 && text.allSatisfy { $0.isLetter || $0.isNumber || $0.isSymbol } ? text : nil
             },
