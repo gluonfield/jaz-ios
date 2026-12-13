@@ -15,6 +15,8 @@ final class ChatOpensAtBottomTests: XCTestCase {
     private var counts: [String: Int] = [:]
     private var delays: [String: Duration] = [:]
     private var served: [String: Int] = [:]
+    private var runningBot: String?
+    private var directTurn: SubmitTurn?
 
     override func setUp() async throws {
         let configuration = URLSessionConfiguration.ephemeral
@@ -32,7 +34,13 @@ final class ChatOpensAtBottomTests: XCTestCase {
             if path == "/v1/sessions" {
                 return (200, Data(#"{"sessions":[\#(threadSummary("thread-a")),\#(threadSummary("thread-b"))]}"#.utf8))
             }
+            if let runningBot, path == "/v1/threads/\(runningBot)/turns" {
+                XCTAssertEqual(request.httpMethod, "POST")
+                directTurn = try JSONDecoder().decode(SubmitTurn.self, from: request.bodyData())
+                return (503, Data(#"{"error":"Backend unavailable"}"#.utf8))
+            }
             if counts.keys.contains(where: { path == "/v1/threads/\($0)/queue" }) {
+                XCTAssertFalse(path.contains("/bot-"), "A bot opened from a thread link has no queue")
                 return (200, Data(ThreadWireFixture.queue().utf8))
             }
             for id in counts.keys where path == "/v1/sessions/\(id)/messages" {
@@ -42,7 +50,8 @@ final class ChatOpensAtBottomTests: XCTestCase {
                 served[id, default: 0] += 1
                 let count = counts[id] ?? 0
                 if id.hasPrefix("bot") {
-                    return (200, Data(try longBotHistory(id: id, count: count).utf8))
+                    let history = try longBotHistory(id: id, count: count, status: id == runningBot ? "running" : "idle")
+                    return (200, Data(history.utf8))
                 }
                 return (200, Data(try longThreadHistory(id: id, exchanges: count).utf8))
             }
@@ -68,6 +77,27 @@ final class ChatOpensAtBottomTests: XCTestCase {
         delays["bot-a"] = .milliseconds(350)
         try await showShell(home: .bots)
         try await open(.bot("bot-a"), named: "Long bot chat opened from Home")
+    }
+
+    func testThreadLinkToWorkingBotUsesDirectComposer() async throws {
+        defer { AccessibilityAutomation.restore() }
+        runningBot = "bot-a"
+        services.preferences.setDraft(ComposerDraft(text: "Keep going", tokens: [:]), for: "bot-a")
+        try await showShell(home: .chats)
+        let window = try XCTUnwrap(window)
+        await services.openURL(try XCTUnwrap(URL(string: "jaz://threads/bot-a")))
+        let running = await settles { self.services.sessions.details["bot-a"]?.session.status == "running" }
+        XCTAssertTrue(running)
+        let send = await window.accessibilityFrame(of: "Send message", within: .seconds(2))
+        XCTAssertFalse(window.containsAccessibilityElement("Queue message"))
+        let frame = try XCTUnwrap(send)
+        let tapped = await SyntheticFinger.tap(CGPoint(x: frame.midX, y: frame.midY), in: window)
+        XCTAssertTrue(tapped)
+        let refused = await settles {
+            self.services.streams.sends(for: "bot-a").first?.delivery == .failed("Backend unavailable")
+        }
+        XCTAssertTrue(refused)
+        XCTAssertEqual(directTurn?.text, "Keep going")
     }
 
     func testALongThreadOpensAtItsLatestMessage() async throws {
@@ -222,7 +252,7 @@ The die change on station four took longer than planned because the clamp sensor
 Closing line.
 """
 
-private func longBotHistory(id: String, count: Int) throws -> String {
+private func longBotHistory(id: String, count: Int, status: String) throws -> String {
     let formatter = ISO8601DateFormatter()
     let events: [[String: Any]] = (1...count).map { seq in
         let text = seq.isMultiple(of: 3) ? "Update \(seq).\n\n\(longAnswer)" : "Update \(seq). The press line ran its second shift."
@@ -234,7 +264,7 @@ private func longBotHistory(id: String, count: Int) throws -> String {
         ]
     }
     let payload: [String: Any] = [
-        "session": ["id": id, "slug": id, "title": id, "status": "idle", "runtime": "acp", "source_type": "bot", "created_at": "2026-10-18T08:00:00Z", "updated_at": "2026-10-18T10:00:00Z", "last_attention_at": "2026-10-18T10:00:00Z"],
+        "session": ["id": id, "slug": id, "title": id, "status": status, "runtime": "acp", "source_type": "bot", "created_at": "2026-10-18T08:00:00Z", "updated_at": "2026-10-18T10:00:00Z", "last_attention_at": "2026-10-18T10:00:00Z"],
         "messages": [], "events": events, "latest_event_seq": count,
         "history_revision": 7, "has_earlier": false, "before_event_seq": 0, "before_message_seq": 0,
     ]

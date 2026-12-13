@@ -77,8 +77,7 @@ struct AppShellView: View {
             await feedStore.pollUntilCancelled()
         }
         .task(id: navigation.selectedSessionID) {
-            let sessionID = navigation.selectedSessionID
-            guard let sessionID else { return }
+            guard let sessionID = navigation.selectedSessionID, !isBotChat(sessionID) else { return }
             _ = await feedStore.markSeen(sessionID: sessionID)
         }
     }
@@ -158,6 +157,10 @@ struct AppShellView: View {
         }
     }
 
+    private func isBotChat(_ id: String) -> Bool {
+        bots.bot(id) != nil || sessionStore.details[id]?.session.isBotChat == true
+    }
+
     @ViewBuilder
     private func detail(for route: NavigationStore.Route?) -> some View {
         switch route {
@@ -172,7 +175,7 @@ struct AppShellView: View {
                 .id(id)
         case let .newChat(projectPath):
             NewChatView(initialProjectPath: projectPath, sharedPhotos: services.sharedPhotos)
-        case let .session(id):
+        case let .session(id) where !isBotChat(id):
             ChatView(sessionID: id)
         case .appLibrary:
             AppLibraryView()
@@ -184,7 +187,7 @@ struct AppShellView: View {
             // A page's state belongs to its plugin.
             PluginPageView(name: name)
                 .id(name)
-        case let .bot(id):
+        case let .bot(id), let .session(id):
             // A chat's state belongs to its bot; another bot gets a fresh one.
             BotChatView(botID: id)
                 .id(id)
