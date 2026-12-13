@@ -239,6 +239,7 @@ struct ProjectDetailView: View {
             .frame(maxWidth: 780, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .center)
         }
+        .scrollDismissesKeyboard(.interactively)
         .shimmerRefreshable {
             async let detail: JazProject? = projectStore.loadProject(id: projectID)
             async let sessions: Void = sessionStore.refreshSessions()
@@ -282,13 +283,22 @@ struct ProjectDetailView: View {
                 .font(JazFont.ui(14))
                 .foregroundStyle(JazTheme.ink2)
                 .focused($editingDescription)
-                .submitLabel(.done)
-                .onSubmit {
-                    editingDescription = false
-                }
                 .onChange(of: editingDescription) { _, editing in
                     if !editing {
                         saveDescription(of: project)
+                    }
+                }
+                .onDisappear {
+                    saveDescription(of: project)
+                }
+                .toolbar {
+                    if editingDescription {
+                        ToolbarItemGroup(placement: .keyboard) {
+                            Spacer()
+                            Button("Done") {
+                                editingDescription = false
+                            }
+                        }
                     }
                 }
 
