@@ -18,6 +18,7 @@ final class SessionStore {
     private(set) var details: [String: ThreadDetail] = [:]
     private(set) var detailRevisions: [String: Int] = [:]
     private var initialTurns: [String: LiveTurn] = [:]
+    var outbox = SentMessageOutbox()
     /// Told when a thread's stored messages change, so a sent message can
     /// hand over to its stored copy.
     @ObservationIgnored var onTranscriptChange: ((String) -> Void)?
@@ -78,6 +79,7 @@ final class SessionStore {
         detailRevisions = [:]
         preparedTimelineCache.removeAll()
         initialTurns = [:]
+        outbox = SentMessageOutbox()
         threadLoads = ThreadLoadOrder()
         agentSettings = nil
         projects = []
@@ -471,17 +473,14 @@ final class SessionStore {
         await loadThread(id: sessionID)
     }
 
-    /// The first send remains available to identify its saved row. Show the
-    /// optimistic copy only while the agent is starting with an empty transcript.
     func initialTurn(for sessionID: String) -> LiveTurn? {
-        guard var turn = initialTurns[sessionID] else { return nil }
-        guard let detail = details[sessionID] else { return turn }
-        turn.isShown = detail.session.status.trimmed.lowercased() == "running" &&
-            !detail.messages.contains(where: { $0.role == "user" })
-        return turn
+        initialTurns[sessionID]
     }
 
     func setDetail(_ detail: ThreadDetail, for id: String, coalesced: Bool = false) {
+        if let initial = initialTurns[id], initial.isShown, detail.messages.contains(where: initial.isCopy) {
+            initialTurns[id]?.isShown = false
+        }
         let messagesChanged = onTranscriptChange != nil && details[id]?.messages != detail.messages
         details[id] = detail
         detailRevisions[id, default: 0] += 1

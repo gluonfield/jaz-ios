@@ -317,8 +317,8 @@ final class CanonicalCloudThreadsTests: XCTestCase {
         await sessions.loadThread(id: "thread")
         let refreshed = await sessions.refreshSession(id: "thread")
         XCTAssertTrue(refreshed)
-        let first = streams.sendMessage(sessionID: "thread", text: "Again", planRequested: false, route: .bot)
-        let second = streams.sendMessage(sessionID: "thread", text: "Again", planRequested: false, route: .bot)
+        let first = streams.sendMessage(sessionID: "thread", text: "Again", planRequested: false)
+        let second = streams.sendMessage(sessionID: "thread", text: "Again", planRequested: false)
         let pending = streams.sends(for: "thread").map(\.sendID)
         _ = await first.value
         _ = await second.value

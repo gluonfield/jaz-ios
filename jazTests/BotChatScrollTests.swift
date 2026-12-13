@@ -202,7 +202,7 @@ final class BotChatScrollTests: XCTestCase {
 
     private func send(_ text: String) -> Task<String?, Never> {
         guard isGroup else {
-            return streams.sendMessage(sessionID: botChatID, text: text, planRequested: false, route: .bot)
+            return streams.sendMessage(sessionID: botChatID, text: text, planRequested: false)
         }
         return Task {
             await bots.postToGroup(botChatID, text: text, attachments: [])

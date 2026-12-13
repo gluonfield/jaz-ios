@@ -2,7 +2,28 @@ import Foundation
 
 extension SessionStore {
     func queuedMessages(for sessionID: String) -> [QueuedMessage] {
-        QueuedMessage.normalized(queueSession(sessionID)?.queuedMessages)
+        visibleQueue(for: sessionID).queued
+    }
+
+    /// Queue and history snapshots arrive independently. An optimistic or
+    /// recorded user message takes precedence over its older queue state.
+    func visibleQueue(for sessionID: String) -> (queued: [QueuedMessage], pending: [QueuedMessage]) {
+        guard let session = queueSession(sessionID), !session.isBotChat else { return ([], []) }
+        var queued = QueuedMessage.normalized(session.queuedMessages)
+        var pending = QueuedMessage.normalized(session.pendingSteers)
+        guard !queued.isEmpty || !pending.isEmpty else { return ([], []) }
+
+        var represented = outbox.transcriptRequestIDs(in: sessionID)
+        if let initial = initialTurn(for: sessionID) {
+            represented.insert(initial.sendID.uuidString)
+        }
+        for message in details[sessionID]?.messages ?? [] where message.role == "user" {
+            if let id = message.clientMessageID { represented.insert(id) }
+        }
+        pending.removeAll { $0.clientRequestID.map(represented.contains) == true }
+        represented.formUnion(pending.compactMap(\.clientRequestID))
+        queued.removeAll { $0.clientRequestID.map(represented.contains) == true }
+        return (queued, pending)
     }
 
     /// Returns whether this prompt is still waiting. A queued receipt
@@ -12,20 +33,20 @@ extension SessionStore {
         sessionID: String,
         request: SubmitTurn,
         repository: any SessionRepository,
-        isBotChat: Bool = false,
         onAccepted: () -> Void = {}
     ) async throws -> Bool {
         let generation = queueGeneration
         guard queueIsCurrent(generation, repository: repository) else { throw CancellationError() }
         guard connection.canWriteWorkspace else { throw ConnectionStore.viewerReadOnlyError }
+        let explicitQueue = request.mode == TurnRoute.queue.rawValue
         let receipt: TurnSubmission
         do {
             receipt = try await repository.submitTurn(sessionID: sessionID, request: request)
         } catch {
-            guard !isBotChat, queueIsCurrent(generation, repository: repository),
+            guard explicitQueue, queueIsCurrent(generation, repository: repository),
                   let snapshot = try? await repository.loadQueue(id: sessionID),
                   queueIsCurrent(generation, repository: repository),
-                  snapshot.queue.contains(where: { $0.clientRequestID == request.clientRequestID })
+                  (snapshot.queue + snapshot.pendingSteers).contains(where: { $0.clientRequestID == request.clientRequestID })
             else { throw error }
             updateQueue(sessionID) { $0.apply(snapshot) }
             onAccepted()
@@ -33,7 +54,7 @@ extension SessionStore {
         }
         onAccepted()
         guard queueIsCurrent(generation, repository: repository) else { throw CancellationError() }
-        guard !isBotChat, receipt.queued else { return false }
+        guard explicitQueue, receipt.queued else { return false }
         let before = queueSession(sessionID)
         let refreshed = await refreshSession(id: sessionID)
         guard queueIsCurrent(generation, repository: repository) else { throw CancellationError() }
@@ -46,7 +67,8 @@ extension SessionStore {
             }
             return true
         }
-        return queuedMessages(for: sessionID).contains { $0.id == receipt.turn.id }
+        let visible = visibleQueue(for: sessionID)
+        return (visible.queued + visible.pending).contains { $0.id == receipt.turn.id || $0.clientRequestID == request.clientRequestID }
     }
 
     func deleteQueuedPrompt(sessionID: String, id: String) async -> String? {

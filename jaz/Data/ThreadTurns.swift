@@ -1,8 +1,7 @@
 import Foundation
 
-enum TurnRoute: Equatable {
+enum TurnRoute: String {
     case steer
-    case bot
     case queue
 
     var isDirect: Bool { self != .queue }
@@ -66,7 +65,7 @@ extension SubmitTurn {
             attachmentIDs: attachments.isEmpty ? nil : attachments.map(\.id),
             clientRequestID: clientRequestID,
             contexts: reply.map { [$0.queueContext] },
-            mode: route.isDirect ? "steer" : "queue",
+            mode: route.rawValue,
             planRequested: planRequested,
             text: text
         )

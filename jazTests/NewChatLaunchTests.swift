@@ -487,18 +487,25 @@ final class NewChatLaunchTests: XCTestCase {
         XCTAssertEqual(recorded.content, shown.content)
     }
 
-    func testThreadThatStopsWithoutItsFirstMessageShowsTheBackendQueue() async throws {
+    func testFirstMessageStaysInTranscriptAcrossAnIdleQueueSnapshot() async throws {
         let launch = NewChatLaunch(submission: messageSubmission(), route: .newChat(projectPath: nil))
         let failure = await launch.perform(store: store)
         XCTAssertNil(failure)
         XCTAssertEqual(store.initialTurn(for: "created-1")?.isShown, true)
 
-        // The agent failed to start and the backend put the prompt back.
         server.messagesState = .restoredToQueue
         await store.loadThread(id: "created-1")
 
-        XCTAssertEqual(store.initialTurn(for: "created-1")?.isShown, false)
-        XCTAssertEqual(store.queuedMessages(for: "created-1").map(\.text), ["Expanded first message"])
+        XCTAssertEqual(store.initialTurn(for: "created-1")?.isShown, true)
+        XCTAssertTrue(store.queuedMessages(for: "created-1").isEmpty)
+
+        var detail = try XCTUnwrap(store.details["created-1"])
+        detail.messages = [ChatMessage(
+            seq: 2, role: "user", content: "Expanded first message", createdAt: detail.session.updatedAt,
+            clientMessageID: UUID().uuidString
+        )]
+        store.setDetail(detail, for: "created-1")
+        XCTAssertEqual(store.initialTurn(for: "created-1")?.isShown, true)
     }
 
     func testVoiceLaunchCreatesConfiguredSessionWithoutQueueingAnEmptyMessage() async {
@@ -659,7 +666,7 @@ private final class NewChatTestServer {
             if path.hasSuffix("/queue") {
                 if case .restoredToQueue = messagesState, let prompt = queuedMessages.last {
                     let message = String(decoding: try JSONSerialization.data(withJSONObject: prompt), as: UTF8.self)
-                    return json(ThreadWireFixture.queue([ThreadWireFixture.row("queue-1", message: message, thread: id)]))
+                    return json(ThreadWireFixture.queue([ThreadWireFixture.row("queue-1", message: message, request: prompt["client_request_id"] as? String, thread: id)]))
                 }
                 return json(ThreadWireFixture.queue())
             }

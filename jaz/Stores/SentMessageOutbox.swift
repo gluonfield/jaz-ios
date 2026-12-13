@@ -25,6 +25,14 @@ struct SentMessageOutbox {
     /// sequence, so a chat can keep drawing the message as the row it sent.
     private(set) var identities: [String: [Int: UUID]] = [:]
 
+    func transcriptRequestIDs(in sessionID: String) -> Set<String> {
+        var ids = Set(identities[sessionID]?.values.map(\.uuidString) ?? [])
+        for entry in entries[sessionID] ?? [] where entry.payload.route.isDirect {
+            ids.insert(entry.turn.sendID.uuidString)
+        }
+        return ids
+    }
+
     func turns(in sessionID: String) -> [LiveTurn] {
         entries[sessionID]?.map(\.turn) ?? []
     }

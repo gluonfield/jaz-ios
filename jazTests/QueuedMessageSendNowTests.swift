@@ -158,6 +158,7 @@ final class QueuedMessageSendNowTests: XCTestCase {
     private func verifyComposerSendWhileStreaming(cloud: Bool) async throws {
         let (window, live) = try await openRunningThread(cloud: cloud, queued: ["Waiting change"], draft: "Change course now")
         defer { live.cancel() }
+        server.historyDelay = .zero
         let send = await window.accessibilityFrame(of: "Send message", within: .seconds(2))
         let frame = try XCTUnwrap(send)
         let sent = await SyntheticFinger.tap(CGPoint(x: frame.midX, y: frame.midY), in: window)
@@ -170,6 +171,29 @@ final class QueuedMessageSendNowTests: XCTestCase {
         XCTAssertEqual(server.submissions.map(\.text), ["Change course now"])
         XCTAssertEqual(server.steered, [])
         XCTAssertEqual(rowTexts, ["Waiting change"])
+        live.cancel()
+        await live.value
+        let turn = try XCTUnwrap(server.submissions.first)
+        server.inFlight = turn
+        LiveQueueURLProtocol.send(server.queueUpdatedEvent())
+        let updated = await settles(within: .seconds(3)) {
+            self.sessions.details[LiveQueueServer.threadID]?.session.pendingSteers?.first?.clientRequestID == turn.clientRequestID
+        }
+        XCTAssertTrue(updated)
+        XCTAssertEqual(rowTexts, ["Waiting change"])
+        XCTAssertTrue(sessions.visibleQueue(for: LiveQueueServer.threadID).pending.isEmpty)
+        XCTAssertEqual(queueButtons(in: window).count, 1)
+        XCTAssertEqual(streams.sends(for: LiveQueueServer.threadID).map { $0.sendID.uuidString }, [turn.clientRequestID])
+
+        server.persisted = turn
+        await sessions.loadThread(id: LiveQueueServer.threadID, force: true)
+        let settled = await settles(within: .seconds(2)) {
+            self.streams.sends(for: LiveQueueServer.threadID).isEmpty
+        }
+        XCTAssertTrue(settled)
+        XCTAssertEqual(sessions.details[LiveQueueServer.threadID]?.messages.last?.clientMessageID, turn.clientRequestID)
+        XCTAssertEqual(rowTexts, ["Waiting change"])
+        XCTAssertTrue(sessions.visibleQueue(for: LiveQueueServer.threadID).pending.isEmpty)
     }
 
     func testComposerCanExplicitlyQueueWhileStreaming() async throws {
@@ -262,6 +286,8 @@ private final class LiveQueueServer {
     let cloud: Bool
     private(set) var queue: [(id: String, text: String, requestID: String?)]
     private(set) var submissions: [SubmitTurn] = []
+    var inFlight: SubmitTurn?
+    var persisted: SubmitTurn?
     private(set) var steered: [String] = []
     private(set) var pendingSteer: String?
     private var updated = Date()
@@ -359,6 +385,16 @@ private final class LiveQueueServer {
                 item.id, message: #"{"text":"\#(item.text)"}"#, request: item.requestID, thread: Self.threadID
             )
         }
+        if let inFlight {
+            let row = ThreadWireFixture.row(
+                "stale", message: #"{"text":"\#(inFlight.text)"}"#, request: inFlight.clientRequestID, thread: Self.threadID
+            )
+            let steer = ThreadWireFixture.row(
+                "steering", message: #"{"text":"\#(inFlight.text)"}"#, request: inFlight.clientRequestID,
+                thread: Self.threadID, pending: true
+            )
+            return ThreadWireFixture.queue(items + [row], pending: [steer])
+        }
         let pending = pendingSteer.map {
             ThreadWireFixture.row("steer", message: #"{"text":"\#($0)"}"#, thread: Self.threadID, pending: true)
         }
@@ -369,7 +405,10 @@ private final class LiveQueueServer {
         let session = cloud
             ? #"{"id":"\#(Self.threadID)","slug":"\#(Self.threadID)","title":"Press line","status":"running","runtime":"acp","backend":"cloud","created_at":"2026-11-30T01:00:00Z","updated_at":"\#(stamp)"}"#
             : localSession()
-        return #"{"session":\#(session),"messages":[{"seq":1,"role":"user","content":"Check the press line","created_at":"2026-11-30T01:00:00Z"}],"events":[],"latest_event_seq":1,"history_revision":1,"has_earlier":false,"before_event_seq":0,"before_message_seq":0,"acp_state":"running"}"#
+        let sent = persisted.map {
+            #",{"seq":2,"role":"user","content":"\#($0.text)","client_message_id":"\#($0.clientRequestID)","created_at":"2026-11-30T01:00:01Z"}"#
+        } ?? ""
+        return #"{"session":\#(session),"messages":[{"seq":1,"role":"user","content":"Check the press line","created_at":"2026-11-30T01:00:00Z"}\#(sent)],"events":[],"latest_event_seq":1,"history_revision":1,"has_earlier":false,"before_event_seq":0,"before_message_seq":0,"acp_state":"running"}"#
     }
 
     func tokenEvent() -> String {

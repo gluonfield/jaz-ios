@@ -63,15 +63,49 @@ final class QueueMutationStoreTests: XCTestCase {
         XCTAssertEqual(store.queuedMessages(for: "thread").map(\.text), ["Duplicate", "Changed first duplicate", "Third"])
     }
 
-    func testServerQueueFallbackForSteerMovesTheBubbleToTheQueue() async {
-        let send = streams.sendMessage(sessionID: "thread", text: "Plan this", planRequested: true)
-        XCTAssertEqual(streams.sends(for: "thread").first?.user, "Plan this")
+    func testNormalSendStaysInTranscriptAcrossAnEarlySnapshotAndQueuedReceipt() async throws {
+        let gate = QueueTestGate()
+        server.gate = gate
+        let send = streams.sendMessage(sessionID: "thread", text: "Duplicate", planRequested: false)
+        let id = try XCTUnwrap(streams.sends(for: "thread").first?.sendID)
+        try await waitUntil { gate.started }
+        let refreshed = await store.refreshSession(id: "thread")
+        XCTAssertTrue(refreshed)
+        XCTAssertEqual(ids, ["a", "b", "c"])
+        XCTAssertEqual(streams.sends(for: "thread").map(\.sendID), [id])
+
+        gate.release()
         let error = await send.value
         XCTAssertNil(error)
         XCTAssertEqual(server.mutations.count, 1)
         XCTAssertEqual(server.mutations.first?["mode"] as? String, "steer")
-        XCTAssertEqual(ids, ["a", "b", "c", "appended"])
-        XCTAssertTrue(streams.sends(for: "thread").isEmpty)
+        XCTAssertEqual(ids, ["a", "b", "c"])
+        XCTAssertEqual(streams.sends(for: "thread").first?.delivery, .accepted)
+        XCTAssertEqual(streams.sends(for: "thread").map(\.sendID), [id])
+    }
+
+    func testPromotedQueueEntryLeavesOnlyOneCopyAsHistoryOvertakesThePendingSteer() throws {
+        let requestID = "promoted"
+        let promoted = QueuedMessage(id: "moving", text: "Duplicate", clientRequestID: requestID)
+        server.session.queuedMessages?.append(promoted)
+        store.applySessionUpdate(server.session)
+        XCTAssertEqual(ids, ["a", "b", "c", "moving"])
+
+        server.session.pendingSteers = [promoted]
+        store.applySessionUpdate(server.session)
+        XCTAssertEqual(ids, ["a", "b", "c"])
+        XCTAssertEqual(store.visibleQueue(for: "thread").pending.map(\.id), ["moving"])
+
+        var detail = try XCTUnwrap(store.details["thread"])
+        detail.messages = [ChatMessage(
+            seq: 5, role: "user", content: "Duplicate", createdAt: server.session.updatedAt, clientMessageID: requestID
+        )]
+        store.setDetail(detail, for: "thread")
+        XCTAssertEqual(ids, ["a", "b", "c"])
+        XCTAssertTrue(store.visibleQueue(for: "thread").pending.isEmpty)
+        store.applySessionUpdate(server.session)
+        XCTAssertEqual(ids, ["a", "b", "c"])
+        XCTAssertTrue(store.visibleQueue(for: "thread").pending.isEmpty)
     }
 
     func testFailedSteerLeavesTheChosenPromptQueued() async {
