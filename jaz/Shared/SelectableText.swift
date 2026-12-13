@@ -256,14 +256,11 @@ final class TranscriptTextView: UITextView {
     /// when it is held keeps the hold for itself.
     var inlineSelection = true
 
-    /// The text view's own long presses are set as each touch arrives:
-    /// UIKit turns them back on after something presented over the chat
-    /// leaves, so setting them once does not last.
-    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        for gesture in gestureRecognizers ?? [] where gesture is UILongPressGestureRecognizer {
-            gesture.isEnabled = inlineSelection
-        }
-        return super.hitTest(point, with: event)
+    /// Links still receive taps. The surrounding message menu owns long
+    /// presses when selection is available in a separate sheet.
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if !inlineSelection, gestureRecognizer is UILongPressGestureRecognizer { return false }
+        return super.gestureRecognizerShouldBegin(gestureRecognizer)
     }
 
     override func copy(_ sender: Any?) {

@@ -122,11 +122,23 @@ final class BotChatLiveWorkTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(bottom - rested, CGFloat(steps) * step - 40, "Reports leave the chat where the reader put it")
         XCTAssertNil(window.rootViewController?.presentedViewController, "A scroll lifts no message")
 
-        let held = await SyntheticFinger.hold(try messagePoint(in: window, transcript: scroll), in: window)
-        XCTAssertTrue(held)
-        let lifted = await settles { window.containsAccessibilityElement("Copy") }
-        XCTAssertTrue(lifted, "Pressing and holding a message lifts it with its actions")
-        XCTAssertEqual(scroll.contentOffset.y, rested, accuracy: 1, "A held message leaves the chat where it is")
+        let point = try messagePoint(in: window, transcript: scroll)
+        let press = try XCTUnwrap(SyntheticFinger(downAt: point, in: window))
+        let oldHeight = scroll.contentSize.height
+        server.postUpdate()
+        for _ in 0..<18 {
+            server.report()
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        press.lift()
+        XCTAssertGreaterThan(scroll.contentSize.height, oldHeight, "A new bot message arrived during the hold")
+        let opened = await settles { window.containsAccessibilityElement("Copy") }
+        XCTAssertTrue(opened, "The message menu opens while the stream updates")
+        let dismissed = await SyntheticFinger.tap(CGPoint(x: 4, y: window.bounds.midY), in: window)
+        XCTAssertTrue(dismissed)
+        let closed = await settles { !window.containsAccessibilityElement("Copy") }
+        XCTAssertTrue(closed)
+        XCTAssertEqual(scroll.contentOffset.y, rested, accuracy: 1, "Holding and dismissing leaves the chat where it is")
     }
 
     /// Opens the bot's chat on the whole screen and answers its event stream
@@ -255,6 +267,12 @@ private struct DesktopEvents {
         EventStreamURLProtocol.send(#"{"seq":0,"session_id":"\#(liveWorkBotID)","type":"assistant","at":"0001-01-01T00:00:00Z"}"#)
     }
 
+    mutating func postUpdate() {
+        sent += 1
+        let seq = serverWide ? Self.serverWideStart + sent : pageEnd + sent
+        EventStreamURLProtocol.send(Self.post(Self.posts + 1, seq: seq))
+    }
+
     /// Each running side chat reports that it is still at work.
     mutating func report() {
         for child in Self.children {
@@ -288,7 +306,7 @@ private struct DesktopEvents {
     /// What the bot said, every fifth post long enough to fill a screen.
     private static func post(_ index: Int, seq: Int) -> String {
         let sentence = "The press line ran its second shift and the scrap rate held steady. "
-        let text = "Update \(index). " + String(repeating: sentence, count: index.isMultiple(of: 5) ? 40 : 1 + index % 2)
+        let text = "Update \(index). " + String(repeating: sentence, count: index.isMultiple(of: 5) ? 100 : 1 + index % 2)
         let at = ISO8601DateFormatter().string(from: postDate(index))
         return #"{"seq":\#(seq),"session_id":"\#(liveWorkBotID)","type":"room_message","at":"\#(at)","room_message":{"speaker":"bot","bot_id":"\#(liveWorkBotID)","name":"Planner","text":"\#(text)"}}"#
     }

@@ -378,130 +378,6 @@ final class MessageInteractionTests: XCTestCase {
         XCTAssertEqual(shown(), given)
     }
 
-    func testPressingAndHoldingAMessageLiftsItOnlyWhereItHasActions() async throws {
-        let botActions = BotMessageActions(
-            threadID: "thread", canReply: true, canReact: true, reactionStore: MessageReactionStore()
-        ) { _, _, _, _ in }
-        let state = MessageInteractionState()
-        let context = MessageInteractionContext(state: state, botActions: botActions)
-        // Messages lift where a transcript scrolls them.
-        let root = ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                Text("Check the link")
-                    .frame(width: 200, height: 60)
-                    .messageInteractions(
-                        MessageInteractionTarget(
-                            address: MessageAddress(replyAnchor: "m3", reactionID: "3"), role: .assistant, text: "Check the link"
-                        ),
-                        lift: .bubble
-                    )
-                Color.clear
-                    .frame(width: 200, height: 60)
-                    .messageInteractions(MessageInteractionTarget(role: .assistant, text: ""))
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .environment(\.messageInteractions, context)
-        let (window, host) = try showInWindow(root, size: CGSize(width: 393, height: 852))
-        defer { window.isHidden = true }
-        let ready = await layoutSettles(host.view) { host.view.safeAreaInsets.top > 0 }
-        XCTAssertTrue(ready)
-        let top = host.view.safeAreaInsets.top
-
-        let heldWords = await SyntheticFinger.hold(CGPoint(x: 100, y: top + 30), in: window)
-        XCTAssertTrue(heldWords)
-        let lift = try XCTUnwrap(state.lift, "A message with text has actions")
-        XCTAssertEqual(lift.target.text, "Check the link")
-        XCTAssertEqual(lift.actions.map(\.title), ["Reply", "Copy", "Select Text"])
-        XCTAssertEqual(lift.origin, CGRect(x: 0, y: top, width: 200, height: 60), "It lifts from where its row drew it")
-
-        state.lift = nil
-        let heldNothing = await SyntheticFinger.hold(CGPoint(x: 100, y: top + 90), in: window)
-        XCTAssertTrue(heldNothing)
-        XCTAssertNil(state.lift, "A message with neither text nor reactions has none")
-
-        // A finger that slides on is scrolling the chat, not holding the message.
-        let finger = try XCTUnwrap(SyntheticFinger(downAt: CGPoint(x: 100, y: top + 30), in: window))
-        try await Task.sleep(for: .milliseconds(100))
-        finger.move(to: CGPoint(x: 100, y: top + 10))
-        finger.move(to: CGPoint(x: 100, y: top - 20))
-        try await Task.sleep(for: .milliseconds(800))
-        finger.lift()
-        XCTAssertNil(state.lift, "A finger sliding over a message does not lift it")
-    }
-
-    func testALiftedMessageStaysInItsRowWhenItsBarAndMenuFitAroundIt() {
-        let area = CGRect(x: 0, y: 62, width: 402, height: 778)
-        let bar = CGSize(width: 274, height: 54)
-        let menu = CGSize(width: 250, height: 144)
-
-        let received = MessageLiftLayout(
-            home: CGRect(x: 16, y: 400, width: 300, height: 80), trailing: false, area: area, bar: bar, menu: menu
-        )
-        XCTAssertEqual(received.message, CGRect(x: 16, y: 400, width: 300, height: 80))
-        XCTAssertEqual(received.bar, CGRect(x: 16, y: 336, width: 274, height: 54))
-        XCTAssertEqual(received.menu, CGRect(x: 16, y: 490, width: 250, height: 144))
-
-        let sent = MessageLiftLayout(
-            home: CGRect(x: 186, y: 400, width: 200, height: 44), trailing: true, area: area, bar: bar, menu: menu
-        )
-        XCTAssertEqual(sent.bar?.maxX, 386, "A sent message keeps its bar on its trailing edge")
-        XCTAssertEqual(sent.menu?.maxX, 386)
-
-        let thread = MessageLiftLayout(
-            home: CGRect(x: 4, y: 400, width: 394, height: 80), trailing: false, area: area, bar: nil, menu: menu
-        )
-        XCTAssertNil(thread.bar)
-        XCTAssertEqual(thread.menu?.minX, 12, "The menu keeps the screen's margin")
-    }
-
-    func testALiftedMessageMovesOnlyAsFarAsItsBarAndMenuNeed() {
-        let area = CGRect(x: 0, y: 62, width: 402, height: 778)
-        let bar = CGSize(width: 274, height: 54)
-        let menu = CGSize(width: 250, height: 144)
-        func layout(y: CGFloat, height: CGFloat) -> MessageLiftLayout {
-            MessageLiftLayout(
-                home: CGRect(x: 16, y: y, width: 300, height: height), trailing: false, area: area, bar: bar, menu: menu
-            )
-        }
-
-        let underTheTitle = layout(y: 70, height: 80)
-        XCTAssertEqual(underTheTitle.bar?.minY, 74, "The bar clears the top of the safe area")
-        XCTAssertEqual(underTheTitle.message.minY, 138)
-
-        let aboveTheComposer = layout(y: 800, height: 80)
-        XCTAssertEqual(aboveTheComposer.menu?.maxY, 828, "The menu clears the bottom of the safe area")
-        XCTAssertEqual(aboveTheComposer.message, CGRect(x: 16, y: 594, width: 300, height: 80))
-        XCTAssertEqual(aboveTheComposer.whole, aboveTheComposer.message, "A message that fits is shown whole")
-    }
-
-    func testAMessageTooTallForItsRoomFillsItAndKeepsWhatWasOnScreen() {
-        let area = CGRect(x: 0, y: 62, width: 402, height: 778)
-        func layout(y: CGFloat) -> MessageLiftLayout {
-            MessageLiftLayout(
-                home: CGRect(x: 16, y: y, width: 300, height: 2_000),
-                trailing: false,
-                area: area,
-                bar: CGSize(width: 274, height: 54),
-                menu: CGSize(width: 250, height: 144)
-            )
-        }
-
-        let pastBothEdges = layout(y: -500)
-        XCTAssertEqual(pastBothEdges.message, CGRect(x: 16, y: 138, width: 300, height: 536))
-        XCTAssertEqual(pastBothEdges.bar?.minY, 74, "The bar keeps clear of the top of the safe area")
-        XCTAssertEqual(pastBothEdges.menu?.maxY, 828, "The menu keeps clear of the bottom of the safe area")
-        XCTAssertEqual(pastBothEdges.whole.minY, -500, "What was on screen stays where it was")
-
-        let fromItsOpening = layout(y: 400)
-        XCTAssertEqual(fromItsOpening.message, pastBothEdges.message, "A tall message always fills the same room")
-        XCTAssertEqual(fromItsOpening.whole.minY, 138, "Its opening moves up to the top of the room")
-
-        let toItsEnd = layout(y: -1_700)
-        XCTAssertEqual(toItsEnd.message, pastBothEdges.message)
-        XCTAssertEqual(toItsEnd.whole.maxY, 674, "Its end moves down to the bottom of the room")
-    }
-
     func testSelectionSheetUsesOneNativeSelectableTextViewForTheWholeMessage() async throws {
         let text = "First paragraph.\n\nSecond paragraph with emoji 🧑🏽‍🔧."
         let (window, host) = try showInWindow(MessageSelectionSheet(text: text), size: CGSize(width: 393, height: 852))
@@ -520,8 +396,8 @@ final class MessageInteractionTests: XCTestCase {
     }
 
     func testRegularThreadOffersCopyAndSelectionWithoutRepliesOrReactions() async throws {
-        try await withChat(.thread) { window, lift, requests in
-            let offered = try await lift()
+        try await withChat(.thread) { window, message, requests in
+            let offered = try await menu(at: Self.pressPoint(on: message, in: window), in: window)
             XCTAssertEqual(offered, ["Copy", "Select Text"])
             XCTAssertFalse(window.containsAccessibilityElement("👍, 2 reactions"))
             XCTAssertFalse(window.containsAccessibilityElement("Cancel reply"))
@@ -529,15 +405,13 @@ final class MessageInteractionTests: XCTestCase {
             XCTAssertEqual(requests.reactionCount, 0)
 
             UIPasteboard.general.string = ""
-            let copied = await window.activate("Copy")
-            XCTAssertTrue(copied)
+            try await tap("Copy", in: window)
             let settled = await settlesBack(in: window)
             XCTAssertTrue(settled, "The message settles back once an action is chosen")
             XCTAssertEqual(UIPasteboard.general.string, "Check with @Planner")
 
-            _ = try await lift()
-            let selecting = await window.activate("Select Text")
-            XCTAssertTrue(selecting)
+            _ = try await menu(at: Self.pressPoint(on: message, in: window), in: window)
+            try await tap("Select Text", in: window)
             let opened = await settles {
                 window.descendants(of: UITextView.self).contains {
                     $0.accessibilityIdentifier == "message-selection-text" && $0.text == "Check with @Planner"
@@ -548,16 +422,16 @@ final class MessageInteractionTests: XCTestCase {
     }
 
     func testOneToOneBotChatOffersReactionsAndOpensTheReplyBar() async throws {
-        try await withChat(.bot) { window, lift, requests in
-            try await reactAndReply(in: window, lift: lift, requests: requests)
+        try await withChat(.bot) { window, message, requests in
+            try await reactAndReply(in: window, message: message, requests: requests)
             let cancelled = await window.activate("Cancel reply")
             XCTAssertTrue(cancelled)
         }
     }
 
     func testGroupChatOffersReactionsAndSendsTheSelectedReplyQuote() async throws {
-        try await withChat(.group) { window, lift, requests in
-            try await reactAndReply(in: window, lift: lift, requests: requests)
+        try await withChat(.group) { window, message, requests in
+            try await reactAndReply(in: window, message: message, requests: requests)
             let sent = await window.activate("Send message")
             XCTAssertTrue(sent)
             let delivered = await settles { requests.groupPost != nil }
@@ -566,96 +440,137 @@ final class MessageInteractionTests: XCTestCase {
         }
     }
 
-    func testATallBotMessageLiftsBetweenItsBarAndMenuInsideTheSafeArea() async throws {
-        let report = (1...180).map { "Finding \($0) holds." }.joined(separator: " ")
-        try await withChat(.group, botSaying: report) { window, lift, _ in
-            let offered = try await lift()
-            XCTAssertEqual(offered, Set(Self.offers))
-            let safe = window.bounds.inset(by: window.safeAreaInsets)
-            XCTAssertGreaterThan(safe.minY, 0, "The screen keeps room for its camera housing")
-            XCTAssertLessThan(safe.maxY, window.bounds.maxY, "The screen keeps room for its home indicator")
-            let heart = await window.accessibilityFrame(of: "❤️")
-            let selectText = await window.accessibilityFrame(of: "Select Text")
-            let bar = try XCTUnwrap(heart)
-            let menu = try XCTUnwrap(selectText)
-            XCTAssertGreaterThanOrEqual(
-                bar.minY, safe.minY + MessageLiftLayout.margin, "The reactions stay clear of the top safe area"
-            )
-            XCTAssertLessThanOrEqual(
-                menu.maxY, safe.maxY - MessageLiftLayout.margin, "The actions stay clear of the bottom safe area"
-            )
-            XCTAssertGreaterThan(menu.minY - bar.maxY, 2 * MessageLiftLayout.gap, "The message keeps the room between them")
-        }
-    }
-
-    /// The copy returns as its row draws the message at rest. One still
-    /// sunk under the finger, or drawn any other way, gives way to the row
-    /// with a jump, and one drawn over the chat's bars leaves them bare.
-    func testADismissedMessageSettlesIntoItsRowAtItsRowsSize() async throws {
+    func testRepeatedHoldsOnBotMessageTextAndPaddingKeepTheReadingPosition() async throws {
         func findings(_ count: Int) -> String {
             (1...count).map { "Finding \($0) holds." }.joined(separator: " ")
         }
-        let said = [
-            ("of a word", "Done."),
-            ("of a few lines", "The press line ran its second shift and the scrap rate held steady. The next audit is on Tuesday morning."),
-            ("that moves to make room for its menu", findings(48)),
-            ("taller than the screen", findings(180)),
-            ("of many paragraphs", (1...12).map { "Part \($0). " + findings(30) }.joined(separator: "\n\n")),
-            ("of one paragraph drawn in pieces", findings(400)),
-        ]
-        for (size, text) in said {
-            try await withChat(.group, botSaying: text) { window, lift, _ in
-                let rising = LiftedMessageFrames(in: window, drawing: text)
-                rising.start()
-                _ = try await lift()
-                // The message has finished rising.
-                try await Task.sleep(for: .milliseconds(600))
-                rising.stop()
-                let frames = LiftedMessageFrames(in: window, drawing: text)
-                frames.start()
-                let dismissed = await window.activate("Dismiss")
-                XCTAssertTrue(dismissed)
-                let settled = await settlesBack(in: window)
-                frames.stop()
-                XCTAssertTrue(settled)
-                XCTAssertGreaterThan(frames.samples.count, 8, "A message \(size) is watched all the way back")
-                XCTAssertEqual(frames.missed, 0, "A message \(size) is drawn lifted in every frame")
-                XCTAssertLessThanOrEqual(
-                    frames.samples.map(\.resize).max() ?? .infinity, 0.5, "A message \(size) keeps its row's size on the way back"
-                )
-                XCTAssertLessThanOrEqual(
-                    frames.samples.last?.offset ?? .infinity, 0.5, "A message \(size) is in its row when its copy leaves"
-                )
-                XCTAssertLessThanOrEqual(
-                    (rising.samples + frames.samples).map(\.overdraw).max() ?? .infinity, 0.5,
-                    "A message \(size) is not drawn over the chat's bars, rising or returning"
-                )
+        for text in ["Done.", findings(6), findings(160), findings(630)] {
+            try await withChat(.group, botSaying: text) { window, message, _ in
+                let transcript = try XCTUnwrap(message.superview?.enclosingScrollView)
+                let offset = transcript.contentOffset.y
+                let frame = message.convert(message.bounds, to: window)
+                let point = Self.pressPoint(on: message, in: window)
+                let padding = CGPoint(x: frame.minX - 6, y: point.y)
+                for location in [point, padding] {
+                    let offered = try await menu(at: location, in: window)
+                    let all = try await allOffers(in: window, initial: offered)
+                    XCTAssertEqual(all, Set(Self.offers))
+                    let safe = window.bounds.inset(by: window.safeAreaInsets)
+                    for label in ["😂", "Select Text"] {
+                        let item = await window.accessibilityFrame(of: label)
+                        XCTAssertTrue(safe.contains(try XCTUnwrap(item)), label)
+                    }
+                    try await dismissMenu(in: window)
+                    XCTAssertEqual(transcript.contentOffset.y, offset, accuracy: 1)
+                    XCTAssertEqual(message.layer.frameDrawn(in: window).maxY, frame.maxY, accuracy: 1)
+                    XCTAssertEqual(message.selectedRange.length, 0)
+                }
+                if text.utf8.count > TranscriptTextBudget.inlineBytes {
+                    UIPasteboard.general.string = ""
+                    _ = try await menu(at: point, in: window)
+                    try await tap("Copy", in: window)
+                    let copied = await settles { UIPasteboard.general.string == text }
+                    XCTAssertTrue(copied, "Copy includes the whole message across text views")
+                }
             }
         }
     }
 
-    /// Everything a lifted message can offer: the bar's reactions and the menu's actions.
+    func testDraggingAfterRestingOnALongBotMessageTracksTheFinger() async throws {
+        let text = String(repeating: "A line of text in a long post. ", count: 300)
+        try await withChat(.group, botSaying: text) { window, message, _ in
+            let scroll = try XCTUnwrap(message.superview?.enclosingScrollView)
+            let start = Self.pressPoint(on: message, in: window)
+            let bottom = scroll.contentOffset.y
+            let home = message.layer.frameDrawn(in: window).maxY
+            let finger = try XCTUnwrap(SyntheticFinger(downAt: start, in: window))
+            try await Task.sleep(for: .milliseconds(270))
+            XCTAssertEqual(message.layer.frameDrawn(in: window).maxY, home, accuracy: 1,
+                           "A resting finger must not pull a tall message out from under it")
+            for step in 1...12 {
+                finger.move(to: CGPoint(x: start.x, y: start.y + CGFloat(step) * 12))
+                try await Task.sleep(for: .milliseconds(16))
+            }
+            XCTAssertTrue(scroll.isDragging)
+            let distance = bottom - scroll.contentOffset.y
+            XCTAssertEqual(distance, 144, accuracy: 24)
+            XCTAssertEqual(message.layer.frameDrawn(in: window).maxY - home, distance, accuracy: 24)
+            finger.lift()
+            try await Task.sleep(for: .milliseconds(380))
+            XCTAssertFalse(window.containsAccessibilityElement("Copy"))
+            XCTAssertGreaterThanOrEqual(bottom - scroll.contentOffset.y, distance - 1)
+            let offered = try await menu(at: start, in: window)
+            XCTAssertTrue(offered.isSuperset(of: ["👍", "Reply", "Copy", "Select Text"]), "The first hold after a drag opens the menu")
+            try await dismissMenu(in: window)
+        }
+    }
+
+    func testHoldingALinkOpensTheMessageMenuAndTappingStillOpensTheLink() async throws {
+        var opened: URL?
+        let state = MessageInteractionState()
+        let words = "Open the report"
+        let link = try XCTUnwrap(URL(string: "jaz://threads/abc"))
+        var attributed = AttributedString(words)
+        attributed.link = link
+        let root = ScrollView {
+            SelectableText(text: attributed)
+                .messageBubble(.received)
+                .messageInteractions(MessageInteractionTarget(role: .assistant, text: words), lift: .bubble)
+                .padding(.top, 100)
+            Color.clear
+                .frame(width: 200, height: 80)
+                .messageInteractions(MessageInteractionTarget(role: .assistant, text: ""))
+        }
+        .environment(\.messageInteractions, .init(state: state, botActions: nil))
+        .environment(\.openURL, OpenURLAction { url in
+            opened = url
+            return .handled
+        })
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let (window, host) = try showInWindow(root, size: scene.screen.bounds.size)
+        defer {
+            window.isHidden = true
+            AccessibilityAutomation.restore()
+        }
+        XCTAssertTrue(AccessibilityAutomation.turnOn())
+        let ready = await layoutSettles(host.view) {
+            window.descendants(of: UITextView.self).first?.text == words
+        }
+        XCTAssertTrue(ready)
+        let text = try XCTUnwrap(window.descendants(of: UITextView.self).first)
+        let point = Self.pressPoint(on: text, in: window)
+        let empty = CGPoint(x: point.x, y: point.y + 65)
+        let held = await SyntheticFinger.hold(empty, in: window)
+        XCTAssertTrue(held)
+        XCTAssertNil(window.rootViewController?.presentedViewController)
+        for _ in 0..<2 {
+            let offered = try await menu(at: point, in: window)
+            XCTAssertEqual(offered, ["Copy", "Select Text"])
+            XCTAssertNil(opened)
+            XCTAssertEqual(text.selectedRange.length, 0)
+            try await dismissMenu(in: window)
+        }
+        let tapped = await SyntheticFinger.tap(point, in: window)
+        XCTAssertTrue(tapped)
+        let activated = await settles { opened == link }
+        XCTAssertTrue(activated)
+    }
+
     private static let offers = ["❤️", "👍", "👎", "😂", "‼️", "✅", "Reply", "Copy", "Select Text"]
 
     private func reactAndReply(
-        in window: UIWindow, lift: () async throws -> Set<String>, requests: ChatMenuRequests
+        in window: UIWindow, message: UITextView, requests: ChatMenuRequests
     ) async throws {
-        let offered = try await lift()
-        XCTAssertEqual(offered, Set(Self.offers))
-        let bar = await window.accessibilityFrame(of: "👍")
-        let menu = await window.accessibilityFrame(of: "Reply")
-        let between = try XCTUnwrap(menu).minY - XCTUnwrap(bar).maxY
-        XCTAssertGreaterThan(between, 2 * MessageLiftLayout.gap, "The message sits between its reactions and its actions")
-        let reacted = await window.activate("👍")
-        XCTAssertTrue(reacted)
+        let offered = try await menu(at: Self.pressPoint(on: message, in: window), in: window)
+        XCTAssertTrue(offered.isSuperset(of: ["👍", "Reply", "Copy", "Select Text"]))
+        try await tap("👍", in: window)
         let sent = await settles { requests.reactionCount == 1 }
         XCTAssertTrue(sent)
         let settled = await settlesBack(in: window)
         XCTAssertTrue(settled, "The message settles back once a reaction is given")
 
-        _ = try await lift()
-        let replying = await window.activate("Reply")
-        XCTAssertTrue(replying)
+        _ = try await menu(at: Self.pressPoint(on: message, in: window), in: window)
+        try await tap("Reply", in: window)
         let quoted = await settles { window.containsAccessibilityElement("In reply to Check with @Planner") }
         XCTAssertTrue(quoted)
         XCTAssertTrue(window.containsAccessibilityElement("Cancel reply"))
@@ -664,9 +579,53 @@ final class MessageInteractionTests: XCTestCase {
         XCTAssertTrue(words.allSatisfy { $0.selectedRange.length == 0 }, "Holding a message again selects none of its words")
     }
 
-    /// The lifted message has returned to its row and its overlay has left.
+    private func menu(at point: CGPoint, in window: UIWindow) async throws -> Set<String> {
+        let held = await SyntheticFinger.hold(point, in: window)
+        XCTAssertTrue(held)
+        let opened = await settles { window.containsAccessibilityElement("Copy") }
+        XCTAssertTrue(opened, "Missing menu at \(point)")
+        return Set(Self.offers.filter(window.containsAccessibilityElement))
+    }
+
+    private func allOffers(in window: UIWindow, initial: Set<String>) async throws -> Set<String> {
+        var offered = initial
+        // With larger text the native palette scrolls horizontally.
+        if offered.contains("❤️"), !offered.contains("✅") {
+            let item = await window.accessibilityFrame(of: "👎")
+            let frame = window.convert(try XCTUnwrap(item), from: nil)
+            let start = CGPoint(x: frame.midX, y: frame.midY)
+            let finger = try XCTUnwrap(SyntheticFinger(downAt: start, in: window))
+            for step in 1...8 {
+                finger.move(to: CGPoint(x: start.x - CGFloat(step) * 12, y: start.y))
+                try await Task.sleep(for: .milliseconds(16))
+            }
+            finger.lift()
+            let revealed = await settles { window.containsAccessibilityElement("✅") }
+            XCTAssertTrue(revealed)
+            offered.formUnion(Self.offers.filter(window.containsAccessibilityElement))
+        }
+        return offered
+    }
+
+    private func dismissMenu(in window: UIWindow) async throws {
+        let dismissed = await SyntheticFinger.tap(CGPoint(x: 4, y: window.bounds.midY), in: window)
+        XCTAssertTrue(dismissed)
+        let closed = await settlesBack(in: window)
+        XCTAssertTrue(closed)
+    }
+
+    private func tap(_ label: String, in window: UIWindow) async throws {
+        let frame = await window.accessibilityFrame(of: label)
+        let rect = try XCTUnwrap(frame, label)
+        let point = window.convert(CGPoint(x: rect.midX, y: rect.midY), from: nil)
+        let tapped = await SyntheticFinger.tap(point, in: window)
+        XCTAssertTrue(tapped, label)
+    }
+
     private func settlesBack(in window: UIWindow) async -> Bool {
-        await settles { window.rootViewController?.presentedViewController == nil }
+        await settles {
+            !window.containsAccessibilityElement("Copy") && window.rootViewController?.presentedViewController == nil
+        }
     }
 
     private enum ChatSurface: String {
@@ -680,13 +639,11 @@ final class MessageInteractionTests: XCTestCase {
         var groupPost: String?
     }
 
-    /// Opens the chat with one message in it, on the whole screen: the
-    /// person's, or in a group what a bot said. `check` is handed a press and
-    /// hold on that message, which answers what the lifted message offers.
+    /// Opens a chat on the whole screen and finds the visible text of its message.
     private func withChat(
         _ surface: ChatSurface,
         botSaying said: String? = nil,
-        check: (UIWindow, () async throws -> Set<String>, ChatMenuRequests) async throws -> Void
+        check: (UIWindow, UITextView, ChatMenuRequests) async throws -> Void
     ) async throws {
         let text = said ?? "Check with @Planner"
         let reactions = #""reactions":[{"emoji":"👍","count":2,"reacted_by_me":false}]"#
@@ -751,40 +708,33 @@ final class MessageInteractionTests: XCTestCase {
         .environment(WorkspaceFileStore(connection: connection))
         .environment(SkillCatalogStore(connection: connection))
         .environment(ThreadContextStore(connection: connection))
-        let (window, host) = try showInWindow(root, size: UIScreen.main.bounds.size)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let (window, host) = try showInWindow(root, size: scene.screen.bounds.size)
         defer {
             window.isHidden = true
             AccessibilityAutomation.restore()
         }
         XCTAssertTrue(AccessibilityAutomation.turnOn())
-        // A message is pressed once the thread has opened and a finger on it
-        // lands on it.
         func onScreen() -> UITextView? {
             host.view.descendants(of: UITextView.self).first {
-                $0.draws(partOf: text) && $0.bounds.width > 0 && Self.receivesTouches($0, in: window)
+                $0.draws(partOf: text) && !Self.visibleFrame(of: $0, in: window).isEmpty
             }
         }
         let ready = await layoutSettles(host.view) { onScreen() != nil }
         XCTAssertTrue(ready)
-        let message = try XCTUnwrap(onScreen())
-        try await check(window, {
-            let held = await SyntheticFinger.hold(Self.pressPoint(on: message, in: window), in: window)
-            XCTAssertTrue(held)
-            let lifted = await settles { window.containsAccessibilityElement("Copy") }
-            XCTAssertTrue(lifted, "Pressing and holding the message lifts it with its actions")
-            return Set(Self.offers.filter(window.containsAccessibilityElement))
-        }, requests)
+        try await check(window, XCTUnwrap(onScreen()), requests)
     }
 
-    private static func receivesTouches(_ view: UIView, in window: UIWindow) -> Bool {
-        window.hitTest(pressPoint(on: view, in: window), with: nil)?.isDescendant(of: view) == true
-    }
-
-    /// Where a finger presses a view: its middle, or the screen's middle
-    /// when the view runs past the screen.
-    private static func pressPoint(on view: UIView, in window: UIWindow) -> CGPoint {
+    private static func visibleFrame(of view: UIView, in window: UIWindow) -> CGRect {
         let frame = view.convert(view.bounds, to: window)
-        return CGPoint(x: frame.midX, y: frame.height > window.bounds.height ? window.bounds.midY : frame.midY)
+        guard let scroll = view.superview?.enclosingScrollView else { return frame.intersection(window.bounds) }
+        let visible = scroll.bounds.inset(by: scroll.adjustedContentInset)
+        return frame.intersection(scroll.convert(visible, to: window))
+    }
+
+    private static func pressPoint(on view: UIView, in window: UIWindow) -> CGPoint {
+        let visible = visibleFrame(of: view, in: window)
+        return CGPoint(x: visible.midX, y: visible.midY)
     }
 
     /// The server answers as a real one does: only discovery lists what it can

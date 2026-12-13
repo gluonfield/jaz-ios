@@ -34,8 +34,6 @@ final class MessageInteractionState {
 
     var draft: Draft?
     var selection: Selection?
-    /// The message pressed and held, lifted over the chat.
-    var lift: LiftedMessage?
     var jump: Request?
     var highlight: Request?
 
@@ -46,7 +44,6 @@ final class MessageInteractionState {
     func reset() {
         draft = nil
         selection = nil
-        lift = nil
         jump = nil
         highlight = nil
     }
@@ -58,7 +55,7 @@ struct MessageInteractionContext {
 }
 
 /// One thing a message's words offer.
-struct MessageAction: Identifiable {
+private struct MessageAction: Identifiable {
     var title: String
     var symbol: String
     var perform: () -> Void
@@ -84,37 +81,6 @@ struct MessageAction: Identifiable {
             context.state.selection = .init(text: target.text)
         })
         return actions
-    }
-}
-
-/// A message lifted off the page. Its row and the overlay drawing it share
-/// it: the row says where the message sits, the overlay says when its copy
-/// stands in for the row's own.
-@Observable
-final class LiftedMessage: Identifiable {
-    let id = UUID()
-    let target: MessageInteractionTarget
-    let look: MessageLift
-    let actions: [MessageAction]
-    let preview: AnyView
-    /// Where the message was on screen when it was pressed.
-    let origin: CGRect
-    /// Where the row's message is on screen now, for the copy to return to:
-    /// the row moves when the keyboard leaves or a reaction lands under it.
-    var home: CGRect
-    /// The lifted copy is drawn with the whole message in it, so the row
-    /// hides its own.
-    var covering = false
-
-    init(
-        target: MessageInteractionTarget, look: MessageLift, actions: [MessageAction], preview: AnyView, origin: CGRect
-    ) {
-        self.target = target
-        self.look = look
-        self.actions = actions
-        self.preview = preview
-        self.origin = origin
-        home = origin
     }
 }
 
@@ -162,28 +128,11 @@ struct MessageInteractionHost: ViewModifier {
     @Environment(SessionStore.self) private var sessions
     @Environment(StreamCoordinator.self) private var streams
     @Environment(ToastStore.self) private var toasts: ToastStore?
-    /// What the person chose from a lifted message, done once the overlay
-    /// has left: a sheet or the keyboard cannot open under it.
-    @State private var chosen: MessageAction?
 
     func body(content: Content) -> some View {
         @Bindable var state = state
-        let botActions = botActions
         content
             .environment(\.messageInteractions, MessageInteractionContext(state: state, botActions: botActions))
-            .fullScreenCover(item: $state.lift) {
-                chosen?.perform()
-                chosen = nil
-            } content: { lift in
-                MessageLiftOverlay(lift: lift, botActions: botActions) { action in
-                    chosen = action
-                    withTransaction(\.disablesAnimations, true) { state.lift = nil }
-                }
-                .presentationBackground(.clear)
-            }
-            .sensoryFeedback(trigger: state.lift?.id) { _, lifted in
-                lifted == nil ? nil : .impact(weight: .medium)
-            }
             .sheet(item: $state.selection) { selection in
                 MessageSelectionSheet(text: selection.text)
             }
@@ -225,27 +174,6 @@ struct MessageInteractionHost: ViewModifier {
     }
 }
 
-/// What lifts off the page when a message is pressed and held.
-enum MessageLift {
-    /// The message is a filled bubble, which lifts as it is.
-    case bubble
-    /// The message sits bare on the page, so it lifts on a card of the page's colour.
-    case page
-
-    var shape: RoundedRectangle {
-        let radius: CGFloat = switch self {
-        case .bubble: JazTheme.radiusBubble
-        case .page: 18
-        }
-        return RoundedRectangle(cornerRadius: radius, style: .continuous)
-    }
-
-    /// The card's margin around a bare message, and its colour.
-    var card: (inset: CGFloat, fill: Color) {
-        self == .page ? (12, JazTheme.bg) : (0, .clear)
-    }
-}
-
 extension View {
     func messageInteractions(
         _ target: MessageInteractionTarget, quote: MessageReply? = nil, lift: MessageLift = .page
@@ -255,8 +183,6 @@ extension View {
 }
 
 /// A message with the quote it answers above it and its reactions below.
-/// Pressing and holding it lifts it over the dimmed chat, with its reactions
-/// above it and its actions below.
 private struct MessageInteractionRow<Content: View>: View {
     var target: MessageInteractionTarget
     var quote: MessageReply?
@@ -265,13 +191,6 @@ private struct MessageInteractionRow<Content: View>: View {
 
     @Environment(\.messageInteractions) private var context
     @Environment(ToastStore.self) private var toasts: ToastStore?
-    /// The lifted message is drawn outside this hierarchy, where none of
-    /// the stores and settings its content reads would reach it.
-    @Environment(\.self) private var environment
-    /// A finger rests on the message, which has not lifted yet.
-    @State private var pressing = false
-    /// The lift this row raised.
-    @State private var raised: UUID?
 
     var body: some View {
         if let context {
@@ -306,54 +225,28 @@ private struct MessageInteractionRow<Content: View>: View {
         }
     }
 
+    @ViewBuilder
     private func actionable(context: MessageInteractionContext) -> some View {
         let actions = MessageAction.list(for: target, in: context, toasts: toasts)
-        // A message with neither words nor reactions has nothing to lift for.
-        let canLift = !actions.isEmpty || context.botActions?.canReact(to: target) == true
-        let lifted = context.state.lift.flatMap { $0.id == raised ? $0 : nil }
-        return content
-            .environment(\.inlineMessageSelection, !canLift)
-            .opacity(lifted?.covering == true ? 0 : 1)
-            .scaleEffect(pressing ? MessageMotion.pressedScale : 1)
-            .animation(pressing ? MessageMotion.press : MessageMotion.settle, value: pressing)
-            .background {
-                // The lifted copy returns to wherever the row is by then.
-                if let lifted {
-                    Color.clear.onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
-                        lifted.home = $0
-                    }
+        let canReact = context.botActions?.canReact(to: target) == true
+        if actions.isEmpty && !canReact {
+            content
+        } else {
+            MessageMenu(lift: lift, content: content) {
+                if let botActions = context.botActions, canReact {
+                    MessageReactionPalette(target: target, botActions: botActions)
+                }
+                ForEach(actions) { action in
+                    Button(action.title, systemImage: action.symbol, action: action.perform)
                 }
             }
-            .background {
-                if canLift {
-                    MessageHoldArea(press: { pressing = $0 }, hold: { raise(actions, in: context, from: $0) })
-                }
-            }
+            .environment(\.inlineMessageSelection, false)
             .accessibilityActions {
                 ForEach(actions) { action in
                     Button(action.title, action: action.perform)
                 }
             }
-    }
-
-    /// Lifts the message off the page from where it is on screen.
-    private func raise(_ actions: [MessageAction], in context: MessageInteractionContext, from frame: CGRect) {
-        guard context.state.lift == nil, !frame.isEmpty else { return }
-        let lifted = LiftedMessage(
-            target: target, look: lift, actions: actions, preview: AnyView(preview), origin: frame
-        )
-        raised = lifted.id
-        // The overlay brings the message up itself; the cover under it only appears.
-        withTransaction(\.disablesAnimations, true) { context.state.lift = lifted }
-    }
-
-    /// The message as it is drawn lifted: as its row draws it, so the two
-    /// can stand in for each other.
-    private var preview: some View {
-        content
-            .environment(\.self, environment)
-            .environment(\.messageInteractions, nil)
-            .environment(\.inlineMessageSelection, false)
+        }
     }
 }
 
@@ -422,8 +315,9 @@ private struct ReactionPop: ViewModifier {
     var given: Bool
 
     func body(content: Content) -> some View {
+        let reduced = MessageMotion.reduced
         content.keyframeAnimator(initialValue: 1.0, trigger: given) { emoji, scale in
-            emoji.scaleEffect(MessageMotion.reduced ? 1 : scale)
+            emoji.scaleEffect(reduced ? 1 : scale)
         } keyframes: { _ in
             SpringKeyframe(given ? 1.35 : 0.85, duration: 0.14, spring: .snappy)
             SpringKeyframe(1, duration: 0.36, spring: .bouncy)

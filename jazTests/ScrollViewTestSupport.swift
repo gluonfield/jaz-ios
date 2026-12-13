@@ -284,70 +284,6 @@ final class TextViewFrames: NSObject {
     }
 }
 
-/// Samples a lifted message on every display frame its copy is drawn in:
-/// how the copy over the chat compares with the message in its row.
-@MainActor
-final class LiftedMessageFrames: NSObject {
-    struct Sample {
-        /// How far the copy's words lie from the same words in the row.
-        var offset: CGFloat = 0
-        /// How far their size is from the row's.
-        var resize: CGFloat = 0
-        /// How far the copy is drawn past the part of the transcript that
-        /// shows messages, over the bars above and below it.
-        var overdraw: CGFloat = 0
-    }
-
-    private let window: UIWindow
-    private let text: String
-    private var link: CADisplayLink?
-    private(set) var samples: [Sample] = []
-    /// Frames in which the copy drew none of the message's words.
-    private(set) var missed = 0
-
-    init(in window: UIWindow, drawing text: String) {
-        self.window = window
-        self.text = text
-    }
-
-    func start() {
-        link = CADisplayLink(target: self, selector: #selector(sample))
-        link?.add(to: .main, forMode: .common)
-    }
-
-    func stop() {
-        link?.invalidate()
-        link = nil
-    }
-
-    @objc private func sample() {
-        guard let cover = window.rootViewController?.presentedViewController?.view else { return }
-        let words = window.descendants(of: UITextView.self).filter { $0.draws(partOf: text) }
-        let pairs = words.filter { $0.isDescendant(of: cover) }.compactMap { copy in
-            words.first { !$0.isDescendant(of: cover) && $0.text == copy.text }.map { (copy, $0) }
-        }
-        // Past the row's text view, itself a scroll view.
-        guard !pairs.isEmpty, let transcript = pairs[0].1.superview?.enclosingScrollView else {
-            missed += 1
-            return
-        }
-        let shows = transcript.convert(transcript.bounds.inset(by: transcript.adjustedContentInset), to: window)
-        var sample = Sample()
-        for (copy, row) in pairs {
-            let drawn = copy.layer.frameDrawn(in: window)
-            let home = row.layer.frameDrawn(in: window)
-            sample.offset = max(sample.offset, abs(drawn.minX - home.minX), abs(drawn.minY - home.minY))
-            sample.resize = max(sample.resize, abs(drawn.width - home.width), abs(drawn.height - home.height))
-            // A piece of a long message may be cut away altogether.
-            let seen = copy.layer.partDrawn(in: window)
-            if !seen.isNull {
-                sample.overdraw = max(sample.overdraw, shows.minY - seen.minY, seen.maxY - shows.maxY)
-            }
-        }
-        samples.append(sample)
-    }
-}
-
 extension UITextView {
     /// Whether the view draws the text or a piece of it: a long message is
     /// drawn in pieces, each by a text view of its own.
@@ -361,13 +297,5 @@ extension CALayer {
     func frameDrawn(in window: UIWindow) -> CGRect {
         let drawn = presentation() ?? self
         return drawn.convert(drawn.bounds, to: window.layer.presentation() ?? window.layer)
-    }
-
-    /// The part of the layer the layers around it leave to be seen.
-    func partDrawn(in window: UIWindow) -> CGRect {
-        sequence(first: self, next: \.superlayer)
-            .prefix { $0 !== window.layer }
-            .filter { $0.masksToBounds || $0.mask != nil }
-            .reduce(frameDrawn(in: window)) { $0.intersection($1.frameDrawn(in: window)) }
     }
 }
