@@ -1,24 +1,10 @@
 import Foundation
 
 struct ChatRunPolicy: Equatable {
-    enum MessageDisposition: Equatable {
-        case send
-        case queue
-    }
-
     var showsCurrentWork: Bool
-    var messageDisposition: MessageDisposition
+    var running: Bool
 
-    var allowsErrorRecovery: Bool {
-        messageDisposition == .send
-    }
-
-    /// The thread holds a turn as far as its record and this client know,
-    /// however long it has been quiet: desktop's `sessionRunning`, which
-    /// shows its live status, red once the run looks stuck.
-    var running: Bool {
-        messageDisposition == .queue
-    }
+    var allowsErrorRecovery: Bool { !running }
 
     static func resolve(
         locallyActive: Bool,
@@ -48,14 +34,8 @@ struct ChatRunPolicy: Equatable {
             lastActivityDate: lastActivityAt
         )
         let showsCurrentWork = locallyActive || remoteSignal.countsAsCurrentWork
-        let disposition: MessageDisposition = locallyActive || status == "running" || (acpClaimsRunning && status != "interrupted")
-            ? .queue
-            : .send
-
-        return ChatRunPolicy(
-            showsCurrentWork: showsCurrentWork,
-            messageDisposition: disposition
-        )
+        let running = locallyActive || status == "running" || (acpClaimsRunning && status != "interrupted")
+        return ChatRunPolicy(showsCurrentWork: showsCurrentWork, running: running)
     }
 }
 

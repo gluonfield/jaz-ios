@@ -12,7 +12,7 @@ extension SessionStore {
         sessionID: String,
         request: SubmitTurn,
         repository: any SessionRepository,
-        route: TurnRoute = .submit,
+        route: TurnRoute = .steer,
         onAccepted: () -> Void = {}
     ) async throws -> String? {
         let generation = queueGeneration
@@ -20,7 +20,7 @@ extension SessionStore {
         guard connection.canWriteWorkspace else { throw ConnectionStore.viewerReadOnlyError }
         let receipt: TurnSubmission
         do {
-            receipt = try await repository.submitTurn(sessionID: sessionID, request: request)
+            receipt = try await repository.submitTurn(sessionID: sessionID, request: request, route: route)
         } catch {
             guard route != .bot, queueIsCurrent(generation, repository: repository),
                   let snapshot = try? await repository.loadQueue(id: sessionID),

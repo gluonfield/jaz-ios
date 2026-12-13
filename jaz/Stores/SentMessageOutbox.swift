@@ -1,16 +1,5 @@
 import Foundation
 
-enum TurnRoute: Equatable {
-    case submit
-    case bot
-    case queue(now: Bool)
-
-    var isDirect: Bool {
-        if case .queue = self { return false }
-        return true
-    }
-}
-
 /// What a send carries besides its words, kept so it can be sent again.
 struct SendPayload {
     var attachments: [AttachmentUpload]

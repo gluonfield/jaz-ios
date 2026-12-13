@@ -2,7 +2,7 @@ import XCTest
 @testable import jaz
 
 final class ChatPolicyTests: XCTestCase {
-    func testIdleSessionDoesNotPresentStaleACPWorkButStillQueues() {
+    func testIdleSessionSuppressesStaleACPWorkButStillAllowsStop() {
         let policy = ChatRunPolicy.resolve(
             locallyActive: false,
             sessionStatus: "idle",
@@ -13,11 +13,11 @@ final class ChatPolicyTests: XCTestCase {
         )
 
         XCTAssertFalse(policy.showsCurrentWork)
-        XCTAssertEqual(policy.messageDisposition, .queue)
+        XCTAssertTrue(policy.running)
         XCTAssertFalse(policy.allowsErrorRecovery)
     }
 
-    func testFreshRunningSessionPresentsWorkAndQueues() {
+    func testFreshRunningSessionPresentsWorkAndAllowsStop() {
         let policy = ChatRunPolicy.resolve(
             locallyActive: false,
             sessionStatus: "running",
@@ -28,7 +28,7 @@ final class ChatPolicyTests: XCTestCase {
         )
 
         XCTAssertTrue(policy.showsCurrentWork)
-        XCTAssertEqual(policy.messageDisposition, .queue)
+        XCTAssertTrue(policy.running)
     }
 
     func testLocalTurnAlwaysWinsOverRemoteMetadata() {
@@ -42,6 +42,6 @@ final class ChatPolicyTests: XCTestCase {
         )
 
         XCTAssertTrue(policy.showsCurrentWork)
-        XCTAssertEqual(policy.messageDisposition, .queue)
+        XCTAssertTrue(policy.running)
     }
 }

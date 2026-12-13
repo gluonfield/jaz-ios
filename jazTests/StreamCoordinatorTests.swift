@@ -104,7 +104,7 @@ final class StreamCoordinatorTests: XCTestCase {
         streams.sendMessage(sessionID: "thread-1", text: "And the paint shop", planRequested: false)
         openStreams.removeFirst().resume()
         try await waitUntil { self.openStreams.count == 1 }
-        await first?.value
+        _ = await first.value
 
         XCTAssertEqual(streams.sends(for: "thread-1").map(\.user), ["And the paint shop"], "The first send's ending leaves the second message in place, and the first shows as stored")
         XCTAssertTrue(streams.isStreaming(sessionID: "thread-1"), "The second send is still under way")
@@ -116,22 +116,21 @@ final class StreamCoordinatorTests: XCTestCase {
     func testAFailedSendNoLongerHoldsTheThreadRunning() async throws {
         refusesSends = true
         let send = streams.sendMessage(sessionID: "thread-1", text: "Check the press line", planRequested: false)
-        await send?.value
+        _ = await send.value
 
         XCTAssertEqual(streams.liveTurn(for: "thread-1")?.error, "Backend unavailable", "The failed turn stays to show the error the backend names")
         XCTAssertFalse(streams.isStreaming(sessionID: "thread-1"))
         let policy = ChatRunPolicy.current(sessionID: "thread-1", session: nil, detail: nil, streams: streams)
         XCTAssertFalse(policy.running)
-        XCTAssertEqual(policy.messageDisposition, .send)
     }
 
     func testTwoImageUploadsStayVisibleWhenTheServerNeverAcknowledgesTheMessage() async throws {
         admissionError = "The server didn’t confirm this message."
         storedAttachmentIDs = ["unrelated-image"]
-        let send = try sendTwoImages()
+        let send = sendTwoImages()
         try await waitUntil { self.openStreams.count == 1 }
         openStreams.removeFirst().resume()
-        await send.value
+        _ = await send.value
 
         XCTAssertEqual(uploads, ["front.jpeg", "back.jpeg"])
         XCTAssertEqual(sentAttachmentIDs, ["image-1", "image-2"])
@@ -152,10 +151,10 @@ final class StreamCoordinatorTests: XCTestCase {
         }
         XCTAssertEqual(uploads, ["front.jpeg"], "The photo uploads before anything is sent")
 
-        let send = try sendDraft()
+        let send = sendDraft()
         try await waitUntil { self.openStreams.count == 1 }
         openStreams.removeFirst().resume()
-        await send.value
+        _ = await send.value
 
         XCTAssertEqual(sentAttachmentIDs, ["image-1"])
         XCTAssertEqual(uploads, ["front.jpeg"], "The send must not upload the photo a second time")
@@ -169,7 +168,7 @@ final class StreamCoordinatorTests: XCTestCase {
         attachPhoto()
         try await waitUntil { self.heldUploads.count == 1 }
 
-        let send = try sendDraft()
+        let send = sendDraft()
         XCTAssertEqual(streams.liveTurn(for: "thread-1")?.attachments.map(\.uploading), [true])
         try await Task.sleep(for: .milliseconds(50))
         XCTAssertTrue(openStreams.isEmpty, "The message is not posted before its photo is stored")
@@ -177,7 +176,7 @@ final class StreamCoordinatorTests: XCTestCase {
         heldUploads.removeFirst().resume()
         try await waitUntil { self.openStreams.count == 1 }
         openStreams.removeFirst().resume()
-        await send.value
+        _ = await send.value
 
         XCTAssertEqual(sentAttachmentIDs, ["image-1"])
         XCTAssertEqual(heldUploads.count, 0, "The send waits on the one upload instead of starting another")
@@ -191,17 +190,17 @@ final class StreamCoordinatorTests: XCTestCase {
     }
 
     /// Sends what the composer holds, as its send button does.
-    private func sendDraft() throws -> Task<Void, Never> {
-        try XCTUnwrap(streams.sendMessage(
+    private func sendDraft() -> Task<String?, Never> {
+        streams.sendMessage(
             sessionID: "thread-1", text: "Look", planRequested: false, attachments: sessions.uploads.take("thread-1")
-        ))
+        )
     }
 
     /// Nothing of a photo that times out on its way is stored, so the
     /// message is never sent; it stays with its photos to say why.
     func testAnImageMessageWhoseUploadTimesOutStaysVisibleWithItsError() async throws {
         uploadsTimeOut = true
-        try await sendTwoImages().value
+        _ = await sendTwoImages().value
 
         XCTAssertTrue(sentAttachmentIDs.isEmpty)
         let live = try XCTUnwrap(streams.liveTurn(for: "thread-1"))
@@ -212,11 +211,11 @@ final class StreamCoordinatorTests: XCTestCase {
 
     func testTwoImageUploadsReconcileWhenTheStoredMessageBeatsTheAcknowledgement() async throws {
         admissionError = "The server didn’t confirm this message."
-        let send = try sendTwoImages()
+        let send = sendTwoImages()
         try await waitUntil { self.openStreams.count == 1 }
         storedAttachmentIDs = sentAttachmentIDs
         openStreams.removeFirst().resume()
-        await send.value
+        _ = await send.value
 
         XCTAssertEqual(sentAttachmentIDs, ["image-1", "image-2"])
         XCTAssertNil(streams.liveTurn(for: "thread-1"))
@@ -225,14 +224,14 @@ final class StreamCoordinatorTests: XCTestCase {
     }
 
     func testFollowUpDoesNotCancelAdmissionForTheImageMessage() async throws {
-        let imageSend = try sendTwoImages()
+        let imageSend = sendTwoImages()
         try await waitUntil { self.openStreams.count == 1 }
         let followUp = streams.sendMessage(sessionID: "thread-1", text: "Look at the back first", planRequested: false)
         openStreams.removeFirst().resume()
         try await waitUntil { self.openStreams.count == 1 }
-        await imageSend.value
+        _ = await imageSend.value
         openStreams.removeFirst().resume()
-        await followUp?.value
+        _ = await followUp.value
 
         XCTAssertEqual(acceptedMessages, ["", "Look at the back first"])
         XCTAssertEqual(storedAttachmentIDs, ["image-1", "image-2"])
@@ -240,10 +239,10 @@ final class StreamCoordinatorTests: XCTestCase {
 
     func testImageMessageKeepsTheBackendAdmissionError() async throws {
         admissionError = "The live agent rejected the message"
-        let send = try sendTwoImages()
+        let send = sendTwoImages()
         try await waitUntil { self.openStreams.count == 1 }
         openStreams.removeFirst().resume()
-        await send.value
+        _ = await send.value
 
         XCTAssertEqual(streams.liveTurn(for: "thread-1")?.error, "The live agent rejected the message")
         XCTAssertEqual(streams.liveTurn(for: "thread-1")?.attachments.map(\.id), ["image-1", "image-2"])
@@ -251,10 +250,10 @@ final class StreamCoordinatorTests: XCTestCase {
 
     func testAcceptedImageMessageStaysVisibleUntilItsTranscriptArrives() async throws {
         storesAcceptedImages = false
-        let send = try sendTwoImages()
+        let send = sendTwoImages()
         try await waitUntil { self.openStreams.count == 1 }
         openStreams.removeFirst().resume()
-        await send.value
+        _ = await send.value
 
         let live = try XCTUnwrap(streams.liveTurn(for: "thread-1"))
         XCTAssertEqual(live.attachments.map(\.id), sentAttachmentIDs)
@@ -269,10 +268,10 @@ final class StreamCoordinatorTests: XCTestCase {
 
     func testAConfirmedTranscriptClearsAnEarlierUnconfirmedError() async throws {
         admissionError = "The server didn’t confirm this message."
-        let send = try sendTwoImages()
+        let send = sendTwoImages()
         try await waitUntil { self.openStreams.count == 1 }
         openStreams.removeFirst().resume()
-        await send.value
+        _ = await send.value
         XCTAssertNotNil(streams.liveTurn(for: "thread-1")?.error)
 
         storedAttachmentIDs = sentAttachmentIDs
@@ -283,12 +282,12 @@ final class StreamCoordinatorTests: XCTestCase {
     func testClearingWhileAnUnconfirmedSendReloadsSuppressesItsError() async throws {
         refusesSends = true
         holdsReloads = true
-        let send = try sendTwoImages()
+        let send = sendTwoImages()
         try await waitUntil { self.heldReloads.count == 1 }
 
         streams.clear()
         heldReloads.removeFirst().resume()
-        await send.value
+        _ = await send.value
 
         XCTAssertTrue(toasts.toasts.isEmpty)
         XCTAssertNil(streams.liveTurn(for: "thread-1"))
@@ -298,7 +297,7 @@ final class StreamCoordinatorTests: XCTestCase {
     func testFollowUpDoesNotWaitForTheFailedSendToReload() async throws {
         admissionError = "The server didn’t confirm this message."
         holdsReloads = true
-        let imageSend = try sendTwoImages()
+        let imageSend = sendTwoImages()
         try await waitUntil { self.openStreams.count == 1 }
         let next = streams.sendMessage(sessionID: "thread-1", text: "Follow-up", planRequested: false)
         openStreams.removeFirst().resume()
@@ -306,12 +305,12 @@ final class StreamCoordinatorTests: XCTestCase {
 
         holdsReloads = false
         heldReloads.removeFirst().resume()
-        await imageSend.value
+        _ = await imageSend.value
         XCTAssertEqual(toasts.toasts.map(\.message), ["The server didn’t confirm this message."])
 
         admissionError = nil
         openStreams.removeFirst().resume()
-        await next?.value
+        _ = await next.value
         XCTAssertEqual(acceptedMessages, ["Follow-up"])
     }
 
@@ -350,7 +349,7 @@ final class StreamCoordinatorTests: XCTestCase {
 
         holdsReloads = false
         heldReloads.removeFirst().resume()
-        await send?.value
+        _ = await send.value
         XCTAssertEqual(sessions.details["thread-1"]?.messages.map(\.content), ["Check the press line"])
         XCTAssertTrue(streams.sends(for: "thread-1").isEmpty, "Its stored copy has taken its place")
         XCTAssertEqual(streams.sentIdentities(for: "thread-1").count, 1, "As the same row")
@@ -365,7 +364,7 @@ final class StreamCoordinatorTests: XCTestCase {
         try await waitUntil { self.openStreams.count == 1 }
         XCTAssertEqual(streams.sends(for: "thread-1").map(\.delivery), [.sending], "On its way until the server takes it")
         openStreams.removeFirst().resume()
-        await send?.value
+        _ = await send.value
 
         let waiting = try XCTUnwrap(streams.sends(for: "thread-1").first)
         XCTAssertEqual(waiting.user, "Check the press line", "The send is over and the thread has no copy, so the message stays")
@@ -386,7 +385,7 @@ final class StreamCoordinatorTests: XCTestCase {
         let send = streams.sendMessage(sessionID: "thread-1", text: "Check the press line", planRequested: false)
         try await waitUntil { self.openStreams.count == 1 }
         openStreams.removeFirst().resume()
-        await send?.value
+        _ = await send.value
 
         XCTAssertEqual(streams.sends(for: "thread-1").map(\.user), ["Check the press line"])
         XCTAssertEqual(streams.sends(for: "thread-1").map(\.delivery), [.accepted])
@@ -415,11 +414,11 @@ final class StreamCoordinatorTests: XCTestCase {
         let first = streams.sendMessage(sessionID: "thread-1", text: "Again", planRequested: false)
         try await waitUntil { self.openStreams.count == 1 }
         openStreams.removeFirst().resume()
-        await first?.value
+        _ = await first.value
         let second = streams.sendMessage(sessionID: "thread-1", text: "Again", planRequested: false)
         try await waitUntil { self.openStreams.count == 1 }
         openStreams.removeFirst().resume()
-        await second?.value
+        _ = await second.value
         XCTAssertEqual(streams.sends(for: "thread-1").count, 2)
 
         storedTexts["thread-1"] = ["Again"]
@@ -460,8 +459,8 @@ final class StreamCoordinatorTests: XCTestCase {
     func testAMessageTheServerRefusesCanBeSentAgainOrDeleted() async throws {
         refusesSends = true
         streams.subscribeEvents(for: "thread-1", afterSeq: nil)
-        await streams.sendMessage(sessionID: "thread-1", text: "Check the press line", planRequested: false)?.value
-        await streams.sendMessage(sessionID: "thread-1", text: "And the paint shop", planRequested: false)?.value
+        _ = await streams.sendMessage(sessionID: "thread-1", text: "Check the press line", planRequested: false).value
+        _ = await streams.sendMessage(sessionID: "thread-1", text: "And the paint shop", planRequested: false).value
         let refused = streams.sends(for: "thread-1")
         XCTAssertEqual(refused.map(\.delivery), [.failed("Backend unavailable"), .failed("Backend unavailable")], "Both stay, each saying why")
 
@@ -476,16 +475,14 @@ final class StreamCoordinatorTests: XCTestCase {
         XCTAssertEqual(acceptedMessages, ["Check the press line"])
     }
 
-    /// A prompt sent while a turn runs waits in the thread's queue. One the
-    /// queue never took used to be gone, with only a notice left.
     func testAPromptTheQueueRefusesStaysInTheChatToBeSentAgain() async throws {
         await sessions.loadThread(id: "thread-1")
         refusesSends = true
         queuesSends = true
         attachPhoto()
-        let error = await streams.queueMessage(
+        let error = await streams.sendMessage(
             sessionID: "thread-1", text: "Then the paint shop", planRequested: false,
-            attachments: sessions.uploads.take("thread-1")
+            attachments: sessions.uploads.take("thread-1"), route: .queue
         ).value
 
         XCTAssertEqual(error, "Backend unavailable")
@@ -524,7 +521,7 @@ final class StreamCoordinatorTests: XCTestCase {
         XCTAssertTrue(ready)
 
         refusesSends = true
-        await streams.sendMessage(sessionID: "thread-1", text: "Check the press line", planRequested: false)?.value
+        _ = await streams.sendMessage(sessionID: "thread-1", text: "Check the press line", planRequested: false).value
         refusesSends = false
         streams.sendMessage(sessionID: "thread-1", text: "And the paint shop", planRequested: false)
         try await waitUntil { self.openStreams.count == 1 }
@@ -575,12 +572,12 @@ final class StreamCoordinatorTests: XCTestCase {
         return attachments
     }
 
-    private func sendTwoImages() throws -> Task<Void, Never> {
+    private func sendTwoImages() -> Task<String?, Never> {
         let image = UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1)).jpegData(withCompressionQuality: 0.8) { _ in }
         let attachments = ["front.jpeg", "back.jpeg"].map {
             AttachmentUpload(name: $0, mimeType: "image/jpeg", size: image.count, data: image)
         }
-        return try XCTUnwrap(streams.sendMessage(sessionID: "thread-1", text: "", planRequested: false, attachments: attachments))
+        return streams.sendMessage(sessionID: "thread-1", text: "", planRequested: false, attachments: attachments)
     }
 
     /// The open thread draws a failed turn's error in its transcript, so a
@@ -588,11 +585,11 @@ final class StreamCoordinatorTests: XCTestCase {
     func testAFailedSendToastsOnlyWhileItsThreadIsOffScreen() async throws {
         refusesSends = true
         streams.subscribeEvents(for: "thread-1", afterSeq: nil)
-        await streams.sendMessage(sessionID: "thread-1", text: "Check the press line", planRequested: false)?.value
+        _ = await streams.sendMessage(sessionID: "thread-1", text: "Check the press line", planRequested: false).value
         XCTAssertEqual(streams.liveTurn(for: "thread-1")?.error, "Backend unavailable")
         XCTAssertTrue(toasts.toasts.isEmpty, "The thread on screen shows its own error")
 
-        await streams.sendMessage(sessionID: "thread-2", text: "And the paint shop", planRequested: false)?.value
+        _ = await streams.sendMessage(sessionID: "thread-2", text: "And the paint shop", planRequested: false).value
         XCTAssertEqual(toasts.toasts.map(\.message), ["Backend unavailable"], "A thread off screen has nowhere else to say so")
     }
 
@@ -607,7 +604,7 @@ final class StreamCoordinatorTests: XCTestCase {
         try await waitUntil { self.openStreams.count == 1 }
         holdsReloads = false
         heldReloads.removeFirst().resume()
-        await first?.value
+        _ = await first.value
 
         XCTAssertEqual(streams.liveTurn(for: "thread-1")?.user, "Thanks", "The finished send's reload leaves the newer message in place")
         XCTAssertTrue(streams.isStreaming(sessionID: "thread-1"))
@@ -621,7 +618,7 @@ final class StreamCoordinatorTests: XCTestCase {
         try await waitUntil { self.openStreams.count == 2 }
         XCTAssertTrue(streams.isStreaming(sessionID: "thread-1"), "Another thread must not cancel this send")
         openStreams.removeFirst().resume()
-        await first?.value
+        _ = await first.value
 
         XCTAssertTrue(streams.isStreaming(sessionID: "thread-2"), "The other thread's send is still under way")
         XCTAssertEqual(streams.liveTurn(for: "thread-2")?.user, "Book the delivery")
@@ -642,7 +639,7 @@ final class StreamCoordinatorTests: XCTestCase {
         await stopping.value
         XCTAssertEqual(streams.liveTurn(for: "thread-1")?.user, "Only the paint shop", "The stop clears only the turn it stopped")
         openStreams.removeLast().resume()
-        await next?.value
+        _ = await next.value
 
         XCTAssertFalse(streams.isStreaming(sessionID: "thread-1"), "Once its stream ends, the send is over")
     }
@@ -719,6 +716,7 @@ final class StreamCoordinatorTests: XCTestCase {
             return (200, Data(ThreadWireFixture.queue(queuedPrompts).utf8))
         case ("POST", "turns"):
             let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: request.bodyData()) as? [String: Any])
+            XCTAssertEqual(payload["mode"] as? String, queuesSends ? "queue" : "steer")
             let requestID = try XCTUnwrap(payload["client_request_id"] as? String)
             requestIDs.append(requestID)
             if refusesSends {

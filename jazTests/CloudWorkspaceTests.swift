@@ -95,10 +95,12 @@ final class CloudWorkspaceTests: XCTestCase {
 
         let receipt = try await repo.submitTurn(
             sessionID: "thr_queued",
-            request: SubmitTurn(clientRequestID: "send-1", text: "And the paint shop")
+            request: SubmitTurn(clientRequestID: "send-1", text: "And the paint shop"),
+            route: .queue
         )
         XCTAssertTrue(receipt.queued)
         XCTAssertEqual(receipt.turn.id, "turn_9")
+        XCTAssertEqual(turnRequest["mode"] as? String, "queue")
         XCTAssertEqual(turnRequest["client_request_id"] as? String, "send-1", "A send tried again names itself the same way, so the server records it once")
     }
 

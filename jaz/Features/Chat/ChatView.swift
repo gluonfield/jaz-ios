@@ -366,15 +366,12 @@ struct ChatView: View {
                 ChatComposer(
                     sessionID: sessionID,
                     fileRoot: fileMentionRoot,
-                    // Non-decayed so the queue icon / stop button match the actual
-                    // queue-vs-send behaviour in `sendComposerMessage`.
                     running: runPolicy.running,
                     stopping: cancelling,
                     planAvailable: planAvailable,
                     onSend: { text, plan, attachments, _ in sendComposerMessage(text, plan, attachments) },
-                    onSendNow: connection.supportsQueueControls && queueActions.contains("steer")
-                        ? { text, plan, attachments, _ in sendComposerMessage(text, plan, attachments, now: true) } : nil,
-                    textOnlySteer: connection.isCloud,
+                    onQueue: connection.supportsQueueControls && session?.isBotChat == false
+                        ? { text, plan, attachments, _ in sendComposerMessage(text, plan, attachments, route: .queue) } : nil,
                     onVoice: voiceAvailable ? { voiceMode = true } : nil,
                     onCancel: {
                         Task { await streams.cancel(sessionID: sessionID) }
@@ -420,44 +417,31 @@ struct ChatView: View {
 
     private func sendComposerMessage(
         _ text: String, _ planRequested: Bool, _ attachments: [AttachmentUpload],
-        now: Bool = false
+        route: TurnRoute = .steer
     ) {
         guard connection.canWriteWorkspace else { return }
         guard !isArchived else {
             archivedActionError = "Restore this thread before sending a message."
             return
         }
-        if runPolicy.messageDisposition == .queue {
-            // A prompt the server does not take stays in the chat, marked not
-            // sent, so it needs no notice of its own.
-            queueError = nil
-            streams.queueMessage(
-                sessionID: sessionID,
-                text: text,
-                planRequested: planRequested,
-                attachments: attachments,
-                now: now
-            )
-        } else {
-            queueError = nil
-            // The optimistic message is laid out at once so the native bottom
-            // anchor pins it above the composer; the transcript presents that
-            // as a glide. A reader in history is brought down to it.
-            let browsing = !transcriptScrollPolicy.isFollowing
+        queueError = nil
+        let browsing = route.isDirect && !transcriptScrollPolicy.isFollowing
+        if route.isDirect {
             transcriptScrollPolicy.resumeFollowing()
-            streams.sendMessage(
-                sessionID: sessionID,
-                text: text,
-                planRequested: planRequested,
-                attachments: attachments
+        }
+        streams.sendMessage(
+            sessionID: sessionID,
+            text: text,
+            planRequested: planRequested,
+            attachments: attachments,
+            route: route
+        )
+        if browsing {
+            transcriptScrollPolicy.scrollToBottom(
+                position: &transcriptScrollPosition,
+                reduceMotion: reduceMotion,
+                animation: .spring(response: 0.38, dampingFraction: 0.86)
             )
-            if browsing {
-                transcriptScrollPolicy.scrollToBottom(
-                    position: &transcriptScrollPosition,
-                    reduceMotion: reduceMotion,
-                    animation: .spring(response: 0.38, dampingFraction: 0.86)
-                )
-            }
         }
     }
 

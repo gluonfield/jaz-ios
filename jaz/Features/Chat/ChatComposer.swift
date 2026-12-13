@@ -40,8 +40,7 @@ struct ChatComposer: View, Equatable {
     @Environment(\.scenePhase) private var scenePhase
     var sessionID: String
     var fileRoot: String?
-    /// A turn is running: the draft queues behind it and the empty composer stops it.
-    /// A bot's chat has none, since a message to a working bot steers it.
+    /// An empty composer can stop a running turn.
     var running: Bool = false
     var stopping: Bool = false
     var planAvailable: Bool = true
@@ -55,9 +54,7 @@ struct ChatComposer: View, Equatable {
     /// every streamed token.
     var replies: MessageInteractionState? = nil
     var onSend: (String, Bool, [AttachmentUpload], MessageReply?) -> Void
-    /// Delivers into the running turn instead of queueing; nil when it can't be steered.
-    var onSendNow: ((String, Bool, [AttachmentUpload], MessageReply?) -> Void)? = nil
-    var textOnlySteer = false
+    var onQueue: ((String, Bool, [AttachmentUpload], MessageReply?) -> Void)? = nil
     var onVoice: (() -> Void)? = nil
     /// Stops the running turn.
     var onCancel: () -> Void = {}
@@ -75,7 +72,7 @@ struct ChatComposer: View, Equatable {
 
     /// Compared by its inputs, and its actions by whether they are offered.
     /// The chat redraws for every streamed token, and redrawing the composer
-    /// rebuilds an open menu under the finger, which drops the press on Send now.
+    /// rebuilds an open menu under the finger, which drops the press on Add to queue.
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.sessionID == rhs.sessionID &&
             lhs.fileRoot == rhs.fileRoot &&
@@ -87,8 +84,7 @@ struct ChatComposer: View, Equatable {
             lhs.topPadding == rhs.topPadding &&
             lhs.messaging == rhs.messaging &&
             lhs.replies === rhs.replies &&
-            (lhs.onSendNow == nil) == (rhs.onSendNow == nil) &&
-            lhs.textOnlySteer == rhs.textOnlySteer &&
+            (lhs.onQueue == nil) == (rhs.onQueue == nil) &&
             (lhs.onVoice == nil) == (rhs.onVoice == nil)
     }
 
@@ -234,7 +230,7 @@ struct ChatComposer: View, Equatable {
                 )
                 .font(.jazSystem(16))
                 .foregroundStyle(JazTheme.ink)
-                .accessibilityLabel(running ? "Queue a message" : placeholder)
+                .accessibilityLabel(placeholder)
                 // Prose composer: keep native iOS text behaviour (autocorrect,
                 // predictive/inline suggestions, smart punctuation, sentence
                 // capitalisation). Identifier fields like search/URL still opt out.
@@ -288,8 +284,8 @@ struct ChatComposer: View, Equatable {
                     .accessibilityLabel("Voice mode")
                 case .send:
                     Button(action: submitComposer) {
-                        Image(systemName: running ? "text.badge.plus" : "arrow.up")
-                            .font(.jazSystem(running ? 17 : 21, weight: .bold))
+                        Image(systemName: "arrow.up")
+                            .font(.jazSystem(21, weight: .bold))
                             .foregroundStyle(JazTheme.bg)
                             .frame(width: 36, height: 36)
                             .background(Circle().fill(JazTheme.ink.opacity(sendDisabled ? 0.5 : 1)))
@@ -301,17 +297,12 @@ struct ChatComposer: View, Equatable {
                     .accessibilityHint(failedUpload ? "Retry or remove the file that did not upload" : "")
                     .sensoryFeedback(.impact(weight: .light), trigger: submissions)
                     .keyboardShortcut(.return, modifiers: .command)
-                    .accessibilityLabel(running ? "Queue message" : "Send message")
-                    // Whether the draft can be steered is settled here, not in
-                    // the menu: what an open menu reads ties it to every update
-                    // of the streaming chat, which rebuilds it under the finger.
-                    .contextMenu { [steerBlocked = (offersPlan && planRequested) || (textOnlySteer && !attachments.isEmpty)] in
-                        if running, let onSendNow {
-                            Button("Send now", systemImage: "arrow.up") {
-                                submit(via: onSendNow)
+                    .accessibilityLabel("Send message")
+                    .contextMenu {
+                        if running, let onQueue {
+                            Button("Add to queue", systemImage: "text.badge.plus") {
+                                submit(via: onQueue)
                             }
-                            .disabled(steerBlocked)
-                            Button("Add to queue", systemImage: "text.badge.plus", action: submitComposer)
                         }
                     }
                 }
@@ -343,7 +334,7 @@ struct ChatComposer: View, Equatable {
 
     private var placeholder: String {
         if let messaging { return "Message \(messaging.name)" }
-        return running ? "Queue a message…" : "Reply to jaz"
+        return "Reply to jaz"
     }
 
     /// Plan mode belongs to agent threads; a bot or group is messaged.

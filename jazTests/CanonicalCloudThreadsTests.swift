@@ -296,6 +296,7 @@ final class CanonicalCloudThreadsTests: XCTestCase {
             case "/v1/threads/thread/turns":
                 XCTAssertEqual(request.httpMethod, "POST")
                 let body = try Self.body(request)
+                XCTAssertEqual(body["mode"] as? String, "steer")
                 XCTAssertEqual(body["text"] as? String, "Again")
                 let id = try XCTUnwrap(body["client_request_id"] as? String)
                 ids.append(id)
@@ -319,8 +320,8 @@ final class CanonicalCloudThreadsTests: XCTestCase {
         let first = streams.sendMessage(sessionID: "thread", text: "Again", planRequested: false, route: .bot)
         let second = streams.sendMessage(sessionID: "thread", text: "Again", planRequested: false, route: .bot)
         let pending = streams.sends(for: "thread").map(\.sendID)
-        await first?.value
-        await second?.value
+        _ = await first.value
+        _ = await second.value
         XCTAssertEqual(ids, pending.map(\.uuidString))
         XCTAssertEqual(Set(ids).count, 2)
         XCTAssertEqual(streams.sends(for: "thread").map(\.delivery), [.accepted, .accepted])
@@ -440,6 +441,7 @@ final class CanonicalCloudThreadsTests: XCTestCase {
             case ("POST", "/v1/threads/thread/turns"):
                 let body = try Self.body(request)
                 XCTAssertEqual(body["client_request_id"] as? String, "send-three")
+                XCTAssertEqual(body["mode"] as? String, "queue")
                 XCTAssertEqual(body["text"] as? String, "Third")
                 XCTAssertEqual(body["contexts"] as? [[String: String]], [
                     ["type": "reply", "id": "m3", "role": "assistant", "text": "The first result"]
@@ -495,7 +497,7 @@ final class CanonicalCloudThreadsTests: XCTestCase {
         XCTAssertNil(edit)
         XCTAssertEqual(sessions.queuedMessages(for: "thread").first?.text, "Edited")
         let request = SubmitTurn(text: "Third", attachments: [], planRequested: false, clientRequestID: "send-three", reply: reply)
-        let waitingID = try await sessions.admitTurn(sessionID: "thread", request: request, repository: repo)
+        let waitingID = try await sessions.admitTurn(sessionID: "thread", request: request, repository: repo, route: .queue)
         XCTAssertEqual(waitingID, "three", "A follow-up read can fail after the write has been accepted")
         XCTAssertEqual(sessions.queuedMessages(for: "thread").map(\.id), ["one", "two", "three"])
         let reorder = await sessions.reorderQueuedPrompts(sessionID: "thread", ids: ["two", "one", "three"])

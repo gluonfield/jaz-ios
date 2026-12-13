@@ -104,6 +104,7 @@ final class BotChatScrollTests: XCTestCase {
                 }
                 XCTAssertEqual(request.url?.lastPathComponent, "turns")
                 let turn = try JSONDecoder().decode(SubmitTurn.self, from: request.bodyData())
+                XCTAssertEqual(turn.mode, "steer")
                 clientMessageID = turn.clientRequestID
                 await withCheckedContinuation { heldSends.append($0) }
                 return (201, Data(ThreadWireFixture.admission(thread: botChatID, request: turn.clientRequestID).utf8))
@@ -168,7 +169,7 @@ final class BotChatScrollTests: XCTestCase {
         XCTAssertTrue(ready)
 
         refusesSends = true
-        await send("Check the press schedule")?.value
+        _ = await send("Check the press schedule").value
         refusesSends = false
         let waiting = send("And the paint shop")
         // The clock waits 400 ms, so a send the server takes at once shows none.
@@ -196,15 +197,16 @@ final class BotChatScrollTests: XCTestCase {
             held.resume()
         }
         heldSends = []
-        await waiting?.value
+        _ = await waiting.value
     }
 
-    private func send(_ text: String) -> Task<Void, Never>? {
+    private func send(_ text: String) -> Task<String?, Never> {
         guard isGroup else {
             return streams.sendMessage(sessionID: botChatID, text: text, planRequested: false, route: .bot)
         }
         return Task {
             await bots.postToGroup(botChatID, text: text, attachments: [])
+            return nil
         }
     }
 
@@ -363,12 +365,7 @@ final class BotChatScrollTests: XCTestCase {
         let frames = SentBubbleFrames(window: window, text: text)
         frames.start()
         defer { frames.stop() }
-        let send: Task<Void, Never>?
-        if isGroup {
-            send = Task { await bots.postToGroup(botChatID, text: text, attachments: []) }
-        } else {
-            send = streams.sendMessage(sessionID: botChatID, text: text, planRequested: false, route: .bot)
-        }
+        let submission = send(text)
         if withKeyboard {
             window.endEditing(true)
         }
@@ -383,7 +380,7 @@ final class BotChatScrollTests: XCTestCase {
             held.resume()
         }
         heldSends = []
-        await send?.value
+        _ = await submission.value
         if let output = ProcessInfo.processInfo.environment["JAZ_SEND_MOTION_OUTPUT"] {
             try frames.save(to: URL(fileURLWithPath: output).appending(path: withKeyboard ? "keyboard" : isGroup ? "group" : UIAccessibility.isReduceMotionEnabled ? "reduced-motion" : "standard"))
         }

@@ -176,7 +176,7 @@ final class LiveTurnReconcilerTests: XCTestCase {
 
         var outbox = SentMessageOutbox()
         live.end()
-        outbox.add(live, payload: SendPayload(attachments: [], planRequested: false, route: .submit))
+        outbox.add(live, payload: SendPayload(attachments: [], planRequested: false, route: .steer))
         XCTAssertTrue(outbox.settle(live.sessionID, against: [earlier, stored]))
         let settled = LiveTurnReconciler.reconcile(
             messages: [earlier, stored],
@@ -208,7 +208,7 @@ final class LiveTurnReconcilerTests: XCTestCase {
         var stored = userMessage(seq: 23, text: "Again", date: turnDate)
         stored.clientMessageID = second.sendID.uuidString.lowercased()
         var outbox = SentMessageOutbox()
-        let payload = SendPayload(attachments: [], planRequested: false, route: .submit)
+        let payload = SendPayload(attachments: [], planRequested: false, route: .steer)
         outbox.add(first, payload: payload)
         outbox.add(second, payload: payload)
 

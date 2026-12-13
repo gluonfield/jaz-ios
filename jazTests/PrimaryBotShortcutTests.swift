@@ -80,7 +80,7 @@ final class PrimaryBotShortcutTests: XCTestCase {
                 XCTAssertEqual(request.httpMethod, "POST")
                 let body = try JSONDecoder().decode([String: String].self, from: request.bodyData())
                 XCTAssertEqual(body["text"], "Take a note.")
-                XCTAssertNil(body["mode"])
+                XCTAssertEqual(body["mode"], "steer")
                 let id = try XCTUnwrap(body["client_request_id"])
                 XCTAssertNotNil(UUID(uuidString: id))
                 return (201, Data(ThreadWireFixture.admission(thread: "primary", request: id).utf8))
@@ -274,7 +274,7 @@ final class PrimaryBotShortcutTests: XCTestCase {
                 XCTAssertEqual(request.httpMethod, "POST")
                 let body = try JSONDecoder().decode([String: String].self, from: request.bodyData())
                 XCTAssertEqual(body["text"], "Cloud note")
-                XCTAssertNil(body["mode"])
+                XCTAssertEqual(body["mode"], "steer")
                 sends += 1
                 let id = try XCTUnwrap(body["client_request_id"])
                 return (201, Data(ThreadWireFixture.admission(thread: "other", request: id).utf8))

@@ -63,21 +63,22 @@ final class QueueMutationStoreTests: XCTestCase {
         XCTAssertEqual(store.queuedMessages(for: "thread").map(\.text), ["Duplicate", "Changed first duplicate", "Third"])
     }
 
-    func testSendNowQueuesThenSteersOnlyTheNewPrompt() async {
-        let error = await streams.queueMessage(sessionID: "thread", text: "Change course", planRequested: false, attachments: [], now: true).value
+    func testServerQueueFallbackForSteerMovesTheBubbleToTheQueue() async {
+        let send = streams.sendMessage(sessionID: "thread", text: "Plan this", planRequested: true)
+        XCTAssertEqual(streams.sends(for: "thread").first?.user, "Plan this")
+        let error = await send.value
         XCTAssertNil(error)
-        XCTAssertEqual(server.mutations.map { $0["op"] as? String }, [nil, "steer"])
-        XCTAssertEqual(server.mutations.first?["text"] as? String, "Change course")
-        XCTAssertEqual(server.mutations.last?["id"] as? String, "appended")
-        XCTAssertEqual(ids, ["a", "b", "c"])
+        XCTAssertEqual(server.mutations.count, 1)
+        XCTAssertEqual(server.mutations.first?["mode"] as? String, "steer")
+        XCTAssertEqual(ids, ["a", "b", "c", "appended"])
+        XCTAssertTrue(streams.sends(for: "thread").isEmpty)
     }
 
-    func testFailedSteerLeavesSendNowPromptQueued() async {
+    func testFailedSteerLeavesTheChosenPromptQueued() async {
         server.failingOperation = "steer"
-        let error = await streams.queueMessage(sessionID: "thread", text: "Change course", planRequested: false, attachments: [], now: true).value
+        let error = await store.steerQueuedPrompt(sessionID: "thread", id: "b")
         XCTAssertNotNil(error)
-        XCTAssertEqual(store.queuedMessages(for: "thread").last?.text, "Change course")
-        XCTAssertTrue(streams.sends(for: "thread").isEmpty, "The accepted prompt stays queued without a duplicate retry bubble")
+        XCTAssertEqual(ids, ["a", "b", "c"])
     }
 
     func testFailedReorderKeepsNewerQueueWhenRecoveryIsOffline() async throws {
@@ -135,7 +136,7 @@ final class QueueMutationStoreTests: XCTestCase {
         server.liveEvent = { [store] in
             store!.updateSessionStatus(sessionID: "thread", status: "running")
         }
-        let error = await streams.queueMessage(sessionID: "thread", text: "Next", planRequested: false, attachments: []).value
+        let error = await streams.sendMessage(sessionID: "thread", text: "Next", planRequested: false, route: .queue).value
         XCTAssertNil(error)
         XCTAssertEqual(ids, ["a", "b", "c", "appended"])
     }
@@ -145,7 +146,7 @@ final class QueueMutationStoreTests: XCTestCase {
         server.liveEvent = { [store] in
             store!.updateSessionStatus(sessionID: "thread", status: "running")
         }
-        let error = await streams.queueMessage(sessionID: "thread", text: "Next", planRequested: false, attachments: []).value
+        let error = await streams.sendMessage(sessionID: "thread", text: "Next", planRequested: false, route: .queue).value
         XCTAssertNil(error)
         XCTAssertEqual(ids, ["a", "b", "c", "appended"])
         XCTAssertEqual(server.mutations.count, 1, "A lost response is never answered by sending again")
@@ -161,7 +162,7 @@ final class QueueMutationStoreTests: XCTestCase {
 
     func testAppendTheServerNeverSavedStillFails() async {
         server.mutationStatus = 502
-        let error = await streams.queueMessage(sessionID: "thread", text: "Next", planRequested: false, attachments: []).value
+        let error = await streams.sendMessage(sessionID: "thread", text: "Next", planRequested: false, route: .queue).value
         XCTAssertNotNil(error)
         XCTAssertEqual(ids, ["a", "b", "c"])
         XCTAssertEqual(store.queuedMessages(for: "thread").count, 3)
@@ -172,7 +173,7 @@ final class QueueMutationStoreTests: XCTestCase {
         server.threadLoadGate = gate
         let load = Task { await store.loadThread(id: "thread", force: true) }
         try await waitUntil { gate.started }
-        let error = await streams.queueMessage(sessionID: "thread", text: "Next", planRequested: false, attachments: []).value
+        let error = await streams.sendMessage(sessionID: "thread", text: "Next", planRequested: false, route: .queue).value
         XCTAssertNil(error)
         gate.release()
         _ = await load.value

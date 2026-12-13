@@ -57,6 +57,7 @@ final class MessageInteractionTests: XCTestCase {
                 return self.json(self.history(bot: bot, messages: messages, events: bot ? [room] : []))
             case ("POST", sendPath):
                 let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: request.bodyData()) as? [String: Any])
+                XCTAssertEqual(payload["mode"] as? String, "steer")
                 XCTAssertEqual(payload["text"] as? String, "Was it tested?")
                 XCTAssertEqual(payload["contexts"] as? [[String: String]], [
                     ["type": "reply", "id": parentID, "role": "assistant", "text": parentText]
@@ -84,9 +85,10 @@ final class MessageInteractionTests: XCTestCase {
         XCTAssertTrue(originalLoaded)
         let parentFound = await sessions.findReplyParent(parentID, in: "thread")
         XCTAssertTrue(parentFound)
-        let send = try XCTUnwrap(streams.sendMessage(sessionID: "thread", text: "Was it tested?", planRequested: false, reply: quote))
+        let send = streams.sendMessage(sessionID: "thread", text: "Was it tested?", planRequested: false, reply: quote)
         XCTAssertEqual(streams.liveTurn(for: "thread")?.reply, quote)
-        await send.value
+        let error = await send.value
+        XCTAssertNil(error)
         XCTAssertTrue(accepted)
 
         let detail = try XCTUnwrap(sessions.details["thread"])

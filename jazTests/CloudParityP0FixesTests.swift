@@ -71,6 +71,7 @@ final class CloudParityP0FixesTests: XCTestCase {
                 }
                 """#)
             case ("POST", "/v1/threads/thr_42/turns"):
+                XCTAssertEqual(try JSONDecoder().decode(SubmitTurn.self, from: body).mode, "steer")
                 if failNextReply {
                     return jsonResponse(for: request, status: 500, body: #"{"error":"upstream failed"}"#)
                 }

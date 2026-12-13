@@ -45,12 +45,12 @@ final class QueuedMessageSendNowTests: XCTestCase {
         try await verifySendNowWhileStreaming(cloud: true)
     }
 
-    func testLocalComposerSendNowSteersWhileStreaming() async throws {
-        try await verifyComposerSendNowWhileStreaming(cloud: false)
+    func testLocalComposerSendSteersWhileStreaming() async throws {
+        try await verifyComposerSendWhileStreaming(cloud: false)
     }
 
-    func testCloudComposerSendNowSteersWhileStreaming() async throws {
-        try await verifyComposerSendNowWhileStreaming(cloud: true)
+    func testCloudComposerSendSteersWhileStreaming() async throws {
+        try await verifyComposerSendWhileStreaming(cloud: true)
     }
 
     /// Shows a thread running a turn with prompts waiting, and starts its
@@ -133,7 +133,7 @@ final class QueuedMessageSendNowTests: XCTestCase {
                 failures.append("\(expected) stayed in the queue after Send now")
             }
             // A person moves on to the next row as soon as the menu has gone.
-            _ = await settles(within: .seconds(1)) { self.sendNowCells(in: window).isEmpty }
+            _ = await settles(within: .seconds(1)) { self.menuCells(in: window, title: "Send now").isEmpty }
         }
         XCTAssertEqual(failures, [])
         XCTAssertEqual(server.steered, queued)
@@ -141,27 +141,42 @@ final class QueuedMessageSendNowTests: XCTestCase {
         XCTAssertTrue(emptied, "The queue still shows \(rowTexts)")
     }
 
-    /// Holding the send button of a running thread offers Send now, which
-    /// queues the draft and steers it into the turn.
-    private func verifyComposerSendNowWhileStreaming(cloud: Bool) async throws {
+    private func verifyComposerSendWhileStreaming(cloud: Bool) async throws {
         let (window, live) = try await openRunningThread(cloud: cloud, queued: ["Waiting change"], draft: "Change course now")
         defer { live.cancel() }
-        let send = await window.accessibilityFrame(of: "Queue message")
-        let frame = try XCTUnwrap(send, "The running thread's composer has no queue button")
+        let send = await window.accessibilityFrame(of: "Send message", within: .seconds(2))
+        let frame = try XCTUnwrap(send)
+        let sent = await SyntheticFinger.tap(CGPoint(x: frame.midX, y: frame.midY), in: window)
+        XCTAssertTrue(sent)
+        let accepted = await settles(within: .seconds(2)) {
+            self.streams.sends(for: LiveQueueServer.threadID).first?.delivery == .accepted
+        }
+        XCTAssertTrue(accepted)
+        XCTAssertEqual(server.submissions.map(\.mode), ["steer"])
+        XCTAssertEqual(server.submissions.map(\.text), ["Change course now"])
+        XCTAssertEqual(server.steered, [])
+        XCTAssertEqual(rowTexts, ["Waiting change"])
+    }
+
+    func testComposerCanExplicitlyQueueWhileStreaming() async throws {
+        let (window, live) = try await openRunningThread(cloud: true, queued: ["Waiting change"], draft: "Do this later")
+        defer { live.cancel() }
+        let send = await window.accessibilityFrame(of: "Send message")
+        let frame = try XCTUnwrap(send)
         let held = await SyntheticFinger.hold(CGPoint(x: frame.midX, y: frame.midY), in: window)
         XCTAssertTrue(held)
-        let offered = await menuItem("Send now", in: window)
-        XCTAssertNotNil(offered, "Holding the send button did not offer Send now")
-        let rebuilds = await menuRebuilds(in: window)
+        let offered = await menuItem("Add to queue", in: window)
+        XCTAssertNotNil(offered)
+        let rebuilds = await menuRebuilds(in: window, title: "Add to queue")
         XCTAssertEqual(rebuilds, 0, "The open menu was rebuilt while the answer streamed")
-        let item = await menuItem("Send now", in: window)
+        let item = await menuItem("Add to queue", in: window)
         let choice = try XCTUnwrap(item, "The menu closed by itself")
         let chosen = await SyntheticFinger.tap(center(of: choice, in: window), in: window)
         XCTAssertTrue(chosen)
-        let steered = await settles(within: .seconds(3)) { self.server.steered == ["Change course now"] }
-        XCTAssertTrue(steered, "Send now steered \(server.steered)")
-        let queue = await settles(within: .seconds(2)) { self.rowTexts == ["Waiting change"] }
-        XCTAssertTrue(queue, "The queue shows \(rowTexts)")
+        let queued = await settles(within: .seconds(3)) { self.rowTexts == ["Waiting change", "Do this later"] }
+        XCTAssertTrue(queued)
+        XCTAssertEqual(server.submissions.map(\.mode), ["queue"])
+        XCTAssertEqual(server.steered, [])
     }
 
     private var rowTexts: [String] {
@@ -189,16 +204,16 @@ final class QueuedMessageSendNowTests: XCTestCase {
 
     /// How often the open menu is rebuilt while a person reads it. SwiftUI
     /// swaps in its own copy of a menu once, as the menu lands; any other
-    /// rebuild replaces the Send now row under the finger, and the press
+    /// rebuild replaces the row under the finger, and the press
     /// already on it is lost.
-    private func menuRebuilds(in window: UIWindow, over duration: Duration = .milliseconds(1600)) async -> Int {
-        var seen = sendNowCells(in: window)
+    private func menuRebuilds(in window: UIWindow, title: String = "Send now", over duration: Duration = .milliseconds(1600)) async -> Int {
+        var seen = menuCells(in: window, title: title)
         var rebuilds = 0
         var lastRebuild: ContinuousClock.Instant?
         let deadline = ContinuousClock.now.advanced(by: duration)
         while ContinuousClock.now < deadline {
             try? await Task.sleep(for: .milliseconds(20))
-            let fresh = sendNowCells(in: window).filter { cell in !seen.contains { $0 === cell } }
+            let fresh = menuCells(in: window, title: title).filter { cell in !seen.contains { $0 === cell } }
             guard !fresh.isEmpty else { continue }
             seen += fresh
             // One rebuild lays out its rows over a few frames.
@@ -209,11 +224,11 @@ final class QueuedMessageSendNowTests: XCTestCase {
         return max(rebuilds - 1, 0)
     }
 
-    /// The open menu's Send now rows, more than one while a menu replaces
+    /// The open menu's matching rows, more than one while a menu replaces
     /// another.
-    private func sendNowCells(in window: UIWindow) -> [UIView] {
+    private func menuCells(in window: UIWindow, title: String) -> [UIView] {
         window.descendants(of: UILabel.self)
-            .filter { $0.text == "Send now" && $0.window != nil && !$0.isHidden }
+            .filter { $0.text == title && $0.window != nil && !$0.isHidden }
             .compactMap { label in
                 sequence(first: label as UIView, next: \.superview).first { String(describing: type(of: $0)) == "_UIContextMenuCell" }
             }
@@ -232,6 +247,7 @@ private final class LiveQueueServer {
 
     let cloud: Bool
     private(set) var queue: [(id: String, text: String, requestID: String?)]
+    private(set) var submissions: [SubmitTurn] = []
     private(set) var steered: [String] = []
     private(set) var pendingSteer: String?
     private var updated = Date()
@@ -275,12 +291,16 @@ private final class LiveQueueServer {
             try await Task.sleep(for: .milliseconds(60))
             return (200, queueSnapshot())
         case ("POST", "/v1/threads/\(Self.threadID)/turns"):
-            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: request.bodyData()) as? [String: Any])
+            let turn = try JSONDecoder().decode(SubmitTurn.self, from: request.bodyData())
+            submissions.append(turn)
+            if turn.mode == "steer" {
+                return (202, ThreadWireFixture.admission("active", thread: Self.threadID, request: turn.clientRequestID))
+            }
+            guard turn.mode == "queue" else { return (400, "{}") }
             let id = "q\(queue.count + steered.count + 1)"
-            let requestID = body["client_request_id"] as? String
-            queue.append((id, try XCTUnwrap(body["text"] as? String), requestID))
+            queue.append((id, turn.text, turn.clientRequestID))
             updated = Date()
-            return (202, ThreadWireFixture.admission(id, thread: Self.threadID, request: try XCTUnwrap(requestID), queued: true))
+            return (202, ThreadWireFixture.admission(id, thread: Self.threadID, request: turn.clientRequestID, queued: true))
         case ("POST", "/v1/threads/\(Self.threadID)/queue"):
             let body = try XCTUnwrap(JSONSerialization.jsonObject(with: request.bodyData()) as? [String: Any])
             if body["op"] as? String == "steer", let id = body["id"] as? String, let index = queue.firstIndex(where: { $0.id == id }) {

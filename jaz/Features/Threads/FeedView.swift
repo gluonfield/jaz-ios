@@ -160,7 +160,7 @@ struct FeedView: View {
 
             // A reply the server does not take stays in its thread, not
             // sent, to be sent again from there.
-            actionError = await streams.queueMessage(
+            actionError = await streams.sendMessage(
                 sessionID: sessionID,
                 text: text,
                 planRequested: planRequested,

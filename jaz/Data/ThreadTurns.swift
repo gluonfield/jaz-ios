@@ -1,12 +1,22 @@
 import Foundation
 
+enum TurnRoute: Equatable {
+    case steer
+    case bot
+    case queue
+
+    var isDirect: Bool { self != .queue }
+}
+
 extension SessionRepository {
     nonisolated static func threadPath(_ id: String, _ suffix: String...) -> String {
         pathComponentPath(["v1", "threads", id] + suffix)
     }
 
-    func submitTurn(sessionID: String, request: SubmitTurn) async throws -> TurnSubmission {
-        try await client.post(Self.threadPath(sessionID, "turns"), body: request)
+    func submitTurn(sessionID: String, request: SubmitTurn, route: TurnRoute = .steer) async throws -> TurnSubmission {
+        var body = request
+        body.mode = route.isDirect ? "steer" : "queue"
+        return try await client.post(Self.threadPath(sessionID, "turns"), body: body)
     }
 
     func sendBackgroundMessage(sessionID: String, text: String) async throws {

@@ -209,35 +209,7 @@ final class StreamCoordinator {
         planRequested: Bool,
         attachments: [AttachmentUpload] = [],
         reply: MessageReply? = nil,
-        route: TurnRoute = .submit
-    ) -> Task<Void, Never>? {
-        let trimmed = text.trimmed
-        guard connection.canWriteWorkspace,
-              !trimmed.isEmpty || !attachments.isEmpty,
-              let repository = connection.repository else {
-            return nil
-        }
-
-        let submission = startSend(
-            sessionID: sessionID, user: trimmed, reply: reply,
-            payload: SendPayload(attachments: attachments, planRequested: planRequested, route: route),
-            repository: repository
-        )
-        return Task { _ = await submission.value }
-    }
-
-    /// Sends a message to a thread that is running a turn. It waits in the
-    /// thread's queue, or with `now` goes into the running turn. Until the
-    /// server has it the message is kept here, and it stays, marked not
-    /// sent, if the server never takes it. The task returns why it failed.
-    @discardableResult
-    func queueMessage(
-        sessionID: String,
-        text: String,
-        planRequested: Bool,
-        attachments: [AttachmentUpload],
-        now: Bool = false,
-        reply: MessageReply? = nil
+        route: TurnRoute = .steer
     ) -> Task<String?, Never> {
         let trimmed = text.trimmed
         guard connection.canWriteWorkspace else {
@@ -245,9 +217,10 @@ final class StreamCoordinator {
         }
         guard !trimmed.isEmpty || !attachments.isEmpty else { return Task { nil } }
         guard let repository = connection.repository else { return Task { APIError.missingRepository.localizedDescription } }
+        let route = sessionStore.queueSession(sessionID)?.isBotChat == true ? .bot : route
         return startSend(
             sessionID: sessionID, user: trimmed, reply: reply,
-            payload: SendPayload(attachments: attachments, planRequested: planRequested, route: .queue(now: now)),
+            payload: SendPayload(attachments: attachments, planRequested: planRequested, route: route),
             repository: repository
         )
     }
@@ -330,11 +303,8 @@ final class StreamCoordinator {
             ) {
                 update(turn) { $0.accept() }
             }
-            if let waitingID {
+            if waitingID != nil {
                 remove(turn)
-                if payload.route == .queue(now: true) {
-                    return await sessionStore.steerQueuedPrompt(sessionID: sessionID, id: waitingID)
-                }
             }
             return nil
         } catch is CancellationError {

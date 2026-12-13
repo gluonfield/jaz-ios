@@ -284,7 +284,7 @@ final class BackendCompatibilityTests: XCTestCase {
         )
 
         XCTAssertFalse(policy.showsCurrentWork)
-        XCTAssertEqual(policy.messageDisposition, .send)
+        XCTAssertFalse(policy.running)
     }
 
     private func chatEvent(sequence: Int, text: String) throws -> SessionEvent {

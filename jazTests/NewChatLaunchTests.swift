@@ -665,7 +665,9 @@ private final class NewChatTestServer {
             }
             if path.hasSuffix("/turns") {
                 queueTargets.append(id)
-                queuedMessages.append(try requestBody(request))
+                let turn = try requestBody(request)
+                XCTAssertEqual(turn["mode"] as? String, "steer")
+                queuedMessages.append(turn)
                 if let queueGate { await queueGate.wait() }
                 if queueStatus != 200 {
                     return (queueStatus, Data(#"{"error":"Queue unavailable"}"#.utf8))

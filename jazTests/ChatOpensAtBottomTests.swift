@@ -89,14 +89,16 @@ final class ChatOpensAtBottomTests: XCTestCase {
         let running = await settles { self.services.sessions.details["bot-a"]?.session.status == "running" }
         XCTAssertTrue(running)
         let send = await window.accessibilityFrame(of: "Send message", within: .seconds(2))
-        XCTAssertFalse(window.containsAccessibilityElement("Queue message"))
         let frame = try XCTUnwrap(send)
-        let tapped = await SyntheticFinger.tap(CGPoint(x: frame.midX, y: frame.midY), in: window)
-        XCTAssertTrue(tapped)
+        let finger = try XCTUnwrap(SyntheticFinger(downAt: CGPoint(x: frame.midX, y: frame.midY), in: window))
+        try await Task.sleep(for: .milliseconds(900))
+        XCTAssertFalse(window.descendants(of: UILabel.self).contains { $0.text == "Add to queue" })
+        finger.lift()
         let refused = await settles {
             self.services.streams.sends(for: "bot-a").first?.delivery == .failed("Backend unavailable")
         }
         XCTAssertTrue(refused)
+        XCTAssertEqual(directTurn?.mode, "steer")
         XCTAssertEqual(directTurn?.text, "Keep going")
     }
 
