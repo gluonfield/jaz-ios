@@ -18,7 +18,7 @@ protocol SessionRepository: AnyObject {
     func listFeed() async throws -> [FeedItem]
     func searchSessions(query: String, limit: Int, includeArchived: Bool) async throws -> [ThreadSearchResult]
     func prepareSessionCreation(_ request: CreateSessionRequest) throws -> SessionCreation
-    func session(id: String) async throws -> JazSession
+    func sessionRecord(id: String) async throws -> JazSession
     func sessionMessages(id: String) async throws -> SessionMessagesPayload
     func sessionMessages(id: String, before cursor: TranscriptHistoryCursor) async throws -> SessionMessagesPayload
     func sessionMessagesConditional(id: String, ifNoneMatch: String?) async throws -> APIClient.ConditionalGetResult<SessionMessagesPayload>
@@ -237,8 +237,8 @@ final class RemoteSessionRepository: SessionRepository {
         { [client] in try await client.post("/v1/sessions", body: request) }
     }
 
-    func session(id: String) async throws -> JazSession {
-        try await withThreadQueue(client.get("/v1/sessions/\(id)"))
+    func sessionRecord(id: String) async throws -> JazSession {
+        try await client.get("/v1/sessions/\(id)")
     }
 
     func sessionMessages(id: String) async throws -> SessionMessagesPayload {

@@ -231,7 +231,7 @@ struct BotChatView: View {
         } else {
             // A message to a running bot steers its turn.
             streams.sendMessage(
-                sessionID: bot.id, text: text, planRequested: false, attachments: attachments, reply: reply, toBot: true
+                sessionID: bot.id, text: text, planRequested: false, attachments: attachments, reply: reply, route: .bot
             )
         }
         if browsing {

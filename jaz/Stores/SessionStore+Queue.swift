@@ -12,7 +12,7 @@ extension SessionStore {
         sessionID: String,
         request: SubmitTurn,
         repository: any SessionRepository,
-        toBot: Bool = false,
+        route: TurnRoute = .submit,
         onAccepted: () -> Void = {}
     ) async throws -> String? {
         let generation = queueGeneration
@@ -22,7 +22,7 @@ extension SessionStore {
         do {
             receipt = try await repository.submitTurn(sessionID: sessionID, request: request)
         } catch {
-            guard !toBot, queueIsCurrent(generation, repository: repository),
+            guard route != .bot, queueIsCurrent(generation, repository: repository),
                   let snapshot = try? await repository.loadQueue(id: sessionID),
                   queueIsCurrent(generation, repository: repository),
                   let waiting = snapshot.queue.first(where: { $0.clientRequestID == request.clientRequestID })
@@ -33,7 +33,7 @@ extension SessionStore {
         }
         onAccepted()
         guard queueIsCurrent(generation, repository: repository) else { throw CancellationError() }
-        guard !toBot, receipt.queued else { return nil }
+        guard route != .bot, receipt.queued else { return nil }
         let before = queueSession(sessionID)
         let refreshed = await refreshSession(id: sessionID)
         guard queueIsCurrent(generation, repository: repository) else { throw CancellationError() }
@@ -140,7 +140,7 @@ extension SessionStore {
             guard queueIsCurrent(generation, repository: repository) else { return nil }
             // The server may have saved a change whose response was lost, so
             // the thread shows the server's queue rather than a guess.
-            let server = try? await repository.session(id: sessionID)
+            let server = try? await repository.session(id: sessionID, refreshing: queueSession(sessionID))
             guard queueIsCurrent(generation, repository: repository) else { return nil }
             guard let server else {
                 if queuedMessages(for: sessionID) == optimistic {

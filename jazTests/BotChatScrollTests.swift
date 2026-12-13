@@ -201,7 +201,7 @@ final class BotChatScrollTests: XCTestCase {
 
     private func send(_ text: String) -> Task<Void, Never>? {
         guard isGroup else {
-            return streams.sendMessage(sessionID: botChatID, text: text, planRequested: false, toBot: true)
+            return streams.sendMessage(sessionID: botChatID, text: text, planRequested: false, route: .bot)
         }
         return Task {
             await bots.postToGroup(botChatID, text: text, attachments: [])
@@ -367,7 +367,7 @@ final class BotChatScrollTests: XCTestCase {
         if isGroup {
             send = Task { await bots.postToGroup(botChatID, text: text, attachments: []) }
         } else {
-            send = streams.sendMessage(sessionID: botChatID, text: text, planRequested: false, toBot: true)
+            send = streams.sendMessage(sessionID: botChatID, text: text, planRequested: false, route: .bot)
         }
         if withKeyboard {
             window.endEditing(true)

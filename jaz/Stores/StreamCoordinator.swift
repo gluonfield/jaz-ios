@@ -209,7 +209,7 @@ final class StreamCoordinator {
         planRequested: Bool,
         attachments: [AttachmentUpload] = [],
         reply: MessageReply? = nil,
-        toBot: Bool = false
+        route: TurnRoute = .submit
     ) -> Task<Void, Never>? {
         let trimmed = text.trimmed
         guard connection.canWriteWorkspace,
@@ -218,14 +218,11 @@ final class StreamCoordinator {
             return nil
         }
 
-        let route: SendPayload.Route = toBot ? .bot : .submit
-        let turn = track(
-            sessionID: sessionID,
-            user: trimmed,
-            reply: reply,
-            payload: SendPayload(attachments: attachments, planRequested: planRequested, route: route)
+        let submission = startSend(
+            sessionID: sessionID, user: trimmed, reply: reply,
+            payload: SendPayload(attachments: attachments, planRequested: planRequested, route: route),
+            repository: repository
         )
-        let submission = submit(turn, route: route, repository: repository)
         return Task { _ = await submission.value }
     }
 
@@ -248,15 +245,11 @@ final class StreamCoordinator {
         }
         guard !trimmed.isEmpty || !attachments.isEmpty else { return Task { nil } }
         guard let repository = connection.repository else { return Task { APIError.missingRepository.localizedDescription } }
-        let route = SendPayload.Route.queue(now: now)
-        let turn = track(
-            sessionID: sessionID,
-            user: trimmed,
-            reply: reply,
-            payload: SendPayload(attachments: attachments, planRequested: planRequested, route: route),
-            isShown: false
+        return startSend(
+            sessionID: sessionID, user: trimmed, reply: reply,
+            payload: SendPayload(attachments: attachments, planRequested: planRequested, route: .queue(now: now)),
+            repository: repository
         )
-        return submit(turn, route: route, repository: repository)
     }
 
     /// Sends again a message the server never took. It goes where a message
@@ -278,7 +271,7 @@ final class StreamCoordinator {
 
     /// Serialize admissions, allowing transcript reloads to overlap.
     @discardableResult
-    private func submit(_ turn: LiveTurn, route: SendPayload.Route, repository: any SessionRepository) -> Task<String?, Never> {
+    private func submit(_ turn: LiveTurn, route: TurnRoute, repository: any SessionRepository) -> Task<String?, Never> {
         let sessionID = turn.sessionID
         let previous = activeSends[sessionID]?.last
         let (acknowledgement, acknowledge) = AsyncStream<Void>.makeStream()
@@ -333,7 +326,7 @@ final class StreamCoordinator {
                 reply: turn.reply
             )
             let waitingID = try await sessionStore.admitTurn(
-                sessionID: sessionID, request: request, repository: repository, toBot: payload.route == .bot
+                sessionID: sessionID, request: request, repository: repository, route: payload.route
             ) {
                 update(turn) { $0.accept() }
             }
@@ -474,14 +467,13 @@ final class StreamCoordinator {
         liveTurnRevisions[turn.sessionID, default: 0] += 1
     }
 
-    /// Puts a message in its thread's outbox, where it shows from now on.
-    private func track(
+    private func startSend(
         sessionID: String,
         user: String,
         reply: MessageReply?,
         payload: SendPayload,
-        isShown: Bool = true
-    ) -> LiveTurn {
+        repository: any SessionRepository
+    ) -> Task<String?, Never> {
         // Photos show from the phone while they upload.
         for attachment in payload.attachments {
             TranscriptImageStore.shared.seedUpload(attachment, as: attachment.id, sessionID: sessionID)
@@ -493,11 +485,11 @@ final class StreamCoordinator {
             persistedThroughSequence: sessionStore.details[sessionID]?.messages.map(\.seq).max() ?? 0,
             attachments: payload.attachments.map { LiveAttachment($0, uploading: true) },
             transcriptMatch: .textAndAttachments,
-            isShown: isShown
+            isShown: payload.route.isDirect
         )
         outbox.add(turn, payload: payload)
         liveTurnRevisions[sessionID, default: 0] += 1
-        return turn
+        return submit(turn, route: payload.route, repository: repository)
     }
 
     /// Hands each finished send over to its stored copy, once the thread's

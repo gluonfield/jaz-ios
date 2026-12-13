@@ -538,7 +538,7 @@ final class SessionStore {
     @discardableResult
     func refreshSession(id: String) async -> Bool {
         guard let repository = connection.repository,
-              let session = try? await repository.session(id: id),
+              let session = try? await repository.session(id: id, refreshing: queueSession(id)),
               !Task.isCancelled, connection.repository === repository else { return false }
         if !showsNewerSnapshot(than: session) { applySessionUpdate(session) }
         return true

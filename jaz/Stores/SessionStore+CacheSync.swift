@@ -117,7 +117,7 @@ extension SessionStore {
             return await loadThread(id: id)
         }
         do {
-            let freshSession = try await repository.session(id: id)
+            let freshSession = try await repository.session(id: id, refreshing: cached.session)
             guard !Task.isCancelled, connection.repository === repository else {
                 return false
             }

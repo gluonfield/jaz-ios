@@ -1,23 +1,21 @@
 import Foundation
 
+enum TurnRoute: Equatable {
+    case submit
+    case bot
+    case queue(now: Bool)
+
+    var isDirect: Bool {
+        if case .queue = self { return false }
+        return true
+    }
+}
+
 /// What a send carries besides its words, kept so it can be sent again.
 struct SendPayload {
-    enum Route: Equatable {
-        case submit
-        case bot
-        /// Waits in the queue of a thread that is running a turn; `now`
-        /// delivers it into that turn.
-        case queue(now: Bool)
-
-        var isDirect: Bool {
-            if case .queue = self { return false }
-            return true
-        }
-    }
-
     var attachments: [AttachmentUpload]
     var planRequested: Bool
-    var route: Route
+    var route: TurnRoute
     /// The files as the server holds them, once they have arrived; a send
     /// tried again does not upload them twice.
     var uploaded: [Attachment]?
