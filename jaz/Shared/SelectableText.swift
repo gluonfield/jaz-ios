@@ -172,6 +172,17 @@ struct SelectableText: UIViewRepresentable {
             }
         }
 
+        /// A message that lifts when it is held opens no menu of its own
+        /// for a link in it.
+        func textView(
+            _ textView: UITextView,
+            menuConfigurationFor textItem: UITextItem,
+            defaultMenu: UIMenu
+        ) -> UITextItem.MenuConfiguration? {
+            guard (textView as? TranscriptTextView)?.inlineSelection != false else { return nil }
+            return UITextItem.MenuConfiguration(menu: defaultMenu)
+        }
+
         func textView(
             _ textView: UITextView,
             editMenuForTextIn range: NSRange,
@@ -241,21 +252,18 @@ final class TranscriptTextView: UITextView {
         findScroll?.register(self)
     }
 
-    var inlineSelection = true {
-        didSet {
-            if oldValue != inlineSelection { updateSelectionGestures() }
-        }
-    }
+    /// Whether a press and hold selects a word here. A message that lifts
+    /// when it is held keeps the hold for itself.
+    var inlineSelection = true
 
-    override func didMoveToWindow() {
-        super.didMoveToWindow()
-        updateSelectionGestures()
-    }
-
-    private func updateSelectionGestures() {
+    /// The text view's own long presses are set as each touch arrives:
+    /// UIKit turns them back on after something presented over the chat
+    /// leaves, so setting them once does not last.
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         for gesture in gestureRecognizers ?? [] where gesture is UILongPressGestureRecognizer {
             gesture.isEnabled = inlineSelection
         }
+        return super.hitTest(point, with: event)
     }
 
     override func copy(_ sender: Any?) {

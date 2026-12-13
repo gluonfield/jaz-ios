@@ -613,6 +613,9 @@ final class MessageInteractionTests: XCTestCase {
         let quoted = await settles { window.containsAccessibilityElement("In reply to Check with @Planner") }
         XCTAssertTrue(quoted)
         XCTAssertTrue(window.containsAccessibilityElement("Cancel reply"))
+        let words = window.descendants(of: UITextView.self).filter { $0.text == "Check with @Planner" }
+        XCTAssertFalse(words.isEmpty)
+        XCTAssertEqual(words.map(\.selectedRange.length), words.map { _ in 0 }, "Holding a message again selects none of its words")
     }
 
     /// The lifted message has returned to its row and its overlay has left.
