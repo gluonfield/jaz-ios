@@ -1,0 +1,262 @@
+import SwiftUI
+
+/// Where a lifted message, the reactions above it and the actions below it
+/// sit on screen. The message stays where its row drew it when all three fit
+/// there, and otherwise moves, or is cut short, by as little as fits them.
+struct MessageLiftLayout: Equatable {
+    /// The room kept clear inside the screen's safe area.
+    static let margin: CGFloat = 12
+    /// The room between the message and what floats beside it.
+    static let gap: CGFloat = 10
+
+    var message: CGRect
+    var bar: CGRect?
+    var menu: CGRect?
+
+    /// `home` is the message as its row drew it and `area` the screen's safe
+    /// area, both in one coordinate space. A sent message keeps its bar and
+    /// menu on its trailing edge.
+    init(home: CGRect, trailing: Bool, area: CGRect, bar barSize: CGSize?, menu menuSize: CGSize?) {
+        let above = barSize.map { $0.height + Self.gap } ?? 0
+        let below = menuSize.map { $0.height + Self.gap } ?? 0
+        let top = area.minY + Self.margin + above
+        let bottom = area.maxY - Self.margin - below
+        let height = min(home.height, max(0, bottom - top))
+        let y = min(max(home.minY, top), bottom - height)
+        func beside(_ size: CGSize, y: CGFloat) -> CGRect {
+            let width = min(size.width, area.width - 2 * Self.margin)
+            let x = trailing ? home.maxX - width : home.minX
+            let fitted = min(max(x, area.minX + Self.margin), area.maxX - Self.margin - width)
+            return CGRect(x: fitted, y: y, width: width, height: size.height)
+        }
+        message = CGRect(x: home.minX, y: y, width: home.width, height: height)
+        bar = barSize.map { beside($0, y: y - above) }
+        menu = menuSize.map { beside($0, y: y + height + Self.gap) }
+    }
+}
+
+/// A pressed message lifted over the dimmed chat: its quick reactions float
+/// in a bar above it and its actions in a menu below. A tap anywhere else
+/// puts it back.
+struct MessageLiftOverlay: View {
+    var lift: LiftedMessage
+    var botActions: BotMessageActions?
+    /// Takes the overlay away, with what the person chose from the menu.
+    var finish: (MessageAction?) -> Void
+
+    @State private var open = false
+    @State private var picks = 0
+    @ScaledMetric(relativeTo: .body) private var rowHeight: CGFloat = 44
+    @ScaledMetric(relativeTo: .body) private var menuWidth: CGFloat = 250
+
+    var body: some View {
+        let trailing = lift.target.role == .user
+        let canReact = botActions?.canReact(to: lift.target) == true
+        let card = lift.look.card
+        GeometryReader { proxy in
+            let screen = proxy.frame(in: .global).origin
+            let insets = proxy.safeAreaInsets
+            let area = CGRect(
+                x: screen.x + insets.leading,
+                y: screen.y + insets.top,
+                width: proxy.size.width - insets.leading - insets.trailing,
+                height: proxy.size.height - insets.top - insets.bottom
+            )
+            let pressed = lift.origin.insetBy(dx: -card.inset, dy: -card.inset)
+            // The message rests where it was pressed, so nothing moves under a finger aiming at it.
+            let layout = MessageLiftLayout(
+                home: pressed,
+                trailing: trailing,
+                area: area,
+                bar: canReact ? MessageReactionBar.size : nil,
+                menu: lift.actions.isEmpty ? nil : MessageActionMenu.size(
+                    rows: lift.actions.count, rowHeight: rowHeight, width: menuWidth
+                )
+            )
+            // It travels from its row and back; Reduce Motion keeps it where it rests.
+            let message = open || MessageMotion.reduced
+                ? layout.message
+                : lift.home.insetBy(dx: -card.inset, dy: -card.inset)
+            ZStack(alignment: .topLeading) {
+                scrim
+                if let bar = layout.bar {
+                    MessageReactionBar(
+                        given: botActions?.reactions(for: lift.target).filter(\.reactedByMe).map(\.emoji) ?? [],
+                        open: open
+                    ) { emoji in
+                        picks += 1
+                        botActions?.toggle(lift.target, emoji)
+                        close()
+                    }
+                    .modifier(Floating(open: open, anchor: trailing ? .bottomTrailing : .bottomLeading))
+                    .frame(width: bar.width, height: bar.height)
+                    .offset(x: bar.minX - screen.x, y: bar.minY - screen.y)
+                }
+                lift.preview
+                    .frame(width: lift.origin.width, height: lift.origin.height, alignment: .top)
+                    .padding(card.inset)
+                    .background(card.fill)
+                    .frame(width: message.width, height: message.height, alignment: .top)
+                    .mask {
+                        // A message cut short fades out where it is cut.
+                        if message.height < pressed.height {
+                            LinearGradient(
+                                stops: [.init(color: .black, location: 0.82), .init(color: .clear, location: 1)],
+                                startPoint: .top, endPoint: .bottom
+                            )
+                        } else {
+                            Rectangle()
+                        }
+                    }
+                    .clipShape(lift.look.shape)
+                    .shadow(color: .black.opacity(open ? 0.2 : 0), radius: 22, y: 10)
+                    .scaleEffect(open ? 1 : MessageMotion.pressedScale)
+                    .offset(x: message.minX - screen.x, y: message.minY - screen.y)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                if let menu = layout.menu {
+                    MessageActionMenu(actions: lift.actions, rowHeight: rowHeight) { close(choosing: $0) }
+                        .modifier(Floating(open: open, anchor: trailing ? .topTrailing : .topLeading))
+                        .frame(width: menu.width, height: menu.height)
+                        .offset(x: menu.minX - screen.x, y: menu.minY - screen.y)
+                }
+            }
+            // A row that moves while its message settles back is followed there.
+            .animation(MessageMotion.settle, value: lift.home)
+        }
+        .ignoresSafeArea()
+        .sensoryFeedback(.impact(weight: .light), trigger: picks)
+        .accessibilityAction(.escape) { close() }
+        .onAppear {
+            lift.covering = true
+            withAnimation(MessageMotion.lift) { open = true }
+        }
+    }
+
+    private var scrim: some View {
+        Rectangle()
+            .fill(.ultraThinMaterial)
+            .overlay(JazTheme.bg.opacity(0.4))
+            .opacity(open ? 1 : 0)
+            .contentShape(Rectangle())
+            .onTapGesture { close() }
+            .accessibilityElement()
+            .accessibilityLabel("Dismiss")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { close() }
+            .accessibilitySortPriority(-1)
+    }
+
+    /// Settles the message back into its row, then leaves.
+    private func close(choosing action: MessageAction? = nil) {
+        guard open else { return }
+        withAnimation(MessageMotion.settle) {
+            open = false
+        } completion: {
+            finish(action)
+        }
+    }
+}
+
+/// How the bar and the menu arrive beside the message: grown out of the
+/// corner nearest it.
+private struct Floating: ViewModifier {
+    var open: Bool
+    var anchor: UnitPoint
+
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(open || MessageMotion.reduced ? 1 : 0.5, anchor: anchor)
+            .opacity(open ? 1 : 0)
+    }
+}
+
+/// The quick reactions, one tap each. The ones already given are marked.
+private struct MessageReactionBar: View {
+    var given: [String]
+    var open: Bool
+    var pick: (String) -> Void
+
+    private static let reactions = ["❤️", "👍", "👎", "😂", "‼️", "✅"]
+    private static let side: CGFloat = 44
+    private static let inset: CGFloat = 5
+
+    static var size: CGSize {
+        CGSize(width: CGFloat(reactions.count) * side + 2 * inset, height: side + 2 * inset)
+    }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(Array(Self.reactions.enumerated()), id: \.element) { index, emoji in
+                let selected = given.contains(emoji)
+                Button {
+                    pick(emoji)
+                } label: {
+                    Text(emoji)
+                        .font(.system(size: 27))
+                        .frame(width: Self.side, height: Self.side)
+                        .background(JazTheme.ink.opacity(selected ? 0.14 : 0), in: Circle())
+                        .contentShape(Circle())
+                }
+                .buttonStyle(PressableButtonStyle(pressedScale: 0.8))
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                // Each emoji pops in a beat after the one before it.
+                .scaleEffect(open || MessageMotion.reduced ? 1 : 0.4)
+                .animation(MessageMotion.lift.delay(open ? Double(index) * 0.025 : 0), value: open)
+            }
+        }
+        .padding(Self.inset)
+        .glassEffect(.regular, in: Capsule())
+    }
+}
+
+/// The actions on a message's words, as a menu's rows.
+private struct MessageActionMenu: View {
+    var actions: [MessageAction]
+    var rowHeight: CGFloat
+    var choose: (MessageAction) -> Void
+
+    private static let inset: CGFloat = 6
+
+    static func size(rows: Int, rowHeight: CGFloat, width: CGFloat) -> CGSize {
+        CGSize(width: width, height: CGFloat(rows) * rowHeight + 2 * inset)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ForEach(actions) { action in
+                Button {
+                    choose(action)
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: action.symbol)
+                            .frame(width: 28)
+                            .accessibilityHidden(true)
+                        Text(action.title)
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
+                    }
+                    .font(.body)
+                    .foregroundStyle(JazTheme.ink)
+                    .padding(.horizontal, 12)
+                    .frame(height: rowHeight)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(MessageActionRowStyle())
+            }
+        }
+        .padding(Self.inset)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+    }
+}
+
+/// A menu row darkens under the finger.
+private struct MessageActionRowStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(
+                JazTheme.ink.opacity(configuration.isPressed ? 0.1 : 0),
+                in: RoundedRectangle(cornerRadius: 20, style: .continuous)
+            )
+    }
+}

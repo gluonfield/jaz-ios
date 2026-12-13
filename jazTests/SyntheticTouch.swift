@@ -25,6 +25,12 @@ struct SyntheticFinger {
         send(.began, at: point, through: event)
     }
 
+    /// Slides the finger to another point of the window.
+    func move(to point: CGPoint) {
+        guard let event = TouchEvents.current else { return }
+        send(.moved, at: point, through: event)
+    }
+
     /// Lifts the finger where it is.
     func lift() {
         guard let event = TouchEvents.current else { return }
@@ -53,9 +59,29 @@ struct SyntheticFinger {
         event.perform(NSSelectorFromString("_clearTouches"))
         event.setPointer(hid, forSelector: "_setHIDEvent:")
         event.addTouch(touch)
+        if phase == .began {
+            offerToHostedRecognizers(at: point, through: event)
+        }
         UIApplication.shared.sendEvent(event)
         if let hid {
             Unmanaged<AnyObject>.fromOpaque(hid).release()
+        }
+    }
+
+    /// SwiftUI keeps the UIKit recognisers its views bring in containers
+    /// beside its hosting view, where a real touch finds them by hit
+    /// testing. The finger is offered to the container under it.
+    private func offerToHostedRecognizers(at point: CGPoint, through event: UIEvent) {
+        let hitTest = NSSelectorFromString("_hitTestWithContext:")
+        let offer = NSSelectorFromString("_addGestureRecognizersFromContainer:toTouch:")
+        guard event.responds(to: offer) else { return }
+        for view in sequence(first: touch.view, next: { $0?.superview }) {
+            guard let view, view.responds(to: hitTest),
+                  let context = TouchEvents.hitTestContext(at: view.convert(point, from: window), for: event),
+                  let found = view.perform(hitTest, with: context)?.takeUnretainedValue(),
+                  !(found is UIView) else { continue }
+            _ = event.perform(offer, with: found, with: touch)
+            return
         }
     }
 }
@@ -63,6 +89,16 @@ struct SyntheticFinger {
 private enum TouchEvents {
     @MainActor static var current: UIEvent? {
         UIApplication.shared.perform(NSSelectorFromString("_touchesEvent"))?.takeUnretainedValue() as? UIEvent
+    }
+
+    /// What UIKit hit tests a point of a view with.
+    @MainActor static func hitTestContext(at point: CGPoint, for event: UIEvent) -> AnyObject? {
+        let selector = NSSelectorFromString("contextWithPoint:radius:event:")
+        guard let type = NSClassFromString("_UIHitTestContext"), let method = class_getClassMethod(type, selector) else {
+            return nil
+        }
+        typealias Make = @convention(c) (AnyClass, Selector, CGPoint, CGFloat, UIEvent) -> AnyObject?
+        return unsafeBitCast(method_getImplementation(method), to: Make.self)(type, selector, point, 0, event)
     }
 
     private typealias CreateHand = @convention(c) (

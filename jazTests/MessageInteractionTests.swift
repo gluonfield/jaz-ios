@@ -3,13 +3,6 @@ import UIKit
 import XCTest
 @testable import jaz
 
-// The hosted test reads the system's menu through its Objective-C getter.
-// UIKit exposes the configuration publicly but keeps this getter private.
-@MainActor
-@objc private protocol ConfiguredMessageMenu {
-    var actionProvider: UIContextMenuActionProvider? { get }
-}
-
 @MainActor
 final class MessageInteractionTests: XCTestCase {
     private let at = "2026-11-29T06:00:00Z"
@@ -385,11 +378,12 @@ final class MessageInteractionTests: XCTestCase {
         XCTAssertEqual(shown(), given)
     }
 
-    func testPressingAndHoldingAMessageOpensTheSystemMenuOnlyWhereItHasActions() async throws {
+    func testPressingAndHoldingAMessageLiftsItOnlyWhereItHasActions() async throws {
         let botActions = BotMessageActions(
             threadID: "thread", canReply: true, canReact: true, reactionStore: MessageReactionStore()
         ) { _, _, _, _ in }
-        let context = MessageInteractionContext(state: MessageInteractionState(), botActions: botActions)
+        let state = MessageInteractionState()
+        let context = MessageInteractionContext(state: state, botActions: botActions)
         let root = VStack(alignment: .leading, spacing: 0) {
             Text("Check the link")
                 .frame(width: 200, height: 60)
@@ -408,18 +402,79 @@ final class MessageInteractionTests: XCTestCase {
         .environment(\.messageInteractions, context)
         let (window, host) = try showInWindow(root, size: CGSize(width: 393, height: 852))
         defer { window.isHidden = true }
-        let ready = await layoutSettles(host.view) {
-            host.view.interactions.contains { $0 is UIContextMenuInteraction }
-        }
+        let ready = await layoutSettles(host.view) { host.view.safeAreaInsets.top > 0 }
         XCTAssertTrue(ready)
-        let interaction = try XCTUnwrap(host.view.interactions.compactMap { $0 as? UIContextMenuInteraction }.first)
-        let delegate = try XCTUnwrap(interaction.delegate)
         let top = host.view.safeAreaInsets.top
-        func menu(at y: CGFloat) -> UIContextMenuConfiguration? {
-            delegate.contextMenuInteraction(interaction, configurationForMenuAtLocation: CGPoint(x: 100, y: top + y))
+
+        let heldWords = await SyntheticFinger.hold(CGPoint(x: 100, y: top + 30), in: window)
+        XCTAssertTrue(heldWords)
+        let lift = try XCTUnwrap(state.lift, "A message with text has actions")
+        XCTAssertEqual(lift.target.text, "Check the link")
+        XCTAssertEqual(lift.actions.map(\.title), ["Reply", "Copy", "Select Text"])
+        XCTAssertEqual(lift.origin, CGRect(x: 0, y: top, width: 200, height: 60), "It lifts from where its row drew it")
+
+        state.lift = nil
+        let heldNothing = await SyntheticFinger.hold(CGPoint(x: 100, y: top + 90), in: window)
+        XCTAssertTrue(heldNothing)
+        XCTAssertNil(state.lift, "A message with neither text nor reactions has none")
+
+        // A finger that slides on is scrolling the chat, not holding the message.
+        let finger = try XCTUnwrap(SyntheticFinger(downAt: CGPoint(x: 100, y: top + 30), in: window))
+        try await Task.sleep(for: .milliseconds(100))
+        finger.move(to: CGPoint(x: 100, y: top + 10))
+        finger.move(to: CGPoint(x: 100, y: top - 20))
+        try await Task.sleep(for: .milliseconds(800))
+        finger.lift()
+        XCTAssertNil(state.lift, "A finger sliding over a message does not lift it")
+    }
+
+    func testALiftedMessageStaysInItsRowWhenItsBarAndMenuFitAroundIt() {
+        let area = CGRect(x: 0, y: 62, width: 402, height: 778)
+        let bar = CGSize(width: 274, height: 54)
+        let menu = CGSize(width: 250, height: 144)
+
+        let received = MessageLiftLayout(
+            home: CGRect(x: 16, y: 400, width: 300, height: 80), trailing: false, area: area, bar: bar, menu: menu
+        )
+        XCTAssertEqual(received.message, CGRect(x: 16, y: 400, width: 300, height: 80))
+        XCTAssertEqual(received.bar, CGRect(x: 16, y: 336, width: 274, height: 54))
+        XCTAssertEqual(received.menu, CGRect(x: 16, y: 490, width: 250, height: 144))
+
+        let sent = MessageLiftLayout(
+            home: CGRect(x: 186, y: 400, width: 200, height: 44), trailing: true, area: area, bar: bar, menu: menu
+        )
+        XCTAssertEqual(sent.bar?.maxX, 386, "A sent message keeps its bar on its trailing edge")
+        XCTAssertEqual(sent.menu?.maxX, 386)
+
+        let thread = MessageLiftLayout(
+            home: CGRect(x: 4, y: 400, width: 394, height: 80), trailing: false, area: area, bar: nil, menu: menu
+        )
+        XCTAssertNil(thread.bar)
+        XCTAssertEqual(thread.menu?.minX, 12, "The menu keeps the screen's margin")
+    }
+
+    func testALiftedMessageMovesOrIsCutShortOnlyAsFarAsItsBarAndMenuNeed() {
+        let area = CGRect(x: 0, y: 62, width: 402, height: 778)
+        let bar = CGSize(width: 274, height: 54)
+        let menu = CGSize(width: 250, height: 144)
+        func layout(y: CGFloat, height: CGFloat) -> MessageLiftLayout {
+            MessageLiftLayout(
+                home: CGRect(x: 16, y: y, width: 300, height: height), trailing: false, area: area, bar: bar, menu: menu
+            )
         }
-        XCTAssertNotNil(menu(at: 30), "A message with text has actions")
-        XCTAssertNil(menu(at: 90), "A message with neither text nor reactions has none")
+
+        let underTheTitle = layout(y: 70, height: 80)
+        XCTAssertEqual(underTheTitle.bar?.minY, 74, "The bar clears the top of the safe area")
+        XCTAssertEqual(underTheTitle.message.minY, 138)
+
+        let aboveTheComposer = layout(y: 800, height: 80)
+        XCTAssertEqual(aboveTheComposer.menu?.maxY, 828, "The menu clears the bottom of the safe area")
+        XCTAssertEqual(aboveTheComposer.message, CGRect(x: 16, y: 594, width: 300, height: 80))
+
+        let tall = layout(y: -500, height: 2_000)
+        XCTAssertEqual(tall.message, CGRect(x: 16, y: 138, width: 300, height: 536), "A tall message lifts as its opening")
+        XCTAssertEqual(tall.bar?.minY, 74)
+        XCTAssertEqual(tall.menu?.maxY, 828)
     }
 
     func testSelectionSheetUsesOneNativeSelectableTextViewForTheWholeMessage() async throws {
@@ -440,28 +495,44 @@ final class MessageInteractionTests: XCTestCase {
     }
 
     func testRegularThreadOffersCopyAndSelectionWithoutRepliesOrReactions() async throws {
-        try await withChatMenu(.thread) { window, actions, requests in
-            XCTAssertEqual(Set(actions.map(\.title)), ["Copy", "Select Text"])
-            let composerLoaded = await settles { window.containsAccessibilityElement("Composer options") }
-            XCTAssertTrue(composerLoaded)
+        try await withChat(.thread) { window, lift, requests in
+            let offered = try await lift()
+            XCTAssertEqual(offered, ["Copy", "Select Text"])
             XCTAssertFalse(window.containsAccessibilityElement("👍, 2 reactions"))
             XCTAssertFalse(window.containsAccessibilityElement("Cancel reply"))
             XCTAssertFalse(window.containsAccessibilityElement("In reply to Older quote"))
             XCTAssertEqual(requests.reactionCount, 0)
+
+            UIPasteboard.general.string = ""
+            let copied = await window.activate("Copy")
+            XCTAssertTrue(copied)
+            let settled = await settlesBack(in: window)
+            XCTAssertTrue(settled, "The message settles back once an action is chosen")
+            XCTAssertEqual(UIPasteboard.general.string, "Check with @Planner")
+
+            _ = try await lift()
+            let selecting = await window.activate("Select Text")
+            XCTAssertTrue(selecting)
+            let opened = await settles {
+                window.descendants(of: UITextView.self).contains {
+                    $0.accessibilityIdentifier == "message-selection-text" && $0.text == "Check with @Planner"
+                }
+            }
+            XCTAssertTrue(opened, "The selection sheet opens after the lifted message has left")
         }
     }
 
     func testOneToOneBotChatOffersReactionsAndOpensTheReplyBar() async throws {
-        try await withChatMenu(.bot) { window, actions, requests in
-            try await openBotReply(in: window, actions: actions, requests: requests)
+        try await withChat(.bot) { window, lift, requests in
+            try await reactAndReply(in: window, lift: lift, requests: requests)
             let cancelled = await window.activate("Cancel reply")
             XCTAssertTrue(cancelled)
         }
     }
 
     func testGroupChatOffersReactionsAndSendsTheSelectedReplyQuote() async throws {
-        try await withChatMenu(.group) { window, actions, requests in
-            try await openBotReply(in: window, actions: actions, requests: requests)
+        try await withChat(.group) { window, lift, requests in
+            try await reactAndReply(in: window, lift: lift, requests: requests)
             let sent = await window.activate("Send message")
             XCTAssertTrue(sent)
             let delivered = await settles { requests.groupPost != nil }
@@ -470,18 +541,32 @@ final class MessageInteractionTests: XCTestCase {
         }
     }
 
-    private func openBotReply(in window: UIWindow, actions: [UIMenuElement], requests: ChatMenuRequests) async throws {
-        let expected: Set = ["❤️", "👍", "👎", "‼️", "😂", "✅", "Reply", "Copy", "Select Text"]
-        XCTAssertEqual(Set(actions.map(\.title)), expected)
-        let toggled = await window.activate("👍, 2 reactions")
-        XCTAssertTrue(toggled)
-        let reacted = await settles { requests.reactionCount == 1 }
+    /// Everything a lifted message can offer: the bar's reactions and the menu's actions.
+    private static let offers = ["❤️", "👍", "👎", "😂", "‼️", "✅", "Reply", "Copy", "Select Text"]
+
+    private func reactAndReply(
+        in window: UIWindow, lift: () async throws -> Set<String>, requests: ChatMenuRequests
+    ) async throws {
+        let offered = try await lift()
+        XCTAssertEqual(offered, Set(Self.offers))
+        let reacted = await window.activate("👍")
         XCTAssertTrue(reacted)
-        let reply = try XCTUnwrap(actions.first { $0.title == "Reply" } as? UIAction)
-        UIButton(primaryAction: reply).sendActions(for: .primaryActionTriggered)
+        let sent = await settles { requests.reactionCount == 1 }
+        XCTAssertTrue(sent)
+        let settled = await settlesBack(in: window)
+        XCTAssertTrue(settled, "The message settles back once a reaction is given")
+
+        _ = try await lift()
+        let replying = await window.activate("Reply")
+        XCTAssertTrue(replying)
         let quoted = await settles { window.containsAccessibilityElement("In reply to Check with @Planner") }
         XCTAssertTrue(quoted)
         XCTAssertTrue(window.containsAccessibilityElement("Cancel reply"))
+    }
+
+    /// The lifted message has returned to its row and its overlay has left.
+    private func settlesBack(in window: UIWindow) async -> Bool {
+        await settles { window.rootViewController?.presentedViewController == nil }
     }
 
     private enum ChatSurface: String {
@@ -495,9 +580,11 @@ final class MessageInteractionTests: XCTestCase {
         var groupPost: String?
     }
 
-    private func withChatMenu(
+    /// Opens the chat with one message in it. `check` is handed a press and
+    /// hold on that message, which answers what the lifted message offers.
+    private func withChat(
         _ surface: ChatSurface,
-        check: (UIWindow, [UIMenuElement], ChatMenuRequests) async throws -> Void
+        check: (UIWindow, () async throws -> Set<String>, ChatMenuRequests) async throws -> Void
     ) async throws {
         let text = "Check with @Planner"
         let reactions = #""reactions":[{"emoji":"👍","count":2,"reacted_by_me":false}]"#
@@ -571,38 +658,19 @@ final class MessageInteractionTests: XCTestCase {
         }
         XCTAssertTrue(ready)
         let message = try XCTUnwrap(host.view.descendants(of: UITextView.self).first { $0.text == text })
-        try await check(window, nativeMessageActions(at: message), requests)
+        try await check(window, {
+            let center = message.convert(CGPoint(x: message.bounds.midX, y: message.bounds.midY), to: window)
+            let held = await SyntheticFinger.hold(center, in: window)
+            XCTAssertTrue(held)
+            let lifted = await settles { window.containsAccessibilityElement("Copy") }
+            XCTAssertTrue(lifted, "Pressing and holding the message lifts it with its actions")
+            return Set(Self.offers.filter(window.containsAccessibilityElement))
+        }, requests)
     }
 
     private static func receivesTouches(_ view: UIView, in window: UIWindow) -> Bool {
         let center = view.convert(CGPoint(x: view.bounds.midX, y: view.bounds.midY), to: window)
         return window.hitTest(center, with: nil)?.isDescendant(of: view) == true
-    }
-
-    private func nativeMessageActions(at view: UIView) throws -> [UIMenuElement] {
-        let parent = try XCTUnwrap(view.superview)
-        for ancestor in sequence(first: parent, next: \.superview) {
-            for interaction in ancestor.interactions.compactMap({ $0 as? UIContextMenuInteraction }) {
-                let center = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
-                let point = view.convert(center, to: ancestor)
-                guard let configuration = interaction.delegate?.contextMenuInteraction(interaction, configurationForMenuAtLocation: point) else {
-                    continue
-                }
-                let native = configuration as AnyObject
-                let provider = try XCTUnwrap(native.actionProvider ?? nil, "UIKit's context menu action provider is unavailable")
-                let menu = try XCTUnwrap(provider([]))
-                return leafActions(in: menu)
-            }
-        }
-        XCTFail("The message did not expose a native context menu")
-        return []
-    }
-
-    private func leafActions(in menu: UIMenu) -> [UIMenuElement] {
-        menu.children.flatMap { child in
-            if let submenu = child as? UIMenu { return leafActions(in: submenu) }
-            return [child]
-        }
     }
 
     /// The server answers as a real one does: only discovery lists what it can
