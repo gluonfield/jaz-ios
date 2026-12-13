@@ -451,7 +451,7 @@ final class MessageInteractionTests: XCTestCase {
         XCTAssertEqual(thread.menu?.minX, 12, "The menu keeps the screen's margin")
     }
 
-    func testALiftedMessageMovesOrIsCutShortOnlyAsFarAsItsBarAndMenuNeed() {
+    func testALiftedMessageMovesOnlyAsFarAsItsBarAndMenuNeed() {
         let area = CGRect(x: 0, y: 62, width: 402, height: 778)
         let bar = CGSize(width: 274, height: 54)
         let menu = CGSize(width: 250, height: 144)
@@ -468,11 +468,38 @@ final class MessageInteractionTests: XCTestCase {
         let aboveTheComposer = layout(y: 800, height: 80)
         XCTAssertEqual(aboveTheComposer.menu?.maxY, 828, "The menu clears the bottom of the safe area")
         XCTAssertEqual(aboveTheComposer.message, CGRect(x: 16, y: 594, width: 300, height: 80))
+        XCTAssertEqual(aboveTheComposer.hidden.above, 0, "A message that fits is shown whole")
+        XCTAssertEqual(aboveTheComposer.hidden.below, 0)
+    }
 
-        let tall = layout(y: -500, height: 2_000)
-        XCTAssertEqual(tall.message, CGRect(x: 16, y: 138, width: 300, height: 536), "A tall message lifts as its opening")
-        XCTAssertEqual(tall.bar?.minY, 74)
-        XCTAssertEqual(tall.menu?.maxY, 828)
+    func testAMessageTooTallForItsRoomFillsItAndKeepsWhatWasOnScreen() {
+        let area = CGRect(x: 0, y: 62, width: 402, height: 778)
+        func layout(y: CGFloat) -> MessageLiftLayout {
+            MessageLiftLayout(
+                home: CGRect(x: 16, y: y, width: 300, height: 2_000),
+                trailing: false,
+                area: area,
+                bar: CGSize(width: 274, height: 54),
+                menu: CGSize(width: 250, height: 144)
+            )
+        }
+
+        let pastBothEdges = layout(y: -500)
+        XCTAssertEqual(pastBothEdges.message, CGRect(x: 16, y: 138, width: 300, height: 536))
+        XCTAssertEqual(pastBothEdges.bar?.minY, 74, "The bar keeps clear of the top of the safe area")
+        XCTAssertEqual(pastBothEdges.menu?.maxY, 828, "The menu keeps clear of the bottom of the safe area")
+        XCTAssertEqual(pastBothEdges.hidden.above, 638, "What was on screen stays where it was")
+        XCTAssertEqual(pastBothEdges.hidden.below, 826)
+
+        let fromItsOpening = layout(y: 400)
+        XCTAssertEqual(fromItsOpening.message, pastBothEdges.message, "A tall message always fills the same room")
+        XCTAssertEqual(fromItsOpening.hidden.above, 0, "Its opening moves up to the top of the room")
+        XCTAssertEqual(fromItsOpening.hidden.below, 1_464)
+
+        let toItsEnd = layout(y: -1_700)
+        XCTAssertEqual(toItsEnd.message, pastBothEdges.message)
+        XCTAssertEqual(toItsEnd.hidden.above, 1_464)
+        XCTAssertEqual(toItsEnd.hidden.below, 0, "Its end moves down to the bottom of the room")
     }
 
     func testSelectionSheetUsesOneNativeSelectableTextViewForTheWholeMessage() async throws {
@@ -539,6 +566,28 @@ final class MessageInteractionTests: XCTestCase {
         }
     }
 
+    func testATallBotMessageLiftsBetweenItsBarAndMenuInsideTheSafeArea() async throws {
+        let report = (1...180).map { "Finding \($0) holds." }.joined(separator: " ")
+        try await withChat(.group, botSaying: report) { window, lift, _ in
+            let offered = try await lift()
+            XCTAssertEqual(offered, Set(Self.offers))
+            let safe = window.bounds.inset(by: window.safeAreaInsets)
+            XCTAssertGreaterThan(safe.minY, 0, "The screen keeps room for its camera housing")
+            XCTAssertLessThan(safe.maxY, window.bounds.maxY, "The screen keeps room for its home indicator")
+            let heart = await window.accessibilityFrame(of: "❤️")
+            let selectText = await window.accessibilityFrame(of: "Select Text")
+            let bar = try XCTUnwrap(heart)
+            let menu = try XCTUnwrap(selectText)
+            XCTAssertGreaterThanOrEqual(
+                bar.minY, safe.minY + MessageLiftLayout.margin, "The reactions stay clear of the top safe area"
+            )
+            XCTAssertLessThanOrEqual(
+                menu.maxY, safe.maxY - MessageLiftLayout.margin, "The actions stay clear of the bottom safe area"
+            )
+            XCTAssertGreaterThan(menu.minY - bar.maxY, 2 * MessageLiftLayout.gap, "The message keeps the room between them")
+        }
+    }
+
     /// Everything a lifted message can offer: the bar's reactions and the menu's actions.
     private static let offers = ["❤️", "👍", "👎", "😂", "‼️", "✅", "Reply", "Copy", "Select Text"]
 
@@ -582,17 +631,21 @@ final class MessageInteractionTests: XCTestCase {
         var groupPost: String?
     }
 
-    /// Opens the chat with one message in it. `check` is handed a press and
+    /// Opens the chat with one message in it, on the whole screen: the
+    /// person's, or in a group what a bot said. `check` is handed a press and
     /// hold on that message, which answers what the lifted message offers.
     private func withChat(
         _ surface: ChatSurface,
+        botSaying said: String? = nil,
         check: (UIWindow, () async throws -> Set<String>, ChatMenuRequests) async throws -> Void
     ) async throws {
-        let text = "Check with @Planner"
+        let text = said ?? "Check with @Planner"
         let reactions = #""reactions":[{"emoji":"👍","count":2,"reacted_by_me":false}]"#
         let legacyQuote = surface == .thread ? #","blocks":[{"type":"reply","id":"m2","role":"assistant","text":"Older quote"}]"# : ""
         let savedMessage = #"{"seq":3,"role":"user","content":"\#(text)","created_at":"\#(at)",\#(reactions)\#(legacyQuote)}"#
-        let roomMessage = #"{"seq":3,"session_id":"thread","type":"room_message","at":"\#(at)","room_message":{"speaker":"user","name":"You","text":"Check with [@Planner](bot:planner)"},\#(reactions)}"#
+        let speaker = said == nil ? #""speaker":"user","name":"You""# : #""speaker":"bot","bot_id":"thread","name":"Inspection""#
+        let spoken = try String(decoding: JSONEncoder().encode(said ?? "Check with [@Planner](bot:planner)"), as: UTF8.self)
+        let roomMessage = #"{"seq":3,"session_id":"thread","type":"room_message","at":"\#(at)","room_message":{\#(speaker),"text":\#(spoken)},\#(reactions)}"#
         let messageID = surface == .group ? "ethread:3" : "3"
         let bot = Bot(id: "thread", kind: surface.rawValue, name: "Inspection", avatar: BotAvatar(shape: .blob, color: .teal),
             unread: false, status: "idle", updatedAt: at)
@@ -649,7 +702,7 @@ final class MessageInteractionTests: XCTestCase {
         .environment(WorkspaceFileStore(connection: connection))
         .environment(SkillCatalogStore(connection: connection))
         .environment(ThreadContextStore(connection: connection))
-        let (window, host) = try showInWindow(root, size: CGSize(width: 402, height: 874))
+        let (window, host) = try showInWindow(root, size: UIScreen.main.bounds.size)
         defer {
             window.isHidden = true
             AccessibilityAutomation.restore()
@@ -663,8 +716,7 @@ final class MessageInteractionTests: XCTestCase {
         XCTAssertTrue(ready)
         let message = try XCTUnwrap(host.view.descendants(of: UITextView.self).first { $0.text == text })
         try await check(window, {
-            let center = message.convert(CGPoint(x: message.bounds.midX, y: message.bounds.midY), to: window)
-            let held = await SyntheticFinger.hold(center, in: window)
+            let held = await SyntheticFinger.hold(Self.pressPoint(on: message, in: window), in: window)
             XCTAssertTrue(held)
             let lifted = await settles { window.containsAccessibilityElement("Copy") }
             XCTAssertTrue(lifted, "Pressing and holding the message lifts it with its actions")
@@ -673,8 +725,14 @@ final class MessageInteractionTests: XCTestCase {
     }
 
     private static func receivesTouches(_ view: UIView, in window: UIWindow) -> Bool {
-        let center = view.convert(CGPoint(x: view.bounds.midX, y: view.bounds.midY), to: window)
-        return window.hitTest(center, with: nil)?.isDescendant(of: view) == true
+        window.hitTest(pressPoint(on: view, in: window), with: nil)?.isDescendant(of: view) == true
+    }
+
+    /// Where a finger presses a view: its middle, or the screen's middle
+    /// when the view runs past the screen.
+    private static func pressPoint(on view: UIView, in window: UIWindow) -> CGPoint {
+        let frame = view.convert(view.bounds, to: window)
+        return CGPoint(x: frame.midX, y: frame.height > window.bounds.height ? window.bounds.midY : frame.midY)
     }
 
     /// The server answers as a real one does: only discovery lists what it can

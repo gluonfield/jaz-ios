@@ -2,7 +2,8 @@ import SwiftUI
 
 /// Where a lifted message, the reactions above it and the actions below it
 /// sit on screen. The message stays where its row drew it when all three fit
-/// there, and otherwise moves, or is cut short, by as little as fits them.
+/// there, and otherwise moves by as little as fits them. One too tall for
+/// the room between the bar and the menu fills that room and is cut there.
 struct MessageLiftLayout {
     /// The room kept clear inside the screen's safe area.
     static let margin: CGFloat = 12
@@ -10,8 +11,18 @@ struct MessageLiftLayout {
     static let gap: CGFloat = 10
 
     var message: CGRect
+    /// How much of a message too tall for its room runs on, unseen, above
+    /// and below the frame it is drawn in.
+    var hidden: (above: CGFloat, below: CGFloat)
     var bar: CGRect?
     var menu: CGRect?
+
+    /// The message where its row draws it, before it lifts and once it has
+    /// settled back.
+    init(unlifted home: CGRect) {
+        message = home
+        hidden = (0, 0)
+    }
 
     /// `home` is the message as its row drew it and `area` the screen's safe
     /// area, both in one coordinate space. A sent message keeps its bar and
@@ -23,6 +34,9 @@ struct MessageLiftLayout {
         let bottom = area.maxY - Self.margin - below
         let height = min(home.height, max(0, bottom - top))
         let y = min(max(home.minY, top), bottom - height)
+        // A message too tall for its room keeps on screen what was there,
+        // and moves only as far as fills the room.
+        let start = min(max(home.minY, y + height - home.height), y)
         func beside(_ size: CGSize, y: CGFloat) -> CGRect {
             let width = min(size.width, area.width - 2 * Self.margin)
             let x = trailing ? home.maxX - width : home.minX
@@ -30,6 +44,7 @@ struct MessageLiftLayout {
             return CGRect(x: fitted, y: y, width: width, height: size.height)
         }
         message = CGRect(x: home.minX, y: y, width: home.width, height: height)
+        hidden = (y - start, start + home.height - y - height)
         bar = barSize.map { beside($0, y: y - above) }
         menu = menuSize.map { beside($0, y: y + height + Self.gap) }
     }
@@ -53,21 +68,25 @@ struct MessageLiftOverlay: View {
     private var trailing: Bool { lift.target.role == .user }
 
     var body: some View {
+        // The reader keeps to the safe area, so the bar and the menu laid out
+        // in it stay clear of the camera housing and the home indicator.
         GeometryReader { proxy in
             // The message rests where it was pressed, so nothing moves under a finger aiming at it.
-            let pressed = card(around: lift.origin, in: proxy)
-            let rest = layout(around: pressed, in: proxy)
+            let rest = layout(around: card(around: lift.origin, in: proxy), in: proxy)
             // It travels from its row and back; Reduce Motion keeps it where it rests.
-            let message = open || MessageMotion.reduced ? rest.message : card(around: lift.home, in: proxy)
+            let shown = open || MessageMotion.reduced
+                ? rest
+                : MessageLiftLayout(unlifted: card(around: lift.home, in: proxy))
             ZStack(alignment: .topLeading) {
                 scrim
+                    .ignoresSafeArea()
                 if let bar = rest.bar {
                     reactionBar
                         .modifier(Floating(open: open, anchor: trailing ? .bottomTrailing : .bottomLeading))
                         .placed(in: bar)
                 }
-                copy(height: message.height)
-                    .placed(in: message)
+                copy(height: shown.message.height, hidden: shown.hidden)
+                    .placed(in: shown.message)
                 if let menu = rest.menu {
                     MessageActionMenu(actions: lift.actions, rowHeight: rowHeight) { close(choosing: $0) }
                         .modifier(Floating(open: open, anchor: trailing ? .topTrailing : .topLeading))
@@ -77,7 +96,6 @@ struct MessageLiftOverlay: View {
             // A row that moves while its message settles back is followed there.
             .animation(MessageMotion.settle, value: lift.home)
         }
-        .ignoresSafeArea()
         .sensoryFeedback(.impact(weight: .light), trigger: picks)
         .accessibilityAction(.escape) { close() }
         .onAppear {
@@ -89,24 +107,17 @@ struct MessageLiftOverlay: View {
     /// A frame the message's row reported on screen, as the card around the
     /// message in this view's own space.
     private func card(around frame: CGRect, in proxy: GeometryProxy) -> CGRect {
-        let screen = proxy.frame(in: .global).origin
+        let origin = proxy.frame(in: .global).origin
         let inset = lift.look.card.inset
-        return frame.offsetBy(dx: -screen.x, dy: -screen.y).insetBy(dx: -inset, dy: -inset)
+        return frame.offsetBy(dx: -origin.x, dy: -origin.y).insetBy(dx: -inset, dy: -inset)
     }
 
     private func layout(around message: CGRect, in proxy: GeometryProxy) -> MessageLiftLayout {
-        let insets = proxy.safeAreaInsets
-        let area = CGRect(
-            x: insets.leading,
-            y: insets.top,
-            width: proxy.size.width - insets.leading - insets.trailing,
-            height: proxy.size.height - insets.top - insets.bottom
-        )
         let canReact = botActions?.canReact(to: lift.target) == true
         return MessageLiftLayout(
             home: message,
             trailing: trailing,
-            area: area,
+            area: CGRect(origin: .zero, size: proxy.size),
             bar: canReact ? MessageReactionBar.size : nil,
             menu: lift.actions.isEmpty ? nil : MessageActionMenu.size(
                 rows: lift.actions.count, rowHeight: rowHeight, width: menuWidth
@@ -125,23 +136,24 @@ struct MessageLiftOverlay: View {
         }
     }
 
-    /// The message's copy on its card, drawn no taller than the room it has.
-    private func copy(height: CGFloat) -> some View {
+    /// The message's copy on its card, drawn no taller than the room it
+    /// has. What runs on above and below that room fades out at its edge.
+    private func copy(height: CGFloat, hidden: (above: CGFloat, below: CGFloat)) -> some View {
         let card = lift.look.card
+        let fade: CGFloat = 44
         return lift.preview
             .frame(width: lift.origin.width, height: lift.origin.height, alignment: .top)
             .padding(card.inset)
             .background(card.fill)
+            .offset(y: -hidden.above)
             .frame(height: height, alignment: .top)
             .mask {
-                // A message cut short fades out where it is cut.
-                if height < lift.origin.height + 2 * card.inset {
-                    LinearGradient(
-                        stops: [.init(color: .black, location: 0.82), .init(color: .clear, location: 1)],
-                        startPoint: .top, endPoint: .bottom
-                    )
-                } else {
-                    Rectangle()
+                VStack(spacing: 0) {
+                    LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
+                        .frame(height: hidden.above > 0 ? fade : 0)
+                    Color.black
+                    LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
+                        .frame(height: hidden.below > 0 ? fade : 0)
                 }
             }
             .clipShape(lift.look.shape)
