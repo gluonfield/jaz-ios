@@ -525,7 +525,8 @@ private struct TranscriptAppearance: UIViewControllerRepresentable {
     }
 }
 
-private extension UIView {
+extension UIView {
+    /// The nearest scroll view the view sits in.
     var enclosingScrollView: UIScrollView? {
         sequence(first: self, next: \.superview)
             .lazy

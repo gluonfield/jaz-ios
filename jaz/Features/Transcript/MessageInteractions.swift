@@ -267,9 +267,8 @@ private struct MessageInteractionRow<Content: View>: View {
     /// The lifted message is drawn outside this hierarchy, where none of
     /// the stores and settings its content reads would reach it.
     @Environment(\.self) private var environment
-    @GestureState private var pressing = false
-    /// Where the message is on screen, read while it is pressed or lifted.
-    @State private var frame: CGRect = .zero
+    /// A finger rests on the message, which has not lifted yet.
+    @State private var pressing = false
     /// The lift this row raised.
     @State private var raised: UUID?
 
@@ -317,21 +316,18 @@ private struct MessageInteractionRow<Content: View>: View {
             .scaleEffect(pressing ? MessageMotion.pressedScale : 1)
             .animation(pressing ? MessageMotion.press : MessageMotion.settle, value: pressing)
             .background {
-                // The lifted copy rises from the row and returns to wherever the row is by then.
-                if pressing || lifted != nil {
+                // The lifted copy returns to wherever the row is by then.
+                if let lifted {
                     Color.clear.onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
-                        frame = $0
-                        lifted?.home = $0
+                        lifted.home = $0
                     }
                 }
             }
-            // Beside the transcript's own gestures: a scroll or a tap passes the message by.
-            .simultaneousGesture(
-                LongPressGesture(minimumDuration: 0.4)
-                    .updating($pressing) { held, pressing, _ in pressing = held }
-                    .onEnded { _ in raise(actions, in: context) },
-                isEnabled: canLift
-            )
+            .background {
+                if canLift {
+                    MessageHoldArea(press: { pressing = $0 }, hold: { raise(actions, in: context, from: $0) })
+                }
+            }
             .accessibilityActions {
                 ForEach(actions) { action in
                     Button(action.title, action: action.perform)
@@ -339,7 +335,8 @@ private struct MessageInteractionRow<Content: View>: View {
             }
     }
 
-    private func raise(_ actions: [MessageAction], in context: MessageInteractionContext) {
+    /// Lifts the message off the page from where it is on screen.
+    private func raise(_ actions: [MessageAction], in context: MessageInteractionContext, from frame: CGRect) {
         guard context.state.lift == nil, !frame.isEmpty else { return }
         let lifted = LiftedMessage(
             target: target, look: lift, actions: actions, preview: AnyView(preview), origin: frame
