@@ -337,6 +337,26 @@ final class ProjectStore {
         try await updateProject(id: id, patch: ProjectPatchRequest(archived: archived))
     }
 
+    func setArchived(_ archived: Bool, of project: JazProject, reporting toasts: ToastStore) async {
+        await report(archived ? "Archived" : "Unarchived", to: toasts) {
+            try await self.setArchived(id: project.id, archived: archived)
+        }
+    }
+
+    func setPaused(_ paused: Bool, of project: JazProject, reporting toasts: ToastStore) async {
+        await report(paused ? "Paused" : "Resumed", to: toasts) {
+            try await self.setPaused(id: project.id, paused: paused)
+        }
+    }
+
+    private func report(_ done: String, to toasts: ToastStore, _ change: () async throws -> JazProject) async {
+        do {
+            toasts.show("\(done) \(try await change().name)")
+        } catch {
+            toasts.show(error.localizedDescription, style: .danger)
+        }
+    }
+
     func deleteProject(id: String) async throws {
         guard connection.canWriteWorkspace else {
             throw ConnectionStore.viewerReadOnlyError

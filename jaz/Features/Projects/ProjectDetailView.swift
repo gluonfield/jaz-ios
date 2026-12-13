@@ -21,6 +21,7 @@ struct ProjectDetailView: View {
     @Environment(SessionStore.self) private var sessionStore
     @Environment(NavigationStore.self) private var navigation
     @Environment(ToastStore.self) private var toastStore
+    @Environment(CloudWorkspaceStore.self) private var cloudWorkspace
 
     let projectID: String
 
@@ -70,13 +71,13 @@ struct ProjectDetailView: View {
         return connection.canWriteWorkspace && project.canContribute && !project.archived
     }
 
-    /// Written when a rename from the title menu ends.
+    /// Written when a rename from the title menu ends, which the system may report more than once.
     private var title: Binding<String> {
         Binding {
             nameDraft ?? project?.name ?? "Project"
         } set: { next in
             let name = next.trimmed
-            guard canManage, !name.isEmpty, name != project?.name else { return }
+            guard !name.isEmpty, name != nameDraft ?? project?.name else { return }
             nameDraft = name
             Task {
                 await projectStore.saveSetting(ProjectPatchRequest(name: name), of: projectID, reporting: toastStore)
@@ -118,9 +119,8 @@ struct ProjectDetailView: View {
             }
         }
         .background(JazTheme.bg.ignoresSafeArea())
-        .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
-        .modifier(ProjectTitleMenu(project: canManage ? project : nil, settings: settingsMenu))
+        .modifier(ProjectTitle(name: title, managed: canManage ? project : nil, settings: settingsMenu))
         .toolbar {
             if let project {
                 projectToolbar(project)
@@ -308,7 +308,6 @@ struct ProjectDetailView: View {
                     badges(project)
                 }
                 .buttonStyle(.plain)
-                .loadsProjectSettingOptions()
             } else {
                 if !project.description.trimmed.isEmpty {
                     Text(project.description.trimmed)
@@ -318,6 +317,7 @@ struct ProjectDetailView: View {
                 badges(project)
             }
         }
+        .loadsProjectSettingOptions()
     }
 
     private func saveDescription(of project: JazProject) {
@@ -358,6 +358,9 @@ struct ProjectDetailView: View {
             if let parsed = project.parsedDefaultModel {
                 badge(icon: "cpu", text: parsed.model)
             }
+            if let environment = cloudWorkspace.environment(for: project.defaultEnvironmentID ?? "") {
+                badge(icon: "shippingbox", text: environment.name)
+            }
             if !project.effectiveRepos.isEmpty {
                 let count = project.effectiveRepos.count
                 badge(
@@ -397,7 +400,7 @@ struct ProjectDetailView: View {
             Spacer(minLength: 8)
             if canManage {
                 Button("Resume") {
-                    Task { await resumeProject(project) }
+                    Task { await whileBusy { await projectStore.setPaused(false, of: project, reporting: toastStore) } }
                 }
                 .font(JazFont.ui(13, weight: .semibold))
                 .buttonStyle(.bordered)
@@ -420,7 +423,7 @@ struct ProjectDetailView: View {
             Spacer(minLength: 8)
             if canManage {
                 Button("Unarchive") {
-                    Task { await unarchive(project) }
+                    Task { await whileBusy { await projectStore.setArchived(false, of: project, reporting: toastStore) } }
                 }
                 .font(JazFont.ui(13, weight: .semibold))
                 .buttonStyle(.bordered)
@@ -506,26 +509,10 @@ struct ProjectDetailView: View {
         }
     }
 
-    private func resumeProject(_ project: JazProject) async {
+    private func whileBusy(_ change: () async -> Void) async {
         busyAction = true
         defer { busyAction = false }
-        do {
-            let updated = try await projectStore.setPaused(id: project.id, paused: false)
-            toastStore.show("Resumed \(updated.name)")
-        } catch {
-            toastStore.show(error.localizedDescription, style: .danger)
-        }
-    }
-
-    private func unarchive(_ project: JazProject) async {
-        busyAction = true
-        defer { busyAction = false }
-        do {
-            let updated = try await projectStore.setArchived(id: project.id, archived: false)
-            toastStore.show("Unarchived \(updated.name)")
-        } catch {
-            toastStore.show(error.localizedDescription, style: .danger)
-        }
+        await change()
     }
 
     private func fileChat(sessionID: String) async {
@@ -537,19 +524,24 @@ struct ProjectDetailView: View {
     }
 }
 
-/// The title's menu for someone who manages the project: rename it, then its settings.
-private struct ProjectTitleMenu: ViewModifier {
-    let project: JazProject?
+/// The page's title. Someone who manages the project renames it there and
+/// reaches its settings from its menu; anyone else reads a plain title, because
+/// a title that can be written always offers Rename.
+private struct ProjectTitle: ViewModifier {
+    let name: Binding<String>
+    let managed: JazProject?
     let settings: (JazProject) -> ProjectSettingsMenu
 
     func body(content: Content) -> some View {
-        if let project {
-            content.toolbarTitleMenu {
-                RenameButton()
-                settings(project)
-            }
-        } else {
+        if let managed {
             content
+                .navigationTitle(name)
+                .toolbarTitleMenu {
+                    RenameButton()
+                    settings(managed)
+                }
+        } else {
+            content.navigationTitle(name.wrappedValue)
         }
     }
 }

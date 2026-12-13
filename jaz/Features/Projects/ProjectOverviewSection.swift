@@ -473,12 +473,7 @@ struct ProjectOverviewSection: View {
     private func togglePaused(_ paused: Bool) async {
         busyAction = true
         defer { busyAction = false }
-        do {
-            _ = try await projectStore.setPaused(id: project.id, paused: paused)
-            toastStore.show(paused ? "Paused \(project.name)" : "Resumed \(project.name)")
-        } catch {
-            toastStore.show(error.localizedDescription, style: .danger)
-        }
+        await projectStore.setPaused(paused, of: project, reporting: toastStore)
     }
 
     private func updateCoordinator(botID: String?) async {

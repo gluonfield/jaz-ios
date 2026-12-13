@@ -29,7 +29,7 @@ struct ProjectContextMenuItems: View {
 
             if projectStore.canManage(project) {
                 Button {
-                    Task { await toggleArchived() }
+                    Task { await projectStore.setArchived(!project.archived, of: project, reporting: toastStore) }
                 } label: {
                     Label(
                         project.archived ? "Unarchive" : "Archive",
@@ -45,16 +45,6 @@ struct ProjectContextMenuItems: View {
                     Label("Delete project", systemImage: "trash")
                 }
             }
-        }
-    }
-
-    private func toggleArchived() async {
-        let nextArchived = !project.archived
-        do {
-            let updated = try await projectStore.setArchived(id: project.id, archived: nextArchived)
-            toastStore.show(nextArchived ? "Archived \(updated.name)" : "Unarchived \(updated.name)")
-        } catch {
-            toastStore.show(error.localizedDescription, style: .danger)
         }
     }
 }

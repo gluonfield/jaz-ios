@@ -63,13 +63,13 @@ struct ProjectSettingsMenu: View {
         Divider()
 
         Button {
-            Task { await setPaused(!project.paused) }
+            Task { await projectStore.setPaused(!project.paused, of: project, reporting: toastStore) }
         } label: {
             Label(project.paused ? "Resume" : "Pause", systemImage: project.paused ? "play.circle" : "pause.circle")
         }
 
         Button {
-            Task { await setArchived(!project.archived) }
+            Task { await projectStore.setArchived(!project.archived, of: project, reporting: toastStore) }
         } label: {
             Label(
                 project.archived ? "Unarchive" : "Archive",
@@ -134,24 +134,6 @@ struct ProjectSettingsMenu: View {
     private func setCoordinator(_ botID: String) async {
         do {
             _ = try await projectStore.setCoordinatorBot(id: project.id, botID: botID)
-        } catch {
-            toastStore.show(error.localizedDescription, style: .danger)
-        }
-    }
-
-    private func setPaused(_ paused: Bool) async {
-        do {
-            let updated = try await projectStore.setPaused(id: project.id, paused: paused)
-            toastStore.show(paused ? "Paused \(updated.name)" : "Resumed \(updated.name)")
-        } catch {
-            toastStore.show(error.localizedDescription, style: .danger)
-        }
-    }
-
-    private func setArchived(_ archived: Bool) async {
-        do {
-            let updated = try await projectStore.setArchived(id: project.id, archived: archived)
-            toastStore.show(archived ? "Archived \(updated.name)" : "Unarchived \(updated.name)")
         } catch {
             toastStore.show(error.localizedDescription, style: .danger)
         }
