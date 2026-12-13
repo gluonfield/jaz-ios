@@ -211,15 +211,9 @@ final class SheetHero {
     /// Whether a view is on screen and not scrolled out of its list.
     private static func isInView(_ view: UIView) -> Bool {
         guard view.window != nil else { return false }
-        var ancestor = view.superview
-        while let current = ancestor {
-            if let scroll = current as? UIScrollView {
-                let visible = scroll.bounds.inset(by: scroll.adjustedContentInset).insetBy(dx: -1, dy: -1)
-                return visible.contains(view.convert(view.bounds, to: scroll))
-            }
-            ancestor = current.superview
-        }
-        return true
+        guard let scroll = view.superview?.enclosingScrollView else { return true }
+        let visible = scroll.bounds.inset(by: scroll.adjustedContentInset).insetBy(dx: -1, dy: -1)
+        return visible.contains(view.convert(view.bounds, to: scroll))
     }
 
     private struct Mark: Hashable {

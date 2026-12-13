@@ -384,21 +384,23 @@ final class MessageInteractionTests: XCTestCase {
         ) { _, _, _, _ in }
         let state = MessageInteractionState()
         let context = MessageInteractionContext(state: state, botActions: botActions)
-        let root = VStack(alignment: .leading, spacing: 0) {
-            Text("Check the link")
-                .frame(width: 200, height: 60)
-                .messageInteractions(
-                    MessageInteractionTarget(
-                        address: MessageAddress(replyAnchor: "m3", reactionID: "3"), role: .assistant, text: "Check the link"
-                    ),
-                    lift: .bubble
-                )
-            Color.clear
-                .frame(width: 200, height: 60)
-                .messageInteractions(MessageInteractionTarget(role: .assistant, text: ""))
-            Spacer()
+        // Messages lift where a transcript scrolls them.
+        let root = ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                Text("Check the link")
+                    .frame(width: 200, height: 60)
+                    .messageInteractions(
+                        MessageInteractionTarget(
+                            address: MessageAddress(replyAnchor: "m3", reactionID: "3"), role: .assistant, text: "Check the link"
+                        ),
+                        lift: .bubble
+                    )
+                Color.clear
+                    .frame(width: 200, height: 60)
+                    .messageInteractions(MessageInteractionTarget(role: .assistant, text: ""))
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
         .environment(\.messageInteractions, context)
         let (window, host) = try showInWindow(root, size: CGSize(width: 393, height: 852))
         defer { window.isHidden = true }

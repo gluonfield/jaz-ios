@@ -524,13 +524,3 @@ private struct TranscriptAppearance: UIViewControllerRepresentable {
         }
     }
 }
-
-extension UIView {
-    /// The nearest scroll view the view sits in.
-    var enclosingScrollView: UIScrollView? {
-        sequence(first: self, next: \.superview)
-            .lazy
-            .compactMap { $0 as? UIScrollView }
-            .first
-    }
-}

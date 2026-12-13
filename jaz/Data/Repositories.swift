@@ -461,10 +461,11 @@ final class RemoteSessionRepository: SessionRepository {
     /// counts across the whole server instead: a cursor from a page read
     /// here would have it send the thread's entire record again.
     func streamEvents(sessionID: String, afterSeq: Int?) -> AsyncThrowingStream<SessionEvent, Error> {
-        let queryItems = afterSeq.map { [URLQueryItem(name: "after_seq", value: String($0))] } ?? []
         let events = Self.pathComponentPath(["v1", "sessions", sessionID, "events"])
-        let path = queryItems.isEmpty ? events : Self.queryPath(events, queryItems: queryItems)
-        return client.streamGet(path, as: SessionEvent.self)
+        let path = afterSeq.map {
+            Self.queryPath(events, queryItems: [URLQueryItem(name: "after_seq", value: String($0))])
+        }
+        return client.streamGet(path ?? events, as: SessionEvent.self)
     }
 
     func setMessageReaction(threadID: String, messageID: String, emoji: String, action: MessageReactionAction) async throws -> MessageReactionsUpdate {

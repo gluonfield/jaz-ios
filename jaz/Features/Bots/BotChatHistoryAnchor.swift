@@ -13,16 +13,10 @@ final class BotChatHistoryAnchor {
 
     func capture() -> (() -> Void)? {
         let candidates = rows.allObjects.compactMap { view -> (UIView, UIScrollView, CGRect)? in
-            var parent = view.superview
-            while let current = parent {
-                if let scroll = current as? UIScrollView {
-                    let frame = view.convert(view.bounds, to: scroll)
-                    let visible = scroll.bounds.inset(by: scroll.adjustedContentInset)
-                    return frame.intersects(visible) ? (view, scroll, frame) : nil
-                }
-                parent = current.superview
-            }
-            return nil
+            guard let scroll = view.superview?.enclosingScrollView else { return nil }
+            let frame = view.convert(view.bounds, to: scroll)
+            let visible = scroll.bounds.inset(by: scroll.adjustedContentInset)
+            return frame.intersects(visible) ? (view, scroll, frame) : nil
         }
         guard let (view, scroll, frame) = candidates.max(by: { $0.2.minY < $1.2.minY }) else { return nil }
         let bottom = frame.maxY - scroll.contentOffset.y
