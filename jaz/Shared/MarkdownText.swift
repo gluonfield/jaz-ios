@@ -325,9 +325,9 @@ struct MarkdownProseText: View, Equatable {
         })
     }
 
-    /// A few rows are all laid out, so the text is as tall wherever it is
-    /// drawn as its rows are. Only a text of many rows waits to lay out each
-    /// until it scrolls into view, and guesses its height until then.
+    /// A text the transcript draws whole lays out all its rows, so it is as
+    /// tall wherever it is drawn as its rows are. Only a document's rows wait
+    /// to scroll into view, their heights guessed until then.
     @ViewBuilder
     private func formattedRows(_ rows: [MarkdownInlineRequest.Row]) -> some View {
         let offsets = MarkdownOccurrenceOffsets(rows: rows, highlight: findHighlight)
@@ -341,7 +341,7 @@ struct MarkdownProseText: View, Equatable {
                     .accessibilityLabel(expression)
             }
         }
-        if rows.count <= 8 {
+        if text.utf8.count <= TranscriptTextBudget.documentBytes {
             VStack(alignment: .leading, spacing: 4) { each }
         } else {
             LazyVStack(alignment: .leading, spacing: 4) { each }

@@ -57,14 +57,20 @@ struct MessageLiftOverlay: View {
     var finish: (MessageAction?) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
-    @State private var open = false
-    /// The copy starts as small as the finger pressed its row, and settles
-    /// back at the size of the row at rest.
-    @State private var pressed = true
+    @State private var phase = Phase.sunk
     @State private var picks = 0
     @ScaledMetric(relativeTo: .body) private var rowHeight: CGFloat = 44
     @ScaledMetric(relativeTo: .body) private var menuWidth: CGFloat = 250
 
+    /// Where the copy is on its way: sunk into its row as the finger pressed
+    /// it, open over the chat, then settling back into the row at rest.
+    private enum Phase {
+        case sunk
+        case open
+        case settling
+    }
+
+    private var open: Bool { phase == .open }
     private var trailing: Bool { lift.target.role == .user }
 
     var body: some View {
@@ -77,10 +83,9 @@ struct MessageLiftOverlay: View {
             let home = card(around: lift.home, in: proxy)
             let lifted = open || MessageMotion.reduced
             let whole = lifted ? rest.whole : home
-            // A message cut to its room rises out of its whole row, and
-            // returns inside the room: over the chat's bars it would be
-            // drawn where its row is not.
-            let message = lifted || (rest.cuts && !pressed) ? rest.message : home
+            // A message cut to its room is only ever drawn inside it: over
+            // the chat's bars it would be drawn where its row is not.
+            let message = lifted || rest.cuts ? rest.message : home
             ZStack(alignment: .topLeading) {
                 scrim
                 if let bar = rest.bar {
@@ -101,10 +106,7 @@ struct MessageLiftOverlay: View {
             .onAppear {
                 // The row of a message cut to its room goes on showing the rest of it.
                 lift.covering = !rest.cuts
-                withAnimation(MessageMotion.lift) {
-                    open = true
-                    pressed = false
-                }
+                withAnimation(MessageMotion.lift) { phase = .open }
             }
         }
         .sensoryFeedback(.impact(weight: .light), trigger: picks)
@@ -152,6 +154,10 @@ struct MessageLiftOverlay: View {
             .frame(width: lift.origin.width, height: lift.origin.height, alignment: .top)
             .padding(card.inset)
             .background(card.fill)
+            .clipShape(lift.look.shape)
+            // Sunk about its middle, as its row is under the finger, and only
+            // before it rises: it settles back at the size of its row at rest.
+            .scaleEffect(phase == .sunk ? MessageMotion.pressedScale : 1)
             .offset(y: whole.minY - frame.minY)
             .frame(height: frame.height, alignment: .top)
             .mask {
@@ -163,9 +169,7 @@ struct MessageLiftOverlay: View {
                         .frame(height: whole.maxY > frame.maxY ? fade : 0)
                 }
             }
-            .clipShape(lift.look.shape)
             .shadow(color: .black.opacity(open ? 0.2 : 0), radius: 22, y: 10)
-            .scaleEffect(pressed ? MessageMotion.pressedScale : 1)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
     }
@@ -190,7 +194,7 @@ struct MessageLiftOverlay: View {
     private func close(choosing action: MessageAction? = nil) {
         guard open else { return }
         withAnimation(MessageMotion.settle) {
-            open = false
+            phase = .settling
         } completion: {
             finish(action)
         }

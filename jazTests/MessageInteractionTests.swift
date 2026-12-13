@@ -590,7 +590,7 @@ final class MessageInteractionTests: XCTestCase {
 
     /// The copy returns as its row draws the message at rest. One still
     /// sunk under the finger, or drawn any other way, gives way to the row
-    /// with a jump.
+    /// with a jump, and one drawn over the chat's bars leaves them bare.
     func testADismissedMessageSettlesIntoItsRowAtItsRowsSize() async throws {
         func findings(_ count: Int) -> String {
             (1...count).map { "Finding \($0) holds." }.joined(separator: " ")
@@ -605,9 +605,12 @@ final class MessageInteractionTests: XCTestCase {
         ]
         for (size, text) in said {
             try await withChat(.group, botSaying: text) { window, lift, _ in
+                let rising = LiftedMessageFrames(in: window, drawing: text)
+                rising.start()
                 _ = try await lift()
                 // The message has finished rising.
                 try await Task.sleep(for: .milliseconds(600))
+                rising.stop()
                 let frames = LiftedMessageFrames(in: window, drawing: text)
                 frames.start()
                 let dismissed = await window.activate("Dismiss")
@@ -624,7 +627,8 @@ final class MessageInteractionTests: XCTestCase {
                     frames.samples.last?.offset ?? .infinity, 0.5, "A message \(size) is in its row when its copy leaves"
                 )
                 XCTAssertLessThanOrEqual(
-                    frames.samples.map(\.overdraw).max() ?? .infinity, 0.5, "A message \(size) is not drawn over the chat's bars"
+                    (rising.samples + frames.samples).map(\.overdraw).max() ?? .infinity, 0.5,
+                    "A message \(size) is not drawn over the chat's bars, rising or returning"
                 )
             }
         }
@@ -755,11 +759,14 @@ final class MessageInteractionTests: XCTestCase {
         XCTAssertTrue(AccessibilityAutomation.turnOn())
         // A message is pressed once the thread has opened and a finger on it
         // lands on it.
-        let ready = await layoutSettles(host.view) {
-            host.view.descendants(of: UITextView.self).contains { Self.draws(text, in: $0) && $0.bounds.width > 0 && Self.receivesTouches($0, in: window) }
+        func onScreen() -> UITextView? {
+            host.view.descendants(of: UITextView.self).first {
+                $0.draws(partOf: text) && $0.bounds.width > 0 && Self.receivesTouches($0, in: window)
+            }
         }
+        let ready = await layoutSettles(host.view) { onScreen() != nil }
         XCTAssertTrue(ready)
-        let message = try XCTUnwrap(host.view.descendants(of: UITextView.self).first { Self.draws(text, in: $0) && Self.receivesTouches($0, in: window) })
+        let message = try XCTUnwrap(onScreen())
         try await check(window, {
             let held = await SyntheticFinger.hold(Self.pressPoint(on: message, in: window), in: window)
             XCTAssertTrue(held)
@@ -767,11 +774,6 @@ final class MessageInteractionTests: XCTestCase {
             XCTAssertTrue(lifted, "Pressing and holding the message lifts it with its actions")
             return Set(Self.offers.filter(window.containsAccessibilityElement))
         }, requests)
-    }
-
-    /// A long message is drawn in pieces, each by a text view of its own.
-    private static func draws(_ text: String, in view: UITextView) -> Bool {
-        return !view.text.isEmpty && text.contains(view.text)
     }
 
     private static func receivesTouches(_ view: UIView, in window: UIWindow) -> Bool {

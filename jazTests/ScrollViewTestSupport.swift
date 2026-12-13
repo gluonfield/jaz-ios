@@ -278,7 +278,7 @@ final class TextViewFrames: NSObject {
         }
         samples.append(Sample(
             view: ObjectIdentifier(view),
-            y: view.frameDrawn(in: window).minY,
+            y: view.layer.frameDrawn(in: window).minY,
             alpha: alpha
         ))
     }
@@ -322,24 +322,24 @@ final class LiftedMessageFrames: NSObject {
 
     @objc private func sample() {
         guard let cover = window.rootViewController?.presentedViewController?.view else { return }
-        // A long message is drawn in pieces, each by a text view of its own.
-        let words = window.descendants(of: UITextView.self).filter { !$0.text.isEmpty && text.contains($0.text) }
+        let words = window.descendants(of: UITextView.self).filter { $0.draws(partOf: text) }
         let pairs = words.filter { $0.isDescendant(of: cover) }.compactMap { copy in
             words.first { !$0.isDescendant(of: cover) && $0.text == copy.text }.map { (copy, $0) }
         }
-        guard !pairs.isEmpty, let transcript = pairs[0].1.enclosingTranscript else {
+        // Past the row's text view, itself a scroll view.
+        guard !pairs.isEmpty, let transcript = pairs[0].1.superview?.enclosingScrollView else {
             missed += 1
             return
         }
         let shows = transcript.convert(transcript.bounds.inset(by: transcript.adjustedContentInset), to: window)
         var sample = Sample()
         for (copy, row) in pairs {
-            let drawn = copy.frameDrawn(in: window)
-            let home = row.frameDrawn(in: window)
+            let drawn = copy.layer.frameDrawn(in: window)
+            let home = row.layer.frameDrawn(in: window)
             sample.offset = max(sample.offset, abs(drawn.minX - home.minX), abs(drawn.minY - home.minY))
             sample.resize = max(sample.resize, abs(drawn.width - home.width), abs(drawn.height - home.height))
             // A piece of a long message may be cut away altogether.
-            let seen = copy.partDrawn(in: window)
+            let seen = copy.layer.partDrawn(in: window)
             if !seen.isNull {
                 sample.overdraw = max(sample.overdraw, shows.minY - seen.minY, seen.maxY - shows.maxY)
             }
@@ -348,29 +348,26 @@ final class LiftedMessageFrames: NSObject {
     }
 }
 
-extension UIView {
-    /// Where the view is drawn in its window in the frame on screen.
-    func frameDrawn(in window: UIWindow) -> CGRect {
-        layer.frameDrawn(in: window)
-    }
-
-    /// The part of the view the layers around it leave to be seen.
-    func partDrawn(in window: UIWindow) -> CGRect {
-        sequence(first: layer, next: \.superlayer)
-            .prefix { $0 !== window.layer }
-            .filter { $0.masksToBounds || $0.mask != nil }
-            .reduce(frameDrawn(in: window)) { $0.intersection($1.frameDrawn(in: window)) }
-    }
-
-    /// The scroll view a message's text view sits in, past the text view itself.
-    var enclosingTranscript: UIScrollView? {
-        superview?.enclosingScrollView
+extension UITextView {
+    /// Whether the view draws the text or a piece of it: a long message is
+    /// drawn in pieces, each by a text view of its own.
+    func draws(partOf text: String) -> Bool {
+        !self.text.isEmpty && text.contains(self.text)
     }
 }
 
-private extension CALayer {
+extension CALayer {
+    /// Where the layer is drawn in its window in the frame on screen.
     func frameDrawn(in window: UIWindow) -> CGRect {
         let drawn = presentation() ?? self
         return drawn.convert(drawn.bounds, to: window.layer.presentation() ?? window.layer)
+    }
+
+    /// The part of the layer the layers around it leave to be seen.
+    func partDrawn(in window: UIWindow) -> CGRect {
+        sequence(first: self, next: \.superlayer)
+            .prefix { $0 !== window.layer }
+            .filter { $0.masksToBounds || $0.mask != nil }
+            .reduce(frameDrawn(in: window)) { $0.intersection($1.frameDrawn(in: window)) }
     }
 }
