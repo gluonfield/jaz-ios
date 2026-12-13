@@ -44,6 +44,7 @@ struct MessageLiftOverlay: View {
     /// Takes the overlay away, with what the person chose from the menu.
     var finish: (MessageAction?) -> Void
 
+    @Environment(\.colorScheme) private var colorScheme
     @State private var open = false
     @State private var picks = 0
     @ScaledMetric(relativeTo: .body) private var rowHeight: CGFloat = 44
@@ -133,10 +134,10 @@ struct MessageLiftOverlay: View {
         }
     }
 
+    /// The chat stays sharp behind the lifted message, only dimmer.
     private var scrim: some View {
-        Rectangle()
-            .fill(.ultraThinMaterial)
-            .overlay(JazTheme.bg.opacity(0.4))
+        Color.black
+            .opacity(colorScheme == .dark ? 0.6 : 0.3)
             .opacity(open ? 1 : 0)
             .contentShape(Rectangle())
             .onTapGesture { close() }
@@ -169,6 +170,12 @@ private struct Floating: ViewModifier {
             .scaleEffect(open || MessageMotion.reduced ? 1 : 0.5, anchor: anchor)
             .opacity(open ? 1 : 0)
     }
+}
+
+private extension Glass {
+    /// Glass that carries enough of the app's surface for the bar's and the
+    /// menu's contents to read over the chat behind them.
+    static var messageLift: Glass { .regular.tint(JazTheme.surface.opacity(0.55)) }
 }
 
 /// The quick reactions, one tap each. The ones already given are marked.
@@ -206,7 +213,7 @@ private struct MessageReactionBar: View {
             }
         }
         .padding(Self.inset)
-        .glassEffect(.regular, in: Capsule())
+        .glassEffect(.messageLift, in: Capsule())
     }
 }
 
@@ -246,7 +253,7 @@ private struct MessageActionMenu: View {
             }
         }
         .padding(Self.inset)
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .glassEffect(.messageLift, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
     }
 }
 
