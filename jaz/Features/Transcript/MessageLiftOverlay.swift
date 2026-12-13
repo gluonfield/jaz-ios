@@ -3,7 +3,7 @@ import SwiftUI
 /// Where a lifted message, the reactions above it and the actions below it
 /// sit on screen. The message stays where its row drew it when all three fit
 /// there, and otherwise moves, or is cut short, by as little as fits them.
-struct MessageLiftLayout: Equatable {
+struct MessageLiftLayout {
     /// The room kept clear inside the screen's safe area.
     static let margin: CGFloat = 12
     /// The room between the message and what floats beside it.
@@ -50,76 +50,28 @@ struct MessageLiftOverlay: View {
     @ScaledMetric(relativeTo: .body) private var rowHeight: CGFloat = 44
     @ScaledMetric(relativeTo: .body) private var menuWidth: CGFloat = 250
 
+    private var trailing: Bool { lift.target.role == .user }
+
     var body: some View {
-        let trailing = lift.target.role == .user
-        let canReact = botActions?.canReact(to: lift.target) == true
-        let card = lift.look.card
         GeometryReader { proxy in
-            let screen = proxy.frame(in: .global).origin
-            let insets = proxy.safeAreaInsets
-            let area = CGRect(
-                x: screen.x + insets.leading,
-                y: screen.y + insets.top,
-                width: proxy.size.width - insets.leading - insets.trailing,
-                height: proxy.size.height - insets.top - insets.bottom
-            )
-            let pressed = lift.origin.insetBy(dx: -card.inset, dy: -card.inset)
             // The message rests where it was pressed, so nothing moves under a finger aiming at it.
-            let layout = MessageLiftLayout(
-                home: pressed,
-                trailing: trailing,
-                area: area,
-                bar: canReact ? MessageReactionBar.size : nil,
-                menu: lift.actions.isEmpty ? nil : MessageActionMenu.size(
-                    rows: lift.actions.count, rowHeight: rowHeight, width: menuWidth
-                )
-            )
+            let pressed = card(around: lift.origin, in: proxy)
+            let rest = layout(around: pressed, in: proxy)
             // It travels from its row and back; Reduce Motion keeps it where it rests.
-            let message = open || MessageMotion.reduced
-                ? layout.message
-                : lift.home.insetBy(dx: -card.inset, dy: -card.inset)
+            let message = open || MessageMotion.reduced ? rest.message : card(around: lift.home, in: proxy)
             ZStack(alignment: .topLeading) {
                 scrim
-                if let bar = layout.bar {
-                    MessageReactionBar(
-                        given: botActions?.reactions(for: lift.target).filter(\.reactedByMe).map(\.emoji) ?? [],
-                        open: open
-                    ) { emoji in
-                        picks += 1
-                        botActions?.toggle(lift.target, emoji)
-                        close()
-                    }
-                    .modifier(Floating(open: open, anchor: trailing ? .bottomTrailing : .bottomLeading))
-                    .frame(width: bar.width, height: bar.height)
-                    .offset(x: bar.minX - screen.x, y: bar.minY - screen.y)
+                if let bar = rest.bar {
+                    reactionBar
+                        .modifier(Floating(open: open, anchor: trailing ? .bottomTrailing : .bottomLeading))
+                        .placed(in: bar)
                 }
-                lift.preview
-                    .frame(width: lift.origin.width, height: lift.origin.height, alignment: .top)
-                    .padding(card.inset)
-                    .background(card.fill)
-                    .frame(width: message.width, height: message.height, alignment: .top)
-                    .mask {
-                        // A message cut short fades out where it is cut.
-                        if message.height < pressed.height {
-                            LinearGradient(
-                                stops: [.init(color: .black, location: 0.82), .init(color: .clear, location: 1)],
-                                startPoint: .top, endPoint: .bottom
-                            )
-                        } else {
-                            Rectangle()
-                        }
-                    }
-                    .clipShape(lift.look.shape)
-                    .shadow(color: .black.opacity(open ? 0.2 : 0), radius: 22, y: 10)
-                    .scaleEffect(open ? 1 : MessageMotion.pressedScale)
-                    .offset(x: message.minX - screen.x, y: message.minY - screen.y)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-                if let menu = layout.menu {
+                copy(height: message.height)
+                    .placed(in: message)
+                if let menu = rest.menu {
                     MessageActionMenu(actions: lift.actions, rowHeight: rowHeight) { close(choosing: $0) }
                         .modifier(Floating(open: open, anchor: trailing ? .topTrailing : .topLeading))
-                        .frame(width: menu.width, height: menu.height)
-                        .offset(x: menu.minX - screen.x, y: menu.minY - screen.y)
+                        .placed(in: menu)
                 }
             }
             // A row that moves while its message settles back is followed there.
@@ -132,6 +84,71 @@ struct MessageLiftOverlay: View {
             lift.covering = true
             withAnimation(MessageMotion.lift) { open = true }
         }
+    }
+
+    /// A frame the message's row reported on screen, as the card around the
+    /// message in this view's own space.
+    private func card(around frame: CGRect, in proxy: GeometryProxy) -> CGRect {
+        let screen = proxy.frame(in: .global).origin
+        let inset = lift.look.card.inset
+        return frame.offsetBy(dx: -screen.x, dy: -screen.y).insetBy(dx: -inset, dy: -inset)
+    }
+
+    private func layout(around message: CGRect, in proxy: GeometryProxy) -> MessageLiftLayout {
+        let insets = proxy.safeAreaInsets
+        let area = CGRect(
+            x: insets.leading,
+            y: insets.top,
+            width: proxy.size.width - insets.leading - insets.trailing,
+            height: proxy.size.height - insets.top - insets.bottom
+        )
+        let canReact = botActions?.canReact(to: lift.target) == true
+        return MessageLiftLayout(
+            home: message,
+            trailing: trailing,
+            area: area,
+            bar: canReact ? MessageReactionBar.size : nil,
+            menu: lift.actions.isEmpty ? nil : MessageActionMenu.size(
+                rows: lift.actions.count, rowHeight: rowHeight, width: menuWidth
+            )
+        )
+    }
+
+    private var reactionBar: some View {
+        MessageReactionBar(
+            given: botActions?.reactions(for: lift.target).filter(\.reactedByMe).map(\.emoji) ?? [],
+            open: open
+        ) { emoji in
+            picks += 1
+            botActions?.toggle(lift.target, emoji)
+            close()
+        }
+    }
+
+    /// The message's copy on its card, drawn no taller than the room it has.
+    private func copy(height: CGFloat) -> some View {
+        let card = lift.look.card
+        return lift.preview
+            .frame(width: lift.origin.width, height: lift.origin.height, alignment: .top)
+            .padding(card.inset)
+            .background(card.fill)
+            .frame(height: height, alignment: .top)
+            .mask {
+                // A message cut short fades out where it is cut.
+                if height < lift.origin.height + 2 * card.inset {
+                    LinearGradient(
+                        stops: [.init(color: .black, location: 0.82), .init(color: .clear, location: 1)],
+                        startPoint: .top, endPoint: .bottom
+                    )
+                } else {
+                    Rectangle()
+                }
+            }
+            .clipShape(lift.look.shape)
+            .shadow(color: .black.opacity(open ? 0.2 : 0), radius: 22, y: 10)
+            .scaleEffect(open ? 1 : MessageMotion.pressedScale)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 
     /// The chat stays sharp behind the lifted message, only dimmer.
@@ -169,6 +186,14 @@ private struct Floating: ViewModifier {
         content
             .scaleEffect(open || MessageMotion.reduced ? 1 : 0.5, anchor: anchor)
             .opacity(open ? 1 : 0)
+    }
+}
+
+private extension View {
+    /// Draws the view in a frame of the overlay's own space.
+    func placed(in frame: CGRect) -> some View {
+        self.frame(width: frame.width, height: frame.height, alignment: .top)
+            .offset(x: frame.minX, y: frame.minY)
     }
 }
 

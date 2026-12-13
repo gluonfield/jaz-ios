@@ -2,9 +2,9 @@ import SwiftUI
 import UIKit
 
 /// How a reaction, the reply bar and a lifted message come and go: springs
-/// that answer the finger at once and settle without a wobble. Reduce Motion keeps a short
-/// fade and drops the travel. The setting is read here, so the store that
-/// animates a reaction and the views that draw it agree.
+/// that answer the finger at once and settle without a wobble. Reduce Motion
+/// keeps a short fade and drops the travel. The setting is read here, so the
+/// store that animates a reaction and the views that draw it agree.
 enum MessageMotion {
     static var reduced: Bool { UIAccessibility.isReduceMotionEnabled }
     private static let fade = Animation.easeOut(duration: 0.15)

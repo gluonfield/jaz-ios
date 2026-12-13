@@ -105,7 +105,9 @@ final class LiftedMessage: Identifiable {
     /// The lifted copy is drawn, so the row hides its own.
     var covering = false
 
-    init(target: MessageInteractionTarget, look: MessageLift, actions: [MessageAction], preview: AnyView, origin: CGRect) {
+    init(
+        target: MessageInteractionTarget, look: MessageLift, actions: [MessageAction], preview: AnyView, origin: CGRect
+    ) {
         self.target = target
         self.look = look
         self.actions = actions
@@ -177,6 +179,9 @@ struct MessageInteractionHost: ViewModifier {
                     withTransaction(\.disablesAnimations, true) { state.lift = nil }
                 }
                 .presentationBackground(.clear)
+            }
+            .sensoryFeedback(trigger: state.lift?.id) { _, lifted in
+                lifted == nil ? nil : .impact(weight: .medium)
             }
             .sheet(item: $state.selection) { selection in
                 MessageSelectionSheet(text: selection.text)
@@ -336,8 +341,9 @@ private struct MessageInteractionRow<Content: View>: View {
 
     private func raise(_ actions: [MessageAction], in context: MessageInteractionContext) {
         guard context.state.lift == nil, !frame.isEmpty else { return }
-        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        let lifted = LiftedMessage(target: target, look: lift, actions: actions, preview: AnyView(preview), origin: frame)
+        let lifted = LiftedMessage(
+            target: target, look: lift, actions: actions, preview: AnyView(preview), origin: frame
+        )
         raised = lifted.id
         // The overlay brings the message up itself; the cover under it only appears.
         withTransaction(\.disablesAnimations, true) { context.state.lift = lifted }

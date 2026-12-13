@@ -37,7 +37,7 @@ struct SyntheticFinger {
         send(.ended, at: touch.location(in: window), through: event)
     }
 
-    /// A press held long enough to open a context menu, then lifted.
+    /// A press held long enough to open a context menu or lift a message, then lifted.
     static func hold(_ point: CGPoint, in window: UIWindow, for duration: Duration = .milliseconds(900)) async -> Bool {
         await tap(point, in: window, holding: duration)
     }
@@ -74,9 +74,9 @@ struct SyntheticFinger {
     private func offerToHostedRecognizers(at point: CGPoint, through event: UIEvent) {
         let hitTest = NSSelectorFromString("_hitTestWithContext:")
         let offer = NSSelectorFromString("_addGestureRecognizersFromContainer:toTouch:")
-        guard event.responds(to: offer) else { return }
-        for view in sequence(first: touch.view, next: { $0?.superview }) {
-            guard let view, view.responds(to: hitTest),
+        guard event.responds(to: offer), let touched = touch.view else { return }
+        for view in sequence(first: touched, next: \.superview) {
+            guard view.responds(to: hitTest),
                   let context = TouchEvents.hitTestContext(at: view.convert(point, from: window), for: event),
                   let found = view.perform(hitTest, with: context)?.takeUnretainedValue(),
                   !(found is UIView) else { continue }

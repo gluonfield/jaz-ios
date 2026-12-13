@@ -549,6 +549,10 @@ final class MessageInteractionTests: XCTestCase {
     ) async throws {
         let offered = try await lift()
         XCTAssertEqual(offered, Set(Self.offers))
+        let bar = await window.accessibilityFrame(of: "👍")
+        let menu = await window.accessibilityFrame(of: "Reply")
+        let between = try XCTUnwrap(menu).minY - XCTUnwrap(bar).maxY
+        XCTAssertGreaterThan(between, 2 * MessageLiftLayout.gap, "The message sits between its reactions and its actions")
         let reacted = await window.activate("👍")
         XCTAssertTrue(reacted)
         let sent = await settles { requests.reactionCount == 1 }
