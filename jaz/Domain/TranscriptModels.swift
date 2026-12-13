@@ -100,6 +100,7 @@ struct ChatMessage: Codable, Identifiable, Hashable, Sendable {
     var blocks: [MessageBlock]
     var reactions: [MessageReaction]?
     var clientMessageID: String?
+    var actorUserID: String?
     var displaySendID: UUID?
     var uploadingAttachmentIDs: Set<String> = []
     var isProvisional = false
@@ -112,6 +113,7 @@ struct ChatMessage: Codable, Identifiable, Hashable, Sendable {
         case reasoning
         case blocks, reactions
         case clientMessageID = "client_message_id"
+        case actorUserID = "actor_user_id"
         case createdAt = "created_at"
     }
 
@@ -145,6 +147,7 @@ struct ChatMessage: Codable, Identifiable, Hashable, Sendable {
         createdAt = try container.decode(String.self, forKey: .createdAt)
         reactions = try container.decodeIfPresent([MessageReaction].self, forKey: .reactions)
         clientMessageID = try container.decodeIfPresent(String.self, forKey: .clientMessageID)
+        actorUserID = try container.decodeIfPresent(String.self, forKey: .actorUserID)
     }
 
     var id: Int { seq }

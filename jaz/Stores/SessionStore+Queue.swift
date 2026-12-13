@@ -13,16 +13,22 @@ extension SessionStore {
         var pending = QueuedMessage.normalized(session.pendingSteers)
         guard !queued.isEmpty || !pending.isEmpty else { return ([], []) }
 
-        var represented = outbox.transcriptRequestIDs(in: sessionID)
-        if let initial = initialTurn(for: sessionID) {
-            represented.insert(initial.sendID.uuidString)
-        }
+        var recorded: [String: [String?]] = [:]
         for message in details[sessionID]?.messages ?? [] where message.role == "user" {
-            if let id = message.clientMessageID { represented.insert(id) }
+            if let id = message.clientMessageID {
+                recorded[id, default: []].append(message.actorUserID)
+            }
         }
-        pending.removeAll { $0.clientRequestID.map(represented.contains) == true }
-        represented.formUnion(pending.compactMap(\.clientRequestID))
-        queued.removeAll { $0.clientRequestID.map(represented.contains) == true }
+        func alreadyShown(_ prompt: QueuedMessage) -> Bool {
+            guard let id = prompt.clientRequestID else { return false }
+            if recorded[id]?.contains(where: { sameTurnActor($0, prompt.actorUserID) }) == true { return true }
+            guard sameTurnActor(connection.cloudProfile?.userID, prompt.actorUserID),
+                  let sendID = UUID(uuidString: id) else { return false }
+            return initialTurn(for: sessionID)?.sendID == sendID || outbox.represents(sendID, in: sessionID)
+        }
+        let promoted = Set(pending.map(\.id))
+        pending.removeAll(where: alreadyShown)
+        queued.removeAll { promoted.contains($0.id) || alreadyShown($0) }
         return (queued, pending)
     }
 
@@ -46,7 +52,9 @@ extension SessionStore {
             guard explicitQueue, queueIsCurrent(generation, repository: repository),
                   let snapshot = try? await repository.loadQueue(id: sessionID),
                   queueIsCurrent(generation, repository: repository),
-                  (snapshot.queue + snapshot.pendingSteers).contains(where: { $0.clientRequestID == request.clientRequestID })
+                  (snapshot.queue + snapshot.pendingSteers).contains(where: {
+                      $0.clientRequestID == request.clientRequestID && sameTurnActor($0.actorUserID, connection.cloudProfile?.userID)
+                  })
             else { throw error }
             updateQueue(sessionID) { $0.apply(snapshot) }
             onAccepted()
@@ -59,7 +67,7 @@ extension SessionStore {
         let refreshed = await refreshSession(id: sessionID)
         guard queueIsCurrent(generation, repository: repository) else { throw CancellationError() }
         if !refreshed, queueSession(sessionID) == before {
-            let waiting = request.waitingPrompt(id: receipt.turn.id)
+            let waiting = request.waitingPrompt(for: receipt.turn)
             updateQueue(sessionID) { session in
                 if session.queuedMessages?.contains(where: { $0.id == waiting.id }) != true {
                     session.queuedMessages = (session.queuedMessages ?? []) + [waiting]
@@ -68,7 +76,7 @@ extension SessionStore {
             return true
         }
         let visible = visibleQueue(for: sessionID)
-        return (visible.queued + visible.pending).contains { $0.id == receipt.turn.id || $0.clientRequestID == request.clientRequestID }
+        return (visible.queued + visible.pending).contains { $0.id == receipt.turn.id }
     }
 
     func deleteQueuedPrompt(sessionID: String, id: String) async -> String? {

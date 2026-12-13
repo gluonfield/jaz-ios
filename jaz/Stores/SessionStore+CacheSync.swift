@@ -64,7 +64,7 @@ extension SessionStore {
         guard let cached = cache.detail(for: id) else {
             return nil
         }
-        let revision = storeHydratedDetail(cached, for: id)
+        let revision = installDetail(cached, for: id)
         if !cached.session.isBotChat,
            cached.messages.count + cached.events.count <= Self.maxSynchronousCachedTimelineItems {
             let signature = ChatTimelineSignature(

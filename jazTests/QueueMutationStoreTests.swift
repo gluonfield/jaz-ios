@@ -69,6 +69,8 @@ final class QueueMutationStoreTests: XCTestCase {
         let send = streams.sendMessage(sessionID: "thread", text: "Duplicate", planRequested: false)
         let id = try XCTUnwrap(streams.sends(for: "thread").first?.sendID)
         try await waitUntil { gate.started }
+        let index = try XCTUnwrap(server.session.queuedMessages?.firstIndex { $0.id == "appended" })
+        server.session.queuedMessages?[index].clientRequestID = id.uuidString.lowercased()
         let refreshed = await store.refreshSession(id: "thread")
         XCTAssertTrue(refreshed)
         XCTAssertEqual(ids, ["a", "b", "c"])
@@ -84,16 +86,53 @@ final class QueueMutationStoreTests: XCTestCase {
         XCTAssertEqual(streams.sends(for: "thread").map(\.sendID), [id])
     }
 
+    func testEarlyExplicitQueueSnapshotDoesNotDuplicateASlowSubmissionInTheTranscript() async throws {
+        let gate = QueueTestGate()
+        server.gate = gate
+        let send = streams.sendMessage(sessionID: "thread", text: "Do this later", planRequested: false, route: .queue)
+        try await waitUntil { gate.started }
+        let refreshed = await store.refreshSession(id: "thread")
+        XCTAssertTrue(refreshed)
+        XCTAssertEqual(ids, ["a", "b", "c", "appended"])
+        try await Task.sleep(for: .milliseconds(750))
+        XCTAssertTrue(streams.sends(for: "thread").isEmpty)
+        gate.release()
+        let error = await send.value
+        XCTAssertNil(error)
+        XCTAssertTrue(streams.sends(for: "thread").isEmpty)
+        XCTAssertEqual(ids, ["a", "b", "c", "appended"])
+    }
+
+    func testLateQueueConfirmationRetiresOnlyItsOwnFailedBubble() async throws {
+        server.mutationStatus = 502
+        let error = await streams.sendMessage(sessionID: "thread", text: "Duplicate", planRequested: false, route: .queue).value
+        let reason = try XCTUnwrap(error)
+        let failed = try XCTUnwrap(streams.sends(for: "thread").first)
+        XCTAssertEqual(failed.delivery, .failed(reason))
+        server.session.queuedMessages?.append(QueuedMessage(id: "another", text: "Duplicate", clientRequestID: "other"))
+        store.applySessionUpdate(server.session)
+        XCTAssertEqual(streams.sends(for: "thread").map(\.sendID), [failed.sendID])
+        server.session.queuedMessages?.append(QueuedMessage(
+            id: "confirmed", text: "Duplicate", clientRequestID: failed.sendID.uuidString
+        ))
+        store.applySessionUpdate(server.session)
+        XCTAssertTrue(streams.sends(for: "thread").isEmpty)
+        XCTAssertEqual(ids, ["a", "b", "c", "another", "confirmed"])
+    }
+
     func testPromotedQueueEntryLeavesOnlyOneCopyAsHistoryOvertakesThePendingSteer() throws {
-        let requestID = "promoted"
+        let requestID = "666AAABB-3333-4444-5555-666666666666"
+        server.session.queuedMessages?.append(
+            QueuedMessage(id: "distinct", text: "Duplicate", clientRequestID: requestID.lowercased())
+        )
         let promoted = QueuedMessage(id: "moving", text: "Duplicate", clientRequestID: requestID)
         server.session.queuedMessages?.append(promoted)
         store.applySessionUpdate(server.session)
-        XCTAssertEqual(ids, ["a", "b", "c", "moving"])
+        XCTAssertEqual(ids, ["a", "b", "c", "distinct", "moving"])
 
         server.session.pendingSteers = [promoted]
         store.applySessionUpdate(server.session)
-        XCTAssertEqual(ids, ["a", "b", "c"])
+        XCTAssertEqual(ids, ["a", "b", "c", "distinct"])
         XCTAssertEqual(store.visibleQueue(for: "thread").pending.map(\.id), ["moving"])
 
         var detail = try XCTUnwrap(store.details["thread"])
@@ -101,10 +140,10 @@ final class QueueMutationStoreTests: XCTestCase {
             seq: 5, role: "user", content: "Duplicate", createdAt: server.session.updatedAt, clientMessageID: requestID
         )]
         store.setDetail(detail, for: "thread")
-        XCTAssertEqual(ids, ["a", "b", "c"])
+        XCTAssertEqual(ids, ["a", "b", "c", "distinct"])
         XCTAssertTrue(store.visibleQueue(for: "thread").pending.isEmpty)
         store.applySessionUpdate(server.session)
-        XCTAssertEqual(ids, ["a", "b", "c"])
+        XCTAssertEqual(ids, ["a", "b", "c", "distinct"])
         XCTAssertTrue(store.visibleQueue(for: "thread").pending.isEmpty)
     }
 

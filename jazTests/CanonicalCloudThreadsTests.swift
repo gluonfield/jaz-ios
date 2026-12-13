@@ -226,7 +226,6 @@ final class CanonicalCloudThreadsTests: XCTestCase {
     func testSessionReplayCatchesUpThroughDeltasWithoutDroppingAStoredSend() async throws {
         var deltaRequests: [String] = []
         var replayStarted = false
-        let caughtUp = expectation(description: "Cloud session event was reconciled")
         let connection = try await connect(#"{"pagination":true,"sse_resume":true}"#) { request in
             switch request.url?.path {
             case "/v1/threads/thread/messages":
@@ -261,18 +260,36 @@ final class CanonicalCloudThreadsTests: XCTestCase {
         await sessions.loadThread(id: "thread")
         XCTAssertEqual(sessions.details["thread"]?.messages.map(\.seq), [15], "304 keeps the on-screen message")
 
-        let settle = sessions.onTranscriptChange
-        sessions.onTranscriptChange = { id in
-            settle?(id)
-            if sessions.details[id]?.replayCursor == 223 {
-                caughtUp.fulfill()
-            }
-        }
-        defer { sessions.onTranscriptChange = settle }
         streams.subscribeEvents(for: "thread", afterSeq: 20)
-        await fulfillment(of: [caughtUp], timeout: 5)
+        let caughtUp = await settles(within: .seconds(5)) { sessions.details["thread"]?.replayCursor == 223 }
+        XCTAssertTrue(caughtUp)
         XCTAssertEqual(deltaRequests, ["20", "20", "220"])
         XCTAssertEqual(sessions.details["thread"]?.messages.map(\.seq), [15, 21, 223])
+    }
+
+    func testQueueAndHistoryScopeRequestIDsToTheActor() async throws {
+        let connection = try await connect(#"{"queue_mutations":true}"#) { request in
+            XCTAssertEqual(request.url?.path, "/v1/threads/thread/messages")
+            func row(_ actor: String, pending: Bool = false) -> String {
+                ThreadWireFixture.row(
+                    "turn-\(actor)", message: #"{"text":"Same"}"#, request: "shared", pending: pending, actor: actor
+                )
+            }
+            return Self.json(#"""
+            {"session":{"id":"thread","slug":"thread","status":"running","runtime":"acp","backend":"cloud",
+                        "created_at":"2026-11-29T01:00:00Z","updated_at":"2026-11-29T01:00:00Z"},
+             "messages":[{"seq":1,"role":"user","content":"Same","client_message_id":"shared",
+                          "actor_user_id":"a","created_at":"2026-11-29T01:00:00Z"}],
+             "events":[],"queue":[\#(row("a")),\#(row("b")),\#(row("c"))],
+             "pending_steers":[\#(row("b", pending: true))],"allowed_actions":["steer"],"revision":"q1"}
+            """#)
+        }
+        let sessions = SessionStore(connection: connection, cache: InMemoryThreadCache())
+        let loaded = await sessions.loadThread(id: "thread")
+        XCTAssertTrue(loaded, sessions.detailErrors["thread"] ?? "Thread did not load")
+        let visible = sessions.visibleQueue(for: "thread")
+        XCTAssertEqual(visible.pending.map(\.id), ["turn-b"])
+        XCTAssertEqual(visible.queued.map(\.id), ["turn-c"])
     }
 
     func testBusyBotKeepsEachDirectSendUntilItsOwnStoredCopyArrives() async throws {

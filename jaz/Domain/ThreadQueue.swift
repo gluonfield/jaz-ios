@@ -1,5 +1,10 @@
 import Foundation
 
+/// Cloud scopes request IDs to an actor. Local snapshots can omit the actor.
+nonisolated func sameTurnActor(_ lhs: String?, _ rhs: String?) -> Bool {
+    lhs == nil || rhs == nil || lhs == rhs
+}
+
 struct QueuedMessage: Identifiable, Codable, Hashable, Sendable {
     let id: String
     var text: String
@@ -10,6 +15,7 @@ struct QueuedMessage: Identifiable, Codable, Hashable, Sendable {
     var quotes: [String]?
     var goalRequested: Bool?
     var clientRequestID: String? = nil
+    var actorUserID: String? = nil
     var imageCount: Int? = nil
 
     enum CodingKeys: String, CodingKey {
@@ -20,6 +26,7 @@ struct QueuedMessage: Identifiable, Codable, Hashable, Sendable {
         case action, contexts, quotes
         case goalRequested = "goal_requested"
         case clientRequestID = "client_request_id"
+        case actorUserID = "actor_user_id"
         case imageCount = "image_count"
     }
 }
@@ -155,21 +162,23 @@ private extension QueuedTurn {
             quotes: message.quotes,
             goalRequested: message.goalRequested,
             clientRequestID: clientRequestID,
+            actorUserID: actorUserID,
             imageCount: message.images?.count
         ).normalized
     }
 }
 
 extension SubmitTurn {
-    func waitingPrompt(id: String) -> QueuedMessage {
+    func waitingPrompt(for turn: Turn) -> QueuedMessage {
         QueuedMessage(
-            id: id,
+            id: turn.id,
             text: text,
             attachmentIDs: attachmentIDs,
             planRequested: planRequested,
             contexts: contexts,
             goalRequested: goalRequested,
             clientRequestID: clientRequestID,
+            actorUserID: turn.actorUserID,
             imageCount: images?.count
         )
     }

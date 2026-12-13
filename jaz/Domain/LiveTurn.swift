@@ -19,6 +19,7 @@ struct LiveTurn: Hashable, Sendable {
 
     var sessionID: String
     var user: String
+    var actorUserID: String? = nil
     var reply: MessageReply? = nil
     /// Highest persisted message sequence visible when this send began. Only
     /// later messages can represent this optimistic user turn.
@@ -72,9 +73,13 @@ struct LiveTurn: Hashable, Sendable {
         at = .now
     }
 
+    func matches(_ prompt: QueuedMessage) -> Bool {
+        sameTurnActor(actorUserID, prompt.actorUserID) && prompt.clientRequestID.flatMap(UUID.init(uuidString:)) == sendID
+    }
+
     /// Whether `message`, stored after this send began, is its copy.
     func isCopy(_ message: ChatMessage) -> Bool {
-        guard message.role == "user" else { return false }
+        guard message.role == "user", sameTurnActor(actorUserID, message.actorUserID) else { return false }
         if let clientMessageID = message.clientMessageID {
             return UUID(uuidString: clientMessageID) == sendID
         }

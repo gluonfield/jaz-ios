@@ -430,6 +430,20 @@ final class StreamCoordinatorTests: XCTestCase {
         XCTAssertTrue(streams.sends(for: "thread-1").isEmpty)
     }
 
+    func testStopDoesNotLeaveARetryBubbleForAMessageAlreadyInHistory() async throws {
+        streams.sendMessage(sessionID: "thread-1", text: "Already recorded", planRequested: false)
+        try await waitUntil { self.openStreams.count == 1 }
+        let sendID = try XCTUnwrap(streams.sends(for: "thread-1").first?.sendID)
+        storedTexts["thread-1"] = ["Already recorded"]
+        await sessions.loadThread(id: "thread-1")
+        let stopping = Task { await streams.cancel(sessionID: "thread-1") }
+        try await waitUntil { self.heldCancels.count == 1 }
+        heldCancels.removeFirst().resume()
+        await stopping.value
+        XCTAssertTrue(streams.sends(for: "thread-1").isEmpty)
+        XCTAssertEqual(Array(streams.sentIdentities(for: "thread-1").values), [sendID])
+    }
+
     /// Stop used to drop the message outright. One the server had not taken
     /// stays, marked not sent, and Retry sends it.
     func testAMessageStoppedBeforeTheServerTookItStaysToBeSentAgain() async throws {
@@ -492,7 +506,8 @@ final class StreamCoordinatorTests: XCTestCase {
 
         refusesSends = false
         streams.retry(sessionID: "thread-1", sendID: kept.sendID)
-        try await waitUntil { self.streams.sends(for: "thread-1").isEmpty }
+        XCTAssertTrue(streams.sends(for: "thread-1").isEmpty)
+        try await waitUntil { self.streams.trackedSends(for: "thread-1").isEmpty }
         XCTAssertEqual(requestIDs, [kept.sendID.uuidString, kept.sendID.uuidString])
         XCTAssertEqual(uploads, ["front.jpeg"], "Retry must reuse the original server attachment ID")
         XCTAssertEqual(sessions.queuedMessages(for: "thread-1").first?.attachmentIDs, kept.attachments.map(\.id))

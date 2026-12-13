@@ -42,7 +42,8 @@ struct BotChatLogView: View {
         let detail = sessionStore.details[bot.id]
         let detailRevision = sessionStore.detailRevisions[bot.id] ?? 0
         let liveEventRevision = streams.liveEventRevision(for: bot.id)
-        let liveTurnRevision = streams.liveTurnRevision(for: bot.id)
+        let sends = streams.sends(for: bot.id)
+        let identities = streams.sentIdentities(for: bot.id)
         let pending = bots.pendingPosts[bot.id] ?? []
         let apps = detail == nil ? [] : library?.apps(savedFrom: bot.id) ?? []
         let savedDrafts = library?.savedDrafts ?? [:]
@@ -56,7 +57,8 @@ struct BotChatLogView: View {
             hasDetail: detail != nil,
             detailRevision: detailRevision,
             liveEventRevision: liveEventRevision,
-            liveTurnRevision: liveTurnRevision,
+            sends: sends,
+            identities: identities,
             pending: pending,
             apps: apps,
             savedDrafts: savedDrafts,
@@ -66,8 +68,8 @@ struct BotChatLogView: View {
             BotChatBuilder.build(
                 messages: detail?.messages ?? [],
                 events: mergedEvents(detail?.events ?? []),
-                sends: streams.sends(for: bot.id),
-                sentIdentities: streams.sentIdentities(for: bot.id),
+                sends: sends,
+                sentIdentities: identities,
                 pending: pending,
                 // The chat's own page sets where it opens; its apps join it there.
                 apps: apps,
@@ -226,7 +228,8 @@ private final class BotChatLogCache {
         var hasDetail: Bool
         var detailRevision: Int
         var liveEventRevision: Int
-        var liveTurnRevision: Int
+        var sends: [LiveTurn]
+        var identities: [Int: UUID]
         var pending: [PendingGroupPost]
         var apps: [PublishedApp]
         var savedDrafts: [String: PublishedApp]

@@ -19,9 +19,6 @@ final class SessionStore {
     private(set) var detailRevisions: [String: Int] = [:]
     private var initialTurns: [String: LiveTurn] = [:]
     var outbox = SentMessageOutbox()
-    /// Told when a thread's stored messages change, so a sent message can
-    /// hand over to its stored copy.
-    @ObservationIgnored var onTranscriptChange: ((String) -> Void)?
     @ObservationIgnored var threadLoads = ThreadLoadOrder()
     private(set) var agentSettings: AgentSettings?
     private(set) var projects: [Project] = []
@@ -108,8 +105,13 @@ final class SessionStore {
         archivedSessionItems = SessionGrouping.groupForDisplay(archived)
     }
 
-    func storeHydratedDetail(_ detail: ThreadDetail, for id: String) -> Int {
+    @discardableResult
+    func installDetail(_ detail: ThreadDetail, for id: String) -> Int {
+        if let initial = initialTurns[id], initial.isShown, detail.messages.contains(where: initial.isCopy) {
+            initialTurns[id]?.isShown = false
+        }
         details[id] = detail
+        settleSends(in: id)
         let revision = detailRevisions[id, default: 0] + 1
         detailRevisions[id] = revision
         return revision
@@ -462,6 +464,7 @@ final class SessionStore {
         var turn = LiveTurn(
             sessionID: sessionID,
             user: text.trimmed,
+            actorUserID: connection.cloudProfile?.userID,
             attachments: attachments,
             transcriptMatch: .textAndAttachments,
             at: at,
@@ -473,21 +476,28 @@ final class SessionStore {
         await loadThread(id: sessionID)
     }
 
+    func endSend(_ sendID: UUID, in sessionID: String, failure: String?) {
+        guard outbox.update(sendID, in: sessionID, { $0.end(failure: failure) }) else { return }
+        settleSends(in: sessionID)
+    }
+
+    private func settleSends(in sessionID: String) {
+        guard outbox.hasEndedSends(in: sessionID) else { return }
+        let session = queueSession(sessionID)
+        outbox.settle(
+            sessionID,
+            against: details[sessionID]?.messages ?? [],
+            waiting: (session?.queuedMessages ?? []) + (session?.pendingSteers ?? [])
+        )
+    }
+
     func initialTurn(for sessionID: String) -> LiveTurn? {
         initialTurns[sessionID]
     }
 
     func setDetail(_ detail: ThreadDetail, for id: String, coalesced: Bool = false) {
-        if let initial = initialTurns[id], initial.isShown, detail.messages.contains(where: initial.isCopy) {
-            initialTurns[id]?.isShown = false
-        }
-        let messagesChanged = onTranscriptChange != nil && details[id]?.messages != detail.messages
-        details[id] = detail
-        detailRevisions[id, default: 0] += 1
+        installDetail(detail, for: id)
         cache.setDetail(detail, for: id, coalesced: coalesced)
-        if messagesChanged {
-            onTranscriptChange?(id)
-        }
     }
 
     func updateSessionStatus(sessionID: String, status: String, error: String? = nil, attentionAt: String? = nil) {

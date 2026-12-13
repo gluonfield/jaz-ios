@@ -25,12 +25,13 @@ struct SentMessageOutbox {
     /// sequence, so a chat can keep drawing the message as the row it sent.
     private(set) var identities: [String: [Int: UUID]] = [:]
 
-    func transcriptRequestIDs(in sessionID: String) -> Set<String> {
-        var ids = Set(identities[sessionID]?.values.map(\.uuidString) ?? [])
-        for entry in entries[sessionID] ?? [] where entry.payload.route.isDirect {
-            ids.insert(entry.turn.sendID.uuidString)
-        }
-        return ids
+    func hasEndedSends(in sessionID: String) -> Bool {
+        entries[sessionID]?.contains { $0.turn.ended } == true
+    }
+
+    func represents(_ sendID: UUID, in sessionID: String) -> Bool {
+        entry(sendID, in: sessionID)?.payload.route.isDirect == true ||
+            identities[sessionID]?.values.contains(sendID) == true
     }
 
     func turns(in sessionID: String) -> [LiveTurn] {
@@ -72,6 +73,7 @@ struct SentMessageOutbox {
               case .failed = entry.turn.delivery
         else { return nil }
         entry.turn.restart()
+        entry.turn.isShown = entry.payload.route.isDirect
         entries[sessionID]?.remove(at: index)
         entries[sessionID]?.append(entry)
         return (entry.turn, entry.payload)
@@ -92,21 +94,24 @@ struct SentMessageOutbox {
         entries[sessionID]?.first { $0.turn.sendID == sendID }
     }
 
-    /// Lets go of each send whose request is over and whose copy `messages`,
-    /// the thread's stored ones, now hold. The stored message is on screen
-    /// in its place by then, so nothing is ever between the two. True when
-    /// any send left.
-    mutating func settle(_ sessionID: String, against messages: [ChatMessage]) -> Bool {
+    /// A lost acknowledgement can leave a retry bubble until the next
+    /// history or queue snapshot confirms that the server took the send.
+    @discardableResult
+    mutating func settle(_ sessionID: String, against messages: [ChatMessage], waiting: [QueuedMessage] = []) -> Bool {
         guard let tracked = entries[sessionID] else { return false }
         let copies = tracked.map(\.turn).storedCopies(in: messages, excluding: identities[sessionID] ?? [:])
         var remaining: [Entry] = []
         for entry in tracked {
-            guard entry.turn.ended, let index = copies[entry.turn.sendID] else {
+            let turn = entry.turn
+            guard turn.ended else {
                 remaining.append(entry)
                 continue
             }
-            let sequence = messages[index].seq
-            identities[sessionID, default: [:]][sequence] = entry.turn.sendID
+            if let index = copies[turn.sendID] {
+                identities[sessionID, default: [:]][messages[index].seq] = turn.sendID
+            } else if entry.payload.route.isDirect || !waiting.contains(where: turn.matches) {
+                remaining.append(entry)
+            }
         }
         guard remaining.count != tracked.count else { return false }
         entries[sessionID] = remaining.isEmpty ? nil : remaining
