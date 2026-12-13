@@ -224,6 +224,7 @@ extension SessionEvent: Identifiable {
 
     var id: String {
         if let seq = durableSequence { return "\(sessionID):\(seq)" }
+        if let id = liveMCPAppID { return id }
         if let permission { return "\(type):\(permission.id)" }
         if let acp { return "\(type):\(acp.id):\(at)" }
         return "\(sessionID):\(type):\(at)"

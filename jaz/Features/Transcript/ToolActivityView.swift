@@ -12,15 +12,13 @@ struct ToolRunDisclosure: View {
     @Environment(\.arrivedToolIDs) private var arrivedToolIDs
 
     var body: some View {
-        ForEach(ACPToolCall.groupedByPlugin(calls), id: \.first?.id) { group in
-            ToolRunLine(
-                calls: group,
-                active: active,
-                findHighlight: findHighlight,
-                arrived: arrivedToolIDs,
-                onOpenWebURL: onOpenWebURL
-            )
-        }
+        ToolRunLine(
+            calls: calls,
+            active: active,
+            findHighlight: findHighlight,
+            arrived: arrivedToolIDs,
+            onOpenWebURL: onOpenWebURL
+        )
     }
 }
 
@@ -79,11 +77,11 @@ private struct ToolRunLine: View {
     }
 
     private var railCalls: [ACPToolCall] {
-        calls.filter(ToolRendering.hasToolCallDetail)
+        calls.filter { ToolRendering.hasToolCallDetail($0) }
     }
 
     private var expandable: Bool {
-        lone.map(ToolRendering.hasOpenableDetails) ?? !railCalls.isEmpty
+        lone.map { ToolRendering.hasOpenableDetails($0) } ?? !railCalls.isEmpty
     }
 
     private var effectiveOpen: Bool {
@@ -110,7 +108,7 @@ private struct ToolRunLine: View {
                     title: label,
                     findHighlight: findHighlight,
                     meta: meta,
-                    failed: lone.map(ToolRendering.isFailed) ?? false,
+                    failed: lone.map { ToolRendering.isFailed($0) } ?? false,
                     running: active && calls.contains { ToolRendering.isRunningToolStatus($0.status) },
                     expandable: expandable,
                     open: effectiveOpen,
@@ -324,7 +322,7 @@ extension ToolRendering.Category {
 extension ToolRendering {
     /// Desktop's glyph for a run: the first of these its calls fall under.
     static func runIcon(_ calls: [ACPToolCall]) -> LucideIcon {
-        let categories = Set(calls.map(category(for:)))
+        let categories = Set(calls.map { category(for: $0) })
         if categories.contains(.edit) { return .filePenLine }
         if categories.contains(.read) { return .folderOpen }
         if categories.contains(.command) { return .squareTerminal }

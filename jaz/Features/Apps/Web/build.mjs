@@ -17,7 +17,7 @@ const result = await Bun.build({
   plugins: [{
     name: 'desktop-frontend-packages',
     setup(build) {
-      build.onResolve({ filter: /^@modelcontextprotocol\/ext-apps\// }, ({ path }) => ({
+      build.onResolve({ filter: /^(?:@modelcontextprotocol\/(?:ext-apps\/|core$)|zod$)/ }, ({ path }) => ({
         path: Bun.resolveSync(path, frontend),
       }))
     },

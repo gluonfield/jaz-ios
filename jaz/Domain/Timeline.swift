@@ -51,6 +51,7 @@ nonisolated enum TimelineItem: Identifiable, Hashable, Sendable {
            !acpID.isEmpty {
             return "\(event.type):\(acpID):\(event.sessionID):\(index)"
         }
+        if let id = event.liveMCPAppID { return id }
         if let seq = event.seq {
             return "\(event.sessionID):\(seq)"
         }
@@ -379,7 +380,7 @@ nonisolated enum TimelineBuilder {
         case .message, .app, .compaction:
             return false
         case let .event(event, index):
-            if event.type == "artifact" || event.acp?.toolCalls?.first?.pluginCall != nil { return false }
+            if event.type == "artifact" || event.acp?.toolCalls?.contains(where: { $0.pluginCall != nil }) == true { return false }
             switch event.acp?.assistantPhase {
             case .commentary: return true
             case .partialAnswer, .finalAnswer: return false
@@ -465,38 +466,39 @@ nonisolated enum TimelineBuilder {
     /// arrive together, and a call already on the run is updated in place.
     private static func groupToolRuns(_ items: [TimelineItem]) -> [TimelineItem] {
         var out: [TimelineItem] = []
+        var calls: [ACPToolCall] = []
+        var slots: [String: Int] = [:]
+        var at = ""
+
+        func flush() {
+            guard !calls.isEmpty else { return }
+            for group in ACPToolCall.groupedByPlugin(calls) {
+                guard let first = group.first else { continue }
+                out.append(.tools(group, key: "tools-\(first.id)", at: at))
+            }
+            calls.removeAll(keepingCapacity: true)
+            slots.removeAll(keepingCapacity: true)
+        }
+
         for item in items {
-            guard case let .event(event, _) = item,
-                  event.type == "acp_tool",
-                  let updates = event.acp?.toolCalls,
-                  let first = updates.first
-            else {
+            guard case let .event(event, _) = item, event.type == "acp_tool",
+                  let updates = event.acp?.toolCalls, !updates.isEmpty else {
+                flush()
                 out.append(item)
                 continue
             }
-            var calls: [ACPToolCall] = []
-            var key = "tools-\(first.id)"
-            if let last = out.last, case let .tools(existingCalls, existingKey, _) = last {
-                calls = existingCalls
-                key = existingKey
-                out.removeLast()
-            }
+            at = event.at
             for call in updates {
-                if let index = calls.firstIndex(where: { $0.id == call.id }) {
+                if let index = slots[call.id] {
                     calls[index] = call
                 } else {
+                    slots[call.id] = calls.count
                     calls.append(call)
                 }
             }
-            out.append(.tools(calls, key: key, at: event.at))
         }
-        return out.flatMap { item -> [TimelineItem] in
-            guard case let .tools(calls, _, at) = item, calls.contains(where: { $0.pluginCall != nil }) else { return [item] }
-            return ACPToolCall.groupedByPlugin(calls).compactMap { group in
-                guard let first = group.first else { return nil }
-                return .tools(group, key: "tools-\(first.id)", at: at)
-            }
-        }
+        flush()
+        return out
     }
 
     /// A published app leaves the tool run that made it and follows it as its

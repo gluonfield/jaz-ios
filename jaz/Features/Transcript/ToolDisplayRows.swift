@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct ToolDisplayRows: View {
-    var groups: [ToolRendering.DisplayGroup<ACPToolCall>]
+    var groups: [ToolRendering.DisplayGroup]
     var active = false
     var onOpenWebURL: (URL) -> Void
     var onArtifactPrompt: (String) -> Void

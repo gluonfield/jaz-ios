@@ -40,11 +40,13 @@ struct InlineMCPAppView: View {
                 }
             }
         }
-        .task(id: app) {
+        .task(id: expanded ? app : nil) {
             host?.close()
-            let next = MCPAppHost(entry: entry, connection: connection, replay: app)
+            host = nil
+            guard expanded else { return }
+            let next = MCPAppHost(.inline(app), connection: connection)
             host = next
-            next.openURL = { url in openURL(url) }
+            next.openURL = { [openURL] url in openURL(url) }
             next.sendPrompt = sendPrompt
             next.setEnvironment(colorScheme: colorScheme, bottomInset: 0)
             await next.activate()
@@ -68,7 +70,7 @@ struct InlineMCPAppView: View {
             Text(message)
                 .foregroundStyle(JazTheme.ink3)
             Button("Retry") {
-                Task { await host.retry() }
+                Task { await host.activate() }
             }
             .font(JazFont.ui(14, weight: .semibold))
         }

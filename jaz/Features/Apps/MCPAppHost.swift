@@ -17,12 +17,13 @@ final class MCPAppHost {
         case failed(String)
     }
 
-    let entry: MCPEntrypoint
-    private(set) var phase: Phase = .loading {
-        didSet {
-            if phase != .loading { watchdog?.cancel() }
-        }
+    enum Source {
+        case sidebar(MCPEntrypoint)
+        case inline(MCPAppEvent)
     }
+
+    let entry: MCPEntrypoint
+    private(set) var phase: Phase = .loading
     private(set) var height: CGFloat = 240
     private let replay: MCPAppEvent?
     private let timeout: Duration
@@ -34,18 +35,28 @@ final class MCPAppHost {
     @ObservationIgnored var sendPrompt: ((String) -> Void)?
     @ObservationIgnored var openDeepLink: (MCPAppDeepLink) -> Void = { _ in }
     private let connection: ConnectionStore
+    private let scope: String?
+    private var repository: (any SessionRepository)? {
+        connection.cacheScopeKey == scope ? connection.repository : nil
+    }
     private let delegate: MCPAppWebDelegate
     private let documentURL: URL?
     @ObservationIgnored private var pageLoaded = false
-    @ObservationIgnored private var openedHTML: String?
     @ObservationIgnored private var hostContext = "{}"
     @ObservationIgnored private var pendingDeepLink: String?
 
-    init(entry: MCPEntrypoint, connection: ConnectionStore, replay: MCPAppEvent? = nil, timeout: Duration = .seconds(15)) {
-        self.replay = replay
+    init(_ source: Source, connection: ConnectionStore, timeout: Duration = .seconds(15)) {
+        switch source {
+        case let .sidebar(entry):
+            self.entry = entry
+            replay = nil
+        case let .inline(app):
+            entry = app.entry
+            replay = app
+        }
         self.timeout = timeout
-        self.entry = entry
         self.connection = connection
+        scope = connection.cacheScopeKey
         let delegate = MCPAppWebDelegate()
         self.delegate = delegate
         let configuration = WKWebViewConfiguration()
@@ -61,7 +72,6 @@ final class MCPAppHost {
         documentURL = Bundle.main.url(forResource: "mcp-app-host", withExtension: "html")
         delegate.owner = self
         webView.navigationDelegate = delegate
-        webView.uiDelegate = delegate
         guard let documentURL else {
             phase = .failed("The app host is missing from this build.")
             return
@@ -73,32 +83,26 @@ final class MCPAppHost {
     /// unchanged HTML keeps the running app as it is. A load cancelled by
     /// leaving the screen is not a failure.
     func activate() async {
-        guard documentURL != nil else { return }
-        guard let repository = connection.repository else {
-            phase = .failed("Reconnect to load this app.")
+        guard documentURL != nil, delegate.owner != nil else { return }
+        guard let repository else {
+            finish(.failed("Reconnect to load this app."))
             return
         }
-        if openedHTML == nil { startLoading() }
+        if delegate.resource == nil { startLoading() }
         let id = loadID
         do {
             let html = try await repository.mcpAppHTML(serverID: entry.serverID, tool: entry.tool)
-            guard !Task.isCancelled, loadID == id else { return }
-            let running = phase == .ready || phase == .loading
-            if html == openedHTML && running {
-                return
+            guard !Task.isCancelled, loadID == id, self.repository === repository else { return }
+            if let current = delegate.resource {
+                guard current.html != html else { return }
+                startLoading()
             }
-            open(html: html)
+            present(html)
         } catch {
-            if loadID == id && openedHTML == nil && !Task.isCancelled {
-                phase = .failed(error.localizedDescription)
+            if loadID == id && delegate.resource == nil && !Task.isCancelled {
+                finish(.failed(error.localizedDescription))
             }
         }
-    }
-
-    func retry() async {
-        openedHTML = nil
-        evaluate("window.jazAppHost?.close()")
-        await activate()
     }
 
     /// Themes the app and reports its insets; a running app updates in place.
@@ -116,48 +120,55 @@ final class MCPAppHost {
     }
 
     func close() {
-        loadID = UUID()
-        watchdog?.cancel()
-        evaluate("window.jazAppHost?.close()")
+        clearDocument()
+        sendPrompt = nil
         webView.configuration.userContentController.removeAllScriptMessageHandlers()
         delegate.owner = nil
     }
 
-    private func startLoading() {
+    private func clearDocument() {
         loadID = UUID()
-        phase = .loading
         watchdog?.cancel()
+        if delegate.resource != nil { evaluate("window.jazAppHost?.close()") }
+        delegate.resource = nil
+    }
+
+    private func startLoading() {
+        clearDocument()
+        phase = .loading
+        height = 240
         watchdog = Task { [weak self, timeout] in
-            do {
-                try await Task.sleep(for: timeout)
-            } catch {
-                return
-            }
-            self?.fail("The app took too long to respond.")
+            try? await Task.sleep(for: timeout)
+            if !Task.isCancelled { self?.finish(.failed("The app took too long to respond.")) }
         }
     }
 
-    private func fail(_ message: String) {
-        loadID = UUID()
-        phase = .failed(message)
-        evaluate("window.jazAppHost?.close()")
+    private func finish(_ phase: Phase) {
+        clearDocument()
+        self.phase = phase
     }
 
-    private func open(html: String) {
-        openedHTML = html
-        guard pageLoaded else { return }
-        startLoading()
-        guard let url = URL(string: "\(MCPAppWebDelegate.scheme)://\(loadID.uuidString.lowercased())/widget.html"),
-              let payload = try? JSONEncoder().encode(replay) else {
-            fail("Couldn’t load the app result.")
+    private func present(_ html: String) {
+        guard let url = URL(string: "\(MCPAppWebDelegate.scheme)://\(loadID.uuidString.lowercased())/widget.html") else {
+            finish(.failed("Couldn’t load the app result."))
             return
         }
-        delegate.resource = (url, Data(html.utf8))
+        delegate.resource = (url, html)
+        openDocument()
+    }
+
+    private func openDocument() {
+        guard pageLoaded, let resource = delegate.resource else { return }
+        let payload = replay.map { JSONValue.object(["arguments": $0.arguments ?? .object([:]), "result": $0.result]) } ?? .null
+        guard let json = payload.text else {
+            finish(.failed("Couldn’t load the app result."))
+            return
+        }
         evaluate(
             "await window.jazAppHost.open({ title, tool, url, replay: JSON.parse(payload), hostContext: JSON.parse(hostContext) })",
             arguments: [
-                "title": entry.title, "tool": entry.tool, "url": url.absoluteString,
-                "payload": String(decoding: payload, as: UTF8.self), "hostContext": hostContext
+                "title": entry.title, "tool": entry.tool, "url": resource.url.absoluteString,
+                "payload": json, "hostContext": hostContext
             ]
         )
     }
@@ -188,17 +199,21 @@ final class MCPAppHost {
               let body = message.body as? [String: Any],
               let type = body["type"] as? String
         else { return (nil, "Message rejected") }
-        switch type {
-        case "loaded":
+        if type == "loaded" {
+            guard !pageLoaded else { return (nil, "Host already loaded") }
             pageLoaded = true
-            if let openedHTML, phase == .loading {
-                open(html: openedHTML)
-            }
+            openDocument()
+            return (nil, nil)
+        }
+        guard let widget = body["widget"] as? String, widget == delegate.resource?.url.absoluteString else {
+            return (nil, "This app is no longer active.")
+        }
+        switch type {
         case "callTool":
             guard let request = body["request"] as? String else { return (nil, "Invalid tool call") }
             return await callTool(request)
         case "message":
-            guard phase == .ready, let sendPrompt, let text = body["text"] as? String else {
+            guard canInteract, let sendPrompt, let text = body["text"] as? String else {
                 return (nil, "This app can’t send messages.")
             }
             sendPrompt(text)
@@ -211,16 +226,17 @@ final class MCPAppHost {
                 height = min(8192, max(44, ceil(value)))
             }
         case "failed":
-            fail("Some of the app’s content couldn’t load.")
+            finish(.failed("Some of the app’s content couldn’t load."))
         case "ready":
             guard phase == .loading else { break }
+            watchdog?.cancel()
             phase = .ready
             if let path = pendingDeepLink {
                 pendingDeepLink = nil
                 deepLink(path)
             }
         case "unsupported":
-            phase = .unsupported
+            finish(.unsupported)
         default:
             break
         }
@@ -228,7 +244,7 @@ final class MCPAppHost {
     }
 
     private func callTool(_ request: String) async -> (String?, String?) {
-        guard let repository = connection.repository else {
+        guard let repository else {
             return (nil, APIError.missingRepository.localizedDescription)
         }
         do {
@@ -239,9 +255,14 @@ final class MCPAppHost {
         }
     }
 
+    private var canInteract: Bool {
+        phase == .ready && webView.window != nil && repository != nil
+    }
+
     /// A deep link to one of the server's sidebar apps opens that app at the
     /// linked page; web and mail links open outside the app.
     fileprivate func followLink(_ url: URL) {
+        guard canInteract else { return }
         if let target = MCPAppDeepLink(url) {
             openDeepLink(target)
             return
@@ -252,8 +273,12 @@ final class MCPAppHost {
 
     fileprivate func allowsNavigation(_ action: WKNavigationAction) -> Bool {
         guard let url = action.request.url else { return false }
+        if action.navigationType == .linkActivated, action.sourceFrame.request.url == delegate.resource?.url {
+            followLink(url)
+            return false
+        }
         if action.targetFrame?.isMainFrame == true {
-            return url == documentURL
+            return action.sourceFrame.isMainFrame && url == documentURL
         }
         return action.sourceFrame.isMainFrame && (url == delegate.resource?.url || url.absoluteString == "about:blank")
     }
@@ -261,7 +286,10 @@ final class MCPAppHost {
     fileprivate func pageTerminated() {
         pageLoaded = false
         guard let documentURL else { return }
-        startLoading()
+        if let current = delegate.resource {
+            startLoading()
+            present(current.html)
+        }
         webView.loadFileURL(documentURL, allowingReadAccessTo: documentURL)
     }
 
@@ -339,19 +367,20 @@ private extension UIColor {
 /// Receives the host page's messages and guards its navigation. Holding the
 /// host weakly breaks the cycle through the web view's configuration.
 @MainActor
-private final class MCPAppWebDelegate: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelegate, WKUIDelegate, WKURLSchemeHandler {
+private final class MCPAppWebDelegate: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelegate, WKURLSchemeHandler {
     weak var owner: MCPAppHost?
     static let scheme = "jaz-widget"
-    var resource: (url: URL, data: Data)?
+    var resource: (url: URL, html: String)?
 
     func webView(_ webView: WKWebView, start urlSchemeTask: any WKURLSchemeTask) {
         guard owner?.webView === webView, let resource, urlSchemeTask.request.url == resource.url else {
             urlSchemeTask.didFailWithError(URLError(.unsupportedURL))
             return
         }
+        let data = Data(resource.html.utf8)
         urlSchemeTask.didReceive(URLResponse(url: resource.url, mimeType: "text/html",
-                                             expectedContentLength: resource.data.count, textEncodingName: "utf-8"))
-        urlSchemeTask.didReceive(resource.data)
+                                             expectedContentLength: data.count, textEncodingName: "utf-8"))
+        urlSchemeTask.didReceive(data)
         urlSchemeTask.didFinish()
     }
 
@@ -365,14 +394,6 @@ private final class MCPAppWebDelegate: NSObject, WKScriptMessageHandlerWithReply
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
         owner?.allowsNavigation(navigationAction) == true ? .allow : .cancel
-    }
-
-    // An app's new-window link opens outside the app.
-    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-        if let url = navigationAction.request.url {
-            owner?.followLink(url)
-        }
-        return nil
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {

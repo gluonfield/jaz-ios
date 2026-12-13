@@ -521,7 +521,7 @@ enum BotChatBuilder {
     }
 
     private static func entryID(_ event: SessionEvent) -> String {
-        "\(event.sessionID):\(event.seq.map(String.init) ?? event.at)"
+        event.liveMCPAppID ?? "\(event.sessionID):\(event.seq.map(String.init) ?? event.at)"
     }
 
     private static func markRuns(_ entries: inout [BotChatEntry]) {

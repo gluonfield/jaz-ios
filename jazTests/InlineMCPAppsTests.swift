@@ -63,6 +63,28 @@ final class InlineMCPAppsTests: XCTestCase {
         XCTAssertEqual(shown, ["First", "Second"])
     }
 
+    func testLiveCardsInOneCallBatchHaveDistinctIdentities() throws {
+        var events = try events()
+        events[0].acp?.toolCalls?[2].startedAt = "2026-12-13T08:59:59Z"
+        for sequence: Int? in [nil, 0] {
+            events[2].seq = sequence
+            events[3].seq = sequence
+            let cards = BotChatBuilder.build(messages: [], events: events).entries.filter {
+                if case .mcpApp = $0.content { return true }
+                return false
+            }
+            XCTAssertEqual(Set(cards.map(\.id)).count, 2)
+            XCTAssertEqual(cards.first?.date, cards.last?.date)
+            let timeline = TimelineBuilder.build(messages: [], events: events, sessionID: "s")
+            let ids = timeline.items.compactMap { item -> String? in
+                guard case let .event(event, _) = item, event.presentedMCPApp != nil else { return nil }
+                XCTAssertEqual(item.id, event.id)
+                return item.id
+            }
+            XCTAssertEqual(ids, cards.map(\.id))
+        }
+    }
+
     func testCompletionOnlySnapshotsRestoreConcurrentInvocationOrder() throws {
         let events = try events()
         let calls = try XCTUnwrap(events[0].acp?.toolCalls)
@@ -119,6 +141,16 @@ final class InlineMCPAppsTests: XCTestCase {
         XCTAssertEqual(timeline.turns.last?.items.count, 2)
     }
 
+    func testLegacySnapshotWithShellFirstKeepsThePluginVisible() throws {
+        var snapshot = try XCTUnwrap(events().first)
+        snapshot.type = "acp"
+        snapshot.acp?.toolCalls?.removeFirst()
+        let timeline = TimelineBuilder.build(messages: [], events: [snapshot], sessionID: "s")
+        let shown = TimelineBuilder.classifyTurnItems(timeline.items, timeline: timeline)
+        XCTAssertEqual(shown.result.count, 1)
+        XCTAssertTrue(shown.work.isEmpty)
+    }
+
     func testWebKitReplayTimeoutRetryAndIntrinsicSize() async throws {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [StubBackendURLProtocol.self]
@@ -142,7 +174,7 @@ final class InlineMCPAppsTests: XCTestCase {
         let error = await connection.connect(rawURL: "https://\(UUID().uuidString.lowercased()).inline.invalid/#/connect?key=test-root")
         XCTAssertNil(error)
         let app = try XCTUnwrap(events().last?.mcpApp)
-        let host = MCPAppHost(entry: app.entry, connection: connection, replay: app, timeout: .seconds(3))
+        let host = MCPAppHost(.inline(app), connection: connection, timeout: .seconds(3))
         let shown = try showInWindow(MCPAppWebView(webView: host.webView), size: CGSize(width: 390, height: 420))
         defer {
             host.close()
@@ -152,6 +184,7 @@ final class InlineMCPAppsTests: XCTestCase {
             transport.invalidateAndCancel()
             StubBackendURLProtocol.handler = nil
         }
+        host.openURL = { _ in XCTFail("Background app tried to open a link") }
         host.sendPrompt = { _ in XCTFail("Background app tried to send a prompt") }
         host.setEnvironment(colorScheme: .light, bottomInset: 0)
         await host.activate()
@@ -160,7 +193,7 @@ final class InlineMCPAppsTests: XCTestCase {
         XCTAssertEqual(host.phase, .failed("The app took too long to respond."))
 
         resource = Self.widget
-        await host.retry()
+        await host.activate()
         let ready = await layoutSettles(shown.window, within: .seconds(5)) { host.phase == .ready && host.height == 315 }
         XCTAssertTrue(ready, "\(host.phase), height \(host.height)")
         host.setEnvironment(colorScheme: .dark, bottomInset: 0)
@@ -185,10 +218,13 @@ final class InlineMCPAppsTests: XCTestCase {
             window.descendants(of: WKWebView.self).first?.bounds.height == 315
         }
         XCTAssertTrue(drawn)
+        let page = try XCTUnwrap(window.descendants(of: WKWebView.self).first)
         let pressed = await window.activate("Wolfram Context")
         XCTAssertTrue(pressed)
         let collapsed = await layoutSettles(window) { window.descendants(of: WKWebView.self).isEmpty }
         XCTAssertTrue(collapsed)
+        let remaining = try await page.evaluateJavaScript("document.querySelectorAll('iframe').length")
+        XCTAssertEqual(remaining as? Int, 0)
         XCTAssertEqual(toolCalls, 0)
     }
 
@@ -197,13 +233,24 @@ final class InlineMCPAppsTests: XCTestCase {
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'">
     <script>
     const post = (method, params) => parent.postMessage({jsonrpc:'2.0', method, params}, '*')
+    const initialize = () => parent.postMessage({jsonrpc:'2.0', id:1, method:'ui/initialize', params:{
+      appInfo:{name:'Widget', version:'1'}, appCapabilities:{availableDisplayModes:['inline']}, protocolVersion:'2026-01-26'
+    }}, '*')
+    let connected = false
+    let delivered = false
     let input
     window.addEventListener('message', ({data}) => {
       if (data.id === 1 && data.result?.hostContext?.displayMode === 'inline') {
+        if (connected) return post('jaz/widget-error', {message:'Duplicate initialization'})
+        connected = true
+        post('ui/notifications/initialized', {})
+        initialize()
         post('ui/notifications/initialized', {})
       }
       if (data.method === 'ui/notifications/tool-input') input = data.params.arguments
       if (data.method === 'ui/notifications/tool-result') {
+        if (delivered) return post('jaz/widget-error', {message:'Duplicate result'})
+        delivered = true
         let isolated = false
         try {
           void parent.document
@@ -219,6 +266,9 @@ final class InlineMCPAppsTests: XCTestCase {
         }
       }
       if (data.id === 2 && data.result?.isError) {
+        parent.postMessage({jsonrpc:'2.0', id:3, method:'ui/open-link', params:{url:'https://example.invalid'}}, '*')
+      }
+      if (data.id === 3 && data.result?.isError) {
         post('jaz/intrinsic-height', {height: new Function('return 315')()})
       }
       if (data.method === 'ui/notifications/host-context-changed' && data.params.theme === 'light') {
@@ -229,9 +279,7 @@ final class InlineMCPAppsTests: XCTestCase {
         post('jaz/intrinsic-height', {height:80})
       }
     })
-    parent.postMessage({jsonrpc:'2.0', id:1, method:'ui/initialize', params:{
-      appInfo:{name:'Widget', version:'1'}, appCapabilities:{availableDisplayModes:['inline']}, protocolVersion:'2026-01-26'
-    }}, '*')
+    initialize()
     </script>
     """#
 }

@@ -1,36 +1,67 @@
 import Foundation
 
 extension ToolRendering {
+    enum DisplayGroup: Identifiable {
+        case run(id: String, items: [ACPToolCall])
+        case artifact(id: String, item: ACPToolCall)
+        /// An app `publish_app` saved or holds for approval.
+        case app(id: String, AppDeliverable)
+
+        var id: String {
+            switch self {
+            case let .run(id, _): "run:\(id)"
+            case let .artifact(id, _): "artifact:\(id)"
+            case let .app(id, _): "app:\(id)"
+            }
+        }
+    }
+
     static let invalidArtifactMessage = "Could not render artifact: invalid show_artifact input."
 
-    static func displayGroups(blocks: [MessageBlock]) -> [DisplayGroup<ACPToolCall>] {
-        let calls = blocks
-            .filter { $0.type == "tool" && !isHiddenToolName($0.name) }
-            .map { block in
-                nativeToolCall(
-                    id: block.stableID,
-                    name: block.name ?? "tool",
-                    arguments: block.inputJSON,
-                    result: block.result,
-                    pending: isArtifactToolName(block.name)
-                        ? block.result?.isEmpty != false
-                        : block.result?.trimmed.isEmpty != false
-                )
+    static func runs(_ calls: [ACPToolCall]) -> [DisplayGroup] {
+        ACPToolCall.groupedByPlugin(calls).compactMap { group in
+            guard let first = group.first else { return nil }
+            return .run(id: first.id, items: group)
+        }
+    }
+
+    static func displayGroups(blocks: [MessageBlock]) -> [DisplayGroup] {
+        var groups: [DisplayGroup] = []
+        var run: [ACPToolCall] = []
+
+        func flush() {
+            groups += runs(run)
+            run.removeAll(keepingCapacity: true)
+        }
+
+        for block in blocks where block.type == "tool" && !isHiddenToolName(block.name) {
+            let artifact = isArtifactToolName(block.name)
+            let call = nativeToolCall(
+                id: block.stableID,
+                name: block.name ?? "tool",
+                arguments: block.inputJSON,
+                result: block.result,
+                pending: artifact ? block.result?.isEmpty != false : block.result?.trimmed.isEmpty != false
+            )
+            if artifact {
+                flush()
+                groups.append(.artifact(id: call.id, item: call))
+            } else if let app = AppTool.deliverable(for: call) {
+                flush()
+                groups.append(.app(id: call.id, app))
+            } else {
+                run.append(call)
             }
-        return displayGroups(calls)
+        }
+        flush()
+        return groups
     }
 
-    /// A call that delivered an app shows as its card; one that failed to
-    /// stays in its run as an ordinary tool row.
-    private static func displayGroups(_ calls: [ACPToolCall]) -> [DisplayGroup<ACPToolCall>] {
-        displayGroups(calls, id: \.id, toolName: \.toolName, app: AppTool.deliverable(for:))
-    }
-
-    static func searchableText(groups: [DisplayGroup<ACPToolCall>]) -> String {
+    static func searchableText(groups: [DisplayGroup]) -> String {
         groups.map { searchableText(group: $0) }.joined(separator: " ")
     }
 
-    static func searchableText(group: DisplayGroup<ACPToolCall>) -> String {
+    static func searchableText(group: DisplayGroup) -> String {
         switch group {
         case let .run(_, calls):
             searchableText(calls: calls)

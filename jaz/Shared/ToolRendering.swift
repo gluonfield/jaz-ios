@@ -36,21 +36,6 @@ private final class ToolRenderingArtifactCacheEntry {
 }
 
 enum ToolRendering {
-    enum DisplayGroup<Element>: Identifiable {
-        case run(id: String, items: [Element])
-        case artifact(id: String, item: Element)
-        /// An app `publish_app` saved or holds for approval.
-        case app(id: String, AppDeliverable)
-
-        var id: String {
-            switch self {
-            case let .run(id, _): "run:\(id)"
-            case let .artifact(id, _): "artifact:\(id)"
-            case let .app(id, _): "app:\(id)"
-            }
-        }
-    }
-
     enum Category: String, Hashable, Sendable {
         case agent
         case webSearch
@@ -139,36 +124,6 @@ enum ToolRendering {
         default:
             false
         }
-    }
-
-    static func displayGroups<Element>(
-        _ items: [Element],
-        id: (Element) -> String,
-        toolName: (Element) -> String?,
-        app: (Element) -> AppDeliverable?
-    ) -> [DisplayGroup<Element>] {
-        var groups: [DisplayGroup<Element>] = []
-        var run: [Element] = []
-
-        func flushRun() {
-            guard let first = run.first else { return }
-            groups.append(.run(id: id(first), items: run))
-            run.removeAll(keepingCapacity: true)
-        }
-
-        for item in items {
-            if isArtifactToolName(toolName(item)) {
-                flushRun()
-                groups.append(.artifact(id: id(item), item: item))
-            } else if let app = app(item) {
-                flushRun()
-                groups.append(.app(id: id(item), app))
-            } else {
-                run.append(item)
-            }
-        }
-        flushRun()
-        return groups
     }
 
     static func isHiddenToolName(_ name: String?) -> Bool {
@@ -409,10 +364,8 @@ enum ToolRendering {
     }
 
     static func findPassages(calls: [ACPToolCall]) -> [String] {
-        ACPToolCall.groupedByPlugin(calls).flatMap { group in
-            let summary = showsRunSummary(group) ? [toolRunLabel(group)] : []
-            return summary + group.flatMap { findPassages(call: $0) }
-        }
+        let summary = showsRunSummary(calls) ? [toolRunLabel(calls)] : []
+        return summary + calls.flatMap { findPassages(call: $0) }
     }
 
     static func showsRunSummary(_ calls: [ACPToolCall]) -> Bool {

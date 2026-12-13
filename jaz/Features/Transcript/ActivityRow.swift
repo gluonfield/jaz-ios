@@ -137,25 +137,25 @@ struct ActivityIcon: View {
     var pluginIcon: String?
     let size: CGFloat
 
-    @State private var image: UIImage?
+    @State private var rendered: (icon: String, image: UIImage)?
 
     var body: some View {
         Group {
-            if let image {
-                Image(uiImage: image.withRenderingMode(.alwaysOriginal))
+            if let rendered, rendered.icon == pluginIcon {
+                Image(uiImage: rendered.image.withRenderingMode(.alwaysOriginal))
                     .resizable()
                     .scaledToFit()
                     .frame(width: size, height: size)
+            } else if let pluginIcon {
+                LucideGlyph(icon: fallback, size: size)
+                    .task(id: pluginIcon) {
+                        if let image = await MCPAppIconRenderer.shared.image(for: pluginIcon, side: 24),
+                           !Task.isCancelled { rendered = (pluginIcon, image) }
+                    }
             } else {
                 LucideGlyph(icon: fallback, size: size)
             }
         }
         .accessibilityHidden(true)
-        .task(id: pluginIcon) {
-            image = nil
-            guard let pluginIcon else { return }
-            let drawn = await MCPAppIconRenderer.shared.image(for: pluginIcon, side: 24)
-            if !Task.isCancelled { image = drawn }
-        }
     }
 }

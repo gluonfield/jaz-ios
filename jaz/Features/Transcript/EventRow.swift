@@ -108,8 +108,8 @@ struct EventRow: View {
         case let .assistant(content):
             text(content, highlight: bodyHighlight)
                 .messageInteractions(MessageInteractionTarget(address: assistantAddress(event), role: .assistant, text: content))
-        case let .tools(calls):
-            ToolRunDisclosure(calls: calls, active: active, onOpenWebURL: onOpenWebURL)
+        case let .tools(groups):
+            ToolDisplayRows(groups: groups, active: active, onOpenWebURL: onOpenWebURL, onArtifactPrompt: onArtifactPrompt)
         case let .failure(error):
             ErrorNotice(message: error, action: errorAction)
         case let .text(content):

@@ -96,6 +96,20 @@ final class ToolRenderingTests: XCTestCase {
         XCTAssertEqual(items.first?.title, "Result 0")
     }
 
+    func testNativePluginAndShellHaveIndependentLabelsAndSearchText() throws {
+        let groups = ToolRendering.displayGroups(blocks: [
+            MessageBlock(type: "tool", id: "legacy", name: "mcp",
+                         inputJSON: #"{"server":"jaz_mcp","tool":"mcp_wolfram_main_WolframAlpha","arguments":{}}"#),
+            MessageBlock(type: "tool", id: "shell", name: "exec_command", inputJSON: #"{"cmd":"git status"}"#)
+        ])
+        XCTAssertEqual(groups.map(\.id), ["run:legacy", "run:shell"])
+        let plugin = ToolRendering.searchableText(group: try XCTUnwrap(groups.first))
+        let shell = ToolRendering.searchableText(group: try XCTUnwrap(groups.last))
+        XCTAssertTrue(plugin.hasPrefix("Wolfram Alpha"))
+        XCTAssertFalse(plugin.contains("git status"))
+        XCTAssertTrue(shell.hasPrefix("git status"))
+    }
+
     func testDisplayGroupsKeepArtifactsOutsideToolRuns() {
         let artifactNames = [
             "show_artifact", "mcp_jaztools_show_artifact",
@@ -104,7 +118,7 @@ final class ToolRenderingTests: XCTestCase {
         ]
         for name in artifactNames {
             let names = ["read", "exec_command", name, "edit", "write"]
-            let groups = ToolRendering.displayGroups(names, id: { $0 }, toolName: { $0 }, app: { _ in nil })
+            let groups = ToolRendering.displayGroups(blocks: names.map { MessageBlock(type: "tool", id: $0, name: $0) })
 
             XCTAssertEqual(groups.map(\.id), ["run:read", "artifact:\(name)", "run:edit"])
             guard groups.count == 3,
@@ -115,9 +129,9 @@ final class ToolRenderingTests: XCTestCase {
                 XCTFail("Expected run, artifact, run segmentation for \(name)")
                 continue
             }
-            XCTAssertEqual(leadingRun, ["read", "exec_command"])
-            XCTAssertEqual(artifact, name)
-            XCTAssertEqual(trailingRun, ["edit", "write"])
+            XCTAssertEqual(leadingRun.map(\.id), ["read", "exec_command"])
+            XCTAssertEqual(artifact.id, name)
+            XCTAssertEqual(trailingRun.map(\.id), ["edit", "write"])
         }
     }
 

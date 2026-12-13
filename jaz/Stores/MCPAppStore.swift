@@ -43,7 +43,7 @@ final class MCPAppStore {
         if let host = hosts[entry.id] {
             return host
         }
-        let host = MCPAppHost(entry: entry, connection: connection)
+        let host = MCPAppHost(.sidebar(entry), connection: connection)
         hosts[entry.id] = host
         return host
     }

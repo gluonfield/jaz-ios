@@ -21,27 +21,33 @@ extension SessionEventLogic {
                        invocationID: id, turn: starts.lastIndex { $0 <= at })
         }
 
-        var apps: [Key: SessionEvent] = [:]
-        for event in events {
-            guard let app = event.presentedMCPApp,
-                  let key = keyFor(event, app.mcp),
-                  key.serverID == app.serverID, key.tool == app.tool else { continue }
-            apps[key] = event
+        func appKey(_ event: SessionEvent) -> Key? {
+            guard let app = event.presentedMCPApp, let key = keyFor(event, app.mcp),
+                  key.serverID == app.serverID, key.tool == app.tool else { return nil }
+            return key
         }
-        guard !apps.isEmpty else { return events }
 
+        func toolCalls(_ event: SessionEvent) -> [ACPToolCall] {
+            guard event.type == "acp_tool" || event.type == "acp" else { return [] }
+            return event.acp?.toolCalls ?? []
+        }
+
+        var apps: [Key: SessionEvent] = [:]
         var matched = Set<Key>()
-        for event in events where event.type == "acp_tool" || event.type == "acp" {
-            for call in event.acp?.toolCalls ?? [] {
-                if let key = keyFor(event, call.mcp), apps[key] != nil { matched.insert(key) }
+        for event in events {
+            if let key = appKey(event) { apps[key] = event }
+            for call in toolCalls(event) {
+                if let key = keyFor(event, call.mcp) { matched.insert(key) }
             }
         }
+        matched.formIntersection(apps.keys)
         guard !matched.isEmpty else { return events }
+
         var output: [SessionEvent] = []
         for var event in events {
-            if let key = keyFor(event, event.presentedMCPApp?.mcp), matched.contains(key) { continue }
-            guard let calls = event.acp?.toolCalls, !calls.isEmpty,
-                  event.type == "acp_tool" || event.type == "acp" else {
+            if let key = appKey(event), matched.contains(key) { continue }
+            let calls = toolCalls(event)
+            guard !calls.isEmpty else {
                 output.append(event)
                 continue
             }
@@ -61,7 +67,7 @@ extension SessionEventLogic {
                     var position = output.endIndex
                     // Old coalesced snapshots retain only a tool's completion
                     // sequence. Its start can still restore the invocation slot.
-                    if let raw = call.startedAt, let start = ISODate.parse(raw),
+                    if calls.count == 1, let raw = call.startedAt, let start = ISODate.parse(raw),
                        let end = ISODate.parse(event.at), start < end,
                        starts.lastIndex(where: { $0 <= start }) == key.turn {
                         app.at = raw

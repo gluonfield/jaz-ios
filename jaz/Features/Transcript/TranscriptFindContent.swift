@@ -77,8 +77,8 @@ struct TranscriptFindContent {
                 reasoning = thought
             case let .assistant(text), let .text(text), let .commentary(text):
                 body = .markdown(text)
-            case let .tools(calls):
-                details += ToolRendering.findPassages(calls: calls)
+            case let .tools(groups):
+                details += Self.tools(groups)
             case let .failure(text), let .childRun(_, text):
                 details.append(text)
             case .images, .none:
@@ -117,7 +117,7 @@ struct TranscriptFindContent {
         }
     }
 
-    private static func tools(_ groups: [ToolRendering.DisplayGroup<ACPToolCall>]) -> [String] {
+    private static func tools(_ groups: [ToolRendering.DisplayGroup]) -> [String] {
         groups.flatMap { group in
             switch group {
             case let .run(_, calls): ToolRendering.findPassages(calls: calls)

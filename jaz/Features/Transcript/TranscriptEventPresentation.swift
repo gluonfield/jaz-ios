@@ -11,7 +11,7 @@ enum TranscriptEventPresentation {
     case commentary(String)
     case images([ProjectedImage])
     case assistant(String)
-    case tools([ACPToolCall])
+    case tools([ToolRendering.DisplayGroup])
     case failure(String)
     case text(String)
     case childRun(id: String, label: String)
@@ -35,7 +35,7 @@ enum TranscriptEventPresentation {
             self = event.acp?.assistantPhase == .commentary ? .commentary(content) : .assistant(content)
         } else if let calls = event.acp?.toolCalls, !calls.isEmpty,
                   !SessionEventLogic.isParentChildACPEvent(event, pageSessionID: sessionID) {
-            self = .tools(calls)
+            self = .tools(ToolRendering.runs(calls))
         } else if let error = event.acp?.error, !error.isEmpty {
             self = .failure(error)
         } else if let content = event.content, !content.trimmed.isEmpty {

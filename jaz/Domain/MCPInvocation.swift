@@ -87,6 +87,11 @@ nonisolated struct MCPAppEvent: Codable, Hashable, Sendable {
 }
 
 extension SessionEvent {
+    nonisolated var liveMCPAppID: String? {
+        guard durableSequence == nil, let id = presentedMCPApp?.mcp?.invocationID, !id.isEmpty else { return nil }
+        return "\(sessionID):mcp:\(at):\(id)"
+    }
+
     nonisolated var presentedMCPApp: MCPAppEvent? {
         guard type == "mcp_app", mcpApp?.presented == true else { return nil }
         return mcpApp
