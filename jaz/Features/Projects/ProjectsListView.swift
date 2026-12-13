@@ -17,7 +17,6 @@ struct ProjectsListView: View {
     @State private var filter: Filter = .active
     @State private var searchQuery = ""
     @State private var showCreateSheet = false
-    @State private var editingProject: JazProject?
     @State private var deletingProject: JazProject?
 
     private var displayedProjects: [JazProject] {
@@ -78,12 +77,9 @@ struct ProjectsListView: View {
             }
         }
         .sheet(isPresented: $showCreateSheet) {
-            ProjectEditorSheet(project: nil) { created in
+            NewProjectSheet { created in
                 navigation.showProject(created.id)
             }
-        }
-        .sheet(item: $editingProject) { project in
-            ProjectEditorSheet(project: project)
         }
         .projectDeleteConfirmation(project: $deletingProject)
     }
@@ -141,7 +137,6 @@ struct ProjectsListView: View {
                     .contextMenu {
                         ProjectContextMenuItems(
                             project: project,
-                            onEdit: { editingProject = $0 },
                             onRequestDelete: { deletingProject = $0 }
                         )
                     }

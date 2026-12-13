@@ -9,7 +9,6 @@ struct ProjectContextMenuItems: View {
     @Environment(ToastStore.self) private var toastStore
 
     let project: JazProject
-    var onEdit: (JazProject) -> Void
     var onRequestDelete: (JazProject) -> Void
 
     var body: some View {
@@ -29,12 +28,6 @@ struct ProjectContextMenuItems: View {
             }
 
             if projectStore.canManage(project) {
-                Button {
-                    onEdit(project)
-                } label: {
-                    Label("Edit project", systemImage: "pencil")
-                }
-
                 Button {
                     Task { await toggleArchived() }
                 } label: {

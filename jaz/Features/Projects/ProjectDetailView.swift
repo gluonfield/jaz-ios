@@ -2,8 +2,9 @@ import SwiftUI
 
 /// Native SwiftUI Project detail screen shared by Local and Cloud.
 /// Presents Overview (with Live Status Canvas, nested tasks, Coordinator, routines,
-/// and artifacts), Chats, Files, Instructions, and Memory with archive/pause/edit
-/// controls, graceful older-server fallback, and strict read-only state for Cloud viewers.
+/// and artifacts), Chats, Files, Instructions, and Memory. Its name, description and
+/// settings are edited in place, each saved alone, with graceful older-server fallback
+/// and strict read-only state for Cloud viewers.
 struct ProjectDetailView: View {
     enum Tab: String, CaseIterable, Identifiable {
         case overview = "Overview"
@@ -24,9 +25,15 @@ struct ProjectDetailView: View {
     let projectID: String
 
     @State private var selectedTab: Tab = .overview
-    @State private var showEditor = false
     @State private var showAddChatSheet = false
+    @State private var showPeople = false
+    @State private var showRepos = false
+    @State private var deletingProject: JazProject?
     @State private var busyAction = false
+    /// Unsaved text, shown until its save settles; nil while the stored value shows.
+    @State private var nameDraft: String?
+    @State private var descriptionDraft: String?
+    @FocusState private var editingDescription: Bool
 
     private var overviewSupported: Bool {
         !projectStore.isOverviewUnsupported(for: projectID)
@@ -63,6 +70,21 @@ struct ProjectDetailView: View {
         return connection.canWriteWorkspace && project.canContribute && !project.archived
     }
 
+    /// Written when a rename from the title menu ends.
+    private var title: Binding<String> {
+        Binding {
+            nameDraft ?? project?.name ?? "Project"
+        } set: { next in
+            let name = next.trimmed
+            guard canManage, !name.isEmpty, name != project?.name else { return }
+            nameDraft = name
+            Task {
+                await projectStore.saveSetting(ProjectPatchRequest(name: name), of: projectID, reporting: toastStore)
+                nameDraft = nil
+            }
+        }
+    }
+
     var body: some View {
         Group {
             if let project {
@@ -96,8 +118,9 @@ struct ProjectDetailView: View {
             }
         }
         .background(JazTheme.bg.ignoresSafeArea())
-        .navigationTitle(project?.name ?? "Project")
+        .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
+        .modifier(ProjectTitleMenu(project: canManage ? project : nil, settings: settingsMenu))
         .toolbar {
             if let project {
                 projectToolbar(project)
@@ -125,14 +148,17 @@ struct ProjectDetailView: View {
                 selectedTab = .chats
             }
         }
-        .sheet(isPresented: $showEditor) {
+        .sheet(isPresented: $showPeople) {
             if let project {
-                ProjectEditorSheet(project: project) { _ in
-                } onDeleted: {
-                    navigation.route = nil
-                }
+                ProjectPeopleSheet(project: project)
             }
         }
+        .sheet(isPresented: $showRepos) {
+            if let project {
+                ProjectReposSheet(project: project)
+            }
+        }
+        .projectDeleteConfirmation(project: $deletingProject)
         .sheet(isPresented: $showAddChatSheet) {
             FileChatIntoProjectSheet(
                 projectName: project?.name ?? "Project",
@@ -145,14 +171,6 @@ struct ProjectDetailView: View {
 
     @ToolbarContentBuilder
     private func projectToolbar(_ project: JazProject) -> some ToolbarContent {
-        ToolbarItem(placement: .topBarTrailing) {
-            Button {
-                showEditor = true
-            } label: {
-                Text(canManage ? "Edit" : "Details")
-            }
-        }
-
         if canStartChat {
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
@@ -240,43 +258,109 @@ struct ProjectDetailView: View {
         }
     }
 
+    private func settingsMenu(_ project: JazProject) -> ProjectSettingsMenu {
+        ProjectSettingsMenu(
+            project: project,
+            onShowPeople: { showPeople = true },
+            onShowRepos: { showRepos = true },
+            onRequestDelete: { deletingProject = project }
+        )
+    }
+
     private func projectHeader(_ project: JazProject) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            if !project.description.trimmed.isEmpty {
-                Text(project.description.trimmed)
-                    .font(JazFont.ui(14))
-                    .foregroundStyle(JazTheme.ink2)
-            }
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    if connection.isCloud {
-                        badge(icon: project.visibilityKind.systemImage, text: project.visibilityKind.label)
-                    }
-                    if project.paused {
-                        badge(icon: "pause.circle", text: "Paused")
-                    }
-                    if project.isViewer {
-                        badge(icon: "eye", text: "View only")
-                    }
-                    if let parsed = project.parsedDefaultModel {
-                        badge(icon: "cpu", text: parsed.model)
-                    }
-                    if !project.effectiveRepos.isEmpty {
-                        let count = project.effectiveRepos.count
-                        badge(
-                            icon: "arrow.triangle.branch",
-                            text: count == 1 ? project.effectiveRepos[0].shortName : "\(count) repos"
-                        )
-                    }
-                    if !project.effectiveLocalFolders.isEmpty {
-                        let count = project.effectiveLocalFolders.count
-                        badge(
-                            icon: "desktopcomputer",
-                            text: count == 1 ? project.effectiveLocalFolders[0].displayLabel : "\(count) local folders"
-                        )
+            if canManage {
+                TextField(
+                    "Add a description",
+                    text: Binding {
+                        descriptionDraft ?? project.description
+                    } set: {
+                        descriptionDraft = $0
+                    },
+                    axis: .vertical
+                )
+                .font(JazFont.ui(14))
+                .foregroundStyle(JazTheme.ink2)
+                .focused($editingDescription)
+                .submitLabel(.done)
+                .onSubmit {
+                    editingDescription = false
+                }
+                .onChange(of: editingDescription) { _, editing in
+                    if !editing {
+                        saveDescription(of: project)
                     }
                 }
+
+                Menu {
+                    settingsMenu(project)
+                } label: {
+                    badges(project)
+                }
+                .buttonStyle(.plain)
+                .loadsProjectSettingOptions()
+            } else {
+                if !project.description.trimmed.isEmpty {
+                    Text(project.description.trimmed)
+                        .font(JazFont.ui(14))
+                        .foregroundStyle(JazTheme.ink2)
+                }
+                badges(project)
+            }
+        }
+    }
+
+    private func saveDescription(of project: JazProject) {
+        guard let draft = descriptionDraft?.trimmed else { return }
+        guard draft != project.description.trimmed else {
+            descriptionDraft = nil
+            return
+        }
+        Task {
+            await projectStore.saveSetting(ProjectPatchRequest(description: draft), of: projectID, reporting: toastStore)
+            if descriptionDraft?.trimmed == draft {
+                descriptionDraft = nil
+            }
+        }
+    }
+
+    private func badges(_ project: JazProject) -> some View {
+        FlowLayout(spacing: 8) {
+            if connection.isCloud {
+                let access = badge(icon: project.visibilityKind.systemImage, text: project.visibilityKind.label)
+                if !canManage && project.visibilityKind == .selected {
+                    Button {
+                        showPeople = true
+                    } label: {
+                        access
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    access
+                }
+            }
+            if project.paused {
+                badge(icon: "pause.circle", text: "Paused")
+            }
+            if project.isViewer {
+                badge(icon: "eye", text: "View only")
+            }
+            if let parsed = project.parsedDefaultModel {
+                badge(icon: "cpu", text: parsed.model)
+            }
+            if !project.effectiveRepos.isEmpty {
+                let count = project.effectiveRepos.count
+                badge(
+                    icon: "arrow.triangle.branch",
+                    text: count == 1 ? project.effectiveRepos[0].shortName : "\(count) repos"
+                )
+            }
+            if !project.effectiveLocalFolders.isEmpty {
+                let count = project.effectiveLocalFolders.count
+                badge(
+                    icon: "desktopcomputer",
+                    text: count == 1 ? project.effectiveLocalFolders[0].displayLabel : "\(count) local folders"
+                )
             }
         }
     }
@@ -439,6 +523,23 @@ struct ProjectDetailView: View {
             toastStore.show(error, style: .danger)
         } else {
             toastStore.show("Moved chat to \(project?.name ?? "project")")
+        }
+    }
+}
+
+/// The title's menu for someone who manages the project: rename it, then its settings.
+private struct ProjectTitleMenu: ViewModifier {
+    let project: JazProject?
+    let settings: (JazProject) -> ProjectSettingsMenu
+
+    func body(content: Content) -> some View {
+        if let project {
+            content.toolbarTitleMenu {
+                RenameButton()
+                settings(project)
+            }
+        } else {
+            content
         }
     }
 }

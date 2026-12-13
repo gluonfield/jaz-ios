@@ -20,7 +20,6 @@ struct ThreadListView: View {
     @State private var expandedSections: Set<String> = []
     @State private var searchQuery = ""
     @State private var showCreateProject = false
-    @State private var editingProject: JazProject?
     @State private var deletingProject: JazProject?
     @AppStorage("threadsSortByProject") private var sortByProject = true
     @AppStorage("threadsCollapsedProjectPaths") private var collapsedProjectPathsJSON = "[]"
@@ -53,12 +52,9 @@ struct ThreadListView: View {
                 )
             }
             .sheet(isPresented: $showCreateProject) {
-                ProjectEditorSheet(project: nil) { created in
+                NewProjectSheet { created in
                     navigation.showProject(created.id)
                 }
-            }
-            .sheet(item: $editingProject) { project in
-                ProjectEditorSheet(project: project)
             }
             .projectDeleteConfirmation(project: $deletingProject)
             .task(id: searchQuery) {
@@ -203,7 +199,6 @@ struct ThreadListView: View {
                                     navigation.showNewChat(spaceID: section.key)
                                 }
                             } : nil,
-                            onEditProject: { editingProject = $0 },
                             onRequestDeleteProject: { deletingProject = $0 }
                         )
                     }
@@ -463,7 +458,6 @@ private struct ThreadSectionView: View {
     var onShowMore: () -> Void
     var onToggleCollapse: () -> Void
     var onNewThread: (() -> Void)?
-    var onEditProject: ((JazProject) -> Void)? = nil
     var onRequestDeleteProject: ((JazProject) -> Void)? = nil
 
     var body: some View {
@@ -606,10 +600,9 @@ private struct ThreadSectionView: View {
         .padding(.trailing, 4)
         .frame(maxWidth: .infinity)
         .contextMenu {
-            if let project, let onEditProject, let onRequestDeleteProject {
+            if let project, let onRequestDeleteProject {
                 ProjectContextMenuItems(
                     project: project,
-                    onEdit: onEditProject,
                     onRequestDelete: onRequestDeleteProject
                 )
             }

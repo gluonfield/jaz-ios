@@ -132,7 +132,7 @@ struct ProjectPickerSheet: View {
             }
         }
         .sheet(isPresented: $showCreateProject) {
-            ProjectEditorSheet(project: nil) { created in
+            NewProjectSheet { created in
                 choose(created)
             }
         }

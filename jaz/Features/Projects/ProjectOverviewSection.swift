@@ -96,7 +96,7 @@ struct ProjectOverviewSection: View {
         .sheet(isPresented: $showCoordinatorPicker) {
             CoordinatorBotPickerSheet(
                 selectedBotID: project.coordinatorBotID,
-                bots: botStore.bots.filter { !$0.isGroup },
+                bots: botStore.coordinatorCandidates,
                 onRefresh: { await botStore.refresh() },
                 onSelect: { botID in
                     Task { await updateCoordinator(botID: botID) }

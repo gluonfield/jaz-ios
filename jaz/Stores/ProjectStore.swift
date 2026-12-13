@@ -320,6 +320,18 @@ final class ProjectStore {
         return updated
     }
 
+    /// Saves one setting changed on the project's page. A failure is reported
+    /// as a toast and returns nil, so the page falls back to the stored value.
+    @discardableResult
+    func saveSetting(_ patch: ProjectPatchRequest, of id: String, reporting toasts: ToastStore) async -> JazProject? {
+        do {
+            return try await updateProject(id: id, patch: patch)
+        } catch {
+            toasts.show(error.localizedDescription, style: .danger)
+            return nil
+        }
+    }
+
     @discardableResult
     func setArchived(id: String, archived: Bool) async throws -> JazProject {
         try await updateProject(id: id, patch: ProjectPatchRequest(archived: archived))

@@ -617,6 +617,50 @@ final class UnifiedProjectsParityTests: XCTestCase {
 
     // MARK: - Helpers
 
+    // MARK: - 7. Settings Edited In Place Save Alone
+
+    func testEditingOneSettingSendsOnlyThatSettingAndAFailedSaveKeepsTheStoredValue() async throws {
+        let baseURL = freshEndpoint()
+        var patches: [[String: Any]] = []
+        CloudParityURLProtocol.handler = { request in
+            switch (request.httpMethod ?? "GET", request.url?.path ?? "") {
+            case ("GET", "/v1/auth/me"):
+                return (200, "application/json", #"{"user_id":"usr_owner","org_id":"org_1","org_name":"CAS","email":"o@example.invalid","role":"admin"}"#)
+            case ("GET", "/v1/spaces"):
+                return (200, "application/json", #"{"spaces":[{"id":"prj_shared","name":"Pumps","role":"admin","can_edit":true,"visibility":"selected"}]}"#)
+            case ("PATCH", "/v1/spaces/prj_shared"):
+                let body = try XCTUnwrap(JSONSerialization.jsonObject(with: try request.bodyData()) as? [String: Any])
+                patches.append(body)
+                if body["description"] != nil {
+                    return (403, "application/json", #"{"error":"org or project admin role required"}"#)
+                }
+                return (200, "application/json", #"""
+                {"id":"prj_shared","name":"Pumps and valves","role":"admin","can_edit":true,"visibility":"selected","members":[{"user_id":"usr_2","email":"bob@example.invalid","role":"member"}]}
+                """#)
+            default:
+                return (200, "application/json", #"{}"#)
+            }
+        }
+
+        let services = AppServices(defaults: defaults, session: transport, cacheFileURL: dbURL)
+        services.backendSettings.setToken("cloud-jwt", for: baseURL)
+        services.backendSettings.upsertEndpoint(url: baseURL, label: "Cloud", mode: .cloud)
+        let err = await services.connect(rawURL: baseURL)
+        XCTAssertNil(err)
+        await services.projects.refresh()
+
+        let renamed = await services.projects.saveSetting(ProjectPatchRequest(name: "Pumps and valves"), of: "prj_shared", reporting: services.toasts)
+        XCTAssertEqual(patches.last?.keys.sorted(), ["name"], "A rename must not resend members or any other setting")
+        XCTAssertEqual(renamed?.members?.map(\.userID), ["usr_2"])
+        XCTAssertEqual(services.projects.project(for: "prj_shared")?.name, "Pumps and valves")
+
+        let refused = await services.projects.saveSetting(ProjectPatchRequest(description: "Bids"), of: "prj_shared", reporting: services.toasts)
+        XCTAssertEqual(patches.last?.keys.sorted(), ["description"])
+        XCTAssertNil(refused)
+        XCTAssertEqual(services.projects.project(for: "prj_shared")?.description, "")
+        XCTAssertEqual(services.toasts.toasts.last?.style, .danger)
+    }
+
     private func freshEndpoint() -> String {
         let url = "https://\(UUID().uuidString.lowercased()).projects-parity.invalid"
         endpoints.append(url)
