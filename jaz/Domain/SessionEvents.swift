@@ -437,20 +437,20 @@ nonisolated enum SessionEventLogic {
         return previous + [event]
     }
 
-    static func combineSequentialACPText(_ events: [SessionEvent]) -> [SessionEvent] {
-        var out: [SessionEvent] = []
-        var lastSourceSeq = 0
-        for event in events {
-            let previous = out.last
-            let contiguous = previous?.seq == nil || event.seq == nil || event.seq == lastSourceSeq + 1
-            lastSourceSeq = event.seq ?? 0
-            if contiguous, let merged = mergeACPText(previous, event) {
-                out[out.count - 1] = merged
-            } else {
-                out.append(event)
-            }
+    static func transcript(_ events: [SessionEvent]) -> [SessionEvent] {
+        let journal = ordered(events, by: \.seq)
+        return ordered(coalesce(journal), by: \.displaySequence)
+    }
+
+    private static func ordered(_ events: [SessionEvent], by sequence: KeyPath<SessionEvent, Int?>) -> [SessionEvent] {
+        events.sorted { lhs, rhs in
+            let left = lhs[keyPath: sequence] ?? 0
+            let right = rhs[keyPath: sequence] ?? 0
+            if left > 0, right > 0, lhs.sessionID == rhs.sessionID { return left < right }
+            let a = ISODate.parse(lhs.at)?.timeIntervalSince1970 ?? 0
+            let b = ISODate.parse(rhs.at)?.timeIntervalSince1970 ?? 0
+            return (a, left) < (b, right)
         }
-        return out
     }
 
     static func hydrateEventLabels(_ payload: SessionMessagesPayload) -> [SessionEvent] {
@@ -569,7 +569,12 @@ nonisolated enum SessionEventLogic {
 
     private static func updateProjection(_ existing: SessionEvent, with event: SessionEvent) -> SessionEvent {
         if isOlderProjection(event, than: existing) { return existing }
-        return mergeACPText(existing, event) ?? event
+        if let merged = mergeACPText(existing, event) { return merged }
+        guard event.type == "acp_message", event.projectionOp == "replace" else { return event }
+        var replacement = event
+        replacement.firstSeq = existing.firstSeq ?? event.firstSeq ?? existing.seq
+        if replacement.firstSeq != nil { replacement.at = existing.at }
+        return replacement
     }
 
     private static func mergeACPText(_ previous: SessionEvent?, _ event: SessionEvent) -> SessionEvent? {
@@ -579,7 +584,8 @@ nonisolated enum SessionEventLogic {
               let eventACP = event.acp
         else { return nil }
         previous.seq = event.seq ?? previous.seq
-        previous.at = event.at.isEmpty ? previous.at : event.at
+        previous.firstSeq = previous.firstSeq ?? event.firstSeq
+        if previous.firstSeq == nil, !event.at.isEmpty { previous.at = event.at }
         if event.type == "acp_message" {
             previous.content = (previous.content ?? "") + (event.content ?? "")
         }
@@ -620,7 +626,14 @@ nonisolated enum SessionEventLogic {
 
     static func preferredDuplicate(existing: SessionEvent, incoming: SessionEvent) -> SessionEvent {
         if let key = incoming.projectionKey {
-            if incoming.projectionOp == "replace" { return incoming }
+            if incoming.projectionOp == "replace" {
+                var snapshot = incoming
+                if incoming.type == "acp_message", snapshot.firstSeq == nil, existing.projectionKey == key {
+                    snapshot.firstSeq = existing.firstSeq
+                    if snapshot.firstSeq != nil { snapshot.at = existing.at }
+                }
+                return snapshot
+            }
             if incoming.projectionOp == "append", existing.projectionKey == key, existing.projectionOp == "replace" {
                 return existing
             }

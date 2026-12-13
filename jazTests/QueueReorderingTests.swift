@@ -24,40 +24,26 @@ final class QueueReorderingTests: XCTestCase {
         XCTAssertEqual(normalized.last?.text, "", "Action labels belong to presentation")
     }
 
+    func testImageOnlyPromptRetainsItsServerIDInReorder() throws {
+        let item = ThreadWireFixture.row("photo", message: #"{"text":"","images":[{"url":"https://example.com/part.png"}]}"#)
+        let next = ThreadWireFixture.row("next", message: #"{"text":"Next"}"#)
+        let snapshot = try JSONDecoder().decode(Queue.self, from: Data(ThreadWireFixture.queue([item, next]).utf8))
+        var session = JazSession(id: "thread", slug: "thread", status: "running", runtime: "acp", createdAt: "", updatedAt: "", lastAttentionAt: "")
+        session.apply(snapshot)
+        let queue = try XCTUnwrap(session.queuedMessages)
+        let request = QueueMutationRequest.reorder(ids: ["next", "photo"])
+        guard case let .update(prompts) = request.preview(in: queue) else {
+            return XCTFail("An image-only row must stay in the complete server queue")
+        }
+        XCTAssertEqual(prompts.map(\.id), ["next", "photo"])
+        XCTAssertEqual(prompts.last?.imageCount, 1)
+    }
+
     func testReorderWireContainsOnlyTheFullOrderedIDs() throws {
         let data = try JSONEncoder().encode(QueueMutationRequest.reorder(ids: ["third", "first", "second"]))
         let body = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         XCTAssertEqual(Set(body.keys), ["op", "ids"])
         XCTAssertEqual(body["op"] as? String, "reorder")
         XCTAssertEqual(body["ids"] as? [String], ["third", "first", "second"])
-    }
-
-    func testQueuedRowKeepsItsIdentityWhenTheBackendAssignsAnID() throws {
-        let first = QueuedMessage(id: "q1", text: "First")
-        let syncing = QueuedMessage(id: nil, text: "Second")
-        let optimistic = QueuedPromptRow.rows([first, syncing])
-
-        var stored = syncing
-        stored.id = "q2"
-        let confirmed = QueuedPromptRow.rows([first, stored], reusing: optimistic)
-
-        XCTAssertEqual(confirmed.map(\.id), optimistic.map(\.id))
-        XCTAssertEqual(confirmed.last?.prompt.id, "q2")
-    }
-
-    func testQueuedRowsKeepIdentityAcrossReorderAndTellApartIdenticalText() throws {
-        let rows = QueuedPromptRow.rows([
-            QueuedMessage(id: "a", text: "Same"),
-            QueuedMessage(id: "b", text: "Same"),
-            QueuedMessage(id: nil, text: "Same")
-        ])
-        let reordered = QueuedPromptRow.rows([
-            QueuedMessage(id: "b", text: "Same"),
-            QueuedMessage(id: "c", text: "Same"),
-            QueuedMessage(id: "a", text: "Same")
-        ], reusing: rows)
-
-        XCTAssertEqual(reordered.map(\.id), [rows[1].id, rows[2].id, rows[0].id])
-        XCTAssertEqual(Set(reordered.map(\.id)).count, 3)
     }
 }

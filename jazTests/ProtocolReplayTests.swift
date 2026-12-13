@@ -61,6 +61,32 @@ final class ProtocolReplayTests: XCTestCase {
         }
     }
 
+    func testLateCorrectionKeepsItsPositionAndAdvancesTheCursor() throws {
+        let trace = try loadTrace("assistant-phases")
+        let original = trace.live[0]
+        let tool = try XCTUnwrap(trace.live.first { $0.type == "acp_tool" })
+        var correction = trace.live[1]
+        correction.seq = 8
+        correction.at = "2026-12-07T12:01:00Z"
+        var suffix = original
+        suffix.seq = 9
+        suffix.at = "2026-12-07T12:02:00Z"
+        suffix.content = " Done."
+        let live = SessionEventLogic.merge([original, tool], with: correction)
+        let projected = SessionEventLogic.merge(live, with: suffix)
+        XCTAssertEqual(projected.first?.seq, 9)
+        XCTAssertEqual(projected.first?.firstSeq, original.seq)
+        XCTAssertEqual(projected.first?.at, original.at)
+        for events in [[suffix, tool, original, correction], Array(projected.reversed())] {
+            let timeline = TimelineBuilder.build(messages: [], events: events, sessionID: original.sessionID)
+            guard case let .event(answer, _) = timeline.items.first else {
+                return XCTFail("The corrected answer must stay before the tool")
+            }
+            XCTAssertEqual(answer.content, "I will check the source. Done.")
+            XCTAssertEqual(answer.seq, 9)
+        }
+    }
+
     func testUnlabelledShortAnswersStayVisibleBeforeTools() throws {
         let trace = try loadTrace("assistant-phases")
         var answer = try XCTUnwrap(trace.live.first { $0.acp?.assistantPhase == .commentary })

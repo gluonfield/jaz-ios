@@ -9,9 +9,7 @@ import XCTest
 final class QueuedPromptListReorderTests: XCTestCase {
     func testEveryRowLiftsFromAnywhereWithoutHandles() async throws {
         let prompts = ["First queued", "Second queued", "Third queued"].enumerated().map { index, text in
-            var message = QueuedMessage(text: text)
-            message.id = "queued-\(index)"
-            return message
+            QueuedMessage(id: "queued-\(index)", text: text)
         }
         let shown = try showInWindow(
             QueuedPromptListView(

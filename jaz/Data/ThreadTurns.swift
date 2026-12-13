@@ -17,51 +17,22 @@ extension SessionRepository {
         try await client.get(Self.threadPath(id, "queue"))
     }
 
-    func mutateQueue(sessionID: String, mutation: QueueMutationRequest) async throws -> QueueMutationReceipt {
-        if case let .append(request) = mutation {
-            let receipt = try await submitTurn(sessionID: sessionID, request: request)
-            if receipt.replayed {
-                return .queue(try await loadQueue(id: sessionID))
-            }
-            var message = request.waitingPrompt
-            message.id = receipt.turn.id
-            return .accepted(waiting: receipt.queued ? message : nil)
-        }
+    func mutateQueue(sessionID: String, mutation: QueueMutationRequest) async throws -> Queue {
         guard supportsQueueMutations else {
             throw APIError.unsupported("Queue controls are unavailable on this server.")
         }
-        return .queue(try await client.post(Self.threadPath(sessionID, "queue"), body: mutation))
+        return try await client.post(Self.threadPath(sessionID, "queue"), body: mutation)
     }
 }
 
-extension JazSession {
-    mutating func apply(_ snapshot: Queue) {
-        queuedMessages = snapshot.queue.compactMap(\.prompt)
-        pendingSteers = snapshot.pendingSteers.compactMap(\.prompt)
-        queueActions = snapshot.allowedActions
-        queueRevision = snapshot.revision
-    }
-
-    mutating func copyQueue(from other: JazSession) {
-        queuedMessages = other.queuedMessages
-        pendingSteers = other.pendingSteers
-        queueActions = other.queueActions
-        queueRevision = other.queueRevision
-    }
-}
-
-private extension QueuedTurn {
-    var prompt: QueuedMessage? {
-        QueuedMessage(
-            id: id,
-            text: message.text,
-            attachmentIDs: message.attachmentIDs,
-            planRequested: message.planRequested,
-            action: message.action,
-            contexts: message.contexts,
-            quotes: message.quotes,
-            goalRequested: message.goalRequested,
-            clientRequestID: clientRequestID
-        ).normalized
+extension SubmitTurn {
+    init(text: String, attachments: [Attachment], planRequested: Bool, clientRequestID: String, reply: MessageReply? = nil) {
+        self.init(
+            attachmentIDs: attachments.isEmpty ? nil : attachments.map(\.id),
+            clientRequestID: clientRequestID,
+            contexts: reply.map { [$0.queueContext] },
+            planRequested: planRequested,
+            text: text
+        )
     }
 }

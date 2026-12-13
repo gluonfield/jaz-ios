@@ -14,18 +14,18 @@ struct QueuedPromptListView: View {
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .body) private var estimatedRowHeight = 80.0
-    @State private var rows: [QueuedPromptRow]
-    @State private var rowHeights: [QueuedPromptRow.ID: CGFloat] = [:]
+    @State private var rows: [QueuedMessage]
+    @State private var rowHeights: [QueuedMessage.ID: CGFloat] = [:]
     /// Rows that arrived since the last measurement. Their first measured
     /// height animates with their arrival; the queue's first layout does not.
-    @State private var arrivingRows: Set<QueuedPromptRow.ID> = []
+    @State private var arrivingRows: Set<QueuedMessage.ID> = []
     @State private var authoritativePrompts: [QueuedMessage]
     @State private var collapsed = false
     /// Queued prompts whose send or delete is on its way. Each waits on its
     /// own row, so the other rows' menus stay in reach.
     @State private var pending: Set<String> = []
     @State private var reordering = false
-    @State private var editing: QueuedPromptRow?
+    @State private var editing: QueuedMessage?
 
     init(
         prompts: [QueuedMessage],
@@ -43,16 +43,12 @@ struct QueuedPromptListView: View {
         self.onDelete = onDelete
         self.onEdit = onEdit
         self.onReorder = onReorder
-        _rows = State(initialValue: QueuedPromptRow.rows(prompts))
+        _rows = State(initialValue: prompts)
         _authoritativePrompts = State(initialValue: prompts)
     }
 
     private var canReorder: Bool {
-        allowedActions.contains("reorder") && !reordering && pending.isEmpty && editing == nil && hasReorderableRows
-    }
-
-    private var hasReorderableRows: Bool {
-        rows.count > 1 && rows.allSatisfy { $0.prompt.id?.isEmpty == false }
+        allowedActions.contains("reorder") && !reordering && pending.isEmpty && editing == nil && rows.count > 1
     }
 
     /// Rows arriving, leaving and settling into their measured height.
@@ -76,10 +72,10 @@ struct QueuedPromptListView: View {
                         List {
                             ForEach(rows) { row in
                                 QueuedPromptRowView(
-                                    prompt: row.prompt,
+                                    prompt: row,
                                     allowedActions: allowedActions,
-                                    canSteer: canSteer(row.prompt),
-                                    actionable: actionable(row.prompt),
+                                    canSteer: canSteer(row),
+                                    actionable: !pending.contains(row.id),
                                     onSteer: { perform(row) { await onSteer($0) } },
                                     onEdit: { editing = row },
                                     onDelete: { perform(row) { await onDelete($0) } }
@@ -93,7 +89,7 @@ struct QueuedPromptListView: View {
                                             rowHeights[row.id] = height
                                         }
                                     }
-                                    .moveDisabled(!hasReorderableRows)
+                                    .moveDisabled(!canReorder)
                                     .listRowInsets(EdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 4))
                                     .listRowBackground(Color.clear)
                                     .listRowSeparatorTint(JazTheme.borderDim.opacity(0.65))
@@ -114,22 +110,19 @@ struct QueuedPromptListView: View {
         }
         .onChange(of: prompts) { _, next in
             authoritativePrompts = next
-            let nextRows = QueuedPromptRow.rows(next, reusing: rows)
-            let ids = Set(nextRows.map(\.id))
+            let ids = Set(next.map(\.id))
             arrivingRows = ids.subtracting(rows.map(\.id))
             withAnimation(rowMotion) {
-                rows = nextRows
+                rows = next
             }
             rowHeights = rowHeights.filter { ids.contains($0.key) }
         }
         .sheet(item: $editing) { row in
-            QueuedPromptEditor(prompt: row.prompt) { text in
-                guard let id = row.prompt.id,
-                      authoritativePrompts.contains(where: { $0.id == id })
-                else {
+            QueuedPromptEditor(prompt: row) { text in
+                guard authoritativePrompts.contains(where: { $0.id == row.id }) else {
                     return "This message is no longer queued. You can copy your draft before closing."
                 }
-                return await onEdit(id, text)
+                return await onEdit(row.id, text)
             }
         }
     }
@@ -164,13 +157,8 @@ struct QueuedPromptListView: View {
     }
 
     private func canSteer(_ prompt: QueuedMessage) -> Bool {
-        allowedActions.contains("steer") && !(textOnlySteer && prompt.attachmentIDs?.isEmpty == false)
-    }
-
-    /// A prompt the server has given an ID, with nothing on its way for it.
-    private func actionable(_ prompt: QueuedMessage) -> Bool {
-        guard let id = prompt.id, !id.isEmpty else { return false }
-        return !pending.contains(id)
+        allowedActions.contains("steer") && prompt.action == nil && prompt.goalRequested != true &&
+            prompt.planRequested != true && (prompt.imageCount ?? 0) == 0 && !(textOnlySteer && prompt.attachmentIDs?.isEmpty == false)
     }
 
     private func move(from source: IndexSet, to destination: Int) {
@@ -178,14 +166,14 @@ struct QueuedPromptListView: View {
         var reordered = rows
         reordered.move(fromOffsets: source, toOffset: destination)
         guard reordered.map(\.id) != rows.map(\.id) else { return }
-        let ids = reordered.compactMap { $0.prompt.id }
+        let ids = reordered.map(\.id)
         rows = reordered
         reordering = true
         Task {
             let error = await onReorder(ids)
             if error != nil {
                 withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
-                    rows = QueuedPromptRow.rows(authoritativePrompts)
+                    rows = authoritativePrompts
                 }
             }
             reordering = false
@@ -194,11 +182,11 @@ struct QueuedPromptListView: View {
 
     /// Runs a row's action. The thread's queue applies its changes in the
     /// order they were asked for, so another row can be acted on meanwhile.
-    private func perform(_ row: QueuedPromptRow, action: @escaping (String) async -> String?) {
-        guard let id = row.prompt.id, !id.isEmpty, pending.insert(id).inserted else { return }
+    private func perform(_ row: QueuedMessage, action: @escaping (String) async -> String?) {
+        guard pending.insert(row.id).inserted else { return }
         Task {
-            _ = await action(id)
-            pending.remove(id)
+            _ = await action(row.id)
+            pending.remove(row.id)
         }
     }
 }
@@ -251,32 +239,7 @@ private struct QueuedPromptRowView: View, Equatable {
             .accessibilityLabel("Actions for \(prompt.queueDisplayText)")
         }
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("queue-row-\(prompt.id ?? "syncing")")
-    }
-}
-
-struct QueuedPromptRow: Identifiable {
-    enum ID: Hashable {
-        case queued(String)
-        case local(UUID)
-    }
-
-    var id: ID
-    var prompt: QueuedMessage
-
-    /// Rows for `prompts`, keeping each row's identity from `previous`: by
-    /// backend ID, or for a prompt still syncing by its text, so the row a
-    /// queued message lands in stays put when the backend assigns its ID.
-    static func rows(_ prompts: [QueuedMessage], reusing previous: [Self] = []) -> [Self] {
-        var unclaimed = previous
-        return prompts.map { prompt in
-            let match = unclaimed.firstIndex { $0.prompt.id != nil && $0.prompt.id == prompt.id }
-                ?? unclaimed.firstIndex { $0.prompt.id == nil && $0.prompt.text == prompt.text && $0.prompt.action == prompt.action }
-            if let match {
-                return Self(id: unclaimed.remove(at: match).id, prompt: prompt)
-            }
-            return Self(id: prompt.id.map { .queued($0) } ?? .local(UUID()), prompt: prompt)
-        }
+        .accessibilityIdentifier("queue-row-\(prompt.id)")
     }
 }
 
@@ -332,7 +295,8 @@ private extension QueuedMessage {
         if goalRequested == true {
             labels.append("Goal")
         }
-        if let count = attachmentIDs?.count, count > 0 {
+        let count = (attachmentIDs?.count ?? 0) + (imageCount ?? 0)
+        if count > 0 {
             labels.append("\(count) \(count == 1 ? "attachment" : "attachments")")
         }
         if let count = contexts?.count, count > 0 {

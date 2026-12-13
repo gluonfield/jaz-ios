@@ -212,6 +212,8 @@ struct Attachment: Codable, Identifiable, Hashable, Sendable {
 }
 
 extension SessionEvent: Identifiable {
+    nonisolated var displaySequence: Int? { firstSeq ?? seq }
+
     nonisolated var durableSequence: Int? {
         guard let seq, seq != 0 else { return nil }
         return seq
@@ -814,22 +816,12 @@ struct CreateSessionRequest: Encodable, Sendable {
 
 struct OpeningTurn: Encodable, Sendable {
     var text: String
-    var images: [Image]?
-    var requireSandbox: Bool? = nil
-
-    struct Image: Encodable, Sendable {
-        var mediaType: String
-        var base64: Data
-
-        enum CodingKeys: String, CodingKey {
-            case mediaType = "media_type"
-            case base64
-        }
-    }
+    var images: [TurnImage]?
+    var planRequested: Bool? = nil
 
     enum CodingKeys: String, CodingKey {
         case text, images
-        case requireSandbox = "require_sandbox"
+        case planRequested = "plan_requested"
     }
 }
 

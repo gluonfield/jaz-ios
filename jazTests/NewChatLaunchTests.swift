@@ -386,6 +386,8 @@ final class NewChatLaunchTests: XCTestCase {
         server.queueStatus = 200
         let retryFailure = await launch.perform(store: store)
         XCTAssertNil(retryFailure)
+        XCTAssertEqual(server.uploadTargets, ["created-1"])
+        XCTAssertEqual(server.queuedMessages.first?["attachment_ids"] as? [String], server.queuedMessages.last?["attachment_ids"] as? [String])
         XCTAssertEqual(try SharedPhotoInbox.batches(in: root), [laterBatch])
         XCTAssertEqual(draft.uploads.count, 1)
     }

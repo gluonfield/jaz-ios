@@ -424,10 +424,9 @@ final class CanonicalCloudThreadsTests: XCTestCase {
         let edit = await sessions.editQueuedPrompt(sessionID: "thread", id: "one", text: "Edited")
         XCTAssertNil(edit)
         XCTAssertEqual(sessions.queuedMessages(for: "thread").first?.text, "Edited")
-        let append = await sessions.queuePrompt(
-            sessionID: "thread", text: "Third", planRequested: false, attachments: [], clientRequestID: "send-three", reply: reply
-        )
-        XCTAssertNil(append, "A follow-up read can fail after the write has been accepted")
+        let request = SubmitTurn(text: "Third", attachments: [], planRequested: false, clientRequestID: "send-three", reply: reply)
+        let waitingID = try await sessions.admitTurn(sessionID: "thread", request: request, repository: repo)
+        XCTAssertEqual(waitingID, "three", "A follow-up read can fail after the write has been accepted")
         XCTAssertEqual(sessions.queuedMessages(for: "thread").map(\.id), ["one", "two", "three"])
         let reorder = await sessions.reorderQueuedPrompts(sessionID: "thread", ids: ["two", "one", "three"])
         XCTAssertNil(reorder)
@@ -488,7 +487,7 @@ final class CanonicalCloudThreadsTests: XCTestCase {
             agent: "fixture", project: nil, worktree: false, model: "fixture-model",
             reasoningEffort: "", prompt: message, mentionTokens: [:],
             attachments: [AttachmentUpload(name: "test.png", mimeType: "image/png", size: data.count, data: data)],
-            planRequested: false, intent: .message(message)
+            planRequested: true, intent: .message(message)
         ), route: nil)
         let failure = await launch.perform(store: store)
         XCTAssertEqual(failure, "dispatch retry")
@@ -508,6 +507,8 @@ final class CanonicalCloudThreadsTests: XCTestCase {
         XCTAssertNil(posted.first?["title"])
         let opening = try XCTUnwrap(posted.first?["initial_message"] as? [String: Any])
         XCTAssertEqual(opening["text"] as? String, message)
+        XCTAssertEqual(opening["plan_requested"] as? Bool, true)
+        XCTAssertNil(opening["client_request_id"], "Thread creation uses the outer client_message_id")
         let images = try XCTUnwrap(opening["images"] as? [[String: String]])
         XCTAssertEqual(images, [["media_type": "image/png", "base64": data.base64EncodedString()]])
     }

@@ -36,7 +36,7 @@ final class StreamCoordinator {
 
     private struct ActiveSend {
         let id: UUID
-        let task: Task<Void, Never>
+        let task: Task<String?, Never>
         let acknowledgement: AsyncStream<Void>
         var isStreaming = true
     }
@@ -210,7 +210,7 @@ final class StreamCoordinator {
         attachments: [AttachmentUpload] = [],
         reply: MessageReply? = nil
     ) -> Task<Void, Never>? {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = text.trimmed
         guard connection.canWriteWorkspace,
               !trimmed.isEmpty || !attachments.isEmpty,
               let repository = connection.repository else {
@@ -223,7 +223,8 @@ final class StreamCoordinator {
             reply: reply,
             payload: SendPayload(attachments: attachments, planRequested: planRequested, route: .submit)
         )
-        return submit(turn, repository: repository)
+        let submission = submit(turn, route: .submit, repository: repository)
+        return Task { _ = await submission.value }
     }
 
     /// Sends a message to a thread that is running a turn. It waits in the
@@ -243,19 +244,17 @@ final class StreamCoordinator {
         guard connection.canWriteWorkspace else {
             return Task { ConnectionStore.viewerReadOnlyMessage }
         }
-        guard !trimmed.isEmpty || !attachments.isEmpty else {
-            return Task { nil }
-        }
+        guard !trimmed.isEmpty || !attachments.isEmpty else { return Task { nil } }
+        guard let repository = connection.repository else { return Task { APIError.missingRepository.localizedDescription } }
+        let route = SendPayload.Route.queue(now: now)
         let turn = track(
             sessionID: sessionID,
             user: trimmed,
             reply: reply,
-            payload: SendPayload(attachments: attachments, planRequested: planRequested, route: .queue(now: now)),
+            payload: SendPayload(attachments: attachments, planRequested: planRequested, route: route),
             isShown: false
         )
-        return Task { [weak self] in
-            await self?.queue(turn)
-        }
+        return submit(turn, route: route, repository: repository)
     }
 
     /// Sends again a message the server never took. It goes where a message
@@ -266,14 +265,7 @@ final class StreamCoordinator {
               let (turn, payload) = outbox.restart(sendID, in: sessionID)
         else { return }
         liveTurnRevisions[sessionID, default: 0] += 1
-        switch payload.route {
-        case .submit:
-            submit(turn, repository: repository)
-        case .queue:
-            Task { [weak self] in
-                _ = await self?.queue(turn)
-            }
-        }
+        submit(turn, route: payload.route, repository: repository)
     }
 
     /// Deletes a message the server never took.
@@ -284,11 +276,13 @@ final class StreamCoordinator {
 
     /// Serialize admissions, allowing transcript reloads to overlap.
     @discardableResult
-    private func submit(_ turn: LiveTurn, repository: any SessionRepository) -> Task<Void, Never> {
+    private func submit(_ turn: LiveTurn, route: SendPayload.Route, repository: any SessionRepository) -> Task<String?, Never> {
         let sessionID = turn.sessionID
         let previous = activeSends[sessionID]?.last
         let (acknowledgement, acknowledge) = AsyncStream<Void>.makeStream()
-        sessionStore.updateSessionStatus(sessionID: sessionID, status: "running")
+        if route == .submit {
+            sessionStore.updateSessionStatus(sessionID: sessionID, status: "running")
+        }
         let task = Task { [weak self] in
             if let previous {
                 var waiting = previous.acknowledgement.makeAsyncIterator()
@@ -297,41 +291,23 @@ final class StreamCoordinator {
             let failure = await self?.deliver(turn, repository: repository)
             acknowledge.finish()
             await self?.finishSend(turn, failure: failure)
+            return failure
         }
-        activeSends[sessionID, default: []].append(ActiveSend(id: turn.sendID, task: task, acknowledgement: acknowledgement))
+        activeSends[sessionID, default: []].append(ActiveSend(
+            id: turn.sendID, task: task, acknowledgement: acknowledgement, isStreaming: route == .submit
+        ))
         return task
-    }
-
-    private func queue(_ turn: LiveTurn) async -> String? {
-        let sessionID = turn.sessionID
-        guard let payload = outbox.payload(turn.sendID, in: sessionID), case let .queue(now) = payload.route else { return nil }
-        // A prompt that reaches the queue at once shows there alone; one
-        // still on its way after this long shows in the chat meanwhile.
-        let reveal = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(600))
-            guard !Task.isCancelled else { return }
-            self?.update(turn) { $0.isShown = true }
-        }
-        defer { reveal.cancel() }
-        let deliver = now ? sessionStore.sendPromptNow : sessionStore.queuePrompt
-        let requestID = turn.sendID.uuidString
-        let error = await deliver(sessionID, turn.user, payload.planRequested, payload.attachments, requestID, turn.reply)
-        let inQueue = sessionStore.queuedMessages(for: sessionID).contains { $0.clientRequestID == requestID }
-        if error == nil, inQueue {
-            // The thread's queue shows it from here.
-            remove(turn)
-            return nil
-        }
-        // A sent prompt that skipped the waiting queue stays until the transcript records it.
-        update(turn) { $0.end(failure: error) }
-        if error == nil {
-            await reconcileSession(sessionID)
-        }
-        return error
     }
 
     private func deliver(_ turn: LiveTurn, repository: any SessionRepository) async -> String? {
         let sessionID = turn.sessionID
+        // A quick queue admission appears only in the queue. Reveal slower sends while they wait.
+        let reveal = turn.isShown ? nil : Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(600))
+            guard !Task.isCancelled else { return }
+            self?.update(turn) { $0.isShown = true }
+        }
+        defer { reveal?.cancel() }
         do {
             try Task.checkCancellation()
             guard let payload = outbox.payload(turn.sendID, in: sessionID) else { throw CancellationError() }
@@ -341,30 +317,26 @@ final class StreamCoordinator {
             } else {
                 uploaded = try await sessionStore.uploads.uploaded(payload.attachments, sessionID: sessionID) { index, attachment in
                     update(turn) {
-                        $0.attachments[index] = LiveAttachment(
-                            id: attachment.id, name: attachment.name, uri: attachment.uri,
-                            mimeType: attachment.mimeType ?? $0.attachments[index].mimeType,
-                            size: attachment.size ?? $0.attachments[index].size,
-                            serverPath: attachment.serverPath, uploading: false
-                        )
+                        $0.attachments[index] = LiveAttachment(attachment, replacing: $0.attachments[index])
                     }
                 }
                 outbox.setUploaded(uploaded, for: turn.sendID, in: sessionID)
             }
             try Task.checkCancellation()
             let request = SubmitTurn(
-                attachmentIDs: uploaded.isEmpty ? nil : uploaded.map(\.id),
-                clientRequestID: turn.sendID.uuidString,
-                contexts: turn.reply.map { [$0.queueContext] },
+                text: turn.user,
+                attachments: uploaded,
                 planRequested: payload.planRequested,
-                text: turn.user
+                clientRequestID: turn.sendID.uuidString,
+                reply: turn.reply
             )
-            let receipt = try await repository.submitTurn(sessionID: sessionID, request: request)
-            update(turn) { $0.accept() }
-            if receipt.queued {
-                await sessionStore.refreshSession(id: sessionID)
-                if sessionStore.queuedMessages(for: sessionID).contains(where: { $0.id == receipt.turn.id }) {
-                    remove(turn)
+            let waitingID = try await sessionStore.admitTurn(sessionID: sessionID, request: request, repository: repository) {
+                update(turn) { $0.accept() }
+            }
+            if let waitingID {
+                remove(turn)
+                if payload.route == .queue(now: true) {
+                    return await sessionStore.steerQueuedPrompt(sessionID: sessionID, id: waitingID)
                 }
             }
             return nil
@@ -670,6 +642,7 @@ final class StreamCoordinator {
             activeSends[sessionID]?.removeAll { $0.id == turn.sendID }
             if activeSends[sessionID]?.isEmpty == true { activeSends[sessionID] = nil }
         }
+        guard outbox.turn(turn.sendID, in: sessionID) != nil else { return }
         await reconcileSession(sessionID)
         // The message's rise from the composer finishes before its stored
         // copy takes its place.

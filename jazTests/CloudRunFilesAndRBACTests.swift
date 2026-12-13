@@ -459,13 +459,12 @@ final class CloudRunFilesAndRBACTests: XCTestCase {
         XCTAssertEqual(pinErr, ConnectionStore.viewerReadOnlyMessage)
         let archiveErr = await sessionStore.archive(sessionID: "thr_1")
         XCTAssertEqual(archiveErr, ConnectionStore.viewerReadOnlyMessage)
-        let queueErr = await sessionStore.queuePrompt(sessionID: "thr_1", text: "Blocked", planRequested: false, attachments: [])
-        XCTAssertEqual(queueErr, ConnectionStore.viewerReadOnlyMessage)
-        let sendNowErr = await sessionStore.sendPromptNow(sessionID: "thr_1", text: "Blocked", planRequested: false, attachments: [])
-        XCTAssertEqual(sendNowErr, ConnectionStore.viewerReadOnlyMessage)
-
         let toasts = ToastStore()
         let streams = StreamCoordinator(connection: connection, sessionStore: sessionStore, toastStore: toasts)
+        for now in [true, false] {
+            let error = await streams.queueMessage(sessionID: "thr_1", text: "Blocked", planRequested: false, attachments: [], now: now).value
+            XCTAssertEqual(error, ConnectionStore.viewerReadOnlyMessage)
+        }
         XCTAssertNil(streams.sendMessage(sessionID: "thr_1", text: "Hello", planRequested: false))
         await streams.cancel(sessionID: "thr_1")
         do {

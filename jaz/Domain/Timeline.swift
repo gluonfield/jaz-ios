@@ -129,14 +129,12 @@ nonisolated enum TimelineBuilder {
         liveEvents: [SessionEvent] = [],
         sessionID: String
     ) -> TimelineBuild {
-        let events = SessionEventLogic.combineSequentialACPText(
-            preparedEvents(
-                rawEvents: rawEvents,
-                ownSnapshot: ownSnapshot,
-                childSnapshots: childSnapshots,
-                liveEvents: liveEvents,
-                sessionID: sessionID
-            )
+        let events = preparedEvents(
+            rawEvents: rawEvents,
+            ownSnapshot: ownSnapshot,
+            childSnapshots: childSnapshots,
+            liveEvents: liveEvents,
+            sessionID: sessionID
         )
         var permissionResolutions: [String: ACPPermission] = [:]
         var latestPermissionRequest: [String: Int] = [:]
@@ -288,14 +286,12 @@ nonisolated enum TimelineBuilder {
         liveEvents: [SessionEvent] = [],
         sessionID: String
     ) -> PlanSurface? {
-        let events = SessionEventLogic.combineSequentialACPText(
-            preparedEvents(
-                rawEvents: rawEvents,
-                ownSnapshot: ownSnapshot,
-                childSnapshots: childSnapshots,
-                liveEvents: liveEvents,
-                sessionID: sessionID
-            )
+        let events = preparedEvents(
+            rawEvents: rawEvents,
+            ownSnapshot: ownSnapshot,
+            childSnapshots: childSnapshots,
+            liveEvents: liveEvents,
+            sessionID: sessionID
         )
         return events.reversed().compactMap { event -> PlanSurface? in
             guard SessionEventLogic.taskSurfaceBelongsToSession(event, sessionID: sessionID) else {
@@ -356,26 +352,14 @@ nonisolated enum TimelineBuilder {
             )
         }
         let activePermissions = SessionEventLogic.activePermissionIDs(snapshotEvents + liveEvents)
-        let sourcedEvents = (rawEvents + snapshotEvents + liveEvents).enumerated().compactMap { sourceIndex, rawEvent -> (SessionEvent, Int)? in
+        let sourcedEvents = (rawEvents + snapshotEvents + liveEvents).compactMap { rawEvent -> SessionEvent? in
             var event = rawEvent
             if event.acp?.id.trimmed.isEmpty == true {
                 event.acp = nil
             }
-            guard let sanitized = SessionEventLogic.sanitizeParentChildACPEvent(event, pageSessionID: sessionID) else {
-                return nil
-            }
-            return (sanitized, sourceIndex)
+            return SessionEventLogic.sanitizeParentChildACPEvent(event, pageSessionID: sessionID)
         }
-        let sortedEvents = sourcedEvents
-            .map { event, sourceIndex in
-                (event: event, sortKey: SessionEventLogic.eventSortKey(event, sourceIndex: sourceIndex))
-            }
-            .sorted { lhs, rhs in
-                if lhs.sortKey.0 != rhs.sortKey.0 { return lhs.sortKey.0 < rhs.sortKey.0 }
-                if lhs.sortKey.1 != rhs.sortKey.1 { return lhs.sortKey.1 < rhs.sortKey.1 }
-                return lhs.sortKey.2 < rhs.sortKey.2
-            }
-        let coalesced = SessionEventLogic.coalesce(sortedEvents.map(\.0))
+        let coalesced = SessionEventLogic.transcript(sourcedEvents)
         return SessionEventLogic.resolveInactivePermissions(coalesced, activePermissionIDs: activePermissions)
     }
 

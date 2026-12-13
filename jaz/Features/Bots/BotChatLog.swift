@@ -215,7 +215,7 @@ struct BotChatLogView: View {
         guard !live.isEmpty else {
             return history
         }
-        return SessionEventLogic.coalesce(history + live)
+        return SessionEventLogic.transcript(history + live)
     }
 }
 

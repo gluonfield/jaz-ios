@@ -101,6 +101,18 @@ struct LiveAttachment: Identifiable, Hashable, Sendable {
 }
 
 extension LiveAttachment {
+    init(_ attachment: Attachment, replacing original: LiveAttachment? = nil) {
+        self.init(
+            id: attachment.id,
+            name: attachment.name,
+            uri: attachment.uri,
+            mimeType: attachment.mimeType ?? original?.mimeType,
+            size: attachment.size ?? original?.size,
+            serverPath: attachment.serverPath,
+            uploading: false
+        )
+    }
+
     /// A file as it was picked, shown from the copy on the phone.
     init(_ upload: AttachmentUpload, uploading: Bool) {
         self.init(id: upload.id, name: upload.name, mimeType: upload.mimeType, size: upload.size, uploading: uploading)

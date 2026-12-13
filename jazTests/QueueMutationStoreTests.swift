@@ -5,6 +5,7 @@ import XCTest
 final class QueueMutationStoreTests: XCTestCase {
     private var connection: ConnectionStore!
     private var store: SessionStore!
+    private var streams: StreamCoordinator!
     private var transport: URLSession!
     private var server: QueueTestServer!
 
@@ -26,12 +27,14 @@ final class QueueMutationStoreTests: XCTestCase {
         XCTAssertNil(error)
         XCTAssertNotNil(connection.repository)
         store = SessionStore(connection: connection, cache: InMemoryThreadCache())
+        streams = StreamCoordinator(connection: connection, sessionStore: store, toastStore: ToastStore())
         store.setDetail(ThreadDetail(payload: SessionMessagesPayload(session: server.session)), for: "thread")
         store.applySessionUpdate(server.session)
     }
 
     override func tearDown() async throws {
         server.gate?.release()
+        streams.clear()
         store.reset()
         connection.signOut()
         transport.invalidateAndCancel()
@@ -61,7 +64,7 @@ final class QueueMutationStoreTests: XCTestCase {
     }
 
     func testSendNowQueuesThenSteersOnlyTheNewPrompt() async {
-        let error = await store.sendPromptNow(sessionID: "thread", text: "Change course", planRequested: false, attachments: [])
+        let error = await streams.queueMessage(sessionID: "thread", text: "Change course", planRequested: false, attachments: [], now: true).value
         XCTAssertNil(error)
         XCTAssertEqual(server.mutations.map { $0["op"] as? String }, [nil, "steer"])
         XCTAssertEqual(server.mutations.first?["text"] as? String, "Change course")
@@ -71,9 +74,10 @@ final class QueueMutationStoreTests: XCTestCase {
 
     func testFailedSteerLeavesSendNowPromptQueued() async {
         server.failingOperation = "steer"
-        let error = await store.sendPromptNow(sessionID: "thread", text: "Change course", planRequested: false, attachments: [])
+        let error = await streams.queueMessage(sessionID: "thread", text: "Change course", planRequested: false, attachments: [], now: true).value
         XCTAssertNotNil(error)
         XCTAssertEqual(store.queuedMessages(for: "thread").last?.text, "Change course")
+        XCTAssertTrue(streams.sends(for: "thread").isEmpty, "The accepted prompt stays queued without a duplicate retry bubble")
     }
 
     func testFailedReorderKeepsNewerQueueWhenRecoveryIsOffline() async throws {
@@ -131,7 +135,7 @@ final class QueueMutationStoreTests: XCTestCase {
         server.liveEvent = { [store] in
             store!.updateSessionStatus(sessionID: "thread", status: "running")
         }
-        let error = await store.queuePrompt(sessionID: "thread", text: "Next", planRequested: false, attachments: [])
+        let error = await streams.queueMessage(sessionID: "thread", text: "Next", planRequested: false, attachments: []).value
         XCTAssertNil(error)
         XCTAssertEqual(ids, ["a", "b", "c", "appended"])
     }
@@ -141,7 +145,7 @@ final class QueueMutationStoreTests: XCTestCase {
         server.liveEvent = { [store] in
             store!.updateSessionStatus(sessionID: "thread", status: "running")
         }
-        let error = await store.queuePrompt(sessionID: "thread", text: "Next", planRequested: false, attachments: [])
+        let error = await streams.queueMessage(sessionID: "thread", text: "Next", planRequested: false, attachments: []).value
         XCTAssertNil(error)
         XCTAssertEqual(ids, ["a", "b", "c", "appended"])
         XCTAssertEqual(server.mutations.count, 1, "A lost response is never answered by sending again")
@@ -157,7 +161,7 @@ final class QueueMutationStoreTests: XCTestCase {
 
     func testAppendTheServerNeverSavedStillFails() async {
         server.mutationStatus = 502
-        let error = await store.queuePrompt(sessionID: "thread", text: "Next", planRequested: false, attachments: [])
+        let error = await streams.queueMessage(sessionID: "thread", text: "Next", planRequested: false, attachments: []).value
         XCTAssertNotNil(error)
         XCTAssertEqual(ids, ["a", "b", "c"])
         XCTAssertEqual(store.queuedMessages(for: "thread").count, 3)
@@ -168,7 +172,7 @@ final class QueueMutationStoreTests: XCTestCase {
         server.threadLoadGate = gate
         let load = Task { await store.loadThread(id: "thread", force: true) }
         try await waitUntil { gate.started }
-        let error = await store.queuePrompt(sessionID: "thread", text: "Next", planRequested: false, attachments: [])
+        let error = await streams.queueMessage(sessionID: "thread", text: "Next", planRequested: false, attachments: []).value
         XCTAssertNil(error)
         gate.release()
         _ = await load.value
@@ -202,10 +206,6 @@ final class QueueMutationStoreTests: XCTestCase {
         XCTAssertNotNil(deleteError)
         let goneError = await store.editQueuedPrompt(sessionID: "thread", id: "gone", text: "Update")
         XCTAssertNotNil(goneError)
-        server.session.queuedMessages?[0].id = nil
-        store.applySessionUpdate(server.session)
-        let syncingError = await store.reorderQueuedPrompts(sessionID: "thread", ids: ["c", "b", "a"])
-        XCTAssertNotNil(syncingError)
         XCTAssertTrue(server.mutations.isEmpty)
     }
 
@@ -224,7 +224,7 @@ final class QueueMutationStoreTests: XCTestCase {
     }
 
     private var ids: [String] {
-        store.queuedMessages(for: "thread").compactMap(\.id)
+        store.queuedMessages(for: "thread").map(\.id)
     }
 
     private func waitUntil(_ condition: () -> Bool) async throws {
@@ -332,7 +332,7 @@ private final class QueueTestServer {
     private func snapshot() throws -> Data {
         let rows = try (session.queuedMessages ?? []).map { item in
             let body = String(decoding: try JSONEncoder().encode(item), as: UTF8.self)
-            return ThreadWireFixture.row(try XCTUnwrap(item.id), message: body, request: item.clientRequestID)
+            return ThreadWireFixture.row(item.id, message: body, request: item.clientRequestID)
         }
         return Data(ThreadWireFixture.queue(rows).utf8)
     }
@@ -342,7 +342,7 @@ private final class QueueTestServer {
         switch body["op"] as? String {
         case "reorder":
             let ids = body["ids"] as? [String] ?? []
-            XCTAssertEqual(Set(ids), Set(queue.compactMap(\.id)))
+            XCTAssertEqual(Set(ids), Set(queue.map(\.id)))
             queue = ids.compactMap { id in queue.first { $0.id == id } }
         case "edit":
             if let index = queue.firstIndex(where: { $0.id == body["id"] as? String }) {

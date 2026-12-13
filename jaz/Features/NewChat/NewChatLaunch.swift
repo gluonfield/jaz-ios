@@ -32,14 +32,14 @@ struct NewChatSubmission: Equatable {
               attachments.count <= 5,
               attachments.reduce(0, { $0 + $1.data.count }) <= 8 * 1024 * 1024 else { return nil }
 
-        let images = attachments.compactMap { attachment -> OpeningTurn.Image? in
+        let images = attachments.compactMap { attachment -> TurnImage? in
             guard let type = attachment.mimeType, UploadPicture.inlineMIMETypes.contains(type),
                   !attachment.data.isEmpty, attachment.data.count <= 3 * 1024 * 1024 else { return nil }
-            return OpeningTurn.Image(mediaType: type, base64: attachment.data)
+            return TurnImage(base64: attachment.data.base64EncodedString(), mediaType: type)
         }
         // Arbitrary files require a run ID for uploading.
         guard images.count == attachments.count else { return nil }
-        return OpeningTurn(text: text, images: images.isEmpty ? nil : images)
+        return OpeningTurn(text: text, images: images.isEmpty ? nil : images, planRequested: planRequested ? true : nil)
     }
 
     var initialMessage: String? {
@@ -58,6 +58,8 @@ final class NewChatLaunch {
     private let submissionID = UUID()
     private var createSession: SessionCreation?
     private var createdSession: JazSession?
+    private var uploaded: [Attachment]?
+    private weak var repository: (any SessionRepository)?
     var sessionID: String? { createdSession?.id }
 
     private var active = true
@@ -91,6 +93,7 @@ final class NewChatLaunch {
                     create = prepared
                 } else {
                     let canonical = await store.supportsOpeningTurn()
+                    repository = store.connection.repository
                     guard active, !Task.isCancelled else { return nil }
                     create = try store.prepareSessionCreation(
                         agent: submission.agent,
@@ -126,15 +129,28 @@ final class NewChatLaunch {
                 )
                 return nil
             }
-            return await store.startThread(
+            guard let repository, store.connection.repository === repository else { throw CancellationError() }
+            if uploaded == nil {
+                uploaded = try await store.uploads.uploaded(submission.attachments, sessionID: createdSession.id)
+            }
+            guard let uploaded, active else { return nil }
+            let request = SubmitTurn(
+                text: message.trimmed,
+                attachments: uploaded,
+                planRequested: submission.planRequested,
+                clientRequestID: submissionID.uuidString
+            )
+            try await store.admitTurn(
+                sessionID: createdSession.id, request: request, repository: repository, onAccepted: onMessageAccepted
+            )
+            await store.showFirstMessage(
                 sessionID: createdSession.id,
                 text: message,
-                planRequested: submission.planRequested,
-                attachments: submission.attachments,
+                attachments: uploaded.map { LiveAttachment($0) },
                 at: startedAt,
-                sendID: submissionID,
-                onAccepted: onMessageAccepted
+                sendID: submissionID
             )
+            return nil
         } catch {
             return error.localizedDescription
         }

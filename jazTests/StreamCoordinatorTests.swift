@@ -482,7 +482,11 @@ final class StreamCoordinatorTests: XCTestCase {
         await sessions.loadThread(id: "thread-1")
         refusesSends = true
         queuesSends = true
-        let error = await streams.queueMessage(sessionID: "thread-1", text: "Then the paint shop", planRequested: false, attachments: []).value
+        attachPhoto()
+        let error = await streams.queueMessage(
+            sessionID: "thread-1", text: "Then the paint shop", planRequested: false,
+            attachments: sessions.uploads.take("thread-1")
+        ).value
 
         XCTAssertEqual(error, "Backend unavailable")
         let kept = try XCTUnwrap(streams.sends(for: "thread-1").first)
@@ -493,6 +497,8 @@ final class StreamCoordinatorTests: XCTestCase {
         streams.retry(sessionID: "thread-1", sendID: kept.sendID)
         try await waitUntil { self.streams.sends(for: "thread-1").isEmpty }
         XCTAssertEqual(requestIDs, [kept.sendID.uuidString, kept.sendID.uuidString])
+        XCTAssertEqual(uploads, ["front.jpeg"], "Retry must reuse the original server attachment ID")
+        XCTAssertEqual(sessions.queuedMessages(for: "thread-1").first?.attachmentIDs, kept.attachments.map(\.id))
         XCTAssertEqual(sessions.queuedMessages(for: "thread-1").map(\.text), ["Then the paint shop"], "The queue shows it from here")
     }
 
@@ -720,7 +726,8 @@ final class StreamCoordinatorTests: XCTestCase {
             }
             let message = try XCTUnwrap(payload["text"] as? String)
             if queuesSends {
-                queuedPrompts.append(ThreadWireFixture.row("pending", message: #"{"text":"\#(message)"}"#, request: requestID))
+                let prompt = String(decoding: try JSONSerialization.data(withJSONObject: payload), as: UTF8.self)
+                queuedPrompts.append(ThreadWireFixture.row("pending", message: prompt, request: requestID))
                 return (202, Data(ThreadWireFixture.admission("pending", request: requestID, queued: true).utf8))
             }
             let attachmentIDs = payload["attachment_ids"] as? [String] ?? []

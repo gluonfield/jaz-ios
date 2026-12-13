@@ -305,7 +305,7 @@ struct ChatComposer: View, Equatable {
                     // Whether the draft can be steered is settled here, not in
                     // the menu: what an open menu reads ties it to every update
                     // of the streaming chat, which rebuilds it under the finger.
-                    .contextMenu { [steerBlocked = textOnlySteer && !attachments.isEmpty] in
+                    .contextMenu { [steerBlocked = (offersPlan && planRequested) || (textOnlySteer && !attachments.isEmpty)] in
                         if running, let onSendNow {
                             Button("Send now", systemImage: "arrow.up") {
                                 submit(via: onSendNow)
