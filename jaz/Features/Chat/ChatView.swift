@@ -258,12 +258,13 @@ struct ChatView: View {
         }
     }
 
-    private var queuedPrompts: [QueuedMessage] {
-        sessionStore.queuedMessages(for: sessionID)
+    private var queueSession: JazSession? {
+        guard connection.supportsQueueControls, let session, !session.isBotChat else { return nil }
+        return session
     }
 
-    private var queueActions: [String] {
-        session?.queueActions ?? []
+    private var queuedPrompts: [QueuedMessage] {
+        QueuedMessage.normalized(queueSession?.queuedMessages)
     }
 
     private var planAvailable: Bool {
@@ -313,55 +314,57 @@ struct ChatView: View {
                         .padding(.horizontal, 12)
                 }
 
-                if let queueError {
-                    HStack(spacing: 8) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .font(.jazSystem(12, weight: .semibold))
-                            .foregroundStyle(JazTheme.danger)
-                        Text(queueError)
-                            .font(JazFont.ui(12))
-                            .foregroundStyle(JazTheme.ink2)
-                            .lineLimit(2)
-                        Spacer()
-                        Button {
-                            self.queueError = nil
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.jazSystem(10, weight: .bold))
-                                .foregroundStyle(JazTheme.ink3)
-                                .frame(width: 40, height: 40)
+                if let queueSession {
+                    if let queueError {
+                        HStack(spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.jazSystem(12, weight: .semibold))
+                                .foregroundStyle(JazTheme.danger)
+                            Text(queueError)
+                                .font(JazFont.ui(12))
+                                .foregroundStyle(JazTheme.ink2)
+                                .lineLimit(2)
+                            Spacer()
+                            Button {
+                                self.queueError = nil
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.jazSystem(10, weight: .bold))
+                                    .foregroundStyle(JazTheme.ink3)
+                                    .frame(width: 40, height: 40)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Dismiss queue error")
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Dismiss queue error")
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9)
+                        .background(
+                            RoundedRectangle(cornerRadius: JazTheme.radiusCard, style: .continuous)
+                                .fill(JazTheme.dangerSoft)
+                        )
+                        .padding(.horizontal, 12)
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 9)
-                    .background(
-                        RoundedRectangle(cornerRadius: JazTheme.radiusCard, style: .continuous)
-                            .fill(JazTheme.dangerSoft)
+
+                    QueuedPromptListView(
+                        prompts: queuedPrompts,
+                        allowedActions: queueSession.queueActions ?? [],
+                        textOnlySteer: connection.isCloud,
+                        onSteer: { id in
+                            await applyQueueMutation { await sessionStore.steerQueuedPrompt(sessionID: sessionID, id: id) }
+                        },
+                        onDelete: { id in
+                            await applyQueueMutation { await sessionStore.deleteQueuedPrompt(sessionID: sessionID, id: id) }
+                        },
+                        onEdit: { id, text in
+                            await applyQueueMutation { await sessionStore.editQueuedPrompt(sessionID: sessionID, id: id, text: text) }
+                        },
+                        onReorder: { ids in
+                            await applyQueueMutation { await sessionStore.reorderQueuedPrompts(sessionID: sessionID, ids: ids) }
+                        }
                     )
+                    .id(sessionID)
                     .padding(.horizontal, 12)
                 }
-
-                QueuedPromptListView(
-                    prompts: connection.supportsQueueControls ? queuedPrompts : [],
-                    allowedActions: queueActions,
-                    textOnlySteer: connection.isCloud,
-                    onSteer: { id in
-                        await applyQueueMutation { await sessionStore.steerQueuedPrompt(sessionID: sessionID, id: id) }
-                    },
-                    onDelete: { id in
-                        await applyQueueMutation { await sessionStore.deleteQueuedPrompt(sessionID: sessionID, id: id) }
-                    },
-                    onEdit: { id, text in
-                        await applyQueueMutation { await sessionStore.editQueuedPrompt(sessionID: sessionID, id: id, text: text) }
-                    },
-                    onReorder: { ids in
-                        await applyQueueMutation { await sessionStore.reorderQueuedPrompts(sessionID: sessionID, ids: ids) }
-                    }
-                )
-                .id(sessionID)
-                .padding(.horizontal, 12)
 
                 ChatComposer(
                     sessionID: sessionID,
@@ -370,7 +373,7 @@ struct ChatView: View {
                     stopping: cancelling,
                     planAvailable: planAvailable,
                     onSend: { text, plan, attachments, _ in sendComposerMessage(text, plan, attachments) },
-                    onQueue: connection.supportsQueueControls && session?.isBotChat == false
+                    onQueue: queueSession != nil
                         ? { text, plan, attachments, _ in sendComposerMessage(text, plan, attachments, route: .queue) } : nil,
                     onVoice: voiceAvailable ? { voiceMode = true } : nil,
                     onCancel: {

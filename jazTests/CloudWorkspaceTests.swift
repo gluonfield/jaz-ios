@@ -95,8 +95,7 @@ final class CloudWorkspaceTests: XCTestCase {
 
         let receipt = try await repo.submitTurn(
             sessionID: "thr_queued",
-            request: SubmitTurn(clientRequestID: "send-1", text: "And the paint shop"),
-            route: .queue
+            request: SubmitTurn(clientRequestID: "send-1", mode: "queue", text: "And the paint shop")
         )
         XCTAssertTrue(receipt.queued)
         XCTAssertEqual(receipt.turn.id, "turn_9")

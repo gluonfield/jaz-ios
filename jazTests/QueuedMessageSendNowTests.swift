@@ -45,6 +45,20 @@ final class QueuedMessageSendNowTests: XCTestCase {
         try await verifySendNowWhileStreaming(cloud: true)
     }
 
+    func testGenericChatHidesStaleQueueWhenThreadIsIdentifiedAsBot() async throws {
+        let (window, live) = try await openRunningThread(cloud: false, queued: ["Cached change"])
+        live.cancel()
+        await live.value
+        var session = try XCTUnwrap(sessions.details[LiveQueueServer.threadID]?.session)
+        XCTAssertEqual(session.queuedMessages?.first?.text, "Cached change")
+        XCTAssertEqual(queueButtons(in: window).count, 1)
+        session.sourceType = "bot"
+        sessions.applySessionUpdate(session)
+        let hidden = await settles(within: .seconds(2)) { self.queueButtons(in: window).isEmpty }
+        XCTAssertTrue(hidden)
+        XCTAssertFalse(window.containsAccessibilityElement("Queued messages, 1"))
+    }
+
     func testLocalComposerSendSteersWhileStreaming() async throws {
         try await verifyComposerSendWhileStreaming(cloud: false)
     }

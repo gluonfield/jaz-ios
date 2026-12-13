@@ -218,11 +218,22 @@ final class StreamCoordinator {
         guard !trimmed.isEmpty || !attachments.isEmpty else { return Task { nil } }
         guard let repository = connection.repository else { return Task { APIError.missingRepository.localizedDescription } }
         let route = sessionStore.queueSession(sessionID)?.isBotChat == true ? .bot : route
-        return startSend(
-            sessionID: sessionID, user: trimmed, reply: reply,
-            payload: SendPayload(attachments: attachments, planRequested: planRequested, route: route),
-            repository: repository
+        // Photos show from the phone while they upload.
+        for attachment in attachments {
+            TranscriptImageStore.shared.seedUpload(attachment, as: attachment.id, sessionID: sessionID)
+        }
+        let turn = LiveTurn(
+            sessionID: sessionID,
+            user: trimmed,
+            reply: reply,
+            persistedThroughSequence: sessionStore.details[sessionID]?.messages.map(\.seq).max() ?? 0,
+            attachments: attachments.map { LiveAttachment($0, uploading: true) },
+            transcriptMatch: .textAndAttachments,
+            isShown: route.isDirect
         )
+        outbox.add(turn, payload: SendPayload(attachments: attachments, planRequested: planRequested, route: route))
+        liveTurnRevisions[sessionID, default: 0] += 1
+        return submit(turn, route: route, repository: repository)
     }
 
     /// Sends again a message the server never took. It goes where a message
@@ -296,14 +307,15 @@ final class StreamCoordinator {
                 attachments: uploaded,
                 planRequested: payload.planRequested,
                 clientRequestID: turn.sendID.uuidString,
-                reply: turn.reply
+                reply: turn.reply,
+                route: payload.route
             )
-            let waitingID = try await sessionStore.admitTurn(
-                sessionID: sessionID, request: request, repository: repository, route: payload.route
+            let waiting = try await sessionStore.admitTurn(
+                sessionID: sessionID, request: request, repository: repository, isBotChat: payload.route == .bot
             ) {
                 update(turn) { $0.accept() }
             }
-            if waitingID != nil {
+            if waiting {
                 remove(turn)
             }
             return nil
@@ -435,31 +447,6 @@ final class StreamCoordinator {
     private func remove(_ turn: LiveTurn) {
         outbox.remove(turn.sendID, in: turn.sessionID)
         liveTurnRevisions[turn.sessionID, default: 0] += 1
-    }
-
-    private func startSend(
-        sessionID: String,
-        user: String,
-        reply: MessageReply?,
-        payload: SendPayload,
-        repository: any SessionRepository
-    ) -> Task<String?, Never> {
-        // Photos show from the phone while they upload.
-        for attachment in payload.attachments {
-            TranscriptImageStore.shared.seedUpload(attachment, as: attachment.id, sessionID: sessionID)
-        }
-        let turn = LiveTurn(
-            sessionID: sessionID,
-            user: user,
-            reply: reply,
-            persistedThroughSequence: sessionStore.details[sessionID]?.messages.map(\.seq).max() ?? 0,
-            attachments: payload.attachments.map { LiveAttachment($0, uploading: true) },
-            transcriptMatch: .textAndAttachments,
-            isShown: payload.route.isDirect
-        )
-        outbox.add(turn, payload: payload)
-        liveTurnRevisions[sessionID, default: 0] += 1
-        return submit(turn, route: payload.route, repository: repository)
     }
 
     /// Hands each finished send over to its stored copy, once the thread's

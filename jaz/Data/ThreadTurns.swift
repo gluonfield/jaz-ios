@@ -13,14 +13,12 @@ extension SessionRepository {
         pathComponentPath(["v1", "threads", id] + suffix)
     }
 
-    func submitTurn(sessionID: String, request: SubmitTurn, route: TurnRoute = .steer) async throws -> TurnSubmission {
-        var body = request
-        body.mode = route.isDirect ? "steer" : "queue"
-        return try await client.post(Self.threadPath(sessionID, "turns"), body: body)
+    func submitTurn(sessionID: String, request: SubmitTurn) async throws -> TurnSubmission {
+        try await client.post(Self.threadPath(sessionID, "turns"), body: request)
     }
 
     func sendBackgroundMessage(sessionID: String, text: String) async throws {
-        _ = try await submitTurn(sessionID: sessionID, request: SubmitTurn(clientRequestID: UUID().uuidString, text: text))
+        _ = try await submitTurn(sessionID: sessionID, request: SubmitTurn(text: text, clientRequestID: UUID().uuidString))
     }
 
     func session(id: String, refreshing current: JazSession? = nil) async throws -> JazSession {
@@ -56,11 +54,19 @@ extension SessionRepository {
 }
 
 extension SubmitTurn {
-    init(text: String, attachments: [Attachment], planRequested: Bool, clientRequestID: String, reply: MessageReply? = nil) {
+    init(
+        text: String,
+        attachments: [Attachment] = [],
+        planRequested: Bool? = nil,
+        clientRequestID: String,
+        reply: MessageReply? = nil,
+        route: TurnRoute = .steer
+    ) {
         self.init(
             attachmentIDs: attachments.isEmpty ? nil : attachments.map(\.id),
             clientRequestID: clientRequestID,
             contexts: reply.map { [$0.queueContext] },
+            mode: route.isDirect ? "steer" : "queue",
             planRequested: planRequested,
             text: text
         )
