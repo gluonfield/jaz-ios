@@ -36,10 +36,11 @@ final class StreamCoordinatorTests: XCTestCase {
     /// Reloads fail, as over a dropped connection.
     private var failsReloads = false
     /// The queue takes no prompt.
-    private var refusesQueue = false
+    private var queuesSends = false
     private var queuedPrompts: [String] = []
+    private var requestIDs: [String] = []
     private var acceptedMessages: [String] = []
-    private var sendFrames = "data: {\"type\":\"accepted\"}\n\ndata: {\"type\":\"done\"}\n\n"
+    private var admissionError: String?
     private var heldReloads: [CheckedContinuation<Void, Never>] = []
     private var heldCancels: [CheckedContinuation<Void, Never>] = []
     private var reloads: [String] = []
@@ -125,7 +126,7 @@ final class StreamCoordinatorTests: XCTestCase {
     }
 
     func testTwoImageUploadsStayVisibleWhenTheServerNeverAcknowledgesTheMessage() async throws {
-        sendFrames = ""
+        admissionError = "The server didn’t confirm this message."
         storedAttachmentIDs = ["unrelated-image"]
         let send = try sendTwoImages()
         try await waitUntil { self.openStreams.count == 1 }
@@ -210,7 +211,7 @@ final class StreamCoordinatorTests: XCTestCase {
     }
 
     func testTwoImageUploadsReconcileWhenTheStoredMessageBeatsTheAcknowledgement() async throws {
-        sendFrames = ""
+        admissionError = "The server didn’t confirm this message."
         let send = try sendTwoImages()
         try await waitUntil { self.openStreams.count == 1 }
         storedAttachmentIDs = sentAttachmentIDs
@@ -238,7 +239,7 @@ final class StreamCoordinatorTests: XCTestCase {
     }
 
     func testImageMessageKeepsTheBackendAdmissionError() async throws {
-        sendFrames = "data: {\"type\":\"error\",\"error\":\"The live agent rejected the message\"}\n\n"
+        admissionError = "The live agent rejected the message"
         let send = try sendTwoImages()
         try await waitUntil { self.openStreams.count == 1 }
         openStreams.removeFirst().resume()
@@ -267,7 +268,7 @@ final class StreamCoordinatorTests: XCTestCase {
     }
 
     func testAConfirmedTranscriptClearsAnEarlierUnconfirmedError() async throws {
-        sendFrames = ""
+        admissionError = "The server didn’t confirm this message."
         let send = try sendTwoImages()
         try await waitUntil { self.openStreams.count == 1 }
         openStreams.removeFirst().resume()
@@ -295,7 +296,7 @@ final class StreamCoordinatorTests: XCTestCase {
     }
 
     func testFollowUpDoesNotWaitForTheFailedSendToReload() async throws {
-        sendFrames = ""
+        admissionError = "The server didn’t confirm this message."
         holdsReloads = true
         let imageSend = try sendTwoImages()
         try await waitUntil { self.openStreams.count == 1 }
@@ -308,7 +309,7 @@ final class StreamCoordinatorTests: XCTestCase {
         await imageSend.value
         XCTAssertEqual(toasts.toasts.map(\.message), ["The server didn’t confirm this message."])
 
-        sendFrames = "data: {\"type\":\"accepted\"}\n\n"
+        admissionError = nil
         openStreams.removeFirst().resume()
         await next?.value
         XCTAssertEqual(acceptedMessages, ["Follow-up"])
@@ -479,7 +480,8 @@ final class StreamCoordinatorTests: XCTestCase {
     /// queue never took used to be gone, with only a notice left.
     func testAPromptTheQueueRefusesStaysInTheChatToBeSentAgain() async throws {
         await sessions.loadThread(id: "thread-1")
-        refusesQueue = true
+        refusesSends = true
+        queuesSends = true
         let error = await streams.queueMessage(sessionID: "thread-1", text: "Then the paint shop", planRequested: false, attachments: []).value
 
         XCTAssertEqual(error, "Backend unavailable")
@@ -487,9 +489,10 @@ final class StreamCoordinatorTests: XCTestCase {
         XCTAssertEqual(kept.user, "Then the paint shop")
         XCTAssertEqual(kept.delivery, .failed("Backend unavailable"))
 
-        refusesQueue = false
+        refusesSends = false
         streams.retry(sessionID: "thread-1", sendID: kept.sendID)
         try await waitUntil { self.streams.sends(for: "thread-1").isEmpty }
+        XCTAssertEqual(requestIDs, [kept.sendID.uuidString, kept.sendID.uuidString])
         XCTAssertEqual(sessions.queuedMessages(for: "thread-1").map(\.text), ["Then the paint shop"], "The queue shows it from here")
     }
 
@@ -706,32 +709,33 @@ final class StreamCoordinatorTests: XCTestCase {
             let name = try XCTUnwrap(["front.jpeg", "back.jpeg"].first { body.contains("filename=\"\($0)\"") })
             uploads.append(name)
             return (200, Data(#"{"id":"image-\#(uploads.count)","name":"\#(name)","mime_type":"image/jpeg"}"#.utf8))
-        case ("POST", "messages:stream"):
+        case ("GET", "queue"):
+            return (200, Data(ThreadWireFixture.queue(queuedPrompts).utf8))
+        case ("POST", "turns"):
+            let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: request.bodyData()) as? [String: Any])
+            let requestID = try XCTUnwrap(payload["client_request_id"] as? String)
+            requestIDs.append(requestID)
             if refusesSends {
                 return (503, Data(#"{"error":"Backend unavailable"}"#.utf8))
             }
-            let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: request.bodyData()) as? [String: Any])
+            let message = try XCTUnwrap(payload["text"] as? String)
+            if queuesSends {
+                queuedPrompts.append(ThreadWireFixture.row("pending", message: #"{"text":"\#(message)"}"#, request: requestID))
+                return (202, Data(ThreadWireFixture.admission("pending", request: requestID, queued: true).utf8))
+            }
             let attachmentIDs = payload["attachment_ids"] as? [String] ?? []
             sentAttachmentIDs = attachmentIDs
             await withCheckedContinuation { stream in
                 openStreams.append(stream)
             }
             try Task.checkCancellation()
-            if sendFrames.contains("\"accepted\"") {
-                let message = try XCTUnwrap(payload["message"] as? String)
-                acceptedMessages.append(message)
-                if storesAcceptedImages, !attachmentIDs.isEmpty { storedAttachmentIDs = attachmentIDs }
-                if storesAcceptedTexts, !message.isEmpty { storedTexts[parts[2], default: []].append(message) }
+            if let admissionError {
+                return (400, Data(#"{"error":"\#(admissionError)"}"#.utf8))
             }
-            return (200, Data(sendFrames.utf8))
-        case ("POST", "queue"):
-            if refusesQueue {
-                return (503, Data(#"{"error":"Backend unavailable"}"#.utf8))
-            }
-            let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: request.bodyData()) as? [String: Any])
-            let prompt = try XCTUnwrap(payload["message"] as? [String: Any])
-            queuedPrompts.append(try XCTUnwrap(prompt["text"] as? String))
-            return (200, Data(Self.session(parts[2], totalTokens: 0, queued: queuedPrompts).utf8))
+            acceptedMessages.append(message)
+            if storesAcceptedImages, !attachmentIDs.isEmpty { storedAttachmentIDs = attachmentIDs }
+            if storesAcceptedTexts, !message.isEmpty { storedTexts[parts[2], default: []].append(message) }
+            return (200, Data(ThreadWireFixture.admission(thread: parts[2], request: requestID).utf8))
         case ("POST", "cancel"):
             await withCheckedContinuation { cancel in
                 heldCancels.append(cancel)

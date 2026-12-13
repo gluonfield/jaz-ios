@@ -229,29 +229,13 @@ extension CloudSessionRepository {
                 contentType: uploadContentType
             )
         )
-        let committedRelpath = try CloudRunFilePath.normalizeRelpath(
-            committed.relpath?.trimmed.nilIfEmpty ?? finalRelpath,
-            runID: runID
-        )
-        let attachmentID = committed.attachment?.id
-            ?? committed.inputID?.trimmed.nilIfEmpty
-            ?? presigned.inputID
-        recordAttachmentRelpath(committedRelpath, for: sessionID, attachmentID: attachmentID)
-
-        if var returned = committed.attachment {
-            if returned.serverPath?.trimmed.isEmpty ?? true {
-                returned.serverPath = "/workspace/\(committedRelpath)"
-            }
-            if returned.uri?.trimmed.isEmpty ?? true {
-                returned.uri = try CloudRunFilePath.runFilePath(runID: runID, relpath: committedRelpath)
-            }
-            return returned
-        }
+        let committedRelpath = try CloudRunFilePath.normalizeRelpath(committed.relpath, runID: runID)
+        recordAttachmentRelpath(committedRelpath, for: sessionID, attachmentID: committed.inputID)
         return Attachment(
-            id: attachmentID,
+            id: committed.inputID,
             name: attachment.name,
-            mimeType: committed.contentType?.trimmed.nilIfEmpty ?? uploadContentType,
-            size: committed.sizeBytes ?? attachment.data.count,
+            mimeType: committed.contentType,
+            size: committed.sizeBytes,
             uri: try CloudRunFilePath.runFilePath(runID: runID, relpath: committedRelpath),
             serverPath: "/workspace/\(committedRelpath)"
         )
@@ -263,14 +247,10 @@ extension CloudSessionRepository {
     }
 
     func attachmentData(sessionID: String, attachmentID: String) async throws -> Data {
-        if let relpath = attachmentRelpath(for: sessionID, attachmentID: attachmentID) {
-            return try await sessionFileData(sessionID: sessionID, path: relpath)
+        guard let relpath = attachmentRelpath(for: sessionID, attachmentID: attachmentID) else {
+            throw APIError.http(status: 404, message: "Attachment not found.")
         }
-        let trimmed = attachmentID.trimmed
-        if trimmed.contains("/") || trimmed.contains(".") {
-            return try await sessionFileData(sessionID: sessionID, path: trimmed)
-        }
-        throw APIError.http(status: 404, message: "Attachment not found.")
+        return try await sessionFileData(sessionID: sessionID, path: relpath)
     }
 
     func sessionFileData(sessionID: String, path: String) async throws -> Data {

@@ -102,8 +102,7 @@ final class ChatTimelineCache {
         query: FindQuery,
         groupTurns: Bool,
         runPolicy: ChatRunPolicy,
-        sentUsers: [ChatMessage],
-        liveTurns: [LiveTurn]
+        sentUsers: [ChatMessage]
     ) -> ThreadFindMatches {
         let missing = entry.missingSentItems(for: sentUsers)
         let running = groupTurns
@@ -130,10 +129,7 @@ final class ChatTimelineCache {
             stored = FindRows(history: rows(items), anchored: rows(timeline.anchored))
             cachedFind = (key, stored)
         }
-        let live = groupTurns ? [] : liveTurns.map { turn in
-            ThreadFindMatches.Row(id: turn.assistantFindID, count: TranscriptFindContent(live: turn).count(query: query))
-        }
-        return ThreadFindMatches(stored.history + rows(missing) + live + stored.anchored)
+        return ThreadFindMatches(stored.history + rows(missing) + stored.anchored)
     }
 }
 
@@ -144,10 +140,6 @@ private extension TurnSection {
         case let .work(items, _, _): items
         }
     }
-}
-
-extension LiveTurn {
-    var assistantFindID: String { "live-turn:assistant:\(sendID.uuidString)" }
 }
 
 nonisolated struct ChatTimelineSignature: Equatable, Sendable {

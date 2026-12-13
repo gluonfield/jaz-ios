@@ -418,19 +418,6 @@ final class APIClient {
         }
     }
 
-    func streamGet<T: Decodable>(
-        _ path: String,
-        as type: T.Type,
-        replay: SSEReplay<T>? = nil
-    ) -> AsyncThrowingStream<T, Error> {
-        stream(path: path, method: "GET", body: nil, as: type, replay: replay)
-    }
-
-    func streamPost<T: Decodable, Body: Encodable>(_ path: String, body: Body, as type: T.Type) -> AsyncThrowingStream<T, Error> {
-        let data = try? encoder.encode(body)
-        return stream(path: path, method: "POST", body: data, as: type)
-    }
-
     func makeURL(_ path: String) throws -> URL {
         guard path.hasPrefix("/"),
               !path.hasPrefix("//"),
@@ -728,10 +715,8 @@ final class APIClient {
         }
     }
 
-    private func stream<T: Decodable>(
-        path: String,
-        method: String,
-        body: Data?,
+    func streamGet<T: Decodable>(
+        _ path: String,
         as type: T.Type,
         replay: SSEReplay<T>? = nil
     ) -> AsyncThrowingStream<T, Error> {
@@ -752,7 +737,7 @@ final class APIClient {
                     for attempt in 0..<2 {
                         let (sentToken, request) = try await MainActor.run {
                             let token = self.currentToken
-                            var req = try self.makeRequest(path: path, method: method, body: body, accept: "text/event-stream")
+                            var req = try self.makeRequest(path: path, method: "GET", accept: "text/event-stream")
                             if let replay {
                                 req.setValue(String(replay.afterSeq), forHTTPHeaderField: "Last-Event-ID")
                             }

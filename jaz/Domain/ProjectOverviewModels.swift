@@ -367,10 +367,7 @@ nonisolated struct ProjectOverviewThread: Codable, Identifiable, Equatable, Hash
     var agent: String?
     var model: String?
     var reasoningEffort: String?
-    var gitRepo: String?
-    var gitBranch: String?
-    var gitPRNumber: Int?
-    var gitPRURL: String?
+    var gitRepos: [RepoAttachment]?
     var unread: Bool
     var pinned: Bool
     var archived: Bool
@@ -397,10 +394,7 @@ nonisolated struct ProjectOverviewThread: Codable, Identifiable, Equatable, Hash
         case agent
         case model
         case reasoningEffort = "reasoning_effort"
-        case gitRepo = "git_repo"
-        case gitBranch = "git_branch"
-        case gitPRNumber = "git_pr_number"
-        case gitPRURL = "git_pr_url"
+        case gitRepos = "git_repos"
         case unread
         case pinned
         case archived
@@ -428,10 +422,7 @@ nonisolated struct ProjectOverviewThread: Codable, Identifiable, Equatable, Hash
         agent: String? = nil,
         model: String? = nil,
         reasoningEffort: String? = nil,
-        gitRepo: String? = nil,
-        gitBranch: String? = nil,
-        gitPRNumber: Int? = nil,
-        gitPRURL: String? = nil,
+        gitRepos: [RepoAttachment]? = nil,
         unread: Bool = false,
         pinned: Bool = false,
         archived: Bool = false,
@@ -457,10 +448,7 @@ nonisolated struct ProjectOverviewThread: Codable, Identifiable, Equatable, Hash
         self.agent = agent
         self.model = model
         self.reasoningEffort = reasoningEffort
-        self.gitRepo = gitRepo
-        self.gitBranch = gitBranch
-        self.gitPRNumber = gitPRNumber
-        self.gitPRURL = gitPRURL
+        self.gitRepos = gitRepos
         self.unread = unread
         self.pinned = pinned
         self.archived = archived
@@ -490,10 +478,7 @@ nonisolated struct ProjectOverviewThread: Codable, Identifiable, Equatable, Hash
         agent = try container.decodeIfPresent(String.self, forKey: .agent)
         model = try container.decodeIfPresent(String.self, forKey: .model)
         reasoningEffort = try container.decodeIfPresent(String.self, forKey: .reasoningEffort)
-        gitRepo = try container.decodeIfPresent(String.self, forKey: .gitRepo)
-        gitBranch = try container.decodeIfPresent(String.self, forKey: .gitBranch)
-        gitPRNumber = try container.decodeIfPresent(Int.self, forKey: .gitPRNumber)
-        gitPRURL = try container.decodeIfPresent(String.self, forKey: .gitPRURL)
+        gitRepos = try container.decodeIfPresent([RepoAttachment].self, forKey: .gitRepos)
         unread = try container.decodeIfPresent(Bool.self, forKey: .unread) ?? false
         pinned = try container.decodeIfPresent(Bool.self, forKey: .pinned) ?? false
         archived = try container.decodeIfPresent(Bool.self, forKey: .archived) ?? false

@@ -16,7 +16,7 @@ final class QueuedPromptListReorderTests: XCTestCase {
         let shown = try showInWindow(
             QueuedPromptListView(
                 prompts: prompts,
-                steerDisabled: false,
+                allowedActions: ["reorder", "steer", "edit", "delete"],
                 onSteer: { _ in nil },
                 onDelete: { _ in nil },
                 onEdit: { _, _ in nil },

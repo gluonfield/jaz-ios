@@ -1,8 +1,7 @@
 import Foundation
 
 enum QueueMutationReceipt {
-    case session(JazSession)
-    case queue([QueuedMessage])
+    case queue(Queue)
     /// The waiter admitted by append, if the turn did not start immediately.
     case accepted(waiting: QueuedMessage?)
 }
@@ -18,7 +17,7 @@ extension QueueMutationRequest {
         var optimistic = previous
         switch self {
         case let .append(message):
-            optimistic.append(message)
+            optimistic.append(message.waitingPrompt)
         case let .reorder(ids):
             let currentIDs = previous.compactMap(\.id)
             guard currentIDs.count == previous.count, !currentIDs.contains("") else {
@@ -49,5 +48,18 @@ extension QueueMutationRequest {
             }
         }
         return .update(optimistic)
+    }
+}
+
+extension SubmitTurn {
+    var waitingPrompt: QueuedMessage {
+        QueuedMessage(
+            text: text,
+            attachmentIDs: attachmentIDs,
+            planRequested: planRequested,
+            contexts: contexts,
+            goalRequested: goalRequested,
+            clientRequestID: clientRequestID
+        )
     }
 }

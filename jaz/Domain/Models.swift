@@ -121,12 +121,8 @@ extension QueuedMessage {
     }
 }
 
-// Mirrors backend `queueRequest` in jaz/backend/.../internal/server/queue.go.
-// Backend ops are `append | delete | edit | reorder | steer`. `delete`/`edit`/
-// `steer` target a queued message by `id`; `reorder` sends the full ordered
-// `ids` array.
 enum QueueMutationRequest: Encodable, Sendable {
-    case append(QueuedMessage)
+    case append(SubmitTurn)
     case delete(id: String)
     case edit(id: String, text: String)
     case reorder(ids: [String])
@@ -144,9 +140,8 @@ enum QueueMutationRequest: Encodable, Sendable {
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         switch self {
-        case let .append(message):
-            try container.encode("append", forKey: .op)
-            try container.encode(message, forKey: .message)
+        case let .append(turn):
+            try turn.encode(to: encoder)
         case let .delete(id):
             try container.encode("delete", forKey: .op)
             try container.encode(id, forKey: .id)
@@ -165,22 +160,10 @@ enum QueueMutationRequest: Encodable, Sendable {
 
     /// Whether the server's `queue` shows this change made to `previous`, so
     /// the server saved it even when its response never arrived.
-    func isApplied(to previous: [QueuedMessage], in queue: [QueuedMessage]) -> Bool {
+    func isApplied(in queue: [QueuedMessage]) -> Bool {
         switch self {
-        case let .append(message):
-            if let requestID = message.clientRequestID {
-                return queue.contains { $0.clientRequestID == requestID }
-            }
-            let previousIDs = Set(previous.compactMap(\.id))
-            return queue.contains { entry in
-                guard let id = entry.id, !previousIDs.contains(id) else {
-                    return false
-                }
-                return entry.text == message.text &&
-                    entry.attachmentIDs == message.attachmentIDs &&
-                    entry.contexts == message.contexts &&
-                    (entry.planRequested ?? false) == (message.planRequested ?? false)
-            }
+        case let .append(turn):
+            return queue.contains { $0.clientRequestID == turn.clientRequestID }
         case let .delete(id), let .steer(id):
             return !queue.contains { $0.id == id }
         case let .edit(id, text):
@@ -221,8 +204,9 @@ struct JazSession: Codable, Identifiable, Hashable, Sendable {
     /// Cloud sandbox run identifier, when present on projected Cloud threads.
     var runID: String? = nil
     var openingTurnID: String? = nil
-    /// A prompt sent into the running turn that its agent has not taken yet.
-    var pendingSteerMessage: QueuedMessage? = nil
+    var pendingSteers: [QueuedMessage]? = nil
+    var queueActions: [String]? = nil
+    var queueRevision: String? = nil
     /// The goal the thread's agent keeps working towards, as last recorded.
     var goal: ThreadGoal? = nil
 
@@ -252,7 +236,9 @@ struct JazSession: Codable, Identifiable, Hashable, Sendable {
         case visibility
         case runID = "run_id"
         case openingTurnID = "opening_turn_id"
-        case pendingSteerMessage = "pending_steer_message"
+        case pendingSteers = "pending_steers"
+        case queueActions = "queue_actions"
+        case queueRevision = "queue_revision"
         case goal
     }
 
@@ -340,7 +326,9 @@ extension JazSession {
         visibility = try values.decodeIfPresent(String.self, forKey: .visibility)
         runID = try values.decodeIfPresent(String.self, forKey: .runID)
         openingTurnID = try values.decodeIfPresent(String.self, forKey: .openingTurnID)
-        pendingSteerMessage = try values.decodeIfPresent(QueuedMessage.self, forKey: .pendingSteerMessage)
+        pendingSteers = try values.decodeIfPresent([QueuedMessage].self, forKey: .pendingSteers)
+        queueActions = try values.decodeIfPresent([String].self, forKey: .queueActions)
+        queueRevision = try values.decodeIfPresent(String.self, forKey: .queueRevision)
         goal = try values.decodeIfPresent(ThreadGoal.self, forKey: .goal)
     }
 }
@@ -628,6 +616,7 @@ struct RepoAttachment: Codable, Hashable, Sendable {
     var baseBranch: String?
     var branch: String?
     var mountDir: String?
+    var headSHA: String? = nil
     var dirty: Bool? = nil
     var ahead: Int? = nil
     var behind: Int? = nil
@@ -638,6 +627,7 @@ struct RepoAttachment: Codable, Hashable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case repo, branch, dirty, ahead, behind
+        case headSHA = "head_sha"
         case baseBranch = "base_branch"
         case mountDir = "mount_dir"
         case prNumber = "pr_number"

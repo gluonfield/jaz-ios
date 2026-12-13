@@ -4,7 +4,7 @@ import Foundation
 struct SendPayload {
     enum Route: Equatable {
         /// Starts a turn, or joins the one a bot is running.
-        case stream
+        case submit
         /// Waits in the queue of a thread that is running a turn; `now`
         /// delivers it into that turn.
         case queue(now: Bool)
@@ -12,7 +12,6 @@ struct SendPayload {
 
     var attachments: [AttachmentUpload]
     var planRequested: Bool
-    var voice: Bool
     var route: Route
     /// The files as the server holds them, once they have arrived; a send
     /// tried again does not upload them twice.

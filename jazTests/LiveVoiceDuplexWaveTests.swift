@@ -69,7 +69,7 @@ final class LiveVoiceDuplexWaveTests: XCTestCase {
                 return (201, Data(#"{"provider":"openai-api-key","sdp":"v=0\r\nanswer"}"#.utf8))
             case "/v1/sessions/prime-cached/messages":
                 return (200, Data(#"{"session":{"id":"prime-cached","title":"Prime","source_type":"bot","status":"idle"},"messages":[],"events":[],"latest_event_seq":5}"#.utf8))
-            case "/v1/sessions/prime-cached/events":
+            case "/v1/threads/prime-cached/events":
                 try await Task.sleep(for: .seconds(30))
                 return (200, Data())
             default:
@@ -643,7 +643,7 @@ final class LiveVoiceDuplexWaveTests: XCTestCase {
                 return (201, Data(#"{"provider":"openai","sdp":"v=0\r\nanswer"}"#.utf8))
             case "/v1/sessions/barge-test/messages":
                 return (200, Data(#"{"session":{"id":"barge-test","title":"Prime","status":"idle"},"messages":[],"events":[],"latest_event_seq":0}"#.utf8))
-            case "/v1/sessions/barge-test/events":
+            case "/v1/threads/barge-test/events":
                 try await Task.sleep(for: .seconds(30))
                 return (200, Data())
             case "/v1/sessions/barge-test/voice/diagnostics":
@@ -847,7 +847,7 @@ final class LiveVoiceDuplexWaveTests: XCTestCase {
             ]
         ])
         try await waitUntil { agentInputs.count == 1 }
-        XCTAssertEqual(agentInputs[0]["message"] as? String, "Check staging pods")
+        XCTAssertEqual(agentInputs[0]["text"] as? String, "Check staging pods")
         XCTAssertEqual(agentInputs[0]["client_request_id"] as? String, "u1")
         try await waitUntil { peer.sentMessages.contains { $0.contains("Staging pods are all healthy.") } }
         XCTAssertTrue(diagnosticStages.contains("provider_ready"))

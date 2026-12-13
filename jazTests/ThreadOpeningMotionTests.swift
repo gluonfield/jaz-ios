@@ -21,6 +21,8 @@ final class ThreadOpeningMotionTests: XCTestCase {
         transport = URLSession(configuration: configuration)
         StubBackendURLProtocol.handler = { [unowned self] request in
             switch request.url?.path {
+            case "/v1/threads/\(threadID)/queue":
+                return (200, Data(ThreadWireFixture.queue().utf8))
             case "/v1/sessions/\(threadID)/messages":
                 return (200, Data(threadHistory(exchanges: exchanges).utf8))
             default:

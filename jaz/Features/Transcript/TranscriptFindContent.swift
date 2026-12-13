@@ -55,12 +55,6 @@ struct TranscriptFindContent {
         }
     }
 
-    init(live: LiveTurn) {
-        reasoning = live.reasoning
-        body = .markdown(live.assistant)
-        details = Self.tools(ToolRendering.displayGroups(tools: live.tools)) + [live.responseError].compactMap { $0 }
-    }
-
     init(item: TimelineItem, timeline: TimelineBuild, sessionID: String) {
         switch item {
         case let .message(message):

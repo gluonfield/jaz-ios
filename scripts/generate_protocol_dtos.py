@@ -1,20 +1,22 @@
 #!/usr/bin/env python3
-"""Generate Swift transcript DTOs and replay fixtures from the pinned Jaz contract."""
+"""Generate Swift thread DTOs and replay fixtures from the pinned Jaz contract."""
 import argparse
 import json
 from pathlib import Path
 from urllib.request import Request, urlopen
 
-PIN = "3a32cb1e21a70fe742bf882cd62233d7cd2d12d7"
+PIN = "8022a2eb92571f4988f42c8b79f7c9f272c7f4c3"
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = (
     "assistant-phases", "bot-chat", "bot-group", "metadata-rename", "mode-b",
     "multi-chunk-media", "reconnect", "streaming", "voice-tail",
 )
 SWIFT_NAMES = {
-    "artifact": "presentation", "server_head_seq": "serverHead", "metadata_etag": "metadataETag",
+    "attachment_ids": "attachmentIDs", "artifact": "presentation", "server_head_seq": "serverHead", "metadata_etag": "metadataETag",
 }
 APP_TYPES = {
+    "TurnImage": "TurnImage", "MessageContext": "JSONValue", "Turn": "Turn",
+    "QueuedTurn": "QueuedTurn",
     "PresentationEvent": "PresentationEvent", "VoiceMessage": "LiveVoiceMessage",
     "PublicGoal": "ThreadGoal", "RoomMessageEvent": "RoomMessageEvent",
     "Reaction": "MessageReaction", "LoopCreatedEvent": "LoopCreatedEvent",
@@ -57,7 +59,15 @@ def render(schemas):
             suffix = f' = "{value}"' if member != value else ""
             lines.append(f"    case {member}{suffix}")
         lines.extend(["}", ""])
-    for name in ("SessionEvent", "HistoryCursor", "HistoryValidators", *SWARM_TYPES):
+    base, details = schemas["QueuedTurn"]["allOf"]
+    turn = schemas[base["$ref"].split("/")[-1]]
+    schemas["QueuedTurn"] = {
+        "properties": {**turn["properties"], **details["properties"]},
+        "required": turn["required"] + details["required"],
+    }
+    schemas["QueuedPrompt"] = details["properties"]["message"]
+    for name in ("SessionEvent", "HistoryCursor", "HistoryValidators", "TurnImage", "SubmitTurn",
+                 "SteerTurn", "Turn", "TurnSubmission", "QueuedPrompt", "QueuedTurn", "Queue", *SWARM_TYPES):
         schema = schemas[name]
         props = schema["properties"]
         keys = list(props)
@@ -65,8 +75,11 @@ def render(schemas):
             keys = EVENT_ORDER + sorted(props.keys() - set(EVENT_ORDER))
         lines.append(f"nonisolated struct {name}: Codable, Hashable, Sendable {{")
         for key in keys:
-            optional = key not in schema["required"] or (name == "SessionEvent" and key == "seq")
-            kind = swift_type(props[key], schemas)
+            optional = key not in schema.get("required", []) or (name == "SessionEvent" and key == "seq")
+            if name == "QueuedTurn" and key == "message":
+                kind = "QueuedPrompt"
+            else:
+                kind = swift_type(props[key], schemas)
             lines.append(f"    var {swift_name(key)}: {kind}" + ("? = nil" if optional else ""))
         lines.extend(["", "    enum CodingKeys: String, CodingKey {"])
         for key in keys:

@@ -87,15 +87,6 @@ struct ChatView: View {
         streams.liveTurn(for: sessionID)
     }
 
-    /// The messages sent from this device that the thread has not stored
-    /// yet: those sent here, or the first message of a thread started from
-    /// New Chat that the backend has not recorded.
-    private var sendingTurns: [LiveTurn] {
-        let sends = streams.sends(for: sessionID)
-        guard sends.isEmpty, let initial = sessionStore.initialTurn(for: sessionID), initial.isShown else { return sends }
-        return [initial]
-    }
-
     private var timelineTaskKey: ChatTimelineSignature? {
         timelineRequest(for: detail)?.signature
     }
@@ -271,9 +262,8 @@ struct ChatView: View {
         sessionStore.queuedMessages(for: sessionID)
     }
 
-    private var steerDisabled: Bool {
-        if connection.isCloud { return !runPolicy.running }
-        return runPolicy.showsCurrentWork && session?.isACP != true
+    private var queueActions: [String] {
+        session?.queueActions ?? []
     }
 
     private var planAvailable: Bool {
@@ -355,7 +345,7 @@ struct ChatView: View {
 
                 QueuedPromptListView(
                     prompts: connection.supportsQueueControls ? queuedPrompts : [],
-                    steerDisabled: steerDisabled,
+                    allowedActions: queueActions,
                     textOnlySteer: connection.isCloud,
                     onSteer: { id in
                         await applyQueueMutation { await sessionStore.steerQueuedPrompt(sessionID: sessionID, id: id) }
@@ -382,7 +372,7 @@ struct ChatView: View {
                     stopping: cancelling,
                     planAvailable: planAvailable,
                     onSend: { text, plan, attachments, _ in sendComposerMessage(text, plan, attachments) },
-                    onSendNow: connection.supportsQueueControls && !steerDisabled
+                    onSendNow: connection.supportsQueueControls && queueActions.contains("steer")
                         ? { text, plan, attachments, _ in sendComposerMessage(text, plan, attachments, now: true) } : nil,
                     textOnlySteer: connection.isCloud,
                     onVoice: voiceAvailable ? { voiceMode = true } : nil,
@@ -594,8 +584,7 @@ struct ChatView: View {
             query: query,
             groupTurns: groupTurns,
             runPolicy: runPolicy,
-            sentUsers: request.signature.sentUsers,
-            liveTurns: sendingTurns
+            sentUsers: request.signature.sentUsers
         )
         return ThreadFindResults(query: query, matches: matches, selection: findSelection)
     }
@@ -654,8 +643,6 @@ struct ChatView: View {
         find: ThreadFindResults
     ) -> some View {
         let grouped = groupTurns
-        let separateTurns = grouped ? [] : sendingTurns
-        let renderSeparateLiveTurn = !separateTurns.isEmpty
         let timeline = entry.timeline
         let findActive = !find.query.isEmpty
         let historyCount = grouped ? timeline.turns.count : timeline.items.count
@@ -682,7 +669,7 @@ struct ChatView: View {
         let displayedItems = Array(visibleItems) + missingItems
         let insertedIDs = Set(missingTurns.map(\.id) + missingItems.map(\.id))
         let runningTurn = RunningTurn(turns: displayedTurns, policy: runPolicy)
-        let timelineEmpty = displayedItems.isEmpty && displayedTurns.isEmpty && timeline.anchored.isEmpty && !renderSeparateLiveTurn
+        let timelineEmpty = displayedItems.isEmpty && displayedTurns.isEmpty && timeline.anchored.isEmpty
         let livenessUpdatedAtDate = detail.sessionUpdated?.date ?? ISODate.parse(detail.session.updatedAt)
         let livenessLastActivityDate = ChatRunPolicy.lastActivity(sessionID: sessionID, detail: detail, streams: streams)?.date
         let storedError = detail.session.status == "error"
@@ -690,17 +677,13 @@ struct ChatView: View {
                 ?? detail.acpError?.trimmed.nilIfEmpty
                 ?? "Unknown error."
             : nil
-        // Desktop's visible error: the thread's own, else a failed reply's,
-        // which a separately drawn live turn shows itself. A message the
-        // server never took says so beside itself.
-        let sessionError = storedError ?? (renderSeparateLiveTurn ? nil : liveTurn?.responseError?.trimmed.nilIfEmpty)
+        let sessionError = storedError ?? liveTurn?.responseError?.trimmed.nilIfEmpty
         let continueErrorAction = continueFromErrorAction(timeline: timeline)
         let timelineItemActions = TimelineItemActions(
             errorItemID: sessionError == nil ? trailingErrorItemID(in: timeline) : nil,
             errorAction: continueErrorAction
         )
-        let liveTurnTools = renderSeparateLiveTurn ? liveTurn?.tools ?? [] : []
-        let shownToolIDs = Set(liveTurnTools.map(\.id)).union(timeline.turns.last?.toolCallIDs ?? [])
+        let shownToolIDs = timeline.turns.last?.toolCallIDs ?? []
         let arrivedToolIDs: Set<String> = runPolicy.showsCurrentWork && !findActive
             ? toolArrivals.arrived(shown: shownToolIDs, live: streams.liveToolIDs(for: sessionID), sessionID: sessionID)
             : []
@@ -819,24 +802,11 @@ struct ChatView: View {
                             }
                         }
 
-                        if renderSeparateLiveTurn {
-                            ForEach(separateTurns, id: \.sendID) { turn in
-                                let assistantFindID = turn.assistantFindID
-                                LiveTurnView(
-                                    live: turn,
-                                    assistantFindHighlight: find.highlight(for: assistantFindID),
-                                    onOpenFileReference: openFileReference,
-                                    onOpenWebURL: openPreviewURL,
-                                    onArtifactPrompt: sendArtifactPrompt
-                                )
-                                .padding(.top, flatGap)
-                                .id(assistantFindID)
-                            }
-                        } else if grouped {
-                            if let steer = detail.session.pendingSteerMessage {
-                                PendingSteerBubble(prompt: steer)
-                                    .transition(.pendingSteer(reduceMotion: reduceMotion))
-                            }
+                        ForEach(detail.session.pendingSteers ?? [], id: \.id) { steer in
+                            PendingSteerBubble(prompt: steer)
+                                .transition(.pendingSteer(reduceMotion: reduceMotion))
+                        }
+                        if grouped {
                             if runPolicy.running {
                                 SessionLivenessIndicator(
                                     agent: detail.session.runtimeRef?.agent ?? detail.session.runtime,

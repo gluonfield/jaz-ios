@@ -228,7 +228,7 @@ final class LiveVoiceNativeTests: XCTestCase {
                 XCTAssertEqual(body["session_id"], "fast-bot")
                 XCTAssertEqual(body["context"], "")
                 return (201, Data(#"{"provider":"openai","sdp":"v=0\r\nanswer"}"#.utf8))
-            case "/v1/sessions/fast-bot/events":
+            case "/v1/threads/fast-bot/events":
                 if replayAfter == nil {
                     replayAfter = request.url?.query
                     replayStarted.fulfill()
@@ -515,8 +515,9 @@ final class LiveVoiceNativeTests: XCTestCase {
         var context: [String: Any]?
         let fixture = try await connectedVoice(inputResponse: { request in
             let body = try JSONSerialization.jsonObject(with: request.bodyData()) as? [String: Any]
-            XCTAssertEqual(body?["message"] as? String, "Include these typed words.")
+            XCTAssertEqual(body?["text"] as? String, "Include these typed words.")
             context = (body?["contexts"] as? [[String: Any]])?.first
+            XCTAssertEqual(body?["client_request_id"] as? String, context?["request_id"] as? String)
             admitted.fulfill()
             return (200, Data())
         }) { request in

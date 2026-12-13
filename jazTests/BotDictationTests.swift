@@ -21,7 +21,7 @@ final class BotDictationTests: XCTestCase {
     private var botListRequests = 0
     private var appActive = true
     private var hasRecordPermission = true
-    private var sendStatus = 204
+    private var sendStatus = 202
 
     override func setUp() async throws {
         let id = UUID().uuidString.lowercased()
@@ -45,10 +45,10 @@ final class BotDictationTests: XCTestCase {
                 return (200, Self.bots)
             case "/v1/skills":
                 return (200, Data(#"{"skills":[]}"#.utf8))
-            case "/v1/sessions/primary/agent/input":
+            case "/v1/threads/primary/turns":
                 let body = try JSONDecoder().decode([String: String].self, from: request.bodyData())
-                sent.append(body["message"] ?? "")
-                return (sendStatus, Data())
+                sent.append(body["text"] ?? "")
+                return (sendStatus, Data(ThreadWireFixture.admission(queued: true).utf8))
             default:
                 XCTFail("Unexpected request: \(request)")
                 throw URLError(.unsupportedURL)

@@ -655,15 +655,20 @@ private final class NewChatTestServer {
                 return json(#"{"id":"e21120e60a77f43bf28eb28e1f2e75b1","name":"pixel.png","mime_type":"image/png","size":73}"#)
             }
             if path.hasSuffix("/queue") {
+                if case .restoredToQueue = messagesState, let prompt = queuedMessages.last {
+                    let message = String(decoding: try JSONSerialization.data(withJSONObject: prompt), as: UTF8.self)
+                    return json(ThreadWireFixture.queue([ThreadWireFixture.row("queue-1", message: message, thread: id)]))
+                }
+                return json(ThreadWireFixture.queue())
+            }
+            if path.hasSuffix("/turns") {
                 queueTargets.append(id)
-                queuedMessages.append(try requestBody(request)["message"] as? [String: Any] ?? [:])
+                queuedMessages.append(try requestBody(request))
                 if let queueGate { await queueGate.wait() }
                 if queueStatus != 200 {
                     return (queueStatus, Data(#"{"error":"Queue unavailable"}"#.utf8))
                 }
-                // The real backend answers with the session as saved before
-                // its synchronous claim: idle, the prompt still queued.
-                return (200, try JSONEncoder().encode(session(id: id, queued: queuedMessages.last)))
+                return json(ThreadWireFixture.admission(thread: id))
             }
             if path.hasSuffix("/messages") {
                 return (200, try messagesPayload(id: id))

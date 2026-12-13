@@ -273,41 +273,30 @@ private final class LiveQueueServer {
             return (200, cloudThread())
         case ("GET", "/v1/threads/\(Self.threadID)/queue"):
             try await Task.sleep(for: .milliseconds(60))
-            return (200, cloudQueue())
-        case ("POST", "/v1/sessions/\(Self.threadID)/queue"):
-            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: request.bodyData()) as? [String: Any])
-            if body["op"] as? String == "append", let text = (body["message"] as? [String: Any])?["text"] as? String {
-                queue.append(("q\(queue.count + steered.count + 1)", text, nil))
-                updated = Date()
-            }
-            if body["op"] as? String == "steer", let id = body["id"] as? String, let index = queue.firstIndex(where: { $0.id == id }) {
-                let prompt = queue.remove(at: index)
-                steered.append(prompt.text)
-                pendingSteer = prompt.text
-                updated = Date()
-            }
-            return (200, localSession())
+            return (200, queueSnapshot())
         case ("POST", "/v1/threads/\(Self.threadID)/turns"):
             let body = try XCTUnwrap(JSONSerialization.jsonObject(with: request.bodyData()) as? [String: Any])
             let id = "q\(queue.count + steered.count + 1)"
             let requestID = body["client_request_id"] as? String
             queue.append((id, try XCTUnwrap(body["text"] as? String), requestID))
             updated = Date()
-            return (202, #"{"turn":{"id":"\#(id)","thread_id":"\#(Self.threadID)","turn_epoch":0,"status":"queued"},"queued":true,"replayed":false}"#)
+            return (202, ThreadWireFixture.admission(id, thread: Self.threadID, request: try XCTUnwrap(requestID), queued: true))
         case ("POST", "/v1/threads/\(Self.threadID)/queue"):
             let body = try XCTUnwrap(JSONSerialization.jsonObject(with: request.bodyData()) as? [String: Any])
             if body["op"] as? String == "steer", let id = body["id"] as? String, let index = queue.firstIndex(where: { $0.id == id }) {
-                steered.append(queue[index].text)
+                let prompt = queue.remove(at: index)
+                steered.append(prompt.text)
+                pendingSteer = prompt.text
                 // The running workflow takes the prompt a moment after 202.
                 Task { @MainActor in
                     try? await Task.sleep(for: .milliseconds(700))
-                    self.queue.removeAll { $0.id == id }
+                    self.pendingSteer = nil
                     self.updated = Date()
                     LiveQueueURLProtocol.send(self.queueUpdatedEvent())
                 }
-                return (202, "")
+                return (202, queueSnapshot())
             }
-            return (200, cloudQueue())
+            return (200, queueSnapshot())
         default:
             return (200, "{}")
         }
@@ -330,12 +319,16 @@ private final class LiveQueueServer {
         #"{"id":"\#(Self.threadID)","title":"Press line","status":"running","latest_event_seq":1,"created_at":"2026-11-30T01:00:00Z","updated_at":"\#(stamp)"}"#
     }
 
-    private func cloudQueue() -> String {
+    private func queueSnapshot() -> String {
         let items = queue.map { item in
-            let request = item.requestID.map { #","client_request_id":"\#($0)""# } ?? ""
-            return #"{"id":"\#(item.id)","message":{"text":"\#(item.text)"}\#(request)}"#
+            ThreadWireFixture.row(
+                item.id, message: #"{"text":"\#(item.text)"}"#, request: item.requestID, thread: Self.threadID
+            )
         }
-        return #"{"queue":[\#(items.joined(separator: ","))]}"#
+        let pending = pendingSteer.map {
+            ThreadWireFixture.row("steer", message: #"{"text":"\#($0)"}"#, thread: Self.threadID, pending: true)
+        }
+        return ThreadWireFixture.queue(items, pending: pending.map { [$0] } ?? [])
     }
 
     private func history() -> String {

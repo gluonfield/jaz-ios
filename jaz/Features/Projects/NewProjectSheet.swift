@@ -206,7 +206,6 @@ struct NewProjectSheet: View {
                     ? Array(selectedMemberIDs).sorted()
                     : nil,
                 defaultEnvironmentID: connection.isCloud ? defaultEnvironmentID.nilIfEmpty : nil,
-                repos: connection.isCloud && !defaultGitRepos.isEmpty ? defaultGitRepos : nil,
                 defaultGitRepos: connection.isCloud && !defaultGitRepos.isEmpty ? defaultGitRepos : nil
             ))
             toastStore.show("Created \(created.name)")

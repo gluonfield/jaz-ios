@@ -1,12 +1,5 @@
 import Foundation
 
-struct LiveTool: Identifiable, Hashable, Sendable {
-    var id: String
-    var name: String
-    var arguments: String?
-    var result: String?
-}
-
 struct LiveTurn: Hashable, Sendable {
     /// Where the person's message stands with the server.
     enum Delivery: Hashable, Sendable {
@@ -22,9 +15,6 @@ struct LiveTurn: Hashable, Sendable {
     enum TranscriptMatch: Hashable, Sendable {
         case text
         case textAndAttachments
-        /// Files sent without text, which Jaz Cloud stores as a note naming
-        /// them.
-        case attachmentNote
     }
 
     var sessionID: String
@@ -35,10 +25,6 @@ struct LiveTurn: Hashable, Sendable {
     var persistedThroughSequence: Int = 0
     var attachments: [LiveAttachment] = []
     var transcriptMatch: TranscriptMatch = .text
-    var assistant: String = ""
-    private(set) var assistantMarkdown = MarkdownStreamingBuffer()
-    var reasoning: String = ""
-    var tools: [LiveTool] = []
     private(set) var delivery = Delivery.sending
     /// The send's request is over, however it ended: its reply finished, its
     /// stream dropped, or it was stopped.
@@ -100,20 +86,7 @@ struct LiveTurn: Hashable, Sendable {
         case .textAndAttachments:
             return message.content.trimmed == user.trimmed &&
                 message.blocks.filter { $0.type == "attachment" }.compactMap(\.id) == attachments.map(\.id)
-        case .attachmentNote:
-            return CloudAttachmentNote.isNote(message.content)
         }
-    }
-
-    mutating func appendAssistant(_ delta: String) {
-        guard !delta.isEmpty else { return }
-        assistant += delta
-        assistantMarkdown.append(delta)
-    }
-
-    mutating func appendReasoning(_ delta: String) {
-        guard !delta.isEmpty else { return }
-        reasoning += delta
     }
 }
 

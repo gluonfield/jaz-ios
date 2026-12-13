@@ -42,8 +42,8 @@ final class MessageInteractionTests: XCTestCase {
 
     private func verifyReply(cloud: Bool, bot: Bool) async throws {
         let threadPath = cloud ? "/v1/threads/thread" : "/v1/sessions/thread"
-        let sendPath = threadPath + (cloud ? "/turns" : "/messages:stream")
-        let parentID = bot && !cloud ? "ethread:3" : "m3"
+        let sendPath = "/v1/threads/thread/turns"
+        let parentID = bot ? "ethread:3" : "m3"
         let parentText = "The motor arrived on Tuesday."
         let quote = MessageReply(id: parentID, role: .assistant, text: parentText)
         var accepted = false
@@ -54,24 +54,22 @@ final class MessageInteractionTests: XCTestCase {
                 let room = #"{"seq":3,"session_id":"thread","type":"room_message","at":"\#(self.at)","room_message":{"speaker":"bot","name":"Bot","text":"\#(parentText)"}}"#
                 let user = #"{"seq":4,"role":"user","content":"Was it tested?","created_at":"2026-11-29T06:00:05Z","blocks":[{"type":"reply","id":"\#(parentID)","role":"assistant","text":"\#(parentText)"},{"type":"text","text":"Was it tested?"}]}"#
                 let messages = (bot && !cloud ? [] : [parent]) + (accepted ? [user] : [])
-                return self.json(self.history(bot: bot, messages: messages, events: bot && !cloud ? [room] : []))
+                return self.json(self.history(bot: bot, messages: messages, events: bot ? [room] : []))
             case ("POST", sendPath):
                 let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: request.bodyData()) as? [String: Any])
-                XCTAssertEqual(payload[cloud ? "text" : "message"] as? String, "Was it tested?")
+                XCTAssertEqual(payload["text"] as? String, "Was it tested?")
                 XCTAssertEqual(payload["contexts"] as? [[String: String]], [
                     ["type": "reply", "id": parentID, "role": "assistant", "text": parentText]
                 ])
                 accepted = true
-                if cloud {
-                    return self.json(#"{"turn":{"id":"turn","thread_id":"thread","turn_epoch":1,"status":"completed"},"replayed":true}"#)
-                }
-                return self.sse(#"{"type":"accepted"}"#)
+                let id = try XCTUnwrap(payload["client_request_id"] as? String)
+                return self.json(ThreadWireFixture.admission(request: id))
             case ("GET", "/v1/sessions"):
                 return self.json(#"{"sessions":[]}"#)
             case ("GET", "/v1/threads"):
                 return self.json(#"{"threads":[]}"#)
             case ("GET", "/v1/threads/thread/queue"):
-                return self.json(#"{"queue":[]}"#)
+                return self.json(ThreadWireFixture.queue())
             default:
                 throw URLError(.unsupportedURL)
             }
@@ -101,7 +99,7 @@ final class MessageInteractionTests: XCTestCase {
             let log = BotChatBuilder.build(messages: detail.messages, events: detail.events)
             XCTAssertEqual(log.entries.last?.reply, quote)
             XCTAssertEqual(log.entries.first?.address.replyAnchor, parentID)
-            XCTAssertEqual(log.entries.first?.address.reactionID, cloud ? "3" : "ethread:3")
+            XCTAssertEqual(log.entries.first?.address.reactionID, "ethread:3")
         }
     }
 
@@ -145,13 +143,13 @@ final class MessageInteractionTests: XCTestCase {
                 return self.json(#"{"message_id":"\#(messageID)","reactions":[\#(reactions)]}"#)
             case ("GET", threadPath + "/messages"):
                 let snapshot = emitted ? selectedReaction : storedReaction
-                let message = #"{"seq":3,"role":"assistant","content":"Check the link","created_at":"\#(self.at)","reactions":[\#(snapshot)]}"#
+                let message = #"{"seq":3,"role":"user","content":"Check the link","created_at":"\#(self.at)","reactions":[\#(snapshot)]}"#
                 // The source event can be absent from a compacted page. The server's
                 // message_id remains authoritative even when the row uses another seq.
                 let roomReactions = projected && !emitted ? "" : #","message_id":"\#(messageID)","reactions":[\#(snapshot)]"#
                 let room = #"{"seq":3,\#(projection)"session_id":"thread","type":"room_message","at":"\#(self.at)","room_message":{"speaker":"bot","name":"Bot","text":"Check the link"}\#(roomReactions)}"#
                 return self.json(self.history(bot: true, messages: isRoom ? [] : [message], events: isRoom ? [room] : []))
-            case ("GET", threadPath + "/events"):
+            case ("GET", "/v1/threads/thread/events"):
                 if emitted { return (200, "text/event-stream", ": connected\n\n") }
                 emitted = true
                 let sequence = cloud ? #""seq":21,"# : ""
@@ -162,7 +160,7 @@ final class MessageInteractionTests: XCTestCase {
             case ("GET", "/v1/sessions"):
                 return self.json(#"{"sessions":[]}"#)
             case ("GET", "/v1/threads/thread/queue"):
-                return self.json(#"{"queue":[]}"#)
+                return self.json(ThreadWireFixture.queue())
             default:
                 throw URLError(.unsupportedURL)
             }
@@ -604,6 +602,8 @@ final class MessageInteractionTests: XCTestCase {
             switch (request.httpMethod, request.url?.path) {
             case ("GET", "/v1/bots"):
                 return self.json(String(decoding: botsResponse, as: UTF8.self))
+            case ("GET", "/v1/threads/thread/queue"):
+                return self.json(ThreadWireFixture.queue())
             case ("GET", "/v1/sessions/thread/messages"):
                 return self.json(self.history(
                     bot: surface != .thread,

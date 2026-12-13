@@ -1,6 +1,6 @@
 import Foundation
 
-/// A GitHub repository configured on a Project (`repos` / `default_git_repos`).
+/// A GitHub repository configured on a Project (`default_git_repos`).
 nonisolated struct ProjectGitRepo: Codable, Hashable, Identifiable, Sendable {
     var repo: String
     var baseBranch: String?

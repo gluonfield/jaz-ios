@@ -20,21 +20,6 @@ extension ToolRendering {
         return displayGroups(calls)
     }
 
-    static func displayGroups(tools: [LiveTool]) -> [DisplayGroup<ACPToolCall>] {
-        let calls = tools
-            .filter { !isHiddenToolName($0.name) }
-            .map { tool in
-                nativeToolCall(
-                    id: tool.id,
-                    name: tool.name,
-                    arguments: tool.arguments,
-                    result: tool.result,
-                    pending: tool.result == nil
-                )
-            }
-        return displayGroups(calls)
-    }
-
     /// A call that delivered an app shows as its card; one that failed to
     /// stays in its run as an ordinary tool row.
     private static func displayGroups(_ calls: [ACPToolCall]) -> [DisplayGroup<ACPToolCall>] {

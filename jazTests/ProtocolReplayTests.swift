@@ -61,6 +61,27 @@ final class ProtocolReplayTests: XCTestCase {
         }
     }
 
+    func testUnlabelledShortAnswersStayVisibleBeforeTools() throws {
+        let trace = try loadTrace("assistant-phases")
+        var answer = try XCTUnwrap(trace.live.first { $0.acp?.assistantPhase == .commentary })
+        answer.acp?.assistantPhase = nil
+        let tool = try XCTUnwrap(trace.live.first { $0.type == "acp_tool" })
+        for text in ["Three invoices are overdue", "已完成。"] {
+            answer.content = text
+            let timeline = TimelineBuilder.build(messages: [], events: [answer, tool], sessionID: "assistant-phases")
+            let turn = try XCTUnwrap(timeline.turns.first)
+            let active = TranscriptTurnSections.activeSections(for: turn)
+            let completed = TranscriptTurnSections.inactiveSections(for: turn, timeline: timeline)
+            guard case let .item(.event(live, _)) = active.first,
+                  case .work = completed.first,
+                  case let .item(.event(result, _)) = completed.last else {
+                return XCTFail("Expected the unlabelled answer to stay visible when the tool folds")
+            }
+            XCTAssertEqual(live.content, text)
+            XCTAssertEqual(result.content, text)
+        }
+    }
+
     func testPinnedSwarmOverviewDecodesPlanRosterAndScreenshots() throws {
         let bundle = Bundle(for: Self.self)
         let url = try XCTUnwrap(

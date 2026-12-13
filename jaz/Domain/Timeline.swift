@@ -399,7 +399,7 @@ nonisolated enum TimelineBuilder {
             case .partialAnswer, .finalAnswer: return false
             default: break
             }
-            if event.type == "acp_thought" || event.type == "acp_message" { return true }
+            if event.type == "acp_thought" { return true }
             if event.type == "permission_request" {
                 return !timeline.pendingPermissionIDs.contains(event.permission?.id ?? "")
             }
@@ -407,112 +407,25 @@ nonisolated enum TimelineBuilder {
                 guard let acp = event.acp else { return false }
                 return timeline.latestPlanEvent[acp.id] != index
             }
-            if event.type == "acp" { return true }
-            return false
+            return event.type == "acp" && (event.content ?? "").isEmpty
         }
     }
 
-    // MARK: - "Worked for Xs" turn classification
-    //
-    // Ported from the Electron frontend (session/timeline.ts). Split a completed
-    // turn into the work that folds under one "Worked for Xs" disclosure and the
-    // result items shown inline, preserving order. With no final-answer marker in
-    // stored ACP text, terminal, artifact-linked, source-linked, structured, and
-    // substantial text stays visible; short unstructured non-terminal text folds
-    // as process narration. Classifying at turn scope — not per item — is what
-    // stops a shown message from splitting work into a staircase of disclosures.
     static func classifyTurnItems(
         _ flow: [TimelineItem],
         timeline: TimelineBuild
     ) -> (work: [TimelineItem], result: [TimelineItem]) {
-        // Pass 1: gather the turn-scope facts each text block needs. A text block
-        // brackets an artifact when one sits between it and the adjacent text block.
-        var artifactBracketed = Set<Int>()
-        var sourceLinkedText = Set<Int>()
-        var textIndices: [Int] = []
-        var lastTextIndex = -1
-        var prevTextIndex = -1
-        var artifactSincePrevText = false
-        var hasAnchor = false
-        var hasWork = false
-        // A turn's last map is the one its answer stands on. `show_map` asks
-        // the agent to call it again when a place was located wrongly, so an
-        // earlier map is a pin it went on to correct, and folds with the work
-        // as a superseded plan does.
         let answerMap = flow.lastIndex(where: isMap)
-        func isWork(_ index: Int) -> Bool {
-            isCollapsibleWork(flow[index], timeline: timeline) || (index != answerMap && isMap(flow[index]))
-        }
+        var work: [TimelineItem] = []
+        var result: [TimelineItem] = []
         for (index, item) in flow.enumerated() {
-            if let text = itemTextContent(item) {
-                textIndices.append(index)
-                if isSourceNote(text) {
-                    sourceLinkedText.insert(index)
-                    if prevTextIndex >= 0 { sourceLinkedText.insert(prevTextIndex) }
-                }
-                if artifactSincePrevText {
-                    artifactBracketed.insert(index)
-                    if prevTextIndex >= 0 { artifactBracketed.insert(prevTextIndex) }
-                }
-                prevTextIndex = index
-                lastTextIndex = index
-                artifactSincePrevText = false
-            } else if isWork(index) {
-                hasWork = true
-            } else if isOutcomeAnchor(item) {
-                hasAnchor = true
-                artifactSincePrevText = true
-            }
-        }
-        if lastTextIndex >= 0,
-           let lastText = itemTextContent(flow[lastTextIndex]),
-           isLikelyProgressNarration(lastText),
-           textIndices.count >= 2 {
-            sourceLinkedText.insert(textIndices[textIndices.count - 2])
-        }
-
-        func showsText(_ index: Int) -> Bool {
-            (!hasWork && !hasAnchor) ||           // a tool-less turn is pure answer
-                index == lastTextIndex ||         // terminal answer
-                artifactBracketed.contains(index) || // prose introducing/following an artifact
-                sourceLinkedText.contains(index) || // sources/trailing progress belong with the answer
-                hasAnswerWeight(itemTextContent(flow[index]) ?? "")
-        }
-
-        // Pass 2: partition in place. Artifacts other than a superseded map are
-        // not work, so they fall through to results alongside pending
-        // questions/task surfaces.
-        var workItems: [TimelineItem] = []
-        var resultItems: [TimelineItem] = []
-        for (index, item) in flow.enumerated() {
-            if itemTextContent(item) != nil {
-                if showsText(index) { resultItems.append(item) } else { workItems.append(item) }
-            } else if isWork(index) {
-                workItems.append(item)
+            if isCollapsibleWork(item, timeline: timeline) || (index != answerMap && isMap(item)) {
+                work.append(item)
             } else {
-                resultItems.append(item)
+                result.append(item)
             }
         }
-        return (workItems, resultItems)
-    }
-
-    // An assistant text block: a non-artifact event carrying answer text. Messages
-    // and tool runs are not text blocks; artifacts render their own surface.
-    private static func itemTextContent(_ item: TimelineItem) -> String? {
-        guard case let .event(event, _) = item, event.type != "artifact" else { return nil }
-        guard event.acp?.assistantPhase == nil else { return nil }
-        let trimmed = event.content?.trimmed ?? ""
-        return trimmed.isEmpty ? nil : trimmed
-    }
-
-    // An item that reads as produced output rather than process: an artifact
-    // or a published app.
-    private static func isOutcomeAnchor(_ item: TimelineItem) -> Bool {
-        switch item {
-        case .app: true
-        case let .event(event, _): event.type == "artifact"
-        case .message, .tools, .compaction: false
-        }
+        return (work, result)
     }
 
     private static func isMap(_ item: TimelineItem) -> Bool {
@@ -520,37 +433,6 @@ nonisolated enum TimelineBuilder {
             return false
         }
         return true
-    }
-
-    // Substance markers that separate an answer from a one-line preamble: a
-    // heading, list, table row, display math, or more than one paragraph.
-    private static func hasAnswerStructure(_ text: String) -> Bool {
-        let patterns = [
-            "(^|\\n)\\s{0,3}#{1,6}\\s",        // heading
-            "(^|\\n)\\s*([-*+]|\\d+\\.)\\s",   // bullet or numbered list
-            "(^|\\n)\\s*\\|.*\\|",             // table row
-            "\\\\\\[|\\$\\$"                    // display math: \[ or $$
-        ]
-        for pattern in patterns where text.range(of: pattern, options: .regularExpression) != nil {
-            return true
-        }
-        return text.contains("\n\n") // multiple paragraphs
-    }
-
-    private static let progressNarrationPattern =
-        "\\b(?:let me|i(?:'|’)ll|i will|i(?:'|’)m going to|i am going to|i(?:'|’)m (?:checking|running|opening|editing|installing|starting|staging|committing|doing|using|narrowing|tightening|changing))\\b"
-
-    private static func hasAnswerWeight(_ text: String) -> Bool {
-        text.count >= 400 || hasAnswerStructure(text)
-    }
-
-    private static func isLikelyProgressNarration(_ text: String) -> Bool {
-        if hasAnswerWeight(text) { return false }
-        return text.range(of: progressNarrationPattern, options: [.regularExpression, .caseInsensitive]) != nil
-    }
-
-    private static func isSourceNote(_ text: String) -> Bool {
-        text.range(of: "^sources?:\\s", options: [.regularExpression, .caseInsensitive]) != nil
     }
 
     private static func merge(messages: [ChatMessage], events: [(SessionEvent, Int)]) -> [TimelineItem] {

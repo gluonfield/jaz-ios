@@ -1,15 +1,12 @@
 import Foundation
 import os
 
-/// Cloud-specific workspace APIs layered cleanly beside `SessionRepository` so Spaces
-/// and direct Cloud turn steering remain decoupled from local mode.
 protocol CloudWorkspaceRepository: AppLibraryRepository {
     func listSpaces() async throws -> [CloudSpace]
     func createSpace(name: String, visibility: String) async throws -> CloudSpace
     func listEnvironments(spaceID: String?) async throws -> [CloudEnvironment]
     func listMachines() async throws -> [CloudMachine]
     func listGitHubRepos(query: String?, includePersonal: Bool) async throws -> CloudGitHubReposResult
-    func steerThread(id: String, text: String, mode: CloudSteerMode) async throws
     func rotateLoopWebhookSecret(id: String) async throws -> CloudLoopWebhookSecret
     func updateResourceTicket(_ ticket: AuthResourceTicket?)
 }
@@ -25,9 +22,7 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         var resourceTicket: AuthResourceTicket?
         var modelCatalog = CloudModelCatalogIndex()
         var serverHeadByThread: [String: Int] = [:]
-        var statusByThread: [String: String] = [:]
         var runIDByThread: [String: String] = [:]
-        var steers = CloudQueueSteers()
         var attachmentRelpathByID: [String: String] = [:]
         var runIDTasks: [String: InFlightTask<String>] = [:]
         var ticketRefresh: InFlightTask<String?>?
@@ -37,6 +32,7 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
     var swarmAPI: SwarmAPI? { SwarmAPI(client: client) }
 
     var baseURL: String { client.baseURL }
+    var supportsQueueMutations: Bool { capabilities?.queueMutations == true }
 
     private let state: OSAllocatedUnfairLock<MutableState>
 
@@ -75,7 +71,7 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
 
     func agentSettings() async throws -> AgentSettings {
         let response: CloudModelsResponse = try await client.get("/v1/models")
-        let mapped = CloudEventMapper.agentSettings(from: response.models ?? [])
+        let mapped = CloudModelMapping.agentSettings(from: response.models ?? [])
         state.withLock { $0.modelCatalog = mapped.index }
         return mapped.settings
     }
@@ -94,7 +90,7 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         recordThreadStates(threads)
         return threads
             .filter { !$0.effectiveArchived && !$0.isSourced }
-            .map(CloudEventMapper.session(from:))
+            .map(CloudModelMapping.session(from:))
     }
 
     func listArchivedSessions() async throws -> [JazSession] {
@@ -103,7 +99,7 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         recordThreadStates(threads)
         return threads
             .filter { $0.effectiveArchived && !$0.isSourced }
-            .map(CloudEventMapper.session(from:))
+            .map(CloudModelMapping.session(from:))
     }
 
     func listFeed() async throws -> [FeedItem] {
@@ -132,7 +128,7 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
                 return (response.results ?? []).map { result in
                     var normalized = result
                     if let status = result.threadStatus {
-                        normalized.threadStatus = CloudEventMapper.normalizeThreadStatus(status)
+                        normalized.threadStatus = CloudModelMapping.normalizeThreadStatus(status)
                     }
                     return normalized
                 }
@@ -152,7 +148,7 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         }
         let limited = limit > 0 ? Array(threads.prefix(limit)) : threads
         return limited.map { thread in
-            let inferredAgent = CloudEventMapper.inferAgent(
+            let inferredAgent = CloudModelMapping.inferAgent(
                 runtimeAgent: thread.runtimeRef?.agent,
                 modelProfileID: thread.modelProfileID,
                 provider: nil,
@@ -162,7 +158,7 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
                 threadID: thread.id,
                 threadSlug: thread.id,
                 threadTitle: thread.title.isEmpty ? nil : thread.title,
-                threadStatus: CloudEventMapper.normalizeThreadStatus(thread.status),
+                threadStatus: CloudModelMapping.normalizeThreadStatus(thread.status),
                 threadRuntime: "acp",
                 threadAgent: inferredAgent,
                 spaceID: thread.spaceID,
@@ -219,21 +215,22 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
                 throw APIError.invalidResponse
             }
             self.recordThreadState(created)
-            return CloudEventMapper.session(from: created)
+            return CloudModelMapping.session(from: created)
         }
     }
 
     func session(id: String) async throws -> JazSession {
+        guard supportsQueueMutations else { return try await sessionRecord(id: id) }
         async let queue = loadQueue(id: id)
         var session = try await sessionRecord(id: id)
-        show(try await queue, in: &session)
+        session.apply(try await queue)
         return session
     }
 
     private func sessionRecord(id: String) async throws -> JazSession {
         let detail: CloudThreadDetailResponse = try await client.get(Self.threadPath(id))
         recordThreadState(detail.thread)
-        return CloudEventMapper.session(from: detail.thread)
+        return CloudModelMapping.session(from: detail.thread)
     }
 
     func sessionMessages(id: String) async throws -> SessionMessagesPayload {
@@ -298,154 +295,10 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
             Self.pathComponentPath(["v1", "threads", id, "cancel"]),
             body: Optional<EmptyBody>.none
         )
-        setStatus("interrupted", for: id)
-    }
-
-    func loadQueue(id: String) async throws -> [QueuedMessage]? {
-        guard capabilities?.queueMutations == true else { return nil }
-        let response: CloudThreadQueue = try await client.get(Self.threadPath(id, "queue"))
-        return response.prompts
-    }
-
-    /// Gives `session` the queue as Local shows it, with any steer still
-    /// waiting for the running turn.
-    func show(_ queue: [QueuedMessage]?, in session: inout JazSession) {
-        guard let queue else {
-            session.queuedMessages = nil
-            return
-        }
-        let shown = shownQueue(queue, threadID: session.id)
-        session.queuedMessages = shown.queue
-        session.pendingSteerMessage = session.pendingSteerMessage ?? shown.steer
-    }
-
-    private func shownQueue(_ queue: [QueuedMessage], threadID: String) -> (queue: [QueuedMessage], steer: QueuedMessage?) {
-        state.withLock { state in
-            state.steers.present(queue, in: threadID, running: state.statusByThread[threadID] == "running")
-        }
-    }
-
-    func mutateQueue(sessionID: String, mutation: QueueMutationRequest) async throws -> QueueMutationReceipt {
-        if case let .append(message) = mutation {
-            let request = turnRequest(
-                text: message.text, attachmentIDs: message.attachmentIDs,
-                sessionID: sessionID, requestID: message.clientRequestID ?? UUID().uuidString,
-                contexts: message.contexts?.compactMap(MessageReply.init(context:))
-            )
-            let admission: CloudCreateTurnResponse = try await client.post(Self.threadPath(sessionID, "turns"), body: request)
-            var waiting = message
-            waiting.id = admission.turn.id
-            waiting.clientRequestID = request.clientRequestID
-            return .accepted(waiting: (admission.queued ?? (admission.turn.status == "queued")) ? waiting : nil)
-        }
-
-        guard capabilities?.queueMutations == true else {
-            throw APIError.unsupported("Queue controls are unavailable on this server.")
-        }
-        let path = Self.threadPath(sessionID, "queue")
-        if case let .steer(id) = mutation {
-            try await client.send(path, method: "POST", body: mutation)
-            // The running turn takes the queued turn after HTTP 202 and emits queue_updated.
-            state.withLock { $0.steers.accept(id, in: sessionID) }
-            return .session(try await session(id: sessionID))
-        }
-        let request = state.withLock { $0.steers.request(for: mutation, in: sessionID) }
-        let response: CloudThreadQueue = try await client.post(path, body: request)
-        return .queue(shownQueue(response.prompts, threadID: sessionID).queue)
-    }
-
-    func steerThread(id: String, text: String, mode: CloudSteerMode) async throws {
-        let _: CloudSteerResponse = try await client.post(
-            Self.pathComponentPath(["v1", "threads", id, "steer"]),
-            body: CloudSteerRequest(text: text, mode: mode, clientRequestID: UUID().uuidString)
-        )
-        setStatus("running", for: id)
     }
 
     func setMessageReaction(threadID: String, messageID: String, emoji: String, action: MessageReactionAction) async throws -> MessageReactionsUpdate {
         try await client.setMessageReaction(threadID: threadID, messageID: messageID, emoji: emoji, action: action)
-    }
-
-    func sendBackgroundMessage(sessionID: String, text: String) async throws {
-        if capabilities?.queueMutations == true {
-            let request = CloudCreateTurnRequest(text: text, clientRequestID: UUID().uuidString)
-            let _: CloudCreateTurnResponse = try await client.post(Self.threadPath(sessionID, "turns"), body: request)
-        } else {
-            try await steerThread(id: sessionID, text: text, mode: .queue)
-        }
-    }
-
-    func streamMessage(sessionID: String, request: SendMessageRequest) -> AsyncThrowingStream<AgentStreamEvent, Error> {
-        let (startAfterSeq, currentlyRunning) = state.withLock { state in
-            (state.serverHeadByThread[sessionID] ?? 0, state.statusByThread[sessionID] == "running")
-        }
-        let requestID = request.clientRequestID ?? UUID().uuidString
-        let turn = turnRequest(
-            text: request.message, attachmentIDs: request.attachmentIDs,
-            sessionID: sessionID, requestID: requestID, contexts: request.contexts
-        )
-        let messageText = turn.text
-        let client = self.client
-        return AsyncThrowingStream { continuation in
-            let task = Task { [weak self] in
-                do {
-                    var reply: CloudReplyWindow
-                    if currentlyRunning && turn.uploads == nil && turn.contexts == nil && self?.capabilities?.queueMutations != true {
-                        let response: CloudSteerResponse = try await client.post(
-                            Self.pathComponentPath(["v1", "threads", sessionID, "steer"]),
-                            body: CloudSteerRequest(text: messageText, mode: .steer, clientRequestID: requestID)
-                        )
-                        reply = CloudReplyWindow(turn: response.turn, replayed: response.replayed == true, text: messageText)
-                    } else {
-                        let response: CloudCreateTurnResponse = try await client.post(
-                            Self.pathComponentPath(["v1", "threads", sessionID, "turns"]),
-                            body: turn
-                        )
-                        reply = CloudReplyWindow(turn: response.turn, replayed: response.replayed == true, text: messageText)
-                    }
-                    self?.setStatus("running", for: sessionID)
-                    continuation.yield(AgentStreamEvent(type: "accepted"))
-                    guard !reply.isOver else {
-                        continuation.finish()
-                        return
-                    }
-
-                    let eventsPath = Self.queryPath(
-                        Self.pathComponentPath(["v1", "threads", sessionID, "events"]),
-                        queryItems: [URLQueryItem(name: "after_seq", value: String(startAfterSeq))]
-                    )
-                    var tracker = CloudToolTracker()
-                    for try await cloudEvent in client.streamGet(eventsPath, as: CloudSessionEvent.self) {
-                        if Task.isCancelled { break }
-                        self?.recordHead(cloudEvent.seq, for: sessionID)
-                        guard reply.includes(cloudEvent) else { continue }
-                        switch CloudEventMapper.projectAgentStreamEvent(cloudEvent, tracker: &tracker) {
-                        case let .emit(mapped):
-                            continuation.yield(mapped)
-                        case .finish:
-                            self?.setStatus(cloudEvent.type == "turn_interrupted" ? "interrupted" : "idle", for: sessionID)
-                            continuation.finish()
-                            return
-                        case let .emitAndFinish(mapped):
-                            self?.setStatus("error", for: sessionID)
-                            continuation.yield(mapped)
-                            continuation.finish()
-                            return
-                        case .ignore:
-                            continue
-                        }
-                    }
-                    continuation.finish()
-                } catch {
-                    if Task.isCancelled {
-                        continuation.finish()
-                    } else {
-                        continuation.finish(throwing: error)
-                    }
-                }
-            }
-            continuation.onTermination = { _ in task.cancel() }
-        }
     }
 
     func streamEvents(sessionID: String, afterSeq: Int?) -> AsyncThrowingStream<SessionEvent, Error> {
@@ -466,11 +319,6 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
                         if Task.isCancelled { break }
                         if let seq = rawEvent.seq {
                             self?.recordHead(seq, for: sessionID)
-                        }
-                        if rawEvent.type == "session" {
-                            self?.setStatus("running", for: sessionID)
-                        } else if let state = rawEvent.acp?.state.trimmed, !state.isEmpty {
-                            self?.setStatus(CloudEventMapper.normalizeThreadStatus(state), for: sessionID)
                         }
                         continuation.yield(rawEvent)
                     }
@@ -501,7 +349,7 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
             body: ThreadSpacePatchRequest(spaceID: spaceID?.trimmed ?? "")
         )
         recordThreadState(updated)
-        return CloudEventMapper.session(from: updated)
+        return CloudModelMapping.session(from: updated)
     }
 
     func listSpaces() async throws -> [CloudSpace] {
@@ -682,7 +530,10 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         guard !text.isEmpty, request.requestID == nil, request.optionID == nil, request.answers == nil else {
             throw APIError.unsupported("This server only accepts text replies to an active turn.")
         }
-        try await steerThread(id: sessionID, text: text, mode: .steer)
+        let body = SteerTurn(
+            clientRequestID: UUID().uuidString, mode: "steer", planRequested: request.planRequested, text: text
+        )
+        try await client.send(Self.threadPath(sessionID, "steer"), method: "POST", body: body)
     }
 
     func terminalWebSocket(sessionID: String, cols: Int, rows: Int) async throws -> URLSessionWebSocketTask {
@@ -742,47 +593,13 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         return state.withLock { $0.attachmentRelpathByID[key] }
     }
 
-    private func effectivePromptText(_ rawText: String, attachmentIDs: [String]?, sessionID: String) -> String {
-        let trimmed = rawText.trimmed
-        if !trimmed.isEmpty {
-            return trimmed
-        }
-        guard let ids = attachmentIDs, !ids.isEmpty else {
-            return ""
-        }
-        let paths = state.withLock { state in
-            ids.compactMap { state.attachmentRelpathByID[Self.attachmentKey(sessionID: sessionID, attachmentID: $0)] }
-        }
-        return CloudAttachmentNote.text(fileCount: ids.count, paths: paths)
-    }
-
     private static func attachmentKey(sessionID: String, attachmentID: String) -> String {
         "\(sessionID)|\(attachmentID)"
-    }
-
-    private func turnRequest(
-        text: String, attachmentIDs: [String]?, sessionID: String, requestID: String, contexts: [MessageReply]?
-    ) -> CloudCreateTurnRequest {
-        let uploads = (attachmentIDs ?? []).map(\.trimmed).filter { !$0.isEmpty }.map { id in
-            let path = attachmentRelpath(for: sessionID, attachmentID: id)
-            return CloudTurnUploadInput(id: id, path: path, name: path?.split(separator: "/").last.map(String.init))
-        }
-        return CloudCreateTurnRequest(
-            text: effectivePromptText(text, attachmentIDs: attachmentIDs, sessionID: sessionID),
-            clientRequestID: requestID,
-            uploads: uploads.isEmpty ? nil : uploads,
-            contexts: contexts
-        )
-    }
-
-    static func threadPath(_ id: String, _ suffix: String...) -> String {
-        pathComponentPath(["v1", "threads", id] + suffix)
     }
 
     func recordPayloadState(_ payload: SessionMessagesPayload, threadID: String) {
         let resolvedRunID = payload.session.runID?.trimmed.nilIfEmpty
         state.withLock { state in
-            state.statusByThread[threadID] = CloudEventMapper.normalizeThreadStatus(payload.session.status)
             if let resolvedRunID {
                 state.runIDByThread[threadID] = resolvedRunID
             } else if state.runIDByThread[threadID] == nil {
@@ -808,7 +625,6 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
     private func recordThreadStates(_ threads: [CloudThread]) {
         state.withLock { state in
             for thread in threads {
-                state.statusByThread[thread.id] = CloudEventMapper.normalizeThreadStatus(thread.status)
                 state.runIDByThread[thread.id] = thread.runID?.trimmed.nilIfEmpty ?? thread.id
                 if let seq = thread.effectiveLastSeq, seq > (state.serverHeadByThread[thread.id] ?? 0) {
                     state.serverHeadByThread[thread.id] = seq
@@ -827,13 +643,5 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
                 state.serverHeadByThread[threadID] = seq
             }
         }
-    }
-
-    private func setStatus(_ status: String, for threadID: String) {
-        state.withLock { $0.statusByThread[threadID] = status }
-    }
-
-    private func threadStatus(for threadID: String) -> String? {
-        state.withLock { $0.statusByThread[threadID] }
     }
 }

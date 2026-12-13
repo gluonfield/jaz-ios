@@ -79,62 +79,27 @@ final class CloudWorkspaceTests: XCTestCase {
         XCTAssertEqual(reloaded.token(for: cloudActive), "active-tok")
     }
 
-    // MARK: - Cloud Event & Model Projection
-
-    // MARK: - CloudSessionRepository End-to-End API Contracts
-
-    /// A message sent while the bot answers another waits its turn, and the
-    /// server records it only when that turn is over. Its reply used to be
-    /// taken as finished at the earlier turn's ending, before its own
-    /// message existed, so the message left the screen until a later load.
-    func testAMessageQueuedBehindARunningTurnFollowsItsOwnReply() async throws {
+    func testQueuedMessageUsesOneAdmissionAndLeavesProjectionToTheThread() async throws {
         let baseURL = freshTarget()
         var turnRequest: [String: Any] = [:]
         CloudWorkspaceURLProtocol.handler = { request in
             switch (request.httpMethod ?? "GET", request.url?.path ?? "") {
             case ("POST", "/v1/threads/bot_main/turns"):
                 turnRequest = try XCTUnwrap(JSONSerialization.jsonObject(with: try request.bodyData()) as? [String: Any])
-                return (202, "application/json", #"""
-                {"turn": {"id": "turn_9", "thread_id": "bot_main", "turn_epoch": 0, "status": "queued"}, "queued": true, "replayed": false}
-                """#)
-            case ("GET", "/v1/threads/bot_main/events"):
-                return (200, "text/event-stream", """
-                data: {"seq":11,"thread_id":"bot_main","turn_epoch":3,"type":"assistant_delta","payload":{"delta":"Earlier reply"},"created_at":"2026-11-23T11:06:01Z"}
-
-                data: {"seq":12,"thread_id":"bot_main","turn_epoch":0,"type":"turn_queued","payload":{"turn_id":"turn_9"},"created_at":"2026-11-23T11:06:02Z"}
-
-                data: {"seq":13,"thread_id":"bot_main","turn_epoch":3,"type":"turn_completed","payload":{},"created_at":"2026-11-23T11:06:03Z"}
-
-                data: {"seq":14,"thread_id":"bot_main","turn_epoch":4,"type":"user_message","payload":{"text":"And the paint shop","turn_id":"turn_9"},"created_at":"2026-11-23T11:06:04Z"}
-
-                data: {"seq":15,"thread_id":"bot_main","turn_epoch":4,"type":"assistant_delta","payload":{"delta":"Its own reply"},"created_at":"2026-11-23T11:06:05Z"}
-
-                data: {"seq":16,"thread_id":"bot_main","turn_epoch":4,"type":"turn_completed","payload":{},"created_at":"2026-11-23T11:06:06Z"}
-
-                """)
+                return (202, "application/json", ThreadWireFixture.admission("turn_9", thread: "bot_main", request: "send-1", queued: true))
             default:
                 throw URLError(.badURL)
             }
         }
         let repo = CloudSessionRepository(client: APIClient(baseURL: baseURL, token: "cloud-jwt", session: session))
 
-        var streamed: [AgentStreamEvent] = []
-        for try await event in repo.streamMessage(
+        let receipt = try await repo.submitTurn(
             sessionID: "bot_main",
-            request: SendMessageRequest(message: "And the paint shop", attachmentIDs: nil, planRequested: nil, voice: nil, clientRequestID: "send-1")
-        ) {
-            streamed.append(event)
-        }
-
-        XCTAssertEqual(streamed.map(\.type), ["accepted", "delta"], "The earlier turn's ending is not this message's")
-        XCTAssertEqual(streamed.last?.delta, "Its own reply")
+            request: SubmitTurn(clientRequestID: "send-1", text: "And the paint shop")
+        )
+        XCTAssertTrue(receipt.queued)
+        XCTAssertEqual(receipt.turn.id, "turn_9")
         XCTAssertEqual(turnRequest["client_request_id"] as? String, "send-1", "A send tried again names itself the same way, so the server records it once")
-    }
-
-    func testASendTheServerAlreadyAnsweredHasNoReplyToFollow() throws {
-        let finished = try JSONDecoder().decode(CloudTurn.self, from: Data(#"{"id":"turn_9","thread_id":"bot_main","turn_epoch":4,"status":"completed"}"#.utf8))
-        XCTAssertTrue(CloudReplyWindow(turn: finished, replayed: true, text: "And the paint shop").isOver)
-        XCTAssertFalse(CloudReplyWindow(turn: finished, replayed: false, text: "And the paint shop").isOver)
     }
 
     func testCloudSessionRepositoryThreadsTurnsCancelSteerAndUserState() async throws {
@@ -228,21 +193,7 @@ final class CloudWorkspaceTests: XCTestCase {
                 }
                 """#)
             case ("POST", "/v1/threads/thr_new/turns"):
-                return (201, "application/json", #"""
-                {
-                  "turn": {"id": "turn_1", "thread_id": "thr_new", "turn_epoch": 1, "status": "queued"},
-                  "replayed": false
-                }
-                """#)
-            case ("GET", "/v1/threads/thr_new/events"):
-                return (200, "text/event-stream", """
-                data: {"seq":1,"thread_id":"thr_new","turn_epoch":1,"type":"thinking_delta","payload":{"delta":"Planning"},"created_at":"2026-11-23T11:06:01Z"}
-
-                data: {"seq":2,"thread_id":"thr_new","turn_epoch":1,"type":"assistant_delta","payload":{"delta":"Done!"},"created_at":"2026-11-23T11:06:02Z"}
-
-                data: {"seq":3,"thread_id":"thr_new","turn_epoch":1,"type":"turn_completed","payload":{},"created_at":"2026-11-23T11:06:03Z"}
-
-                """)
+                return (201, "application/json", ThreadWireFixture.admission("turn_1", thread: "thr_new"))
             case ("POST", "/v1/threads/thr_new/steer"):
                 let payload = try JSONDecoder().decode([String: String].self, from: try request.bodyData())
                 XCTAssertEqual(payload["mode"], "steer")
@@ -287,18 +238,12 @@ final class CloudWorkspaceTests: XCTestCase {
         let pinned = try await repo.setSessionPinned(id: "thr_new", pinned: true)
         XCTAssertEqual(pinned.pinned, true)
 
-        var streamed: [AgentStreamEvent] = []
-        for try await event in repo.streamMessage(
-            sessionID: "thr_new",
-            request: SendMessageRequest(message: "Draft plan", attachmentIDs: nil, planRequested: nil, voice: nil)
-        ) {
-            streamed.append(event)
-        }
-        XCTAssertEqual(streamed.map(\.type), ["accepted", "reasoning", "delta"])
-        XCTAssertEqual(streamed.first { $0.type == "reasoning" }?.reasoning, "Planning")
-        XCTAssertEqual(streamed.last?.delta, "Done!")
-
-        try await repo.steerThread(id: "thr_new", text: "Focus on iOS", mode: .steer)
+        let receipt = try await repo.submitTurn(
+            sessionID: "thr_new", request: SubmitTurn(clientRequestID: "send", text: "Draft plan")
+        )
+        XCTAssertFalse(receipt.queued)
+        XCTAssertEqual(receipt.turn.id, "turn_1")
+        try await repo.answerInteractive(sessionID: "thr_new", request: InteractiveResponseRequest(text: "Focus on iOS"))
         try await repo.cancelSession(id: "thr_new")
         XCTAssertTrue(capturedRequests.contains(where: { $0.method == "POST" && $0.path == "/v1/threads/thr_new/cancel" }))
     }
@@ -752,8 +697,8 @@ final class CloudWorkspaceTests: XCTestCase {
         let personal = try JSONDecoder().decode(CloudThread.self, from: Data(#"{"id":"t1","title":"Mine","status":"idle","updated_at":"2026-11-23T10:00:00Z"}"#.utf8))
         let eng = try JSONDecoder().decode(CloudThread.self, from: Data(#"{"id":"t2","space_id":"spc_eng","title":"Eng","status":"idle","updated_at":"2026-11-23T10:01:00Z"}"#.utf8))
         let items = [
-            SessionListItem(session: CloudEventMapper.session(from: personal), child: false),
-            SessionListItem(session: CloudEventMapper.session(from: eng), child: false)
+            SessionListItem(session: CloudModelMapping.session(from: personal), child: false),
+            SessionListItem(session: CloudModelMapping.session(from: eng), child: false)
         ]
 
         store.selectedSpaceFilter = .all

@@ -253,7 +253,7 @@ final class RealJazCloudContractTests: XCTestCase {
 
     // MARK: - 3. Transcript Messages + Embedded Queue (`storage.QueuedTurn`)
 
-    func testCloudTranscriptWithRealEmbeddedQueueDecodesNullAndEmptyMessages() throws {
+    func testCloudTranscriptWithEmbeddedQueueSeparatesPendingSteersAndAttachments() throws {
         // The Cloud turn admission test asserts that POST /turns carries the
         // request ID into projectedMessage in both the full and delta history.
         let requestID = "220D91B0-039D-4566-8CEE-87947C95C5D0"
@@ -301,7 +301,7 @@ final class RealJazCloudContractTests: XCTestCase {
               "created_at": "2026-12-03T03:00:10Z",
               "message": {
                 "text": "Follow up after tests",
-                "attachments": [{ "id": "att-1", "name": "log.txt", "uri": "/v1/runs/run-1/files/log.txt" }]
+                "attachment_ids": ["att-1"]
               }
             },
             {
@@ -314,8 +314,12 @@ final class RealJazCloudContractTests: XCTestCase {
               "worker_release": "",
               "status": "queued",
               "created_at": "2026-12-03T03:00:11Z",
-              "message": {}
-            },
+              "message": {"text":""}
+            }
+          ],
+          "revision": "qrev",
+          "allowed_actions": ["edit","steer"],
+          "pending_steers": [
             {
               "id": "turn-q3",
               "thread_id": "th-1",
@@ -324,9 +328,9 @@ final class RealJazCloudContractTests: XCTestCase {
               "client_request_id": "cli-3",
               "turn_epoch": 0,
               "worker_release": "",
-              "status": "queued",
+              "status": "steered",
               "created_at": "2026-12-03T03:00:12Z",
-              "message": null
+              "message": {"text":"Continue","plan_requested":true}
             }
           ],
           "has_earlier": false,
@@ -347,8 +351,13 @@ final class RealJazCloudContractTests: XCTestCase {
         XCTAssertTrue(turn.isCopy(message))
         XCTAssertEqual(message.clientMessageID, requestID)
         XCTAssertEqual(payload.messages?.first?.reactions?.first?.emoji, "👍")
-        XCTAssertEqual(payload.queue?.count, 3)
-        let prompts = (payload.queue ?? []).compactMap(\.prompt)
+        var session = payload.session
+        session.apply(try XCTUnwrap(payload.queueSnapshot))
+        XCTAssertEqual(session.pendingSteers?.first?.text, "Continue")
+        XCTAssertEqual(session.pendingSteers?.first?.planRequested, true)
+        XCTAssertEqual(session.queueActions, ["edit", "steer"])
+        XCTAssertEqual(session.queueRevision, "qrev")
+        let prompts = try XCTUnwrap(session.queuedMessages)
         XCTAssertEqual(prompts.count, 1)
         XCTAssertEqual(prompts.first?.text, "Follow up after tests")
         XCTAssertEqual(prompts.first?.attachmentIDs, ["att-1"])
@@ -631,7 +640,7 @@ final class RealJazCloudContractTests: XCTestCase {
         }
         """
         let modelsResp = try JSONDecoder().decode(CloudModelsResponse.self, from: Data(modelsJSON.utf8))
-        let mapped = CloudEventMapper.agentSettings(from: modelsResp.models ?? [])
+        let mapped = CloudModelMapping.agentSettings(from: modelsResp.models ?? [])
         XCTAssertEqual(mapped.settings.enabledAgents, ["openai", "llama"])
         XCTAssertEqual(mapped.settings.acp["openai"]?.reasoningEffort, "high")
         XCTAssertNil(mapped.settings.acp["llama"]?.reasoningEffort)

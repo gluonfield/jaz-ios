@@ -62,15 +62,7 @@ extension ThreadDetail {
     /// Merges a server `after_seq` delta payload onto this cached transcript while
     /// preserving earlier messages, events, `hasEarlier`, and `historyCursor`.
     mutating func applyDeltaPayload(_ payload: SessionMessagesPayload, requestedAfterSeq: Int) {
-        let priorQueue = session.queuedMessages
-        let priorSteer = session.pendingSteerMessage
         session = payload.session
-        if session.queuedMessages == nil, payload.queue == nil {
-            session.queuedMessages = priorQueue
-        }
-        if session.pendingSteerMessage == nil {
-            session.pendingSteerMessage = priorSteer
-        }
 
         let deltaMessages = payload.messages ?? []
         if !deltaMessages.isEmpty {

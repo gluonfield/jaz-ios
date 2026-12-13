@@ -22,36 +22,22 @@ struct RepoOverviewSection: View {
         let active = selectedRepoSelector
             .flatMap { selector in repos.first { $0.selector == selector } }
             ?? repos[0]
-        var projected = base
-        projected.repo = active.repo
-        projected.mountDir = active.mountDir
-        if let branch = active.branch?.trimmed.nilIfEmpty {
-            projected.branch = branch
-        }
-        if let baseBranch = active.baseBranch?.trimmed.nilIfEmpty {
-            projected.baseBranch = baseBranch
-        }
-        if let dirty = active.dirty {
-            projected.dirty = dirty
-        }
-        if let ahead = active.ahead {
-            projected.ahead = ahead
-        }
-        if let behind = active.behind {
-            projected.behind = behind
-        }
-        projected.prNumber = active.prNumber ?? (active.selector == repos[0].selector ? base.prNumber : nil)
-        projected.prURL = active.prURL ?? (active.selector == repos[0].selector ? base.prURL : nil)
-        projected.prState = active.prState ?? (active.selector == repos[0].selector ? base.prState : nil)
-        projected.checksStatus = active.checksStatus ?? (active.selector == repos[0].selector ? base.checksStatus : nil)
-        if let baseWeb = base.webURL?.trimmed,
-           let parsed = URL(string: baseWeb),
-           let scheme = parsed.scheme,
-           let host = parsed.host,
-           !active.repo.trimmed.isEmpty {
-            projected.webURL = "\(scheme)://\(host)/\(active.repo.trimmed)"
-        }
-        return projected
+        return RepoInfo(
+            git: true,
+            branch: active.branch,
+            baseBranch: active.baseBranch,
+            webURL: "https://github.com/\(active.repo)",
+            repo: active.repo,
+            mountDir: active.mountDir,
+            dirty: active.dirty,
+            ahead: active.ahead,
+            behind: active.behind,
+            head: active.headSHA,
+            prNumber: active.prNumber,
+            prURL: active.prURL,
+            prState: active.prState,
+            checksStatus: active.checksStatus
+        )
     }
 
     var body: some View {

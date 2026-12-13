@@ -32,6 +32,9 @@ final class ChatOpensAtBottomTests: XCTestCase {
             if path == "/v1/sessions" {
                 return (200, Data(#"{"sessions":[\#(threadSummary("thread-a")),\#(threadSummary("thread-b"))]}"#.utf8))
             }
+            if counts.keys.contains(where: { path == "/v1/threads/\($0)/queue" }) {
+                return (200, Data(ThreadWireFixture.queue().utf8))
+            }
             for id in counts.keys where path == "/v1/sessions/\(id)/messages" {
                 if let delay = delays[id] {
                     try? await Task.sleep(for: delay)

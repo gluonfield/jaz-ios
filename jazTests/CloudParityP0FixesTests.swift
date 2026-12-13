@@ -74,17 +74,7 @@ final class CloudParityP0FixesTests: XCTestCase {
                 if failNextReply {
                     return jsonResponse(for: request, status: 500, body: #"{"error":"upstream failed"}"#)
                 }
-                return jsonResponse(for: request, body: #"""
-                {
-                  "turn": {
-                    "id": "turn_1",
-                    "thread_id": "thr_42",
-                    "turn_epoch": 2,
-                    "status": "queued"
-                  },
-                  "queued": true
-                }
-                """#)
+                return jsonResponse(for: request, body: ThreadWireFixture.admission(thread: "thr_42", queued: true))
             case ("POST", "/v1/bots/grp_9/messages"):
                 return jsonResponse(for: request, body: #"{"ok":true}"#)
             default:
@@ -376,16 +366,7 @@ final class CloudParityP0FixesTests: XCTestCase {
             case ("GET", "/v1/threads/thr_git/repo"):
                 return jsonResponse(for: request, body: #"""
                 {
-                  "attached": true,
-                  "git": true,
-                  "repo": "acme/web",
-                  "mount_dir": "web",
-                  "branch": "feat/parity",
-                  "default_branch": "main",
-                  "web_url": "https://github.com/acme/web",
-                  "pr_number": 88,
-                  "pr_url": "https://github.com/acme/web/pull/88",
-                  "pr_state": "open",
+                  "sandbox_warm": true,
                   "repos": [
                     {
                       "repo": "acme/api",
@@ -420,8 +401,8 @@ final class CloudParityP0FixesTests: XCTestCase {
         let info = try await repo.pushRepoBranch(sessionID: "thr_git", repo: "web", commitMessage: "Sync UI")
         XCTAssertEqual(pushPayload?["repo"] as? String, "web")
         XCTAssertEqual(pushPayload?["commit_message"] as? String, "Sync UI")
-        XCTAssertEqual(info.branch, "feat/parity")
-        XCTAssertEqual(info.prNumber, 88)
+        XCTAssertEqual(info.repos?.last?.branch, "feat/parity")
+        XCTAssertEqual(info.repos?.last?.prNumber, 88)
         XCTAssertEqual(info.repos?.count, 2)
 
         let pr = try await repo.createRepoPR(
@@ -590,21 +571,19 @@ final class CloudParityP0FixesTests: XCTestCase {
         XCTAssertEqual(secondBody["device_grant_id"] as? String, "grant_repo")
         XCTAssertEqual(secondBody["personal_sources_enabled"] as? Bool, true)
 
-        // ProjectPatchRequest encodes default_environment_id, repos, and default_git_repos.
+        // ProjectPatchRequest encodes default_environment_id and default_git_repos.
         let patch = ProjectPatchRequest(
             name: "Core",
             defaultEnvironmentID: "env_org",
-            repos: [ProjectGitRepo(repo: "acme/jaz-ios", baseBranch: "main", mountDir: "jaz-ios")],
-            defaultGitRepos: [ProjectGitRepo(repo: "acme/jaz-ios", baseBranch: "main")]
+            defaultGitRepos: [ProjectGitRepo(repo: "acme/jaz-ios", baseBranch: "main", mountDir: "jaz-ios")]
         )
         let patchData = try JSONEncoder().encode(patch)
         let patchJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: patchData) as? [String: Any])
         XCTAssertEqual(patchJSON["default_environment_id"] as? String, "env_org")
-        let canonicalRepos = try XCTUnwrap(patchJSON["repos"] as? [[String: Any]])
-        XCTAssertEqual(canonicalRepos.first?["repo"] as? String, "acme/jaz-ios")
-        XCTAssertEqual(canonicalRepos.first?["mount_dir"] as? String, "jaz-ios")
+        XCTAssertNil(patchJSON["repos"])
         let patchRepos = try XCTUnwrap(patchJSON["default_git_repos"] as? [[String: Any]])
         XCTAssertEqual(patchRepos.first?["repo"] as? String, "acme/jaz-ios")
+        XCTAssertEqual(patchRepos.first?["mount_dir"] as? String, "jaz-ios")
     }
 
     // MARK: - 6. Wave 3A Project Repos & Owner-Private Local Folders Parity
@@ -616,7 +595,7 @@ final class CloudParityP0FixesTests: XCTestCase {
             "id": "spc_w3a",
             "name": "Wave 3A",
             "visibility": "selected",
-            "repos": [
+            "default_git_repos": [
               { "repo": "acme/api", "base_branch": "main", "mount_dir": "api" },
               { "repo": "acme/web", "base_branch": "develop", "mount_dir": "frontend" }
             ],
@@ -668,14 +647,14 @@ final class CloudParityP0FixesTests: XCTestCase {
         XCTAssertEqual(ownerOverview.project.effectiveLocalFolders[1].displayLabel, "docs")
         XCTAssertNil(ownerOverview.project.effectiveLocalFolders[1].worktreeBadge)
 
-        // Non-owner receives empty/omitted local_folders while keeping repos[].
+        // Non-owner receives empty/omitted local_folders while keeping default_git_repos.
         let memberProjectJSON = #"""
         {
           "id": "spc_w3a",
           "name": "Wave 3A",
           "visibility": "selected",
           "role": "member",
-          "repos": [
+          "default_git_repos": [
             { "repo": "acme/api", "base_branch": "main", "mount_dir": "api" }
           ]
         }
@@ -683,19 +662,6 @@ final class CloudParityP0FixesTests: XCTestCase {
         let memberProject = try JSONDecoder().decode(JazProject.self, from: Data(memberProjectJSON.utf8))
         XCTAssertEqual(memberProject.effectiveRepos.map(\.repo), ["acme/api"])
         XCTAssertTrue(memberProject.effectiveLocalFolders.isEmpty)
-
-        // Pre-Wave-3A legacy default_git_repos still surfaces via effectiveRepos.
-        let legacyProjectJSON = #"""
-        {
-          "id": "spc_legacy",
-          "name": "Legacy",
-          "default_git_repos": [
-            { "repo": "acme/legacy", "base_branch": "main" }
-          ]
-        }
-        """#
-        let legacyProject = try JSONDecoder().decode(JazProject.self, from: Data(legacyProjectJSON.utf8))
-        XCTAssertEqual(legacyProject.effectiveRepos.map(\.repo), ["acme/legacy"])
     }
 }
 

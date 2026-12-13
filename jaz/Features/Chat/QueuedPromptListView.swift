@@ -4,7 +4,7 @@ import SwiftUI
 /// now, edit it or delete it.
 struct QueuedPromptListView: View {
     var prompts: [QueuedMessage]
-    var steerDisabled: Bool
+    var allowedActions: [String]
     var textOnlySteer: Bool
     var onSteer: (String) async -> String?
     var onDelete: (String) async -> String?
@@ -29,7 +29,7 @@ struct QueuedPromptListView: View {
 
     init(
         prompts: [QueuedMessage],
-        steerDisabled: Bool,
+        allowedActions: [String],
         textOnlySteer: Bool = false,
         onSteer: @escaping (String) async -> String?,
         onDelete: @escaping (String) async -> String?,
@@ -37,7 +37,7 @@ struct QueuedPromptListView: View {
         onReorder: @escaping ([String]) async -> String?
     ) {
         self.prompts = prompts
-        self.steerDisabled = steerDisabled
+        self.allowedActions = allowedActions
         self.textOnlySteer = textOnlySteer
         self.onSteer = onSteer
         self.onDelete = onDelete
@@ -48,7 +48,7 @@ struct QueuedPromptListView: View {
     }
 
     private var canReorder: Bool {
-        !reordering && pending.isEmpty && editing == nil && hasReorderableRows
+        allowedActions.contains("reorder") && !reordering && pending.isEmpty && editing == nil && hasReorderableRows
     }
 
     private var hasReorderableRows: Bool {
@@ -77,6 +77,7 @@ struct QueuedPromptListView: View {
                             ForEach(rows) { row in
                                 QueuedPromptRowView(
                                     prompt: row.prompt,
+                                    allowedActions: allowedActions,
                                     canSteer: canSteer(row.prompt),
                                     actionable: actionable(row.prompt),
                                     onSteer: { perform(row) { await onSteer($0) } },
@@ -163,7 +164,7 @@ struct QueuedPromptListView: View {
     }
 
     private func canSteer(_ prompt: QueuedMessage) -> Bool {
-        !steerDisabled && !(textOnlySteer && prompt.attachmentIDs?.isEmpty == false)
+        allowedActions.contains("steer") && !(textOnlySteer && prompt.attachmentIDs?.isEmpty == false)
     }
 
     /// A prompt the server has given an ID, with nothing on its way for it.
@@ -207,6 +208,7 @@ struct QueuedPromptListView: View {
 /// menu under the finger, which drops the press on Send now.
 private struct QueuedPromptRowView: View, Equatable {
     var prompt: QueuedMessage
+    var allowedActions: [String]
     var canSteer: Bool
     var actionable: Bool
     var onSteer: () -> Void
@@ -214,7 +216,8 @@ private struct QueuedPromptRowView: View, Equatable {
     var onDelete: () -> Void
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.prompt == rhs.prompt && lhs.canSteer == rhs.canSteer && lhs.actionable == rhs.actionable
+        lhs.prompt == rhs.prompt && lhs.canSteer == rhs.canSteer && lhs.actionable == rhs.actionable &&
+            lhs.allowedActions == rhs.allowedActions
     }
 
     var body: some View {
@@ -230,10 +233,12 @@ private struct QueuedPromptRowView: View, Equatable {
                     Button(action: onEdit) {
                         Label("Edit", systemImage: "pencil")
                     }
+                    .disabled(!allowedActions.contains("edit"))
                 }
                 Button(role: .destructive, action: onDelete) {
                     Label("Delete", systemImage: "trash")
                 }
+                .disabled(!allowedActions.contains("delete"))
             } label: {
                 Image(systemName: "ellipsis")
                     .font(.system(size: 17, weight: .medium))

@@ -540,7 +540,7 @@ final class SessionStore {
             sessionID: sessionID,
             user: text.trimmed,
             attachments: attachments,
-            transcriptMatch: connection.isCloud && text.trimmed.isEmpty ? .attachmentNote : .text,
+            transcriptMatch: .textAndAttachments,
             at: at,
             sendID: sendID
         )
@@ -588,15 +588,14 @@ final class SessionStore {
         let generation = queueGeneration
         do {
             let uploaded = try await uploads.uploaded(attachments, sessionID: sessionID)
-            guard queueIsCurrent(generation, repository: repository),
-                  let prompt = QueuedMessage(
-                      text: trimmed,
-                      attachmentIDs: uploaded.map(\.id),
-                      planRequested: planRequested,
-                      contexts: reply.map { [$0.queueContext] },
-                      clientRequestID: connection.isCloud ? clientRequestID : nil
-                  ).normalized
-            else { return .skipped }
+            guard queueIsCurrent(generation, repository: repository) else { return .skipped }
+            let prompt = SubmitTurn(
+                attachmentIDs: uploaded.isEmpty ? nil : uploaded.map(\.id),
+                clientRequestID: clientRequestID ?? UUID().uuidString,
+                contexts: reply.map { [$0.queueContext] },
+                planRequested: planRequested,
+                text: trimmed
+            )
             switch await mutateQueue(sessionID: sessionID, mutation: .append(prompt)) {
             case .applied: return .queued(uploaded, isCurrent: queueIsCurrent(generation, repository: repository))
             case .skipped: return .skipped
@@ -651,35 +650,19 @@ final class SessionStore {
         guard connection.canWriteWorkspace else {
             return ConnectionStore.viewerReadOnlyMessage
         }
-        if let cloudRepo = connection.cloudRepository, !connection.supportsQueueControls, attachments.isEmpty, reply == nil {
-            let trimmed = text.trimmed
-            guard !trimmed.isEmpty else { return nil }
-            do {
-                try await cloudRepo.steerThread(id: sessionID, text: trimmed, mode: .steer)
-                updateSessionStatus(sessionID: sessionID, status: "running")
-                return nil
-            } catch {
-                return error.localizedDescription
-            }
-        }
-        let existing = Set(queuedMessages(for: sessionID).compactMap(\.id))
+        let requestID = clientRequestID ?? UUID().uuidString
         if let error = await queuePrompt(
             sessionID: sessionID,
             text: text,
             planRequested: planRequested,
             attachments: attachments,
-            clientRequestID: clientRequestID,
+            clientRequestID: requestID,
             reply: reply
         ) {
             return error
         }
         // No new entry means the finished turn already took it from the queue.
-        let queue = queuedMessages(for: sessionID)
-        let id = if connection.isCloud, let clientRequestID {
-            queue.first { $0.clientRequestID == clientRequestID }?.id
-        } else {
-            queue.compactMap(\.id).last { !existing.contains($0) }
-        }
+        let id = queuedMessages(for: sessionID).first { $0.clientRequestID == requestID }?.id
         guard let id else { return nil }
         return await steerQueuedPrompt(sessionID: sessionID, id: id)
     }
@@ -877,10 +860,12 @@ final class SessionStore {
             guard queueIsCurrent(generation, repository: repository) else { return .applied }
             let unchanged = queueSession(sessionID) == optimisticSession
             switch receipt {
-            case let .session(session):
-                if unchanged { applySessionUpdate(session) } else { applyQueue(of: session) }
             case let .queue(queue):
-                if unchanged { setQueuedMessages(queue, for: sessionID) } else { await refreshSession(id: sessionID) }
+                if unchanged {
+                    updateQueue(sessionID) { $0.apply(queue) }
+                } else {
+                    await refreshSession(id: sessionID)
+                }
             case let .accepted(waiting):
                 if unchanged {
                     let queue = waiting.map { prompt in previous.filter { $0.id != prompt.id } + [prompt] } ?? previous
@@ -905,7 +890,7 @@ final class SessionStore {
                 return .failed(error.localizedDescription)
             }
             applyQueue(of: server)
-            guard mutation.isApplied(to: previous, in: QueuedMessage.normalized(server.queuedMessages)) else {
+            guard mutation.isApplied(in: QueuedMessage.normalized(server.queuedMessages)) else {
                 return .failed(error.localizedDescription)
             }
         }
@@ -917,7 +902,10 @@ final class SessionStore {
         guard !showsNewerSnapshot(than: snapshot) else {
             return
         }
-        setQueuedMessages(snapshot.queuedMessages ?? [], for: snapshot.id, updatedAt: snapshot.updatedAt)
+        updateQueue(snapshot.id) { session in
+            session.copyQueue(from: snapshot)
+            session.updatedAt = ISODate.later(session.updatedAt, snapshot.updatedAt)
+        }
     }
 
     private func queueIsCurrent(_ generation: UUID, repository: any SessionRepository) -> Bool {
@@ -951,23 +939,18 @@ final class SessionStore {
         }
     }
 
-    /// Sets the queue shown. A server snapshot's queue brings its `updatedAt`.
-    private func setQueuedMessages(_ messages: [QueuedMessage], for sessionID: String, updatedAt: String? = nil) {
-        let normalized = QueuedMessage.normalized(messages)
-        let stored = normalized.isEmpty ? Optional<[QueuedMessage]>.none : normalized
+    private func setQueuedMessages(_ messages: [QueuedMessage], for sessionID: String) {
+        updateQueue(sessionID) { $0.queuedMessages = messages }
+    }
+
+    func updateQueue(_ sessionID: String, _ update: (inout JazSession) -> Void) {
         if let index = sessions.firstIndex(where: { $0.id == sessionID }) {
-            sessions[index].queuedMessages = stored
-            if let updatedAt {
-                sessions[index].updatedAt = ISODate.later(sessions[index].updatedAt, updatedAt)
-            }
+            update(&sessions[index])
             sessionItems = SessionGrouping.groupForDisplay(sessions)
             cache.setSessions(sessions)
         }
         if var detail = details[sessionID] {
-            detail.session.queuedMessages = stored
-            if let updatedAt {
-                detail.session.updatedAt = ISODate.later(detail.session.updatedAt, updatedAt)
-            }
+            update(&detail.session)
             setDetail(detail, for: sessionID)
         }
     }

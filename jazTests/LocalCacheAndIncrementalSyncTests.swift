@@ -380,11 +380,13 @@ final class LocalCacheAndIncrementalSyncTests: XCTestCase {
             case "/v1/sessions/thread-fast":
                 try await Task.sleep(for: .milliseconds(500))
                 return Self.json(Self.sessionJSON(id: "thread-fast", updatedAt: "2026-11-30T10:00:00Z", status: "idle"))
+            case "/v1/threads/thread-fast/queue":
+                return Self.json(ThreadWireFixture.queue())
             case "/v1/sessions/thread-fast/messages":
                 messagesRequestCount += 1
                 try await Task.sleep(for: .milliseconds(500))
                 return Self.json(Self.localMessagesJSON(id: "thread-fast", messageSeqs: Array(1...40), historyRevision: 1, latestEventSeq: 40))
-            case "/v1/sessions/thread-fast/events":
+            case "/v1/threads/thread-fast/events":
                 try await Task.sleep(for: .milliseconds(500))
                 return (200, "text/event-stream", ": connected\n\n")
             default:
@@ -510,6 +512,8 @@ final class LocalCacheAndIncrementalSyncTests: XCTestCase {
         var eventQueries: [String?] = []
         let connection = try await connectLocal { request in
             switch request.url?.path {
+            case "/v1/threads/local-t1/queue":
+                return Self.json(ThreadWireFixture.queue())
             case "/v1/sessions/local-t1/messages":
                 messagesFetches += 1
                 return Self.json(Self.localMessagesJSON(
@@ -522,7 +526,7 @@ final class LocalCacheAndIncrementalSyncTests: XCTestCase {
             case "/v1/sessions/local-t1":
                 sessionChecks += 1
                 return Self.json(Self.sessionJSON(id: "local-t1", updatedAt: "2026-11-30T10:00:00Z", status: "idle"))
-            case "/v1/sessions/local-t1/events":
+            case "/v1/threads/local-t1/events":
                 eventQueries.append(request.url?.query)
                 try await Task.sleep(for: .milliseconds(150))
                 let body = Self.sseFrame(seq: 16, sessionID: "local-t1", text: "Incremental Local 16")
@@ -566,6 +570,8 @@ final class LocalCacheAndIncrementalSyncTests: XCTestCase {
         var updatedAt = "2026-11-30T10:00:00Z"
         let connection = try await connectLocal { request in
             switch request.url?.path {
+            case "/v1/threads/rev-t1/queue":
+                return Self.json(ThreadWireFixture.queue())
             case "/v1/sessions/rev-t1/messages":
                 if let query = request.url?.query, query.contains("before_message_seq") {
                     return Self.json(#"{"error":"session history changed"}"#, status: 409)

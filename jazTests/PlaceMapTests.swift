@@ -237,7 +237,10 @@ final class PlaceMapTests: XCTestCase {
         configuration.protocolClasses = [StubBackendURLProtocol.self]
         let transport = URLSession(configuration: configuration)
         StubBackendURLProtocol.handler = { request in
-            request.url?.path == "/v1/sessions/thread/messages" ? (200, Data(Self.coffeeThread.utf8)) : (200, Data("{}".utf8))
+            if request.url?.path == "/v1/threads/thread/queue" {
+                return (200, Data(ThreadWireFixture.queue().utf8))
+            }
+            return request.url?.path == "/v1/sessions/thread/messages" ? (200, Data(Self.coffeeThread.utf8)) : (200, Data("{}".utf8))
         }
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "PlaceMapTests.\(UUID().uuidString)"))
         let connection = ConnectionStore(settings: BackendSettings(defaults: defaults), session: transport)

@@ -27,7 +27,15 @@ struct SessionMessagesPayload: Codable, Sendable {
     var metadataETag: String? = nil
     var replayCursor: Int?
     var lastSeq: Int?
-    var queue: [CloudThreadQueue.Item]? = nil
+    var queue: [QueuedTurn]? = nil
+    var pendingSteers: [QueuedTurn]? = nil
+    var allowedActions: [String]? = nil
+    var revision: String? = nil
+
+    var queueSnapshot: Queue? {
+        guard let queue, let pendingSteers, let allowedActions, let revision else { return nil }
+        return Queue(allowedActions: allowedActions, pendingSteers: pendingSteers, queue: queue, revision: revision)
+    }
     /// Non-wire response ETag attached by `APIClient.getConditional`.
     var etag: String? = nil
 
@@ -65,7 +73,9 @@ struct SessionMessagesPayload: Codable, Sendable {
         case metadataETag = "metadata_etag"
         case replayCursor = "replay_cursor"
         case lastSeq = "last_seq"
-        case queue
+        case queue, revision
+        case pendingSteers = "pending_steers"
+        case allowedActions = "allowed_actions"
     }
 }
 
@@ -821,58 +831,6 @@ struct OpeningTurn: Encodable, Sendable {
         case text, images
         case requireSandbox = "require_sandbox"
     }
-}
-
-struct SendMessageRequest: Encodable, Sendable {
-    var message: String
-    var attachmentIDs: [String]?
-    var planRequested: Bool?
-    var voice: Bool?
-    /// Names this send to a server that can tell a repeat from a new
-    /// message, so sending it again after a lost answer stores it once.
-    /// Jaz Cloud does; a local server is not sent it.
-    var clientRequestID: String? = nil
-    var contexts: [MessageReply]? = nil
-
-    enum CodingKeys: String, CodingKey {
-        case message, contexts
-        case attachmentIDs = "attachment_ids"
-        case planRequested = "plan_requested"
-        case voice
-    }
-}
-
-struct AgentStreamEvent: Decodable, Sendable {
-    var type: String
-    var delta: String? = nil
-    var reasoning: String? = nil
-    var toolCall: ToolCallJSON? = nil
-    var toolName: String? = nil
-    var result: String? = nil
-    var error: String? = nil
-    var at: String? = nil
-
-    enum CodingKeys: String, CodingKey {
-        case type
-        case delta
-        case reasoning
-        case toolCall = "tool_call"
-        case toolName = "tool_name"
-        case result
-        case error
-        case at
-    }
-}
-
-struct ToolCallJSON: Decodable, Hashable, Sendable {
-    var id: String
-    var type: String
-    var function: ToolCallFunction
-}
-
-struct ToolCallFunction: Decodable, Hashable, Sendable {
-    var name: String
-    var arguments: String
 }
 
 struct InteractiveResponseRequest: Encodable, Sendable {

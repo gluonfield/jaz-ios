@@ -42,11 +42,12 @@ final class PrimaryBotShortcutTests: XCTestCase {
                 return (200, Data(#"{"ok":true,"auth_required":false}"#.utf8))
             case "/v1/bots":
                 return (200, Self.bots)
-            case "/v1/sessions/primary/agent/input":
+            case "/v1/threads/primary/turns":
                 XCTAssertEqual(request.httpMethod, "POST")
                 let body = try JSONDecoder().decode([String: String].self, from: request.bodyData())
-                XCTAssertEqual(body, ["message": "Take a note."])
-                return (204, Data())
+                XCTAssertEqual(body["text"], "Take a note.")
+                XCTAssertNotNil(body["client_request_id"].flatMap(UUID.init(uuidString:)))
+                return (202, Data(ThreadWireFixture.admission(queued: true).utf8))
             default:
                 throw URLError(.unsupportedURL)
             }
@@ -57,7 +58,7 @@ final class PrimaryBotShortcutTests: XCTestCase {
         XCTAssertEqual(services.connection.status, .connected)
         // Discovery is read beside health, in either order.
         XCTAssertEqual(paths.prefix(2).sorted(), ["/.well-known/jaz-server", "/health"])
-        XCTAssertEqual(paths.dropFirst(2), ["/v1/bots", "/v1/sessions/primary/agent/input"])
+        XCTAssertEqual(paths.dropFirst(2), ["/v1/bots", "/v1/threads/primary/turns"])
         XCTAssertNil(services.navigation.route)
     }
 
@@ -73,14 +74,14 @@ final class PrimaryBotShortcutTests: XCTestCase {
                 return (200, Data(#"{"role":"member"}"#.utf8))
             case "/v1/bots":
                 return (200, Self.bots)
-            case "/v1/threads/primary/steer":
+            case "/v1/threads/primary/turns":
                 writes += 1
                 XCTAssertEqual(request.httpMethod, "POST")
                 let body = try JSONDecoder().decode([String: String].self, from: request.bodyData())
                 XCTAssertEqual(body["text"], "Take a note.")
-                XCTAssertEqual(body["mode"], "queue")
+                XCTAssertNil(body["mode"])
                 XCTAssertNotNil(body["client_request_id"].flatMap(UUID.init(uuidString:)))
-                return (202, Data(#"{"action":"queued","queued":true}"#.utf8))
+                return (202, Data(ThreadWireFixture.admission(queued: true).utf8))
             default:
                 XCTFail("Unexpected request: \(request)")
                 throw URLError(.unsupportedURL)
@@ -141,7 +142,7 @@ final class PrimaryBotShortcutTests: XCTestCase {
                 return (200, Data(#"{"ok":true,"auth_required":false}"#.utf8))
             case "/v1/bots":
                 return (200, Self.bots)
-            case "/v1/sessions/primary/agent/input":
+            case "/v1/threads/primary/turns":
                 writes += 1
                 return (503, Data(#"{"error":"Backend unavailable"}"#.utf8))
             default:
@@ -168,7 +169,7 @@ final class PrimaryBotShortcutTests: XCTestCase {
                 for await _ in release {}
                 return (200, Self.bots)
             case "/v1/mobile/push" where request.httpMethod == "DELETE":
-                return (204, Data())
+                return (202, Data(ThreadWireFixture.admission(queued: true).utf8))
             default:
                 XCTFail("Unexpected request: \(request)")
                 throw URLError(.unsupportedURL)
@@ -265,15 +266,15 @@ final class PrimaryBotShortcutTests: XCTestCase {
                 return (200, Data(#"{"ok":true,"auth_required":false}"#.utf8))
             case "/v1/bots":
                 return (200, Self.bots)
-            case "/v1/threads/other/steer":
+            case "/v1/threads/other/turns":
                 XCTAssertEqual(request.url?.host, URL(string: self.cloudEndpoint)?.host)
                 XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer cloud-fixture")
                 XCTAssertEqual(request.httpMethod, "POST")
                 let body = try JSONDecoder().decode([String: String].self, from: request.bodyData())
                 XCTAssertEqual(body["text"], "Cloud note")
-                XCTAssertEqual(body["mode"], "queue")
+                XCTAssertNil(body["mode"])
                 sends += 1
-                return (202, Data(#"{"action":"queued","queued":true}"#.utf8))
+                return (202, Data(ThreadWireFixture.admission(queued: true).utf8))
             default:
                 XCTFail("Unexpected request: \(request)")
                 throw URLError(.unsupportedURL)
@@ -298,7 +299,7 @@ final class PrimaryBotShortcutTests: XCTestCase {
             case "/v1/bots":
                 return (200, Self.bots)
             case "/v1/auth/logout":
-                return (204, Data())
+                return (202, Data(ThreadWireFixture.admission(queued: true).utf8))
             default:
                 XCTFail("Unexpected request: \(request)")
                 throw URLError(.unsupportedURL)
@@ -340,11 +341,11 @@ final class PrimaryBotShortcutTests: XCTestCase {
                 return (200, Data(#"{"mode":"cloud","capabilities":{}}"#.utf8))
             case "/v1/bots":
                 return (200, Self.bots)
-            case "/v1/sessions/other/agent/input":
+            case "/v1/threads/other/turns":
                 XCTAssertEqual(request.url?.host, URL(string: self.endpoint)?.host)
                 XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
                 sends += 1
-                return (204, Data())
+                return (202, Data(ThreadWireFixture.admission(queued: true).utf8))
             default:
                 XCTFail("Unexpected request: \(request)")
                 throw URLError(.unsupportedURL)

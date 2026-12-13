@@ -51,7 +51,7 @@ nonisolated struct CloudModelCatalogIndex: Sendable {
     }
 }
 
-extension CloudEventMapper {
+enum CloudModelMapping {
     private static let legacyDefaultEfforts = ["low", "medium", "high", "xhigh"]
 
     struct MappedCloudAgentSettings: Sendable {

@@ -96,7 +96,7 @@ final class CanonicalCloudThreadsTests: XCTestCase {
             {
               "session":{"id":"thread","slug":"thread","title":"Renamed","status":"idle","runtime":"acp","backend":"cloud",
                          "created_at":"2026-12-07T12:00:00Z","updated_at":"2026-12-07T12:01:00Z"},
-              "messages":[],"events":[],"queue":[],"history_revision":7,"server_head_seq":20,"replay_cursor":20,
+              "messages":[],"events":[],"queue":[],"pending_steers":[],"allowed_actions":[],"revision":"empty","history_revision":7,"server_head_seq":20,"replay_cursor":20,
               "oldest_seq":0,"has_earlier":false,"latest_event_seq":20,"acp_state":"idle",
               "history_view":"7-after","metadata_etag":"\"after\""
             }
@@ -376,7 +376,7 @@ final class CanonicalCloudThreadsTests: XCTestCase {
                 ])
                 queued.append("three")
                 failNextQueueRead = true
-                return Self.json(#"{"turn":{"id":"three","thread_id":"thread","turn_epoch":0,"status":"queued"},"queued":true,"replayed":false}"#, status: 202)
+                return Self.json(ThreadWireFixture.admission("three", request: "send-three", queued: true), status: 202)
             case ("GET", "/v1/threads/thread"):
                 return Self.json(Self.thread)
             case ("GET", "/v1/threads/thread/queue"):
@@ -384,7 +384,7 @@ final class CanonicalCloudThreadsTests: XCTestCase {
                     failNextQueueRead = false
                     return Self.json(#"{"error":"queue temporarily unavailable"}"#, status: 503)
                 }
-                return Self.json(Self.queue(queued, firstText: firstText))
+                return Self.json(Self.queue(queued, firstText: firstText, pending: steerPending))
             case ("POST", "/v1/threads/thread/queue"):
                 let body = try Self.body(request)
                 let op = try XCTUnwrap(body["op"] as? String)
@@ -406,11 +406,12 @@ final class CanonicalCloudThreadsTests: XCTestCase {
                 case "steer":
                     XCTAssertEqual(body["id"] as? String, "one")
                     steerPending = true
-                    return Self.json("", status: 202)
+                    queued.removeAll { $0 == "one" }
+                    return Self.json(Self.queue(queued, firstText: firstText, pending: true), status: 202)
                 default:
                     XCTFail("Unexpected mutation \(op)")
                 }
-                return Self.json(Self.queue(queued, firstText: firstText))
+                return Self.json(Self.queue(queued, firstText: firstText, pending: steerPending))
             default:
                 throw URLError(.unsupportedURL)
             }
@@ -434,23 +435,21 @@ final class CanonicalCloudThreadsTests: XCTestCase {
         let steer = await sessions.steerQueuedPrompt(sessionID: "thread", id: "one")
         XCTAssertNil(steer)
         XCTAssertTrue(steerPending)
-        // Cloud lists the steered turn until the running turn takes it; it
-        // shows meanwhile as Local's pending steer, not as a waiting prompt.
         XCTAssertEqual(sessions.queuedMessages(for: "thread").map(\.id), ["two", "three"])
-        XCTAssertEqual(sessions.sessions.first { $0.id == "thread" }?.pendingSteerMessage?.text, "Edited")
+        XCTAssertEqual(sessions.sessions.first { $0.id == "thread" }?.pendingSteers?.first?.text, "Edited")
         await sessions.refreshSession(id: "thread")
         XCTAssertEqual(sessions.queuedMessages(for: "thread").map(\.id), ["two", "three"], "A refresh before the turn takes it keeps it out of the queue")
         let reorderAround = await sessions.reorderQueuedPrompts(sessionID: "thread", ids: ["three", "two"])
         XCTAssertNil(reorderAround)
-        XCTAssertEqual(queued, ["one", "three", "two"], "A reorder sends the steered turn too, first")
+        XCTAssertEqual(queued, ["three", "two"], "A pending steer is absent from a reorder")
         XCTAssertEqual(sessions.queuedMessages(for: "thread").map(\.id), ["three", "two"])
         let delete = await sessions.deleteQueuedPrompt(sessionID: "thread", id: "two")
         XCTAssertNil(delete)
         XCTAssertEqual(sessions.queuedMessages(for: "thread").map(\.id), ["three"], "The queue Cloud returns still keeps the steered turn out")
-        queued.removeFirst()
+        steerPending = false
         await sessions.refreshSession(id: "thread")
         XCTAssertEqual(sessions.queuedMessages(for: "thread").map(\.id), ["three"])
-        XCTAssertNil(sessions.sessions.first { $0.id == "thread" }?.pendingSteerMessage)
+        XCTAssertEqual(sessions.sessions.first { $0.id == "thread" }?.pendingSteers, [])
         XCTAssertEqual(mutations, ["edit", "reorder", "steer", "reorder", "delete"])
     }
 
@@ -466,7 +465,7 @@ final class CanonicalCloudThreadsTests: XCTestCase {
                 return Self.json(#"""
                 {"session":{"id":"created","slug":"created","status":"running","runtime":"acp","backend":"cloud",
                 "created_at":"2026-11-29T01:00:00Z","updated_at":"2026-11-29T01:00:00Z"},
-                "messages":[],"events":[],"queue":[],"has_earlier":false,"acp_state":"starting"}
+                "messages":[],"events":[],"queue":[],"pending_steers":[],"allowed_actions":[],"revision":"empty","has_earlier":false,"acp_state":"starting"}
                 """#)
             }
             guard request.httpMethod == "POST", request.url?.path == "/v1/threads" else {
@@ -528,7 +527,7 @@ final class CanonicalCloudThreadsTests: XCTestCase {
                 posts.append("turn")
                 let body = try Self.body(request)
                 XCTAssertEqual(body["text"] as? String, message)
-                return Self.json(#"{"turn":{"id":"first","thread_id":"thread","turn_epoch":1,"status":"queued"},"queued":true}"#, status: 202)
+                return Self.json(ThreadWireFixture.admission("first", queued: true), status: 202)
             case ("GET", "/v1/threads/thread"):
                 return Self.json(Self.thread)
             case ("GET", "/v1/threads/thread/messages"):
@@ -552,7 +551,7 @@ final class CanonicalCloudThreadsTests: XCTestCase {
         let connection = try await connect(#"{"git_diff":true}"#) { request in
             switch request.url?.path {
             case "/v1/threads/thread/repo":
-                return Self.json(#"{"git":true,"dirty":true,"head":"abcdef0","branch":"work","repos":[{"repo":"org/example","mount_dir":"app"}]}"#)
+                return Self.json(#"{"sandbox_warm":false,"repos":[{"repo":"org/example","mount_dir":"app","branch":"work","head_sha":"abcdef0","dirty":true}]}"#)
             case "/v1/threads/thread/repo/changes":
                 XCTAssertEqual(Self.query(request)["repo"], "app")
                 return Self.json(#"{"base":"abcdef0","files":[{"path":"new file.swift","old_path":"old+file.swift","status":"renamed","added":3,"deleted":1}],"total_added":3,"total_deleted":1}"#)
@@ -568,7 +567,7 @@ final class CanonicalCloudThreadsTests: XCTestCase {
         let repo = try XCTUnwrap(connection.repository as? CloudSessionRepository)
         let info = try await repo.repoInfo(sessionID: "thread")
         XCTAssertTrue(info.git)
-        XCTAssertEqual(info.head, "abcdef0")
+        XCTAssertEqual(info.repos?.first?.headSHA, "abcdef0")
         let selector = try XCTUnwrap(info.repos?.first?.selector)
         let changes = try await repo.repoChanges(sessionID: "thread", repo: selector)
         XCTAssertEqual(changes.totalAdded, 3)
@@ -687,7 +686,7 @@ final class CanonicalCloudThreadsTests: XCTestCase {
         "messages":[{"seq":\#(sequence),"role":"\#(role)","content":"Message","created_at":"2026-11-29T01:00:00Z"}],
         "events":[],"has_earlier":\#(earlier),"oldest_seq":\#(oldest),"server_head_seq":\#(head),
         "replay_cursor":\#(checkpoint),"last_seq":\#(checkpoint),"latest_event_seq":\#(checkpoint),
-        "history_revision":\#(revision),"acp_state":"idle"\#(embedQueue ? #","queue":[]"# : "")}
+        "history_revision":\#(revision),"acp_state":"idle"\#(embedQueue ? #","queue":[],"pending_steers":[],"allowed_actions":[],"revision":"empty""# : "")}
         """#
     }
 
@@ -697,11 +696,12 @@ final class CanonicalCloudThreadsTests: XCTestCase {
             + "\r\n\r\n"
     }
 
-    private static func queue(_ ids: [String], firstText: String) -> String {
+    private static func queue(_ ids: [String], firstText: String, pending: Bool = false) -> String {
         let items = ids.map { id in
             let text = id == "one" ? firstText : id
-            return #"{"id":"\#(id)","message":{"text":"\#(text)"}}"#
+            return ThreadWireFixture.row(id, message: #"{"text":"\#(text)"}"#)
         }
-        return #"{"queue":[\#(items.joined(separator: ","))]}"#
+        let steer = ThreadWireFixture.row("one", message: #"{"text":"\#(firstText)"}"#, pending: true)
+        return ThreadWireFixture.queue(items, pending: pending ? [steer] : [])
     }
 }

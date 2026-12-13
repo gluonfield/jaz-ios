@@ -104,13 +104,14 @@ final class LiveStatusTests: XCTestCase {
     }
 
     func testThreadRecordCarriesTheSteeredPromptAndGoal() throws {
-        let session = try JSONDecoder().decode(JazSession.self, from: Data(#"""
+        var session = try JSONDecoder().decode(JazSession.self, from: Data(#"""
         {"id":"session","slug":"session","status":"running","runtime":"acp","created_at":"2026-11-21T08:00:00Z","updated_at":"2026-11-21T08:00:00Z","last_attention_at":"2026-11-21T08:00:00Z",
-         "pending_steer_message":{"id":"s1","text":"Also include yesterday","attachment_ids":["a1"]},
          "goal":{"id":"g1","objective":"Cut scrap below 2%","status":"active","tokens_used":12}}
         """#.utf8))
-        XCTAssertEqual(session.pendingSteerMessage?.text, "Also include yesterday")
-        XCTAssertEqual(session.pendingSteerMessage?.attachmentIDs, ["a1"])
+        let row = ThreadWireFixture.row("s1", message: #"{"text":"Also include yesterday","attachment_ids":["a1"]}"#, pending: true)
+        session.apply(try JSONDecoder().decode(Queue.self, from: Data(ThreadWireFixture.queue(pending: [row]).utf8)))
+        XCTAssertEqual(session.pendingSteers?.first?.text, "Also include yesterday")
+        XCTAssertEqual(session.pendingSteers?.first?.attachmentIDs, ["a1"])
         XCTAssertEqual(session.goal, ThreadGoal(objective: "Cut scrap below 2%", status: "active", tokensUsed: 12))
     }
 

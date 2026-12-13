@@ -2,23 +2,18 @@ import XCTest
 @testable import jaz
 
 final class ToolDisplayFindTests: XCTestCase {
-    func testPersistedAndLiveDocumentsIncludeOnlyRenderedGroupSummaries() throws {
+    func testDocumentsIncludeOnlyRenderedGroupSummaries() throws {
         let message = try fixtureMessage()
-        let live = fixtureLive(message: message)
         let expected = ["Read files", "Read", "Read", "Read chart", "html", "<div>Read data</div>", "Read a file", "Read", "Read result"]
         let saved = TranscriptFindContent(message: message)
-        let running = TranscriptFindContent(live: live)
 
         XCTAssertEqual(saved.details, expected)
-        XCTAssertEqual(running.details, expected + ["Read error"])
         XCTAssertEqual(saved.count(query: FindQuery("Read")), 10)
-        XCTAssertEqual(running.count(query: FindQuery("Read")), 11)
     }
 
     func testRunAndArtifactOffsetsIncludeTheSummaryExactlyOnce() throws {
         let message = try fixtureMessage()
         let groups = ToolRendering.displayGroups(blocks: message.blocks)
-        let liveGroups = ToolRendering.displayGroups(tools: fixtureLive(message: message).tools)
         let highlight = TextFindHighlight(query: "Read", active: true, activeOccurrence: 7, occurrenceOffset: 2)
         let highlights = toolFindHighlights(
             groups.map { ($0.id, ToolRendering.searchableText(group: $0)) },
@@ -34,33 +29,17 @@ final class ToolDisplayFindTests: XCTestCase {
         XCTAssertEqual(highlights["run:first"]?.occurrenceOffset, 2)
         XCTAssertEqual(highlights["artifact:chart"]?.occurrenceOffset, 5)
         XCTAssertEqual(highlights["run:last"]?.occurrenceOffset, 7)
-        XCTAssertEqual(
-            ToolRendering.searchableText(groups: liveGroups),
-            ToolRendering.searchableText(groups: groups)
-        )
         let errorOffset = highlight.offset(by: TextFindHighlighter.occurrenceCount(
-            in: ToolRendering.searchableText(groups: liveGroups),
+            in: ToolRendering.searchableText(groups: groups),
             highlight: highlight
         ))
         XCTAssertEqual(errorOffset.occurrenceOffset, 10)
     }
 
-    func testAppendingASecondLiveToolGrowsTheSummaryInPlace() {
-        var live = LiveTurn(sessionID: "session", user: "", tools: [
-            LiveTool(id: "first", name: "read")
-        ])
-
-        XCTAssertEqual(TranscriptFindContent(live: live).details, ["Read a file", "Read"])
-        live.tools.append(LiveTool(id: "second", name: "read"))
-        let content = TranscriptFindContent(live: live)
-        XCTAssertEqual(content.details, ["Read files", "Read", "Read"])
-        XCTAssertEqual(content.count(query: FindQuery("Read")), 3)
-    }
-
     func testInvalidArtifactIndexesItsVisibleErrorInsteadOfHiddenArguments() {
-        let groups = ToolRendering.displayGroups(tools: [
-            LiveTool(id: "invalid", name: "show_artifact", arguments: "Read hidden"),
-            LiveTool(id: "next", name: "read")
+        let groups = ToolRendering.displayGroups(blocks: [
+            MessageBlock(type: "tool", id: "invalid", name: "show_artifact", inputJSON: "Read hidden"),
+            MessageBlock(type: "tool", id: "next", name: "read")
         ])
 
         XCTAssertEqual(groups.map(\.id), ["artifact:invalid", "run:next"])
@@ -77,8 +56,8 @@ final class ToolDisplayFindTests: XCTestCase {
             "visualize_read_me", "mcp_jaztools_visualize_read_me", "visualize:read_me"
         ]
         let names = guideNames + ["mcp_other_artifact_guide", "read"]
-        let tools = names.map { LiveTool(id: $0, name: $0) }
-        let groups = ToolRendering.displayGroups(tools: tools)
+        let tools = names.map { MessageBlock(type: "tool", id: $0, name: $0) }
+        let groups = ToolRendering.displayGroups(blocks: tools)
 
         guard case let .run(_, visibleTools)? = groups.first else {
             return XCTFail("Expected one tool run")
@@ -110,23 +89,5 @@ final class ToolDisplayFindTests: XCTestCase {
           ]
         }
         """#.utf8))
-    }
-
-    private func fixtureLive(message: ChatMessage) -> LiveTurn {
-        LiveTurn(
-            sessionID: "session",
-            user: "",
-            assistant: message.content,
-            reasoning: message.reasoning ?? "",
-            tools: message.blocks.map { block in
-                LiveTool(
-                    id: block.stableID,
-                    name: block.name ?? "tool",
-                    arguments: block.inputJSON,
-                    result: block.result
-                )
-            },
-            responseError: "Read error"
-        )
     }
 }

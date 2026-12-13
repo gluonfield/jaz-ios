@@ -21,7 +21,7 @@ extension CloudSessionRepository {
             else { return }
             let normalizedStatus = item.isRunning
                 ? "running"
-                : CloudEventMapper.normalizeThreadStatus(item.status ?? "idle")
+                : CloudModelMapping.normalizeThreadStatus(item.status ?? "idle")
             sessions.append(JazSession(
                 id: threadID,
                 slug: threadID,
@@ -104,7 +104,11 @@ extension CloudSessionRepository {
     // MARK: - Cloud Git Reads, Push & Pull Request
 
     func repoInfo(sessionID: String) async throws -> RepoInfo {
-        try await repoRead(sessionID, "repo")
+        struct Status: Decodable {
+            var repos: [RepoAttachment]
+        }
+        let status: Status = try await repoRead(sessionID, "repo")
+        return RepoInfo(git: !status.repos.isEmpty, repos: status.repos)
     }
 
     func repoChanges(sessionID: String, repo: String?) async throws -> RepoChanges {

@@ -112,11 +112,13 @@ struct ProjectOverviewThreadTreeRow: View {
     private var metadataLine: some View {
         let parts: [String] = {
             var list: [String] = []
-            if let branch = thread.gitBranch?.trimmed.nilIfEmpty {
-                list.append(branch)
-            }
-            if let pr = thread.gitPRNumber, pr > 0 {
-                list.append("PR #\(pr)")
+            for repo in thread.gitRepos ?? [] {
+                if let branch = repo.branch?.trimmed.nilIfEmpty {
+                    list.append(branch)
+                }
+                if let pr = repo.prNumber, pr > 0 {
+                    list.append("PR #\(pr)")
+                }
             }
             if let tally = thread.childTally, tally.total > 0 {
                 list.append("\(tally.done)/\(tally.total) subtasks")

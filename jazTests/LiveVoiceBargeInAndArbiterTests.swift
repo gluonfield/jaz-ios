@@ -350,7 +350,7 @@ final class LiveVoiceBargeInAndArbiterTests: XCTestCase {
                 {"session":{"id":"\(primeID)","title":"Prime","source_type":"bot","status":"idle"},
                  "messages":[],"events":[],"latest_event_seq":5080}
                 """.utf8))
-            case "/v1/sessions/\(primeID)/events":
+            case "/v1/threads/\(primeID)/events":
                 sseAttempt += 1
                 if sseAttempt == 1 {
                     while !replyReady {
@@ -368,7 +368,7 @@ final class LiveVoiceBargeInAndArbiterTests: XCTestCase {
                 }
                 for await _ in holdSSE {}
                 return (200, Data())
-            case "/v1/sessions/\(primeID)/agent/input":
+            case "/v1/threads/\(primeID)/agent/input":
                 let body = try XCTUnwrap(JSONSerialization.jsonObject(with: request.bodyData()) as? [String: Any])
                 if let contexts = body["contexts"] as? [[String: Any]] {
                     admittedCallID = contexts.first?["id"] as? String
@@ -463,7 +463,7 @@ final class LiveVoiceBargeInAndArbiterTests: XCTestCase {
                 return (201, Data(#"{"provider":"openai","voice":"cove","sdp":"v=0\r\nanswer"}"#.utf8))
             case "/v1/sessions/prime-barge/messages":
                 return (200, Data(#"{"session":{"id":"prime-barge","title":"Prime","source_type":"bot","status":"idle"},"messages":[],"events":[],"latest_event_seq":1}"#.utf8))
-            case "/v1/sessions/prime-barge/events":
+            case "/v1/threads/prime-barge/events":
                 for await _ in holdSSE {}
                 return (200, Data())
             case "/v1/sessions/prime-barge/voice/diagnostics":

@@ -367,8 +367,12 @@ final class AppDeliverableTests: XCTestCase {
             ]]]))
         case ("GET", "/v1/sessions"):
             return (200, try json(["sessions": [session(threadID, title: "Habit tracker")]]))
+        case ("GET", "/v1/threads/\(botID)/queue"):
+            return (200, Data(ThreadWireFixture.queue().utf8))
         case ("GET", "/v1/sessions/\(botID)/messages"):
             return (200, try json(botHistory()))
+        case ("GET", "/v1/threads/\(threadID)/queue"):
+            return (200, Data(ThreadWireFixture.queue().utf8))
         case ("GET", "/v1/sessions/\(threadID)/messages"):
             return (200, try json(threadHistory()))
         case ("GET", "/v1/sessions/\(threadID)/file"):

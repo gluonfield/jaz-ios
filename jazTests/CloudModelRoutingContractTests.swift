@@ -178,7 +178,7 @@ final class CloudModelRoutingContractTests: XCTestCase {
         }
         """#
         let decodedThread = try JSONDecoder().decode(CloudThread.self, from: Data(rawThread.utf8))
-        let mappedSession = CloudEventMapper.session(from: decodedThread)
+        let mappedSession = CloudModelMapping.session(from: decodedThread)
         XCTAssertEqual(mappedSession.status, "error")
         XCTAssertEqual(mappedSession.error, "codex_oauth api error (status 400): model not supported")
 

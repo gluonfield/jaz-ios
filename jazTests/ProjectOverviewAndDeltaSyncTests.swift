@@ -88,8 +88,8 @@ final class ProjectOverviewAndDeltaSyncTests: XCTestCase {
         XCTAssertEqual(parent.stateKind, .working)
         XCTAssertEqual(parent.childTally?.done, 1)
         XCTAssertEqual(parent.childTally?.total, 2)
-        XCTAssertEqual(parent.gitBranch, "feat/wave-2d")
-        XCTAssertEqual(parent.gitPRNumber, 42)
+        XCTAssertEqual(parent.gitRepos?.first?.branch, "feat/wave-2d")
+        XCTAssertEqual(parent.gitRepos?.first?.prNumber, 42)
         XCTAssertEqual(parent.children.count, 1)
         let child = try XCTUnwrap(parent.children.first)
         XCTAssertEqual(child.id, "thr_child")
@@ -498,6 +498,9 @@ final class ProjectOverviewAndDeltaSyncTests: XCTestCase {
                 return Wave2DResponse.json(#"{"ok":true,"mode":"local","auth":"none"}"#)
             case "/health":
                 return Wave2DResponse.json(#"{"ok":true,"auth_required":false}"#)
+            case "/v1/threads/loc_1/queue":
+                let item = ThreadWireFixture.row("q1", message: #"{"text":"New task"}"#, thread: "loc_1")
+                return Wave2DResponse.json(ThreadWireFixture.queue(step == 2 ? [item] : []))
             case "/v1/sessions/loc_1/messages":
                 step += 1
                 switch step {
@@ -534,12 +537,14 @@ final class ProjectOverviewAndDeltaSyncTests: XCTestCase {
         let ok2 = await sessions.loadThread(id: "loc_1")
         XCTAssertTrue(ok2)
         XCTAssertEqual(sessions.details["loc_1"]?.messages.map(\.seq), [1, 2])
+        XCTAssertEqual(sessions.queuedMessages(for: "loc_1").map(\.text), ["New task"])
 
         // Delta merge seq 11
         let ok3 = await sessions.loadThread(id: "loc_1")
         XCTAssertTrue(ok3)
         XCTAssertEqual(sessions.details["loc_1"]?.messages.map(\.seq), [1, 2, 11])
         XCTAssertEqual(sessions.details["loc_1"]?.replayCursor, 11)
+        XCTAssertEqual(sessions.queuedMessages(for: "loc_1"), [])
 
         // Older Local server 400 on after_seq falls back cleanly to standard GET /messages
         let ok4 = await sessions.loadThread(id: "loc_1")
@@ -677,9 +682,7 @@ final class ProjectOverviewAndDeltaSyncTests: XCTestCase {
               "title": "Ship Wave 2D",
               "status": "running",
               "overview_state": "working",
-              "git_repo": "gluonfield/jaz-ios",
-              "git_branch": "feat/wave-2d",
-              "git_pr_number": 42,
+              "git_repos": [{"repo":"gluonfield/jaz-ios","branch":"feat/wave-2d","pr_number":42}],
               "unread": true,
               "latest_event_seq": 10,
               "created_at": "2026-12-01T09:00:00Z",
@@ -780,7 +783,8 @@ final class ProjectOverviewAndDeltaSyncTests: XCTestCase {
         }.joined(separator: ",")
         let queueJSON: String
         if let queuedText {
-            queueJSON = #"[{"id":"q1","message":{"text":"\#(queuedText)"}}]"#
+            let item = ThreadWireFixture.row("q1", message: #"{"text":"\#(queuedText)"}"#, thread: id)
+            queueJSON = "[\(item)]"
         } else {
             queueJSON = "[]"
         }
@@ -797,7 +801,7 @@ final class ProjectOverviewAndDeltaSyncTests: XCTestCase {
           },
           "messages": [\#(messages)],
           "events": [\#(events)],
-          "queue": \#(queueJSON),
+          "queue": \#(queueJSON), "pending_steers": [], "allowed_actions": [], "revision": "revision",
           "has_earlier": false,
           "oldest_seq": \#(oldestSeq),
           "server_head_seq": \#(head),

@@ -20,6 +20,9 @@ final class ThreadFindUITests: XCTestCase {
         defaults = try XCTUnwrap(UserDefaults(suiteName: "ThreadFindUITests.\(UUID().uuidString)"))
         StubBackendURLProtocol.handler = { [unowned self] request in
             let path = request.url?.path ?? ""
+            if path.hasSuffix("/queue") {
+                return (200, Data(ThreadWireFixture.queue().utf8))
+            }
             guard path.hasSuffix("/messages") else { return (200, Data("{}".utf8)) }
             let earlier = request.url?.query?.contains("before_") == true
             if earlier { requestedEarlier = true }

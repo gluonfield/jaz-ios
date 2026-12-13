@@ -186,12 +186,7 @@ extension SessionStore {
             let fetchMS = elapsedMilliseconds(since: fetchStart)
             switch conditional {
             case .notModified:
-                guard !Task.isCancelled, connection.repository === repository else {
-                    return false
-                }
-                guard threadLoads.isNewest(load, of: id) else {
-                    return true
-                }
+                guard try await acceptUnchangedHistory(id, load: load, repository: repository) else { return true }
                 detailErrors[id] = nil
                 cacheSyncLog.info(
                     "thread_full_304 id=\(id, privacy: .public) fetch_ms=\(fetchMS, privacy: .public)"
@@ -248,9 +243,7 @@ extension SessionStore {
         let fetchMS = elapsedMilliseconds(since: fetchStart)
         switch outcome {
         case let .notModified(newTag):
-            guard threadLoads.isNewest(load, of: id) else {
-                return true
-            }
+            guard try await acceptUnchangedHistory(id, load: load, repository: repository) else { return true }
             if let newTag, var current = details[id], current.etag != newTag || current.etagAfterSeq != cursor {
                 current.etag = newTag
                 current.etagAfterSeq = cursor
@@ -356,6 +349,17 @@ extension SessionStore {
         return true
     }
 
+    private func acceptUnchangedHistory(_ id: String, load: Int, repository: any SessionRepository) async throws -> Bool {
+        let before = queueSession(id)
+        let queue = connection.isCloud ? nil : try await repository.loadQueue(id: id)
+        guard !Task.isCancelled, connection.repository === repository else { throw CancellationError() }
+        guard threadLoads.isNewest(load, of: id) else { return false }
+        if let queue, before == queueSession(id), before?.queueRevision != queue.revision {
+            updateQueue(id) { $0.apply(queue) }
+        }
+        return true
+    }
+
     func queueSession(_ sessionID: String) -> JazSession? {
         details[sessionID]?.session ?? sessions.first { $0.id == sessionID }
     }
@@ -377,7 +381,7 @@ extension SessionStore {
             return snapshot
         }
         var session = snapshot
-        session.queuedMessages = shown.queuedMessages
+        session.copyQueue(from: shown)
         session.updatedAt = shown.updatedAt
         return session
     }

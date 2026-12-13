@@ -23,21 +23,13 @@ final class QueueMutationRequestTests: XCTestCase {
     }
 
     func testAppendPreservesTheDurablePromptPayload() throws {
-        let request = QueueMutationRequest.append(
-            QueuedMessage(
-                text: "Inspect this",
-                attachmentIDs: ["attachment-1"],
-                planRequested: true
-            )
-        )
+        let request = SubmitTurn(attachmentIDs: ["attachment-1"], clientRequestID: "send", planRequested: true, text: "Inspect this")
 
         let data = try JSONEncoder().encode(request)
         let body = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
-        let message = try XCTUnwrap(body["message"] as? [String: Any])
-
-        XCTAssertEqual(body["op"] as? String, "append")
-        XCTAssertEqual(message["text"] as? String, "Inspect this")
-        XCTAssertEqual(message["attachment_ids"] as? [String], ["attachment-1"])
-        XCTAssertEqual(message["plan_requested"] as? Bool, true)
+        XCTAssertEqual(body["client_request_id"] as? String, "send")
+        XCTAssertEqual(body["text"] as? String, "Inspect this")
+        XCTAssertEqual(body["attachment_ids"] as? [String], ["attachment-1"])
+        XCTAssertEqual(body["plan_requested"] as? Bool, true)
     }
 }

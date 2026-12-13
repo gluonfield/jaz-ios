@@ -63,7 +63,8 @@ final class QueueMutationStoreTests: XCTestCase {
     func testSendNowQueuesThenSteersOnlyTheNewPrompt() async {
         let error = await store.sendPromptNow(sessionID: "thread", text: "Change course", planRequested: false, attachments: [])
         XCTAssertNil(error)
-        XCTAssertEqual(server.mutations.map { $0["op"] as? String }, ["append", "steer"])
+        XCTAssertEqual(server.mutations.map { $0["op"] as? String }, [nil, "steer"])
+        XCTAssertEqual(server.mutations.first?["text"] as? String, "Change course")
         XCTAssertEqual(server.mutations.last?["id"] as? String, "appended")
         XCTAssertEqual(ids, ["a", "b", "c"])
     }
@@ -170,7 +171,7 @@ final class QueueMutationStoreTests: XCTestCase {
         let error = await store.queuePrompt(sessionID: "thread", text: "Next", planRequested: false, attachments: [])
         XCTAssertNil(error)
         gate.release()
-        await load.value
+        _ = await load.value
         XCTAssertEqual(ids, ["a", "b", "c", "appended"])
     }
 
@@ -273,20 +274,37 @@ private final class QueueTestServer {
             return (200, Data(#"{"ok":true,"auth_required":true}"#.utf8))
         case "/v1/auth/check":
             return (200, Data(#"{"ok":true,"auth_kind":"bearer"}"#.utf8))
-        case "/v1/sessions/thread/queue":
+        case "/v1/threads/thread/queue" where request.httpMethod == "GET":
+            return (200, try snapshot())
+        case "/v1/threads/thread/turns", "/v1/threads/thread/queue":
             let body = try XCTUnwrap(JSONSerialization.jsonObject(with: requestData(request)) as? [String: Any])
+            let append = request.url?.lastPathComponent == "turns"
             mutations.append(body)
-            let status = body["op"] as? String == failingOperation ? 400 : mutationStatus
+            let status = (append ? "append" : body["op"] as? String) == failingOperation ? 400 : mutationStatus
             if status == 200 {
-                apply(body)
+                if append {
+                    let message = try JSONDecoder().decode(SubmitTurn.self, from: requestData(request))
+                    session.queuedMessages?.append(
+                        QueuedMessage(id: "appended", text: message.text, clientRequestID: message.clientRequestID)
+                    )
+                    save()
+                } else {
+                    apply(body)
+                }
             }
             liveEvent?()
             if losesMutationResponse {
                 throw URLError(.timedOut)
             }
-            let response = status == 200
-                ? try JSONEncoder().encode(session)
-                : Data(#"{"error":"queued prompt order changed; refresh and try again"}"#.utf8)
+            let response: Data
+            if status != 200 {
+                response = Data(#"{"error":"queued prompt order changed; refresh and try again"}"#.utf8)
+            } else if append {
+                let id = try XCTUnwrap(body["client_request_id"] as? String)
+                response = Data(ThreadWireFixture.admission("appended", request: id, queued: true).utf8)
+            } else {
+                response = try snapshot()
+            }
             if mutations.count == 1, let gate {
                 await gate.wait()
             }
@@ -311,6 +329,14 @@ private final class QueueTestServer {
         }
     }
 
+    private func snapshot() throws -> Data {
+        let rows = try (session.queuedMessages ?? []).map { item in
+            let body = String(decoding: try JSONEncoder().encode(item), as: UTF8.self)
+            return ThreadWireFixture.row(try XCTUnwrap(item.id), message: body, request: item.clientRequestID)
+        }
+        return Data(ThreadWireFixture.queue(rows).utf8)
+    }
+
     private func apply(_ body: [String: Any]) {
         var queue = session.queuedMessages ?? []
         switch body["op"] as? String {
@@ -322,9 +348,6 @@ private final class QueueTestServer {
             if let index = queue.firstIndex(where: { $0.id == body["id"] as? String }) {
                 queue[index].text = (body["message"] as? [String: Any])?["text"] as? String ?? ""
             }
-        case "append":
-            let message = body["message"] as? [String: Any]
-            queue.append(QueuedMessage(id: "appended", text: message?["text"] as? String ?? ""))
         case "delete", "steer":
             queue.removeAll { $0.id == body["id"] as? String }
         default:

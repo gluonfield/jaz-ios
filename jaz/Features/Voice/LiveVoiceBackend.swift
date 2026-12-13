@@ -27,7 +27,7 @@ nonisolated struct LiveVoiceEndpoints: Equatable, Sendable {
     }
 
     func eventsPath(sessionID: String, afterSeq: Int) -> String {
-        let base = RemoteSessionRepository.pathComponentPath(["v1", conversationRoot, sessionID, "events"])
+        let base = RemoteSessionRepository.threadPath(sessionID, "events")
         var query: [URLQueryItem] = []
         if isCloud {
             query.append(URLQueryItem(name: "format", value: "session"))
@@ -45,7 +45,7 @@ nonisolated struct LiveVoiceEndpoints: Equatable, Sendable {
     }
 
     func agentInputPath(sessionID: String) -> String {
-        RemoteSessionRepository.pathComponentPath(["v1", conversationRoot, sessionID, "agent", "input"])
+        RemoteSessionRepository.threadPath(sessionID, "agent", "input")
     }
 }
 
@@ -111,21 +111,15 @@ struct LiveVoiceBackend {
     }
 
     func postAgentInput(sessionID: String, task: LiveVoiceTask, text: String, context: String) async throws {
-        struct VoiceContextBlock: Encodable {
-            let type: String
-            let id: String
-            let request_id: String
-            let text: String
-        }
-        struct AgentInputRequest: Encodable {
-            let message: String
-            let contexts: [VoiceContextBlock]
-            let client_request_id: String?
-        }
-        let body = AgentInputRequest(
-            message: text,
-            contexts: [VoiceContextBlock(type: "voice", id: task.callID, request_id: task.id, text: context)],
-            client_request_id: endpoints.isCloud ? task.id : nil
+        let body = SteerTurn(
+            clientRequestID: task.id,
+            contexts: [.object([
+                "type": .string("voice"),
+                "id": .string(task.callID),
+                "request_id": .string(task.id),
+                "text": .string(context)
+            ])],
+            text: text
         )
         let path = endpoints.agentInputPath(sessionID: sessionID)
         var attempt = 0

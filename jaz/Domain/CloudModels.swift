@@ -1,11 +1,5 @@
 import Foundation
 
-nonisolated enum CloudSteerMode: String, Encodable, Sendable {
-    case steer
-    case queue
-    case interrupt
-}
-
 nonisolated struct CloudThreadUserState: Codable, Equatable, Sendable {
     var threadID: String?
     var userID: String?
@@ -205,131 +199,6 @@ nonisolated struct CloudCreateThreadRequest: Encodable, Sendable {
     }
 }
 
-nonisolated struct CloudTurn: Decodable, Equatable, Sendable {
-    var id: String
-    var threadID: String
-    var orgID: String?
-    var actorUserID: String?
-    var clientRequestID: String?
-    var turnEpoch: Int
-    var workerRelease: String?
-    var status: String
-    var createdAt: String?
-
-    enum CodingKeys: String, CodingKey {
-        case id
-        case threadID = "thread_id"
-        case orgID = "org_id"
-        case actorUserID = "actor_user_id"
-        case clientRequestID = "client_request_id"
-        case turnEpoch = "turn_epoch"
-        case workerRelease = "worker_release"
-        case status
-        case createdAt = "created_at"
-    }
-}
-
-nonisolated struct CloudTurnUploadInput: Encodable, Equatable, Sendable {
-    var id: String
-    var path: String? = nil
-    var name: String? = nil
-}
-
-nonisolated struct CloudCreateTurnRequest: Encodable, Sendable {
-    var text: String
-    var clientRequestID: String
-    var uploads: [CloudTurnUploadInput]? = nil
-    var contexts: [MessageReply]? = nil
-
-    enum CodingKeys: String, CodingKey {
-        case text
-        case clientRequestID = "client_request_id"
-        case uploads, contexts
-    }
-}
-
-nonisolated struct CloudCreateTurnResponse: Decodable, Equatable, Sendable {
-    var turn: CloudTurn
-    var replayed: Bool?
-    var queued: Bool?
-}
-
-nonisolated struct CloudThreadQueue: Codable, Sendable {
-    var queue: [Item] = []
-
-    struct Item: Codable, Hashable, Sendable {
-        var id: String
-        var message: Message = Message()
-        var clientRequestID: String?
-
-        enum CodingKeys: String, CodingKey {
-            case id, message
-            case clientRequestID = "client_request_id"
-        }
-
-        struct Message: Codable, Hashable, Sendable {
-            var text: String?
-            var attachments: [Attachment]?
-            var contexts: [JSONValue]?
-        }
-
-        var prompt: QueuedMessage? {
-            QueuedMessage(
-                id: id, text: message.text ?? "", attachmentIDs: message.attachments?.map(\.id),
-                contexts: message.contexts, clientRequestID: clientRequestID
-            ).normalized
-        }
-    }
-
-    var prompts: [QueuedMessage] { queue.compactMap(\.prompt) }
-}
-
-nonisolated extension CloudThreadQueue {
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        queue = try container.decodeIfPresent([Item].self, forKey: .queue) ?? []
-    }
-}
-
-nonisolated extension CloudThreadQueue.Item {
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        id = try container.decode(String.self, forKey: .id)
-        message = (try? container.decodeIfPresent(Message.self, forKey: .message)) ?? Message()
-        clientRequestID = try container.decodeIfPresent(String.self, forKey: .clientRequestID)
-    }
-}
-
-nonisolated extension CloudThreadQueue.Item.Message {
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        text = try container.decodeIfPresent(String.self, forKey: .text)
-        attachments = ((try? container.decodeIfPresent(ReadableElements<Attachment>.self, forKey: .attachments)) ?? nil)?.wrappedValue
-        contexts = try? container.decodeIfPresent([JSONValue].self, forKey: .contexts)
-    }
-}
-
-nonisolated struct CloudSteerRequest: Encodable, Sendable {
-    var text: String
-    var mode: CloudSteerMode
-    var clientRequestID: String
-
-    enum CodingKeys: String, CodingKey {
-        case text
-        case mode
-        case clientRequestID = "client_request_id"
-    }
-}
-
-nonisolated struct CloudSteerResponse: Decodable, Equatable, Sendable {
-    var mode: String?
-    var action: String?
-    var queued: Bool?
-    var signaled: Bool?
-    var turn: CloudTurn?
-    var replayed: Bool?
-}
-
 nonisolated struct CloudCancelResponse: Decodable, Equatable, Sendable {
     var canceled: Bool
     var threadID: String?
@@ -351,60 +220,6 @@ nonisolated struct CloudUserStateUpdateRequest: Encodable, Sendable {
         case archived
         case lastReadSeq = "last_read_seq"
         case personalSourcesEnabled = "personal_sources_enabled"
-    }
-}
-
-nonisolated struct CloudSessionEvent: Decodable, Equatable, Sendable {
-    var threadID: String
-    var seq: Int
-    var orgID: String?
-    var turnEpoch: Int
-    var actorUserID: String?
-    var type: String
-    var payload: JSONValue
-    var createdAt: String
-
-    enum CodingKeys: String, CodingKey {
-        case threadID = "thread_id"
-        case seq
-        case orgID = "org_id"
-        case turnEpoch = "turn_epoch"
-        case actorUserID = "actor_user_id"
-        case type
-        case payload
-        case createdAt = "created_at"
-    }
-
-    init(
-        threadID: String,
-        seq: Int,
-        orgID: String? = nil,
-        turnEpoch: Int = 0,
-        actorUserID: String? = nil,
-        type: String,
-        payload: JSONValue = .object([:]),
-        createdAt: String = ""
-    ) {
-        self.threadID = threadID
-        self.seq = seq
-        self.orgID = orgID
-        self.turnEpoch = turnEpoch
-        self.actorUserID = actorUserID
-        self.type = type
-        self.payload = payload
-        self.createdAt = createdAt
-    }
-
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        threadID = try container.decodeIfPresent(String.self, forKey: .threadID) ?? ""
-        seq = try container.decodeIfPresent(Int.self, forKey: .seq) ?? 0
-        orgID = try container.decodeIfPresent(String.self, forKey: .orgID)
-        turnEpoch = try container.decodeIfPresent(Int.self, forKey: .turnEpoch) ?? 0
-        actorUserID = try container.decodeIfPresent(String.self, forKey: .actorUserID)
-        type = try container.decode(String.self, forKey: .type)
-        payload = (try? container.decodeIfPresent(JSONValue.self, forKey: .payload)) ?? .object([:])
-        createdAt = try container.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
     }
 }
 
@@ -594,29 +409,17 @@ nonisolated struct CloudCommitUploadRequest: Encodable, Sendable {
     }
 }
 
-nonisolated struct CloudCommitUploadResponse: Decodable, Equatable, Sendable {
-    var runID: String?
-    var uploadSeq: Int?
-    var inputID: String?
-    var relpath: String?
-    var objectKey: String?
-    var sha256: String?
-    var sizeBytes: Int?
-    var contentType: String?
-    var createdAt: String?
-    var attachment: Attachment?
+nonisolated struct CloudCommitUploadResponse: Decodable, Sendable {
+    var inputID: String
+    var relpath: String
+    var sizeBytes: Int
+    var contentType: String
 
     enum CodingKeys: String, CodingKey {
-        case runID = "run_id"
-        case uploadSeq = "upload_seq"
         case inputID = "input_id"
         case relpath
-        case objectKey = "object_key"
-        case sha256
         case sizeBytes = "size_bytes"
         case contentType = "content_type"
-        case createdAt = "created_at"
-        case attachment
     }
 }
 

@@ -153,6 +153,11 @@ final class CloudRunFilesAndRBACTests: XCTestCase {
         let downloaded = try await repo.attachmentData(sessionID: "thr_up", attachmentID: "in_123")
         XCTAssertEqual(downloaded, payloadBytes)
         XCTAssertTrue(previewPaths.first?.contains("ticket=tkt_upload") == true)
+        do {
+            _ = try await repo.attachmentData(sessionID: "thr_up", attachmentID: "notes.txt")
+            XCTFail("A file path must not identify an upload")
+        } catch APIError.http(404, _) {}
+        XCTAssertEqual(previewPaths.count, 1)
     }
 
     func testCloudPresignedUploadRejectsInsecurePutURL() async throws {

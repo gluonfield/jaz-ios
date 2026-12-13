@@ -45,6 +45,8 @@ final class SystemIntegrationTests: XCTestCase {
                 {"agent":"openai","provider":"fixture","voice":"one","voices":["one"],"providers":[{"id":"fixture","label":"Fixture","available":\(voiceAvailable)}]}
                 """
                 return (200, Data(json.utf8))
+            case "/v1/threads/conversation/turns" where !rejectReplies:
+                return (202, Data(ThreadWireFixture.admission(thread: "conversation").utf8))
             case "/v1/mobile/push":
                 return (200, Data(#"{"configured":true}"#.utf8))
             default:
@@ -341,7 +343,7 @@ final class SystemIntegrationTests: XCTestCase {
                  "latest_event_seq":4}
                 """
                 return (200, Data(body.utf8))
-            case "/v1/sessions/primary/events":
+            case "/v1/threads/primary/events":
                 return (200, Data())
             default:
                 return try await previous(request)
@@ -445,6 +447,8 @@ final class SystemIntegrationTests: XCTestCase {
     func testIslandShowsTheBotsFaceAndKeepsTheTimerAndLatestMicrophoneState() async throws {
         let repository = try XCTUnwrap(connection.repository as? RemoteSessionRepository)
         let sessionID = UUID().uuidString
+        let (events, connectionEnd) = AsyncStream<Void>.makeStream()
+        defer { connectionEnd.finish() }
         let previous = try XCTUnwrap(StubBackendURLProtocol.handler)
         StubBackendURLProtocol.handler = { request in
             switch request.url?.path {
@@ -454,7 +458,8 @@ final class SystemIntegrationTests: XCTestCase {
                 return (201, Data(#"{"provider":"openai","sdp":"v=0\r\nanswer"}"#.utf8))
             case "/v1/sessions/\(sessionID)/messages":
                 return (200, Data(#"{"session":{"id":"\#(sessionID)","title":"Prime","status":"idle"},"messages":[],"events":[],"latest_event_seq":0}"#.utf8))
-            case "/v1/sessions/\(sessionID)/events":
+            case "/v1/threads/\(sessionID)/events":
+                for await _ in events {}
                 return (200, Data())
             default:
                 return try await previous(request)
@@ -607,10 +612,10 @@ final class SystemIntegrationTests: XCTestCase {
             XCTAssertEqual(navigation.route, kind == "bot" ? .bot("conversation") : .session("conversation"))
         }
         await system.receive(try makeNotification(reply: "Go ahead"))
-        let message = try XCTUnwrap(requests.last(where: { $0.url?.path == "/v1/sessions/conversation/agent/input" }))
+        let message = try XCTUnwrap(requests.last(where: { $0.url?.path == "/v1/threads/conversation/turns" }))
         XCTAssertEqual(message.httpMethod, "POST")
         let messageJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: message.bodyData()) as? [String: String])
-        XCTAssertEqual(messageJSON["message"], "Go ahead")
+        XCTAssertEqual(messageJSON["text"], "Go ahead")
 
         await system.receive(try makeNotification(requestID: "question-1", reply: "Use the second supplier"))
         let answer = try XCTUnwrap(requests.last(where: { $0.url?.path == "/v1/sessions/conversation/interactive-response" }))

@@ -12,7 +12,7 @@ extension RemoteSessionRepository {
         case let .notModified(etag):
             return .notModified(etag: etag)
         case let .modified(rawPayload, etag):
-            return .modified(Self.normalizeLocalMessagesPayload(rawPayload, etag: etag), etag: etag)
+            return .modified(try await normalizeLocalMessagesPayload(rawPayload, etag: etag), etag: etag)
         }
     }
 
@@ -39,7 +39,7 @@ extension RemoteSessionRepository {
             case let .notModified(etag):
                 return .notModified(etag: etag)
             case let .modified(rawPayload, etag):
-                let payload = Self.normalizeLocalMessagesPayload(rawPayload, etag: etag)
+                let payload = try await normalizeLocalMessagesPayload(rawPayload, etag: etag)
                 if payload.isFullPageIgnoringAfterSeq(afterSeq, requireWindowMetadata: true) {
                     return .full(payload)
                 }
@@ -52,12 +52,13 @@ extension RemoteSessionRepository {
         }
     }
 
-    private static func normalizeLocalMessagesPayload(
+    private func normalizeLocalMessagesPayload(
         _ raw: SessionMessagesPayload,
         etag: String?
-    ) -> SessionMessagesPayload {
+    ) async throws -> SessionMessagesPayload {
         var payload = raw
         payload.etag = etag
+        payload.session.apply(try await loadQueue(id: payload.session.id))
         payload.events = SessionEventLogic.hydrateEventLabels(payload)
         payload.messages = payload.messages ?? []
         payload.activity = payload.activity ?? []

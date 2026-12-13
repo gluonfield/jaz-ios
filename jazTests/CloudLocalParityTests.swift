@@ -297,7 +297,7 @@ final class CloudLocalParityTests: XCTestCase {
         }
         """#
         let decoded = try JSONDecoder().decode(CloudModelsResponse.self, from: Data(profilesWrapperJSON.utf8))
-        let mapped = CloudEventMapper.agentSettings(from: decoded.models ?? [])
+        let mapped = CloudModelMapping.agentSettings(from: decoded.models ?? [])
         XCTAssertEqual(mapped.settings.enabledAgents, ["prof_legacy"])
         XCTAssertEqual(mapped.settings.models(for: "prof_legacy").map(\.label), ["gpt-6.1-sol", "gpt-5.4"])
         XCTAssertEqual(
@@ -596,7 +596,7 @@ final class CloudLocalParityTests: XCTestCase {
         XCTAssertEqual(resolvedRunID, "run_99", "run_id from /messages must be cached without a second /threads fetch")
     }
 
-    func testCloudBotMessagesProjectAssistantRepliesIntoRoomMessagesForBotChatBuilder() async throws {
+    func testCloudBotRepliesRenderOneProjectedRoomMessage() async throws {
         let baseURL = freshTarget()
         CloudParityURLProtocol.handler = { request in
             switch (request.httpMethod ?? "GET", request.url?.path ?? "") {
@@ -618,7 +618,11 @@ final class CloudLocalParityTests: XCTestCase {
                     {"seq": 1, "role": "user", "content": "Status?", "created_at": "2026-11-28T09:00:01Z"},
                     {"seq": 2, "role": "assistant", "content": "Everything is green.", "created_at": "2026-11-28T09:00:05Z"}
                   ],
-                  "events": [],
+                  "events": [{
+                    "seq": 3, "session_id": "bot_1", "type": "room_message",
+                    "room_message": {"speaker":"bot","bot_id":"bot_1","name":"Chief of Staff","text":"Everything is green."},
+                    "at":"2026-11-28T09:00:05Z"
+                  }],
                   "latest_event_seq": 2,
                   "acp_state": "idle"
                 }
@@ -644,44 +648,18 @@ final class CloudLocalParityTests: XCTestCase {
         XCTAssertEqual(text, "Everything is green.")
     }
 
-    func testCloudSessionMessagesFallsBackToLegacySnapshotWhenMessagesRouteIsMissing() async throws {
-        let baseURL = freshTarget()
-        CloudParityURLProtocol.handler = { request in
-            switch (request.httpMethod ?? "GET", request.url?.path ?? "") {
-            case ("GET", "/v1/threads/thr_old/messages"):
-                return (404, "application/json", #"{"error":"not found"}"#)
-            case ("GET", "/v1/threads/thr_old"):
-                return (200, "application/json", #"{"id":"thr_old","title":"Legacy","status":"idle","updated_at":"2026-11-28T09:00:00Z"}"#)
-            case ("GET", "/v1/threads/thr_old/events"):
-                return (200, "text/event-stream", """
-                data: {"seq":1,"thread_id":"thr_old","turn_epoch":1,"type":"user_message","payload":{"text":"Hi"},"created_at":"2026-11-28T09:00:01Z"}
-
-                data: {"seq":2,"thread_id":"thr_old","turn_epoch":1,"type":"assistant_delta","payload":{"delta":"Hello"},"created_at":"2026-11-28T09:00:02Z"}
-
-                """)
-            default:
-                throw URLError(.badURL)
-            }
-        }
-
-        let repo = CloudSessionRepository(client: APIClient(baseURL: baseURL, token: "cloud-jwt", session: session))
-        let payload = try await repo.sessionMessages(id: "thr_old")
-        XCTAssertEqual(payload.messages?.first?.content, "Hi")
-        XCTAssertEqual(payload.events?.first?.content, "Hello")
-    }
-
     // MARK: - 4. Live SSE ?format=session Stream & MCP Apps Parity
 
-    func testCloudStreamEventsUsesFormatSessionAndNormalizesAssistantAndUserEvents() async throws {
+    func testCloudStreamEventsUsesServerProjectedSessionEvents() async throws {
         let baseURL = freshTarget()
         var capturedQuery: String?
 
         CloudParityURLProtocol.handler = { request in
             capturedQuery = request.url?.query
             return (200, "text/event-stream", """
-            data:{"seq":10,"session_id":"thr_live","type":"user_message","content":"Hello","at":"2026-11-28T10:00:00Z"}
+            data:{"seq":10,"session_id":"thr_live","type":"session","at":"2026-11-28T10:00:00Z"}
 
-            data: {"seq":11,"session_id":"thr_live","type":"acp","acp":{"id":"thr_live","slug":"thr_live","session_id":"thr_live","state":"running","assistant":"Working on it..."},"at":"2026-11-28T10:00:01Z"}
+            data: {"seq":11,"session_id":"thr_live","type":"acp_message","content":"Working on it...","projection_key":"thr_live:11","projection_op":"replace","acp":{"id":"thr_live","slug":"thr_live","session_id":"thr_live","state":"running"},"at":"2026-11-28T10:00:01Z"}
 
             data: {"seq":12,"session_id":"thr_live","type":"artifact","artifact":{"kind":"artifact","presented":true,"artifact":{"title":"Live Chart","widget_code":"<svg/>"}},"at":"2026-11-28T10:00:02Z"}
 
@@ -697,7 +675,7 @@ final class CloudLocalParityTests: XCTestCase {
         }
 
         XCTAssertEqual(capturedQuery, "format=session&after_seq=9")
-        XCTAssertEqual(received.map(\.type), ["session", "acp", "artifact", "acp"])
+        XCTAssertEqual(received.map(\.type), ["session", "acp_message", "artifact", "acp"])
         XCTAssertEqual(received[1].content, "Working on it...")
         XCTAssertEqual(received[1].projectionOp, "replace")
         XCTAssertNotNil(received[2].presentation?.surface)
@@ -823,9 +801,7 @@ final class CloudLocalParityTests: XCTestCase {
                 return (200, "image/jpeg", "JPEG_BYTES")
             case ("POST", "/v1/threads/thr_v57/turns"):
                 turnPayload = try XCTUnwrap(JSONSerialization.jsonObject(with: try request.bodyData()) as? [String: Any])
-                return (201, "application/json", #"{"turn":{"id":"turn_1","thread_id":"thr_v57","turn_epoch":2,"status":"queued"},"replayed":false}"#)
-            case ("GET", "/v1/threads/thr_v57/events"):
-                return (200, "text/event-stream", "data: {\"seq\":13,\"thread_id\":\"thr_v57\",\"turn_epoch\":2,\"type\":\"turn_completed\",\"payload\":{},\"created_at\":\"2026-11-28T08:31:00Z\"}\n\n")
+                return (201, "application/json", ThreadWireFixture.admission("turn_1", thread: "thr_v57"))
             case ("GET", "/v1/threads/bot_v57/messages"):
                 // 12e5bab attaches room_message directly on the terminal acp event.
                 return (200, "application/json", #"""
@@ -884,12 +860,13 @@ final class CloudLocalParityTests: XCTestCase {
         let photoBytes = try await repo.attachmentData(sessionID: "thr_v57", attachmentID: "inp_42")
         XCTAssertEqual(String(decoding: photoBytes, as: UTF8.self), "JPEG_BYTES", "Reloaded Cloud attachment blocks must resolve via attachmentData")
 
-        for try await _ in repo.streamMessage(
+        _ = try await repo.submitTurn(
             sessionID: "thr_v57",
-            request: SendMessageRequest(message: "Check photo", attachmentIDs: ["inp_42"], planRequested: nil, voice: nil)
-        ) {}
-        let uploads = try XCTUnwrap(turnPayload["uploads"] as? [[String: String]])
-        XCTAssertEqual(uploads, [["id": "inp_42", "path": "uploads/photo.jpg", "name": "photo.jpg"]])
+            request: SubmitTurn(attachmentIDs: ["inp_42"], clientRequestID: "send", text: "")
+        )
+        XCTAssertEqual(turnPayload["attachment_ids"] as? [String], ["inp_42"])
+        XCTAssertEqual(turnPayload["text"] as? String, "")
+        XCTAssertNil(turnPayload["uploads"])
 
         let botPayload = try await repo.sessionMessages(id: "bot_v57")
         let botLog = BotChatBuilder.build(messages: botPayload.messages ?? [], events: botPayload.events ?? [])

@@ -65,13 +65,10 @@ extension CloudSessionRepository {
         var payload = raw
         payload.etag = etag
         recordPayloadState(payload, threadID: threadID)
-        // Modern Cloud servers embed `queue` in `/v1/threads/{id}/messages`,
-        // eliminating the separate `GET /v1/threads/{id}/queue` round-trip.
-        if let embeddedQueue = payload.queue {
-            let prompts = embeddedQueue.compactMap(\.prompt)
-            show(prompts, in: &payload.session)
-        } else {
-            show(try await loadQueue(id: threadID), in: &payload.session)
+        if let queue = payload.queueSnapshot {
+            payload.session.apply(queue)
+        } else if supportsQueueMutations {
+            payload.session.apply(try await loadQueue(id: threadID))
         }
         return payload
     }

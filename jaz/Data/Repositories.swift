@@ -1,6 +1,8 @@
 import Foundation
 
 protocol SessionRepository: AnyObject {
+    var client: APIClient { get }
+    var supportsQueueMutations: Bool { get }
     var baseURL: String { get }
     var swarmAPI: SwarmAPI? { get }
 
@@ -30,7 +32,6 @@ protocol SessionRepository: AnyObject {
     func uploadAttachment(
         sessionID: String, attachment: AttachmentUpload, progress: @escaping UploadProgress
     ) async throws -> Attachment
-    func mutateQueue(sessionID: String, mutation: QueueMutationRequest) async throws -> QueueMutationReceipt
     func repoInfo(sessionID: String) async throws -> RepoInfo
     func repoChanges(sessionID: String, repo: String?) async throws -> RepoChanges
     func repoFileDiff(sessionID: String, file: RepoFileChange, base: String?, repo: String?) async throws -> RepoFilePatch
@@ -67,9 +68,7 @@ protocol SessionRepository: AnyObject {
     func answerInteractive(sessionID: String, request: InteractiveResponseRequest) async throws
     func terminalWebSocket(sessionID: String, cols: Int, rows: Int) async throws -> URLSessionWebSocketTask
     /// Emits `accepted` once the backend admits the prompt.
-    func streamMessage(sessionID: String, request: SendMessageRequest) -> AsyncThrowingStream<AgentStreamEvent, Error>
     func streamEvents(sessionID: String, afterSeq: Int?) -> AsyncThrowingStream<SessionEvent, Error>
-    func sendBackgroundMessage(sessionID: String, text: String) async throws
     func setMessageReaction(threadID: String, messageID: String, emoji: String, action: MessageReactionAction) async throws -> MessageReactionsUpdate
     func listBots() async throws -> [Bot]
     func createBot(_ request: CreateBotRequest) async throws -> Bot
@@ -99,6 +98,7 @@ enum SessionMessagesDeltaResult: Sendable {
 
 extension SessionRepository {
     var swarmAPI: SwarmAPI? { nil }
+    var supportsQueueMutations: Bool { true }
     func sessionMessagesConditional(
         id: String,
         ifNoneMatch: String?
@@ -238,7 +238,10 @@ final class RemoteSessionRepository: SessionRepository {
     }
 
     func session(id: String) async throws -> JazSession {
-        try await client.get("/v1/sessions/\(id)")
+        async let queue = loadQueue(id: id)
+        var session: JazSession = try await client.get("/v1/sessions/\(id)")
+        session.apply(try await queue)
+        return session
     }
 
     func sessionMessages(id: String) async throws -> SessionMessagesPayload {
@@ -274,10 +277,6 @@ final class RemoteSessionRepository: SessionRepository {
             data: attachment.data,
             progress: progress
         )
-    }
-
-    func mutateQueue(sessionID: String, mutation: QueueMutationRequest) async throws -> QueueMutationReceipt {
-        .session(try await client.post("/v1/sessions/\(sessionID)/queue", body: mutation))
     }
 
     func repoInfo(sessionID: String) async throws -> RepoInfo {
@@ -460,27 +459,16 @@ final class RemoteSessionRepository: SessionRepository {
         ))
     }
 
-    func streamMessage(sessionID: String, request: SendMessageRequest) -> AsyncThrowingStream<AgentStreamEvent, Error> {
-        client.streamPost("/v1/sessions/\(sessionID)/messages:stream", body: request, as: AgentStreamEvent.self)
-    }
-
     func streamEvents(sessionID: String, afterSeq: Int?) -> AsyncThrowingStream<SessionEvent, Error> {
         let queryItems = afterSeq.map { [URLQueryItem(name: "after_seq", value: String($0))] } ?? []
         let path = queryItems.isEmpty
-            ? "/v1/sessions/\(sessionID)/events"
-            : Self.queryPath("/v1/sessions/\(sessionID)/events", queryItems: queryItems)
+            ? Self.threadPath(sessionID, "events")
+            : Self.queryPath(Self.threadPath(sessionID, "events"), queryItems: queryItems)
         return client.streamGet(path, as: SessionEvent.self)
     }
 
     func setMessageReaction(threadID: String, messageID: String, emoji: String, action: MessageReactionAction) async throws -> MessageReactionsUpdate {
         try await client.setMessageReaction(threadID: threadID, messageID: messageID, emoji: emoji, action: action)
-    }
-
-    func sendBackgroundMessage(sessionID: String, text: String) async throws {
-        try await client.send(
-            Self.pathComponentPath(["v1", "sessions", sessionID, "agent", "input"]),
-            method: "POST", body: ["message": text]
-        )
     }
 
     func listBots() async throws -> [Bot] {

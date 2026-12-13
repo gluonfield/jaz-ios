@@ -20,6 +20,9 @@ final class StreamingTranscriptTests: XCTestCase {
         transport = URLSession(configuration: configuration)
         StubBackendURLProtocol.handler = { request in
             let path = request.url?.pathComponents ?? []
+            if path.last == "queue" {
+                return (200, Data(ThreadWireFixture.queue().utf8))
+            }
             guard path.count == 5, path[4] == "messages", let thread = Thread(rawValue: path[3]) else {
                 return (200, Data("{}".utf8))
             }

@@ -86,12 +86,14 @@ final class BotChatScrollTests: XCTestCase {
                 let content = "## Details\n\nThe inspection record is ready."
                 let file = SessionFileRead(path: try XCTUnwrap(path), content: content, size: content.utf8.count)
                 return (200, try JSONEncoder().encode(file))
-            case "/v1/sessions/\(botChatID)/messages:stream", "/v1/bots/\(botChatID)/messages":
+            case "/v1/threads/\(botChatID)/queue":
+                return (200, Data(ThreadWireFixture.queue().utf8))
+            case "/v1/threads/\(botChatID)/turns", "/v1/bots/\(botChatID)/messages":
                 if refusesSends {
                     return (503, Data(#"{"error":"Backend unavailable"}"#.utf8))
                 }
                 await withCheckedContinuation { heldSends.append($0) }
-                return (200, Data())
+                return (200, Data(ThreadWireFixture.admission(thread: botChatID).utf8))
             case "/v1/bots":
                 var bot = botChatBot
                 bot.kind = isGroup ? "group" : "bot"

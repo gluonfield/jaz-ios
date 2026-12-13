@@ -3,7 +3,6 @@ import Observation
 
 private let eventReconnectInitialDelay = 1.0
 private let eventReconnectMaxDelay = 15.0
-private let liveTurnFlushInterval: Duration = .milliseconds(50)
 
 private enum EventCheckpointError: Error {
     case snapshotUnavailable
@@ -44,9 +43,6 @@ final class StreamCoordinator {
 
     private var eventSubscriptions: [String: TrackedTask] = [:]
     private var activeSends: [String: [ActiveSend]] = [:]
-    private var liveFlushTasks: [String: Task<Void, Never>] = [:]
-    private var pendingAssistantDeltas: [String: String] = [:]
-    private var pendingReasoningDeltas: [String: String] = [:]
     private var reconciliationTasks: [String: Reconciliation] = [:]
     private var recordRefreshes: [String: RecordRefresh] = [:]
 
@@ -95,12 +91,8 @@ final class StreamCoordinator {
         liveEvents[sessionID] ?? []
     }
 
-    /// The tool calls the thread's event stream and this device's send have
-    /// delivered, as opposed to those loaded with its record.
     func liveToolIDs(for sessionID: String) -> Set<String> {
-        let streamed = events(for: sessionID).flatMap { $0.acp?.toolCalls ?? [] }.map(\.id)
-        let sent = liveTurn(for: sessionID)?.tools.map(\.id) ?? []
-        return Set(streamed + sent)
+        Set(events(for: sessionID).flatMap { $0.acp?.toolCalls ?? [] }.map(\.id))
     }
 
     func latestEventActivity(for sessionID: String) -> ParsedTimestamp? {
@@ -216,7 +208,6 @@ final class StreamCoordinator {
         text: String,
         planRequested: Bool,
         attachments: [AttachmentUpload] = [],
-        voice: Bool = false,
         reply: MessageReply? = nil
     ) -> Task<Void, Never>? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -226,14 +217,13 @@ final class StreamCoordinator {
             return nil
         }
 
-        flushPendingLiveText(sessionID: sessionID)
         let turn = track(
             sessionID: sessionID,
             user: trimmed,
             reply: reply,
-            payload: SendPayload(attachments: attachments, planRequested: planRequested, voice: voice, route: .stream)
+            payload: SendPayload(attachments: attachments, planRequested: planRequested, route: .submit)
         )
-        return stream(turn, repository: repository)
+        return submit(turn, repository: repository)
     }
 
     /// Sends a message to a thread that is running a turn. It waits in the
@@ -260,7 +250,7 @@ final class StreamCoordinator {
             sessionID: sessionID,
             user: trimmed,
             reply: reply,
-            payload: SendPayload(attachments: attachments, planRequested: planRequested, voice: false, route: .queue(now: now)),
+            payload: SendPayload(attachments: attachments, planRequested: planRequested, route: .queue(now: now)),
             isShown: false
         )
         return Task { [weak self] in
@@ -277,8 +267,8 @@ final class StreamCoordinator {
         else { return }
         liveTurnRevisions[sessionID, default: 0] += 1
         switch payload.route {
-        case .stream:
-            stream(turn, repository: repository)
+        case .submit:
+            submit(turn, repository: repository)
         case .queue:
             Task { [weak self] in
                 _ = await self?.queue(turn)
@@ -292,23 +282,21 @@ final class StreamCoordinator {
         remove(turn)
     }
 
-    /// Starts the turn's stream, after the send before it in its thread.
+    /// Serialize admissions, allowing transcript reloads to overlap.
     @discardableResult
-    private func stream(_ turn: LiveTurn, repository: any SessionRepository) -> Task<Void, Never> {
+    private func submit(_ turn: LiveTurn, repository: any SessionRepository) -> Task<Void, Never> {
         let sessionID = turn.sessionID
         let previous = activeSends[sessionID]?.last
         let (acknowledgement, acknowledge) = AsyncStream<Void>.makeStream()
         sessionStore.updateSessionStatus(sessionID: sessionID, status: "running")
         let task = Task { [weak self] in
-            defer { acknowledge.finish() }
             if let previous {
-                // A follow-up may replace the response stream after admission.
                 var waiting = previous.acknowledgement.makeAsyncIterator()
-                if await waiting.next() != nil, !Task.isCancelled {
-                    previous.task.cancel()
-                }
+                _ = await waiting.next()
             }
-            await self?.deliver(turn, repository: repository, acknowledge: acknowledge)
+            let failure = await self?.deliver(turn, repository: repository)
+            acknowledge.finish()
+            await self?.finishSend(turn, failure: failure)
         }
         activeSends[sessionID, default: []].append(ActiveSend(id: turn.sendID, task: task, acknowledgement: acknowledgement))
         return task
@@ -329,7 +317,7 @@ final class StreamCoordinator {
         let requestID = turn.sendID.uuidString
         let error = await deliver(sessionID, turn.user, payload.planRequested, payload.attachments, requestID, turn.reply)
         let inQueue = sessionStore.queuedMessages(for: sessionID).contains { $0.clientRequestID == requestID }
-        if error == nil, !connection.isCloud || inQueue {
+        if error == nil, inQueue {
             // The thread's queue shows it from here.
             remove(turn)
             return nil
@@ -342,14 +330,8 @@ final class StreamCoordinator {
         return error
     }
 
-    private func deliver(
-        _ turn: LiveTurn,
-        repository: any SessionRepository,
-        acknowledge: AsyncStream<Void>.Continuation
-    ) async {
+    private func deliver(_ turn: LiveTurn, repository: any SessionRepository) async -> String? {
         let sessionID = turn.sessionID
-        var accepted = false
-        var failure = "The server didn’t confirm this message."
         do {
             try Task.checkCancellation()
             guard let payload = outbox.payload(turn.sendID, in: sessionID) else { throw CancellationError() }
@@ -370,34 +352,27 @@ final class StreamCoordinator {
                 outbox.setUploaded(uploaded, for: turn.sendID, in: sessionID)
             }
             try Task.checkCancellation()
-            let request = SendMessageRequest(
-                message: turn.user, attachmentIDs: uploaded.map(\.id), planRequested: payload.planRequested,
-                voice: payload.voice, clientRequestID: turn.sendID.uuidString, contexts: turn.reply.map { [$0] }
+            let request = SubmitTurn(
+                attachmentIDs: uploaded.isEmpty ? nil : uploaded.map(\.id),
+                clientRequestID: turn.sendID.uuidString,
+                contexts: turn.reply.map { [$0.queueContext] },
+                planRequested: payload.planRequested,
+                text: turn.user
             )
-            events: for try await event in repository.streamMessage(sessionID: sessionID, request: request) {
-                if Task.isCancelled { break }
-                switch event.type {
-                case "accepted":
-                    accepted = true
-                    update(turn) { $0.accept() }
-                    acknowledge.yield(())
-                    acknowledge.finish()
-                case "error" where !accepted:
-                    failure = event.error?.trimmed.nilIfEmpty ?? "Something went wrong."
-                    break events
-                default:
-                    if isLatest(turn) {
-                        handleAgentStreamEvent(event, sessionID: sessionID)
-                    }
+            let receipt = try await repository.submitTurn(sessionID: sessionID, request: request)
+            update(turn) { $0.accept() }
+            if receipt.queued {
+                await sessionStore.refreshSession(id: sessionID)
+                if sessionStore.queuedMessages(for: sessionID).contains(where: { $0.id == receipt.turn.id }) {
+                    remove(turn)
                 }
             }
+            return nil
         } catch is CancellationError {
-            failure = Self.stoppedBeforeSending
+            return Self.stoppedBeforeSending
         } catch {
-            failure = error.localizedDescription
+            return error.localizedDescription
         }
-        acknowledge.finish()
-        await finishSend(turn, failure: accepted ? nil : failure)
     }
 
     private static let stoppedBeforeSending = "Stopped before it was sent."
@@ -438,7 +413,6 @@ final class StreamCoordinator {
             for send in active {
                 send.task.cancel()
             }
-            flushPendingLiveText(sessionID: sessionID)
             // A stopped send is over. One the server had not taken stays,
             // not sent, for the person to send again or delete.
             for send in active {
@@ -476,20 +450,14 @@ final class StreamCoordinator {
             }
         }
         activeSends = [:]
-        for task in liveFlushTasks.values {
-            task.cancel()
-        }
         for trackedTask in reconciliationTasks.values {
             trackedTask.task.cancel()
         }
-        liveFlushTasks = [:]
         reconciliationTasks = [:]
         for refresh in recordRefreshes.values {
             refresh.task.cancel()
         }
         recordRefreshes = [:]
-        pendingAssistantDeltas = [:]
-        pendingReasoningDeltas = [:]
         outbox = SentMessageOutbox()
         liveEvents = [:]
         liveEventActivity = [:]
@@ -542,20 +510,13 @@ final class StreamCoordinator {
         for attachment in payload.attachments {
             TranscriptImageStore.shared.seedUpload(attachment, as: attachment.id, sessionID: sessionID)
         }
-        let transcriptMatch: LiveTurn.TranscriptMatch = if !connection.isCloud {
-            .textAndAttachments
-        } else if user.isEmpty {
-            .attachmentNote
-        } else {
-            .text
-        }
         let turn = LiveTurn(
             sessionID: sessionID,
             user: user,
             reply: reply,
             persistedThroughSequence: sessionStore.details[sessionID]?.messages.map(\.seq).max() ?? 0,
             attachments: payload.attachments.map { LiveAttachment($0, uploading: true) },
-            transcriptMatch: transcriptMatch,
+            transcriptMatch: .textAndAttachments,
             isShown: isShown
         )
         outbox.add(turn, payload: payload)
@@ -637,9 +598,9 @@ final class StreamCoordinator {
         }
         if event.type == "session" {
             refreshRecord(sessionID)
-            // Jaz Cloud reports a message it recorded this way. One sent from
+            // The thread reports a message it recorded this way. One sent from
             // here and waiting on its copy loads the thread to find it.
-            if connection.isCloud, outbox.turns(in: sessionID).contains(where: { $0.ended && $0.delivery == .accepted }) {
+            if outbox.turns(in: sessionID).contains(where: { $0.ended && $0.delivery == .accepted }) {
                 Task { await reconcileSession(sessionID) }
             }
             return
@@ -691,55 +652,7 @@ final class StreamCoordinator {
         }
     }
 
-    private func handleAgentStreamEvent(_ event: AgentStreamEvent, sessionID: String) {
-        switch event.type {
-        case "delta":
-            enqueueLiveText(sessionID: sessionID, assistant: event.delta)
-            return
-        case "reasoning":
-            enqueueLiveText(sessionID: sessionID, reasoning: event.reasoning)
-            return
-        case "tool_call":
-            flushPendingLiveText(sessionID: sessionID)
-            let name = event.toolCall?.function.name ?? event.toolName ?? "tool"
-            updateLiveTurn(sessionID) { live in
-                live.tools.append(
-                    LiveTool(
-                        id: event.toolCall?.id ?? "\(name)-\(live.tools.count)",
-                        name: name,
-                        arguments: event.toolCall?.function.arguments,
-                        result: nil
-                    )
-                )
-            }
-            return
-        case "tool_result":
-            flushPendingLiveText(sessionID: sessionID)
-            updateLiveTurn(sessionID) { live in
-                if let index = live.tools.lastIndex(where: { $0.result == nil }) {
-                    live.tools[index].result = event.result
-                } else {
-                    live.tools.append(
-                        LiveTool(
-                            id: "result-\(live.tools.count)",
-                            name: event.toolName ?? "tool",
-                            arguments: nil,
-                            result: event.result
-                        )
-                    )
-                }
-            }
-            return
-        case "error":
-            setLiveError(event.error ?? "", sessionID: sessionID)
-            return
-        default:
-            return
-        }
-    }
-
     private func setLiveError(_ message: String, sessionID: String) {
-        flushPendingLiveText(sessionID: sessionID)
         let text = message.trimmed.isEmpty ? "Something went wrong." : message.trimmed
         updateLiveTurn(sessionID) { $0.responseError = text }
         notifyCriticalError(text, sessionID: sessionID, context: "Stream")
@@ -757,17 +670,11 @@ final class StreamCoordinator {
             activeSends[sessionID]?.removeAll { $0.id == turn.sendID }
             if activeSends[sessionID]?.isEmpty == true { activeSends[sessionID] = nil }
         }
-        flushPendingLiveText(sessionID: sessionID)
         await reconcileSession(sessionID)
         // The message's rise from the composer finishes before its stored
         // copy takes its place.
         try? await Task.sleep(for: SentMessageMotion.remaining(since: turn.at))
         guard activeSends[sessionID]?.contains(where: { $0.id == turn.sendID }) == true else { return }
-        if isLatest(turn) {
-            liveEvents[sessionID] = nil
-            liveEventActivity[sessionID] = nil
-            liveEventRevisions[sessionID, default: 0] += 1
-        }
         update(turn) { $0.end(failure: failure) }
         settle(sessionID)
         if let failure, outbox.turn(turn.sendID, in: sessionID) != nil {
@@ -829,34 +736,6 @@ final class StreamCoordinator {
             self?.recordRefreshes[sessionID] = nil
         }
         recordRefreshes[sessionID] = RecordRefresh(task: task)
-    }
-
-    private func enqueueLiveText(sessionID: String, assistant: String? = nil, reasoning: String? = nil) {
-        if let assistant, !assistant.isEmpty {
-            pendingAssistantDeltas[sessionID, default: ""] += assistant
-        }
-        if let reasoning, !reasoning.isEmpty {
-            pendingReasoningDeltas[sessionID, default: ""] += reasoning
-        }
-        guard liveFlushTasks[sessionID] == nil else { return }
-        liveFlushTasks[sessionID] = Task { [weak self] in
-            try? await Task.sleep(for: liveTurnFlushInterval)
-            guard !Task.isCancelled else { return }
-            self?.flushPendingLiveText(sessionID: sessionID)
-        }
-    }
-
-    private func flushPendingLiveText(sessionID: String) {
-        liveFlushTasks[sessionID]?.cancel()
-        liveFlushTasks[sessionID] = nil
-
-        let assistant = pendingAssistantDeltas.removeValue(forKey: sessionID) ?? ""
-        let reasoning = pendingReasoningDeltas.removeValue(forKey: sessionID) ?? ""
-        guard !assistant.isEmpty || !reasoning.isEmpty else { return }
-        updateLiveTurn(sessionID) { live in
-            live.appendAssistant(assistant)
-            live.appendReasoning(reasoning)
-        }
     }
 
     private func notifySessionEventError(_ event: SessionEvent, sessionID: String) {
