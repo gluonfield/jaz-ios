@@ -102,7 +102,8 @@ final class LiftedMessage: Identifiable {
     /// Where the row's message is on screen now, for the copy to return to:
     /// the row moves when the keyboard leaves or a reaction lands under it.
     var home: CGRect
-    /// The lifted copy is drawn, so the row hides its own.
+    /// The lifted copy is drawn with the whole message in it, so the row
+    /// hides its own.
     var covering = false
 
     init(
@@ -346,22 +347,13 @@ private struct MessageInteractionRow<Content: View>: View {
         withTransaction(\.disablesAnimations, true) { context.state.lift = lifted }
     }
 
-    /// The message as it is drawn lifted. A long one lifts as its opening.
+    /// The message as it is drawn lifted: as its row draws it, so the two
+    /// can stand in for each other.
     private var preview: some View {
-        Group {
-            if target.text.utf8.count > TranscriptTextBudget.inlineBytes {
-                Text(MessageReply.excerpt(target.text))
-                    .font(JazFont.ui(16))
-                    .foregroundStyle(JazTheme.ink)
-                    .padding(12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                content
-            }
-        }
-        .environment(\.self, environment)
-        .environment(\.messageInteractions, nil)
-        .environment(\.inlineMessageSelection, false)
+        content
+            .environment(\.self, environment)
+            .environment(\.messageInteractions, nil)
+            .environment(\.inlineMessageSelection, false)
     }
 }
 

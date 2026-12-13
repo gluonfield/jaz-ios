@@ -325,19 +325,26 @@ struct MarkdownProseText: View, Equatable {
         })
     }
 
+    /// A few rows are all laid out, so the text is as tall wherever it is
+    /// drawn as its rows are. Only a text of many rows waits to lay out each
+    /// until it scrolls into view, and guesses its height until then.
+    @ViewBuilder
     private func formattedRows(_ rows: [MarkdownInlineRequest.Row]) -> some View {
         let offsets = MarkdownOccurrenceOffsets(rows: rows, highlight: findHighlight)
-        return LazyVStack(alignment: .leading, spacing: 4) {
-            ForEach(rows.indices, id: \.self) { index in
-                let highlight = offsets.highlight(at: index)
-                switch rows[index] {
-                case let .text(fragments):
-                    SelectableText(text: styled(fragments, highlight: highlight), alignment: textAlignment)
-                case let .math(expression):
-                    NativeLatexText(latex: expression, fontSize: fontSize, mode: .inline, textColor: foreground)
-                        .accessibilityLabel(expression)
-                }
+        let each = ForEach(rows.indices, id: \.self) { index in
+            let highlight = offsets.highlight(at: index)
+            switch rows[index] {
+            case let .text(fragments):
+                SelectableText(text: styled(fragments, highlight: highlight), alignment: textAlignment)
+            case let .math(expression):
+                NativeLatexText(latex: expression, fontSize: fontSize, mode: .inline, textColor: foreground)
+                    .accessibilityLabel(expression)
             }
+        }
+        if rows.count <= 8 {
+            VStack(alignment: .leading, spacing: 4) { each }
+        } else {
+            LazyVStack(alignment: .leading, spacing: 4) { each }
         }
     }
 
