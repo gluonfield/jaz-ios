@@ -30,21 +30,45 @@ final class LiveTurnReconcilerTests: XCTestCase {
         second.clientMessageID = "normal"
         for identities in [outbox.identities["thread"] ?? [:], [:]] {
             let result = LiveTurnReconciler.reconcile(
-                messages: detail.messages + [second], outbox: detail.outbox ?? [], sends: [], sentIdentities: identities
+                messages: detail.messages + [second], sends: [], sentIdentities: identities
             )
             XCTAssertEqual(result.messages.count, 2)
-            XCTAssertEqual(result.deliveries, [id: SentMessageDelivery(target: .outbox(id), state: .failed("agent rejected Plan mode"))])
+            let deliveries = SentMessageDeliveries(device: result.deliveries, rejected: detail.rejections)
+            XCTAssertEqual(result.messages.map { deliveries[$0] }, [
+                SentMessageDelivery(target: .outbox(id), state: .failed("agent rejected Plan mode")), nil,
+            ])
         }
+        detail.messages = [second]
+        let cached = try JSONDecoder().decode(ThreadDetail.self, from: JSONEncoder().encode(detail))
+        let warm = entry(messages: cached.messages, detail: cached)
+        let rows = warm.timeline.items.compactMap { item -> ChatMessage? in
+            guard case let .message(message) = item else { return nil }
+            return message
+        }
+        XCTAssertEqual(rows.map(\.clientMessageID), ["normal", id])
+        let marks = SentMessageDeliveries(rejected: cached.rejections)
+        XCTAssertEqual(rows.map { marks[$0]?.target }, [nil, .outbox(id)])
         var paged = SentMessageOutbox()
         paged.add(send, payload: SendPayload(attachments: [], planRequested: true, route: .steer))
-        XCTAssertTrue(paged.settle("thread", against: [second], rejected: detail.rejectedRequestIDs))
-        let latest = LiveTurnReconciler.reconcile(messages: [second], outbox: detail.outbox ?? [], sends: paged.turns(in: "thread"))
-        XCTAssertEqual(latest.messages.map(\.clientMessageID), ["normal", id])
-        XCTAssertEqual(latest.deliveries[id]?.target, .outbox(id))
+        XCTAssertTrue(paged.settle("thread", against: [second], rejected: detail.rejections))
+        detail.prependHistory(payload)
+        let expanded = entry(messages: detail.messages, detail: detail)
+        XCTAssertEqual(expanded.timeline.items.count, 2, "Loading the original replaces the placeholder")
         payload.messages = []
         payload.outbox = nil
         detail.applyDeltaPayload(payload, requestedAfterSeq: 4)
         XCTAssertNil(detail.outbox)
+    }
+
+    func testFailedSendDoesNotMarkAnotherActorsMessageWithTheSameRequestID() {
+        var mine = LiveTurn(sessionID: "thread", user: "Again", actorUserID: "me")
+        mine.end(failure: "Offline")
+        var theirs = userMessage(seq: 1, text: "Again", date: turnDate)
+        theirs.actorUserID = "other"
+        theirs.clientMessageID = mine.sendID.uuidString
+        let result = LiveTurnReconciler.reconcile(messages: [theirs], sends: [mine])
+        let deliveries = SentMessageDeliveries(device: result.deliveries)
+        XCTAssertEqual(result.messages.map { deliveries[$0]?.state }, [nil, .failed("Offline")])
     }
 
     func testEarlierIdenticalPromptDoesNotHideCurrentLiveUser() {
@@ -161,8 +185,8 @@ final class LiveTurnReconcilerTests: XCTestCase {
         XCTAssertEqual(grouped.messages.map(\.seq), [5, 6, 7, 8])
         XCTAssertEqual(grouped.messages.map(\.content), ["First", "Second", "Third", "Fourth"])
         XCTAssertEqual(grouped.deliveries, [
-            second.sendID.uuidString: SentMessageDelivery(target: .device(second.sendID), state: .failed("Backend unavailable")),
-            third.sendID.uuidString: SentMessageDelivery(target: .device(third.sendID), state: .sending),
+            second.sendID: SentMessageDelivery(target: .device(second.sendID), state: .failed("Backend unavailable")),
+            third.sendID: SentMessageDelivery(target: .device(third.sendID), state: .sending),
         ], "A stored message was delivered whatever its send heard, and one the server took carries no mark")
     }
 

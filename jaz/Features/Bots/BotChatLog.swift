@@ -136,7 +136,6 @@ struct BotChatLogView: View {
         }
         // Mentions and links in every bubble open here: a bot opens its chat.
         .environment(\.transcriptSessionID, bot.id)
-        .environment(\.sentMessageChat, bot.isGroup ? .group(bot.id) : .thread(bot.id))
         .environment(\.openURL, OpenURLAction { url in
             onOpenURL(url)
             return .handled

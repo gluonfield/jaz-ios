@@ -20,6 +20,7 @@ final class StreamCoordinatorTests: XCTestCase {
     private var holdsReloads = false
     /// Sends are refused rather than streamed.
     private var refusesSends = false
+    private var hasRejectedPlan = false
     private var deliveryActions: [[String: String]] = []
     private var uploads: [String] = []
     /// Photos never finish arriving, as over a link too slow for them.
@@ -370,7 +371,7 @@ final class StreamCoordinatorTests: XCTestCase {
         let waiting = try XCTUnwrap(streams.sends(for: "thread-1").first)
         XCTAssertEqual(waiting.user, "Check the press line", "The send is over and the thread has no copy, so the message stays")
         XCTAssertEqual(waiting.delivery, .accepted)
-        XCTAssertNil(SentMessageDelivery(id: waiting.sendID, waiting.delivery), "A message the server took carries no mark")
+        XCTAssertNil(SentMessageDelivery(.device(waiting.sendID), waiting.delivery), "A message the server took carries no mark")
         XCTAssertFalse(streams.isStreaming(sessionID: "thread-1"))
 
         storedTexts["thread-1"] = ["Check the press line"]
@@ -459,7 +460,7 @@ final class StreamCoordinatorTests: XCTestCase {
 
         let stopped = try XCTUnwrap(streams.sends(for: "thread-1").first)
         XCTAssertEqual(stopped.delivery, .failed("Stopped before it was sent."))
-        XCTAssertEqual(SentMessageDelivery(id: stopped.sendID, stopped.delivery)?.state, .failed("Stopped before it was sent."))
+        XCTAssertEqual(SentMessageDelivery(.device(stopped.sendID), stopped.delivery)?.state, .failed("Stopped before it was sent."))
         XCTAssertFalse(streams.isStreaming(sessionID: "thread-1"))
 
         streams.retry(sessionID: "thread-1", sendID: stopped.sendID)
@@ -471,14 +472,26 @@ final class StreamCoordinatorTests: XCTestCase {
         XCTAssertTrue(shows("Check the press line"))
     }
 
-    func testServerOwnedFailureMutatesTheOriginalRequestWithoutSubmittingAnotherTurn() async {
-        await streams.changeDelivery(.retry, sessionID: "thread-1", requestID: "plan")
-        await streams.changeDelivery(.discard, sessionID: "thread-1", requestID: "plan")
+    func testServerOwnedFailureMutatesTheOriginalRequestWithoutSubmittingAnotherTurn() async throws {
+        hasRejectedPlan = true
+        let window = try await showThread()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            AccessibilityAutomation.restore()
+        }
+
+        let retried = await window.activate("Retry")
+        XCTAssertTrue(retried)
+        // The agent rejects Plan again. The same request can now be deleted.
+        try await waitUntil { self.reloads.count == 2 }
+        let deleted = await window.activate("Delete")
+        XCTAssertTrue(deleted)
+        try await waitUntil { self.sessions.details["thread-1"]?.outbox == nil }
         XCTAssertEqual(deliveryActions, [
             ["op": "retry", "client_request_id": "plan"],
             ["op": "discard", "client_request_id": "plan"],
         ])
-        XCTAssertEqual(reloads, ["thread-1", "thread-1"])
         XCTAssertTrue(requestIDs.isEmpty)
     }
 
@@ -526,10 +539,7 @@ final class StreamCoordinatorTests: XCTestCase {
         XCTAssertEqual(sessions.queuedMessages(for: "thread-1").map(\.text), ["Then the paint shop"], "The queue shows it from here")
     }
 
-    /// The thread draws every message sent: one on its way with a small
-    /// clock beside it, one the server refused with why, Retry and Delete.
-    func testTheThreadMarksAMessageOnItsWayAndOneNotSent() async throws {
-        storedTexts["thread-1"] = ["Morning"]
+    private func showThread() async throws -> UIWindow {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "StreamCoordinatorTests.view.\(UUID().uuidString)"))
         let (window, host) = try showInWindow(
             NavigationStack {
@@ -537,15 +547,23 @@ final class StreamCoordinatorTests: XCTestCase {
             },
             size: CGSize(width: 402, height: 874)
         )
-        defer {
-            window.isHidden = true
-            window.rootViewController = nil
-        }
         window.overrideUserInterfaceStyle = .light
         let ready = await layoutSettles(host.view) {
             self.sessions.details["thread-1"] != nil
         }
         XCTAssertTrue(ready)
+        return window
+    }
+
+    /// The thread draws every message sent: one on its way with a small
+    /// clock beside it, one the server refused with why, Retry and Delete.
+    func testTheThreadMarksAMessageOnItsWayAndOneNotSent() async throws {
+        storedTexts["thread-1"] = ["Morning"]
+        let window = try await showThread()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
 
         refusesSends = true
         _ = await streams.sendMessage(sessionID: "thread-1", text: "Check the press line", planRequested: false).value
@@ -743,7 +761,9 @@ final class StreamCoordinatorTests: XCTestCase {
             return (200, Data(ThreadWireFixture.queue(queuedPrompts).utf8))
         case ("POST", "outbox"):
             XCTAssertEqual(parts, ["v1", "threads", "thread-1", "outbox"])
-            deliveryActions.append(try JSONDecoder().decode([String: String].self, from: request.bodyData()))
+            let action = try JSONDecoder().decode([String: String].self, from: request.bodyData())
+            deliveryActions.append(action)
+            if action["op"] == "discard" { hasRejectedPlan = false }
             return (200, Data("[]".utf8))
         case ("POST", "turns"):
             let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: request.bodyData()) as? [String: Any])
@@ -779,6 +799,14 @@ final class StreamCoordinatorTests: XCTestCase {
             return (200, Data(#"{"ok":true}"#.utf8))
         case ("GET", "messages"):
             reloads.append(parts[2])
+            if hasRejectedPlan {
+                let body = #"""
+                {"session":\#(Self.session(parts[2], totalTokens: 0)), "events":[],
+                 "messages":[{"seq":1,"role":"user","content":"Design it","client_message_id":"plan","created_at":"2026-11-27T12:20:00Z"}],
+                 "outbox":[{"client_request_id":"plan","text":"Design it","created_at":"2026-11-27T12:20:00Z","error":"Plan unavailable"}]}
+                """#
+                return (200, Data(body.utf8))
+            }
             // The thread is read when the request arrives, so a held reload
             // answers with what was stored before whatever came after it.
             let thread = Self.thread(parts[2], attachmentIDs: storedAttachmentIDs, texts: storedTexts[parts[2]] ?? [])

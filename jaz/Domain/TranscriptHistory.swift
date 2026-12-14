@@ -29,8 +29,25 @@ nonisolated struct TranscriptHistoryCursor: Codable, Hashable, Sendable {
 }
 
 extension ThreadDetail {
-    var rejectedRequestIDs: Set<String> {
-        Set(outbox?.compactMap { $0.error == nil ? nil : $0.clientRequestID } ?? [])
+    var rejections: [String: String] {
+        (outbox ?? []).reduce(into: [:]) { $0[$1.clientRequestID] = $1.error }
+    }
+
+    /// A cached or paged transcript can lack the original rejected prompt.
+    /// Keep its placeholder out of persisted history and the sync cursor.
+    nonisolated func includingMissingRejections(in messages: [ChatMessage]) -> [ChatMessage] {
+        guard let outbox, outbox.contains(where: { $0.error != nil }) else { return messages }
+        var present = Set(messages.lazy.filter { $0.role == "user" }.compactMap(\.deliveryRequestID))
+        var rows = messages
+        var seq = messages.lazy.map(\.seq).max() ?? 0
+        for entry in outbox where entry.error != nil && present.insert(entry.clientRequestID).inserted {
+            seq += 1
+            var row = ChatMessage(seq: seq, role: "user", content: entry.text,
+                                  createdAt: entry.createdAt, clientMessageID: entry.clientRequestID)
+            row.isProvisional = true
+            rows.append(row)
+        }
+        return rows
     }
 
     mutating func prependHistory(_ payload: SessionMessagesPayload) {

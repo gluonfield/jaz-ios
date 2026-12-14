@@ -108,7 +108,7 @@ final class SessionStore {
     @discardableResult
     func installDetail(_ detail: ThreadDetail, for id: String) -> Int {
         if let initial = initialTurns[id], initial.isShown,
-           detail.messages.contains(where: initial.isCopy) || detail.rejectedRequestIDs.contains(initial.sendID.uuidString) {
+           detail.messages.contains(where: initial.isCopy) || detail.rejections[initial.sendID.uuidString] != nil {
             initialTurns[id]?.isShown = false
         }
         details[id] = detail
@@ -488,7 +488,7 @@ final class SessionStore {
         outbox.settle(
             sessionID,
             against: details[sessionID]?.messages ?? [],
-            rejected: details[sessionID]?.rejectedRequestIDs ?? [],
+            rejected: details[sessionID]?.rejections ?? [:],
             waiting: (session?.queuedMessages ?? []) + (session?.pendingSteers ?? [])
         )
     }

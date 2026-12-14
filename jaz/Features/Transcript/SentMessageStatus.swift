@@ -1,20 +1,7 @@
 import SwiftUI
 
-/// The chat a sent message is drawn in, which is who sends it again or
-/// deletes it. It is a plain value, equal from one drawing of the chat to
-/// the next: closures here would differ every time, and an environment
-/// value that changes makes every message under it check itself again,
-/// once for each piece of a streaming reply.
-enum SentMessageChat: Hashable {
-    /// A thread, or the chat with one bot.
-    case thread(String)
-    /// A group, whose posts go to its room.
-    case group(String)
-}
-
 extension EnvironmentValues {
-    @Entry var sentMessageDeliveries: [String: SentMessageDelivery] = [:]
-    @Entry var sentMessageChat: SentMessageChat?
+    @Entry var sentMessageDeliveries = SentMessageDeliveries()
 }
 
 /// A message on its way: a small clock beside it. A send the server takes
@@ -40,11 +27,11 @@ struct SendingMark: View {
 }
 
 struct SentMessageFailure: View {
+    var sessionID: String
     var target: SentMessageDelivery.Target
-    @State private var changing = false
     var reason: String
+    @State private var changing = false
 
-    @Environment(\.sentMessageChat) private var chat
     @Environment(StreamCoordinator.self) private var streams: StreamCoordinator?
     @Environment(BotStore.self) private var bots: BotStore?
 
@@ -80,27 +67,25 @@ struct SentMessageFailure: View {
     }
 
     private func change(_ action: OutboxAction) {
-        switch (chat, target) {
-        case let (.thread(sessionID), .outbox(id)):
+        switch target {
+        case let .outbox(id):
             changing = true
             Task {
                 await streams?.changeDelivery(action, sessionID: sessionID, requestID: id)
                 changing = false
             }
-        case let (.thread(sessionID), .device(id)):
+        case let .device(id):
             if action == .retry {
                 streams?.retry(sessionID: sessionID, sendID: id)
             } else {
                 streams?.discard(sessionID: sessionID, sendID: id)
             }
-        case let (.group(groupID), .device(id)):
+        case let .groupPost(id):
             if action == .retry {
-                Task { await bots?.retryPost(id, in: groupID) }
+                Task { await bots?.retryPost(id, in: sessionID) }
             } else {
-                bots?.discardPost(id, in: groupID)
+                bots?.discardPost(id, in: sessionID)
             }
-        default:
-            break
         }
     }
 

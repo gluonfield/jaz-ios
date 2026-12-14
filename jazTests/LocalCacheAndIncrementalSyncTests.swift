@@ -562,6 +562,35 @@ final class LocalCacheAndIncrementalSyncTests: XCTestCase {
         XCTAssertEqual(streams2.events(for: "local-t1").last?.seq, 16)
     }
 
+    func testReopeningLocalThreadRechecksARejectionDiscardedOnDesktop() async throws {
+        let id = "plan"
+        let timestamp = "2026-11-30T10:00:00Z"
+        let connection = try await connectLocal { request in
+            switch request.url?.path {
+            case "/v1/sessions/plan/messages":
+                return Self.json(Self.localMessagesJSON(id: id, messageSeqs: [2], historyRevision: 2, latestEventSeq: 15))
+            case "/v1/sessions/plan":
+                return Self.json(Self.sessionJSON(id: id, updatedAt: timestamp, status: "idle"))
+            case "/v1/threads/plan/queue":
+                return Self.json(ThreadWireFixture.queue())
+            default:
+                return Self.json("{}")
+            }
+        }
+        let cache = SQLiteThreadCache(fileURL: dbURL, scope: { connection.cacheScopeKey }, coalesceInterval: 0)
+        let session = makeSession(id: id, title: "Plan", updatedAt: timestamp)
+        var cached = makeDetail(session: session, messageSeqs: [1, 2], latestEventSeq: 15)
+        cached.messages[0].clientMessageID = "discarded"
+        cached.outbox = [OutboxEntry(clientRequestID: "discarded", text: "Message-1", createdAt: timestamp, error: "Plan unavailable")]
+        cache.setDetail(cached, for: id)
+        await cache.flush()
+        let sessions = SessionStore(connection: connection, cache: cache)
+        let synced = await sessions.syncCachedLocalThread(id: id)
+        XCTAssertTrue(synced)
+        XCTAssertEqual(sessions.details[id]?.messages.map(\.seq), [2])
+        XCTAssertNil(sessions.details[id]?.outbox)
+    }
+
     // MARK: - 7. Revision-Mismatch Clean Resync
 
     func testRevisionMismatchCleanlyResyncsCachedTranscriptWithoutMergingStaleHistory() async throws {

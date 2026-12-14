@@ -3,6 +3,7 @@ import Foundation
 struct SentMessageDelivery: Hashable, Sendable {
     enum Target: Hashable, Sendable {
         case device(UUID)
+        case groupPost(UUID)
         case outbox(String)
     }
 
@@ -19,15 +20,28 @@ struct SentMessageDelivery: Hashable, Sendable {
 extension SentMessageDelivery {
     /// The mark for a send or post standing at `delivery`: none once the
     /// server has taken it.
-    init?(id: UUID, _ delivery: LiveTurn.Delivery) {
+    init?(_ target: Target, _ delivery: LiveTurn.Delivery) {
         switch delivery {
         case .sending:
-            self.init(target: .device(id), state: .sending)
+            self.init(target: target, state: .sending)
         case .accepted:
             return nil
         case let .failed(reason):
-            self.init(target: .device(id), state: .failed(reason))
+            self.init(target: target, state: .failed(reason))
         }
+    }
+}
+
+/// Only the actor-matched display identity can refer to a send on this device.
+struct SentMessageDeliveries: Equatable, Sendable {
+    var device: [UUID: SentMessageDelivery] = [:]
+    var rejected: [String: String] = [:]
+
+    subscript(message: ChatMessage) -> SentMessageDelivery? {
+        if !rejected.isEmpty, let id = message.deliveryRequestID, let reason = rejected[id] {
+            return SentMessageDelivery(target: .outbox(id), state: .failed(reason))
+        }
+        return message.displaySendID.flatMap { device[$0] }
     }
 }
 
@@ -36,7 +50,7 @@ struct LiveTurnTimelineInput: Sendable {
     /// Rows a prepared timeline may still be missing, including sends that
     /// have settled in the store since that timeline was built.
     var sentUsers: [ChatMessage] = []
-    var deliveries: [String: SentMessageDelivery] = [:]
+    var deliveries: [UUID: SentMessageDelivery] = [:]
 }
 
 enum LiveTurnReconciler {
@@ -45,11 +59,10 @@ enum LiveTurnReconciler {
     /// the tap until its stored copy stands in the same place.
     static func reconcile(
         messages: [ChatMessage],
-        outbox: [OutboxEntry] = [],
         sends: [LiveTurn],
         sentIdentities: [Int: UUID] = [:]
     ) -> LiveTurnTimelineInput {
-        guard !sends.isEmpty || !sentIdentities.isEmpty || !outbox.isEmpty else {
+        guard !sends.isEmpty || !sentIdentities.isEmpty else {
             return LiveTurnTimelineInput(messages: messages)
         }
         let copies = sends.storedCopies(in: messages, excluding: sentIdentities)
@@ -74,21 +87,8 @@ enum LiveTurnReconciler {
             let message = syntheticUserMessage(send, sequence: nextSequence)
             input.messages.append(message)
             input.sentUsers.append(message)
-            input.deliveries[send.sendID.uuidString] = SentMessageDelivery(id: send.sendID, send.delivery)
+            input.deliveries[send.sendID] = SentMessageDelivery(.device(send.sendID), send.delivery)
             nextSequence += 1
-        }
-        // A rejected request may have a stored copy on an earlier page.
-        for entry in outbox {
-            guard let reason = entry.error else { continue }
-            let id = entry.clientRequestID
-            input.deliveries[id] = SentMessageDelivery(target: .outbox(id), state: .failed(reason))
-            if !input.messages.contains(where: { $0.clientMessageID == id || $0.displaySendID?.uuidString == id }) {
-                var message = ChatMessage(seq: nextSequence, role: "user", content: entry.text,
-                                          createdAt: entry.createdAt, clientMessageID: id)
-                message.isProvisional = true
-                input.messages.append(message)
-                nextSequence += 1
-            }
         }
         return input
     }

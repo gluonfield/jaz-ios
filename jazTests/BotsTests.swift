@@ -749,6 +749,8 @@ final class BotStoreTests: XCTestCase {
         XCTAssertEqual(refused.map(\.delivery), [.failed("post refused"), .failed("post refused")])
         XCTAssertEqual(toasts.toasts.map(\.message), [], "The post says so itself")
 
+        let log = BotChatBuilder.build(messages: [], events: [], pending: refused)
+        XCTAssertEqual(log.entries.map(\.delivery?.target), refused.map { .groupPost($0.id) })
         store.discardPost(refused[1].id, in: "group-1")
         XCTAssertEqual(store.pendingPosts["group-1"]?.map(\.text), ["Ship it"])
 
@@ -770,7 +772,7 @@ final class BotStoreTests: XCTestCase {
 
         let waiting = try XCTUnwrap(store.pendingPosts["group-1"]?.first)
         XCTAssertEqual(waiting.delivery, .accepted)
-        XCTAssertNil(SentMessageDelivery(id: waiting.id, waiting.delivery), "The room has it, so it carries no mark")
+        XCTAssertNil(SentMessageDelivery(.groupPost(waiting.id), waiting.delivery), "The room has it, so it carries no mark")
         XCTAssertNil(sessions.details["group-1"])
 
         server.messagesStatus = 200

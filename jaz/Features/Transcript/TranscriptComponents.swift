@@ -42,7 +42,7 @@ struct MessageBubble: View {
                 findDetails: search.map { TranscriptFindDetails(passages: $0.details, highlight: highlights?.details) },
                 address: message.messageAddress,
                 reply: message.reply,
-                delivery: (message.clientMessageID ?? message.displaySendID?.uuidString).flatMap { deliveries[$0] },
+                delivery: deliveries[message],
                 onOpenFileReference: onOpenFileReference,
                 onOpenWebURL: onOpenWebURL
             )

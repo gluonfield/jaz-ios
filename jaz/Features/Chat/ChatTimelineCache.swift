@@ -78,7 +78,7 @@ final class ChatTimelineCache {
         signature: ChatTimelineSignature
     ) -> ChatTimelineEntry {
         let timeline = TimelineBuilder.build(
-            messages: messages,
+            messages: detail.includingMissingRejections(in: messages),
             events: detail.events,
             ownSnapshot: detail.ownACPSnapshot,
             childSnapshots: detail.acpChildren,
@@ -163,5 +163,5 @@ nonisolated struct ChatTimelineRequest: Sendable {
     var detail: ThreadDetail
     var liveEvents: [SessionEvent]
     var sessionID: String
-    var deliveries: [String: SentMessageDelivery] = [:]
+    var deliveries: SentMessageDeliveries
 }

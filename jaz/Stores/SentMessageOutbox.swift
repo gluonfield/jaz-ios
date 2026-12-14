@@ -100,7 +100,7 @@ struct SentMessageOutbox {
     mutating func settle(
         _ sessionID: String,
         against messages: [ChatMessage],
-        rejected: Set<String> = [],
+        rejected: [String: String] = [:],
         waiting: [QueuedMessage] = []
     ) -> Bool {
         guard let tracked = entries[sessionID] else { return false }
@@ -114,7 +114,7 @@ struct SentMessageOutbox {
             }
             if let index = copies[turn.sendID] {
                 identities[sessionID, default: [:]][messages[index].seq] = turn.sendID
-            } else if rejected.contains(turn.sendID.uuidString) {
+            } else if rejected[turn.sendID.uuidString] != nil {
                 continue
             } else if entry.payload.route.isDirect || !waiting.contains(where: turn.matches) {
                 remaining.append(entry)

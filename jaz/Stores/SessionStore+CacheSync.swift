@@ -116,6 +116,10 @@ extension SessionStore {
         else {
             return await loadThread(id: id)
         }
+        // Discarding a send on Desktop can remove its row without touching the session timestamp.
+        if cached.outbox?.isEmpty == false {
+            return await loadThread(id: id, force: true)
+        }
         do {
             let freshSession = try await repository.session(id: id, refreshing: cached.session)
             guard !Task.isCancelled, connection.repository === repository else {

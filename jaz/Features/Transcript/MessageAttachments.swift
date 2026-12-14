@@ -110,8 +110,8 @@ struct UserMessageView: View, Equatable {
                     .environment(\.messageText, text)
                 }
                 findDetails
-                if let delivery, case let .failed(reason) = delivery.state {
-                    SentMessageFailure(target: delivery.target, reason: reason)
+                if let sessionID, let delivery, case let .failed(reason) = delivery.state {
+                    SentMessageFailure(sessionID: sessionID, target: delivery.target, reason: reason)
                 }
             }
             .messageInteractions(

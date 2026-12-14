@@ -431,7 +431,7 @@ enum BotChatBuilder {
                 at: send.at,
                 text: send.user,
                 attachments: attachments,
-                delivery: SentMessageDelivery(id: send.sendID, send.delivery),
+                delivery: SentMessageDelivery(.device(send.sendID), send.delivery),
                 reply: send.reply
             ))
         }
@@ -450,7 +450,7 @@ enum BotChatBuilder {
                 at: post.sentAt,
                 text: post.text,
                 attachments: attachments,
-                delivery: SentMessageDelivery(id: post.id, post.delivery)
+                delivery: SentMessageDelivery(.groupPost(post.id), post.delivery)
             ))
         }
         return entries

@@ -835,7 +835,6 @@ struct ChatView: View {
                     .marksArrivals()
                     .environment(\.transcriptSessionID, sessionID)
                     .environment(\.sentMessageDeliveries, request.deliveries)
-                    .environment(\.sentMessageChat, .thread(sessionID))
                     .environment(\.transcriptImageRefreshGeneration, imageRefreshGeneration)
                     .environment(\.arrivedToolIDs, arrivedToolIDs)
                     .onChange(of: shownToolIDs, initial: true) { _, shown in
@@ -926,7 +925,6 @@ struct ChatView: View {
         let initial = sessionStore.initialTurn(for: sessionID).map { [$0] } ?? []
         let liveInput = LiveTurnReconciler.reconcile(
             messages: detail.messages,
-            outbox: detail.outbox ?? [],
             sends: initial + streams.trackedSends(for: sessionID),
             sentIdentities: streams.sentIdentities(for: sessionID)
         )
@@ -942,7 +940,7 @@ struct ChatView: View {
             detail: detail,
             liveEvents: liveEvents,
             sessionID: sessionID,
-            deliveries: liveInput.deliveries
+            deliveries: SentMessageDeliveries(device: liveInput.deliveries, rejected: detail.rejections)
         )
     }
 

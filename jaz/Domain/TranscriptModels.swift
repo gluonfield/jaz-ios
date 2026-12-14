@@ -116,6 +116,7 @@ struct ChatMessage: Codable, Identifiable, Hashable, Sendable {
     var clientMessageID: String?
     var actorUserID: String?
     var displaySendID: UUID?
+    nonisolated var deliveryRequestID: String? { clientMessageID ?? displaySendID?.uuidString }
     var uploadingAttachmentIDs: Set<String> = []
     var isProvisional = false
     var createdAt: String
