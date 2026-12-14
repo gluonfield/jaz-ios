@@ -509,6 +509,7 @@ private struct BotChatEntryView: View {
                 sessionID: bot.id,
                 look: .sent,
                 address: entry.address,
+                sentAt: entry.date,
                 reply: entry.reply,
                 delivery: entry.delivery,
                 onOpenFileReference: onOpenFile,
@@ -601,7 +602,7 @@ private struct BotMessageBubble: View {
                     .messageBubble(.received)
                     .environment(\.messageText, text)
                     .messageInteractions(
-                        MessageInteractionTarget(address: entry.address, role: .assistant, text: text),
+                        MessageInteractionTarget(address: entry.address, role: .assistant, text: text, sentAt: entry.date),
                         quote: entry.reply
                     )
                 }

@@ -399,6 +399,7 @@ final class MessageInteractionTests: XCTestCase {
         try await withChat(.thread) { window, message, requests in
             let offered = try await menu(at: Self.pressPoint(on: message, in: window), in: window)
             XCTAssertEqual(offered, ["Copy", "Select Text"])
+            XCTAssertEqual(Self.menuWords(in: window), ["Copy", "Select Text"])
             XCTAssertFalse(window.containsAccessibilityElement("👍, 2 reactions"))
             XCTAssertFalse(window.containsAccessibilityElement("Cancel reply"))
             XCTAssertFalse(window.containsAccessibilityElement("In reply to Older quote"))
@@ -438,6 +439,82 @@ final class MessageInteractionTests: XCTestCase {
             XCTAssertTrue(delivered)
             XCTAssertEqual(requests.groupPost, "> Check with &#64;Planner\n\nReady to test")
         }
+    }
+
+    func testBotChatMenusSayWhenTheMessageWasSentAboveTheirActions() async throws {
+        let sent = MessageSentTime.string(try XCTUnwrap(ISODate.parse(at)))
+        let chats: [(surface: ChatSurface, botSaying: String?)] = [(.bot, nil), (.bot, "Done."), (.group, nil), (.group, "Done.")]
+        for chat in chats {
+            try await withChat(chat.surface, botSaying: chat.botSaying) { window, message, _ in
+                let offered = try await menu(at: Self.pressPoint(on: message, in: window), in: window)
+                let all = try await allOffers(in: window, initial: offered)
+                XCTAssertEqual(all, Set(Self.offers), "\(chat)")
+                XCTAssertEqual(Self.menuWords(in: window), [sent, "Reply", "Copy", "Select Text"], "\(chat)")
+                try await dismissMenu(in: window)
+            }
+        }
+    }
+
+    func testAMessageWithoutWordsShowsItsTimeAloneAndOneWithoutATimeShowsNone() async throws {
+        let sentAt = try XCTUnwrap(ISODate.parse(at))
+        let actions = BotMessageActions(
+            threadID: "thread", canReply: true, canReact: true, reactionStore: MessageReactionStore()
+        ) { _, _, _, _ in }
+        let root = ScrollView {
+            SelectableText(text: AttributedString("Undated"))
+                .messageBubble(.received)
+                .messageInteractions(MessageInteractionTarget(
+                    address: MessageAddress(replyAnchor: "m1", reactionID: "1"), role: .assistant, text: "Undated"
+                ))
+                .padding(.top, 100)
+            Color.clear
+                .frame(width: 200, height: 80)
+                .messageInteractions(MessageInteractionTarget(
+                    address: MessageAddress(reactionID: "2"), role: .user, text: "", sentAt: sentAt
+                ))
+        }
+        .environment(\.messageInteractions, .init(state: MessageInteractionState(), botActions: actions))
+        let (window, host) = try showInWindow(root)
+        defer {
+            window.isHidden = true
+            AccessibilityAutomation.restore()
+        }
+        XCTAssertTrue(AccessibilityAutomation.turnOn())
+        let ready = await layoutSettles(host.view) {
+            window.descendants(of: UITextView.self).first?.text == "Undated"
+        }
+        XCTAssertTrue(ready)
+        let text = try XCTUnwrap(window.descendants(of: UITextView.self).first)
+        let point = Self.pressPoint(on: text, in: window)
+
+        let offered = try await menu(at: point, in: window)
+        XCTAssertEqual(offered, Set(Self.offers))
+        XCTAssertEqual(Self.menuWords(in: window), ["Reply", "Copy", "Select Text"])
+        try await dismissMenu(in: window)
+
+        let held = await SyntheticFinger.hold(CGPoint(x: point.x, y: point.y + 65), in: window)
+        XCTAssertTrue(held)
+        // The menu opens over the rows of the one before it, then draws its own.
+        let sent = MessageSentTime.string(sentAt)
+        let opened = await settles { Self.menuWords(in: window) == [sent] }
+        XCTAssertTrue(opened, "\(Self.menuWords(in: window))")
+        XCTAssertTrue(window.containsAccessibilityElement("👍"))
+    }
+
+    func testSentTimeGainsTheDateBeforeTodayAndTheYearBeforeThisYear() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.locale = Locale(identifier: "en_GB")
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "Asia/Tokyo"))
+        let now = try XCTUnwrap(ISODate.parse("2027-01-02T00:10:00+09:00"))
+        func sent(_ at: String) throws -> String {
+            MessageSentTime.string(try XCTUnwrap(ISODate.parse(at)), now: now, calendar: calendar)
+        }
+        XCTAssertEqual(try sent("2027-01-02T00:05:00+09:00"), "00:05")
+        // The day before in Tokyo, and the same day in UTC.
+        let yesterday = try sent("2027-01-01T23:50:00+09:00")
+        XCTAssertTrue(yesterday.hasPrefix("1 Jan") && yesterday.hasSuffix("23:50") && !yesterday.contains("2027"), yesterday)
+        let lastYear = try sent("2026-12-31T23:50:00+09:00")
+        XCTAssertTrue(lastYear.hasPrefix("31 Dec 2026") && lastYear.hasSuffix("23:50"), lastYear)
     }
 
     private func findings(_ count: Int) -> String {
@@ -590,6 +667,20 @@ final class MessageInteractionTests: XCTestCase {
         return Set(Self.offers.filter(window.containsAccessibilityElement))
     }
 
+    /// What the open menu says in words, from its top down: a heading, then its rows.
+    /// A menu keeps the rows of the one before it, hidden, to use again.
+    private static func menuWords(in window: UIWindow) -> [String] {
+        let labels = window.descendants(of: UILabel.self).filter { label in
+            let ancestors = sequence(first: label as UIView, next: \.superview)
+            return ancestors.contains { String(describing: type(of: $0)).contains("ContextMenu") }
+                && ancestors.allSatisfy { !$0.isHidden && $0.alpha > 0 }
+        }
+        let sorted = labels.sorted { $0.convert($0.bounds, to: window).minY < $1.convert($1.bounds, to: window).minY }
+        return sorted.compactMap(\.text).reduce(into: []) { words, word in
+            if words.last != word { words.append(word) }
+        }
+    }
+
     private func allOffers(in window: UIWindow, initial: Set<String>) async throws -> Set<String> {
         var offered = initial
         // With larger text the native palette scrolls horizontally.
@@ -655,7 +746,9 @@ final class MessageInteractionTests: XCTestCase {
         let speaker = said == nil ? #""speaker":"user","name":"You""# : #""speaker":"bot","bot_id":"thread","name":"Inspection""#
         let spoken = try String(decoding: JSONEncoder().encode(said ?? "Check with [@Planner](bot:planner)"), as: UTF8.self)
         let roomMessage = #"{"seq":3,"session_id":"thread","type":"room_message","at":"\#(at)","room_message":{\#(speaker),"text":\#(spoken)},\#(reactions)}"#
-        let messageID = surface == .group ? "ethread:3" : "3"
+        // A bot's chat draws what the bot said, and all of a group's posts, from its room.
+        let fromRoom = surface == .group || (surface == .bot && said != nil)
+        let messageID = fromRoom ? "ethread:3" : "3"
         let bot = Bot(id: "thread", kind: surface.rawValue, name: "Inspection", avatar: BotAvatar(shape: .blob, color: .teal),
             unread: false, status: "idle", updatedAt: at)
         let botsResponse = try JSONEncoder().encode(["bots": surface == .thread ? [] : [bot]])
@@ -669,8 +762,8 @@ final class MessageInteractionTests: XCTestCase {
             case ("GET", "/v1/sessions/thread/messages"):
                 return self.json(self.history(
                     bot: surface != .thread,
-                    messages: surface == .group ? [] : [savedMessage],
-                    events: surface == .group ? [roomMessage] : []
+                    messages: fromRoom ? [] : [savedMessage],
+                    events: fromRoom ? [roomMessage] : []
                 ))
             case ("POST", "/v1/threads/thread/messages/\(messageID)/reactions"):
                 requests.reactionCount += 1

@@ -6,6 +6,8 @@ struct MessageInteractionTarget {
     var address = MessageAddress()
     var role: MessageRole
     var text: String
+    /// When the message was sent. Its menu shows this where a chat gives it.
+    var sentAt: Date?
 
     var reply: MessageReply? {
         let excerpt = MessageReply.excerpt(text)
@@ -197,11 +199,21 @@ private struct MessageInteractionRow<Content: View>: View {
             content
         } else {
             let actions = textActions(in: context)
+            let sent = target.sentAt.map { MessageSentTime.string($0) }
             MessageMenu(content: content) {
                 if let reactionActions {
                     MessageReactionPalette(target: target, botActions: reactionActions)
                 }
-                actions
+                if let sent {
+                    if target.text.isEmpty {
+                        // iOS draws a heading only above actions, so alone the time is a row.
+                        Text(sent)
+                    } else {
+                        Section(sent) { actions }
+                    }
+                } else {
+                    actions
+                }
             }
             .environment(\.inlineMessageSelection, false)
             .accessibilityActions { actions }
