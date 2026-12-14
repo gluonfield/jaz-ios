@@ -99,8 +99,7 @@ struct BotChatEntry: Identifiable, Hashable, Sendable {
     /// Consecutive messages from one speaker form a run; a time mark ends it.
     var startsRun = true
     var endsRun = true
-    /// The local send time drives the entrance, independently of the saved
-    /// message's date and the position of a post whose files still upload.
+    var eventSequence: Int?
     var localSentAt: Date?
     /// Where the person's message stands on its way to the server; nil once
     /// the thread has it.
@@ -267,7 +266,7 @@ enum BotChatBuilder {
             let content: BotChatEntry.Content = voice.isFromUser
                 ? .user(text: voice.text, attachments: [])
                 : .bot(botID: event.sessionID, name: botName, text: voice.text)
-            let entry = BotChatEntry(id: voice.transcriptID, date: date, content: content)
+            let entry = BotChatEntry(id: voice.transcriptID, date: date, content: content, eventSequence: event.seq)
             if let existingIndex = voiceIndexes[voice.transcriptID] {
                 items[existingIndex] = (items[existingIndex].date ?? date, items[existingIndex].index, .entry(entry))
             } else {
@@ -275,12 +274,8 @@ enum BotChatBuilder {
                 items.append((date, items.count, .entry(entry)))
             }
         }
-        let latest = items.compactMap(\.date).max()
-        let sent = sentEntries(sends: sends, pending: pending, after: latest)
+        let sent = sentEntries(sends: sends, pending: pending)
         let sentByID = Dictionary(uniqueKeysWithValues: sent.map { ($0.id, $0) })
-        for entry in sent where !takenOver.values.contains(entry.id) {
-            items.append((entry.date, items.count, .entry(entry)))
-        }
         // An app whose call the chat still holds shows where it was published;
         // the server's list adds the ones whose calls it no longer does.
         let published = publishedApps(in: events)
@@ -291,11 +286,14 @@ enum BotChatBuilder {
             let date = ISODate.parse(at)
             items.append((date, items.count, .entry(BotChatEntry(id: "app:\(id)", date: date, content: .app(app)))))
         }
-        items.sort { lhs, rhs in
-            let left = lhs.date ?? .distantPast
-            let right = rhs.date ?? .distantPast
-            if left != right { return left < right }
-            return lhs.index < rhs.index
+        // A room already has one event order. Only interleave independent timelines.
+        if !messages.isEmpty || !voiceIndexes.isEmpty || !published.isEmpty || !listed.isEmpty {
+            items.sort { lhs, rhs in
+                let left = lhs.date ?? .distantPast
+                let right = rhs.date ?? .distantPast
+                if left != right { return left < right }
+                return lhs.index < rhs.index
+            }
         }
 
         var entries: [BotChatEntry] = hello.map { [$0] } ?? []
@@ -328,6 +326,7 @@ enum BotChatBuilder {
                 ))
             case let .event(event):
                 let key = entryID(event)
+                let before = entries.count
                 if opensTurn(event) {
                     turnActivity = event.botActivity
                 }
@@ -377,11 +376,15 @@ enum BotChatBuilder {
                 } else if event.type == "agent_switch" {
                     entries.append(BotChatEntry(id: key, date: date, content: .activity(.switchedAgent(event.content ?? ""))))
                 }
+                if entries.count > before {
+                    entries[before].eventSequence = event.seq
+                }
             case let .entry(entry):
                 entries.append(entry)
             }
         }
 
+        entries.append(contentsOf: sent.filter { !takenOver.values.contains($0.id) })
         var waiting = false
         for (id, index) in questionIndexes {
             guard case let .question(event, _) = entries[index].content else { continue }
@@ -423,10 +426,7 @@ enum BotChatBuilder {
         return calls.compactMap { call in call.app.map { (call.id, call.at, $0) } }
     }
 
-    /// The messages on their way, as entries. A send is dated when it was
-    /// sent; a post sorts after all the chat has (`latest`), as the room dates
-    /// its copy when the post arrives there, after its files.
-    private static func sentEntries(sends: [LiveTurn], pending: [PendingGroupPost], after latest: Date?) -> [BotChatEntry] {
+    private static func sentEntries(sends: [LiveTurn], pending: [PendingGroupPost]) -> [BotChatEntry] {
         var entries: [BotChatEntry] = []
         for send in sends {
             let attachments = send.attachments.map(MessageAttachmentItem.init(live:))
@@ -449,15 +449,13 @@ enum BotChatBuilder {
                     uploading: post.delivery == .sending
                 ))
             }
-            var entry = BotChatEntry.sent(
+            entries.append(.sent(
                 id: post.entryID,
                 at: post.sentAt,
                 text: post.text,
                 attachments: attachments,
                 delivery: SentMessageDelivery(id: post.id, post.delivery)
-            )
-            entry.date = max(post.sentAt, latest ?? post.sentAt)
-            entries.append(entry)
+            ))
         }
         return entries
     }
@@ -521,7 +519,7 @@ enum BotChatBuilder {
     }
 
     private static func entryID(_ event: SessionEvent) -> String {
-        event.liveMCPAppID ?? "\(event.sessionID):\(event.seq.map(String.init) ?? event.at)"
+        event.liveMCPAppID ?? event.projectionKey ?? event.id
     }
 
     private static func markRuns(_ entries: inout [BotChatEntry]) {

@@ -5,7 +5,6 @@ private let botChatEntryBatch = 8
 
 struct BotChatWindow: Equatable {
     var firstID: String?
-    var hasEarlier = false
     /// Nothing shows yet because the chat's messages are still on their way.
     var isOpening = false
 }
@@ -31,8 +30,7 @@ struct BotChatLogView: View {
     @Environment(AppLibraryStore.self) private var library: AppLibraryStore?
     @Environment(\.messageInteractions) private var messageActions
 
-    /// Entries newer than the open chat arrive; the rest are simply there.
-    @State private var openedAt = Date.now
+    @State private var helloDate = Date.now
     @State private var historyAnchor = BotChatHistoryAnchor()
     @State private var firstShownID: String?
     @State private var earlierVisible = false
@@ -50,7 +48,7 @@ struct BotChatLogView: View {
         // A group has no hello; a bot's opens its chat once the oldest page
         // is loaded. The desktop has a new bot type it first; here the
         // naming sheet covers the chat by then, so it is simply there.
-        let hello = bot.isGroup || detail?.hasEarlier != false ? nil : BotChatBuilder.hello(bot: bot, at: bot.bornAt ?? openedAt)
+        let hello = bot.isGroup || detail?.hasEarlier != false ? nil : BotChatBuilder.hello(bot: bot, at: bot.bornAt ?? helloDate)
         let logSignature = BotChatLogCache.Signature(
             botID: bot.id,
             botName: bot.name,
@@ -64,7 +62,7 @@ struct BotChatLogView: View {
             savedDrafts: savedDrafts,
             hello: hello
         )
-        let log = logCache.value(for: logSignature) {
+        let log = logCache.value(for: logSignature, through: detail?.resumeSeq) {
             BotChatBuilder.build(
                 messages: detail?.messages ?? [],
                 events: mergedEvents(detail?.events ?? []),
@@ -89,7 +87,6 @@ struct BotChatLogView: View {
         let hiddenCount = start
         let window = BotChatWindow(
             firstID: shown.first?.id,
-            hasEarlier: hiddenCount > 0 || detail?.hasEarlier == true,
             isOpening: opening == .loading
         )
 
@@ -117,7 +114,7 @@ struct BotChatLogView: View {
                         onOpenRoutines: onOpenRoutines,
                         onArtifactPrompt: onArtifactPrompt
                     )
-                        .arriving(entry, after: openedAt)
+                        .modifier(Arrival(logCache.entrance(for: entry)))
                         .id(entry.id)
                         .background(BotChatHistoryMarker(anchor: historyAnchor))
                 }
@@ -239,11 +236,36 @@ private final class BotChatLogCache {
     private var signature: Signature?
     private var log: BotChatLog?
 
-    func value(for next: Signature, build: () -> BotChatLog) -> BotChatLog {
+    private var through: Int?
+    private var arrivals = Set<String>()
+
+    func entrance(for entry: BotChatEntry) -> Arrival.Kind {
+        guard arrivals.contains(entry.id) else { return .none }
+        return entry.isFromUser ? .sent : .received
+    }
+
+    func value(for next: Signature, through cursor: Int?, build: () -> BotChatLog) -> BotChatLog {
         if let log, signature == next {
             return log
         }
         let built = build()
+        arrivals.removeAll(keepingCapacity: true)
+        if let log, signature?.botID == next.botID {
+            let existing = Set(log.entries.map(\.id))
+            for entry in built.entries where !existing.contains(entry.id) {
+                if entry.isFromUser {
+                    guard entry.localSentAt != nil else { continue }
+                } else {
+                    guard let through, let seq = entry.eventSequence, seq > through else { continue }
+                }
+                arrivals.insert(entry.id)
+            }
+        } else {
+            through = nil
+        }
+        if next.hasDetail {
+            through = max(through ?? 0, cursor ?? 0, built.entries.compactMap(\.eventSequence).max() ?? 0)
+        }
         signature = next
         log = built
         return built
@@ -449,20 +471,6 @@ private struct Arrival: ViewModifier {
                     entrance = .none
                 }
             }
-    }
-}
-
-private extension View {
-    func arriving(_ entry: BotChatEntry, after openedAt: Date) -> some View {
-        let entrance: Arrival.Kind
-        if let sentAt = entry.localSentAt {
-            entrance = sentAt > openedAt ? .sent : .none
-        } else if !entry.isFromUser, let date = entry.date, date > openedAt {
-            entrance = .received
-        } else {
-            entrance = .none
-        }
-        return modifier(Arrival(entrance))
     }
 }
 

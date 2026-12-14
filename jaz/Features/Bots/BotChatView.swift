@@ -171,7 +171,7 @@ struct BotChatView: View {
                         .padding(.horizontal, 14)
                         .padding(.top, 12)
                         .padding(.bottom, 16)
-                        .frame(minHeight: historyWindow.hasEarlier ? viewport.size.height : nil, alignment: .bottom)
+                        .frame(minHeight: viewport.size.height, alignment: .bottom)
                     }
                 }
 

@@ -24,6 +24,7 @@ final class BotChatScrollTests: XCTestCase {
     /// How many messages the bot's history holds.
     private var botChatEvents = 0
     private var replyTexts: [String]?
+    private var firstReplyDate = Date(timeIntervalSince1970: 1_792_310_400)
     private var paged = false
     private var historyRequests: [Int] = []
     /// The chat's pages wait for `releaseHistory`.
@@ -57,7 +58,7 @@ final class BotChatScrollTests: XCTestCase {
                 }
                 let eventCount = replyTexts?.count ?? botChatEvents
                 let pageSize = latestPageIsPrivate && before == nil ? 0 : paged ? 14 : nil
-                let history = try botChatHistory(count: eventCount, before: before, pageSize: pageSize, replies: replyTexts)
+                let history = try botChatHistory(count: eventCount, before: before, pageSize: pageSize, replies: replyTexts, starting: firstReplyDate)
                 let data = Data(history.utf8)
                 guard let savedUser else {
                     return (200, data)
@@ -139,6 +140,62 @@ final class BotChatScrollTests: XCTestCase {
         connection.signOut()
         transport.invalidateAndCancel()
         StubBackendURLProtocol.handler = nil
+    }
+
+    func testReopenedFutureDatedGroupHistoryIsVisibleFromItsFirstFrame() async throws {
+        isGroup = true
+        firstReplyDate = Date.now.addingTimeInterval(86400)
+        let text = "Already in the room"
+        replyTexts = [text]
+        await sessions.loadThread(id: botChatID)
+        let stack = BotChatStack()
+        let (window, host) = try await show(BotChatStackView(stack: stack))
+        let frames = SentBubbleFrames(window: window, text: text)
+        frames.start()
+        defer { frames.stop() }
+        stack.path = [botChatID]
+        let opened = await layoutSettles(host.view) { window.showsBotPost(text) }
+        XCTAssertTrue(opened)
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertGreaterThan(try XCTUnwrap(frames.samples.map(\.opacity).min()), 0.99)
+        let scroll = try XCTUnwrap(host.view.transcriptScrollView)
+        let message = try XCTUnwrap(window.descendants(of: UITextView.self).first { $0.attributedText.string == text })
+        XCTAssertEqual(scroll.visibleBottom(in: window) - message.frame(in: window).maxY, 26, accuracy: 10)
+        attachPicture(of: window, named: "Reopened short conversation")
+    }
+
+    func testLargeReplyFromASlowServerArrivesOnceAndStaysPinned() async throws {
+        isGroup = true
+        replyTexts = ["First update"]
+        let (window, host) = try await show(NavigationStack {
+            BotChatView(botID: botChatID)
+        })
+        let opened = await layoutSettles(host.view) { window.showsBotPost("First update") }
+        XCTAssertTrue(opened)
+        let text = String(repeating: "The second shift finished on time. ", count: 80) + "All done."
+        let frames = SentBubbleFrames(window: window, text: text)
+        frames.start()
+        defer { frames.stop() }
+        replyTexts?.append(text)
+        await sessions.loadThread(id: botChatID, force: true)
+        try await Task.sleep(for: .milliseconds(500))
+        let scroll = try XCTUnwrap(host.view.transcriptScrollView)
+        XCTAssertTrue(scroll.isAtBottom, scroll.geometryDescription)
+        let samples = frames.samples
+        let last = try XCTUnwrap(samples.last)
+        XCTAssertGreaterThan(last.height, scroll.bounds.height)
+        XCTAssertEqual(scroll.visibleBottom(in: window) - last.y - last.height, 26, accuracy: 10)
+        XCTAssertTrue(samples.contains { $0.opacity > 0 && $0.opacity < 0.98 }, "The complete reply should fade in")
+        let rise = try XCTUnwrap(samples.map(\.y).max()) - last.y
+        if UIAccessibility.isReduceMotionEnabled {
+            XCTAssertLessThan(rise, 1)
+        } else {
+            XCTAssertGreaterThan(rise, 2)
+        }
+        await sessions.loadThread(id: botChatID, force: true)
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertTrue(frames.samples.dropFirst(samples.count).allSatisfy { $0.opacity > 0.99 })
+        attachPicture(of: window, named: UIAccessibility.isReduceMotionEnabled ? "Complete reply with Reduce Motion" : "Complete reply above the composer")
     }
 
     func testSentBubbleAnimatesThroughFastPersistence() async throws {
@@ -528,7 +585,7 @@ final class BotChatScrollTests: XCTestCase {
         XCTAssertTrue(waitingForImage)
         let scroll = try XCTUnwrap(host.view.transcriptScrollView)
         let placeholderHeight = scroll.contentSize.height
-        XCTAssertLessThan(placeholderHeight, scroll.visibleHeight, scroll.geometryDescription)
+        XCTAssertEqual(placeholderHeight, scroll.visibleHeight, accuracy: 1, scroll.geometryDescription)
         let image = try XCTUnwrap(heldImage)
         heldImage = nil
         image.resume()
@@ -913,14 +970,14 @@ private struct BotHistoryHarness: View {
 /// One bot's history page, its messages ranging from one line to many
 /// paragraphs, as real chats do. A page of no size holds nothing a person
 /// sees, with everything still before it.
-private func botChatHistory(count: Int, before: Int? = nil, pageSize: Int? = nil, replies: [String]? = nil) throws -> String {
+private func botChatHistory(count: Int, before: Int? = nil, pageSize: Int? = nil, replies: [String]? = nil, starting: Date) throws -> String {
     let end = min(count, (before ?? (count + 1)) - 1)
     let start = max(1, end - (pageSize ?? count) + 1)
     let events = try (start..<end + 1).map { seq in
         let sentence = "The press line ran its second shift and the scrap rate held steady. "
         let text = replies?[seq - 1] ?? "Update \(seq). " + String(repeating: sentence, count: seq.isMultiple(of: 5) ? 40 : 1 + seq % 2)
         let encodedText = String(decoding: try JSONEncoder().encode(text), as: UTF8.self)
-        let at = ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: 1_792_310_400 + Double(seq) * 30))
+        let at = ISO8601DateFormatter().string(from: starting.addingTimeInterval(Double(seq) * 30))
         return #"{"seq":\#(seq),"session_id":"\#(botChatID)","type":"room_message","at":"\#(at)","room_message":{"speaker":"bot","bot_id":"\#(botChatID)","name":"Planner","text":\#(encodedText)}}"#
     }
     return """
@@ -998,6 +1055,7 @@ private final class SentBubbleFrames: NSObject {
         var y: CGFloat
         var height: CGFloat
         var reduceMotion: Bool
+        var opacity: Float
     }
 
     private let window: UIWindow
@@ -1029,7 +1087,8 @@ private final class SentBubbleFrames: NSObject {
         }
         let layer = view.layer.presentation() ?? view.layer
         let frame = layer.convert(layer.bounds, to: window.layer.presentation() ?? window.layer)
-        samples.append(Sample(time: CACurrentMediaTime() - startTime, y: frame.minY, height: frame.height, reduceMotion: UIAccessibility.isReduceMotionEnabled))
+        let opacity = sequence(first: layer, next: \.superlayer).reduce(Float(1)) { $0 * $1.opacity }
+        samples.append(Sample(time: CACurrentMediaTime() - startTime, y: frame.minY, height: frame.height, reduceMotion: UIAccessibility.isReduceMotionEnabled, opacity: opacity))
         if ProcessInfo.processInfo.environment["JAZ_SEND_MOTION_OUTPUT"] != nil {
             let format = UIGraphicsImageRendererFormat()
             format.scale = 1
