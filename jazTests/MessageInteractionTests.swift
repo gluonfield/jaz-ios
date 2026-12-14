@@ -442,7 +442,7 @@ final class MessageInteractionTests: XCTestCase {
     }
 
     func testBotChatMenusSayWhenTheMessageWasSentAboveTheirActions() async throws {
-        let sent = MessageSentTime.string(try XCTUnwrap(ISODate.parse(at)))
+        let sent = BotChatTime.string(try XCTUnwrap(ISODate.parse(at)))
         let chats: [(surface: ChatSurface, botSaying: String?)] = [(.bot, nil), (.bot, "Done."), (.group, nil), (.group, "Done.")]
         for chat in chats {
             try await withChat(chat.surface, botSaying: chat.botSaying) { window, message, _ in
@@ -456,11 +456,10 @@ final class MessageInteractionTests: XCTestCase {
     }
 
     func testAMessageWithoutWordsShowsItsTimeAloneAndOneWithoutATimeShowsNone() async throws {
-        let sentAt = try XCTUnwrap(ISODate.parse(at))
         let actions = BotMessageActions(
             threadID: "thread", canReply: true, canReact: true, reactionStore: MessageReactionStore()
         ) { _, _, _, _ in }
-        let root = ScrollView {
+        let rows = Group {
             SelectableText(text: AttributedString("Undated"))
                 .messageBubble(.received)
                 .messageInteractions(MessageInteractionTarget(
@@ -470,51 +469,24 @@ final class MessageInteractionTests: XCTestCase {
             Color.clear
                 .frame(width: 200, height: 80)
                 .messageInteractions(MessageInteractionTarget(
-                    address: MessageAddress(reactionID: "2"), role: .user, text: "", sentAt: sentAt
+                    address: MessageAddress(reactionID: "2"), role: .user, text: "", sentTime: "09:41"
                 ))
         }
         .environment(\.messageInteractions, .init(state: MessageInteractionState(), botActions: actions))
-        let (window, host) = try showInWindow(root)
-        defer {
-            window.isHidden = true
-            AccessibilityAutomation.restore()
-        }
-        XCTAssertTrue(AccessibilityAutomation.turnOn())
-        let ready = await layoutSettles(host.view) {
-            window.descendants(of: UITextView.self).first?.text == "Undated"
-        }
-        XCTAssertTrue(ready)
-        let text = try XCTUnwrap(window.descendants(of: UITextView.self).first)
-        let point = Self.pressPoint(on: text, in: window)
+        try await withRows(rows, firstSaying: "Undated") { window, text in
+            let point = Self.pressPoint(on: text, in: window)
+            let offered = try await menu(at: point, in: window)
+            XCTAssertEqual(offered, Set(Self.offers))
+            XCTAssertEqual(Self.menuWords(in: window), ["Reply", "Copy", "Select Text"])
+            try await dismissMenu(in: window)
 
-        let offered = try await menu(at: point, in: window)
-        XCTAssertEqual(offered, Set(Self.offers))
-        XCTAssertEqual(Self.menuWords(in: window), ["Reply", "Copy", "Select Text"])
-        try await dismissMenu(in: window)
-
-        let held = await SyntheticFinger.hold(CGPoint(x: point.x, y: point.y + 65), in: window)
-        XCTAssertTrue(held)
-        // The menu opens over the rows of the one before it, then draws its own.
-        let sent = MessageSentTime.string(sentAt)
-        let opened = await settles { Self.menuWords(in: window) == [sent] }
-        XCTAssertTrue(opened, "\(Self.menuWords(in: window))")
-        XCTAssertTrue(window.containsAccessibilityElement("👍"))
-    }
-
-    func testSentTimeGainsTheDateBeforeTodayAndTheYearBeforeThisYear() throws {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.locale = Locale(identifier: "en_GB")
-        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "Asia/Tokyo"))
-        let now = try XCTUnwrap(ISODate.parse("2027-01-02T00:10:00+09:00"))
-        func sent(_ at: String) throws -> String {
-            MessageSentTime.string(try XCTUnwrap(ISODate.parse(at)), now: now, calendar: calendar)
+            let held = await SyntheticFinger.hold(CGPoint(x: point.x, y: point.y + 65), in: window)
+            XCTAssertTrue(held)
+            // The menu opens over the rows of the one before it, then draws its own.
+            let opened = await settles { Self.menuWords(in: window) == ["09:41"] }
+            XCTAssertTrue(opened, "\(Self.menuWords(in: window))")
+            XCTAssertTrue(window.containsAccessibilityElement("👍"))
         }
-        XCTAssertEqual(try sent("2027-01-02T00:05:00+09:00"), "00:05")
-        // The day before in Tokyo, and the same day in UTC.
-        let yesterday = try sent("2027-01-01T23:50:00+09:00")
-        XCTAssertTrue(yesterday.hasPrefix("1 Jan") && yesterday.hasSuffix("23:50") && !yesterday.contains("2027"), yesterday)
-        let lastYear = try sent("2026-12-31T23:50:00+09:00")
-        XCTAssertTrue(lastYear.hasPrefix("31 Dec 2026") && lastYear.hasSuffix("23:50"), lastYear)
     }
 
     private func findings(_ count: Int) -> String {
@@ -592,7 +564,7 @@ final class MessageInteractionTests: XCTestCase {
         let link = try XCTUnwrap(URL(string: "jaz://threads/abc"))
         var attributed = AttributedString(words)
         attributed.link = link
-        let root = ScrollView {
+        let rows = Group {
             SelectableText(text: attributed)
                 .messageBubble(.received)
                 .messageInteractions(MessageInteractionTarget(role: .assistant, text: words))
@@ -606,34 +578,25 @@ final class MessageInteractionTests: XCTestCase {
             opened = url
             return .handled
         })
-        let (window, host) = try showInWindow(root)
-        defer {
-            window.isHidden = true
-            AccessibilityAutomation.restore()
+        try await withRows(rows, firstSaying: words) { window, text in
+            let point = Self.pressPoint(on: text, in: window)
+            let empty = CGPoint(x: point.x, y: point.y + 65)
+            let held = await SyntheticFinger.hold(empty, in: window)
+            XCTAssertTrue(held)
+            XCTAssertFalse(window.containsAccessibilityElement("Copy"))
+            XCTAssertNil(window.rootViewController?.presentedViewController)
+            for _ in 0..<2 {
+                let offered = try await menu(at: point, in: window)
+                XCTAssertEqual(offered, ["Copy", "Select Text"])
+                XCTAssertNil(opened)
+                XCTAssertEqual(text.selectedRange.length, 0)
+                try await dismissMenu(in: window)
+            }
+            let tapped = await SyntheticFinger.tap(point, in: window)
+            XCTAssertTrue(tapped)
+            let activated = await settles { opened == link }
+            XCTAssertTrue(activated)
         }
-        XCTAssertTrue(AccessibilityAutomation.turnOn())
-        let ready = await layoutSettles(host.view) {
-            window.descendants(of: UITextView.self).first?.text == words
-        }
-        XCTAssertTrue(ready)
-        let text = try XCTUnwrap(window.descendants(of: UITextView.self).first)
-        let point = Self.pressPoint(on: text, in: window)
-        let empty = CGPoint(x: point.x, y: point.y + 65)
-        let held = await SyntheticFinger.hold(empty, in: window)
-        XCTAssertTrue(held)
-        XCTAssertFalse(window.containsAccessibilityElement("Copy"))
-        XCTAssertNil(window.rootViewController?.presentedViewController)
-        for _ in 0..<2 {
-            let offered = try await menu(at: point, in: window)
-            XCTAssertEqual(offered, ["Copy", "Select Text"])
-            XCTAssertNil(opened)
-            XCTAssertEqual(text.selectedRange.length, 0)
-            try await dismissMenu(in: window)
-        }
-        let tapped = await SyntheticFinger.tap(point, in: window)
-        XCTAssertTrue(tapped)
-        let activated = await settles { opened == link }
-        XCTAssertTrue(activated)
     }
 
     private static let offers = ["❤️", "👍", "👎", "😂", "‼️", "✅", "Reply", "Copy", "Select Text"]
@@ -675,10 +638,9 @@ final class MessageInteractionTests: XCTestCase {
             return ancestors.contains { String(describing: type(of: $0)).contains("ContextMenu") }
                 && ancestors.allSatisfy { !$0.isHidden && $0.alpha > 0 }
         }
-        let sorted = labels.sorted { $0.convert($0.bounds, to: window).minY < $1.convert($1.bounds, to: window).minY }
-        return sorted.compactMap(\.text).reduce(into: []) { words, word in
-            if words.last != word { words.append(word) }
-        }
+        return labels
+            .sorted { $0.convert($0.bounds, to: window).minY < $1.convert($1.bounds, to: window).minY }
+            .compactMap(\.text)
     }
 
     private func allOffers(in window: UIWindow, initial: Set<String>) async throws -> Set<String> {
@@ -822,6 +784,24 @@ final class MessageInteractionTests: XCTestCase {
         }
         XCTAssertTrue(ready)
         try await check(window, XCTUnwrap(onScreen()), requests)
+    }
+
+    /// Shows message rows in a scroll view, as a transcript holds them, and
+    /// finds the text of the first.
+    private func withRows<Rows: View>(
+        _ rows: Rows, firstSaying words: String, check: (UIWindow, UITextView) async throws -> Void
+    ) async throws {
+        let (window, host) = try showInWindow(ScrollView { rows })
+        defer {
+            window.isHidden = true
+            AccessibilityAutomation.restore()
+        }
+        XCTAssertTrue(AccessibilityAutomation.turnOn())
+        let ready = await layoutSettles(host.view) {
+            window.descendants(of: UITextView.self).first?.text == words
+        }
+        XCTAssertTrue(ready)
+        try await check(window, XCTUnwrap(window.descendants(of: UITextView.self).first))
     }
 
     private static func visibleFrame(of view: UIView, in window: UIWindow) -> CGRect {

@@ -50,8 +50,8 @@ struct UserMessageView: View, Equatable {
     var findDetails: TranscriptFindDetails?
     var look = MessageBubbleLook.prompt
     var address = MessageAddress()
-    /// When the message was sent, for its menu in a bot's chat.
-    var sentAt: Date?
+    /// When the message was sent, as its chat writes times, for its menu.
+    var sentTime: String?
     var reply: MessageReply?
     /// Where the message stands on its way to the server; nil once stored.
     var delivery: SentMessageDelivery?
@@ -69,7 +69,7 @@ struct UserMessageView: View, Equatable {
             lhs.findDetails == rhs.findDetails &&
             lhs.look == rhs.look &&
             lhs.address == rhs.address &&
-            lhs.sentAt == rhs.sentAt &&
+            lhs.sentTime == rhs.sentTime &&
             lhs.reply == rhs.reply &&
             lhs.delivery == rhs.delivery
     }
@@ -116,7 +116,7 @@ struct UserMessageView: View, Equatable {
                 }
             }
             .messageInteractions(
-                MessageInteractionTarget(address: address, role: .user, text: text, sentAt: sentAt), quote: reply
+                MessageInteractionTarget(address: address, role: .user, text: text, sentTime: sentTime), quote: reply
             )
             // The mark sits in the room beside the message, so its coming
             // and going moves nothing.

@@ -69,23 +69,6 @@ struct MessageMenu<Content: View, Menu: View>: View {
     }
 }
 
-/// When a message was sent, as its menu says it: the time today, the date as
-/// well before then, and the year once it is another one.
-enum MessageSentTime {
-    static func string(_ date: Date, now: Date = .now, calendar: Calendar = .current) -> String {
-        var style = Date.FormatStyle(locale: calendar.locale ?? .current, calendar: calendar, timeZone: calendar.timeZone)
-            .hour()
-            .minute()
-        if !calendar.isDate(date, inSameDayAs: now) {
-            style = style.month(.abbreviated).day()
-        }
-        if !calendar.isDate(date, equalTo: now, toGranularity: .year) {
-            style = style.year()
-        }
-        return date.formatted(style)
-    }
-}
-
 /// The bot chat's quick reactions in the native message menu.
 struct MessageReactionPalette: View {
     let target: MessageInteractionTarget
