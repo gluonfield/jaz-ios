@@ -22,9 +22,11 @@ final class PlaceMapTests: XCTestCase {
         let event = try JSONDecoder().decode(SessionEvent.self, from: Data(#"""
         {"seq":3,"session_id":"thread","type":"artifact","at":"2026-11-27T12:00:03Z","artifact":{"kind":"map","presented":true,"map":{
          "title":"Around King's Cross",
-         "places":[{"name":"Caravan King's Cross","latitude":51.5357,"longitude":-0.125,
+         "places":[{"name":"Unresolved","latitude":null,"longitude":null},
+          {"name":"Caravan King's Cross","latitude":51.5357,"longitude":-0.125,
           "address":"1 Granary Square, London N1C 4AA","marker":"☕️","note":"Roastery with a terrace",
           "rating":4.4,"reviews":3100,"price":"££"},
+          {"name":"Placeholder","latitude":0,"longitude":0,"address":"5 Stable Street, London"},
           {"name":"Dishoom","latitude":51.5362,"longitude":-0.1258}]}}}
         """#.utf8))
 
@@ -137,6 +139,9 @@ final class PlaceMapTests: XCTestCase {
         XCTAssertEqual(place.googleMapsURL?.absoluteString, "https://www.google.com/maps/search/?api=1&query=51.5357%2C-0.1253")
         let origin = Place(name: "Null Island", latitude: 0, longitude: 0)
         XCTAssertEqual(origin.googleMapsURL?.absoluteString, "https://www.google.com/maps/search/?api=1&query=0%2C0")
+
+        let nearMeridian = Place(name: "Crossing", latitude: -0.0, longitude: -0.0000001)
+        XCTAssertEqual(nearMeridian.googleMapsURL?.absoluteString, "https://www.google.com/maps/search/?api=1&query=0%2C-0.0000001")
 
         let item = place.mapItem
         XCTAssertEqual(item.name, "Caravan")

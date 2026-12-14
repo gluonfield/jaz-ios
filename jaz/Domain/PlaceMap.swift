@@ -29,9 +29,12 @@ nonisolated struct Place: Codable, Hashable, Sendable {
         URL(string: "https://www.google.com/maps/search/?api=1&query=\(Self.coordinate(latitude))%2C\(Self.coordinate(longitude))")
     }
 
-    /// A coordinate as JavaScript prints it, so the link matches desktop's.
     private static func coordinate(_ value: Double) -> String {
-        value == value.rounded() ? String(Int(value)) : String(value)
+        if value.isZero { return "0" }
+        return value.formatted(.number
+            .locale(Locale(identifier: "en_US_POSIX"))
+            .grouping(.never)
+            .precision(.significantDigits(1...17)))
     }
 }
 
