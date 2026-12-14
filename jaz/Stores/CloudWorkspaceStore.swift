@@ -118,7 +118,7 @@ final class CloudWorkspaceStore {
         }
     }
 
-    func compatibleEnvironments(for visibility: ProjectVisibility?, projectID: String?) -> [CloudEnvironment] {
+    func compatibleEnvironments(for visibility: ProjectVisibility, projectID: String?) -> [CloudEnvironment] {
         environments.filter { env in
             !env.isDefault
                 && env.isStartable

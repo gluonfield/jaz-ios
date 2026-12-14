@@ -521,13 +521,15 @@ final class CloudParityP0FixesTests: XCTestCase {
         let repo = CloudSessionRepository(client: APIClient(baseURL: cloudBaseURL, token: "jwt", session: session))
         let envs = try await repo.listEnvironments()
         XCTAssertEqual(envs.map(\.id), ["default", "env_priv", "env_org"])
-        // Project defaults respect the project's audience.
         XCTAssertTrue(envs[1].fits(projectVisibility: .private, projectID: "spc_1"))
         XCTAssertFalse(envs[1].fits(projectVisibility: .team, projectID: "spc_1"))
         let team = JazProject(id: "spc_1", name: "Team", visibility: "team")
         let thread = ResolvedThreadEnvironment.resolve(environments: envs, chosenID: "env_priv", project: team)
         XCTAssertEqual(thread.requestID, "env_priv")
         XCTAssertTrue(envs[2].fits(projectVisibility: .team, projectID: "spc_1"))
+        let scoped = CloudEnvironment(id: "scoped", name: "Project", visibility: .space, spaceID: team.id, publishedVersion: 1)
+        XCTAssertTrue(scoped.selectableForThread(in: team.id))
+        XCTAssertFalse(scoped.selectableForThread(in: "spc_other"))
 
         let machines = try await repo.listMachines()
         XCTAssertEqual(machines.count, 1)

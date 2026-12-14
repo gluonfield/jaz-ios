@@ -291,17 +291,18 @@ nonisolated struct CloudEnvironment: Codable, Identifiable, Hashable, Sendable {
             .joined(separator: ", ")
     }
 
-    /// Only project defaults have a shared audience. Individual threads can use the owner's environment.
-    func fits(projectVisibility: ProjectVisibility? = nil, projectID: String?) -> Bool {
-        switch visibility {
-        case .space:
-            guard let projectID, !projectID.isEmpty else { return false }
-            return spaceID == projectID
-        case .org:
-            return true
-        case .onlyMe:
-            return projectVisibility == nil || projectVisibility == .private
-        }
+    func selectableForThread(in projectID: String?) -> Bool {
+        !isDefault && isStartable && matchesProject(projectID)
+    }
+
+    func fits(projectVisibility: ProjectVisibility, projectID: String?) -> Bool {
+        matchesProject(projectID) && (visibility != .onlyMe || projectVisibility == .private)
+    }
+
+    private func matchesProject(_ projectID: String?) -> Bool {
+        guard visibility == .space else { return true }
+        guard let projectID, !projectID.isEmpty else { return false }
+        return spaceID == projectID
     }
 }
 
@@ -323,11 +324,7 @@ nonisolated struct ResolvedThreadEnvironment: Equatable, Sendable {
         chosenID: String?,
         project: JazProject?
     ) -> ResolvedThreadEnvironment {
-        let usable = environments.filter { env in
-            !env.isDefault
-                && env.isStartable
-                && env.fits(projectID: project?.id)
-        }
+        let usable = environments.filter { $0.selectableForThread(in: project?.id) }
         let normalizedChosen = chosenID?.trimmingCharacters(in: .whitespacesAndNewlines)
         if let normalizedChosen, !normalizedChosen.isEmpty {
             if let chosen = usable.first(where: { $0.id == normalizedChosen }) {

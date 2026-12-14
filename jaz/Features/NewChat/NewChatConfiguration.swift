@@ -209,7 +209,7 @@ final class NewChatConfiguration {
         if let chosenEnv = selectedEnvironmentID?.trimmed, !chosenEnv.isEmpty,
            chosenEnv != CloudEnvironment.defaultID,
            let env = environments.first(where: { $0.id == chosenEnv }),
-           !env.fits(projectID: project?.id) {
+           !env.selectableForThread(in: project?.id) {
             selectedEnvironmentID = nil
         }
         guard let project else {

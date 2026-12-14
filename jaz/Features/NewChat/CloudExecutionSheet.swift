@@ -145,10 +145,7 @@ struct CloudExecutionOptionsSheet: View {
     @State private var repoPickerPresented = false
 
     private var compatibleEnvironments: [CloudEnvironment] {
-        cloudWorkspace.compatibleEnvironments(
-            for: nil,
-            projectID: selectedProject?.id
-        )
+        cloudWorkspace.environments.filter { $0.selectableForThread(in: selectedProject?.id) }
     }
 
     private var resolvedEnvironment: ResolvedThreadEnvironment {
