@@ -926,6 +926,7 @@ struct ChatView: View {
         let initial = sessionStore.initialTurn(for: sessionID).map { [$0] } ?? []
         let liveInput = LiveTurnReconciler.reconcile(
             messages: detail.messages,
+            outbox: detail.outbox ?? [],
             sends: initial + streams.trackedSends(for: sessionID),
             sentIdentities: streams.sentIdentities(for: sessionID)
         )

@@ -29,6 +29,10 @@ nonisolated struct TranscriptHistoryCursor: Codable, Hashable, Sendable {
 }
 
 extension ThreadDetail {
+    var rejectedRequestIDs: Set<String> {
+        Set(outbox?.compactMap { $0.error == nil ? nil : $0.clientRequestID } ?? [])
+    }
+
     mutating func prependHistory(_ payload: SessionMessagesPayload) {
         guard historyRevision == payload.historyRevision else {
             return
@@ -63,6 +67,7 @@ extension ThreadDetail {
     /// preserving earlier messages, events, `hasEarlier`, and `historyCursor`.
     mutating func applyDeltaPayload(_ payload: SessionMessagesPayload, requestedAfterSeq: Int) {
         session = payload.session
+        outbox = payload.outbox
 
         let deltaMessages = payload.messages ?? []
         if !deltaMessages.isEmpty {

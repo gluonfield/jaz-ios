@@ -20,6 +20,7 @@ final class StreamCoordinatorTests: XCTestCase {
     private var holdsReloads = false
     /// Sends are refused rather than streamed.
     private var refusesSends = false
+    private var deliveryActions: [[String: String]] = []
     private var uploads: [String] = []
     /// Photos never finish arriving, as over a link too slow for them.
     private var uploadsTimeOut = false
@@ -470,6 +471,17 @@ final class StreamCoordinatorTests: XCTestCase {
         XCTAssertTrue(shows("Check the press line"))
     }
 
+    func testServerOwnedFailureMutatesTheOriginalRequestWithoutSubmittingAnotherTurn() async {
+        await streams.changeDelivery(.retry, sessionID: "thread-1", requestID: "plan")
+        await streams.changeDelivery(.discard, sessionID: "thread-1", requestID: "plan")
+        XCTAssertEqual(deliveryActions, [
+            ["op": "retry", "client_request_id": "plan"],
+            ["op": "discard", "client_request_id": "plan"],
+        ])
+        XCTAssertEqual(reloads, ["thread-1", "thread-1"])
+        XCTAssertTrue(requestIDs.isEmpty)
+    }
+
     func testAMessageTheServerRefusesCanBeSentAgainOrDeleted() async throws {
         refusesSends = true
         streams.subscribeEvents(for: "thread-1", afterSeq: nil)
@@ -729,6 +741,10 @@ final class StreamCoordinatorTests: XCTestCase {
             return (200, Data(#"{"id":"image-\#(uploads.count)","name":"\#(name)","mime_type":"image/jpeg"}"#.utf8))
         case ("GET", "queue"):
             return (200, Data(ThreadWireFixture.queue(queuedPrompts).utf8))
+        case ("POST", "outbox"):
+            XCTAssertEqual(parts, ["v1", "threads", "thread-1", "outbox"])
+            deliveryActions.append(try JSONDecoder().decode([String: String].self, from: request.bodyData()))
+            return (200, Data("[]".utf8))
         case ("POST", "turns"):
             let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: request.bodyData()) as? [String: Any])
             XCTAssertEqual(payload["mode"] as? String, queuesSends ? "queue" : "steer")

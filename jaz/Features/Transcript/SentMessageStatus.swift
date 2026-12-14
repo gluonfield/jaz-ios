@@ -13,7 +13,7 @@ enum SentMessageChat: Hashable {
 }
 
 extension EnvironmentValues {
-    @Entry var sentMessageDeliveries: [UUID: SentMessageDelivery] = [:]
+    @Entry var sentMessageDeliveries: [String: SentMessageDelivery] = [:]
     @Entry var sentMessageChat: SentMessageChat?
 }
 
@@ -39,10 +39,9 @@ struct SendingMark: View {
     }
 }
 
-/// Under a message the server never took: that it was not sent, why, and
-/// the two things to do about it.
 struct SentMessageFailure: View {
-    var sendID: UUID
+    var target: SentMessageDelivery.Target
+    @State private var changing = false
     var reason: String
 
     @Environment(\.sentMessageChat) private var chat
@@ -69,9 +68,10 @@ struct SentMessageFailure: View {
             }
 
             HStack(spacing: 4) {
-                action("Retry", color: JazTheme.ink, perform: retry)
-                action("Delete", color: JazTheme.ink3, perform: discard)
+                action("Retry", color: JazTheme.ink) { change(.retry) }
+                action("Delete", color: JazTheme.ink3) { change(.discard) }
             }
+            .disabled(changing)
             // The labels end on the message's edge; their touch targets reach past it.
             .padding(.trailing, -10)
         }
@@ -79,26 +79,27 @@ struct SentMessageFailure: View {
         .transition(.opacity)
     }
 
-    private func retry() {
-        switch chat {
-        case let .thread(sessionID):
-            streams?.retry(sessionID: sessionID, sendID: sendID)
-        case let .group(groupID):
+    private func change(_ action: OutboxAction) {
+        switch (chat, target) {
+        case let (.thread(sessionID), .outbox(id)):
+            changing = true
             Task {
-                await bots?.retryPost(sendID, in: groupID)
+                await streams?.changeDelivery(action, sessionID: sessionID, requestID: id)
+                changing = false
             }
-        case nil:
-            break
-        }
-    }
-
-    private func discard() {
-        switch chat {
-        case let .thread(sessionID):
-            streams?.discard(sessionID: sessionID, sendID: sendID)
-        case let .group(groupID):
-            bots?.discardPost(sendID, in: groupID)
-        case nil:
+        case let (.thread(sessionID), .device(id)):
+            if action == .retry {
+                streams?.retry(sessionID: sessionID, sendID: id)
+            } else {
+                streams?.discard(sessionID: sessionID, sendID: id)
+            }
+        case let (.group(groupID), .device(id)):
+            if action == .retry {
+                Task { await bots?.retryPost(id, in: groupID) }
+            } else {
+                bots?.discardPost(id, in: groupID)
+            }
+        default:
             break
         }
     }

@@ -243,6 +243,19 @@ final class StreamCoordinator {
         sessionStore.outbox.remove(turn.sendID, in: sessionID)
     }
 
+    func changeDelivery(_ action: OutboxAction, sessionID: String, requestID: String) async {
+        guard connection.canWriteWorkspace, let repository = connection.repository else { return }
+        do {
+            try await repository.changeDelivery(action, sessionID: sessionID, requestID: requestID)
+        } catch {
+            guard connection.repository === repository else { return }
+            toastStore.show(error.localizedDescription, style: .danger)
+        }
+        if connection.repository === repository {
+            await reconcileSession(sessionID)
+        }
+    }
+
     /// Serialize admissions, allowing transcript reloads to overlap.
     @discardableResult
     private func submit(_ turn: LiveTurn, route: TurnRoute, repository: any SessionRepository) -> Task<String?, Never> {

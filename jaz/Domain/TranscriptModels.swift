@@ -1,8 +1,22 @@
 import Foundation
 
+nonisolated struct OutboxEntry: Codable, Hashable, Sendable {
+    let clientRequestID: String
+    let text: String
+    let createdAt: String
+    let error: String?
+
+    enum CodingKeys: String, CodingKey {
+        case clientRequestID = "client_request_id"
+        case createdAt = "created_at"
+        case text, error
+    }
+}
+
 struct SessionMessagesPayload: Codable, Sendable {
     var session: JazSession
     var messages: [ChatMessage]?
+    var outbox: [OutboxEntry]?
     var activity: [ActivityEntry]?
     @ReadableElements var events: [SessionEvent]? = nil
     var acpMeta: [String: ACPMetaEntry]?
@@ -48,7 +62,7 @@ struct SessionMessagesPayload: Codable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case session
-        case messages
+        case messages, outbox
         case activity
         case events
         case acpMeta = "acp_meta"

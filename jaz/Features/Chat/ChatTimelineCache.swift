@@ -163,5 +163,5 @@ nonisolated struct ChatTimelineRequest: Sendable {
     var detail: ThreadDetail
     var liveEvents: [SessionEvent]
     var sessionID: String
-    var deliveries: [UUID: SentMessageDelivery] = [:]
+    var deliveries: [String: SentMessageDelivery] = [:]
 }

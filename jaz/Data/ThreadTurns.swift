@@ -1,5 +1,10 @@
 import Foundation
 
+enum OutboxAction: String {
+    case retry
+    case discard
+}
+
 enum TurnRoute: String {
     case steer
     case queue
@@ -14,6 +19,12 @@ extension SessionRepository {
 
     func submitTurn(sessionID: String, request: SubmitTurn) async throws -> TurnSubmission {
         try await client.post(Self.threadPath(sessionID, "turns"), body: request)
+    }
+
+    func changeDelivery(_ action: OutboxAction, sessionID: String, requestID: String) async throws {
+        try await client.send(Self.threadPath(sessionID, "outbox"), method: "POST", body: [
+            "op": action.rawValue, "client_request_id": requestID,
+        ])
     }
 
     func sendBackgroundMessage(sessionID: String, text: String) async throws {

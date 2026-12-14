@@ -4,6 +4,49 @@ import XCTest
 final class LiveTurnReconcilerTests: XCTestCase {
     private let turnDate = Date(timeIntervalSince1970: 1_750_000_000)
 
+    func testRejectedPlanRemainsRetryableAfterSettlementAndReload() throws {
+        let data = Data(#"""
+        {
+          "session":{"id":"thread","slug":"thread","title":"Plan","status":"idle","runtime":"acp",
+                     "created_at":"2026-12-14T16:38:05Z","updated_at":"2026-12-14T16:38:06Z","last_attention_at":"2026-12-14T16:38:06Z"},
+          "outbox":[{"client_request_id":"7DBE7A82-FE2A-4D89-B4D6-1F89FCE18D52","text":"design it",
+                     "created_at":"2026-12-14T16:38:05.128Z","error":"agent rejected Plan mode"}],
+          "messages":[{"seq":1,"role":"user","content":"design it","created_at":"2026-12-14T16:38:05.128Z",
+                       "client_message_id":"7DBE7A82-FE2A-4D89-B4D6-1F89FCE18D52"}],
+          "events":[],"has_earlier":false,"history_revision":1,"latest_event_seq":4
+        }
+        """#.utf8)
+        var payload = try JSONDecoder().decode(SessionMessagesPayload.self, from: data)
+        var detail = ThreadDetail(payload: payload)
+        let id = try XCTUnwrap(detail.messages.first?.clientMessageID)
+        var send = LiveTurn(sessionID: "thread", user: "design it")
+        send.sendID = try XCTUnwrap(UUID(uuidString: id))
+        send.accept()
+        send.end()
+        var outbox = SentMessageOutbox()
+        outbox.add(send, payload: SendPayload(attachments: [], planRequested: true, route: .steer))
+        XCTAssertTrue(outbox.settle("thread", against: detail.messages))
+        var second = userMessage(seq: 2, text: send.user, date: turnDate)
+        second.clientMessageID = "normal"
+        for identities in [outbox.identities["thread"] ?? [:], [:]] {
+            let result = LiveTurnReconciler.reconcile(
+                messages: detail.messages + [second], outbox: detail.outbox ?? [], sends: [], sentIdentities: identities
+            )
+            XCTAssertEqual(result.messages.count, 2)
+            XCTAssertEqual(result.deliveries, [id: SentMessageDelivery(target: .outbox(id), state: .failed("agent rejected Plan mode"))])
+        }
+        var paged = SentMessageOutbox()
+        paged.add(send, payload: SendPayload(attachments: [], planRequested: true, route: .steer))
+        XCTAssertTrue(paged.settle("thread", against: [second], rejected: detail.rejectedRequestIDs))
+        let latest = LiveTurnReconciler.reconcile(messages: [second], outbox: detail.outbox ?? [], sends: paged.turns(in: "thread"))
+        XCTAssertEqual(latest.messages.map(\.clientMessageID), ["normal", id])
+        XCTAssertEqual(latest.deliveries[id]?.target, .outbox(id))
+        payload.messages = []
+        payload.outbox = nil
+        detail.applyDeltaPayload(payload, requestedAfterSeq: 4)
+        XCTAssertNil(detail.outbox)
+    }
+
     func testEarlierIdenticalPromptDoesNotHideCurrentLiveUser() {
         let oldMessage = userMessage(
             seq: 1,
@@ -118,8 +161,8 @@ final class LiveTurnReconcilerTests: XCTestCase {
         XCTAssertEqual(grouped.messages.map(\.seq), [5, 6, 7, 8])
         XCTAssertEqual(grouped.messages.map(\.content), ["First", "Second", "Third", "Fourth"])
         XCTAssertEqual(grouped.deliveries, [
-            second.sendID: SentMessageDelivery(id: second.sendID, state: .failed("Backend unavailable")),
-            third.sendID: SentMessageDelivery(id: third.sendID, state: .sending),
+            second.sendID.uuidString: SentMessageDelivery(target: .device(second.sendID), state: .failed("Backend unavailable")),
+            third.sendID.uuidString: SentMessageDelivery(target: .device(third.sendID), state: .sending),
         ], "A stored message was delivered whatever its send heard, and one the server took carries no mark")
     }
 

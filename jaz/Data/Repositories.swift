@@ -711,6 +711,7 @@ final class StoredThreadCache: ThreadCache {
 nonisolated struct ThreadDetail: Codable, Hashable, Sendable {
     var session: JazSession
     var messages: [ChatMessage]
+    var outbox: [OutboxEntry]?
     var events: [SessionEvent]
     var activity: [ActivityEntry]
     var acpState: String?
@@ -739,7 +740,7 @@ nonisolated struct ThreadDetail: Codable, Hashable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case session
-        case messages
+        case messages, outbox
         case events
         case activity
         case acpState
@@ -768,6 +769,7 @@ nonisolated struct ThreadDetail: Codable, Hashable, Sendable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         session = try container.decode(JazSession.self, forKey: .session)
         messages = try container.decode([ChatMessage].self, forKey: .messages)
+        outbox = try container.decodeIfPresent([OutboxEntry].self, forKey: .outbox)
         events = try container.decode([SessionEvent].self, forKey: .events)
         activity = try container.decode([ActivityEntry].self, forKey: .activity)
         acpState = try container.decodeIfPresent(String.self, forKey: .acpState)
@@ -809,6 +811,7 @@ nonisolated struct ThreadDetail: Codable, Hashable, Sendable {
     init(payload: SessionMessagesPayload) {
         session = payload.session
         messages = payload.messages ?? []
+        outbox = payload.outbox
         events = payload.events ?? []
         activity = payload.activity ?? []
         acpState = payload.acpState

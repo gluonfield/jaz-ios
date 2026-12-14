@@ -340,7 +340,7 @@ final class BotChatTests: XCTestCase {
             .user(text: "Third", attachments: []),
         ])
         XCTAssertEqual(entries.map(\.delivery?.state), [nil, .failed("Backend unavailable"), .sending])
-        XCTAssertEqual(entries[1].delivery?.id, second.sendID, "Retry and Delete act on this send")
+        XCTAssertEqual(entries[1].delivery?.target, .device(second.sendID), "Retry and Delete act on this send")
     }
 
     /// The room writes a mention as a link to its bot, and Jaz Cloud keeps

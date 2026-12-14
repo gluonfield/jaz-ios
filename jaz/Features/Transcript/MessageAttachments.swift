@@ -53,7 +53,6 @@ struct UserMessageView: View, Equatable {
     /// When the message was sent, as its chat writes times, for its menu.
     var sentTime: String?
     var reply: MessageReply?
-    /// Where the message stands on its way to the server; nil once stored.
     var delivery: SentMessageDelivery?
     var onOpenFileReference: (FileReference) -> Void = { _ in }
     var onOpenWebURL: (URL) -> Void = { _ in }
@@ -112,7 +111,7 @@ struct UserMessageView: View, Equatable {
                 }
                 findDetails
                 if let delivery, case let .failed(reason) = delivery.state {
-                    SentMessageFailure(sendID: delivery.id, reason: reason)
+                    SentMessageFailure(target: delivery.target, reason: reason)
                 }
             }
             .messageInteractions(

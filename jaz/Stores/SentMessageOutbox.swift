@@ -97,7 +97,12 @@ struct SentMessageOutbox {
     /// A lost acknowledgement can leave a retry bubble until the next
     /// history or queue snapshot confirms that the server took the send.
     @discardableResult
-    mutating func settle(_ sessionID: String, against messages: [ChatMessage], waiting: [QueuedMessage] = []) -> Bool {
+    mutating func settle(
+        _ sessionID: String,
+        against messages: [ChatMessage],
+        rejected: Set<String> = [],
+        waiting: [QueuedMessage] = []
+    ) -> Bool {
         guard let tracked = entries[sessionID] else { return false }
         let copies = tracked.map(\.turn).storedCopies(in: messages, excluding: identities[sessionID] ?? [:])
         var remaining: [Entry] = []
@@ -109,6 +114,8 @@ struct SentMessageOutbox {
             }
             if let index = copies[turn.sendID] {
                 identities[sessionID, default: [:]][messages[index].seq] = turn.sendID
+            } else if rejected.contains(turn.sendID.uuidString) {
+                continue
             } else if entry.payload.route.isDirect || !waiting.contains(where: turn.matches) {
                 remaining.append(entry)
             }
