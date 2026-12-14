@@ -5,7 +5,7 @@
 **Your agents, bots and apps, in your pocket.**
 
 The native iPhone and iPad client for [Jaz](https://github.com/gluonfield/jaz) and
-[Jaz Cloud](https://github.com/cambridgeadvancedsystems/jaz-cloud).
+[Jaz Cloud](https://github.com/gluonfield/jaz-cloud).
 It connects to a local Jaz server you run or to a Jaz Cloud workspace.
 
 [![License](https://img.shields.io/badge/License-Apache_2.0-D22128?logo=apache&logoColor=white)](LICENSE)
@@ -21,7 +21,7 @@ Jaz splits client from server: the server runs agents, bots and routines and own
 your memory and workspaces, and clients are control surfaces. This app is the
 mobile one. It reads the same threads as the desktop app and **must maintain wire
 and feature compatibility with both [Jaz Desktop (`jaz`)](https://github.com/gluonfield/jaz)
-and [Jaz Cloud (`jaz-cloud`)](https://github.com/cambridgeadvancedsystems/jaz-cloud)** —
+and [Jaz Cloud (`jaz-cloud`)](https://github.com/gluonfield/jaz-cloud)** —
 every API change, DTO, and feature must be verified against both backends' real
 structs and handlers, not mocked JSON shapes alone.
 
@@ -188,7 +188,7 @@ Conventions and working notes for contributors and agents are in
 - Xcode 26.5 or later, with the iOS 26.5 SDK.
 - An iOS 26.5 simulator or device.
 - A running [Jaz server](https://github.com/gluonfield/jaz) or a
-  [Jaz Cloud](https://github.com/cambridgeadvancedsystems/jaz-cloud) workspace to connect to.
+  [Jaz Cloud](https://github.com/gluonfield/jaz-cloud) workspace to connect to.
 
 **Simulator**
 

@@ -1,7 +1,7 @@
 # Agent Working Notes — jaz-ios
 
 This is the iOS client for [Jaz](https://github.com/gluonfield/jaz) and
-[Jaz Cloud](https://github.com/cambridgeadvancedsystems/jaz-cloud) (sibling checkouts
+[Jaz Cloud](https://github.com/gluonfield/jaz-cloud) (sibling checkouts
 typically live at `../jaz` and `../jaz-cloud`).
 
 ## Backend compatibility mandate
@@ -10,7 +10,7 @@ typically live at `../jaz` and `../jaz-cloud`).
   Every API client, `Codable`/`Decodable` DTO, SSE stream, and feature screen must
   work cleanly against **both** [gluonfield/jaz](https://github.com/gluonfield/jaz)
   (`RemoteSessionRepository`) and
-  [cambridgeadvancedsystems/jaz-cloud](https://github.com/cambridgeadvancedsystems/jaz-cloud)
+  [gluonfield/jaz-cloud](https://github.com/gluonfield/jaz-cloud)
   (`CloudSessionRepository`).
 - **Verify wire shapes against real Go structs and HTTP handlers — never rely on
   mocked JSON alone.** In particular, pay close attention to `json.RawMessage`
@@ -89,7 +89,7 @@ typically live at `../jaz` and `../jaz-cloud`).
 - Give a `Form` that holds switches `.toggleStyle(.systemGreen)`. The app tint
   is ink, which paints an on switch white. Menus go without it.
 - Match the parent [jaz](https://github.com/gluonfield/jaz) frontend's UI semantics
-  and [jaz-cloud](https://github.com/cambridgeadvancedsystems/jaz-cloud) wire contracts
+  and [jaz-cloud](https://github.com/gluonfield/jaz-cloud) wire contracts
   (see `../jaz/frontend/src/renderer/src/...` and `../jaz-cloud/internal/control/...`).
   Agent identifiers, model IDs, reasoning-effort values, and API payloads must stay
   aligned with both backends so neither needs fragile iOS-only drift.
