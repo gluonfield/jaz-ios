@@ -15,7 +15,6 @@ struct NewChatSubmission: Equatable {
     var gitRepos: [ThreadGitRepoInput]? = nil
     var executorTarget: String? = nil
     var deviceGrantID: String? = nil
-    var personalSourcesEnabled: Bool? = nil
     var worktree: Bool?
     var model: String
     var reasoningEffort: String
@@ -107,7 +106,6 @@ final class NewChatLaunch {
                         gitRepos: submission.gitRepos,
                         executorTarget: submission.executorTarget,
                         deviceGrantID: submission.deviceGrantID,
-                        personalSourcesEnabled: submission.personalSourcesEnabled,
                         openingTurn: canonical ? submission.openingTurn : nil,
                         creationID: canonical ? submissionID.uuidString : nil,
                         onOpeningTurnAccepted: onMessageAccepted

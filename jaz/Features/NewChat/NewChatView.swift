@@ -743,11 +743,6 @@ struct NewChatView: View {
         let gitRepos = connection.isCloud
             ? configuration.gitRepoInputs(environments: cloudWorkspace.environments, project: project)
             : nil
-        let personalSources: Bool? = if connection.isCloud && configuration.executionTarget.isMachine {
-            configuration.personalSourcesEnabled ? true : nil
-        } else {
-            nil
-        }
         return NewChatSubmission(
             agent: configuration.selectedAgent,
             project: usesLegacyFolderPicker ? configuration.selectedProject : nil,
@@ -756,7 +751,6 @@ struct NewChatView: View {
             gitRepos: gitRepos,
             executorTarget: connection.isCloud ? configuration.executionTarget.executorTargetWire : nil,
             deviceGrantID: connection.isCloud ? configuration.executionTarget.deviceGrantID : nil,
-            personalSourcesEnabled: personalSources,
             worktree: worktree.choice(for: worktreeTarget)?.override,
             model: configuration.selectedModel,
             reasoningEffort: configuration.reasoningEffortToSend,

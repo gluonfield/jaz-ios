@@ -362,8 +362,6 @@ nonisolated struct ProjectOverviewThread: Codable, Identifiable, Equatable, Hash
     var parentThreadID: String?
     var sourceType: String?
     var sourceID: String?
-    var ownerUserID: String?
-    var ownerDisplayName: String?
     var agent: String?
     var model: String?
     var reasoningEffort: String?
@@ -389,8 +387,6 @@ nonisolated struct ProjectOverviewThread: Codable, Identifiable, Equatable, Hash
         case parentThreadID = "parent_thread_id"
         case sourceType = "source_type"
         case sourceID = "source_id"
-        case ownerUserID = "owner_user_id"
-        case ownerDisplayName = "owner_display_name"
         case agent
         case model
         case reasoningEffort = "reasoning_effort"
@@ -417,8 +413,6 @@ nonisolated struct ProjectOverviewThread: Codable, Identifiable, Equatable, Hash
         parentThreadID: String? = nil,
         sourceType: String? = nil,
         sourceID: String? = nil,
-        ownerUserID: String? = nil,
-        ownerDisplayName: String? = nil,
         agent: String? = nil,
         model: String? = nil,
         reasoningEffort: String? = nil,
@@ -443,8 +437,6 @@ nonisolated struct ProjectOverviewThread: Codable, Identifiable, Equatable, Hash
         self.parentThreadID = parentThreadID
         self.sourceType = sourceType
         self.sourceID = sourceID
-        self.ownerUserID = ownerUserID
-        self.ownerDisplayName = ownerDisplayName
         self.agent = agent
         self.model = model
         self.reasoningEffort = reasoningEffort
@@ -473,8 +465,6 @@ nonisolated struct ProjectOverviewThread: Codable, Identifiable, Equatable, Hash
         parentThreadID = rawParent?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? rawParent : nil
         sourceType = try container.decodeIfPresent(String.self, forKey: .sourceType)
         sourceID = try container.decodeIfPresent(String.self, forKey: .sourceID)
-        ownerUserID = try container.decodeIfPresent(String.self, forKey: .ownerUserID)
-        ownerDisplayName = try container.decodeIfPresent(String.self, forKey: .ownerDisplayName)
         agent = try container.decodeIfPresent(String.self, forKey: .agent)
         model = try container.decodeIfPresent(String.self, forKey: .model)
         reasoningEffort = try container.decodeIfPresent(String.self, forKey: .reasoningEffort)

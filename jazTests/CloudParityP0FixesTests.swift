@@ -521,9 +521,12 @@ final class CloudParityP0FixesTests: XCTestCase {
         let repo = CloudSessionRepository(client: APIClient(baseURL: cloudBaseURL, token: "jwt", session: session))
         let envs = try await repo.listEnvironments()
         XCTAssertEqual(envs.map(\.id), ["default", "env_priv", "env_org"])
-        // Visibility compatibility mirrors Desktop's environmentFitsSpace.
+        // Project defaults respect the project's audience.
         XCTAssertTrue(envs[1].fits(projectVisibility: .private, projectID: "spc_1"))
         XCTAssertFalse(envs[1].fits(projectVisibility: .team, projectID: "spc_1"))
+        let team = JazProject(id: "spc_1", name: "Team", visibility: "team")
+        let thread = ResolvedThreadEnvironment.resolve(environments: envs, chosenID: "env_priv", project: team)
+        XCTAssertEqual(thread.requestID, "env_priv")
         XCTAssertTrue(envs[2].fits(projectVisibility: .team, projectID: "spc_1"))
 
         let machines = try await repo.listMachines()
@@ -557,20 +560,19 @@ final class CloudParityP0FixesTests: XCTestCase {
         XCTAssertEqual(encodedRepos.first?["repo"] as? String, "acme/jaz-ios")
         XCTAssertEqual(encodedRepos.first?["base_branch"] as? String, "main")
 
-        // My Machine thread creation with executor_target + device_grant_id + personal_sources_enabled.
         let machineReq = CreateSessionRequest(
             title: "Run Locally",
             agent: "claude",
             spaceID: "spc_shared",
             executorTarget: CloudExecutionTarget.machine(deviceID: "mac_1", grantID: "grant_repo").executorTargetWire,
-            deviceGrantID: "grant_repo",
-            personalSourcesEnabled: true
+            deviceGrantID: "grant_repo"
         )
         _ = try await repo.createSession(machineReq)
         let secondBody = try XCTUnwrap(createThreadBodies.last)
         XCTAssertEqual(secondBody["executor_target"] as? String, "device:mac_1")
         XCTAssertEqual(secondBody["device_grant_id"] as? String, "grant_repo")
-        XCTAssertEqual(secondBody["personal_sources_enabled"] as? Bool, true)
+        XCTAssertEqual(secondBody["space_id"] as? String, "spc_shared")
+        XCTAssertNil(secondBody["personal_sources_enabled"])
 
         // ProjectPatchRequest encodes default_environment_id and default_git_repos.
         let patch = ProjectPatchRequest(

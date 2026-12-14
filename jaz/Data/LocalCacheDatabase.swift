@@ -13,7 +13,7 @@ private let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self
 /// - Reads use a separate `readerDB` connection in WAL `query_only` mode guarded
 ///   by an unfair lock, so point reads never wait on background streaming writes.
 nonisolated final class LocalCacheDatabase: @unchecked Sendable {
-    static let currentSchemaVersion: Int32 = 3
+    static let currentSchemaVersion: Int32 = 4
 
     struct Limits: Equatable, Sendable {
         var maxThreadsPerScope: Int
@@ -430,6 +430,18 @@ nonisolated final class LocalCacheDatabase: @unchecked Sendable {
                 PRAGMA user_version = 3;
                 """
                 guard Self.exec(db, sql: v3SQL) else {
+                    return false
+                }
+            }
+            if version < 4 {
+                // Legacy Cloud payloads can include other members' threads without an owner field.
+                let v4SQL = """
+                DELETE FROM thread_lists WHERE scope_key GLOB 'cloud|*';
+                DELETE FROM thread_transcripts WHERE scope_key GLOB 'cloud|*' AND is_bot = 0;
+                DELETE FROM project_overviews WHERE scope_key GLOB 'cloud|*';
+                PRAGMA user_version = 4;
+                """
+                guard Self.exec(db, sql: v4SQL) else {
                     return false
                 }
             }

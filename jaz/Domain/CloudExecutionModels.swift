@@ -291,10 +291,8 @@ nonisolated struct CloudEnvironment: Codable, Identifiable, Hashable, Sendable {
             .joined(separator: ", ")
     }
 
-    /// Mirrors desktop's `environmentFitsSpace`: an `only_me` environment is allowed
-    /// only in private threads or private projects; a `space` environment is allowed
-    /// only in its owning project; an `org` environment fits any project.
-    func fits(projectVisibility: ProjectVisibility?, projectID: String?) -> Bool {
+    /// Only project defaults have a shared audience. Individual threads can use the owner's environment.
+    func fits(projectVisibility: ProjectVisibility? = nil, projectID: String?) -> Bool {
         switch visibility {
         case .space:
             guard let projectID, !projectID.isEmpty else { return false }
@@ -328,7 +326,7 @@ nonisolated struct ResolvedThreadEnvironment: Equatable, Sendable {
         let usable = environments.filter { env in
             !env.isDefault
                 && env.isStartable
-                && env.fits(projectVisibility: project?.visibilityKind, projectID: project?.id)
+                && env.fits(projectID: project?.id)
         }
         let normalizedChosen = chosenID?.trimmingCharacters(in: .whitespacesAndNewlines)
         if let normalizedChosen, !normalizedChosen.isEmpty {

@@ -146,7 +146,7 @@ struct CloudExecutionOptionsSheet: View {
 
     private var compatibleEnvironments: [CloudEnvironment] {
         cloudWorkspace.compatibleEnvironments(
-            for: selectedProject?.visibilityKind,
+            for: nil,
             projectID: selectedProject?.id
         )
     }
@@ -157,11 +157,6 @@ struct CloudExecutionOptionsSheet: View {
             chosenID: configuration.selectedEnvironmentID,
             project: selectedProject
         )
-    }
-
-    private var isSharedProject: Bool {
-        guard let selectedProject else { return false }
-        return selectedProject.visibilityKind != .private
     }
 
     private var selectedMachine: CloudMachine? {
@@ -246,9 +241,6 @@ struct CloudExecutionOptionsSheet: View {
                 ) {
                     let defaultGrant = machine.folderGrants.first?.id
                     configuration.executionTarget = .machine(deviceID: machine.deviceID, grantID: defaultGrant)
-                    if isSharedProject {
-                        configuration.personalSourcesEnabled = true
-                    }
                 }
             }
         } header: {
@@ -273,14 +265,6 @@ struct CloudExecutionOptionsSheet: View {
                             .tag(grant.id)
                     }
                 }
-            }
-        }
-
-        if isSharedProject {
-            Section {
-                Toggle("Personal sources", isOn: $configuration.personalSourcesEnabled)
-            } footer: {
-                Text("Running on your paired machine in a shared project requires personal sources to be enabled.")
             }
         }
     }

@@ -101,8 +101,6 @@ struct JazSession: Codable, Identifiable, Hashable, Sendable {
     var sourceType: String? = nil
     /// Cloud space membership, when the thread belongs to a Cloud space.
     var spaceID: String? = nil
-    /// Cloud thread visibility (`private` or `space`), absent on local servers.
-    var visibility: String? = nil
     /// Cloud sandbox run identifier, when present on projected Cloud threads.
     var runID: String? = nil
     var openingTurnID: String? = nil
@@ -135,7 +133,6 @@ struct JazSession: Codable, Identifiable, Hashable, Sendable {
         case lastAttentionAt = "last_attention_at"
         case sourceType = "source_type"
         case spaceID = "space_id"
-        case visibility
         case runID = "run_id"
         case openingTurnID = "opening_turn_id"
         case pendingSteers = "pending_steers"
@@ -227,7 +224,6 @@ extension JazSession {
         lastAttentionAt = try values.decodeIfPresent(String.self, forKey: .lastAttentionAt) ?? updatedAt
         sourceType = try values.decodeIfPresent(String.self, forKey: .sourceType)
         spaceID = try values.decodeIfPresent(String.self, forKey: .spaceID)
-        visibility = try values.decodeIfPresent(String.self, forKey: .visibility)
         runID = try values.decodeIfPresent(String.self, forKey: .runID)
         openingTurnID = try values.decodeIfPresent(String.self, forKey: .openingTurnID)
         pendingSteers = try values.decodeIfPresent([QueuedMessage].self, forKey: .pendingSteers)

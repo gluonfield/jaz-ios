@@ -108,7 +108,6 @@ enum CloudModelMapping {
             lastAttentionAt: thread.lastAttentionAt?.trimmed.nilIfEmpty ?? thread.updatedAt,
             sourceType: thread.sourceType?.isEmpty == false ? thread.sourceType : nil,
             spaceID: thread.spaceID,
-            visibility: thread.visibility,
             runID: thread.runID?.trimmed.nilIfEmpty,
             openingTurnID: thread.openingTurnID
         )

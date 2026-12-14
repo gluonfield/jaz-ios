@@ -12,7 +12,6 @@ final class NewChatConfiguration {
     var executionTarget: CloudExecutionTarget = .cloud
     var selectedEnvironmentID: String? = nil
     var selectedGitRepos: [ProjectGitRepo] = []
-    var personalSourcesEnabled = false
 
     private(set) var settings: AgentSettings?
     private(set) var projects: [Project] = []
@@ -210,7 +209,7 @@ final class NewChatConfiguration {
         if let chosenEnv = selectedEnvironmentID?.trimmed, !chosenEnv.isEmpty,
            chosenEnv != CloudEnvironment.defaultID,
            let env = environments.first(where: { $0.id == chosenEnv }),
-           !env.fits(projectVisibility: project?.visibilityKind, projectID: project?.id) {
+           !env.fits(projectID: project?.id) {
             selectedEnvironmentID = nil
         }
         guard let project else {
@@ -219,9 +218,6 @@ final class NewChatConfiguration {
                 appliedRepoPresetProjectID = nil
             }
             return
-        }
-        if executionTarget.isMachine && project.visibilityKind != .private {
-            personalSourcesEnabled = true
         }
         guard force || (!userManuallyPickedRepos && appliedRepoPresetProjectID != project.id) else {
             return

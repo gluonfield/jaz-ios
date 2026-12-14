@@ -204,7 +204,6 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
             gitRepos: request.gitRepos?.isEmpty == false ? request.gitRepos : nil,
             executorTarget: request.executorTarget?.trimmed.nilIfEmpty,
             deviceGrantID: request.deviceGrantID?.trimmed.nilIfEmpty,
-            personalSourcesEnabled: request.personalSourcesEnabled,
             initialMessage: request.openingTurn,
             idempotencyKey: request.creationID,
             clientMessageID: request.openingTurn == nil ? nil : request.creationID

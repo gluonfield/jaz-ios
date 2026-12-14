@@ -820,7 +820,6 @@ struct CreateSessionRequest: Encodable, Sendable {
     var gitRepos: [ThreadGitRepoInput]? = nil
     var executorTarget: String? = nil
     var deviceGrantID: String? = nil
-    var personalSourcesEnabled: Bool? = nil
     var openingTurn: OpeningTurn? = nil
     var creationID: String? = nil
 

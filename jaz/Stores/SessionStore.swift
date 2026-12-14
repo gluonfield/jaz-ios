@@ -269,7 +269,6 @@ final class SessionStore {
         gitRepos: [ThreadGitRepoInput]? = nil,
         executorTarget: String? = nil,
         deviceGrantID: String? = nil,
-        personalSourcesEnabled: Bool? = nil,
         openingTurn: OpeningTurn? = nil,
         creationID: String? = nil,
         onOpeningTurnAccepted: @escaping () -> Void = {}
@@ -291,7 +290,6 @@ final class SessionStore {
             gitRepos: gitRepos?.isEmpty == false ? gitRepos : nil,
             executorTarget: executorTarget?.trimmed.nilIfEmpty,
             deviceGrantID: deviceGrantID?.trimmed.nilIfEmpty,
-            personalSourcesEnabled: personalSourcesEnabled,
             openingTurn: openingTurn,
             creationID: creationID
         )

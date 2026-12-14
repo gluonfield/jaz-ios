@@ -6,7 +6,6 @@ nonisolated struct CloudThreadUserState: Codable, Equatable, Sendable {
     var pinned: Bool?
     var archived: Bool?
     var lastReadSeq: Int?
-    var personalSourcesEnabled: Bool?
 
     enum CodingKeys: String, CodingKey {
         case threadID = "thread_id"
@@ -14,7 +13,6 @@ nonisolated struct CloudThreadUserState: Codable, Equatable, Sendable {
         case pinned
         case archived
         case lastReadSeq = "last_read_seq"
-        case personalSourcesEnabled = "personal_sources_enabled"
     }
 }
 
@@ -25,7 +23,6 @@ nonisolated struct CloudThread: Decodable, Equatable, Sendable {
     var spaceID: String?
     var parentThreadID: String?
     var runID: String?
-    var visibility: String?
     var sourceType: String?
     var sourceID: String?
     var title: String
@@ -42,7 +39,6 @@ nonisolated struct CloudThread: Decodable, Equatable, Sendable {
     var pinned: Bool?
     var archived: Bool?
     var unread: Bool?
-    var personalSourcesEnabled: Bool?
     var userState: CloudThreadUserState?
     var createdAt: String?
     var updatedAt: String
@@ -55,7 +51,6 @@ nonisolated struct CloudThread: Decodable, Equatable, Sendable {
         case spaceID = "space_id"
         case parentThreadID = "parent_thread_id"
         case runID = "run_id"
-        case visibility
         case sourceType = "source_type"
         case sourceID = "source_id"
         case title
@@ -73,7 +68,6 @@ nonisolated struct CloudThread: Decodable, Equatable, Sendable {
         case pinned
         case archived
         case unread
-        case personalSourcesEnabled = "personal_sources_enabled"
         case userState = "user_state"
         case createdAt = "created_at"
         case updatedAt = "updated_at"
@@ -88,7 +82,6 @@ nonisolated struct CloudThread: Decodable, Equatable, Sendable {
         spaceID = try container.decodeIfPresent(String.self, forKey: .spaceID)?.trimmed.nilIfEmpty
         parentThreadID = try container.decodeIfPresent(String.self, forKey: .parentThreadID)?.trimmed.nilIfEmpty
         runID = try container.decodeIfPresent(String.self, forKey: .runID)
-        visibility = try container.decodeIfPresent(String.self, forKey: .visibility)
         sourceType = try container.decodeIfPresent(String.self, forKey: .sourceType)
         sourceID = try container.decodeIfPresent(String.self, forKey: .sourceID)
         title = try container.decodeIfPresent(String.self, forKey: .title) ?? ""
@@ -106,7 +99,6 @@ nonisolated struct CloudThread: Decodable, Equatable, Sendable {
         pinned = try container.decodeIfPresent(Bool.self, forKey: .pinned)
         archived = try container.decodeIfPresent(Bool.self, forKey: .archived)
         unread = try container.decodeIfPresent(Bool.self, forKey: .unread)
-        personalSourcesEnabled = try container.decodeIfPresent(Bool.self, forKey: .personalSourcesEnabled)
         userState = try container.decodeIfPresent(CloudThreadUserState.self, forKey: .userState)
         createdAt = try container.decodeIfPresent(String.self, forKey: .createdAt)
         updatedAt = try container.decodeIfPresent(String.self, forKey: .updatedAt) ?? createdAt ?? ""
@@ -176,7 +168,6 @@ nonisolated struct CloudCreateThreadRequest: Encodable, Sendable {
     var gitRepos: [ThreadGitRepoInput]? = nil
     var executorTarget: String? = nil
     var deviceGrantID: String? = nil
-    var personalSourcesEnabled: Bool? = nil
     var initialMessage: OpeningTurn? = nil
     var idempotencyKey: String? = nil
     var clientMessageID: String? = nil
@@ -195,7 +186,6 @@ nonisolated struct CloudCreateThreadRequest: Encodable, Sendable {
         case gitRepos = "git_repos"
         case executorTarget = "executor_target"
         case deviceGrantID = "device_grant_id"
-        case personalSourcesEnabled = "personal_sources_enabled"
     }
 }
 
@@ -213,13 +203,11 @@ nonisolated struct CloudUserStateUpdateRequest: Encodable, Sendable {
     var pinned: Bool?
     var archived: Bool?
     var lastReadSeq: Int?
-    var personalSourcesEnabled: Bool?
 
     enum CodingKeys: String, CodingKey {
         case pinned
         case archived
         case lastReadSeq = "last_read_seq"
-        case personalSourcesEnabled = "personal_sources_enabled"
     }
 }
 

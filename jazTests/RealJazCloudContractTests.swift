@@ -24,7 +24,6 @@ final class RealJazCloudContractTests: XCTestCase {
               "space_id": "sp-1",
               "parent_thread_id": "th-root",
               "run_id": "run-1",
-              "visibility": "space",
               "title": "Empty runtime ref object",
               "status": "idle",
               "turn_epoch": 1,
@@ -34,7 +33,6 @@ final class RealJazCloudContractTests: XCTestCase {
               "runtime_ref_json": {},
               "pinned": true,
               "archived": false,
-              "personal_sources_enabled": false,
               "created_at": "2026-12-03T02:15:10.123456Z",
               "last_attention_at": "2026-12-03T02:20:00.654321Z",
               "unread": true,
@@ -46,8 +44,7 @@ final class RealJazCloudContractTests: XCTestCase {
                 "user_id": "",
                 "pinned": true,
                 "archived": false,
-                "last_read_seq": 5,
-                "personal_sources_enabled": false
+                "last_read_seq": 5
               }
             },
             {
@@ -55,7 +52,6 @@ final class RealJazCloudContractTests: XCTestCase {
               "org_id": "org-1",
               "owner_user_id": "usr-1",
               "run_id": "run-2",
-              "visibility": "private",
               "title": "Populated runtime ref object",
               "status": "running",
               "turn_epoch": 2,
@@ -75,8 +71,7 @@ final class RealJazCloudContractTests: XCTestCase {
               "user_state": {
                 "pinned": false,
                 "archived": false,
-                "last_read_seq": 4,
-                "personal_sources_enabled": true
+                "last_read_seq": 4
               }
             },
             {
@@ -84,7 +79,6 @@ final class RealJazCloudContractTests: XCTestCase {
               "org_id": "org-1",
               "owner_user_id": "usr-1",
               "run_id": "run-3",
-              "visibility": "private",
               "title": "Legacy stringified runtime ref",
               "status": "idle",
               "turn_epoch": 0,
@@ -95,8 +89,7 @@ final class RealJazCloudContractTests: XCTestCase {
               "user_state": {
                 "pinned": false,
                 "archived": false,
-                "last_read_seq": 0,
-                "personal_sources_enabled": false
+                "last_read_seq": 0
               }
             }
           ]
@@ -138,7 +131,6 @@ final class RealJazCloudContractTests: XCTestCase {
           "org_id": "org-1",
           "owner_user_id": "usr-1",
           "run_id": "th-new-1",
-          "visibility": "private",
           "title": "",
           "status": "queued",
           "turn_epoch": 1,
@@ -155,8 +147,7 @@ final class RealJazCloudContractTests: XCTestCase {
           "user_state": {
             "pinned": false,
             "archived": false,
-            "last_read_seq": 0,
-            "personal_sources_enabled": false
+            "last_read_seq": 0
           }
         }
         """
@@ -268,7 +259,6 @@ final class RealJazCloudContractTests: XCTestCase {
             "runtime_ref": { "type": "acp", "agent": "codex", "cwd": "/workspace" },
             "model_provider": "openai",
             "model": "gpt-6.2-sol",
-            "visibility": "private",
             "run_id": "run-1",
             "backend": "cloud",
             "created_at": "2026-12-03T03:00:00Z",

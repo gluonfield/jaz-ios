@@ -302,9 +302,9 @@ final class ProjectOverviewAndDeltaSyncTests: XCTestCase {
         XCTAssertEqual(viewerWriteCount, 0)
     }
 
-    // MARK: - 5. SQLite v2 -> v3 Migration, Isolation & Delete Cleanup
+    // MARK: - 5. SQLite Migration, Isolation & Delete Cleanup
 
-    func testSQLiteV2ToV3MigrationIsolationAndDeleteCleanup() async throws {
+    func testSQLiteMigrationIsolationAndDeleteCleanup() async throws {
         // Seed a genuine v2 database without `project_overviews`.
         var rawDB: OpaquePointer?
         XCTAssertEqual(sqlite3_open(dbURL.path, &rawDB), SQLITE_OK)
@@ -316,6 +316,11 @@ final class ProjectOverviewAndDeltaSyncTests: XCTestCase {
         CREATE TABLE project_details (scope_key TEXT NOT NULL, project_id TEXT NOT NULL, payload BLOB NOT NULL, payload_bytes INTEGER NOT NULL, updated_at REAL NOT NULL, PRIMARY KEY (scope_key, project_id));
         CREATE TABLE project_documents (scope_key TEXT NOT NULL, project_id TEXT NOT NULL, kind TEXT NOT NULL, payload BLOB NOT NULL, payload_bytes INTEGER NOT NULL, updated_at REAL NOT NULL, PRIMARY KEY (scope_key, project_id, kind));
         CREATE TABLE project_files (scope_key TEXT NOT NULL, project_id TEXT NOT NULL, dir_path TEXT NOT NULL, payload BLOB NOT NULL, payload_bytes INTEGER NOT NULL, updated_at REAL NOT NULL, PRIMARY KEY (scope_key, project_id, dir_path));
+        INSERT INTO thread_lists VALUES ('cloud|https://a.example.invalid|org_a|usr_1', 'active', X'01', 1, 1);
+        INSERT INTO thread_lists VALUES ('local|server', 'active', X'02', 1, 1);
+        INSERT INTO thread_transcripts (scope_key, thread_id, is_bot, payload, payload_bytes, last_accessed_at, updated_at)
+        VALUES ('cloud|https://a.example.invalid|org_a|usr_1', 'chat', 0, X'03', 1, 1, 1),
+               ('cloud|https://a.example.invalid|org_a|usr_1', 'bot', 1, X'04', 1, 1, 1);
         PRAGMA user_version = 2;
         """
         XCTAssertEqual(sqlite3_exec(rawDB, v2Seed, nil, nil, nil), SQLITE_OK)
@@ -323,7 +328,11 @@ final class ProjectOverviewAndDeltaSyncTests: XCTestCase {
 
         var currentScope = "cloud|https://a.example.invalid|org_a|usr_1"
         let cache = SQLiteThreadCache(fileURL: dbURL, scope: { currentScope }, coalesceInterval: 0)
-        XCTAssertEqual(cache.database.stats().schemaVersion, 3)
+        XCTAssertEqual(cache.database.stats().schemaVersion, LocalCacheDatabase.currentSchemaVersion)
+        XCTAssertNil(cache.database.readThreadList(scopeKey: currentScope))
+        XCTAssertNil(cache.database.readTranscript(scopeKey: currentScope, threadID: "chat"))
+        XCTAssertEqual(cache.database.readTranscript(scopeKey: currentScope, threadID: "bot"), Data([4]))
+        XCTAssertEqual(cache.database.readThreadList(scopeKey: "local|server"), Data([2]))
 
         let overviewA = ProjectOverview(
             project: JazProject(id: "prj_shared", name: "Org A Project"),
