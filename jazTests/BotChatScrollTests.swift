@@ -1,4 +1,3 @@
-import Combine
 import SwiftUI
 import UIKit
 import XCTest
@@ -150,7 +149,7 @@ final class BotChatScrollTests: XCTestCase {
         await sessions.loadThread(id: botChatID)
         let stack = BotChatStack()
         let (window, host) = try await show(BotChatStackView(stack: stack))
-        let frames = SentBubbleFrames(window: window, text: text)
+        let frames = ChatBubbleFrames(window: window, text: text)
         frames.start()
         defer { frames.stop() }
         stack.path = [botChatID]
@@ -173,7 +172,7 @@ final class BotChatScrollTests: XCTestCase {
         let opened = await layoutSettles(host.view) { window.showsBotPost("First update") }
         XCTAssertTrue(opened)
         let text = String(repeating: "The second shift finished on time. ", count: 80) + "All done."
-        let frames = SentBubbleFrames(window: window, text: text)
+        let frames = ChatBubbleFrames(window: window, text: text)
         frames.start()
         defer { frames.stop() }
         replyTexts?.append(text)
@@ -186,15 +185,17 @@ final class BotChatScrollTests: XCTestCase {
         XCTAssertGreaterThan(last.height, scroll.bounds.height)
         XCTAssertEqual(scroll.visibleBottom(in: window) - last.y - last.height, 26, accuracy: 10)
         XCTAssertTrue(samples.contains { $0.opacity > 0 && $0.opacity < 0.98 }, "The complete reply should fade in")
-        let rise = try XCTUnwrap(samples.map(\.y).max()) - last.y
+        let positions = samples.map(\.y)
+        let lowest = try XCTUnwrap(positions.max())
         if UIAccessibility.isReduceMotionEnabled {
-            XCTAssertLessThan(rise, 1)
+            XCTAssertLessThan(lowest - (try XCTUnwrap(positions.min())), 1)
         } else {
-            XCTAssertGreaterThan(rise, 2)
+            XCTAssertGreaterThan(lowest - last.y, 2)
         }
         await sessions.loadThread(id: botChatID, force: true)
         try await Task.sleep(for: .milliseconds(150))
-        XCTAssertTrue(frames.samples.dropFirst(samples.count).allSatisfy { $0.opacity > 0.99 })
+        let replay = frames.samples.dropFirst(samples.count)
+        XCTAssertGreaterThan(try XCTUnwrap(replay.map(\.opacity).min()), 0.99)
         attachPicture(of: window, named: UIAccessibility.isReduceMotionEnabled ? "Complete reply with Reduce Motion" : "Complete reply above the composer")
     }
 
@@ -398,7 +399,7 @@ final class BotChatScrollTests: XCTestCase {
         }
     }
 
-    private func recordSend(withKeyboard: Bool) async throws -> SentBubbleFrames {
+    private func recordSend(withKeyboard: Bool) async throws -> ChatBubbleFrames {
         botChatEvents = 2
         let (window, host) = try await show(NavigationStack {
             BotChatView(botID: botChatID)
@@ -419,7 +420,7 @@ final class BotChatScrollTests: XCTestCase {
             XCTAssertTrue(raised, "The real keyboard must open before measuring send")
         }
         let text = "Check the press schedule"
-        let frames = SentBubbleFrames(window: window, text: text)
+        let frames = ChatBubbleFrames(window: window, text: text)
         frames.start()
         defer { frames.stop() }
         let submission = send(text)
@@ -918,75 +919,6 @@ final class BotChatScrollTests: XCTestCase {
     }
 }
 
-private let botChatBot = Bot(
-    id: botChatID,
-    kind: "bot",
-    name: "Planner",
-    avatar: BotAvatar(shape: .blob, color: .teal),
-    unread: false,
-    status: "idle",
-    updatedAt: "2026-10-18T10:00:00Z"
-)
-
-private let botChatID = "bot-1"
-
-/// Pushes a bot's chat as the app's navigation does.
-@MainActor
-private final class BotChatStack: ObservableObject {
-    @Published var path: [String] = []
-}
-
-private struct BotChatStackView: View {
-    @ObservedObject var stack: BotChatStack
-
-    var body: some View {
-        NavigationStack(path: $stack.path) {
-            Color.clear
-                .navigationDestination(for: String.self) { id in
-                    BotChatView(botID: id)
-                }
-        }
-    }
-}
-
-private struct BotHistoryHarness: View {
-    @ObservedObject var state: TranscriptScrollState
-
-    var body: some View {
-        ScrollHarness(state: state) {
-            BotChatLogView(
-                bot: botChatBot,
-                onOpenURL: { _ in }, onOpenFile: { _ in },
-                onOpenRoutines: {},
-                onStarter: { _ in },
-                loadsHistoryOnScroll: !state.policy.isFollowing,
-                onBrowseHistory: { state.policy.stopFollowing() }
-            )
-            .padding(.horizontal, 14)
-        }
-    }
-}
-
-/// One bot's history page, its messages ranging from one line to many
-/// paragraphs, as real chats do. A page of no size holds nothing a person
-/// sees, with everything still before it.
-private func botChatHistory(count: Int, before: Int? = nil, pageSize: Int? = nil, replies: [String]? = nil, starting: Date) throws -> String {
-    let end = min(count, (before ?? (count + 1)) - 1)
-    let start = max(1, end - (pageSize ?? count) + 1)
-    let events = try (start..<end + 1).map { seq in
-        let sentence = "The press line ran its second shift and the scrap rate held steady. "
-        let text = replies?[seq - 1] ?? "Update \(seq). " + String(repeating: sentence, count: seq.isMultiple(of: 5) ? 40 : 1 + seq % 2)
-        let encodedText = String(decoding: try JSONEncoder().encode(text), as: UTF8.self)
-        let at = ISO8601DateFormatter().string(from: starting.addingTimeInterval(Double(seq) * 30))
-        return #"{"seq":\#(seq),"session_id":"\#(botChatID)","type":"room_message","at":"\#(at)","room_message":{"speaker":"bot","bot_id":"\#(botChatID)","name":"Planner","text":\#(encodedText)}}"#
-    }
-    return """
-    {"session":{"id":"\(botChatID)","slug":"planner","title":"Planner","status":"idle","runtime":"acp","source_type":"bot","created_at":"2026-10-18T08:00:00Z","updated_at":"2026-10-18T10:00:00Z","last_attention_at":"2026-10-18T10:00:00Z"},
-     "messages":[],"events":[\(events.joined(separator: ","))],"latest_event_seq":\(count),
-     "history_revision":7,"has_earlier":\(start > 1),"before_event_seq":\(start > 1 ? start : 0),"before_message_seq":0}
-    """
-}
-
 private extension UIView {
     var animatedTransitionDuration: TimeInterval? {
         sequence(first: self as UIResponder, next: \.next)
@@ -1044,65 +976,5 @@ private extension UIScrollView {
 
     func visibleBottom(in window: UIWindow) -> CGFloat {
         convert(bounds, to: window).maxY - adjustedContentInset.bottom
-    }
-}
-
-/// Samples native presentation geometry rather than only the final SwiftUI state.
-@MainActor
-private final class SentBubbleFrames: NSObject {
-    struct Sample: Codable {
-        var time: TimeInterval
-        var y: CGFloat
-        var height: CGFloat
-        var reduceMotion: Bool
-        var opacity: Float
-    }
-
-    private let window: UIWindow
-    private let text: String
-    private var link: CADisplayLink?
-    private var startTime: TimeInterval = 0
-    private var images: [UIImage] = []
-    private(set) var samples: [Sample] = []
-
-    init(window: UIWindow, text: String) {
-        self.window = window
-        self.text = text
-    }
-
-    func start() {
-        startTime = CACurrentMediaTime()
-        link = CADisplayLink(target: self, selector: #selector(sample))
-        link?.add(to: .main, forMode: .common)
-    }
-
-    func stop() {
-        link?.invalidate()
-        link = nil
-    }
-
-    @objc private func sample() {
-        guard let view = window.descendants(of: UITextView.self).first(where: { $0.attributedText.string == text }) else {
-            return
-        }
-        let layer = view.layer.presentation() ?? view.layer
-        let frame = layer.convert(layer.bounds, to: window.layer.presentation() ?? window.layer)
-        let opacity = sequence(first: layer, next: \.superlayer).reduce(Float(1)) { $0 * $1.opacity }
-        samples.append(Sample(time: CACurrentMediaTime() - startTime, y: frame.minY, height: frame.height, reduceMotion: UIAccessibility.isReduceMotionEnabled, opacity: opacity))
-        if ProcessInfo.processInfo.environment["JAZ_SEND_MOTION_OUTPUT"] != nil {
-            let format = UIGraphicsImageRendererFormat()
-            format.scale = 1
-            images.append(UIGraphicsImageRenderer(bounds: window.bounds, format: format).image { _ in
-                window.drawHierarchy(in: window.bounds, afterScreenUpdates: false)
-            })
-        }
-    }
-
-    func save(to directory: URL) throws {
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try JSONEncoder().encode(samples).write(to: directory.appending(path: "frames.json"))
-        for (index, image) in images.enumerated() {
-            try image.pngData()?.write(to: directory.appending(path: "frame-\(index).png"))
-        }
     }
 }

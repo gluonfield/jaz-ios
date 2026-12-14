@@ -230,12 +230,12 @@ final class BotChatTests: XCTestCase {
         let takenOver = BotChatBuilder.build(messages: kept, events: [], sends: [live]).entries
         let stored = BotChatBuilder.build(messages: kept, events: []).entries
 
-        XCTAssertEqual(sending.map(\.localSentAt), [nil, sentAt], "The message rises in from the composer")
+        XCTAssertEqual(sending.map(\.origin), [nil, .local], "The message rises in from the composer")
         XCTAssertEqual(sending.map { $0.time != nil }, stored.map { $0.time != nil }, "An hour's pause marks the time above both")
         XCTAssertEqual(sending.map(\.startsRun), stored.map(\.startsRun))
         XCTAssertEqual(sending.map(\.content), stored.map(\.content))
         XCTAssertEqual(takenOver.map(\.id), sending.map(\.id), "While it is being sent, the stored copy keeps the message's entry")
-        XCTAssertEqual(takenOver.map(\.localSentAt), sending.map(\.localSentAt), "A copy saved before first paint must keep the local entrance time, including below server timestamp precision")
+        XCTAssertEqual(takenOver.map(\.origin), sending.map(\.origin), "A copy saved before first paint still enters as a local send")
         XCTAssertEqual(takenOver.map(\.date), stored.map(\.date), "Acknowledgement uses the server's conversation timestamps")
     }
 
@@ -261,10 +261,22 @@ final class BotChatTests: XCTestCase {
             ["g:5", words.entryID, firstPhoto.entryID, secondPhoto.entryID],
             "Each copy back from the room takes its own post's entry; a photo still uploading waits as itself"
         )
-        XCTAssertEqual(entries.map(\.localSentAt), [nil, sentAt, sentAt, sentAt], "A saved copy keeps its local post entrance until the post hands it over")
+        XCTAssertEqual(entries.map(\.origin), [.event(5), .local, .local, .local], "A saved copy keeps its local post entrance until the post hands it over")
 
         let before = BotChatBuilder.build(messages: [], events: Array(events.prefix(1)), pending: [words]).entries
         XCTAssertEqual(before.map(\.id), ["g:5", words.entryID], "The same words said before the post are not its copy")
+    }
+
+    func testRoomOrderSurvivesClockCorrectionsAndAnUnrelatedAssistantRecord() throws {
+        let events = try decodeEvents(#"""
+        [
+         {"seq":8,"session_id":"g","type":"room_message","at":"2026-10-12T09:00:00Z","room_message":{"speaker":"user","name":"You","text":"Ship it"}},
+         {"seq":9,"session_id":"g","type":"room_message","at":"2026-10-11T09:00:00Z","room_message":{"speaker":"bot","bot_id":"b","name":"Planner","text":"Done"}}
+        ]
+        """#)
+        let record = ChatMessage(seq: 1, role: "assistant", content: "Working", blocks: [], createdAt: events[0].at)
+        let log = BotChatBuilder.build(messages: [record], events: events)
+        XCTAssertEqual(log.entries.map(\.id), ["g:8", "g:9"])
     }
 
     func testPendingGroupCopiesKeepTheirSavedTimesAsLaterMessagesArrive() throws {

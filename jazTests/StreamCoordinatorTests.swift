@@ -580,7 +580,7 @@ final class StreamCoordinatorTests: XCTestCase {
     private func attachmentsShownInBotChat(for live: LiveTurn) throws -> [MessageAttachmentItem] {
         let detail = try XCTUnwrap(sessions.details["thread-1"])
         let chat = BotChatBuilder.build(messages: detail.messages, events: detail.events, sends: [live])
-        guard case let .user(_, attachments) = chat.entries.first(where: { $0.localSentAt == live.at })?.content else {
+        guard case let .user(_, attachments) = chat.entries.first(where: { $0.id == BotChatBuilder.sentEntryID(live.sendID) })?.content else {
             XCTFail("The bot chat must still show a send it has no stored copy of")
             return []
         }

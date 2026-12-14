@@ -89,6 +89,11 @@ struct BotChatEntry: Identifiable, Hashable, Sendable {
         case mcpApp(MCPAppEvent)
     }
 
+    enum Origin: Hashable, Sendable {
+        case local
+        case event(Int)
+    }
+
     var id: String
     var date: Date?
     var content: Content
@@ -99,8 +104,7 @@ struct BotChatEntry: Identifiable, Hashable, Sendable {
     /// Consecutive messages from one speaker form a run; a time mark ends it.
     var startsRun = true
     var endsRun = true
-    var eventSequence: Int?
-    var localSentAt: Date?
+    var origin: Origin?
     /// Where the person's message stands on its way to the server; nil once
     /// the thread has it.
     var delivery: SentMessageDelivery?
@@ -115,7 +119,7 @@ struct BotChatEntry: Identifiable, Hashable, Sendable {
         delivery: SentMessageDelivery?,
         reply: MessageReply? = nil
     ) -> BotChatEntry {
-        BotChatEntry(id: id, date: date, content: .user(text: text, attachments: attachments), reply: reply, localSentAt: date, delivery: delivery)
+        BotChatEntry(id: id, date: date, content: .user(text: text, attachments: attachments), reply: reply, origin: .local, delivery: delivery)
     }
 
     var isFromUser: Bool {
@@ -248,15 +252,16 @@ enum BotChatBuilder {
             case entry(BotChatEntry)
         }
         let takenOver = copies(of: sends, pending: pending, messages: messages, sentIdentities: sentIdentities, events: events)
-        var items: [(date: Date?, index: Int, item: Item)] = []
+        var items: [(date: Date?, item: Item)] = []
         var spokenCalls: Set<String> = []
         for message in messages where message.role == "user" {
-            items.append((ISODate.parse(message.createdAt), items.count, .message(message)))
+            items.append((ISODate.parse(message.createdAt), .message(message)))
         }
+        let hasUserMessages = !items.isEmpty
         var voiceIndexes: [String: Int] = [:]
         for event in SessionEventLogic.placingMCPApps(events, messages: messages) {
             guard let voice = event.voice else {
-                items.append((ISODate.parse(event.at), items.count, .event(event)))
+                items.append((ISODate.parse(event.at), .event(event)))
                 continue
             }
             if voice.isFromUser {
@@ -266,12 +271,12 @@ enum BotChatBuilder {
             let content: BotChatEntry.Content = voice.isFromUser
                 ? .user(text: voice.text, attachments: [])
                 : .bot(botID: event.sessionID, name: botName, text: voice.text)
-            let entry = BotChatEntry(id: voice.transcriptID, date: date, content: content, eventSequence: event.seq)
+            let entry = BotChatEntry(id: voice.transcriptID, date: date, content: content, origin: event.seq.map(BotChatEntry.Origin.event))
             if let existingIndex = voiceIndexes[voice.transcriptID] {
-                items[existingIndex] = (items[existingIndex].date ?? date, items[existingIndex].index, .entry(entry))
+                items[existingIndex] = (items[existingIndex].date ?? date, .entry(entry))
             } else {
                 voiceIndexes[voice.transcriptID] = items.count
-                items.append((date, items.count, .entry(entry)))
+                items.append((date, .entry(entry)))
             }
         }
         let sent = sentEntries(sends: sends, pending: pending)
@@ -284,16 +289,11 @@ enum BotChatBuilder {
             .map { (id: $0.id, at: $0.createdAt ?? $0.updatedAt ?? "", app: AppDeliverable(app: $0)) }
         for (id, at, app) in published + listed {
             let date = ISODate.parse(at)
-            items.append((date, items.count, .entry(BotChatEntry(id: "app:\(id)", date: date, content: .app(app)))))
+            items.append((date, .entry(BotChatEntry(id: "app:\(id)", date: date, content: .app(app)))))
         }
         // A room already has one event order. Only interleave independent timelines.
-        if !messages.isEmpty || !voiceIndexes.isEmpty || !published.isEmpty || !listed.isEmpty {
-            items.sort { lhs, rhs in
-                let left = lhs.date ?? .distantPast
-                let right = rhs.date ?? .distantPast
-                if left != right { return left < right }
-                return lhs.index < rhs.index
-            }
+        if hasUserMessages || !voiceIndexes.isEmpty || !published.isEmpty || !listed.isEmpty {
+            items.sort { ($0.date ?? .distantPast) < ($1.date ?? .distantPast) }
         }
 
         var entries: [BotChatEntry] = hello.map { [$0] } ?? []
@@ -301,7 +301,7 @@ enum BotChatBuilder {
         var answers: [String: ACPPermission] = [:]
         var turnActivity: BotActivityEvent?
 
-        for (date, _, item) in items {
+        for (date, item) in items {
             switch item {
             case let .message(message):
                 turnActivity = nil
@@ -322,11 +322,14 @@ enum BotChatBuilder {
                     ),
                     address: message.messageAddress,
                     reply: message.reply ?? sent?.reply,
-                    localSentAt: sent?.localSentAt
+                    origin: sent?.origin
                 ))
             case let .event(event):
                 let key = entryID(event)
-                let before = entries.count
+                let origin = event.seq.map(BotChatEntry.Origin.event)
+                func entry(_ content: BotChatEntry.Content, id: String? = nil) -> BotChatEntry {
+                    BotChatEntry(id: id ?? key, date: date, content: content, origin: origin)
+                }
                 if opensTurn(event) {
                     turnActivity = event.botActivity
                 }
@@ -337,7 +340,7 @@ enum BotChatBuilder {
                     let sent = takenOver[key].flatMap { sentByID[$0] }
                     entries.append(BotChatEntry(
                         id: sent?.id ?? key, date: date, content: content, address: event.messageAddress,
-                        localSentAt: sent?.localSentAt
+                        origin: sent?.origin ?? origin
                     ))
                 } else if let activity = event.botActivity {
                     let shown: BotChatActivity? = switch activity.kind {
@@ -347,13 +350,13 @@ enum BotChatBuilder {
                     case .routine, .task, .commitment, .sideChat, .fileChanged, .fileEdited, .other: nil
                     }
                     if let shown {
-                        entries.append(BotChatEntry(id: key, date: date, content: .activity(shown)))
+                        entries.append(entry(.activity(shown)))
                     }
                 } else if let app = event.presentedMCPApp {
-                    entries.append(BotChatEntry(id: key, date: date, content: .mcpApp(app)))
+                    entries.append(entry(.mcpApp(app)))
                 } else if event.type == "artifact" {
                     if let presentation = event.presentation, presentation.presented == true, presentation.surface != nil {
-                        entries.append(BotChatEntry(id: key, date: date, content: .presented(presentation)))
+                        entries.append(entry(.presented(presentation)))
                     }
                 } else if event.type == "permission_request",
                           let permission = event.permission,
@@ -363,21 +366,14 @@ enum BotChatBuilder {
                         entries[index].content = .question(event: event, answer: nil)
                     } else {
                         questionIndexes[permission.id] = entries.count
-                        entries.append(BotChatEntry(
-                            id: "question:\(permission.id)",
-                            date: date,
-                            content: .question(event: event, answer: nil)
-                        ))
+                        entries.append(entry(.question(event: event, answer: nil), id: "question:\(permission.id)"))
                     }
                 } else if event.type == "permission_response", let permission = event.permission {
                     answers[permission.id] = permission
                 } else if let created = event.loopCreated {
-                    entries.append(BotChatEntry(id: key, date: date, content: .activity(.createdRoutine(created.loopName))))
+                    entries.append(entry(.activity(.createdRoutine(created.loopName))))
                 } else if event.type == "agent_switch" {
-                    entries.append(BotChatEntry(id: key, date: date, content: .activity(.switchedAgent(event.content ?? ""))))
-                }
-                if entries.count > before {
-                    entries[before].eventSequence = event.seq
+                    entries.append(entry(.activity(.switchedAgent(event.content ?? ""))))
                 }
             case let .entry(entry):
                 entries.append(entry)

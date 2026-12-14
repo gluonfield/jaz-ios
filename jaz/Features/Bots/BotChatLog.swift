@@ -52,7 +52,7 @@ struct BotChatLogView: View {
         let logSignature = BotChatLogCache.Signature(
             botID: bot.id,
             botName: bot.name,
-            hasDetail: detail != nil,
+            cursor: detail.map { $0.resumeSeq ?? 0 },
             detailRevision: detailRevision,
             liveEventRevision: liveEventRevision,
             sends: sends,
@@ -62,7 +62,7 @@ struct BotChatLogView: View {
             savedDrafts: savedDrafts,
             hello: hello
         )
-        let log = logCache.value(for: logSignature, through: detail?.resumeSeq) {
+        let log = logCache.value(for: logSignature) {
             BotChatBuilder.build(
                 messages: detail?.messages ?? [],
                 events: mergedEvents(detail?.events ?? []),
@@ -114,7 +114,7 @@ struct BotChatLogView: View {
                         onOpenRoutines: onOpenRoutines,
                         onArtifactPrompt: onArtifactPrompt
                     )
-                        .modifier(Arrival(logCache.entrance(for: entry)))
+                        .modifier(Arrival(logCache.arrivals[entry.id] ?? .none))
                         .id(entry.id)
                         .background(BotChatHistoryMarker(anchor: historyAnchor))
                 }
@@ -222,7 +222,7 @@ private final class BotChatLogCache {
     struct Signature: Equatable {
         var botID: String
         var botName: String
-        var hasDetail: Bool
+        var cursor: Int?
         var detailRevision: Int
         var liveEventRevision: Int
         var sends: [LiveTurn]
@@ -237,34 +237,34 @@ private final class BotChatLogCache {
     private var log: BotChatLog?
 
     private var through: Int?
-    private var arrivals = Set<String>()
+    private(set) var arrivals: [String: Arrival.Kind] = [:]
 
-    func entrance(for entry: BotChatEntry) -> Arrival.Kind {
-        guard arrivals.contains(entry.id) else { return .none }
-        return entry.isFromUser ? .sent : .received
-    }
-
-    func value(for next: Signature, through cursor: Int?, build: () -> BotChatLog) -> BotChatLog {
+    func value(for next: Signature, build: () -> BotChatLog) -> BotChatLog {
         if let log, signature == next {
             return log
         }
         let built = build()
+        let sameChat = signature?.botID == next.botID
+        let existing = sameChat ? Set(log?.entries.map(\.id) ?? []) : []
+        let previous = sameChat ? through : nil
+        through = next.cursor.map { max(previous ?? 0, $0) }
         arrivals.removeAll(keepingCapacity: true)
-        if let log, signature?.botID == next.botID {
-            let existing = Set(log.entries.map(\.id))
-            for entry in built.entries where !existing.contains(entry.id) {
-                if entry.isFromUser {
-                    guard entry.localSentAt != nil else { continue }
-                } else {
-                    guard let through, let seq = entry.eventSequence, seq > through else { continue }
+        for entry in built.entries {
+            switch entry.origin {
+            case .local:
+                if sameChat && !existing.contains(entry.id) {
+                    arrivals[entry.id] = .sent
                 }
-                arrivals.insert(entry.id)
+            case let .event(seq):
+                if let cursor = through {
+                    through = max(cursor, seq)
+                }
+                if let previous, seq > previous, !entry.isFromUser, !existing.contains(entry.id) {
+                    arrivals[entry.id] = .received
+                }
+            case nil:
+                break
             }
-        } else {
-            through = nil
-        }
-        if next.hasDetail {
-            through = max(through ?? 0, cursor ?? 0, built.entries.compactMap(\.eventSequence).max() ?? 0)
         }
         signature = next
         log = built
