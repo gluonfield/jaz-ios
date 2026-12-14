@@ -48,47 +48,43 @@ struct NativeLatexText: UIViewRepresentable {
 }
 
 final class LatexLabel: MTMathUILabel {
-    private var boxes = IndexSet()
-
     func setExpression(_ source: String) {
-        boxes.removeAll()
         contentInsets = .zero
         latex = source
         guard error != nil, source.contains(#"\boxed"#) else { return }
 
-        // iosMath parses the argument of a color box, including nested groups,
-        // but has no unfilled box. Use its delimiter layout for the outline.
+        // Let iosMath parse the argument, including nested groups, as a colorless box.
         latex = source.replacing(#/\\boxed(?=\s*\{)/#, with: #"\colorbox{}"#)
         guard let list = mathList else { return }
-        var atoms: [MTMathAtom] = []
-        for atom in list.atoms {
-            guard let box = atom as? MTMathColorbox, box.colorString == "" else {
-                atoms.append(atom)
-                continue
-            }
-            let inner = MTInner()
-            inner.leftBoundary = MTMathAtomFactory.boundaryAtom(forDelimiter: ".")
-            inner.innerList = box.innerList
-            atoms.append(MTMathSpace(space: 6))
-            boxes.insert(atoms.count)
-            atoms.append(inner)
-            atoms.append(MTMathSpace(space: 6))
-        }
-        guard !boxes.isEmpty else { return }
+        let atoms = list.atoms.flatMap { BoxedResult.expand($0) }
+        guard atoms.contains(where: { $0 is BoxedResult }) else { return }
         mathList = MTMathList(atomsArray: atoms)
+        // iosMath excludes trailing math spaces from its measured width.
         let padding = fontSize / 3
-        contentInsets = UIEdgeInsets(top: padding, left: 0, bottom: padding, right: padding)
+        contentInsets = UIEdgeInsets(top: padding, left: 0, bottom: padding, right: atoms.last is MTMathSpace ? padding : 0)
     }
 
     override func draw(_ rect: CGRect) {
         super.draw(rect)
-        guard !boxes.isEmpty, let line = displayList else { return }
-        textColor.setStroke()
-        for case let group as MTInnerDisplay in line.subDisplays where boxes.contains(group.range.location) {
+        guard let line = displayList, let atoms = mathList?.atoms else { return }
+        for case let group as MTInnerDisplay in line.subDisplays {
+            let index = group.range.location
+            guard atoms.indices.contains(index), atoms[index] is BoxedResult else { continue }
             let bounds = group.displayBounds().offsetBy(dx: line.position.x, dy: line.position.y)
             let path = UIBezierPath(rect: bounds.insetBy(dx: -fontSize / 4, dy: -fontSize / 4))
+            textColor.setStroke()
             path.lineWidth = fontSize * 0.04
             path.stroke()
         }
+    }
+}
+
+private final class BoxedResult: MTInner {
+    static func expand(_ atom: MTMathAtom) -> [MTMathAtom] {
+        guard let box = atom as? MTMathColorbox, box.colorString == "" else { return [atom] }
+        let result = BoxedResult()
+        result.leftBoundary = MTMathAtomFactory.boundaryAtom(forDelimiter: ".")
+        result.innerList = box.innerList
+        return [MTMathSpace(space: 6), result, MTMathSpace(space: 6)]
     }
 }
