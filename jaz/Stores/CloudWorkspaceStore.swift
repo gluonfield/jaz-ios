@@ -47,7 +47,8 @@ final class CloudWorkspaceStore {
     private(set) var environments: [CloudEnvironment] = []
     private(set) var machines: [CloudMachine] = []
     private(set) var githubReposResult: CloudGitHubReposResult = .empty
-    private(set) var isLoadingExecutionContext = false
+    private var executionRequest: UUID?
+    var isLoadingExecutionContext: Bool { executionRequest != nil }
     private(set) var hasLoadedExecutionContext = false
 
     var githubRepos: [CloudGitHubRepo] { githubReposResult.repos }
@@ -66,7 +67,7 @@ final class CloudWorkspaceStore {
         environments = []
         machines = []
         githubReposResult = .empty
-        isLoadingExecutionContext = false
+        executionRequest = nil
         hasLoadedExecutionContext = false
     }
 
@@ -74,8 +75,8 @@ final class CloudWorkspaceStore {
         guard connection.isCloud, let repo = connection.cloudRepository else { return }
         guard force || !hasLoadedExecutionContext else { return }
         guard !isLoadingExecutionContext else { return }
-        isLoadingExecutionContext = true
-        defer { isLoadingExecutionContext = false }
+        let request = UUID()
+        executionRequest = request
 
         let shouldLoadEnvs = connection.supportsCloudEnvironments || connection.capabilities == nil
         let shouldLoadMachines = connection.supportsConnectedMachines
@@ -86,7 +87,9 @@ final class CloudWorkspaceStore {
         async let loadedGitHub: CloudGitHubReposResult? = shouldLoadGitHub ? (try? await repo.listGitHubRepos(query: nil, includePersonal: true)) : nil
 
         let (envs, loadedMachineList, ghResult) = await (loadedEnvs, loadedMachines, loadedGitHub)
-        guard connection.cloudRepository?.baseURL == repo.baseURL else { return }
+        guard executionRequest == request else { return }
+        executionRequest = nil
+        guard connection.cloudRepository === repo else { return }
 
         var anyRequested = false
         var anySucceeded = false

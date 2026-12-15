@@ -517,7 +517,8 @@ final class LiveVoiceNativeTests: XCTestCase {
             let body = try JSONSerialization.jsonObject(with: request.bodyData()) as? [String: Any]
             XCTAssertEqual(body?["text"] as? String, "Include these typed words.")
             context = (body?["contexts"] as? [[String: Any]])?.first
-            XCTAssertEqual(body?["client_request_id"] as? String, context?["request_id"] as? String)
+            XCTAssertNil(body?["client_request_id"])
+            XCTAssertFalse(try XCTUnwrap(context?["request_id"] as? String).isEmpty)
             admitted.fulfill()
             return (200, Data())
         }) { request in

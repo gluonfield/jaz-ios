@@ -8,7 +8,7 @@ from urllib.request import Request, urlopen
 PIN = "e1d5d12752b73d7a0f7b9995db4455552a92e78e"
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = (
-    "assistant-phases", "bot-chat", "bot-group", "metadata-rename", "mode-b",
+    "assistant-phases", "bot-chat", "bot-group", "metadata-rename",
     "multi-chunk-media", "reconnect", "streaming", "voice-tail",
 )
 SWIFT_NAMES = {
@@ -83,7 +83,8 @@ def render(schemas):
     for name in ("SessionEvent", "HistoryCursor", "HistoryValidators", "Capabilities", "Error",
                  "RepoAttachment", "InitialMessage", "CreateThread", "ThreadList", "ThreadPatch", "ThreadUserState",
                  "CancelReceipt", "DeleteReceipt", "TurnImage", "SubmitTurn",
-                 "SteerTurn", "Turn", "TurnSubmission", "QueuedPrompt", "QueuedTurn", "Queue", *SWARM_TYPES):
+                 "SteerTurn", "AgentInput", "InputResult", "Turn", "TurnSubmission",
+                 "QueuedPrompt", "QueuedTurn", "Queue", *SWARM_TYPES):
         schema = schemas[name]
         props = schema["properties"]
         keys = list(props)

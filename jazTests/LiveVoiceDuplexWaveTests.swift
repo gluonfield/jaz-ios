@@ -781,9 +781,9 @@ final class LiveVoiceDuplexWaveTests: XCTestCase {
             case "/v1/threads/bot_cloud_1/agent/input":
                 let body = try XCTUnwrap(JSONSerialization.jsonObject(with: request.bodyData()) as? [String: Any])
                 agentInputs.append(body)
-                lastRequestID = body["client_request_id"] as? String
                 if let contexts = body["contexts"] as? [[String: Any]] {
                     lastCallID = contexts.first?["id"] as? String
+                    lastRequestID = contexts.first?["request_id"] as? String
                 }
                 return (201, Data(#"{"action":"dispatched"}"#.utf8))
             default:
@@ -836,7 +836,6 @@ final class LiveVoiceDuplexWaveTests: XCTestCase {
         try await waitUntil { transcriptBatches.count == 1 }
         XCTAssertEqual(transcriptBatches[0].first?["text"] as? String, "Check staging pods")
 
-        // Provider delegation posts to /v1/threads/{id}/agent/input with client_request_id and receives bot result.
         try peer.emitEvent([
             "type": "delegation.created",
             "item": [
@@ -848,7 +847,8 @@ final class LiveVoiceDuplexWaveTests: XCTestCase {
         ])
         try await waitUntil { agentInputs.count == 1 }
         XCTAssertEqual(agentInputs[0]["text"] as? String, "Check staging pods")
-        XCTAssertEqual(agentInputs[0]["client_request_id"] as? String, "u1")
+        XCTAssertNil(agentInputs[0]["client_request_id"])
+        XCTAssertEqual(lastRequestID, "u1")
         try await waitUntil { peer.sentMessages.contains { $0.contains("Staging pods are all healthy.") } }
         XCTAssertTrue(diagnosticStages.contains("provider_ready"))
 

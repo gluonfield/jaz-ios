@@ -10,7 +10,6 @@ nonisolated struct CloudModelCatalogIndex: Sendable {
         body.worktree = nil
         body.modelProvider = nil
         let requested = request.modelProfileID ?? request.modelProvider
-        guard request.executionMode != "local_acp" else { return body }
         let profile = (requested ?? request.agent).flatMap { profiles[$0] }
         if let profile {
             body.modelProfileID = profile.profileID

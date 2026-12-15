@@ -210,7 +210,7 @@ struct CloudExecutionOptionsSheet: View {
                 )
             }
             .task {
-                await cloudWorkspace.refreshExecutionContext(force: !cloudWorkspace.hasLoadedExecutionContext)
+                await cloudWorkspace.refreshExecutionContext(force: true)
             }
         }
     }
@@ -244,9 +244,9 @@ struct CloudExecutionOptionsSheet: View {
             Text("Execution Target")
         } footer: {
             if cloudWorkspace.machines.isEmpty {
-                Text("Pair a computer with Jaz Desktop to run chats on your own machine.")
+                Text("Use Jaz Desktop to share folders with this Cloud workspace.")
             } else {
-                Text("Run in a managed Cloud sandbox or directly on one of your paired machines.")
+                Text("The Cloud agent can work in a sandbox or use folders on a paired machine.")
             }
         }
     }

@@ -97,8 +97,7 @@ struct LiveVoiceBackend {
     }
 
     func postAgentInput(sessionID: String, task: LiveVoiceTask, text: String, context: String) async throws {
-        let body = SteerTurn(
-            clientRequestID: task.id,
+        let body = AgentInput(
             contexts: [.object([
                 "type": .string("voice"),
                 "id": .string(task.callID),

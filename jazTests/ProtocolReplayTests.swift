@@ -5,7 +5,7 @@ import XCTest
 final class ProtocolReplayTests: XCTestCase {
     func testPinnedProtocolReplay() throws {
         for name in [
-            "assistant-phases", "bot-chat", "bot-group", "metadata-rename", "mode-b", "multi-chunk-media", "reconnect", "streaming", "voice-tail",
+            "assistant-phases", "bot-chat", "bot-group", "metadata-rename", "multi-chunk-media", "reconnect", "streaming", "voice-tail",
         ] {
             try XCTContext.runActivity(named: name) { _ in
                 let trace = try loadTrace(name)

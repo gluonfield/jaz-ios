@@ -248,7 +248,6 @@ nonisolated struct CreateThread: Codable, Hashable, Sendable {
     var cloudCredentialProfileID: String? = nil
     var configOptions: [String: String]? = nil
     var deviceCwd: String? = nil
-    var executionMode: String? = nil
     var idempotencyKey: String? = nil
     var initialMessage: InitialMessage? = nil
     var machineID: String? = nil
@@ -276,7 +275,6 @@ nonisolated struct CreateThread: Codable, Hashable, Sendable {
         case cloudCredentialProfileID = "cloud_credential_profile_id"
         case configOptions = "config_options"
         case deviceCwd = "device_cwd"
-        case executionMode = "execution_mode"
         case idempotencyKey = "idempotency_key"
         case initialMessage = "initial_message"
         case machineID = "machine_id"
@@ -362,7 +360,6 @@ nonisolated struct SubmitTurn: Codable, Hashable, Sendable {
     var contexts: [JSONValue]? = nil
     var deviceCwd: String? = nil
     var deviceGrantID: String? = nil
-    var executionMode: String? = nil
     var executorTarget: String? = nil
     var goalRequested: Bool? = nil
     var images: [TurnImage]? = nil
@@ -379,7 +376,6 @@ nonisolated struct SubmitTurn: Codable, Hashable, Sendable {
         case contexts
         case deviceCwd = "device_cwd"
         case deviceGrantID = "device_grant_id"
-        case executionMode = "execution_mode"
         case executorTarget = "executor_target"
         case goalRequested = "goal_requested"
         case images
@@ -397,7 +393,6 @@ nonisolated struct SteerTurn: Codable, Hashable, Sendable {
     var contexts: [JSONValue]? = nil
     var deviceCwd: String? = nil
     var deviceGrantID: String? = nil
-    var executionMode: String? = nil
     var executorTarget: String? = nil
     var machineID: String? = nil
     var mode: String? = nil
@@ -411,7 +406,6 @@ nonisolated struct SteerTurn: Codable, Hashable, Sendable {
         case contexts
         case deviceCwd = "device_cwd"
         case deviceGrantID = "device_grant_id"
-        case executionMode = "execution_mode"
         case executorTarget = "executor_target"
         case machineID = "machine_id"
         case mode
@@ -419,6 +413,58 @@ nonisolated struct SteerTurn: Codable, Hashable, Sendable {
         case planRequested = "plan_requested"
         case requireSandbox = "require_sandbox"
         case text
+    }
+}
+
+nonisolated struct AgentInput: Codable, Hashable, Sendable {
+    var clientRequestID: String? = nil
+    var contexts: [JSONValue]? = nil
+    var deviceCwd: String? = nil
+    var deviceGrantID: String? = nil
+    var executorTarget: String? = nil
+    var machineID: String? = nil
+    var message: String? = nil
+    var mode: String? = nil
+    var modelProfileID: String? = nil
+    var planRequested: Bool? = nil
+    var requireSandbox: Bool? = nil
+    var text: String? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case clientRequestID = "client_request_id"
+        case contexts
+        case deviceCwd = "device_cwd"
+        case deviceGrantID = "device_grant_id"
+        case executorTarget = "executor_target"
+        case machineID = "machine_id"
+        case message
+        case mode
+        case modelProfileID = "model_profile_id"
+        case planRequested = "plan_requested"
+        case requireSandbox = "require_sandbox"
+        case text
+    }
+}
+
+nonisolated struct InputResult: Codable, Hashable, Sendable {
+    var action: String
+    var canceledTurn: Turn? = nil
+    var clientRequestID: String? = nil
+    var mode: String
+    var queued: Bool
+    var replayed: Bool
+    var signaled: Bool
+    var turn: Turn
+
+    enum CodingKeys: String, CodingKey {
+        case action
+        case canceledTurn = "canceled_turn"
+        case clientRequestID = "client_request_id"
+        case mode
+        case queued
+        case replayed
+        case signaled
+        case turn
     }
 }
 

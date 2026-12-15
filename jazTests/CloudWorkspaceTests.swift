@@ -669,6 +669,41 @@ final class CloudWorkspaceTests: XCTestCase {
         XCTAssertEqual(runs.map(\.id), ["run_1"])
     }
 
+    func testChangingAccountsOnTheSameServerDropsCachedAndInFlightMachineGrants() async throws {
+        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let services = AppServices(defaults: defaults, session: session, cacheFileURL: directory.appending(path: "cache.sqlite"))
+        let workspace = services.cloudWorkspace
+        let endpoint = freshTarget()
+        func activate(_ user: String) {
+            services.connection.activate(
+                target: endpoint, token: "", refreshToken: nil, mode: .cloud, label: nil,
+                profile: CloudProfile(userID: user, orgID: "org"),
+                capabilities: ThreadCapabilities(connectedMachines: true), resourceTicket: nil
+            )
+        }
+        activate("first")
+        var reads = 0
+        CloudWorkspaceURLProtocol.handler = { request in
+            XCTAssertEqual(request.url?.path, "/v1/machines")
+            reads += 1
+            if reads == 2 {
+                activate("second")
+                XCTAssertTrue(workspace.machines.isEmpty)
+            }
+            let owner = reads <= 2 ? "first" : "second"
+            return (200, "application/json", #"{"machines":[{"device_id":"mac","folder_grants":[{"id":"\#(owner)"}]}]}"#)
+        }
+
+        await workspace.refreshExecutionContext()
+        XCTAssertEqual(workspace.machines.first?.folderGrants.first?.id, "first")
+        await workspace.refreshExecutionContext(force: true)
+        XCTAssertTrue(workspace.machines.isEmpty)
+        await workspace.refreshExecutionContext()
+        XCTAssertEqual(workspace.machines.first?.folderGrants.first?.id, "second")
+    }
+
     func testCloudWorkspaceStoreFiltersBySpaceAndPersonal() throws {
         let store = CloudWorkspaceStore(connection: ConnectionStore(settings: settings, session: session))
         let personal = try JSONDecoder().decode(JazSession.self, from: Data(#"{"id":"t1","title":"Mine","status":"idle","updated_at":"2026-11-23T10:00:00Z"}"#.utf8))

@@ -175,6 +175,7 @@ struct AppShellView: View {
                 .id(id)
         case let .newChat(projectPath):
             NewChatView(initialProjectPath: projectPath, sharedPhotos: services.sharedPhotos)
+                .id(connection.cacheScopeKey)
         case let .session(id) where !isBotChat(id):
             ChatView(sessionID: id)
         case .appLibrary:

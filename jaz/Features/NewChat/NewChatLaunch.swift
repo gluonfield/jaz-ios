@@ -91,9 +91,10 @@ final class NewChatLaunch {
                 if let prepared = createSession {
                     create = prepared
                 } else {
+                    let scope = store.connection.cacheScopeKey
                     let canonical = await store.supportsOpeningTurn()
+                    guard active, !Task.isCancelled, store.connection.cacheScopeKey == scope else { return nil }
                     repository = store.connection.repository
-                    guard active, !Task.isCancelled else { return nil }
                     create = try store.prepareSessionCreation(
                         agent: submission.agent,
                         project: submission.project,
