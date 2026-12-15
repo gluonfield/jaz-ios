@@ -378,7 +378,8 @@ final class AppDeliverableTests: XCTestCase {
         case ("GET", "/v1/apps"):
             let thread = item("source_thread_id")
             return (200, try json(["apps": saved.filter { thread.isEmpty || $0["source_thread_id"] as? String == thread }]))
-        case ("POST", "/v1/apps"), ("PUT", _) where parts.starts(with: ["v1", "apps"]):
+        case ("POST", "/v1/apps"),
+             ("PUT", _) where parts.starts(with: ["v1", "apps"]):
             let body = try XCTUnwrap(JSONSerialization.jsonObject(with: request.bodyData()) as? [String: Any])
             writes.append((method, url.path, body))
             let draft = body["draft_id"] != nil

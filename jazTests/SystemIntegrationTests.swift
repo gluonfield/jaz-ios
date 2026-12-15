@@ -525,7 +525,7 @@ final class SystemIntegrationTests: XCTestCase {
 
     func testConversationShortcutAndLiveActivityOpenBotsAndChatsInVoice() async throws {
         for kind in ["bot", "chat"] {
-            var intent = TalkToConversationIntent()
+            let intent = TalkToConversationIntent()
             intent.target = ConversationEntity(conversationID: "selected", title: "Selected", kind: kind, installationID: system.currentInstallationID)
             _ = try await intent.perform()
             await system.openPendingAction()
@@ -555,7 +555,7 @@ final class SystemIntegrationTests: XCTestCase {
         SystemActionStore.conversations = [ConversationEntity(conversationID: "same-id", title: "Another server", kind: "bot", installationID: system.currentInstallationID)]
         let resolved = try await ConversationQuery().entities(for: [original.id])
         XCTAssertTrue(resolved.isEmpty, "A saved Shortcut must not resolve the same conversation ID from another server")
-        var intent = TalkToConversationIntent()
+        let intent = TalkToConversationIntent()
         intent.target = original
         _ = try await intent.perform()
         await system.openPendingAction()

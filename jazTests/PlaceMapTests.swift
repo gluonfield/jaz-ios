@@ -214,7 +214,7 @@ final class PlaceMapTests: XCTestCase {
         let ready = await layoutSettles(try XCTUnwrap(window)) { (self.mapView?.annotations.count ?? 0) == map.places.count }
         XCTAssertTrue(ready, "Every place has a pin")
         let mapView = try XCTUnwrap(self.mapView)
-        let strip = try XCTUnwrap(window?.descendants(of: UIScrollView.self).first { !($0 is MKMapView) && $0.contentSize.width > $0.bounds.width + 1 })
+        let strip = try XCTUnwrap(window?.descendants(of: UIScrollView.self).first { $0.contentSize.width > $0.bounds.width + 1 })
         XCTAssertEqual(strip.contentOffset.x, 0, accuracy: 1)
         try await Task.sleep(for: .seconds(2))
         attachPicture(of: window, named: "Map · three places")

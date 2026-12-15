@@ -352,7 +352,7 @@ private final class FlightLog {
         withObservationTracking {
             _ = hero.isFlying
         } onChange: { [weak self] in
-            Task { @MainActor in
+            Task { @MainActor [weak self] in
                 self?.seen.append(hero.isFlying)
                 self?.watch(hero)
             }
