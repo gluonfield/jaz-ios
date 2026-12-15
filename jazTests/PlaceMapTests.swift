@@ -25,7 +25,7 @@ final class PlaceMapTests: XCTestCase {
          "places":[{"name":"Unresolved","latitude":null,"longitude":null},
           {"name":"Caravan King's Cross","latitude":51.5357,"longitude":-0.125,
           "address":"1 Granary Square, London N1C 4AA","marker":"☕️","note":"Roastery with a terrace",
-          "rating":4.4,"reviews":3100,"price":"££"},
+          "rating":4.4,"reviews":3100,"price":"££","url":" https://caravanandco.com/kings-cross "},
           {"name":"Placeholder","latitude":0,"longitude":0,"address":"5 Stable Street, London"},
           {"name":"Dishoom","latitude":51.5362,"longitude":-0.1258}]}}}
         """#.utf8))
@@ -44,7 +44,8 @@ final class PlaceMapTests: XCTestCase {
             note: "Roastery with a terrace",
             rating: 4.4,
             reviews: 3100,
-            price: "££"
+            price: "££",
+            url: URL(string: "https://caravanandco.com/kings-cross")
         ))
         XCTAssertEqual(map.places[1], Place(name: "Dishoom", latitude: 51.5362, longitude: -0.1258))
     }
@@ -178,6 +179,19 @@ final class PlaceMapTests: XCTestCase {
 
     // MARK: Markdown
 
+    func testAPlaceLinksOnlyToAPageOnTheWeb() throws {
+        let map = try XCTUnwrap(fencedMap("jaz-map", code: #"""
+        {"title":"Links","places":[
+          {"name":"Website","latitude":1,"longitude":1,"url":" https://caravanandco.com/kings-cross "},
+          {"name":"Menu","latitude":1,"longitude":1,"url":"http://example.com/menu"},
+          {"name":"Script","latitude":1,"longitude":1,"url":"javascript:alert(1)"},
+          {"name":"File transfer","latitude":1,"longitude":1,"url":"ftp://example.com/menu"},
+          {"name":"No scheme","latitude":1,"longitude":1,"url":"caravan.co.uk"},
+          {"name":"Number","latitude":1,"longitude":1,"url":7}]}
+        """#))
+        XCTAssertEqual(map.places.map(\.url?.absoluteString), ["https://caravanandco.com/kings-cross", "http://example.com/menu", nil, nil, nil, nil])
+    }
+
     func testAJazMapFenceReadsOnlyAWholeMap() {
         let body = #"{"title":"Coffee","places":[{"name":"Caravan","latitude":51.5357,"longitude":-0.125}]}"#
         XCTAssertEqual(fencedMap("jaz-map", code: body)?.places.map(\.name), ["Caravan"])
@@ -231,6 +245,35 @@ final class PlaceMapTests: XCTestCase {
         window?.overrideUserInterfaceStyle = .dark
         try await Task.sleep(for: .seconds(3))
         attachPicture(of: window, named: "Map · pin 3 selected · dark")
+    }
+
+    /// Each card opens its place in a maps app from one menu, and a place
+    /// with a link has a Website button beside it that opens that link.
+    func testEachCardOffersMapsAndItsWebsiteWhereItHasOne() async throws {
+        var opened: [URL] = []
+        let map = PlaceMap(title: "Around King's Cross", places: Self.kingsCross)
+        try show(
+            PlaceMapView(map: map)
+                .padding(16)
+                .environment(\.openURL, OpenURLAction { url in
+                    opened.append(url)
+                    return .handled
+                }),
+            size: CGSize(width: 390, height: 520)
+        )
+        let window = try XCTUnwrap(self.window)
+        let pressed = await window.activate("Caravan King's Cross website")
+        XCTAssertTrue(pressed, "Caravan has a Website button")
+        XCTAssertEqual(opened, [try XCTUnwrap(Self.kingsCross[0].url)])
+        for place in Self.kingsCross {
+            XCTAssertTrue(window.containsAccessibilityElement("Open \(place.name) in Maps"), "\(place.name) has a Maps menu")
+            XCTAssertEqual(window.containsAccessibilityElement("\(place.name) website"), place.url != nil, "\(place.name) shows Website only with a link")
+        }
+        try await Task.sleep(for: .seconds(2))
+        attachPicture(of: window, named: "Map cards · Maps and Website · light")
+        window.overrideUserInterfaceStyle = .dark
+        try await Task.sleep(for: .seconds(3))
+        attachPicture(of: window, named: "Map cards · Maps and Website · dark")
     }
 
     // MARK: Transcript
@@ -287,7 +330,7 @@ final class PlaceMapTests: XCTestCase {
             window = shown.window
             shown.window.overrideUserInterfaceStyle = style
             let drawn = await layoutSettles(shown.window, within: .seconds(8)) {
-                (self.mapView?.bounds.height ?? 0) > 200 && ((try? recognizedText(in: shown.window)) ?? "").contains("Open in Maps")
+                (self.mapView?.bounds.height ?? 0) > 200 && ((try? recognizedText(in: shown.window)) ?? "").contains("Maps")
             }
             XCTAssertTrue(drawn, "The map and its card draw in the thread")
             try await Task.sleep(for: .seconds(3))
@@ -327,7 +370,7 @@ final class PlaceMapTests: XCTestCase {
     // MARK: Support
 
     private static let kingsCross = [
-        Place(name: "Caravan King's Cross", latitude: 51.5357, longitude: -0.1253, address: "1 Granary Square, London N1C 4AA", marker: "☕️", note: "Roastery in the old granary, with a terrace on the square.", rating: 4.4, reviews: 3100, price: "££"),
+        Place(name: "Caravan King's Cross", latitude: 51.5357, longitude: -0.1253, address: "1 Granary Square, London N1C 4AA", marker: "☕️", note: "Roastery in the old granary, with a terrace on the square.", rating: 4.4, reviews: 3100, price: "££", url: URL(string: "https://caravanandco.com/kings-cross")),
         Place(name: "Dishoom King's Cross", latitude: 51.5362, longitude: -0.1259, address: "5 Stable Street, London N1C 4AB", marker: "g", rating: 4.7, reviews: 18_400, price: "££"),
         Place(name: "Coal Drops Yard", latitude: 51.5355, longitude: -0.1262, address: "Stable Street, London N1C 4DQ", note: "Victorian coal stores, now shops under a kissing roof."),
     ]

@@ -210,8 +210,16 @@ private struct PlaceCard: View {
 
             Spacer(minLength: 0)
 
-            openInMaps
-                .padding(.top, 4)
+            HStack(spacing: 6) {
+                openInMaps
+                if let url = place.url {
+                    Link(destination: url) {
+                        actionLabel("Website", symbol: "arrow.up.right")
+                    }
+                    .accessibilityLabel("\(place.name) website")
+                }
+            }
+            .padding(.top, 4)
         }
         .padding(.horizontal, 12)
         .padding(.top, 12)
@@ -312,22 +320,26 @@ private struct PlaceCard: View {
                 }
             }
         } label: {
-            HStack(spacing: 5) {
-                Text("Open in Maps")
-                    .font(JazFont.ui(12.5, weight: .medium))
-                Image(systemName: "arrow.up.right")
-                    .font(.jazSystem(10, weight: .semibold))
-                    .foregroundStyle(JazTheme.ink3)
-            }
-            .foregroundStyle(JazTheme.ink)
-            .padding(.horizontal, 11)
-            .frame(height: 30)
-            .background(Capsule().fill(JazTheme.surface2))
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
+            actionLabel("Maps", symbol: "chevron.down")
         }
         .menuOrder(.fixed)
         .accessibilityLabel("Open \(place.name) in Maps")
+    }
+
+    private func actionLabel(_ title: String, symbol: String) -> some View {
+        HStack(spacing: 5) {
+            Text(title)
+                .font(JazFont.ui(12.5, weight: .medium))
+            Image(systemName: symbol)
+                .font(.jazSystem(10, weight: .semibold))
+                .foregroundStyle(JazTheme.ink3)
+        }
+        .foregroundStyle(JazTheme.ink)
+        .padding(.horizontal, 11)
+        .frame(height: 30)
+        .background(Capsule().fill(JazTheme.surface2))
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
     }
 }
 

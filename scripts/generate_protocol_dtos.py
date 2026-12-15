@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 from urllib.request import Request, urlopen
 
-PIN = "4369cb16f03c8ac4ee8337bf02ae9bd69f44ab70"
+PIN = "c6fbb813309eeb9c39ad219fe07fedefe1fbe14a"
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = (
     "assistant-phases", "bot-chat", "bot-group", "metadata-rename",

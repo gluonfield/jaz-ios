@@ -24,6 +24,7 @@ nonisolated struct Place: Codable, Hashable, Sendable {
     var rating: Double?
     var reviews: Int?
     var price: String?
+    var url: URL?
 
     var googleMapsURL: URL? {
         URL(string: "https://www.google.com/maps/search/?api=1&query=\(Self.coordinate(latitude))%2C\(Self.coordinate(longitude))")
@@ -55,7 +56,8 @@ nonisolated extension PlaceMap {
 
 nonisolated extension Place {
     /// A place needs a name and coordinates on the globe. A rating outside
-    /// (0, 5] is left off, as is a marker that is not one digit, letter or emoji.
+    /// (0, 5] is left off, as is a marker that is not one digit, letter or emoji
+    /// and a url that is not an http or https page.
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let address = container.text(.address)
@@ -77,7 +79,10 @@ nonisolated extension Place {
             note: container.text(.note),
             rating: container.finite(.rating).flatMap { $0 > 0 && $0 <= 5 ? $0 : nil },
             reviews: container.finite(.reviews).flatMap { $0 > 0 && $0 < Double(Int.max) ? Int($0.rounded()) : nil },
-            price: container.text(.price)
+            price: container.text(.price),
+            url: container.text(.url).flatMap(URL.init(string:)).flatMap { url in
+                url.host() != nil && ["http", "https"].contains(url.scheme?.lowercased() ?? "") ? url : nil
+            }
         )
     }
 }
