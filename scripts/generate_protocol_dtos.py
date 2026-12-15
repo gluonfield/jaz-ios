@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 from urllib.request import Request, urlopen
 
-PIN = "88908687cf46dd4bee9bbb30409f8df3936a8c00"
+PIN = "e1d5d12752b73d7a0f7b9995db4455552a92e78e"
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = (
     "assistant-phases", "bot-chat", "bot-group", "metadata-rename", "mode-b",
@@ -66,7 +66,7 @@ def render(schemas):
             lines.append(f"    case {member}{suffix}")
         if mapping := schemas[name].get("x-jaz-state-map"):
             lines.extend(["", "    static func normalize(_ raw: String) -> String {",
-                          "        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {"])
+                          "        switch raw.lowercased() {"])
             for value in schemas[name]["enum"]:
                 keys = [json.dumps(k) for k, v in mapping.items() if v == value]
                 if keys:
