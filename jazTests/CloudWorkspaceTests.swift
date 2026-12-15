@@ -704,6 +704,38 @@ final class CloudWorkspaceTests: XCTestCase {
         XCTAssertEqual(workspace.machines.first?.folderGrants.first?.id, "second")
     }
 
+    func testFailedMachineRefreshClearsGrantsAndRetriesAfterOtherCatalogsSucceed() async {
+        let connection = ConnectionStore(settings: settings, session: session)
+        let workspace = CloudWorkspaceStore(connection: connection)
+        let target = freshTarget()
+        connection.activate(
+            target: target, token: "", refreshToken: nil, mode: .cloud, label: nil,
+            profile: CloudProfile(userID: "owner", orgID: "org"),
+            capabilities: ThreadCapabilities(environments: true, connectedMachines: true), resourceTicket: nil
+        )
+        var unavailable = false
+        CloudWorkspaceURLProtocol.handler = { request in
+            if request.url?.path == "/v1/environments" {
+                return (200, "application/json", #"{"environments":[]}"#)
+            }
+            XCTAssertEqual(request.url?.path, "/v1/machines")
+            if unavailable { return (403, "application/json", #"{"error":"Forbidden"}"#) }
+            return (200, "application/json", #"{"machines":[{"device_id":"mac","folder_grants":[{"id":"repo"}]}]}"#)
+        }
+        await workspace.refreshExecutionContext()
+        XCTAssertEqual(workspace.machines.first?.folderGrants.first?.id, "repo")
+        unavailable = true
+        await workspace.refreshExecutionContext(force: true)
+        XCTAssertTrue(workspace.machines.isEmpty)
+        unavailable = false
+        await workspace.refreshExecutionContext()
+        XCTAssertEqual(workspace.machines.first?.folderGrants.first?.id, "repo")
+        connection.applyCapabilities(ThreadCapabilities(environments: true, connectedMachines: false), for: target, mode: .cloud)
+        XCTAssertTrue(workspace.machines.isEmpty)
+        await workspace.refreshExecutionContext()
+        XCTAssertTrue(workspace.machines.isEmpty)
+    }
+
     func testCloudWorkspaceStoreFiltersBySpaceAndPersonal() throws {
         let store = CloudWorkspaceStore(connection: ConnectionStore(settings: settings, session: session))
         let personal = try JSONDecoder().decode(JazSession.self, from: Data(#"{"id":"t1","title":"Mine","status":"idle","updated_at":"2026-11-23T10:00:00Z"}"#.utf8))

@@ -122,9 +122,7 @@ struct GitHubRepoPickerSheet: View {
                 }
             }
             .task {
-                if !cloudWorkspace.hasLoadedExecutionContext {
-                    await cloudWorkspace.refreshExecutionContext()
-                }
+                await cloudWorkspace.refreshExecutionContext()
             }
             .refreshable {
                 await cloudWorkspace.refreshExecutionContext(force: true)

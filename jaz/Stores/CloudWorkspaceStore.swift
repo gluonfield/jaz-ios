@@ -45,14 +45,14 @@ final class CloudWorkspaceStore {
     var selectedSpaceFilter: CloudSpaceFilter = .all
 
     private(set) var environments: [CloudEnvironment] = []
-    private(set) var machines: [CloudMachine] = []
+    private var machineCatalog: [CloudMachine] = []
     private(set) var githubReposResult: CloudGitHubReposResult = .empty
     private var executionRequest: UUID?
     var isLoadingExecutionContext: Bool { executionRequest != nil }
-    private(set) var hasLoadedExecutionContext = false
+    private var loadedCapabilities: ThreadCapabilities?
 
     var githubRepos: [CloudGitHubRepo] { githubReposResult.repos }
-    var onlineMachines: [CloudMachine] { machines.filter(\.online) }
+    var machines: [CloudMachine] { connection.supportsConnectedMachines ? machineCatalog : [] }
 
     init(connection: ConnectionStore, projectStore: ProjectStore? = nil) {
         self.connection = connection
@@ -65,20 +65,21 @@ final class CloudWorkspaceStore {
         standaloneError = nil
         selectedSpaceFilter = .all
         environments = []
-        machines = []
+        machineCatalog = []
         githubReposResult = .empty
         executionRequest = nil
-        hasLoadedExecutionContext = false
+        loadedCapabilities = nil
     }
 
     func refreshExecutionContext(force: Bool = false) async {
         guard connection.isCloud, let repo = connection.cloudRepository else { return }
-        guard force || !hasLoadedExecutionContext else { return }
+        let capabilities = connection.capabilities
+        if !force, let loadedCapabilities, loadedCapabilities == capabilities { return }
         guard !isLoadingExecutionContext else { return }
         let request = UUID()
         executionRequest = request
 
-        let shouldLoadEnvs = connection.supportsCloudEnvironments || connection.capabilities == nil
+        let shouldLoadEnvs = connection.supportsCloudEnvironments || capabilities == nil
         let shouldLoadMachines = connection.supportsConnectedMachines
         let shouldLoadGitHub = connection.supportsGitHubRepos
 
@@ -89,36 +90,18 @@ final class CloudWorkspaceStore {
         let (envs, loadedMachineList, ghResult) = await (loadedEnvs, loadedMachines, loadedGitHub)
         guard executionRequest == request else { return }
         executionRequest = nil
-        guard connection.cloudRepository === repo else { return }
+        guard connection.cloudRepository === repo, connection.capabilities == capabilities else { return }
 
-        var anyRequested = false
-        var anySucceeded = false
-        if let envs {
-            environments = envs
-            anySucceeded = true
+        environments = envs ?? (shouldLoadEnvs ? environments : [])
+        githubReposResult = ghResult ?? (shouldLoadGitHub ? githubReposResult : .empty)
+        machineCatalog = (loadedMachineList ?? []).sorted { lhs, rhs in
+            if lhs.online != rhs.online { return lhs.online }
+            return lhs.label.localizedStandardCompare(rhs.label) == .orderedAscending
         }
-        if shouldLoadEnvs { anyRequested = true }
-
-        if let loadedMachineList {
-            machines = loadedMachineList.sorted { lhs, rhs in
-                if lhs.online != rhs.online {
-                    return lhs.online && !rhs.online
-                }
-                return lhs.label.localizedStandardCompare(rhs.label) == .orderedAscending
-            }
-            anySucceeded = true
-        }
-        if shouldLoadMachines { anyRequested = true }
-
-        if let ghResult {
-            githubReposResult = ghResult
-            anySucceeded = true
-        }
-        if shouldLoadGitHub { anyRequested = true }
-
-        if !anyRequested || anySucceeded {
-            hasLoadedExecutionContext = true
-        }
+        let complete = (!shouldLoadEnvs || envs != nil)
+            && (!shouldLoadMachines || loadedMachineList != nil)
+            && (!shouldLoadGitHub || ghResult != nil)
+        loadedCapabilities = complete ? capabilities : nil
     }
 
     func compatibleEnvironments(for visibility: ProjectVisibility, projectID: String?) -> [CloudEnvironment] {
