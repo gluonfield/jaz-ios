@@ -28,7 +28,7 @@ private struct VoiceModeCover: ViewModifier {
     private func reload() {
         Task {
             await sessionStore.loadThread(id: sessionID)
-            streams.subscribeEvents(for: sessionID, afterSeq: sessionStore.details[sessionID]?.resumeSeq)
+            streams.subscribeEvents(for: sessionID, afterSeq: sessionStore.details[sessionID]?.replayCursor)
         }
     }
 }

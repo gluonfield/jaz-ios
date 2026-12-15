@@ -721,7 +721,7 @@ final class BotStoreTests: XCTestCase {
         XCTAssertEqual(server.requests.map(\.line), [
             "POST /v1/sessions/group-1/attachments",
             "POST /v1/bots/group-1/messages",
-            "GET /v1/sessions/group-1/messages",
+            "GET /v1/threads/group-1/messages",
         ])
         XCTAssertEqual(try server.requests[1].json() as NSDictionary, [
             "text": "[@Planner](bot:bot-a) look",
@@ -767,7 +767,7 @@ final class BotStoreTests: XCTestCase {
         let posting = Task {
             await store.postToGroup("group-1", text: "Ship it", attachments: [])
         }
-        try await waitUntil { self.server.requests.map(\.line).contains("GET /v1/sessions/group-1/messages") }
+        try await waitUntil { self.server.requests.map(\.line).contains("GET /v1/threads/group-1/messages") }
         try await Task.sleep(for: .milliseconds(50))
 
         let waiting = try XCTUnwrap(store.pendingPosts["group-1"]?.first)
@@ -886,7 +886,7 @@ private final class BotTestServer {
                 return (postStatus, Data(#"{"error":"post refused"}"#.utf8))
             }
             return (202, Data())
-        case ("GET", "/v1/sessions/group-1/messages"):
+        case ("GET", "/v1/threads/group-1/messages"):
             if messagesStatus != 200 {
                 return (messagesStatus, Data(#"{"error":"unavailable"}"#.utf8))
             }

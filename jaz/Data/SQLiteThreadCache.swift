@@ -80,7 +80,7 @@ nonisolated enum ThreadCacheEncoder {
         }
         if didTrimMessages || didTrimEvents {
             sliced.hasEarlier = true
-            updateTrimmedCursor(&sliced, fallback: detail)
+            invalidateTrimmedCursor(&sliced)
         }
         return sliced
     }
@@ -105,7 +105,7 @@ nonisolated enum ThreadCacheEncoder {
                 candidate.messages = Array(candidate.messages.suffix(max(16, candidate.messages.count / 2)))
                 candidate.hasEarlier = true
             }
-            updateTrimmedCursor(&candidate, fallback: detail)
+            invalidateTrimmedCursor(&candidate)
             if let raw = try? encoder.encode(candidate), fitsBudget(raw, limits: limits) {
                 return (candidate, raw)
             }
@@ -120,19 +120,13 @@ nonisolated enum ThreadCacheEncoder {
         limits.maxBytesPerThread <= 0 || data.count <= limits.maxBytesPerThread
     }
 
-    private static func updateTrimmedCursor(_ sliced: inout ThreadDetail, fallback: ThreadDetail) {
-        let earliestMessageSeq = sliced.messages.first?.seq ?? fallback.historyCursor?.beforeMessageSeq ?? 0
-        let earliestEventSeq = sliced.events.compactMap(\.seq).min() ?? fallback.historyCursor?.beforeEventSeq ?? 0
-        let earliestSeq = [earliestMessageSeq, earliestEventSeq].filter { $0 > 0 }.min()
-        if let revision = sliced.historyRevision {
-            sliced.historyCursor = TranscriptHistoryCursor(
-                beforeMessageSeq: earliestMessageSeq,
-                beforeEventSeq: earliestEventSeq,
-                historyRevision: revision,
-                beforeSeq: earliestSeq
-            )
-        }
-        sliced.latestPageEventBoundary = max(fallback.latestPageEventBoundary, earliestEventSeq)
+    // Local message IDs and projected event IDs are not shared journal offsets.
+    // Keep this slice for display and fetch a fresh server cursor when opened.
+    private static func invalidateTrimmedCursor(_ detail: inout ThreadDetail) {
+        detail.historyCursor = nil
+        detail.replayCursor = nil
+        detail.etag = nil
+        detail.historyValidators = nil
     }
 
     private static func compactEvent(_ event: SessionEvent) -> SessionEvent {

@@ -343,7 +343,7 @@ private final class QueueTestServer {
     func respond(to request: URLRequest) async throws -> (Int, Data) {
         switch request.url!.path {
         case "/.well-known/jaz-server":
-            return (200, Data(#"{"ok":true,"mode":"local","auth":"bearer"}"#.utf8))
+            return (200, Data(#"{"ok":true,"mode":"local","auth":"bearer","capabilities":{"queue_mutations":true,"pagination":true}}"#.utf8))
         case "/health":
             return (200, Data(#"{"ok":true,"auth_required":true}"#.utf8))
         case "/v1/auth/check":
@@ -383,14 +383,14 @@ private final class QueueTestServer {
                 await gate.wait()
             }
             return (status, response)
-        case "/v1/sessions/thread":
+        case "/v1/threads/thread":
             recoveryReads += 1
             liveEvent?()
             if recoveryOffline {
                 throw URLError(.notConnectedToInternet)
             }
             return (200, try JSONEncoder().encode(session))
-        case "/v1/sessions/thread/messages":
+        case "/v1/threads/thread/messages":
             liveEvent?()
             let payload = try JSONEncoder().encode(SessionMessagesPayload(session: session))
             if let gate = threadLoadGate {

@@ -104,6 +104,7 @@ struct JazSession: Codable, Identifiable, Hashable, Sendable {
     /// Cloud sandbox run identifier, when present on projected Cloud threads.
     var runID: String? = nil
     var openingTurnID: String? = nil
+    var lastSeq: Int? = nil
     var pendingSteers: [QueuedMessage]? = nil
     var queueActions: [String]? = nil
     var queueRevision: String? = nil
@@ -135,6 +136,7 @@ struct JazSession: Codable, Identifiable, Hashable, Sendable {
         case spaceID = "space_id"
         case runID = "run_id"
         case openingTurnID = "opening_turn_id"
+        case lastSeq = "last_seq"
         case pendingSteers = "pending_steers"
         case queueActions = "queue_actions"
         case queueRevision = "queue_revision"
@@ -200,27 +202,42 @@ nonisolated enum SessionTitleFormatter {
 }
 
 extension JazSession {
+    private enum ThreadKeys: String, CodingKey {
+        case parentThreadID = "parent_thread_id"
+        case modelProfileID = "model_profile_id"
+        case runtimeRefJSON = "runtime_ref_json"
+        case latestEventSeq = "latest_event_seq"
+        case userState = "user_state"
+    }
+
     nonisolated init(from decoder: Decoder) throws {
+        let thread = try decoder.container(keyedBy: ThreadKeys.self)
+        let user = try thread.decodeIfPresent(ThreadUserState.self, forKey: .userState)
         let values = try decoder.container(keyedBy: CodingKeys.self)
         id = try values.decode(String.self, forKey: .id)
-        slug = try values.decode(String.self, forKey: .slug)
+        slug = try values.decodeIfPresent(String.self, forKey: .slug) ?? id
         title = try values.decodeIfPresent(String.self, forKey: .title)
         parentID = try values.decodeIfPresent(String.self, forKey: .parentID)
-        status = try values.decode(String.self, forKey: .status)
+            ?? thread.decodeIfPresent(String.self, forKey: .parentThreadID)?.nilIfEmpty
+        status = ThreadState.normalize(try values.decode(String.self, forKey: .status))
         error = try values.decodeIfPresent(String.self, forKey: .error)
-        archived = try values.decodeIfPresent(Bool.self, forKey: .archived)
-        pinned = try values.decodeIfPresent(Bool.self, forKey: .pinned)
+        archived = try user?.archived ?? values.decodeIfPresent(Bool.self, forKey: .archived)
+        pinned = try user?.pinned ?? values.decodeIfPresent(Bool.self, forKey: .pinned)
+        lastSeq = try thread.decodeIfPresent(Int.self, forKey: .latestEventSeq) ?? values.decodeIfPresent(Int.self, forKey: .lastSeq)
         unread = try values.decodeIfPresent(Bool.self, forKey: .unread)
-        runtime = try values.decode(String.self, forKey: .runtime)
-        runtimeRef = try values.decodeIfPresent(RuntimeRef.self, forKey: .runtimeRef)
+        if unread == nil, let lastSeq, let read = user?.lastReadSeq { unread = lastSeq > read }
+        runtimeRef = RuntimeRef.decodePolymorphic(from: values, forKey: .runtimeRef)
+            ?? RuntimeRef.decodePolymorphic(from: thread, forKey: .runtimeRefJSON)
+        runtime = try values.decodeIfPresent(String.self, forKey: .runtime) ?? runtimeRef?.type ?? "acp"
         modelProvider = try values.decodeIfPresent(String.self, forKey: .modelProvider)
+            ?? thread.decodeIfPresent(String.self, forKey: .modelProfileID)?.nilIfEmpty
         model = try values.decodeIfPresent(String.self, forKey: .model)
         reasoningEffort = try values.decodeIfPresent(String.self, forKey: .reasoningEffort)
         usage = try values.decodeIfPresent(Usage.self, forKey: .usage)
         queuedMessages = try values.decodeIfPresent([QueuedMessage].self, forKey: .queuedMessages)
-        createdAt = try values.decode(String.self, forKey: .createdAt)
         completedAt = try values.decodeIfPresent(String.self, forKey: .completedAt)
         updatedAt = try values.decode(String.self, forKey: .updatedAt)
+        createdAt = try values.decodeIfPresent(String.self, forKey: .createdAt) ?? updatedAt
         lastAttentionAt = try values.decodeIfPresent(String.self, forKey: .lastAttentionAt) ?? updatedAt
         sourceType = try values.decodeIfPresent(String.self, forKey: .sourceType)
         spaceID = try values.decodeIfPresent(String.self, forKey: .spaceID)
@@ -260,10 +277,6 @@ struct ParsedTimestamp: Hashable, Sendable {
             return nil
         }
     }
-}
-
-struct SessionsResponse: Decodable, Sendable {
-    var sessions: [JazSession]?
 }
 
 struct ThreadSearchResponse: Decodable, Sendable {
@@ -345,67 +358,7 @@ struct HealthResponse: Decodable, Sendable {
         case capabilities
     }
 
-    struct Capabilities: Codable, Hashable, Sendable {
-        var sessionFileRead: Bool?
-        var authRefresh: Bool?
-        var spaces: Bool?
-        var boards: Bool?
-        var apps: Bool?
-        var mcpApps: Bool?
-        var bots: Bool?
-        var loops: Bool?
-        var widgets: Bool?
-        var threadControls: Bool?
-        var threadPluginViews: Bool?
-        var swarm: Bool?
-        var threadSearch: Bool?
-        var pagination: Bool?
-        var sseResume: Bool?
-        var createWithInitialMessage: Bool?
-        var queueMutations: Bool?
-        var planMode: Bool?
-        var unifiedLocalExecution: Bool?
-        var gitDiff: Bool?
-        var github: Bool?
-        var push: Bool?
-        var voice: Bool?
-        var serverBotContext: Bool?
-        var environments: Bool?
-        var cloudEnvironments: Bool?
-        var connectedMachines: Bool?
-        var memory: Bool?
-        var feed: Bool?
-        var messageReplies: Bool?
-        var messageReactions: Bool?
-
-        enum CodingKeys: String, CodingKey {
-            case sessionFileRead = "session_file_read"
-            case authRefresh = "auth_refresh"
-            case spaces
-            case boards
-            case apps
-            case mcpApps = "mcp_apps"
-            case bots
-            case loops
-            case widgets
-            case threadControls = "thread_controls"
-            case threadPluginViews = "thread_plugin_views"
-            case swarm
-            case threadSearch = "thread_search"
-            case pagination, push, voice, environments, memory, feed, github
-            case cloudEnvironments = "cloud_environments"
-            case connectedMachines = "connected_machines"
-            case serverBotContext = "server_bot_context"
-            case sseResume = "sse_resume"
-            case createWithInitialMessage = "create_with_initial_message"
-            case queueMutations = "queue_mutations"
-            case planMode = "plan_mode"
-            case unifiedLocalExecution = "unified_local_execution"
-            case gitDiff = "git_diff"
-            case messageReplies = "message_replies"
-            case messageReactions = "message_reactions"
-        }
-    }
+    typealias Capabilities = ThreadCapabilities
 }
 
 struct AuthCheckResponse: Decodable, Sendable {

@@ -494,9 +494,9 @@ final class ProjectOverviewAndDeltaSyncTests: XCTestCase {
         XCTAssertEqual(recordedIfNoneMatch.last ?? nil, #""etag-full-2""#)
     }
 
-    // MARK: - 7. Local Delta Sync (`after_seq` + `304` + `409` + Older-Server Fallback)
+    // MARK: - 7. Local Delta Sync (`after_seq` + `304` + `409`)
 
-    func testLocalDeltaSync304DeltaMergeAndLegacyFallback() async throws {
+    func testLocalDeltaSync304DeltaMergeAndRevisionConflict() async throws {
         let baseURL = freshEndpoint()
         var step = 0
 
@@ -504,13 +504,13 @@ final class ProjectOverviewAndDeltaSyncTests: XCTestCase {
             let url = try XCTUnwrap(request.url)
             switch url.path {
             case "/.well-known/jaz-server":
-                return Wave2DResponse.json(#"{"ok":true,"mode":"local","auth":"none"}"#)
+                return Wave2DResponse.json(#"{"ok":true,"mode":"local","auth":"none","capabilities":{"queue_mutations":true,"pagination":true}}"#)
             case "/health":
                 return Wave2DResponse.json(#"{"ok":true,"auth_required":false}"#)
             case "/v1/threads/loc_1/queue":
                 let item = ThreadWireFixture.row("q1", message: #"{"text":"New task"}"#, thread: "loc_1")
                 return Wave2DResponse.json(ThreadWireFixture.queue(step == 2 ? [item] : []))
-            case "/v1/sessions/loc_1/messages":
+            case "/v1/threads/loc_1/messages":
                 step += 1
                 switch step {
                 case 1:
@@ -523,9 +523,9 @@ final class ProjectOverviewAndDeltaSyncTests: XCTestCase {
                     return Wave2DResponse.json(Self.localTranscriptJSON(id: "loc_1", messageSeqs: [11], oldestSeq: 11, head: 11, revision: 1))
                 case 4:
                     XCTAssertEqual(url.query, "limit=200&after_seq=11&history_revision=1")
-                    return Wave2DResponse.json(#"{"error":"after_seq unsupported"}"#, status: 400)
+                    return Wave2DResponse.json(#"{"error":"history changed"}"#, status: 409)
                 case 5:
-                    XCTAssertNil(url.query)
+                    XCTAssertEqual(url.query, "limit=200")
                     return Wave2DResponse.json(Self.localTranscriptJSON(id: "loc_1", messageSeqs: [1, 2, 11, 12], head: 12, revision: 1))
                 default:
                     return Wave2DResponse.json("{}", status: 500)
@@ -555,7 +555,7 @@ final class ProjectOverviewAndDeltaSyncTests: XCTestCase {
         XCTAssertEqual(sessions.details["loc_1"]?.replayCursor, 11)
         XCTAssertEqual(sessions.queuedMessages(for: "loc_1"), [])
 
-        // Older Local server 400 on after_seq falls back cleanly to standard GET /messages
+        // A revision conflict replaces the cached page.
         let ok4 = await sessions.loadThread(id: "loc_1")
         XCTAssertTrue(ok4)
         XCTAssertEqual(sessions.details["loc_1"]?.messages.map(\.seq), [1, 2, 11, 12])

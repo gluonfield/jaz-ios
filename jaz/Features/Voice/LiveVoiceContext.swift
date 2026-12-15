@@ -15,6 +15,7 @@ nonisolated enum LiveVoiceContext {
 
         enum CodingKeys: String, CodingKey {
             case session, messages, events
+            case replayCursor = "replay_cursor"
             case latestEventSeq = "latest_event_seq"
             case acpState = "acp_state"
             case acpError = "acp_error"
@@ -28,7 +29,8 @@ nonisolated enum LiveVoiceContext {
             messages = try container.decodeIfPresent([MessageInfo].self, forKey: .messages) ?? []
             let rawEvents = try container.decodeIfPresent([EventInfo].self, forKey: .events) ?? []
             events = LiveVoiceContext.coalesceSessionEvents(rawEvents)
-            latestEventSeq = try container.decodeIfPresent(Int.self, forKey: .latestEventSeq) ?? 0
+            latestEventSeq = try container.decodeIfPresent(Int.self, forKey: .replayCursor)
+                ?? container.decodeIfPresent(Int.self, forKey: .latestEventSeq) ?? 0
             acpState = try container.decodeIfPresent(String.self, forKey: .acpState)
             acpError = try container.decodeIfPresent(String.self, forKey: .acpError)
             acpToolCalls = (try container.decodeIfPresent([ToolCallInfo].self, forKey: .acpToolCalls) ?? []).filter { !$0.id.isEmpty }
@@ -388,9 +390,8 @@ nonisolated enum LiveVoiceContext {
     }
 
     static func agentRunning(in snapshot: Snapshot) -> Bool {
-        let status = snapshot.session.status
-        return status == "running" || status == "queued" || status == "starting"
-            || snapshot.acpState == "running" || snapshot.acpState == "starting"
+        ThreadState.normalize(snapshot.session.status) == ThreadState.running.rawValue
+            || SessionEventLogic.isACPStateRunning(snapshot.acpState)
     }
 
     static func taskActivity(for task: LiveVoiceTask, in snapshot: Snapshot) -> String {

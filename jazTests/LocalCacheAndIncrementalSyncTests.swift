@@ -297,9 +297,8 @@ final class LocalCacheAndIncrementalSyncTests: XCTestCase {
         XCTAssertEqual(sliced.messages.map(\.seq), [8, 9, 10, 11, 12])
         XCTAssertEqual(sliced.events.compactMap(\.seq), [7, 8, 9, 10, 11, 12])
         XCTAssertTrue(sliced.hasEarlier)
-        XCTAssertEqual(sliced.historyCursor?.historyRevision, 3)
-        XCTAssertEqual(sliced.historyCursor?.beforeMessageSeq, 8)
-        XCTAssertEqual(sliced.historyCursor?.beforeEventSeq, 7)
+        XCTAssertNil(sliced.historyCursor)
+        XCTAssertNil(sliced.replayCursor, "A truncated snapshot needs the server's page boundary")
     }
 
     // MARK: - 4. Rapid Streaming Write Safety (Zero Main-Thread Blocking & Clear Race)
@@ -365,6 +364,7 @@ final class LocalCacheAndIncrementalSyncTests: XCTestCase {
             eventSeqs: [],
             historyRevision: 1,
             latestEventSeq: 40,
+            replayCursor: 40,
             contentPrefix: "CachedMsg"
         )
         let seededBot = makeBot(id: "bot-fast", name: "Prime")
@@ -377,16 +377,16 @@ final class LocalCacheAndIncrementalSyncTests: XCTestCase {
         var messagesRequestCount = 0
         let connection = try await connectLocal { request in
             switch request.url?.path {
-            case "/v1/sessions/thread-fast":
+            case "/v1/threads/thread-fast":
                 try await Task.sleep(for: .milliseconds(500))
                 return Self.json(Self.sessionJSON(id: "thread-fast", updatedAt: "2026-11-30T10:00:00Z", status: "idle"))
             case "/v1/threads/thread-fast/queue":
                 return Self.json(ThreadWireFixture.queue())
-            case "/v1/sessions/thread-fast/messages":
+            case "/v1/threads/thread-fast/messages":
                 messagesRequestCount += 1
                 try await Task.sleep(for: .milliseconds(500))
                 return Self.json(Self.localMessagesJSON(id: "thread-fast", messageSeqs: Array(1...40), historyRevision: 1, latestEventSeq: 40))
-            case "/v1/sessions/thread-fast/events":
+            case "/v1/threads/thread-fast/events":
                 try await Task.sleep(for: .milliseconds(500))
                 return (200, "text/event-stream", ": connected\n\n")
             default:
@@ -514,7 +514,7 @@ final class LocalCacheAndIncrementalSyncTests: XCTestCase {
             switch request.url?.path {
             case "/v1/threads/local-t1/queue":
                 return Self.json(ThreadWireFixture.queue())
-            case "/v1/sessions/local-t1/messages":
+            case "/v1/threads/local-t1/messages":
                 messagesFetches += 1
                 return Self.json(Self.localMessagesJSON(
                     id: "local-t1",
@@ -523,10 +523,10 @@ final class LocalCacheAndIncrementalSyncTests: XCTestCase {
                     latestEventSeq: 15,
                     updatedAt: "2026-11-30T10:00:00Z"
                 ))
-            case "/v1/sessions/local-t1":
+            case "/v1/threads/local-t1":
                 sessionChecks += 1
                 return Self.json(Self.sessionJSON(id: "local-t1", updatedAt: "2026-11-30T10:00:00Z", status: "idle"))
-            case "/v1/sessions/local-t1/events":
+            case "/v1/threads/local-t1/events":
                 eventQueries.append(request.url?.query)
                 try await Task.sleep(for: .milliseconds(150))
                 let body = Self.sseFrame(seq: 16, sessionID: "local-t1", text: "Incremental Local 16")
@@ -549,16 +549,14 @@ final class LocalCacheAndIncrementalSyncTests: XCTestCase {
         defer { streams2.clear() }
 
         await streams2.openThread("local-t1")
-        // Right after warm open (while SSE stream is active), lightweight session check
-        // succeeded and skipped the heavy `/messages` download completely.
-        XCTAssertEqual(sessionChecks, 1, "Local warm open checks lightweight /v1/sessions/{id}")
+        XCTAssertEqual(sessionChecks, 0, "A canonical checkpoint resumes without a metadata request")
         XCTAssertEqual(messagesFetches, 1, "Unchanged idle Local thread must skip full /messages re-fetch")
         XCTAssertEqual(sessions2.details["local-t1"]?.messages.map(\.seq), [1, 2])
 
         for _ in 0..<100 where streams2.events(for: "local-t1").last?.seq != 16 {
             try await Task.sleep(for: .milliseconds(20))
         }
-        XCTAssertEqual(eventQueries.first, "after_seq=15")
+        XCTAssertEqual(eventQueries.first, "format=session&after_seq=15")
         XCTAssertEqual(streams2.events(for: "local-t1").last?.seq, 16)
     }
 
@@ -567,9 +565,9 @@ final class LocalCacheAndIncrementalSyncTests: XCTestCase {
         let timestamp = "2026-11-30T10:00:00Z"
         let connection = try await connectLocal { request in
             switch request.url?.path {
-            case "/v1/sessions/plan/messages":
+            case "/v1/threads/plan/messages":
                 return Self.json(Self.localMessagesJSON(id: id, messageSeqs: [2], historyRevision: 2, latestEventSeq: 15))
-            case "/v1/sessions/plan":
+            case "/v1/threads/plan":
                 return Self.json(Self.sessionJSON(id: id, updatedAt: timestamp, status: "idle"))
             case "/v1/threads/plan/queue":
                 return Self.json(ThreadWireFixture.queue())
@@ -585,8 +583,9 @@ final class LocalCacheAndIncrementalSyncTests: XCTestCase {
         cache.setDetail(cached, for: id)
         await cache.flush()
         let sessions = SessionStore(connection: connection, cache: cache)
-        let synced = await sessions.syncCachedLocalThread(id: id)
-        XCTAssertTrue(synced)
+        let streams = StreamCoordinator(connection: connection, sessionStore: sessions, toastStore: ToastStore())
+        defer { streams.clear() }
+        await streams.openThread(id)
         XCTAssertEqual(sessions.details[id]?.messages.map(\.seq), [2])
         XCTAssertNil(sessions.details[id]?.outbox)
     }
@@ -601,8 +600,8 @@ final class LocalCacheAndIncrementalSyncTests: XCTestCase {
             switch request.url?.path {
             case "/v1/threads/rev-t1/queue":
                 return Self.json(ThreadWireFixture.queue())
-            case "/v1/sessions/rev-t1/messages":
-                if let query = request.url?.query, query.contains("before_message_seq") {
+            case "/v1/threads/rev-t1/messages":
+                if let query = request.url?.query, query.contains("before_seq") {
                     return Self.json(#"{"error":"session history changed"}"#, status: 409)
                 }
                 return Self.json(Self.localMessagesJSON(
@@ -612,10 +611,9 @@ final class LocalCacheAndIncrementalSyncTests: XCTestCase {
                     latestEventSeq: currentSeqs.last ?? 0,
                     updatedAt: updatedAt,
                     hasEarlier: revision == 1,
-                    beforeMessageSeq: revision == 1 ? 1 : 0,
-                    beforeEventSeq: revision == 1 ? 1 : 0
+                    oldestSeq: revision == 1 ? 1 : 0
                 ))
-            case "/v1/sessions/rev-t1":
+            case "/v1/threads/rev-t1":
                 return Self.json(Self.sessionJSON(id: "rev-t1", updatedAt: updatedAt, status: "idle"))
             default:
                 return Self.json("{}")
@@ -700,7 +698,7 @@ final class LocalCacheAndIncrementalSyncTests: XCTestCase {
         CloudParityURLProtocol.handler = { request in
             switch request.url?.path {
             case "/.well-known/jaz-server":
-                return Self.json(#"{"ok":true,"mode":"local","auth":"bearer","capabilities":{"pagination":true,"sse_resume":true}}"#)
+                return Self.json(#"{"ok":true,"mode":"local","auth":"bearer","capabilities":{"pagination":true,"sse_resume":true,"queue_mutations":true}}"#)
             case "/health":
                 return Self.json(#"{"ok":true,"auth_required":true}"#)
             case "/v1/auth/check":
@@ -825,8 +823,7 @@ final class LocalCacheAndIncrementalSyncTests: XCTestCase {
         latestEventSeq: Int,
         updatedAt: String = "2026-11-30T10:00:00Z",
         hasEarlier: Bool = false,
-        beforeMessageSeq: Int = 0,
-        beforeEventSeq: Int = 0
+        oldestSeq: Int = 0
     ) -> String {
         let msgs = messageSeqs.map { seq in
             let role = seq.isMultiple(of: 2) ? "assistant" : "user"
@@ -835,7 +832,7 @@ final class LocalCacheAndIncrementalSyncTests: XCTestCase {
         return """
         {"session":\(sessionJSON(id: id, updatedAt: updatedAt, status: "idle")),
          "messages":[\(msgs)],"events":[],"has_earlier":\(hasEarlier),
-         "before_message_seq":\(beforeMessageSeq),"before_event_seq":\(beforeEventSeq),
+         "oldest_seq":\(oldestSeq),"replay_cursor":\(latestEventSeq),"server_head_seq":\(latestEventSeq),
          "history_revision":\(historyRevision),"latest_event_seq":\(latestEventSeq),"acp_state":"idle"}
         """
     }

@@ -67,7 +67,7 @@ final class LiveVoiceDuplexWaveTests: XCTestCase {
                 let body = try XCTUnwrap(JSONSerialization.jsonObject(with: request.bodyData()) as? [String: Any])
                 connectClientProvider = body["client_provider"] as? String
                 return (201, Data(#"{"provider":"openai-api-key","sdp":"v=0\r\nanswer"}"#.utf8))
-            case "/v1/sessions/prime-cached/messages":
+            case "/v1/threads/prime-cached/messages":
                 return (200, Data(#"{"session":{"id":"prime-cached","title":"Prime","source_type":"bot","status":"idle"},"messages":[],"events":[],"latest_event_seq":5}"#.utf8))
             case "/v1/threads/prime-cached/events":
                 try await Task.sleep(for: .seconds(30))
@@ -572,7 +572,7 @@ final class LiveVoiceDuplexWaveTests: XCTestCase {
                 return (200, Data(#"{"agent":"openai","provider":"openai","voice":"cove","voices":["cove"],"providers":[{"id":"openai","label":"OpenAI","available":true}]}"#.utf8))
             case "/v1/voice/connect":
                 return (201, Data(#"{"provider":"openai","sdp":"v=0\r\nanswer"}"#.utf8))
-            case "/v1/sessions/gate-test/messages":
+            case "/v1/threads/gate-test/messages":
                 return (200, Data(#"{"session":{"id":"gate-test","title":"Prime","status":"idle"},"messages":[],"events":[],"latest_event_seq":0}"#.utf8))
             default:
                 return (204, Data())
@@ -641,12 +641,12 @@ final class LiveVoiceDuplexWaveTests: XCTestCase {
                 return (200, Data(#"{"agent":"openai","provider":"openai","voice":"cove","voices":["cove"],"providers":[{"id":"openai","label":"OpenAI","available":true}]}"#.utf8))
             case "/v1/voice/connect":
                 return (201, Data(#"{"provider":"openai","sdp":"v=0\r\nanswer"}"#.utf8))
-            case "/v1/sessions/barge-test/messages":
+            case "/v1/threads/barge-test/messages":
                 return (200, Data(#"{"session":{"id":"barge-test","title":"Prime","status":"idle"},"messages":[],"events":[],"latest_event_seq":0}"#.utf8))
             case "/v1/threads/barge-test/events":
                 try await Task.sleep(for: .seconds(30))
                 return (200, Data())
-            case "/v1/sessions/barge-test/voice/diagnostics":
+            case "/v1/threads/barge-test/voice/diagnostics":
                 if let records = try JSONSerialization.jsonObject(with: request.bodyData()) as? [[String: Any]] {
                     diagnostics.append(contentsOf: records)
                 }

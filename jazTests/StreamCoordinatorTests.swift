@@ -796,7 +796,7 @@ final class StreamCoordinatorTests: XCTestCase {
             await withCheckedContinuation { cancel in
                 heldCancels.append(cancel)
             }
-            return (200, Data(#"{"ok":true}"#.utf8))
+            return (200, Data(#"{"canceled":true,"thread_id":"\#(parts[2])"}"#.utf8))
         case ("GET", "messages"):
             reloads.append(parts[2])
             if hasRejectedPlan {
@@ -820,7 +820,7 @@ final class StreamCoordinatorTests: XCTestCase {
             }
             return (200, Data(thread.utf8))
         default:
-            return (200, Data(#"{"sessions":[]}"#.utf8))
+            return (200, Data(#"{"threads":[]}"#.utf8))
         }
     }
 

@@ -1,33 +1,5 @@
 import Foundation
 
-nonisolated struct TranscriptHistoryCursor: Codable, Hashable, Sendable {
-    var beforeMessageSeq: Int
-    var beforeEventSeq: Int
-    var historyRevision: Int
-    var beforeSeq: Int?
-
-    init(beforeMessageSeq: Int, beforeEventSeq: Int, historyRevision: Int, beforeSeq: Int?) {
-        self.beforeMessageSeq = beforeMessageSeq
-        self.beforeEventSeq = beforeEventSeq
-        self.historyRevision = historyRevision
-        self.beforeSeq = beforeSeq
-    }
-
-    init?(payload: SessionMessagesPayload) {
-        guard payload.hasEarlier == true,
-              let revision = payload.historyRevision,
-              (payload.oldestSeq ?? 0) > 0 ||
-                (revision > 0 && ((payload.beforeMessageSeq ?? 0) > 0 || (payload.beforeEventSeq ?? 0) > 0))
-        else {
-            return nil
-        }
-        beforeMessageSeq = payload.beforeMessageSeq ?? 0
-        beforeEventSeq = payload.beforeEventSeq ?? 0
-        historyRevision = revision
-        beforeSeq = payload.oldestSeq
-    }
-}
-
 extension ThreadDetail {
     var rejections: [String: String] {
         (outbox ?? []).reduce(into: [:]) { $0[$1.clientRequestID] = $1.error }
@@ -57,27 +29,7 @@ extension ThreadDetail {
         messages = Self.mergeMessages(payload.messages ?? [], messages)
         events = Self.mergeEventPages(payload.events ?? [], events)
         hasEarlier = payload.hasEarlier == true
-        historyCursor = TranscriptHistoryCursor(payload: payload)
-    }
-
-    /// True when a cached Local thread carries enough revision/sequence metadata
-    /// to render immediately and verify freshness via a lightweight session check.
-    var canWarmSyncLocally: Bool {
-        historyRevision != nil && latestEventSeq != nil
-    }
-
-    /// The monotonic sequence cursor used for `after_seq` delta sync against both Local and Cloud.
-    var deltaSyncCursor: Int? {
-        replayCursor ?? serverHead ?? latestEventSeq
-    }
-
-    /// True when this cached snapshot carries both a positive `history_revision`
-    /// and a sequence cursor suitable for `after_seq` incremental sync.
-    var canDeltaSync: Bool {
-        guard let revision = historyRevision, revision > 0 else {
-            return false
-        }
-        return deltaSyncCursor != nil
+        historyCursor = payload.earlierCursor
     }
 
     /// Merges a server `after_seq` delta payload onto this cached transcript while
@@ -118,11 +70,11 @@ extension ThreadDetail {
         if let head = payload.serverHead {
             serverHead = max(serverHead ?? 0, head)
         }
-        if let cursor = payload.replayCursor ?? payload.lastSeq {
+        if let cursor = payload.replayCursor {
             replayCursor = max(replayCursor ?? 0, cursor)
         }
         historyValidators = payload.historyValidators
-        let advancedHead = deltaSyncCursor ?? requestedAfterSeq
+        let advancedHead = replayCursor ?? requestedAfterSeq
         if advancedHead == requestedAfterSeq, let nextTag = payload.etag {
             etag = nextTag
             etagAfterSeq = requestedAfterSeq
@@ -194,44 +146,6 @@ extension ThreadDetail {
     }
 
     mutating func preserveHistory(from previous: ThreadDetail) {
-        if hasRevisionMismatch(with: previous) {
-            return
-        }
-        if replayCursor != nil, previous.replayCursor != nil {
-            preserveCheckpointedHistory(from: previous)
-            return
-        }
-        // Bot chat events are individual records, unlike a worker's projected
-        // text runs. Their page boundary moves as new posts arrive and there
-        // may be no user-message rows at all.
-        if session.sourceType == "bot" {
-            preserveChatHistory(from: previous)
-            return
-        }
-        guard let revision = historyRevision,
-              revision == previous.historyRevision,
-              latestPageEventBoundary == previous.latestPageEventBoundary,
-              let firstMessage = messages.first?.seq,
-              previous.messages.contains(where: { $0.seq == firstMessage })
-        else {
-            return
-        }
-        messages = Self.mergeMessages(previous.messages, messages)
-        // HTTP text events are complete snapshots for their page, even when
-        // they carry projection_op=append. Keep older pages as separate chunks
-        // and replace the latest page instead of appending its refreshed text.
-        // A moved event boundary can bisect a text run, so that refresh uses the
-        // server's new cursor and lets earlier pages be fetched again.
-        let earlierEvents = previous.events.filter {
-            guard let sequence = $0.seq else { return false }
-            return sequence < latestPageEventBoundary
-        }
-        events = Self.mergeEventPages(earlierEvents, events)
-        hasEarlier = previous.hasEarlier
-        historyCursor = previous.historyCursor
-    }
-
-    private mutating func preserveCheckpointedHistory(from previous: ThreadDetail) {
         guard let checkpoint = previous.replayCursor,
               let revision = historyRevision, revision == previous.historyRevision,
               previous.latestPageEventBoundary > 0,
@@ -240,19 +154,6 @@ extension ThreadDetail {
         messages = Self.mergeMessages(previous.messages, messages)
         let earlierEvents = previous.events.filter { ($0.seq ?? Int.max) < latestPageEventBoundary }
         events = Self.mergeEventPages(earlierEvents, events)
-        hasEarlier = previous.hasEarlier
-        historyCursor = previous.historyCursor
-    }
-
-    private mutating func preserveChatHistory(from previous: ThreadDetail) {
-        guard let revision = historyRevision, revision == previous.historyRevision else { return }
-        let previousIDs = Set(previous.events.map(Self.pageEventID))
-        let previousSequences = Set(previous.messages.map(\.seq))
-        let eventsOverlap = events.isEmpty || previous.events.isEmpty || events.contains { previousIDs.contains(Self.pageEventID($0)) }
-        let messagesOverlap = messages.isEmpty || previous.messages.isEmpty || messages.contains { previousSequences.contains($0.seq) }
-        guard eventsOverlap && messagesOverlap else { return }
-        messages = Self.mergeMessages(previous.messages, messages)
-        events = Self.mergeEventPages(previous.events, events)
         hasEarlier = previous.hasEarlier
         historyCursor = previous.historyCursor
     }
@@ -287,29 +188,5 @@ extension ThreadDetail {
             bySequence[message.seq] = message
         }
         return bySequence.values.sorted { $0.seq < $1.seq }
-    }
-}
-
-extension SessionMessagesPayload {
-    /// Detects older servers that ignore `after_seq` and return a full transcript page
-    /// instead of a forward delta, so both Local and Cloud clients cleanly replace history.
-    nonisolated func isFullPageIgnoringAfterSeq(
-        _ requestedAfterSeq: Int,
-        requireWindowMetadata: Bool = false
-    ) -> Bool {
-        guard requestedAfterSeq > 0 else { return false }
-        let hasItems = !(messages ?? []).isEmpty || !(events ?? []).isEmpty
-        guard hasItems else { return false }
-        if let oldest = oldestSeq, oldest > 0 {
-            // Cloud can finalize a reply that started before this event window.
-            return oldest <= requestedAfterSeq
-        }
-        if let minMsg = messages?.map(\.seq).min(), minMsg <= requestedAfterSeq {
-            return true
-        }
-        if requireWindowMetadata && serverHead == nil && replayCursor == nil {
-            return true
-        }
-        return false
     }
 }

@@ -31,8 +31,6 @@ struct SessionMessagesPayload: Codable, Sendable {
     var acpError: String?
     var acpChildren: [ACPJobSnapshot]?
     var hasEarlier: Bool?
-    var beforeMessageSeq: Int?
-    var beforeEventSeq: Int?
     var historyRevision: Int?
     var latestEventSeq: Int?
     var oldestSeq: Int?
@@ -40,7 +38,6 @@ struct SessionMessagesPayload: Codable, Sendable {
     var historyView: String? = nil
     var metadataETag: String? = nil
     var replayCursor: Int?
-    var lastSeq: Int?
     var queue: [QueuedTurn]? = nil
     var pendingSteers: [QueuedTurn]? = nil
     var allowedActions: [String]? = nil
@@ -58,7 +55,12 @@ struct SessionMessagesPayload: Codable, Sendable {
         return HistoryValidators(historyView: historyView, metadataETag: metadataETag)
     }
 
-    nonisolated var checkpoint: Int? { replayCursor ?? lastSeq ?? latestEventSeq }
+    nonisolated var earlierCursor: HistoryCursor? {
+        guard hasEarlier == true, let historyRevision, historyRevision > 0,
+              let oldestSeq, oldestSeq > 0, let replayCursor, let serverHead else { return nil }
+        return HistoryCursor(hasEarlier: true, historyRevision: historyRevision, oldestSeq: oldestSeq,
+                             replayCursor: replayCursor, serverHead: serverHead)
+    }
 
     enum CodingKeys: String, CodingKey {
         case session
@@ -77,8 +79,6 @@ struct SessionMessagesPayload: Codable, Sendable {
         case acpError = "acp_error"
         case acpChildren = "acp_children"
         case hasEarlier = "has_earlier"
-        case beforeMessageSeq = "before_message_seq"
-        case beforeEventSeq = "before_event_seq"
         case historyRevision = "history_revision"
         case latestEventSeq = "latest_event_seq"
         case oldestSeq = "oldest_seq"
@@ -86,7 +86,6 @@ struct SessionMessagesPayload: Codable, Sendable {
         case historyView = "history_view"
         case metadataETag = "metadata_etag"
         case replayCursor = "replay_cursor"
-        case lastSeq = "last_seq"
         case queue, revision
         case pendingSteers = "pending_steers"
         case allowedActions = "allowed_actions"
@@ -802,48 +801,6 @@ struct ACPJobSnapshot: Codable, Identifiable, Hashable, Sendable {
         case permissions
         case parentVisible = "parent_visible"
         case updatedAt = "updated_at"
-    }
-}
-
-struct CreateSessionRequest: Encodable, Sendable {
-    var title: String?
-    var runtime: String?
-    var agent: String?
-    var directory: String?
-    var worktree: Bool?
-    var modelProvider: String?
-    var model: String?
-    var reasoningEffort: String?
-    var spaceID: String?
-    // Only the canonical Cloud create endpoint encodes these options.
-    var environmentID: String? = nil
-    var gitRepos: [ThreadGitRepoInput]? = nil
-    var executorTarget: String? = nil
-    var deviceGrantID: String? = nil
-    var openingTurn: OpeningTurn? = nil
-    var creationID: String? = nil
-
-    enum CodingKeys: String, CodingKey {
-        case title
-        case runtime
-        case agent
-        case directory
-        case worktree
-        case modelProvider = "model_provider"
-        case model
-        case reasoningEffort = "reasoning_effort"
-        case spaceID = "space_id"
-    }
-}
-
-struct OpeningTurn: Encodable, Sendable {
-    var text: String
-    var images: [TurnImage]?
-    var planRequested: Bool? = nil
-
-    enum CodingKeys: String, CodingKey {
-        case text, images
-        case planRequested = "plan_requested"
     }
 }
 

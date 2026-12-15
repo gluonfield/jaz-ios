@@ -2,7 +2,8 @@ import Foundation
 
 protocol SessionRepository: AnyObject {
     var client: APIClient { get }
-    var supportsQueueMutations: Bool { get }
+    var capabilities: HealthResponse.Capabilities? { get }
+    func updateCapabilities(_ capabilities: HealthResponse.Capabilities?)
     var baseURL: String { get }
     var swarmAPI: SwarmAPI? { get }
 
@@ -12,23 +13,8 @@ protocol SessionRepository: AnyObject {
     func projects() async throws -> [Project]
     var projectsAPI: ProjectsAPI { get }
     func listUnifiedProjects(archived: Bool) async throws -> ProjectListResult
-    func moveSession(id: String, toSpaceID spaceID: String?) async throws -> JazSession
-    func listSessions() async throws -> [JazSession]
-    func listArchivedSessions() async throws -> [JazSession]
-    func listFeed() async throws -> [FeedItem]
-    func searchSessions(query: String, limit: Int, includeArchived: Bool) async throws -> [ThreadSearchResult]
-    func prepareSessionCreation(_ request: CreateSessionRequest) throws -> SessionCreation
-    func sessionRecord(id: String) async throws -> JazSession
-    func sessionMessages(id: String) async throws -> SessionMessagesPayload
-    func sessionMessages(id: String, before cursor: TranscriptHistoryCursor) async throws -> SessionMessagesPayload
-    func sessionMessagesConditional(id: String, ifNoneMatch: String?) async throws -> APIClient.ConditionalGetResult<SessionMessagesPayload>
-    func sessionMessagesDelta(
-        id: String,
-        afterSeq: Int,
-        historyRevision: Int,
-        historyView: String?,
-        ifNoneMatch: String?
-    ) async throws -> SessionMessagesDeltaResult
+    func prepareSessionCreation(_ request: CreateThread) throws -> SessionCreation
+    func rememberThreadFiles(_ thread: JazSession, messages: [ChatMessage])
     func uploadAttachment(
         sessionID: String, attachment: AttachmentUpload, progress: @escaping UploadProgress
     ) async throws -> Attachment
@@ -54,22 +40,8 @@ protocol SessionRepository: AnyObject {
     func callMCPAppTool(serverID: String, request: Data) async throws -> Data
     func plugins() async throws -> [Plugin]
     func pluginPage(name: String) async throws -> PluginPage
-    /// The plugin views a thread has shown, latest first.
-    func sessionPluginViews(sessionID: String) async throws -> [PluginView]
-    /// Opens another view of a shown view's plugin on the same file.
-    func openPluginView(sessionID: String, request: OpenPluginViewRequest) async throws -> PluginView
-    /// What a view saved for itself in this thread; null when it saved nothing.
-    func pluginViewState(sessionID: String, view: PluginView) async throws -> JSONValue
-    func savePluginViewState(sessionID: String, view: PluginView, state: JSONValue) async throws
-    func setSessionArchived(id: String, archived: Bool) async throws -> JazSession
-    func setSessionPinned(id: String, pinned: Bool) async throws -> JazSession
-    func markThreadSeen(id: String) async throws -> JazSession
-    func cancelSession(id: String) async throws
     func answerInteractive(sessionID: String, request: InteractiveResponseRequest) async throws
     func terminalWebSocket(sessionID: String, cols: Int, rows: Int) async throws -> URLSessionWebSocketTask
-    /// Emits `accepted` once the backend admits the prompt.
-    func streamEvents(sessionID: String, afterSeq: Int?) -> AsyncThrowingStream<SessionEvent, Error>
-    func setMessageReaction(threadID: String, messageID: String, emoji: String, action: MessageReactionAction) async throws -> MessageReactionsUpdate
     func listBots() async throws -> [Bot]
     func createBot(_ request: CreateBotRequest) async throws -> Bot
     func createBotGroup(_ request: CreateBotGroupRequest) async throws -> Bot
@@ -83,7 +55,6 @@ protocol SessionRepository: AnyObject {
     func deleteRoutine(id: String) async throws
     func routineRuns(id: String) async throws -> [RoutineRun]
     func botActivity(botID: String) async throws -> BotActivityResponse
-    func botSideChats(botID: String) async throws -> [JazSession]
     var botFiles: BotFilesAPI { get }
 }
 
@@ -92,32 +63,20 @@ typealias SessionCreation = @MainActor () async throws -> JazSession
 enum SessionMessagesDeltaResult: Sendable {
     case notModified(etag: String?)
     case delta(SessionMessagesPayload)
-    case full(SessionMessagesPayload)
     case conflict
 }
 
 extension SessionRepository {
     var swarmAPI: SwarmAPI? { nil }
-    var supportsQueueMutations: Bool { true }
-    func sessionMessagesConditional(
-        id: String,
-        ifNoneMatch: String?
-    ) async throws -> APIClient.ConditionalGetResult<SessionMessagesPayload> {
-        let payload = try await sessionMessages(id: id)
-        return .modified(payload, etag: payload.etag)
+    var supportsQueueMutations: Bool { capabilities?.queueMutations == true }
+    func rememberThreadFiles(_ thread: JazSession, messages: [ChatMessage]) {}
+
+    static func isMissingRoute(_ error: APIError) -> Bool {
+        guard case let .http(status, _) = error else { return false }
+        return [404, 405, 501].contains(status)
     }
 
-    func sessionMessagesDelta(
-        id: String,
-        afterSeq: Int,
-        historyRevision: Int,
-        historyView: String?,
-        ifNoneMatch: String?
-    ) async throws -> SessionMessagesDeltaResult {
-        .full(try await sessionMessages(id: id))
-    }
-
-    func createSession(_ request: CreateSessionRequest) async throws -> JazSession {
+    func createSession(_ request: CreateThread) async throws -> JazSession {
         try await prepareSessionCreation(request)()
     }
 
@@ -148,8 +107,15 @@ final class RemoteSessionRepository: SessionRepository {
 
     var baseURL: String { client.baseURL }
 
-    init(client: APIClient) {
+    private(set) var capabilities: HealthResponse.Capabilities?
+
+    init(client: APIClient, capabilities: HealthResponse.Capabilities? = nil) {
         self.client = client
+        self.capabilities = capabilities
+    }
+
+    func updateCapabilities(_ capabilities: HealthResponse.Capabilities?) {
+        self.capabilities = capabilities
     }
 
     @MainActor
@@ -192,77 +158,6 @@ final class RemoteSessionRepository: SessionRepository {
         }
     }
 
-    func moveSession(id: String, toSpaceID spaceID: String?) async throws -> JazSession {
-        try await client.patch(
-            Self.pathComponentPath(["v1", "threads", id]),
-            body: ThreadSpacePatchRequest(spaceID: spaceID?.trimmed ?? "")
-        )
-    }
-
-    private static func isMissingRoute(_ error: APIError) -> Bool {
-        guard case let .http(status, _) = error else { return false }
-        return [404, 405, 501].contains(status)
-    }
-
-    func listSessions() async throws -> [JazSession] {
-        let response: SessionsResponse = try await client.get("/v1/sessions?include_children=true")
-        return response.sessions ?? []
-    }
-
-    func listArchivedSessions() async throws -> [JazSession] {
-        let response: SessionsResponse = try await client.get("/v1/sessions?archived=true&include_children=true")
-        return response.sessions ?? []
-    }
-
-    func listFeed() async throws -> [FeedItem] {
-        let response: FeedResponse = try await client.get("/v1/feed")
-        return response.items ?? []
-    }
-
-    func searchSessions(query: String, limit: Int, includeArchived: Bool) async throws -> [ThreadSearchResult] {
-        var queryItems = [URLQueryItem(name: "q", value: query)]
-        if limit > 0 {
-            queryItems.append(URLQueryItem(name: "limit", value: String(limit)))
-        }
-        if includeArchived {
-            queryItems.append(URLQueryItem(name: "include_archived", value: "true"))
-        }
-        let response: ThreadSearchResponse = try await client.get(
-            Self.queryPath("/v1/search/threads", queryItems: queryItems)
-        )
-        return response.results ?? []
-    }
-
-    func prepareSessionCreation(_ request: CreateSessionRequest) -> SessionCreation {
-        { [client] in try await client.post("/v1/sessions", body: request) }
-    }
-
-    func sessionRecord(id: String) async throws -> JazSession {
-        try await client.get("/v1/sessions/\(id)")
-    }
-
-    func sessionMessages(id: String) async throws -> SessionMessagesPayload {
-        switch try await sessionMessagesConditional(id: id, ifNoneMatch: nil) {
-        case let .modified(payload, _):
-            return payload
-        case .notModified:
-            throw APIError.invalidResponse
-        }
-    }
-
-    func sessionMessages(id: String, before cursor: TranscriptHistoryCursor) async throws -> SessionMessagesPayload {
-        var payload: SessionMessagesPayload = try await client.get(Self.queryPath(
-            "/v1/sessions/\(id)/messages",
-            queryItems: [
-                URLQueryItem(name: "before_message_seq", value: String(cursor.beforeMessageSeq)),
-                URLQueryItem(name: "before_event_seq", value: String(cursor.beforeEventSeq)),
-                URLQueryItem(name: "history_revision", value: String(cursor.historyRevision)),
-            ]
-        ))
-        payload.events = SessionEventLogic.hydrateEventLabels(payload)
-        return payload
-    }
-
     func uploadAttachment(
         sessionID: String, attachment: AttachmentUpload, progress: @escaping UploadProgress
     ) async throws -> Attachment {
@@ -277,11 +172,11 @@ final class RemoteSessionRepository: SessionRepository {
     }
 
     func repoInfo(sessionID: String) async throws -> RepoInfo {
-        try await client.get("/v1/sessions/\(sessionID)/repo")
+        try await client.get(Self.threadPath(sessionID, "repo"))
     }
 
     func repoChanges(sessionID: String, repo: String?) async throws -> RepoChanges {
-        try await client.get("/v1/sessions/\(sessionID)/repo/changes")
+        try await client.get(Self.threadPath(sessionID, "repo", "changes"))
     }
 
     func repoFileDiff(sessionID: String, file: RepoFileChange, base: String?, repo: String?) async throws -> RepoFilePatch {
@@ -295,7 +190,7 @@ final class RemoteSessionRepository: SessionRepository {
         if let base, !base.isEmpty {
             queryItems.append(URLQueryItem(name: "base", value: base))
         }
-        return try await client.get(Self.queryPath("/v1/sessions/\(sessionID)/repo/diff", queryItems: queryItems))
+        return try await client.get(Self.queryPath(Self.threadPath(sessionID, "repo", "diff"), queryItems: queryItems))
     }
 
     func pushRepoBranch(sessionID: String) async throws -> RepoInfo {
@@ -322,7 +217,7 @@ final class RemoteSessionRepository: SessionRepository {
 
     func sessionFile(sessionID: String, path: String) async throws -> SessionFileRead {
         try await client.get(Self.queryPath(
-            "/v1/sessions/\(sessionID)/file",
+            Self.pathComponentPath(["v1", "sessions", sessionID, "file"]),
             queryItems: [URLQueryItem(name: "path", value: path)]
         ))
     }
@@ -333,7 +228,7 @@ final class RemoteSessionRepository: SessionRepository {
 
     func sessionFileData(sessionID: String, path: String) async throws -> Data {
         try await client.getData(Self.queryPath(
-            "/v1/sessions/\(sessionID)/file",
+            Self.pathComponentPath(["v1", "sessions", sessionID, "file"]),
             queryItems: [URLQueryItem(name: "path", value: path), URLQueryItem(name: "raw", value: "1")]
         ))
     }
@@ -405,71 +300,18 @@ final class RemoteSessionRepository: SessionRepository {
         try await client.get(Self.pathComponentPath(["v1", "plugins", name, "page"]))
     }
 
-    func sessionPluginViews(sessionID: String) async throws -> [PluginView] {
-        let overview: SessionPluginViews = try await client.get("/v1/sessions/\(sessionID)/overview")
-        return overview.pluginViews ?? []
-    }
-
-    func openPluginView(sessionID: String, request: OpenPluginViewRequest) async throws -> PluginView {
-        try await client.post("/v1/sessions/\(sessionID)/plugin-views", body: request)
-    }
-
-    func pluginViewState(sessionID: String, view: PluginView) async throws -> JSONValue {
-        try await client.get(Self.pluginViewStatePath(sessionID: sessionID, view: view))
-    }
-
-    func savePluginViewState(sessionID: String, view: PluginView, state: JSONValue) async throws {
-        try await client.send(Self.pluginViewStatePath(sessionID: sessionID, view: view), method: "PUT", body: state)
-    }
-
-    private static func pluginViewStatePath(sessionID: String, view: PluginView) -> String {
-        queryPath("/v1/sessions/\(sessionID)/plugin-views/state", queryItems: view.stateQueryItems)
-    }
-
-    func setSessionArchived(id: String, archived: Bool) async throws -> JazSession {
-        try await client.post("/v1/sessions/\(id)/\(archived ? "archive" : "unarchive")", body: Optional<EmptyBody>.none)
-    }
-
-    func setSessionPinned(id: String, pinned: Bool) async throws -> JazSession {
-        try await client.post("/v1/sessions/\(id)/\(pinned ? "pin" : "unpin")", body: Optional<EmptyBody>.none)
-    }
-
-    func markThreadSeen(id: String) async throws -> JazSession {
-        try await client.post("/v1/sessions/\(id)/seen", body: Optional<EmptyBody>.none)
-    }
-
-    func cancelSession(id: String) async throws {
-        let _: OKResponse = try await client.post("/v1/sessions/\(id)/cancel", body: Optional<EmptyBody>.none)
-    }
-
     func answerInteractive(sessionID: String, request: InteractiveResponseRequest) async throws {
         let _: OKResponse = try await client.post("/v1/sessions/\(sessionID)/interactive-response", body: request)
     }
 
     func terminalWebSocket(sessionID: String, cols: Int, rows: Int) async throws -> URLSessionWebSocketTask {
         try await client.webSocketTask(Self.queryPath(
-            "/v1/sessions/\(sessionID)/terminal",
+            Self.pathComponentPath(["v1", "sessions", sessionID, "terminal"]),
             queryItems: [
                 URLQueryItem(name: "cols", value: String(cols)),
                 URLQueryItem(name: "rows", value: String(rows)),
             ]
         ))
-    }
-
-    /// The thread's events after `afterSeq`, a count within the thread as
-    /// `/v1/sessions/{id}/messages` gives it. Desktop's `/v1/threads/{id}/events`
-    /// counts across the whole server instead: a cursor from a page read
-    /// here would have it send the thread's entire record again.
-    func streamEvents(sessionID: String, afterSeq: Int?) -> AsyncThrowingStream<SessionEvent, Error> {
-        let events = Self.pathComponentPath(["v1", "sessions", sessionID, "events"])
-        let path = afterSeq.map {
-            Self.queryPath(events, queryItems: [URLQueryItem(name: "after_seq", value: String($0))])
-        }
-        return client.streamGet(path ?? events, as: SessionEvent.self)
-    }
-
-    func setMessageReaction(threadID: String, messageID: String, emoji: String, action: MessageReactionAction) async throws -> MessageReactionsUpdate {
-        try await client.setMessageReaction(threadID: threadID, messageID: messageID, emoji: emoji, action: action)
     }
 
     func listBots() async throws -> [Bot] {
@@ -532,18 +374,6 @@ final class RemoteSessionRepository: SessionRepository {
         return activity
     }
 
-    /// The threads a bot started itself, each with its current status.
-    func botSideChats(botID: String) async throws -> [JazSession] {
-        let response: SessionsResponse = try await client.get(Self.queryPath(
-            "/v1/sessions",
-            queryItems: [
-                URLQueryItem(name: "parent_id", value: botID),
-                URLQueryItem(name: "source_type", value: "bot_worker"),
-            ]
-        ))
-        return response.sessions ?? []
-    }
-
     var botFiles: BotFilesAPI { BotFilesAPI(client: client) }
 }
 
@@ -558,7 +388,7 @@ extension SessionRepository {
 
     nonisolated static func queryPath(_ path: String, queryItems: [URLQueryItem]) -> String {
         var components = URLComponents()
-        components.path = path
+        components.percentEncodedPath = path
         components.queryItems = queryItems
         components.percentEncodedQuery = components.percentEncodedQuery?
             .replacingOccurrences(of: "+", with: "%2B")
@@ -728,7 +558,7 @@ nonisolated struct ThreadDetail: Codable, Hashable, Sendable {
     var latestActivity: ParsedTimestamp?
     var latestUserMessage: ParsedTimestamp?
     var hasEarlier: Bool
-    var historyCursor: TranscriptHistoryCursor?
+    var historyCursor: HistoryCursor?
     var historyRevision: Int?
     var latestEventSeq: Int?
     var serverHead: Int?
@@ -783,7 +613,7 @@ nonisolated struct ThreadDetail: Codable, Hashable, Sendable {
         acpError = try container.decodeIfPresent(String.self, forKey: .acpError)
         acpChildren = try container.decode([ACPJobSnapshot].self, forKey: .acpChildren)
         hasEarlier = try container.decode(Bool.self, forKey: .hasEarlier)
-        historyCursor = try container.decodeIfPresent(TranscriptHistoryCursor.self, forKey: .historyCursor)
+        historyCursor = try container.decodeIfPresent(HistoryCursor.self, forKey: .historyCursor)
         historyRevision = try container.decodeIfPresent(Int.self, forKey: .historyRevision)
         latestEventSeq = try container.decodeIfPresent(Int.self, forKey: .latestEventSeq)
         serverHead = try container.decodeIfPresent(Int.self, forKey: .serverHead)
@@ -800,12 +630,6 @@ nonisolated struct ThreadDetail: Codable, Hashable, Sendable {
     /// A compaction the backend runs for the thread, such as one the user asked for.
     var compacting: Bool {
         acpActiveOperation == "compact"
-    }
-
-    /// The event a live stream picks up after: the thread's latest, or the
-    /// newest loaded when the server gives none.
-    var resumeSeq: Int? {
-        replayCursor ?? latestEventSeq ?? events.compactMap(\.seq).max()
     }
 
     init(payload: SessionMessagesPayload) {
@@ -828,13 +652,13 @@ nonisolated struct ThreadDetail: Codable, Hashable, Sendable {
         latestActivity = Self.latestActivity(events: events, activity: activity)
         latestUserMessage = Self.latestUserMessage(messages: messages)
         hasEarlier = payload.hasEarlier == true
-        historyCursor = TranscriptHistoryCursor(payload: payload)
+        historyCursor = payload.earlierCursor
         historyRevision = payload.historyRevision
         latestEventSeq = payload.latestEventSeq
         serverHead = payload.serverHead
         historyValidators = payload.historyValidators
-        replayCursor = payload.replayCursor ?? payload.lastSeq
-        latestPageEventBoundary = payload.oldestSeq ?? payload.beforeEventSeq ?? 0
+        replayCursor = payload.replayCursor
+        latestPageEventBoundary = payload.oldestSeq ?? 0
         etag = payload.etag
         etagAfterSeq = nil
     }

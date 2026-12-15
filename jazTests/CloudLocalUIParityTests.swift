@@ -93,10 +93,10 @@ final class CloudLocalUIParityTests: XCTestCase {
                     return (200, "application/json", #"{"ok":true,"auth_required":false}"#)
                 case "/v1/projects":
                     return (200, "application/json", #"{"projects":[{"name":"Engineering","path":"/work/eng","git":true}]}"#)
-                case "/v1/sessions":
+                case "/v1/threads":
                     return (200, "application/json", #"""
                     {
-                      "sessions": [
+                      "threads": [
                         {"id":"loc_pin","slug":"launch","title":"Launch Checklist","status":"idle","pinned":true,"runtime":"acp","created_at":"2026-11-28T10:00:00Z","updated_at":"2026-11-28T10:30:00Z","last_attention_at":"2026-11-28T10:30:00Z"},
                         {"id":"loc_eng","slug":"api","title":"Backend API Parity","status":"running","runtime":"acp","runtime_ref":{"type":"acp","agent":"claude","project_path":"/work/eng"},"created_at":"2026-11-28T10:00:00Z","updated_at":"2026-11-28T10:25:00Z","last_attention_at":"2026-11-28T10:25:00Z"},
                         {"id":"loc_rec","slug":"chat-1234","status":"idle","unread":true,"runtime":"acp","created_at":"2026-11-28T10:20:00Z","updated_at":"2026-11-28T10:20:00Z","last_attention_at":"2026-11-28T10:20:00Z"}

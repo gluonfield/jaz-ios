@@ -111,7 +111,7 @@ final class RealJazCloudContractTests: XCTestCase {
         XCTAssertEqual(first.parentID, "th-root")
         XCTAssertEqual(first.pinned, true)
         XCTAssertEqual(first.unread, true)
-        XCTAssertEqual(first.runtimeRef?.agent, "codex")
+        XCTAssertNil(first.runtimeRef?.agent)
 
         let second = try XCTUnwrap(sessions.first { $0.id == "th-populated-obj" })
         XCTAssertEqual(second.status, "running")
@@ -120,7 +120,7 @@ final class RealJazCloudContractTests: XCTestCase {
         XCTAssertEqual(second.runtimeRef?.sessionID, "ses-99")
 
         let third = try XCTUnwrap(sessions.first { $0.id == "th-legacy-str" })
-        XCTAssertEqual(third.runtimeRef?.agent, "antigravity")
+        XCTAssertEqual(third.runtimeRef?.agent, "gemini")
         XCTAssertEqual(third.runtimeRef?.cwd, "/workspace/web")
     }
 
@@ -163,13 +163,14 @@ final class RealJazCloudContractTests: XCTestCase {
             capabilities: capabilities
         )
 
-        let create = try repo.prepareSessionCreation(CreateSessionRequest(
+        let create = try repo.prepareSessionCreation(CreateThread(
             agent: "codex",
             modelProvider: "openai",
             model: "gpt-6.2-sol",
             reasoningEffort: "high",
-            openingTurn: OpeningTurn(text: "Hello Cloud"),
-            creationID: "req-create-1"
+            clientMessageID: "req-create-1",
+            idempotencyKey: "req-create-1",
+            initialMessage: InitialMessage(text: "Hello Cloud")
         ))
         let created = try await create()
         XCTAssertEqual(created.id, "th-new-1")

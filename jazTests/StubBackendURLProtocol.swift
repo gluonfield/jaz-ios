@@ -55,7 +55,7 @@ class StubBackendURLProtocol: URLProtocol, @unchecked Sendable {
     class func response(to request: URLRequest) async throws -> (Int, Data) {
         switch request.url?.path {
         case "/.well-known/jaz-server":
-            return (200, Data(#"{"ok":true,"mode":"local","auth":"bearer"}"#.utf8))
+            return (200, Data(#"{"ok":true,"mode":"local","auth":"bearer","capabilities":{"queue_mutations":true,"pagination":true}}"#.utf8))
         case "/health":
             return (200, Data(#"{"ok":true,"auth_required":true}"#.utf8))
         case "/v1/auth/check":

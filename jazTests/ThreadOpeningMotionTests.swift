@@ -23,7 +23,7 @@ final class ThreadOpeningMotionTests: XCTestCase {
             switch request.url?.path {
             case "/v1/threads/\(threadID)/queue":
                 return (200, Data(ThreadWireFixture.queue().utf8))
-            case "/v1/sessions/\(threadID)/messages":
+            case "/v1/threads/\(threadID)/messages":
                 return (200, Data(threadHistory(exchanges: exchanges).utf8))
             default:
                 return (200, Data("{}".utf8))
@@ -114,6 +114,6 @@ private func threadHistory(exchanges: Int) -> String {
     return """
     {"session":{"id":"\(threadID)","slug":"press-line","title":"Press line","status":"idle","runtime":"acp","created_at":"2026-10-18T08:00:00Z","updated_at":"2026-10-18T10:00:00Z","last_attention_at":"2026-10-18T10:00:00Z"},
      "messages":[\(messages.joined(separator: ","))],"events":[],"latest_event_seq":0,
-     "history_revision":1,"has_earlier":false,"before_event_seq":0,"before_message_seq":0}
+     "history_revision":1,"has_earlier":false,"oldest_seq":0}
     """
 }

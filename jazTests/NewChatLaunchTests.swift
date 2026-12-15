@@ -593,7 +593,7 @@ private final class NewChatTestServer {
         let path = request.url!.path
         switch path {
         case "/.well-known/jaz-server":
-            return json(#"{"ok":true,"mode":"local","auth":"bearer"}"#)
+            return json(#"{"ok":true,"mode":"local","auth":"bearer","capabilities":{"queue_mutations":true,"pagination":true}}"#)
         case "/health":
             return json(#"{"ok":true,"auth_required":true}"#)
         case "/v1/auth/check":
@@ -644,7 +644,7 @@ private final class NewChatTestServer {
             return json(#"{"path":"/plain"}"#)
         case "/v1/spaces/prj_0000000000000004/start-folder":
             return json("null")
-        case "/v1/sessions":
+        case "/v1/threads":
             creations.append(try requestBody(request))
             let session = session(id: "created-\(creations.count)")
             if let creationGate {

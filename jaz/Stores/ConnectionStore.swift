@@ -56,24 +56,24 @@ final class ConnectionStore {
 
     var cloudEndpoints: [SavedEndpoint] { settings.cloudEndpoints }
 
-    var supportsPagination: Bool { !isCloud || capabilities?.pagination == true }
-    var supportsSSECheckpoint: Bool { isCloud && capabilities?.sseResume == true }
-    var supportsOpeningTurn: Bool { isCloud && capabilities?.createWithInitialMessage == true }
-    var supportsQueueControls: Bool { !isCloud || capabilities?.queueMutations == true }
+    var supportsPagination: Bool { capabilities?.pagination == true }
+    var supportsSSECheckpoint: Bool { capabilities?.sseResume == true }
+    var supportsOpeningTurn: Bool { capabilities?.createWithInitialMessage == true }
+    var supportsQueueControls: Bool { capabilities?.queueMutations == true }
     var supportsGitChanges: Bool { isCloud && capabilities?.gitDiff == true }
     var supportsGitActions: Bool { !isCloud }
     var supportsCloudGitActions: Bool { isCloud && canWriteWorkspace && (capabilities?.gitDiff == true || capabilities?.github == true) }
     var supportsCloudEnvironments: Bool { isCloud && (capabilities?.environments == true || capabilities?.cloudEnvironments == true) }
     var supportsConnectedMachines: Bool { isCloud && (capabilities == nil || capabilities?.connectedMachines == true) }
     var supportsGitHubRepos: Bool { isCloud && (capabilities == nil || capabilities?.github == true) }
-    var supportsMessageReplies: Bool { !isCloud || capabilities?.messageReplies == true }
+    var supportsMessageReplies: Bool { capabilities?.messageReplies == true }
     var supportsMessageReactions: Bool { capabilities?.messageReactions == true }
-    var supportsFeed: Bool { !isCloud || capabilities?.feed == true }
-    var supportsVoice: Bool { canWriteWorkspace && (!isCloud || capabilities?.voice == true) }
+    var supportsFeed: Bool { capabilities?.feed == true }
+    var supportsVoice: Bool { canWriteWorkspace && capabilities?.voice == true }
     var supportsServerBotContext: Bool { capabilities?.serverBotContext == true }
     var supportsPluginPages: Bool { true }
-    var supportsSwarm: Bool { !isCloud || capabilities?.swarm == true }
-    var supportsPluginViews: Bool { !isCloud || capabilities?.threadPluginViews == true }
+    var supportsSwarm: Bool { capabilities?.swarm == true }
+    var supportsPluginViews: Bool { capabilities?.threadPluginViews == true }
 
     var localEndpoints: [SavedEndpoint] {
         settings.localEndpoints
@@ -231,8 +231,8 @@ final class ConnectionStore {
         await savedConnectionVerification?.value
     }
 
-    func resolveCloudCapabilities() async {
-        if isCloud && capabilities == nil {
+    func resolveCapabilities() async {
+        if capabilities == nil {
             await finishSavedConnectionVerification()
         }
     }
@@ -276,7 +276,7 @@ final class ConnectionStore {
     /// Resolves Cloud capabilities if still unknown, then returns the voice backend for `repository`.
     func resolveLiveVoiceBackend(for repository: any SessionRepository) async -> Result<LiveVoiceBackend, LiveVoiceError>? {
         if repository is CloudSessionRepository {
-            await resolveCloudCapabilities()
+            await resolveCapabilities()
             if capabilities == nil {
                 await refreshCapabilities()
             }
@@ -312,7 +312,7 @@ final class ConnectionStore {
 
     func applyCapabilities(_ latest: HealthResponse.Capabilities?, for target: String, mode: ServerMode) {
         capabilities = latest
-        (repository as? CloudSessionRepository)?.updateCapabilities(latest)
+        repository?.updateCapabilities(latest)
         if let latest, settings.endpoint(for: target) != nil {
             settings.upsertEndpoint(url: target, mode: mode, capabilities: latest)
         }

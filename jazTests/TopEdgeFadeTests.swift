@@ -137,11 +137,11 @@ final class TopEdgeFadeTests: XCTestCase {
 
     private static func body(for path: String) -> String {
         switch path {
-        case "/v1/sessions":
+        case "/v1/threads":
             let rows = (0..<12).map { index in
                 #"{"id":"s\#(index)","slug":"s-\#(index)","title":"Thread \#(index + 1)","status":"idle","runtime":"acp","created_at":"2026-11-28T09:00:00Z","updated_at":"2026-11-28T10:00:00Z","last_attention_at":"2026-11-28T10:00:00Z"}"#
             }
-            return #"{"sessions":[\#(rows.joined(separator: ","))]}"#
+            return #"{"threads":[\#(rows.joined(separator: ","))]}"#
         case "/v1/bots":
             let rows = (0..<12).map { index in
                 #"{"id":"bot-\#(index)","kind":"bot","name":"Bot \#(index + 1)","avatar":{"shape":"circle","color":"gray"},"unread":false,"status":"idle","updated_at":"2026-10-11T09:00:00Z"}"#

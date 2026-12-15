@@ -281,37 +281,13 @@ final class CloudParityP0FixesTests: XCTestCase {
                   ]
                 }
                 """#)
-            case ("GET", "/v1/bots/bot_1/activity"):
+            case ("GET", "/v1/threads"):
+                XCTAssertEqual(request.url?.query, "archived=false&limit=200&parent_id=bot_1&source_type=bot_worker")
                 return jsonResponse(for: request, body: #"""
-                {
-                  "items": [
-                    {
-                      "kind": "side_chat",
-                      "at": "2026-12-01T11:00:00Z",
-                      "running": true,
-                      "title": "Audit PR #42",
-                      "status": "running",
-                      "thread_id": "thr_side_1"
-                    },
-                    {
-                      "kind": "task",
-                      "at": "2026-12-01T10:30:00Z",
-                      "title": "Task item"
-                    }
-                  ],
-                  "started": {
-                    "thr_side_1": [
-                      {
-                        "kind": "side_chat",
-                        "at": "2026-12-01T11:05:00Z",
-                        "running": false,
-                        "title": "Child Worker",
-                        "status": "idle",
-                        "thread_id": "thr_side_2"
-                      }
-                    ]
-                  }
-                }
+                {"threads":[
+                    {"id":"thr_side_1","parent_thread_id":"bot_1","source_type":"bot_worker","title":"Audit PR #42","status":"starting","updated_at":"2026-12-01T11:00:00Z"},
+                    {"id":"thr_side_2","parent_thread_id":"bot_1","source_type":"bot_worker","title":"Child Worker","status":"idle","updated_at":"2026-12-01T11:05:00Z"}
+                ]}
                 """#)
             default:
                 return jsonResponse(for: request, status: 404, body: #"{"error":"not found"}"#)
@@ -548,7 +524,7 @@ final class CloudParityP0FixesTests: XCTestCase {
         XCTAssertTrue(ghReconnect.repos.isEmpty)
 
         // Cloud thread creation with environment_id + git_repos.
-        let cloudReq = CreateSessionRequest(
+        let cloudReq = CreateThread(
             title: "Build Feature",
             agent: "codex",
             spaceID: "spc_1",
@@ -562,7 +538,7 @@ final class CloudParityP0FixesTests: XCTestCase {
         XCTAssertEqual(encodedRepos.first?["repo"] as? String, "acme/jaz-ios")
         XCTAssertEqual(encodedRepos.first?["base_branch"] as? String, "main")
 
-        let machineReq = CreateSessionRequest(
+        let machineReq = CreateThread(
             title: "Run Locally",
             agent: "claude",
             spaceID: "spc_shared",

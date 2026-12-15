@@ -1,7 +1,5 @@
 import Foundation
 
-/// Transport routing for live voice on Local (`/v1/sessions/*`) vs Jaz Cloud
-/// (`/v1/threads/*` with `?format=session` and `Last-Event-ID` SSE resume).
 nonisolated struct LiveVoiceEndpoints: Equatable, Sendable {
     var mode: ServerMode
     var sseResume: Bool
@@ -16,33 +14,20 @@ nonisolated struct LiveVoiceEndpoints: Equatable, Sendable {
     var isCloud: Bool { mode == .cloud }
     var supportsClaudeRelay: Bool { !isCloud }
 
-    private var conversationRoot: String { isCloud ? "threads" : "sessions" }
-
     func snapshotPath(sessionID: String) -> String {
-        let base = RemoteSessionRepository.pathComponentPath(["v1", conversationRoot, sessionID, "messages"])
-        let query = isCloud
-            ? [URLQueryItem(name: "limit", value: "200")]
-            : [URLQueryItem(name: "turns", value: "14")]
-        return RemoteSessionRepository.queryPath(base, queryItems: query)
+        RemoteSessionRepository.historyPath(sessionID)
     }
 
     func eventsPath(sessionID: String, afterSeq: Int) -> String {
-        // Each server counts `after_seq` as the snapshot read from it does.
-        let base = RemoteSessionRepository.pathComponentPath(["v1", conversationRoot, sessionID, "events"])
-        var query: [URLQueryItem] = []
-        if isCloud {
-            query.append(URLQueryItem(name: "format", value: "session"))
-        }
-        query.append(URLQueryItem(name: "after_seq", value: String(afterSeq)))
-        return RemoteSessionRepository.queryPath(base, queryItems: query)
+        RemoteSessionRepository.eventsPath(sessionID, afterSeq: afterSeq)
     }
 
     func transcriptPath(sessionID: String) -> String {
-        RemoteSessionRepository.pathComponentPath(["v1", conversationRoot, sessionID, "voice", "transcript"])
+        RemoteSessionRepository.threadPath(sessionID, "voice", "transcript")
     }
 
     func diagnosticsPath(sessionID: String) -> String {
-        RemoteSessionRepository.pathComponentPath(["v1", conversationRoot, sessionID, "voice", "diagnostics"])
+        RemoteSessionRepository.threadPath(sessionID, "voice", "diagnostics")
     }
 
     func agentInputPath(sessionID: String) -> String {

@@ -26,7 +26,7 @@ struct NewChatSubmission: Equatable {
 
     var voice: Bool { intent == .voice }
 
-    var openingTurn: OpeningTurn? {
+    var openingTurn: InitialMessage? {
         guard let text = initialMessage, !text.trimmed.isEmpty || !attachments.isEmpty,
               attachments.count <= 5,
               attachments.reduce(0, { $0 + $1.data.count }) <= 8 * 1024 * 1024 else { return nil }
@@ -38,7 +38,7 @@ struct NewChatSubmission: Equatable {
         }
         // Arbitrary files require a run ID for uploading.
         guard images.count == attachments.count else { return nil }
-        return OpeningTurn(text: text, images: images.isEmpty ? nil : images, planRequested: planRequested ? true : nil)
+        return InitialMessage(text: text, images: images.isEmpty ? nil : images, planRequested: planRequested ? true : nil)
     }
 
     var initialMessage: String? {

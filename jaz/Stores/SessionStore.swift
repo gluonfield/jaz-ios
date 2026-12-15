@@ -252,7 +252,7 @@ final class SessionStore {
     }
 
     func supportsOpeningTurn() async -> Bool {
-        await connection.resolveCloudCapabilities()
+        await connection.resolveCapabilities()
         return connection.supportsOpeningTurn
     }
 
@@ -269,14 +269,14 @@ final class SessionStore {
         gitRepos: [ThreadGitRepoInput]? = nil,
         executorTarget: String? = nil,
         deviceGrantID: String? = nil,
-        openingTurn: OpeningTurn? = nil,
+        openingTurn: InitialMessage? = nil,
         creationID: String? = nil,
         onOpeningTurnAccepted: @escaping () -> Void = {}
     ) throws -> SessionCreation {
         guard connection.canWriteWorkspace else { throw ConnectionStore.viewerReadOnlyError }
         guard let repository = connection.repository else { throw APIError.missingRepository }
         let agent = agent?.nilIfEmpty
-        let request = CreateSessionRequest(
+        let request = CreateThread(
             title: title?.trimmed.nilIfEmpty,
             runtime: agent == nil ? nil : "acp",
             agent: agent,
@@ -290,8 +290,9 @@ final class SessionStore {
             gitRepos: gitRepos?.isEmpty == false ? gitRepos : nil,
             executorTarget: executorTarget?.trimmed.nilIfEmpty,
             deviceGrantID: deviceGrantID?.trimmed.nilIfEmpty,
-            openingTurn: openingTurn,
-            creationID: creationID
+            clientMessageID: openingTurn == nil ? nil : creationID,
+            idempotencyKey: creationID,
+            initialMessage: openingTurn
         )
         let create = try repository.prepareSessionCreation(request)
         return {

@@ -204,7 +204,7 @@ final class SystemIntegrationTests: XCTestCase {
             case "/v1/settings/voice":
                 settingsStarted.fulfill()
                 for await _ in settingsGate {}
-            case "/v1/sessions/primary/messages":
+            case "/v1/threads/primary/messages":
                 for await _ in settingsGate {}
             default: break
             }
@@ -330,8 +330,8 @@ final class SystemIntegrationTests: XCTestCase {
                 return (200, Data(#"{"agent":"openai","provider":"openai","voice":"cove","voices":["cove"],"providers":[{"id":"openai","label":"OpenAI Account","available":true}]}"#.utf8))
             case "/v1/voice/connect":
                 return (201, Data(#"{"provider":"openai","sdp":"v=0\r\nanswer"}"#.utf8))
-            case "/v1/sessions/primary/messages":
-                XCTAssertEqual(request.url?.query, "turns=14")
+            case "/v1/threads/primary/messages":
+                XCTAssertEqual(request.url?.query, "limit=200")
                 reads += 1
                 let message = reads == 1 ? "Prior chat" : "Already in the live transcript"
                 if reads == 1 { initial.fulfill() } else if reads == 2 { refresh.fulfill() }
@@ -343,7 +343,7 @@ final class SystemIntegrationTests: XCTestCase {
                  "latest_event_seq":4}
                 """
                 return (200, Data(body.utf8))
-            case "/v1/sessions/primary/events":
+            case "/v1/threads/primary/events":
                 return (200, Data())
             default:
                 return try await previous(request)
@@ -374,7 +374,7 @@ final class SystemIntegrationTests: XCTestCase {
             if request.url?.path == "/v1/settings/voice" {
                 return (200, Data(#"{"agent":"openai","provider":"openai","voice":"cove","voices":["cove"],"providers":[{"id":"openai","label":"OpenAI Account","available":true}]}"#.utf8))
             }
-            if request.url?.path == "/v1/sessions/old-primary/messages" {
+            if request.url?.path == "/v1/threads/old-primary/messages" {
                 return (404, Data(#"{"error":"Conversation not found"}"#.utf8))
             }
             return try await previous(request)
@@ -456,9 +456,9 @@ final class SystemIntegrationTests: XCTestCase {
                 return (200, Data(#"{"agent":"openai","provider":"openai","voice":"cove","voices":["cove"],"providers":[{"id":"openai","label":"OpenAI Account","available":true}]}"#.utf8))
             case "/v1/voice/connect":
                 return (201, Data(#"{"provider":"openai","sdp":"v=0\r\nanswer"}"#.utf8))
-            case "/v1/sessions/\(sessionID)/messages":
+            case "/v1/threads/\(sessionID)/messages":
                 return (200, Data(#"{"session":{"id":"\#(sessionID)","title":"Prime","status":"idle"},"messages":[],"events":[],"latest_event_seq":0}"#.utf8))
-            case "/v1/sessions/\(sessionID)/events":
+            case "/v1/threads/\(sessionID)/events":
                 for await _ in events {}
                 return (200, Data())
             default:
@@ -688,7 +688,7 @@ final class SystemIntegrationTests: XCTestCase {
                 return (200, Data(#"{"agent":"openai","provider":"openai","voice":"cove","voices":["cove"],"providers":[{"id":"openai","label":"OpenAI","available":true}]}"#.utf8))
             case "/v1/voice/connect":
                 return (201, Data(#"{"provider":"openai","sdp":"v=0\r\nanswer"}"#.utf8))
-            case "/v1/sessions/primary/messages":
+            case "/v1/threads/primary/messages":
                 return (200, Data(#"{"messages":[],"events":[],"latest_event_seq":0}"#.utf8))
             default:
                 return try await previous(request)

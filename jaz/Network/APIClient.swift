@@ -773,11 +773,12 @@ final class APIClient {
                         var lastSequence = replay.afterSeq
                         for try await byte in bytes {
                             if Task.isCancelled { break }
-                            guard let message = try frame.consume(byte), message.id > lastSequence else { continue }
+                            guard let message = try frame.consume(byte) else { continue }
+                            if let id = message.id, id <= lastSequence { continue }
                             let event = try decoder.decode(T.self, from: Data(message.data.utf8))
-                            guard replay.sequence(event) == message.id else { throw APIError.invalidResponse }
+                            guard (replay.sequence(event) ?? 0) == (message.id ?? 0) else { throw APIError.invalidResponse }
                             continuation.yield(event)
-                            lastSequence = message.id
+                            if let id = message.id { lastSequence = id }
                         }
                         continuation.finish()
                         return
@@ -873,11 +874,7 @@ nonisolated func sseDataPayload(from line: String) -> String? {
 
 /// The message a JSON error body names, as desktop reads it.
 nonisolated private func namedError(in data: Data) -> String? {
-    guard let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-          let error = body["error"] as? String,
-          !error.isEmpty
-    else { return nil }
-    return error
+    try? JSONDecoder().decode(ThreadError.self, from: data).error.nilIfEmpty
 }
 
 private struct JSONDecodeJob<T: Decodable>: @unchecked Sendable {

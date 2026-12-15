@@ -245,7 +245,7 @@ final class PlaceMapTests: XCTestCase {
             if request.url?.path == "/v1/threads/thread/queue" {
                 return (200, Data(ThreadWireFixture.queue().utf8))
             }
-            return request.url?.path == "/v1/sessions/thread/messages" ? (200, Data(Self.coffeeThread.utf8)) : (200, Data("{}".utf8))
+            return request.url?.path == "/v1/threads/thread/messages" ? (200, Data(Self.coffeeThread.utf8)) : (200, Data("{}".utf8))
         }
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "PlaceMapTests.\(UUID().uuidString)"))
         let connection = ConnectionStore(settings: BackendSettings(defaults: defaults), session: transport)
@@ -346,7 +346,7 @@ final class PlaceMapTests: XCTestCase {
       {"seq":5,"session_id":"thread","type":"acp_tool","at":"2026-11-27T12:00:03Z","acp":{"id":"thread","slug":"coffee","agent":"claude","session_id":"native","state":"running","tool_calls":[{"id":"corrected","tool_name":"mcp__jaztools__show_map","title":"Locating cafés","status":"completed"}]}},
       {"seq":6,"session_id":"thread","type":"acp_message","content":"Caravan is the pick: good coffee and room to sit.","at":"2026-11-27T12:00:04Z","acp":{"id":"thread","slug":"coffee","agent":"claude","session_id":"native","state":"completed"}}
      ],
-     "latest_event_seq":6,"history_revision":1,"has_earlier":false,"before_event_seq":0,"before_message_seq":0}
+     "latest_event_seq":6,"history_revision":1,"has_earlier":false,"oldest_seq":0}
     """#
 
     private static func mapTitle(_ item: TimelineItem) -> String? {

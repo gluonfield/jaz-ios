@@ -41,7 +41,7 @@ final class MessageInteractionTests: XCTestCase {
     }
 
     private func verifyReply(cloud: Bool, bot: Bool) async throws {
-        let threadPath = cloud ? "/v1/threads/thread" : "/v1/sessions/thread"
+        let threadPath = "/v1/threads/thread"
         let sendPath = "/v1/threads/thread/turns"
         let parentID = bot ? "ethread:3" : "m3"
         let parentText = "The motor arrived on Tuesday."
@@ -65,8 +65,6 @@ final class MessageInteractionTests: XCTestCase {
                 accepted = true
                 let id = try XCTUnwrap(payload["client_request_id"] as? String)
                 return self.json(ThreadWireFixture.admission(request: id))
-            case ("GET", "/v1/sessions"):
-                return self.json(#"{"sessions":[]}"#)
             case ("GET", "/v1/threads"):
                 return self.json(#"{"threads":[]}"#)
             case ("GET", "/v1/threads/thread/queue"):
@@ -122,7 +120,7 @@ final class MessageInteractionTests: XCTestCase {
     }
 
     private func verifyReaction(cloud: Bool, room isRoom: Bool, projected: Bool = false) async throws {
-        let threadPath = cloud ? "/v1/threads/thread" : "/v1/sessions/thread"
+        let threadPath = "/v1/threads/thread"
         let messageID = if projected {
             "eacp_text:thread:reply"
         } else if isRoom {
@@ -151,7 +149,7 @@ final class MessageInteractionTests: XCTestCase {
                 let roomReactions = projected && !emitted ? "" : #","message_id":"\#(messageID)","reactions":[\#(snapshot)]"#
                 let room = #"{"seq":3,\#(projection)"session_id":"thread","type":"room_message","at":"\#(self.at)","room_message":{"speaker":"bot","name":"Bot","text":"Check the link"}\#(roomReactions)}"#
                 return self.json(self.history(bot: true, messages: isRoom ? [] : [message], events: isRoom ? [room] : []))
-            case ("GET", cloud ? "/v1/threads/thread/events" : "/v1/sessions/thread/events"):
+            case ("GET", "/v1/threads/thread/events"):
                 if emitted { return (200, "text/event-stream", ": connected\n\n") }
                 emitted = true
                 let sequence = cloud ? #""seq":21,"# : ""
@@ -159,8 +157,8 @@ final class MessageInteractionTests: XCTestCase {
                 return self.sse(frame, id: cloud ? 21 : nil)
             case ("GET", threadPath):
                 return self.json("{}")
-            case ("GET", "/v1/sessions"):
-                return self.json(#"{"sessions":[]}"#)
+            case ("GET", "/v1/threads"):
+                return self.json(#"{"threads":[]}"#)
             case ("GET", "/v1/threads/thread/queue"):
                 return self.json(ThreadWireFixture.queue())
             default:
@@ -253,7 +251,7 @@ final class MessageInteractionTests: XCTestCase {
         XCTAssertTrue(visibleReactions().isEmpty)
         let refreshed = await sessions.loadThread(id: "thread", force: true)
         XCTAssertTrue(refreshed)
-        XCTAssertEqual(sessions.details["thread"]?.resumeSeq, 22)
+        XCTAssertEqual(sessions.details["thread"]?.replayCursor, 22)
         XCTAssertEqual(sessions.details["thread"]?.messages.first?.seq, 3)
         XCTAssertTrue(visibleReactions().isEmpty)
     }
@@ -294,7 +292,7 @@ final class MessageInteractionTests: XCTestCase {
         let found = await sessions.findReplyParent(quote.id, in: "thread")
         XCTAssertTrue(found)
         XCTAssertEqual(sessions.details["thread"]?.messages.map(\.seq), [3, 21])
-        XCTAssertEqual(sessions.details["thread"]?.resumeSeq, 21)
+        XCTAssertEqual(sessions.details["thread"]?.replayCursor, 21)
     }
 
     func testUnsupportedReactionDoesNotSendARequest() async throws {
@@ -721,7 +719,7 @@ final class MessageInteractionTests: XCTestCase {
                 return self.json(String(decoding: botsResponse, as: UTF8.self))
             case ("GET", "/v1/threads/thread/queue"):
                 return self.json(ThreadWireFixture.queue())
-            case ("GET", "/v1/sessions/thread/messages"):
+            case ("GET", "/v1/threads/thread/messages"):
                 return self.json(self.history(
                     bot: surface != .thread,
                     messages: fromRoom ? [] : [savedMessage],
@@ -856,7 +854,7 @@ final class MessageInteractionTests: XCTestCase {
         {"session":{"id":"thread","slug":"thread","status":"idle","runtime":"acp","source_type":"\#(bot ? "bot" : "")",
         "created_at":"\#(at)","updated_at":"\#(at)"},"messages":[\#(messages.joined(separator: ","))],
         "events":[\#(events.joined(separator: ","))],"latest_event_seq":\#(cursor),"replay_cursor":\#(cursor),
-        "oldest_seq":\#(earlier ? 19 : 1),"has_earlier":\#(earlier),"history_revision":0}
+        "oldest_seq":\#(earlier ? 19 : 1),"has_earlier":\#(earlier),"history_revision":1,"server_head_seq":\#(cursor)}
         """#
     }
 

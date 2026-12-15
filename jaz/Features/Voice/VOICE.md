@@ -34,7 +34,7 @@ running call in `VoiceModeView`.
   rejection retains the journal and waits for explicit voice reconnection.
 
 Connect waterfall optimizations:
-- `GET /v1/settings/voice`, `GET /v1/sessions/{session}/messages?turns=14`, and
+- `GET /v1/settings/voice`, `GET /v1/threads/{session}/messages?limit=200`, and
   microphone permission run in parallel in the app. SDP offer creation overlaps
   snapshot loading and gives ICE up to two seconds to gather. The microphone
   watchdog starts when WebRTC connects and pauses if the media path drops.

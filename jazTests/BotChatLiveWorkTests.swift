@@ -27,9 +27,9 @@ final class BotChatLiveWorkTests: XCTestCase {
             switch request.url?.path {
             case "/v1/bots":
                 return (200, try JSONEncoder().encode(["bots": [liveWorkBot]]))
-            case "/v1/sessions/\(liveWorkBotID)/messages":
+            case "/v1/threads/\(liveWorkBotID)/messages":
                 return (200, Data(server.page.utf8))
-            case "/v1/sessions" where request.url?.query == "parent_id=\(liveWorkBotID)&source_type=bot_worker":
+            case "/v1/threads" where request.url?.query == "archived=false&limit=200&parent_id=\(liveWorkBotID)&source_type=bot_worker":
                 return (200, Data(DesktopEvents.sideChats.utf8))
             default:
                 return (200, Data("{}".utf8))
@@ -54,16 +54,12 @@ final class BotChatLiveWorkTests: XCTestCase {
         StubBackendURLProtocol.handler = nil
     }
 
-    /// Desktop counts a thread's events twice over: within the thread, for
-    /// `/v1/sessions/{id}/messages` and `/v1/sessions/{id}/events`, and
-    /// across the server, for `/v1/threads/{id}/events`. A cursor read from
-    /// one and sent to the other asks for the thread's whole record again.
     func testALocalChatFollowsItsThreadFromWhereThePageItReadEnds() async throws {
         _ = try await openChat()
 
         let request = try XCTUnwrap(EventStreamURLProtocol.request)
-        XCTAssertEqual(request.url?.path, "/v1/sessions/\(liveWorkBotID)/events")
-        XCTAssertEqual(request.url?.query, "after_seq=\(server.pageEnd)")
+        XCTAssertEqual(request.url?.path, "/v1/threads/\(liveWorkBotID)/events")
+        XCTAssertEqual(request.url?.query, "format=session&after_seq=\(server.pageEnd)")
     }
 
     func testTheWorkingLineHoldsStillWhileSideChatsReportIn() async throws {
@@ -210,14 +206,9 @@ private let liveWorkBot = Bot(
 private struct DesktopEvents {
     private static let posts = 40
     private static let children = ["side-overlay", "side-waves"]
-    /// Where the server-wide count stood when the thread began.
-    private static let serverWideStart = 2_000_000
-
-    /// The server-wide count for the stream that was opened, or the thread's own.
     private var lastSequence = 0
 
-    /// The last event of the page the chat reads, counted within the thread.
-    var pageEnd: Int { Self.posts + Self.children.count }
+    var pageEnd: Int { Self.posts + Self.children.count + 1 }
 
     /// The bot's threads, both running.
     static var sideChats: String {
@@ -225,7 +216,7 @@ private struct DesktopEvents {
         func thread(_ id: String, _ title: String) -> String {
             #"{"id":"\#(id)","slug":"\#(id)","title":"\#(title)","parent_id":"\#(liveWorkBotID)","status":"running","runtime":"acp","source_type":"bot_worker","created_at":"\#(at)","updated_at":"\#(at)","last_attention_at":"\#(at)"}"#
         }
-        return #"{"sessions":[\#(thread(children[0], "Overlay polish")),\#(thread(children[1], "Protocol waves"))]}"#
+        return #"{"threads":[\#(thread(children[0], "Overlay polish")),\#(thread(children[1], "Protocol waves"))]}"#
     }
 
     /// The chat's latest page: what the person asked, what the bot posted
@@ -237,8 +228,8 @@ private struct DesktopEvents {
         }
         return """
         {"session":{"id":"\(liveWorkBotID)","slug":"planner","title":"Planner","status":"idle","runtime":"acp","source_type":"bot","created_at":"2026-10-18T08:00:00Z","updated_at":"2026-10-18T10:00:00Z","last_attention_at":"2026-10-18T10:00:00Z"},
-         "messages":[{"seq":1,"role":"user","content":"Keep me posted.","created_at":"2026-10-18T08:00:00Z","blocks":[]}],"events":[\((posts + reports).joined(separator: ","))],"latest_event_seq":\(pageEnd),
-         "acp_state":"idle","history_revision":7,"has_earlier":false,"before_event_seq":0,"before_message_seq":0}
+         "messages":[{"seq":1,"role":"user","content":"Keep me posted.","created_at":"2026-10-18T08:00:00Z","blocks":[]}],"events":[\((posts + reports).joined(separator: ","))],"latest_event_seq":\(pageEnd - 1),"replay_cursor":\(pageEnd),"server_head_seq":\(pageEnd),
+         "acp_state":"idle","history_revision":7,"has_earlier":false,"oldest_seq":1}
         """
     }
 
@@ -247,19 +238,8 @@ private struct DesktopEvents {
         let url = request.url
         let query = url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }?.queryItems
         let cursor = query?.first { $0.name == "after_seq" }?.value.flatMap(Int.init) ?? 0
-        guard url?.path.hasPrefix("/v1/threads/") == true else {
-            // The page's own events are all at or before a cursor read from it.
-            XCTAssertEqual(cursor, pageEnd)
-            lastSequence = pageEnd
-            return
-        }
-        let record = Self.record
-        for event in record.enumerated() where Self.serverWideStart + event.offset + 1 > cursor {
-            EventStreamURLProtocol.send(event.element(Self.serverWideStart + event.offset + 1))
-        }
-        lastSequence = Self.serverWideStart + record.count
-        // Stored messages were among them, so the reader is told to read the thread again.
-        EventStreamURLProtocol.send(#"{"seq":0,"session_id":"\#(liveWorkBotID)","type":"assistant","at":"0001-01-01T00:00:00Z"}"#)
+        XCTAssertEqual(cursor, pageEnd)
+        lastSequence = pageEnd
     }
 
     mutating func postUpdate() {
@@ -272,23 +252,6 @@ private struct DesktopEvents {
         for child in Self.children {
             lastSequence += 1
             EventStreamURLProtocol.send(Self.report(child, state: "running", seq: lastSequence, at: .now))
-        }
-    }
-
-    /// The thread's whole record, each event awaiting its number: for every
-    /// post, the bot's own turn around it and a side chat of that time that
-    /// came and went.
-    private static var record: [(Int) -> String] {
-        (1...posts).flatMap { index -> [(Int) -> String] in
-            let at = postDate(index)
-            let past = "past-task-\(index)"
-            return [
-                { report(liveWorkBotID, state: "running", seq: $0, at: at, parent: false) },
-                { report(past, state: "running", seq: $0, at: at) },
-                { post(index, seq: $0) },
-                { report(past, state: "idle", seq: $0, at: at) },
-                { report(liveWorkBotID, state: "idle", seq: $0, at: at, parent: false) },
-            ]
         }
     }
 

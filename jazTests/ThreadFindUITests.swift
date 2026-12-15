@@ -310,7 +310,8 @@ final class ThreadFindUITests: XCTestCase {
         let payload: [String: Any] = [
             "session": ["id": id, "slug": id, "title": "Find test", "status": live ? "running" : "idle", "runtime": flat ? "legacy" : "acp", "created_at": date, "updated_at": date, "last_attention_at": date],
             "messages": messages, "events": events, "latest_event_seq": work ? 3 : 0, "history_revision": 1,
-            "has_earlier": hasEarlier, "before_message_seq": hasEarlier ? 100 : 0, "before_event_seq": 0
+            "server_head_seq": 900, "replay_cursor": earlier ? 99 : 900,
+            "has_earlier": hasEarlier, "oldest_seq": hasEarlier ? 100 : 0
         ]
         return try JSONSerialization.data(withJSONObject: payload)
     }

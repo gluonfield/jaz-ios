@@ -266,7 +266,7 @@ final class CloudLocalParityTests: XCTestCase {
         XCTAssertEqual(config.effectiveReasoningEffort, "high")
 
         // Creating a Cloud session with the default model (empty model string) still sends the exact model_profile_id.
-        _ = try await repo.createSession(CreateSessionRequest(
+        _ = try await repo.createSession(CreateThread(
             title: nil,
             runtime: "acp",
             agent: config.selectedAgent,
@@ -302,23 +302,25 @@ final class CloudLocalParityTests: XCTestCase {
         XCTAssertEqual(mapped.settings.models(for: "prof_legacy").map(\.label), ["gpt-6.1-sol", "gpt-5.4"])
         XCTAssertEqual(
             mapped.settings.reasoningAvailability(for: "prof_legacy", model: "openai/gpt-6.1-sol").options.map(\.value),
-            ["low", "medium", "high", "xhigh"]
+            ["xhigh"]
         )
 
         let bareArrayJSON = #"[{"profile_id":"bare_1","provider":"anthropic","display_name":"Anthropic","models":[{"value":"claude-sonnet-4-6"}]}]"#
         let bareDecoded = try JSONDecoder().decode(CloudModelsResponse.self, from: Data(bareArrayJSON.utf8))
-        XCTAssertEqual(bareDecoded.models?.map(\.profileID), ["bare_1"])
+        let settings = CloudModelMapping.agentSettings(from: bareDecoded.models ?? []).settings
+        XCTAssertEqual(settings.reasoningAvailability(for: "bare_1", model: "claude-sonnet-4-6"), .unavailable)
     }
 
     // MARK: - 2. Chat List Parity: Untitled UUID Titles, Sourced Filtering, Runtime Agent, Space Grouping
 
-    func testCloudThreadsFormatUntitledUUIDsFilterSourcedAndInferRealAgents() async throws {
+    func testCloudThreadsPageWithOpaqueCursorAndKeepAgentUnknownWithoutMetadata() async throws {
         let baseURL = freshTarget()
         CloudParityURLProtocol.handler = { request in
             switch (request.httpMethod ?? "GET", request.url?.path ?? "") {
-            case ("GET", "/v1/threads"):
+            case ("GET", "/v1/threads") where request.url?.query == "archived=false&limit=200":
                 return (200, "application/json", #"""
                 {
+                  "next_cursor": "cursor+a=b",
                   "threads": [
                     {
                       "id": "a1b2c3d4-e5f6-4789-abcd-0123456789ef",
@@ -331,7 +333,22 @@ final class CloudLocalParityTests: XCTestCase {
                       "pinned": false,
                       "archived": false,
                       "updated_at": "2026-11-28T09:15:00Z"
-                    },
+                    }
+                  ]
+                }
+                """#)
+            case ("GET", "/v1/threads"):
+                let url = try XCTUnwrap(request.url)
+                let parts = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false))
+                XCTAssertTrue(parts.percentEncodedQuery?.contains("%2B") == true)
+                XCTAssertEqual(parts.queryItems, [
+                    URLQueryItem(name: "archived", value: "false"),
+                    URLQueryItem(name: "limit", value: "200"),
+                    URLQueryItem(name: "cursor", value: "cursor+a=b")
+                ])
+                return (200, "application/json", #"""
+                {
+                  "threads": [
                     {
                       "id": "thr_space",
                       "space_id": "spc_eng",
@@ -342,27 +359,6 @@ final class CloudLocalParityTests: XCTestCase {
                       "pinned": true,
                       "archived": false,
                       "updated_at": "2026-11-28T09:30:00Z"
-                    },
-                    {
-                      "id": "bot_main",
-                      "source_type": "bot",
-                      "title": "Chief of Staff",
-                      "status": "idle",
-                      "updated_at": "2026-11-28T09:35:00Z"
-                    },
-                    {
-                      "id": "loop_run_1",
-                      "source_type": "loop_run",
-                      "title": "Daily Digest",
-                      "status": "idle",
-                      "updated_at": "2026-11-28T09:36:00Z"
-                    },
-                    {
-                      "id": "mcp_ctx_1",
-                      "source_type": "native_mcp_context",
-                      "title": "Internal context",
-                      "status": "idle",
-                      "updated_at": "2026-11-28T09:37:00Z"
                     }
                   ]
                 }
@@ -375,7 +371,6 @@ final class CloudLocalParityTests: XCTestCase {
         let repo = CloudSessionRepository(client: APIClient(baseURL: baseURL, token: "cloud-jwt", session: session))
         let sessions = try await repo.listSessions()
 
-        // All sourced threads (bot, loop_run, native_mcp_context) are excluded, matching Local.
         XCTAssertEqual(sessions.map(\.id), ["a1b2c3d4-e5f6-4789-abcd-0123456789ef", "thr_space"])
 
         let untitled = sessions[0]
@@ -386,11 +381,8 @@ final class CloudLocalParityTests: XCTestCase {
         XCTAssertEqual(untitled.unread, true)
 
         let spaceSession = sessions[1]
-        XCTAssertEqual(spaceSession.runtimeRef?.agent, "antigravity")
+        XCTAssertNil(spaceSession.runtimeRef?.agent)
         XCTAssertEqual(spaceSession.status, "running")
-
-        let searchHits = try await repo.searchSessions(query: "daily", limit: 10, includeArchived: true)
-        XCTAssertTrue(searchHits.isEmpty, "Sourced loop_run threads must not appear in thread search")
     }
 
     func testCloudSpacesGroupIdenticallyToLocalProjects() {

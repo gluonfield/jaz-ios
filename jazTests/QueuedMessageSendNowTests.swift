@@ -308,25 +308,22 @@ private final class LiveQueueServer {
         case (_, "/.well-known/jaz-server"):
             return cloud
                 ? (200, #"{"mode":"cloud","auth":"bearer","capabilities":{"queue_mutations":true}}"#)
-                : (200, #"{"ok":true,"mode":"local","auth":"bearer"}"#)
+                : (200, #"{"ok":true,"mode":"local","auth":"bearer","capabilities":{"queue_mutations":true,"pagination":true}}"#)
         case (_, "/health"):
             return (200, #"{"ok":true,"auth_required":true}"#)
         case (_, "/v1/auth/check"):
             return (200, #"{"ok":true,"auth_kind":"bearer"}"#)
         case (_, "/v1/auth/me"):
             return (200, #"{"role":"member"}"#)
-        case ("GET", "/v1/sessions/\(Self.threadID)/messages"), ("GET", "/v1/threads/\(Self.threadID)/messages"):
+        case ("GET", "/v1/threads/\(Self.threadID)/messages"):
             historyReads += 1
             if historyReads > 1 {
                 try await Task.sleep(for: historyDelay)
             }
             return (200, history())
-        case ("GET", "/v1/sessions/\(Self.threadID)"):
-            try await Task.sleep(for: .milliseconds(60))
-            return (200, localSession())
         case ("GET", "/v1/threads/\(Self.threadID)"):
             try await Task.sleep(for: .milliseconds(60))
-            return (200, cloudThread())
+            return (200, cloud ? cloudThread() : localSession())
         case ("GET", "/v1/threads/\(Self.threadID)/queue"):
             try await Task.sleep(for: .milliseconds(60))
             return (200, queueSnapshot())
@@ -408,7 +405,7 @@ private final class LiveQueueServer {
         let sent = persisted.map {
             #",{"seq":2,"role":"user","content":"\#($0.text)","client_message_id":"\#($0.clientRequestID)","created_at":"2026-11-30T01:00:01Z"}"#
         } ?? ""
-        return #"{"session":\#(session),"messages":[{"seq":1,"role":"user","content":"Check the press line","created_at":"2026-11-30T01:00:00Z"}\#(sent)],"events":[],"latest_event_seq":1,"history_revision":1,"has_earlier":false,"before_event_seq":0,"before_message_seq":0,"acp_state":"running"}"#
+        return #"{"session":\#(session),"messages":[{"seq":1,"role":"user","content":"Check the press line","created_at":"2026-11-30T01:00:00Z"}\#(sent)],"events":[],"latest_event_seq":1,"history_revision":1,"has_earlier":false,"oldest_seq":0,"acp_state":"running"}"#
     }
 
     func tokenEvent() -> String {

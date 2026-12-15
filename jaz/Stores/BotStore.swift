@@ -330,7 +330,7 @@ final class BotStore {
             text: groupPostText(text, replyingTo: reply),
             attachments: attachments,
             sentAt: .now,
-            afterSeq: sessions.details[groupID]?.resumeSeq ?? 0
+            afterSeq: sessions.details[groupID]?.replayCursor ?? 0
         )
         // Photos show from the phone while they upload.
         for attachment in attachments {

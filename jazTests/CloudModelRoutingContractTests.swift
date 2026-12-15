@@ -140,7 +140,7 @@ final class CloudModelRoutingContractTests: XCTestCase {
             config.selectAgent(expected.profile, explicit: true, preferences: preferences)
             XCTAssertEqual(config.selectedModel, "")
             XCTAssertEqual(config.effectiveModel, expected.model)
-            _ = try await repo.createSession(CreateSessionRequest(
+            _ = try await repo.createSession(CreateThread(
                 title: nil,
                 runtime: "acp",
                 agent: config.selectedAgent,
@@ -177,8 +177,7 @@ final class CloudModelRoutingContractTests: XCTestCase {
           "updated_at": "2026-12-03T05:21:00Z"
         }
         """#
-        let decodedThread = try JSONDecoder().decode(CloudThread.self, from: Data(rawThread.utf8))
-        let mappedSession = CloudModelMapping.session(from: decodedThread)
+        let mappedSession = try JSONDecoder().decode(JazSession.self, from: Data(rawThread.utf8))
         XCTAssertEqual(mappedSession.status, "error")
         XCTAssertEqual(mappedSession.error, "codex_oauth api error (status 400): model not supported")
 
@@ -203,9 +202,8 @@ final class CloudModelRoutingContractTests: XCTestCase {
         }
         """#
         let decodedPayload = try JSONDecoder().decode(SessionMessagesPayload.self, from: Data(rawMessages.utf8))
-        let normalized = decodedPayload
-        XCTAssertEqual(normalized.session.status, "error")
-        XCTAssertEqual(normalized.session.error, "upstream quota exceeded")
-        XCTAssertEqual(normalized.acpError, "upstream quota exceeded")
+        XCTAssertEqual(decodedPayload.session.status, "error")
+        XCTAssertEqual(decodedPayload.session.error, "upstream quota exceeded")
+        XCTAssertEqual(decodedPayload.acpError, "upstream quota exceeded")
     }
 }

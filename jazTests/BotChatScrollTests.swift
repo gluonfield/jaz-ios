@@ -43,9 +43,9 @@ final class BotChatScrollTests: XCTestCase {
         historyRequests = []
         StubBackendURLProtocol.handler = { [unowned self] request in
             switch request.url?.path {
-            case "/v1/sessions/\(botChatID)/messages":
+            case "/v1/threads/\(botChatID)/messages":
                 let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems
-                let before = query?.first { $0.name == "before_event_seq" }?.value.flatMap(Int.init)
+                let before = query?.first { $0.name == "before_seq" }?.value.flatMap(Int.init)
                 if let before {
                     historyRequests.append(before)
                 }
@@ -713,7 +713,7 @@ final class BotChatScrollTests: XCTestCase {
         await sessions.loadThread(id: botChatID, force: true)
         XCTAssertEqual(sessions.details[botChatID]?.events.first?.seq, 53)
         XCTAssertEqual(sessions.details[botChatID]?.events.last?.seq, 81)
-        XCTAssertEqual(sessions.details[botChatID]?.historyCursor?.beforeEventSeq, 53)
+        XCTAssertEqual(sessions.details[botChatID]?.historyCursor?.oldestSeq, 53)
         let stayed = await layoutSettles(host.view) {
             window.descendants(of: UITextView.self).contains {
                 $0.attributedText.string == text && abs($0.frame(in: window).minY - originalY) <= 2

@@ -72,8 +72,6 @@ struct OpenPluginViewRequest: Encodable, Sendable {
 }
 
 extension PluginView {
-    /// Query items shared by Local `/v1/sessions/{id}/plugin-views/state` and
-    /// Cloud `/v1/threads/{id}/plugin-views/state`.
     nonisolated var stateQueryItems: [URLQueryItem] {
         [
             URLQueryItem(name: "reference", value: reference ?? ""),

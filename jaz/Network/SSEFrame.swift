@@ -8,7 +8,7 @@ nonisolated struct SSEReplay<Event>: Sendable {
 /// Canonical streams checkpoint only complete, numbered SSE records.
 nonisolated struct SSEFrame {
     struct Message {
-        var id: Int
+        var id: Int?
         var data: String
     }
 
@@ -34,13 +34,15 @@ nonisolated struct SSEFrame {
                 data.removeAll(keepingCapacity: true)
             }
             guard !data.isEmpty else { return nil }
-            guard let id, id > 0 else { throw APIError.invalidResponse }
             return Message(id: id, data: data.joined(separator: "\n"))
         }
         if let payload = sseDataPayload(from: line) {
             data.append(payload)
         } else if line.hasPrefix("id:") {
-            id = Int(line.dropFirst(3).trimmingCharacters(in: .whitespaces))
+            guard let value = Int(line.dropFirst(3).trimmingCharacters(in: .whitespaces)), value > 0 else {
+                throw APIError.invalidResponse
+            }
+            id = value
         }
         return nil
     }

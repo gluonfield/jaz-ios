@@ -570,11 +570,3 @@ nonisolated enum ProjectDocumentSaveOutcome: Equatable, Sendable {
     case saved(ProjectDocument)
     case conflict(current: ProjectDocument?)
 }
-
-nonisolated struct ThreadSpacePatchRequest: Encodable, Sendable {
-    var spaceID: String
-
-    enum CodingKeys: String, CodingKey {
-        case spaceID = "space_id"
-    }
-}

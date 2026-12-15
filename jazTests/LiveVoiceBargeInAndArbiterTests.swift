@@ -321,7 +321,7 @@ final class LiveVoiceBargeInAndArbiterTests: XCTestCase {
             switch path {
             case "/v1/voice/connect":
                 return (201, Data(#"{"provider":"openai","voice":"cove","sdp":"v=0\r\nanswer"}"#.utf8))
-            case "/v1/sessions/\(primeID)/messages":
+            case "/v1/threads/\(primeID)/messages":
                 if let reqID = admittedRequestID, let callID = admittedCallID {
                     if replyReady {
                         desktopObservedReply = true
@@ -350,7 +350,7 @@ final class LiveVoiceBargeInAndArbiterTests: XCTestCase {
                 {"session":{"id":"\(primeID)","title":"Prime","source_type":"bot","status":"idle"},
                  "messages":[],"events":[],"latest_event_seq":5080}
                 """.utf8))
-            case "/v1/sessions/\(primeID)/events":
+            case "/v1/threads/\(primeID)/events":
                 sseAttempt += 1
                 if sseAttempt == 1 {
                     while !replyReady {
@@ -375,10 +375,10 @@ final class LiveVoiceBargeInAndArbiterTests: XCTestCase {
                     admittedRequestID = contexts.first?["request_id"] as? String
                 }
                 return (200, Data("{}".utf8))
-            case "/v1/sessions/\(primeID)/voice/transcript":
+            case "/v1/threads/\(primeID)/voice/transcript":
                 transcriptFlushed = true
                 return (204, Data())
-            case "/v1/sessions/\(primeID)/voice/diagnostics":
+            case "/v1/threads/\(primeID)/voice/diagnostics":
                 if let batch = try JSONSerialization.jsonObject(with: request.bodyData()) as? [[String: Any]] {
                     diagnosticStages.append(contentsOf: batch.compactMap { $0["stage"] as? String })
                 }
@@ -461,12 +461,12 @@ final class LiveVoiceBargeInAndArbiterTests: XCTestCase {
             switch request.url?.path {
             case "/v1/voice/connect":
                 return (201, Data(#"{"provider":"openai","voice":"cove","sdp":"v=0\r\nanswer"}"#.utf8))
-            case "/v1/sessions/prime-barge/messages":
+            case "/v1/threads/prime-barge/messages":
                 return (200, Data(#"{"session":{"id":"prime-barge","title":"Prime","source_type":"bot","status":"idle"},"messages":[],"events":[],"latest_event_seq":1}"#.utf8))
-            case "/v1/sessions/prime-barge/events":
+            case "/v1/threads/prime-barge/events":
                 for await _ in holdSSE {}
                 return (200, Data())
-            case "/v1/sessions/prime-barge/voice/diagnostics":
+            case "/v1/threads/prime-barge/voice/diagnostics":
                 if let records = try? JSONSerialization.jsonObject(with: request.bodyData()) as? [[String: Any]] {
                     diagnosticStages.append(contentsOf: records.compactMap { $0["stage"] as? String })
                 }

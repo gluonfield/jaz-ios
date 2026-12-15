@@ -31,8 +31,8 @@ final class ChatOpensAtBottomTests: XCTestCase {
             if path == "/v1/bots" {
                 return (200, Data(#"{"bots":[\#(botSummary("bot-a", "Planner")),\#(botSummary("bot-b", "Scout"))]}"#.utf8))
             }
-            if path == "/v1/sessions" {
-                return (200, Data(#"{"sessions":[\#(threadSummary("thread-a")),\#(threadSummary("thread-b"))]}"#.utf8))
+            if path == "/v1/threads" {
+                return (200, Data(#"{"threads":[\#(threadSummary("thread-a")),\#(threadSummary("thread-b"))]}"#.utf8))
             }
             if let runningBot, path == "/v1/threads/\(runningBot)/turns" {
                 XCTAssertEqual(request.httpMethod, "POST")
@@ -43,7 +43,7 @@ final class ChatOpensAtBottomTests: XCTestCase {
                 XCTAssertFalse(path.contains("/bot-"), "A bot opened from a thread link has no queue")
                 return (200, Data(ThreadWireFixture.queue().utf8))
             }
-            for id in counts.keys where path == "/v1/sessions/\(id)/messages" {
+            for id in counts.keys where path == "/v1/threads/\(id)/messages" {
                 if let delay = delays[id] {
                     try? await Task.sleep(for: delay)
                 }
@@ -268,7 +268,7 @@ private func longBotHistory(id: String, count: Int, status: String) throws -> St
     let payload: [String: Any] = [
         "session": ["id": id, "slug": id, "title": id, "status": status, "runtime": "acp", "source_type": "bot", "created_at": "2026-10-18T08:00:00Z", "updated_at": "2026-10-18T10:00:00Z", "last_attention_at": "2026-10-18T10:00:00Z"],
         "messages": [], "events": events, "latest_event_seq": count,
-        "history_revision": 7, "has_earlier": false, "before_event_seq": 0, "before_message_seq": 0,
+        "history_revision": 7, "has_earlier": false, "oldest_seq":0,
     ]
     return String(decoding: try JSONSerialization.data(withJSONObject: payload), as: UTF8.self)
 }
@@ -285,7 +285,7 @@ private func longThreadHistory(id: String, exchanges: Int) throws -> String {
     let payload: [String: Any] = [
         "session": ["id": id, "slug": id, "title": "Thread \(id)", "status": "idle", "runtime": "acp", "created_at": "2026-10-18T08:00:00Z", "updated_at": "2026-10-18T10:00:00Z", "last_attention_at": "2026-10-18T10:00:00Z"],
         "messages": messages, "events": [], "latest_event_seq": 0,
-        "history_revision": 1, "has_earlier": false, "before_event_seq": 0, "before_message_seq": 0,
+        "history_revision": 1, "has_earlier": false, "oldest_seq":0,
     ]
     return String(decoding: try JSONSerialization.data(withJSONObject: payload), as: UTF8.self)
 }

@@ -235,7 +235,7 @@ extension ConnectionStore {
         case .cloud:
             return CloudSessionRepository(client: client, initialTicket: resourceTicket, capabilities: capabilities)
         case .local:
-            return RemoteSessionRepository(client: client)
+            return RemoteSessionRepository(client: client, capabilities: capabilities)
         }
     }
 

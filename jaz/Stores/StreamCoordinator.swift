@@ -111,16 +111,9 @@ final class StreamCoordinator {
             subscribeEvents(for: sessionID, afterSeq: cursor)
             return
         }
-        if !connection.isCloud,
-           let cached = sessionStore.hydrateCachedThread(id: sessionID),
-           cached.canWarmSyncLocally {
-            subscribeEvents(for: sessionID, afterSeq: cached.resumeSeq)
-            await sessionStore.syncCachedLocalThread(id: sessionID)
-            return
-        }
-        await sessionStore.loadThread(id: sessionID)
-        let detail = sessionStore.details[sessionID]
-        subscribeEvents(for: sessionID, afterSeq: connection.supportsSSECheckpoint ? detail?.replayCursor : detail?.resumeSeq)
+        let hasOutbox = sessionStore.details[sessionID]?.outbox?.isEmpty == false
+        await sessionStore.loadThread(id: sessionID, force: hasOutbox)
+        subscribeEvents(for: sessionID, afterSeq: sessionStore.details[sessionID]?.replayCursor)
     }
 
     func subscribeEvents(for sessionID: String, afterSeq: Int?) {
@@ -141,8 +134,8 @@ final class StreamCoordinator {
                     }
                     for try await event in repository.streamEvents(sessionID: sessionID, afterSeq: lastSeenSeq) {
                         guard !Task.isCancelled, let self, self.connection.repository === repository else { break }
-                        if checkpointed {
-                            guard let seq = event.seq, seq > (lastSeenSeq ?? 0) else { continue }
+                        if checkpointed, let seq = event.seq, seq > 0 {
+                            guard seq > (lastSeenSeq ?? 0) else { continue }
                             lastSeenSeq = try await self.applyCheckpointedEvent(event, sequence: seq, sessionID: sessionID)
                         } else {
                             await self.handleSessionEvent(event, sessionID: sessionID)

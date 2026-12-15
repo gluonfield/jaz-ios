@@ -24,6 +24,66 @@ final class CanonicalCloudThreadsTests: XCTestCase {
         CloudParityURLProtocol.handler = nil
     }
 
+    func testFollowUpsInheritTheThreadAcrossLocalCloudAndDesktop() async throws {
+        let client = APIClient(baseURL: endpoint, token: "fixture", session: transport)
+        let features = ThreadCapabilities(pagination: true, sseResume: true, queueMutations: true)
+        for mode in ["local", "cloud", "local_acp"] {
+            let repository: any SessionRepository = mode == "local"
+                ? RemoteSessionRepository(client: client, capabilities: features)
+                : CloudSessionRepository(client: client, capabilities: features)
+            var sends = 0
+            CloudParityURLProtocol.handler = { request in
+                switch request.url?.path {
+                case "/v1/threads/thread/messages":
+                    let page = Self.history(sequence: 15, oldest: 12, checkpoint: 20, earlier: true, revision: 1, embedQueue: true)
+                    let ref = #""runtime_ref":{"type":"acp","execution_mode":"\#(mode)","agent":"codex"}"#
+                    return Self.json(page.replacingOccurrences(of: #""status":"idle""#, with: #""status":"starting",\#(ref)"#))
+                case "/v1/threads/thread/events":
+                    XCTAssertEqual(Self.query(request), ["format": "session", "after_seq": "20"])
+                    let live = "data: " + #"{"session_id":"thread","type":"assistant","at":"2026-11-29T01:00:00Z"}"# + "\n\n"
+                    return (200, "text/event-stream", Self.frame(20) + live + Self.frame(21))
+                case "/v1/threads/thread/turns":
+                    sends += 1
+                    let body = try Self.body(request)
+                    XCTAssertEqual(Set(body.keys), ["client_request_id", "text", "mode"])
+                    if body["client_request_id"] as? String == "refused" {
+                        XCTAssertEqual(body["mode"] as? String, "steer")
+                        return Self.json(#"{"code":"local_acp_offline","error":"Desktop offline"}"#, status: 409)
+                    }
+                    XCTAssertEqual(body["mode"] as? String, "queue")
+                    return Self.json(ThreadWireFixture.admission(request: "follow", queued: true), status: 202)
+                case "/v1/threads/thread/cancel":
+                    return Self.json(#"{"canceled":true,"thread_id":"thread"}"#)
+                default:
+                    throw URLError(.unsupportedURL)
+                }
+            }
+            let page = try await repository.sessionMessages(id: "thread")
+            XCTAssertEqual(page.session.status, "running")
+            let cursor = try XCTUnwrap(page.earlierCursor)
+            XCTAssertEqual(cursor.serverHead, 40)
+            var events: [String] = []
+            for try await event in repository.streamEvents(sessionID: "thread", afterSeq: cursor.replayCursor) {
+                events.append(event.type)
+            }
+            XCTAssertEqual(events, ["assistant", "acp_thought"])
+            let command = SubmitTurn(text: "next", clientRequestID: "follow", route: .queue)
+            let receipt = try await repository.submitTurn(sessionID: "thread", request: command)
+            XCTAssertTrue(receipt.queued)
+            XCTAssertEqual(receipt.turn.clientRequestID, "follow")
+            try await repository.cancelSession(id: "thread")
+            if mode == "local_acp" {
+                do {
+                    _ = try await repository.submitTurn(sessionID: "thread", request: SubmitTurn(text: "again", clientRequestID: "refused"))
+                    XCTFail("Expected an explicit offline refusal")
+                } catch let error as APIError {
+                    XCTAssertEqual(error, .http(status: 409, message: "Desktop offline"))
+                }
+            }
+            XCTAssertEqual(sends, mode == "local_acp" ? 2 : 1)
+        }
+    }
+
     func testWarmOpenResumesFromPageAndLoadsEarlierHistoryWithoutMovingTheCheckpoint() async throws {
         var historyRequests: [String?] = []
         var replayHeaders: [String?] = []
@@ -57,10 +117,10 @@ final class CanonicalCloudThreadsTests: XCTestCase {
         let loaded = await sessions.loadThread(id: "thread")
         XCTAssertTrue(loaded)
         XCTAssertEqual(sessions.details["thread"]?.serverHead, 40)
-        XCTAssertEqual(sessions.details["thread"]?.resumeSeq, 20)
+        XCTAssertEqual(sessions.details["thread"]?.replayCursor, 20)
         await sessions.loadEarlierMessages(id: "thread")
         XCTAssertEqual(sessions.details["thread"]?.messages.map(\.seq), [4, 15])
-        XCTAssertEqual(sessions.details["thread"]?.resumeSeq, 20)
+        XCTAssertEqual(sessions.details["thread"]?.replayCursor, 20)
         XCTAssertEqual(sessions.details["thread"]?.hasEarlier, false)
 
         await streams.openThread("thread")

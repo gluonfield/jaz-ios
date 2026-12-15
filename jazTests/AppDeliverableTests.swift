@@ -365,13 +365,13 @@ final class AppDeliverableTests: XCTestCase {
                 "id": botID, "kind": "bot", "name": "Maker", "avatar": ["shape": "blob", "color": "teal"],
                 "unread": false, "status": "idle", "updated_at": "2026-11-29T09:10:00Z",
             ]]]))
-        case ("GET", "/v1/sessions"):
-            return (200, try json(["sessions": [session(threadID, title: "Habit tracker")]]))
-        case ("GET", "/v1/sessions/\(botID)/messages"):
+        case ("GET", "/v1/threads"):
+            return (200, try json(["threads": [session(threadID, title: "Habit tracker")]]))
+        case ("GET", "/v1/threads/\(botID)/messages"):
             return (200, try json(botHistory()))
         case ("GET", "/v1/threads/\(threadID)/queue"):
             return (200, Data(ThreadWireFixture.queue().utf8))
-        case ("GET", "/v1/sessions/\(threadID)/messages"):
+        case ("GET", "/v1/threads/\(threadID)/messages"):
             return (200, try json(threadHistory()))
         case ("GET", "/v1/sessions/\(threadID)/file"):
             return (200, try JSONEncoder().encode(SessionFileRead(path: item("path"), content: notes, size: notes.utf8.count)))
@@ -440,7 +440,7 @@ final class AppDeliverableTests: XCTestCase {
             "session": session(threadID, title: "Habit tracker"),
             "messages": [["seq": 1, "role": "user", "content": "Turn my habit tracker into an app", "blocks": [], "created_at": "2026-11-29T09:00:00Z"]],
             "events": events, "has_earlier": false, "history_revision": 1, "latest_event_seq": 4,
-            "before_event_seq": 0, "before_message_seq": 0,
+            "oldest_seq":0,
         ]
     }
 

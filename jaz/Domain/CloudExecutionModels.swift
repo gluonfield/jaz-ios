@@ -98,21 +98,6 @@ nonisolated struct ProjectLocalFolder: Codable, Hashable, Identifiable, Sendable
     }
 }
 
-/// Repository input attached when creating a Cloud thread (`git_repos`).
-nonisolated struct ThreadGitRepoInput: Codable, Hashable, Sendable {
-    var repo: String
-    var baseBranch: String?
-    var branch: String?
-    var mountDir: String?
-
-    enum CodingKeys: String, CodingKey {
-        case repo
-        case baseBranch = "base_branch"
-        case branch
-        case mountDir = "mount_dir"
-    }
-}
-
 /// Environment privacy scope returned by `GET /v1/environments`.
 nonisolated enum CloudEnvironmentVisibility: String, Codable, Hashable, Sendable {
     case onlyMe = "only_me"

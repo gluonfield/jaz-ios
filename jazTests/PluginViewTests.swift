@@ -59,13 +59,13 @@ final class PluginViewTests: XCTestCase {
                 guard let content = files[name] else { return (404, Data(#"{"error":"File not found"}"#.utf8)) }
                 let read = SessionFileRead(path: "/workspace/tender/\(name)", content: content, size: content.utf8.count)
                 return (200, try JSONEncoder().encode(read))
-            case ("GET", "/v1/sessions/thread/plugin-views/state"):
+            case ("GET", "/v1/threads/thread/plugin-views/state"):
                 guard let savedState else { return (500, Data(#"{"error":"unreadable"}"#.utf8)) }
                 return (200, Data(savedState.utf8))
-            case ("PUT", "/v1/sessions/thread/plugin-views/state"):
+            case ("PUT", "/v1/threads/thread/plugin-views/state"):
                 savedState = String(decoding: try request.bodyData(), as: UTF8.self)
                 return (204, Data())
-            case ("POST", "/v1/sessions/thread/plugin-views"):
+            case ("POST", "/v1/threads/thread/plugin-views"):
                 let asked = try JSONDecoder().decode([String: String].self, from: try request.bodyData())
                 let opened = PluginView(
                     reference: "tenders/\(asked["name"] ?? "")",

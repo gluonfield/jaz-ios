@@ -68,7 +68,7 @@ func botChatHistory(count: Int, before: Int? = nil, pageSize: Int? = nil, replie
     return """
     {"session":{"id":"\(botChatID)","slug":"planner","title":"Planner","status":"idle","runtime":"acp","source_type":"bot","created_at":"2026-10-18T08:00:00Z","updated_at":"2026-10-18T10:00:00Z","last_attention_at":"2026-10-18T10:00:00Z"},
      "messages":[],"events":[\(events.joined(separator: ","))],"latest_event_seq":\(count),
-     "history_revision":7,"has_earlier":\(start > 1),"before_event_seq":\(start > 1 ? start : 0),"before_message_seq":0}
+     "history_revision":7,"has_earlier":\(start > 1),"oldest_seq":\(start),"replay_cursor":\(end),"server_head_seq":\(count)}
     """
 }
 

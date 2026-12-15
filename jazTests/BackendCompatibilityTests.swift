@@ -149,16 +149,16 @@ final class BackendCompatibilityTests: XCTestCase {
 
     func testHistoryCursorAndRefreshPreserveEarlierPages() throws {
         var detail = ThreadDetail(payload: try page(sequences: [30, 31], before: 30, revision: 7))
-        XCTAssertEqual(detail.historyCursor?.beforeMessageSeq, 30)
+        XCTAssertEqual(detail.historyCursor?.oldestSeq, 30)
         XCTAssertEqual(detail.latestEventSeq, 100)
         detail.prependHistory(try page(sequences: [10, 11], before: 10, revision: 7))
         XCTAssertEqual(detail.messages.map(\.seq), [10, 11, 30, 31])
-        XCTAssertEqual(detail.historyCursor?.beforeMessageSeq, 10)
+        XCTAssertEqual(detail.historyCursor?.oldestSeq, 10)
 
         var refresh = ThreadDetail(payload: try page(sequences: [30, 31, 32], before: 30, revision: 7))
         refresh.preserveHistory(from: detail)
         XCTAssertEqual(refresh.messages.map(\.seq), [10, 11, 30, 31, 32])
-        XCTAssertEqual(refresh.historyCursor?.beforeMessageSeq, 10)
+        XCTAssertEqual(refresh.historyCursor?.oldestSeq, 10)
     }
 
     func testCompactionRevisionDropsStaleHistory() throws {
@@ -199,19 +199,20 @@ final class BackendCompatibilityTests: XCTestCase {
             refreshed.preserveHistory(from: previous)
 
             XCTAssertEqual(SessionEventLogic.coalesce(refreshed.events).first?.content, "earlier latest \(sequence)")
-            XCTAssertEqual(refreshed.historyCursor?.beforeEventSeq, 10)
+            XCTAssertEqual(refreshed.historyCursor?.oldestSeq, 10)
             previous = refreshed
         }
     }
 
-    func testChangedEventPageBoundaryUsesFreshHistoryCursor() throws {
-        let previous = ThreadDetail(payload: try page(sequences: [10, 30], before: 10, revision: 7))
+    func testDisjointPageUsesFreshHistoryCursor() throws {
+        var previous = ThreadDetail(payload: try page(sequences: [10, 11], before: 10, revision: 7))
+        previous.replayCursor = 11
         var current = ThreadDetail(payload: try page(sequences: [30, 31], before: 30, revision: 7))
 
         current.preserveHistory(from: previous)
 
         XCTAssertEqual(current.messages.map(\.seq), [30, 31])
-        XCTAssertEqual(current.historyCursor?.beforeEventSeq, 30)
+        XCTAssertEqual(current.historyCursor?.oldestSeq, 30)
     }
 
     func testBotEventOnlyRefreshKeepsEarlierPagesAndLatestRecordWins() throws {
@@ -221,11 +222,11 @@ final class BackendCompatibilityTests: XCTestCase {
                           try chatEvent(sequence: 61, text: "old")]
         var previous = ThreadDetail(payload: payload)
         var earlier = payload
-        earlier.beforeEventSeq = 40
+        earlier.oldestSeq = 40
         earlier.events = [try XCTUnwrap(payload.events?.first)]
         earlier.events?[0].seq = 40
         previous.prependHistory(earlier)
-        payload.beforeEventSeq = 61
+        payload.oldestSeq = 61
         payload.events?.removeFirst()
         payload.events?[0].roomMessage?.text = "current"
         var arrived = try XCTUnwrap(payload.events?.first)
@@ -237,19 +238,22 @@ final class BackendCompatibilityTests: XCTestCase {
 
         XCTAssertEqual(refreshed.events.compactMap(\.seq), [40, 60, 61, 62])
         XCTAssertEqual(refreshed.events.first { $0.seq == 61 }?.roomMessage?.text, "current")
-        XCTAssertEqual(refreshed.historyCursor?.beforeEventSeq, 40)
+        XCTAssertEqual(refreshed.historyCursor?.oldestSeq, 40)
 
         var gap = payload
-        gap.events = [try chatEvent(sequence: 90, text: "after a gap")]
+        gap.oldestSeq = 190
+        gap.replayCursor = 200
+        gap.serverHead = 200
+        gap.events = [try chatEvent(sequence: 190, text: "after a gap")]
         var disconnected = ThreadDetail(payload: gap)
         disconnected.preserveHistory(from: previous)
-        XCTAssertEqual(disconnected.events.compactMap(\.seq), [90], "A gap needs the fresh cursor, not a silently incomplete merge")
+        XCTAssertEqual(disconnected.events.compactMap(\.seq), [190], "A gap needs the fresh cursor, not a silently incomplete merge")
 
         payload.historyRevision = 8
         var compacted = ThreadDetail(payload: payload)
         compacted.preserveHistory(from: previous)
         XCTAssertEqual(compacted.events.compactMap(\.seq), [61, 62])
-        XCTAssertEqual(compacted.historyCursor?.beforeEventSeq, 61)
+        XCTAssertEqual(compacted.historyCursor?.oldestSeq, 61)
     }
 
     func testUsageKeepsUnknownContextAndDoesNotDoubleCountCache() {
@@ -347,7 +351,7 @@ final class BackendCompatibilityTests: XCTestCase {
     func testAnUnreadableResponseNamesTheFieldAtFault() throws {
         let page = Data(#"{"session":{"id":"session"},"messages":[{"seq":1,"role":"user"}]}"#.utf8)
         XCTAssertThrowsError(try JSONDecoder().decode(SessionMessagesPayload.self, from: page)) { error in
-            XCTAssertEqual(APIError.unreadable(error).localizedDescription, "Could not read backend response: session.slug is missing")
+            XCTAssertEqual(APIError.unreadable(error).localizedDescription, "Could not read backend response: session.status is missing")
         }
     }
 
@@ -393,8 +397,9 @@ final class BackendCompatibilityTests: XCTestCase {
             "messages": messages,
             "events": [],
             "has_earlier": before > 0,
-            "before_message_seq": before,
-            "before_event_seq": before,
+            "oldest_seq": before,
+            "server_head_seq": 100,
+            "replay_cursor": 100,
             "history_revision": revision,
             "latest_event_seq": 100,
         ]

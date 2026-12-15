@@ -128,8 +128,8 @@ final class LiveVoiceNativeTests: XCTestCase {
                     return (200, Data("""
                     {"agent":"openai","provider":"\(provider)","voice":"cove","voices":["cove"],"providers":[{"id":"\(provider)","label":"OpenAI","available":true}]}
                     """.utf8))
-                case "/v1/sessions/\(sessionID)/messages":
-                    XCTAssertEqual(request.url?.query, "turns=14")
+                case "/v1/threads/\(sessionID)/messages":
+                    XCTAssertEqual(request.url?.query, "limit=200")
                     return (200, Data("""
                     {"session":{"id":"\(sessionID)","title":"\(botName)","source_type":"bot","status":"idle"},"latest_event_seq":0}
                     """.utf8))
@@ -142,7 +142,7 @@ final class LiveVoiceNativeTests: XCTestCase {
                     XCTAssertTrue((body?["sdp"] as? String)?.hasPrefix("v=0") == true)
                     XCTAssertTrue((body?["context"] as? String)?.contains("Thread: \(botName)") == true)
                     return (201, Data(#"{"provider":"\#(provider)","sdp":"v=0\r\nanswer"}"#.utf8))
-                case "/v1/sessions/\(sessionID)/voice/diagnostics":
+                case "/v1/threads/\(sessionID)/voice/diagnostics":
                     let records = try XCTUnwrap(JSONSerialization.jsonObject(with: request.bodyData()) as? [[String: Any]])
                     diagnostics.append(contentsOf: records)
                     return (204, Data())
@@ -211,7 +211,7 @@ final class LiveVoiceNativeTests: XCTestCase {
                 {"agent":"openai","provider":"openai","voice":"cove","voices":["cove"],"server_bot_context":true,
                  "providers":[{"id":"openai","label":"OpenAI","available":true}]}
                 """#.utf8))
-            case "/v1/sessions/fast-bot/messages":
+            case "/v1/threads/fast-bot/messages":
                 snapshotReads += 1
                 if snapshotReads == 1 {
                     snapshotRequested.fulfill()
@@ -228,14 +228,14 @@ final class LiveVoiceNativeTests: XCTestCase {
                 XCTAssertEqual(body["session_id"], "fast-bot")
                 XCTAssertEqual(body["context"], "")
                 return (201, Data(#"{"provider":"openai","sdp":"v=0\r\nanswer"}"#.utf8))
-            case "/v1/sessions/fast-bot/events":
+            case "/v1/threads/fast-bot/events":
                 if replayAfter == nil {
                     replayAfter = request.url?.query
                     replayStarted.fulfill()
                 }
                 try await Task.sleep(for: .seconds(30))
                 return (200, Data())
-            case "/v1/sessions/fast-bot/voice/diagnostics":
+            case "/v1/threads/fast-bot/voice/diagnostics":
                 let records = try XCTUnwrap(JSONSerialization.jsonObject(with: request.bodyData()) as? [[String: Any]])
                 diagnostics.append(contentsOf: records)
                 return (204, Data())
@@ -254,7 +254,7 @@ final class LiveVoiceNativeTests: XCTestCase {
         XCTAssertNil(replayAfter)
         releaseSnapshot.finish()
         await fulfillment(of: [replayStarted], timeout: 3)
-        XCTAssertEqual(replayAfter, "after_seq=40")
+        XCTAssertEqual(replayAfter, "format=session&after_seq=40")
         XCTAssertEqual(voice.initialHistory?.session.id, "fast-bot")
         XCTAssertTrue(peer.sentMessages.isEmpty, "Recovering the snapshot must not resend the server's startup context")
 
@@ -393,7 +393,7 @@ final class LiveVoiceNativeTests: XCTestCase {
         let firstStarted = expectation(description: "first transcript reached server")
         var writes: [[LiveVoiceMessage]] = []
         StubBackendURLProtocol.handler = { request in
-            XCTAssertEqual(request.url?.path, "/v1/sessions/thread/voice/transcript")
+            XCTAssertEqual(request.url?.path, "/v1/threads/thread/voice/transcript")
             XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer fixture")
             writes.append(try JSONDecoder().decode([LiveVoiceMessage].self, from: request.bodyData()))
             if writes.count == 1 {

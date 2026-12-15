@@ -75,12 +75,12 @@ final class MessageReactionStore {
         for (key, update) in updates where key.threadID == threadID {
             // A change still on its way to the server is newer than any page.
             guard let reactions = page[key.messageID], update.revision <= revision, pending[key] == nil else { continue }
-            if let sequence = update.sequence, sequence > (payload.checkpoint ?? 0) { continue }
+            if let sequence = update.sequence, sequence > (payload.replayCursor ?? 0) { continue }
             // A lifted bubble can still hold the original row after a refresh.
             // Keep its confirmed state available by ID until the thread resets.
             var confirmed = update
             confirmed.reactions = reactions
-            if confirmed.sequence != nil { confirmed.sequence = payload.checkpoint }
+            if confirmed.sequence != nil { confirmed.sequence = payload.replayCursor }
             updates[key] = confirmed
         }
     }

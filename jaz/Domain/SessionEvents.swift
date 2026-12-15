@@ -35,7 +35,7 @@ nonisolated enum SessionEventLogic {
     }
 
     static func isACPStateRunning(_ value: String?) -> Bool {
-        ["running", "starting"].contains(normalized(value))
+        ThreadState.normalize(value ?? "") == ThreadState.running.rawValue
     }
 
     static func acpSnapshotEvents(

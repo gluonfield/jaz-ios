@@ -52,7 +52,7 @@ struct BotChatLogView: View {
         let logSignature = BotChatLogCache.Signature(
             botID: bot.id,
             botName: bot.name,
-            cursor: detail.map { $0.resumeSeq ?? 0 },
+            cursor: detail.map { $0.replayCursor ?? 0 },
             detailRevision: detailRevision,
             liveEventRevision: liveEventRevision,
             sends: sends,

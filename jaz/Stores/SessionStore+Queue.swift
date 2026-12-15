@@ -44,12 +44,11 @@ extension SessionStore {
         let generation = queueGeneration
         guard queueIsCurrent(generation, repository: repository) else { throw CancellationError() }
         guard connection.canWriteWorkspace else { throw ConnectionStore.viewerReadOnlyError }
-        let explicitQueue = request.mode == TurnRoute.queue.rawValue
         let receipt: TurnSubmission
         do {
             receipt = try await repository.submitTurn(sessionID: sessionID, request: request)
         } catch {
-            guard explicitQueue, queueIsCurrent(generation, repository: repository),
+            guard error is URLError, queueIsCurrent(generation, repository: repository),
                   let snapshot = try? await repository.loadQueue(id: sessionID),
                   queueIsCurrent(generation, repository: repository),
                   (snapshot.queue + snapshot.pendingSteers).contains(where: {
@@ -62,7 +61,7 @@ extension SessionStore {
         }
         onAccepted()
         guard queueIsCurrent(generation, repository: repository) else { throw CancellationError() }
-        guard explicitQueue, receipt.queued else { return false }
+        guard receipt.queued else { return false }
         let before = queueSession(sessionID)
         let refreshed = await refreshSession(id: sessionID)
         guard queueIsCurrent(generation, repository: repository) else { throw CancellationError() }

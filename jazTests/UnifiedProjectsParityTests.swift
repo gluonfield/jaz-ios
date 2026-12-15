@@ -145,10 +145,6 @@ final class UnifiedProjectsParityTests: XCTestCase {
                 XCTAssertEqual(queryValue("path"), "spec-v2.txt")
                 XCTAssertEqual(queryValue("recursive"), "1")
                 return (200, "application/json", #"{"deleted":true,"path":"spec-v2.txt"}"#)
-            case ("GET", "/v1/sessions"):
-                return (200, "application/json", #"""
-                {"sessions":[{"id":"thr_1","slug":"thr_1","title":"Kickoff","status":"idle","runtime":"acp","created_at":"2026-12-01T10:00:00Z","updated_at":"2026-12-01T10:00:00Z","last_attention_at":"2026-12-01T10:00:00Z"}]}
-                """#)
             case ("GET", "/v1/threads"):
                 return (200, "application/json", #"""
                 {"threads":[{"id":"thr_1","title":"Kickoff","status":"idle","updated_at":"2026-12-01T10:00:00Z"}]}

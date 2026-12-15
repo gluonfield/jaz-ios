@@ -74,7 +74,7 @@ final class SystemIntegrationStore {
     }
 
     func activate() async {
-        await connection.resolveCloudCapabilities()
+        await connection.resolveCapabilities()
         guard let repository = connection.repository else { return }
         let operation = generation
         let previous = activationTask

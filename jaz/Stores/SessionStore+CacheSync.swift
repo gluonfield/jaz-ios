@@ -96,53 +96,12 @@ extension SessionStore {
     func restoreCheckpointedThread(id: String) -> Int? {
         guard connection.supportsSSECheckpoint,
               let detail = hydrateCachedThread(id: id),
+              detail.outbox?.isEmpty != false,
               let replayCursor = detail.replayCursor
         else {
             return nil
         }
         return replayCursor
-    }
-
-    /// Background incremental sync for a cached Local thread: fetches only the
-    /// lightweight session record (~400 B) and skips the heavy `/messages` page
-    /// when the thread is idle and its `updatedAt` + `status` are unchanged.
-    /// Live SSE `after_seq` still delivers any newly appended events.
-    @discardableResult
-    func syncCachedLocalThread(id: String) async -> Bool {
-        guard !connection.isCloud,
-              let cached = hydrateCachedThread(id: id),
-              cached.canWarmSyncLocally,
-              let repository = connection.repository
-        else {
-            return await loadThread(id: id)
-        }
-        // Discarding a send on Desktop can remove its row without touching the session timestamp.
-        if cached.outbox?.isEmpty == false {
-            return await loadThread(id: id, force: true)
-        }
-        do {
-            let freshSession = try await repository.session(id: id, refreshing: cached.session)
-            guard !Task.isCancelled, connection.repository === repository else {
-                return false
-            }
-            if !showsNewerSnapshot(than: freshSession) {
-                applySessionUpdate(freshSession)
-            }
-            let statusUnchanged = freshSession.status == cached.session.status
-            let timestampUnchanged = freshSession.updatedAt == cached.session.updatedAt
-            let isIdle = !SessionEventLogic.isACPStateRunning(freshSession.status) && freshSession.status != "running"
-            let hasCachedTranscript = !cached.messages.isEmpty || !cached.events.isEmpty
-            if statusUnchanged && timestampUnchanged && isIdle && hasCachedTranscript {
-                detailErrors[id] = nil
-                cacheSyncLog.info(
-                    "thread_sync_skipped id=\(id, privacy: .public) latest_event_seq=\(cached.latestEventSeq ?? 0, privacy: .public)"
-                )
-                return true
-            }
-        } catch {
-            // Legacy servers or minimal test stubs may not expose `GET /v1/sessions/{id}`.
-        }
-        return await loadThread(id: id)
     }
 
     /// Loads the thread's latest page. False when it could not be read, and
@@ -156,7 +115,7 @@ extension SessionStore {
         } else {
             cacheHit = details[id] != nil
         }
-        await connection.resolveCloudCapabilities()
+        await connection.resolveCapabilities()
         guard !Task.isCancelled, let repository = connection.repository else {
             detailErrors[id] = APIError.missingRepository.localizedDescription
             return false
@@ -168,9 +127,8 @@ extension SessionStore {
             let fetchStart = Date()
             if !force,
                let cached = cachedBeforeFetch,
-               cached.canDeltaSync,
-               let cursor = cached.deltaSyncCursor,
-               let revision = cached.historyRevision {
+               let cursor = cached.replayCursor,
+               let revision = cached.historyRevision, revision > 0 {
                 return try await syncDeltaThread(
                     id: id,
                     cached: cached,
@@ -278,17 +236,6 @@ extension SessionStore {
                 "thread_delta_applied id=\(id, privacy: .public) after_seq=\(cursor, privacy: .public) fetch_ms=\(fetchMS, privacy: .public) delta_messages=\((payload.messages ?? []).count, privacy: .public) delta_events=\((payload.events ?? []).count, privacy: .public)"
             )
             return true
-        case let .full(payload):
-            return await applyFullLoadedPayload(
-                payload,
-                id: id,
-                load: load,
-                repository: repository,
-                reactionRevision: reactionRevision,
-                cacheHit: cacheHit,
-                fetchMS: fetchMS,
-                overallStart: overallStart
-            )
         case .conflict:
             cacheSyncLog.info(
                 "thread_delta_conflict_resync id=\(id, privacy: .public) after_seq=\(cursor, privacy: .public) revision=\(revision, privacy: .public)"
@@ -355,7 +302,7 @@ extension SessionStore {
 
     private func acceptUnchangedHistory(_ id: String, load: Int, repository: any SessionRepository) async throws -> Bool {
         let before = queueSession(id)
-        let queue = connection.isCloud || before?.isBotChat == true ? nil : try await repository.loadQueue(id: id)
+        let queue = !repository.supportsQueueMutations || connection.isCloud || before?.isBotChat == true ? nil : try await repository.loadQueue(id: id)
         guard !Task.isCancelled, connection.repository === repository else { throw CancellationError() }
         guard threadLoads.isNewest(load, of: id) else { return false }
         if let queue, before == queueSession(id), before?.queueRevision != queue.revision {

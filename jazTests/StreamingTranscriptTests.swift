@@ -419,8 +419,7 @@ private enum Thread: String {
             "latest_event_seq": 0,
             "history_revision": 1,
             "has_earlier": false,
-            "before_event_seq": 0,
-            "before_message_seq": 0
+            "oldest_seq":0
         ]
         return try XCTUnwrap(String(data: JSONSerialization.data(withJSONObject: payload), encoding: .utf8))
     }

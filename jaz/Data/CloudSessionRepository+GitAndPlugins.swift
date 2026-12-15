@@ -1,60 +1,6 @@
 import Foundation
 
 extension CloudSessionRepository {
-    // MARK: - Bot Side Chats
-
-    func botSideChats(botID: String) async throws -> [JazSession] {
-        let activity: BotActivityResponse
-        do {
-            activity = try await botActivity(botID: botID)
-        } catch let error as APIError where Self.isMissingRoute(error) {
-            return []
-        }
-
-        var seen: Set<String> = []
-        var sessions: [JazSession] = []
-
-        func appendSideChat(_ item: BotActivityItem) {
-            guard item.kind == .sideChat,
-                  let threadID = item.threadID?.trimmed.nilIfEmpty,
-                  seen.insert(threadID).inserted
-            else { return }
-            let normalizedStatus = item.isRunning
-                ? "running"
-                : CloudModelMapping.normalizeThreadStatus(item.status ?? "idle")
-            sessions.append(JazSession(
-                id: threadID,
-                slug: threadID,
-                title: item.title.trimmed.nilIfEmpty,
-                parentID: botID,
-                status: normalizedStatus,
-                error: nil,
-                archived: false,
-                pinned: nil,
-                runtime: "acp",
-                runtimeRef: nil,
-                modelProvider: nil,
-                model: nil,
-                reasoningEffort: nil,
-                usage: nil,
-                queuedMessages: nil,
-                createdAt: item.at,
-                updatedAt: item.at,
-                lastAttentionAt: item.at
-            ))
-        }
-
-        for item in activity.items ?? [] {
-            appendSideChat(item)
-        }
-        for children in (activity.started ?? [:]).values {
-            for item in children {
-                appendSideChat(item)
-            }
-        }
-        return sessions
-    }
-
     // MARK: - Plugin Pages
 
     func plugins() async throws -> [Plugin] {
@@ -68,37 +14,6 @@ extension CloudSessionRepository {
 
     func pluginPage(name: String) async throws -> PluginPage {
         try await client.get(Self.pathComponentPath(["v1", "plugins", name, "page"]))
-    }
-
-    // MARK: - Thread Plugin Views
-
-    func sessionPluginViews(sessionID: String) async throws -> [PluginView] {
-        do {
-            let response: SessionPluginViews = try await client.get(Self.threadPath(sessionID, "plugin-views"))
-            return response.pluginViews ?? []
-        } catch let error as APIError where Self.isMissingRoute(error) {
-            return []
-        }
-    }
-
-    func openPluginView(sessionID: String, request: OpenPluginViewRequest) async throws -> PluginView {
-        try await client.post(Self.threadPath(sessionID, "plugin-views"), body: request)
-    }
-
-    func pluginViewState(sessionID: String, view: PluginView) async throws -> JSONValue {
-        do {
-            return try await client.get(Self.pluginViewStatePath(sessionID: sessionID, view: view))
-        } catch let error as APIError where Self.isMissingRoute(error) {
-            return .null
-        }
-    }
-
-    func savePluginViewState(sessionID: String, view: PluginView, state: JSONValue) async throws {
-        try await client.send(Self.pluginViewStatePath(sessionID: sessionID, view: view), method: "PUT", body: state)
-    }
-
-    private static func pluginViewStatePath(sessionID: String, view: PluginView) -> String {
-        queryPath(threadPath(sessionID, "plugin-views", "state"), queryItems: view.stateQueryItems)
     }
 
     // MARK: - Cloud Git Reads, Push & Pull Request

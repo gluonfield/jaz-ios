@@ -21,7 +21,6 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         var capabilities: HealthResponse.Capabilities?
         var resourceTicket: AuthResourceTicket?
         var modelCatalog = CloudModelCatalogIndex()
-        var serverHeadByThread: [String: Int] = [:]
         var runIDByThread: [String: String] = [:]
         var attachmentRelpathByID: [String: String] = [:]
         var runIDTasks: [String: InFlightTask<String>] = [:]
@@ -32,7 +31,6 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
     var swarmAPI: SwarmAPI? { SwarmAPI(client: client) }
 
     var baseURL: String { client.baseURL }
-    var supportsQueueMutations: Bool { capabilities?.queueMutations == true }
 
     private let state: OSAllocatedUnfairLock<MutableState>
 
@@ -84,246 +82,9 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
 
     // MARK: - Threads
 
-    func listSessions() async throws -> [JazSession] {
-        let response: CloudThreadsResponse = try await client.get("/v1/threads")
-        let threads = response.threads ?? []
-        recordThreadStates(threads)
-        return threads
-            .filter { !$0.effectiveArchived && !$0.isSourced }
-            .map(CloudModelMapping.session(from:))
-    }
-
-    func listArchivedSessions() async throws -> [JazSession] {
-        let response: CloudThreadsResponse = try await client.get("/v1/threads")
-        let threads = response.threads ?? []
-        recordThreadStates(threads)
-        return threads
-            .filter { $0.effectiveArchived && !$0.isSourced }
-            .map(CloudModelMapping.session(from:))
-    }
-
-    func listFeed() async throws -> [FeedItem] {
-        guard capabilities?.feed == true else {
-            throw APIError.unsupported("The feed is unavailable on this server.")
-        }
-        let response: FeedResponse = try await client.get("/v1/feed")
-        return response.items ?? []
-    }
-
-    func searchSessions(query: String, limit: Int, includeArchived: Bool) async throws -> [ThreadSearchResult] {
-        let trimmed = query.trimmed
-        guard !trimmed.isEmpty else { return [] }
-        if capabilities?.threadSearch == true {
-            var queryItems = [URLQueryItem(name: "q", value: trimmed)]
-            if limit > 0 {
-                queryItems.append(URLQueryItem(name: "limit", value: String(limit)))
-            }
-            if includeArchived {
-                queryItems.append(URLQueryItem(name: "include_archived", value: "true"))
-            }
-            do {
-                let response: ThreadSearchResponse = try await client.get(
-                    Self.queryPath("/v1/search/threads", queryItems: queryItems)
-                )
-                return (response.results ?? []).map { result in
-                    var normalized = result
-                    if let status = result.threadStatus {
-                        normalized.threadStatus = CloudModelMapping.normalizeThreadStatus(status)
-                    }
-                    return normalized
-                }
-            } catch let error as APIError where Self.isMissingRoute(error) {
-                // Fall back to client-side filtering on older Cloud servers without /v1/search/threads.
-            }
-        }
-        return try await searchSessionsFallback(needle: trimmed.lowercased(), limit: limit, includeArchived: includeArchived)
-    }
-
-    private func searchSessionsFallback(needle: String, limit: Int, includeArchived: Bool) async throws -> [ThreadSearchResult] {
-        let response: CloudThreadsResponse = try await client.get("/v1/threads")
-        let threads = (response.threads ?? []).filter { thread in
-            guard !thread.isSourced else { return false }
-            if !includeArchived && thread.effectiveArchived { return false }
-            return thread.title.lowercased().contains(needle) || thread.id.lowercased().contains(needle)
-        }
-        let limited = limit > 0 ? Array(threads.prefix(limit)) : threads
-        return limited.map { thread in
-            let inferredAgent = CloudModelMapping.inferAgent(
-                runtimeAgent: thread.runtimeRef?.agent,
-                modelProfileID: thread.modelProfileID,
-                provider: nil,
-                model: thread.model
-            )
-            return ThreadSearchResult(
-                threadID: thread.id,
-                threadSlug: thread.id,
-                threadTitle: thread.title.isEmpty ? nil : thread.title,
-                threadStatus: CloudModelMapping.normalizeThreadStatus(thread.status),
-                threadRuntime: "acp",
-                threadAgent: inferredAgent,
-                spaceID: thread.spaceID,
-                parentID: thread.parentThreadID,
-                archived: thread.effectiveArchived,
-                messageSeq: nil,
-                snippet: nil,
-                hitCount: nil,
-                updatedAt: thread.updatedAt,
-                lastAttentionAt: thread.updatedAt
-            )
-        }
-    }
-
-    func prepareSessionCreation(_ request: CreateSessionRequest) throws -> SessionCreation {
-        if request.openingTurn != nil {
-            guard capabilities?.createWithInitialMessage == true else {
-                throw APIError.unsupported("Opening turns are unavailable on this server.")
-            }
-            guard request.creationID?.nilIfEmpty != nil else { throw APIError.invalidResponse }
-        }
-        let requestedModel = request.model?.trimmed.nilIfEmpty
-        let resolved = state.withLock { state -> (profileID: String?, agent: String?, model: String?) in
-            let profileID = state.modelCatalog.resolveProfileID(
-                agent: request.agent,
-                modelProvider: request.modelProvider,
-                model: requestedModel
-            )
-            let model = requestedModel ?? profileID.flatMap { state.modelCatalog.defaultModel(forProfileID: $0) }
-            let agent = profileID.flatMap { state.modelCatalog.canonicalAgent(forProfileID: $0) }
-                ?? (profileID == nil ? request.agent?.trimmed.nilIfEmpty : nil)
-            return (profileID, agent, model)
-        }
-        let spaceID = request.spaceID?.trimmed.nilIfEmpty
-        let body = CloudCreateThreadRequest(
-            title: request.title,
-            spaceID: spaceID,
-            agent: resolved.agent,
-            modelProfileID: resolved.profileID,
-            model: resolved.model,
-            reasoningEffort: request.reasoningEffort?.trimmed.nilIfEmpty,
-            environmentID: request.environmentID?.trimmed.nilIfEmpty,
-            gitRepos: request.gitRepos?.isEmpty == false ? request.gitRepos : nil,
-            executorTarget: request.executorTarget?.trimmed.nilIfEmpty,
-            deviceGrantID: request.deviceGrantID?.trimmed.nilIfEmpty,
-            initialMessage: request.openingTurn,
-            idempotencyKey: request.creationID,
-            clientMessageID: request.openingTurn == nil ? nil : request.creationID
-        )
-        return {
-            let created: CloudThread = try await self.client.post("/v1/threads", body: body)
-            guard body.initialMessage == nil || created.openingTurnID?.isEmpty == false else {
-                throw APIError.invalidResponse
-            }
-            self.recordThreadState(created)
-            return CloudModelMapping.session(from: created)
-        }
-    }
-
-    func sessionRecord(id: String) async throws -> JazSession {
-        let detail: CloudThreadDetailResponse = try await client.get(Self.threadPath(id))
-        recordThreadState(detail.thread)
-        return CloudModelMapping.session(from: detail.thread)
-    }
-
-    func sessionMessages(id: String) async throws -> SessionMessagesPayload {
-        switch try await sessionMessagesConditional(id: id, ifNoneMatch: nil) {
-        case let .modified(payload, _):
-            return payload
-        case .notModified:
-            throw APIError.invalidResponse
-        }
-    }
-
-    func historyPath(id: String, before cursor: TranscriptHistoryCursor? = nil) -> String {
-        var query = [URLQueryItem(name: "limit", value: "200")]
-        if let cursor, let beforeSeq = cursor.beforeSeq {
-            query.append(URLQueryItem(name: "before_seq", value: String(beforeSeq)))
-            query.append(URLQueryItem(name: "history_revision", value: String(cursor.historyRevision)))
-        }
-        return Self.queryPath(Self.threadPath(id, "messages"), queryItems: query)
-    }
-
-    func sessionMessages(id: String, before cursor: TranscriptHistoryCursor) async throws -> SessionMessagesPayload {
-        guard capabilities?.pagination == true, cursor.beforeSeq != nil else {
-            throw APIError.unsupported("Earlier history is unavailable on this server.")
-        }
-        let page: SessionMessagesPayload = try await client.get(historyPath(id: id, before: cursor))
-        return page
-    }
-
-    func setSessionArchived(id: String, archived: Bool) async throws -> JazSession {
-        let _: CloudThreadUserState = try await client.put(
-            Self.pathComponentPath(["v1", "threads", id, "user-state"]),
-            body: CloudUserStateUpdateRequest(archived: archived)
-        )
-        var updated = try await session(id: id)
-        updated.archived = archived
-        return updated
-    }
-
-    func setSessionPinned(id: String, pinned: Bool) async throws -> JazSession {
-        let _: CloudThreadUserState = try await client.put(
-            Self.pathComponentPath(["v1", "threads", id, "user-state"]),
-            body: CloudUserStateUpdateRequest(pinned: pinned)
-        )
-        var updated = try await session(id: id)
-        updated.pinned = pinned
-        return updated
-    }
-
-    func markThreadSeen(id: String) async throws -> JazSession {
-        let lastSeq = state.withLock { $0.serverHeadByThread[id] ?? 0 }
-        let _: CloudThreadUserState = try await client.put(
-            Self.pathComponentPath(["v1", "threads", id, "user-state"]),
-            body: CloudUserStateUpdateRequest(lastReadSeq: lastSeq)
-        )
-        var updated = try await session(id: id)
-        updated.unread = false
-        return updated
-    }
-
-    func cancelSession(id: String) async throws {
-        let _: CloudCancelResponse = try await client.post(
-            Self.pathComponentPath(["v1", "threads", id, "cancel"]),
-            body: Optional<EmptyBody>.none
-        )
-    }
-
-    func setMessageReaction(threadID: String, messageID: String, emoji: String, action: MessageReactionAction) async throws -> MessageReactionsUpdate {
-        try await client.setMessageReaction(threadID: threadID, messageID: messageID, emoji: emoji, action: action)
-    }
-
-    func streamEvents(sessionID: String, afterSeq: Int?) -> AsyncThrowingStream<SessionEvent, Error> {
-        var queryItems = [URLQueryItem(name: "format", value: "session")]
-        if let afterSeq {
-            queryItems.append(URLQueryItem(name: "after_seq", value: String(afterSeq)))
-        }
-        let basePath = Self.threadPath(sessionID, "events")
-        let path = Self.queryPath(basePath, queryItems: queryItems)
-        let client = self.client
-        let replay = capabilities?.sseResume == true
-            ? SSEReplay<SessionEvent>(afterSeq: afterSeq ?? 0, sequence: { $0.seq }) : nil
-        return AsyncThrowingStream { continuation in
-            let task = Task { [weak self] in
-                do {
-                    let stream = client.streamGet(path, as: SessionEvent.self, replay: replay)
-                    for try await rawEvent in stream {
-                        if Task.isCancelled { break }
-                        if let seq = rawEvent.seq {
-                            self?.recordHead(seq, for: sessionID)
-                        }
-                        continuation.yield(rawEvent)
-                    }
-                    continuation.finish()
-                } catch {
-                    if Task.isCancelled {
-                        continuation.finish()
-                    } else {
-                        continuation.finish(throwing: error)
-                    }
-                }
-            }
-            continuation.onTermination = { _ in task.cancel() }
-        }
+    func prepareSessionCreation(_ request: CreateThread) throws -> SessionCreation {
+        let body = try state.withLock { try $0.modelCatalog.resolve(request) }
+        return try createThread(body)
     }
 
     // MARK: - Unified Projects & Chat Filing
@@ -332,15 +93,6 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
 
     func listUnifiedProjects(archived: Bool) async throws -> ProjectListResult {
         ProjectListResult(projects: try await projectsAPI.list(archived: archived), isLegacyFallback: false)
-    }
-
-    func moveSession(id: String, toSpaceID spaceID: String?) async throws -> JazSession {
-        let updated: CloudThread = try await client.patch(
-            Self.threadPath(id),
-            body: ThreadSpacePatchRequest(spaceID: spaceID?.trimmed ?? "")
-        )
-        recordThreadState(updated)
-        return CloudModelMapping.session(from: updated)
     }
 
     func listSpaces() async throws -> [CloudSpace] {
@@ -352,11 +104,6 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
     }
 
     var publishedApps: PublishedAppsAPI { PublishedAppsAPI(client: client) }
-
-    static func isMissingRoute(_ error: APIError) -> Bool {
-        guard case let .http(status, _) = error else { return false }
-        return [404, 405, 501].contains(status)
-    }
 
     func ensureFreshResourceTicket() async -> String? {
         if let ticket = state.withLock({ $0.resourceTicket }), ticket.isFresh() {
@@ -556,9 +303,10 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
                         }
                     }
                 }
-                if let detail: CloudThreadDetailResponse = try? await client.get(Self.pathComponentPath(["v1", "threads", threadID])) {
-                    self?.recordThreadState(detail.thread)
-                    return detail.thread.runID?.trimmed.nilIfEmpty ?? detail.thread.id
+                if let thread: JazSession = try? await client.get(Self.threadPath(threadID)) {
+                    let runID = thread.runID ?? thread.id
+                    self?.state.withLock { $0.runIDByThread[threadID] = runID }
+                    return runID
                 }
                 return threadID
             }
@@ -588,19 +336,12 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         "\(sessionID)|\(attachmentID)"
     }
 
-    func recordPayloadState(_ payload: SessionMessagesPayload, threadID: String) {
-        let resolvedRunID = payload.session.runID?.trimmed.nilIfEmpty
+    func rememberThreadFiles(_ thread: JazSession, messages: [ChatMessage]) {
+        let threadID = thread.id
         state.withLock { state in
-            if let resolvedRunID {
-                state.runIDByThread[threadID] = resolvedRunID
-            } else if state.runIDByThread[threadID] == nil {
-                state.runIDByThread[threadID] = threadID
-            }
-            if let seq = payload.serverHead ?? payload.checkpoint, seq > (state.serverHeadByThread[threadID] ?? 0) {
-                state.serverHeadByThread[threadID] = seq
-            }
-            let effectiveRunID = resolvedRunID ?? state.runIDByThread[threadID]
-            for message in payload.messages ?? [] {
+            let effectiveRunID = thread.runID ?? state.runIDByThread[threadID] ?? threadID
+            state.runIDByThread[threadID] = effectiveRunID
+            for message in messages {
                 for block in message.blocks where block.type == "attachment" {
                     guard let attachmentID = block.id?.trimmed.nilIfEmpty else { continue }
                     let candidate = block.uri?.trimmed.nilIfEmpty ?? block.serverPath?.trimmed.nilIfEmpty
@@ -609,29 +350,6 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
                     else { continue }
                     state.attachmentRelpathByID[Self.attachmentKey(sessionID: threadID, attachmentID: attachmentID)] = relpath
                 }
-            }
-        }
-    }
-
-    private func recordThreadStates(_ threads: [CloudThread]) {
-        state.withLock { state in
-            for thread in threads {
-                state.runIDByThread[thread.id] = thread.runID?.trimmed.nilIfEmpty ?? thread.id
-                if let seq = thread.effectiveLastSeq, seq > (state.serverHeadByThread[thread.id] ?? 0) {
-                    state.serverHeadByThread[thread.id] = seq
-                }
-            }
-        }
-    }
-
-    private func recordThreadState(_ thread: CloudThread) {
-        recordThreadStates([thread])
-    }
-
-    private func recordHead(_ seq: Int, for threadID: String) {
-        state.withLock { state in
-            if seq > (state.serverHeadByThread[threadID] ?? 0) {
-                state.serverHeadByThread[threadID] = seq
             }
         }
     }

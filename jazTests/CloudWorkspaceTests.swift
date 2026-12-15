@@ -132,35 +132,11 @@ final class CloudWorkspaceTests: XCTestCase {
                 }
                 """#)
             case ("GET", "/v1/threads"):
-                return (200, "application/json", #"""
-                {
-                  "threads": [
-                    {
-                      "id": "thr_personal",
-                      "title": "Personal chat",
-                      "status": "idle",
-                      "pinned": true,
-                      "archived": false,
-                      "updated_at": "2026-11-23T11:00:00Z"
-                    },
-                    {
-                      "id": "thr_archived",
-                      "title": "Old chat",
-                      "status": "idle",
-                      "pinned": false,
-                      "archived": true,
-                      "updated_at": "2026-11-20T11:00:00Z"
-                    },
-                    {
-                      "id": "bot_main",
-                      "source_type": "bot",
-                      "title": "Bot",
-                      "status": "idle",
-                      "updated_at": "2026-11-23T11:01:00Z"
-                    }
-                  ]
+                if query == "archived=true&limit=200" {
+                    return (200, "application/json", #"{"threads":[{"id":"thr_archived","status":"idle","archived":true,"updated_at":"2026-11-20T11:00:00Z"}]}"#)
                 }
-                """#)
+                XCTAssertEqual(query, "archived=false&limit=200")
+                return (200, "application/json", #"{"threads":[{"id":"thr_personal","status":"idle","pinned":true,"updated_at":"2026-11-23T11:00:00Z"}]}"#)
             case ("POST", "/v1/threads"):
                 let payload = try JSONDecoder().decode([String: String].self, from: try request.bodyData())
                 XCTAssertEqual(payload["title"], "Plan Q1")
@@ -222,10 +198,10 @@ final class CloudWorkspaceTests: XCTestCase {
         let archived = try await repo.listArchivedSessions()
         XCTAssertEqual(archived.map(\.id), ["thr_archived"])
 
-        let created = try await repo.createSession(CreateSessionRequest(
+        let created = try await repo.createSession(CreateThread(
             title: "Plan Q1",
             runtime: "acp",
-            agent: "codex",
+            agent: "prof_sol",
             directory: nil,
             worktree: nil,
             modelProvider: nil,
@@ -695,11 +671,11 @@ final class CloudWorkspaceTests: XCTestCase {
 
     func testCloudWorkspaceStoreFiltersBySpaceAndPersonal() throws {
         let store = CloudWorkspaceStore(connection: ConnectionStore(settings: settings, session: session))
-        let personal = try JSONDecoder().decode(CloudThread.self, from: Data(#"{"id":"t1","title":"Mine","status":"idle","updated_at":"2026-11-23T10:00:00Z"}"#.utf8))
-        let eng = try JSONDecoder().decode(CloudThread.self, from: Data(#"{"id":"t2","space_id":"spc_eng","title":"Eng","status":"idle","updated_at":"2026-11-23T10:01:00Z"}"#.utf8))
+        let personal = try JSONDecoder().decode(JazSession.self, from: Data(#"{"id":"t1","title":"Mine","status":"idle","updated_at":"2026-11-23T10:00:00Z"}"#.utf8))
+        let eng = try JSONDecoder().decode(JazSession.self, from: Data(#"{"id":"t2","space_id":"spc_eng","title":"Eng","status":"idle","updated_at":"2026-11-23T10:01:00Z"}"#.utf8))
         let items = [
-            SessionListItem(session: CloudModelMapping.session(from: personal), child: false),
-            SessionListItem(session: CloudModelMapping.session(from: eng), child: false)
+            SessionListItem(session: personal, child: false),
+            SessionListItem(session: eng, child: false)
         ]
 
         store.selectedSpaceFilter = .all
