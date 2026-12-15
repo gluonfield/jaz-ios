@@ -18,10 +18,7 @@ extension SessionRepository {
     }
 
     func prepareSessionCreation(_ request: CreateThread) throws -> SessionCreation {
-        try createThread(request)
-    }
-
-    func createThread(_ body: CreateThread) throws -> SessionCreation {
+        let body = try resolveThreadRequest(request)
         if body.initialMessage != nil {
             guard capabilities?.createWithInitialMessage == true else {
                 throw APIError.unsupported("Opening turns are unavailable on this server.")

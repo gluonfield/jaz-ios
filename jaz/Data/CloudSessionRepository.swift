@@ -82,9 +82,8 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
 
     // MARK: - Threads
 
-    func prepareSessionCreation(_ request: CreateThread) throws -> SessionCreation {
-        let body = try state.withLock { try $0.modelCatalog.resolve(request) }
-        return try createThread(body)
+    func resolveThreadRequest(_ request: CreateThread) throws -> CreateThread {
+        try state.withLock { try $0.modelCatalog.resolve(request) }
     }
 
     // MARK: - Unified Projects & Chat Filing

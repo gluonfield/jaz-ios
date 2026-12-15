@@ -13,7 +13,7 @@ protocol SessionRepository: AnyObject {
     func projects() async throws -> [Project]
     var projectsAPI: ProjectsAPI { get }
     func listUnifiedProjects(archived: Bool) async throws -> ProjectListResult
-    func prepareSessionCreation(_ request: CreateThread) throws -> SessionCreation
+    func resolveThreadRequest(_ request: CreateThread) throws -> CreateThread
     func rememberThreadFiles(_ thread: JazSession, messages: [ChatMessage])
     func uploadAttachment(
         sessionID: String, attachment: AttachmentUpload, progress: @escaping UploadProgress
@@ -69,6 +69,7 @@ enum SessionMessagesDeltaResult: Sendable {
 extension SessionRepository {
     var swarmAPI: SwarmAPI? { nil }
     var supportsQueueMutations: Bool { capabilities?.queueMutations == true }
+    func resolveThreadRequest(_ request: CreateThread) throws -> CreateThread { request }
     func rememberThreadFiles(_ thread: JazSession, messages: [ChatMessage]) {}
 
     static func isMissingRoute(_ error: APIError) -> Bool {
