@@ -563,6 +563,29 @@ final class SystemIntegrationTests: XCTestCase {
         XCTAssertTrue(system.error.contains("different server"))
     }
 
+    func testOnlyTheEnabledWidgetReviewURLCanOfferItsTool() async throws {
+        let layout = ArtifactLayout(format: "jaz-widget/2", small: .init(type: .button, text: "Review", action: .review), tool: "list_items")
+        let snapshot = ArtifactSnapshot(id: "app_1", title: "Inbox", bundle: "abc", revision: 1, widget: layout)
+        let grant = ArtifactGrant(snapshot: snapshot, ticket: "sensitive", expires: 4102444800)
+        let server = try XCTUnwrap(URL(string: connection.baseURL))
+        let source = ArtifactSource(installation: system.currentInstallationID, server: server, grant: grant)
+        try ArtifactCatalog.save([source])
+        defer { ArtifactCatalog.clear() }
+        let review = try XCTUnwrap(source.reviewLink)
+        for (key, wrong) in [("app_1", "app_2"), ("abc", "xyz"), (source.installation, "other")] {
+            let forged = try XCTUnwrap(URL(string: review.absoluteString.replacingOccurrences(of: key, with: wrong)))
+            await system.open(forged)
+            XCTAssertNil(system.widgetReview)
+        }
+        await system.open(review)
+        XCTAssertEqual(system.widgetReview, review)
+        XCTAssertEqual(navigation.route, .publishedApp("app_1"))
+        XCTAssertFalse(requests.contains { $0.httpMethod == "POST" })
+        ArtifactCatalog.clear()
+        await system.open(review)
+        XCTAssertNil(system.widgetReview)
+    }
+
     func testXCTestActivationReadsPushStatusWithoutChangingRegistration() async {
         system.notificationsEnabled = true
 

@@ -14,6 +14,7 @@
 		A10000000000000000000008 /* jaz/Network/BackendRedirectDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000018 /* jaz/Network/BackendRedirectDelegate.swift */; };
 		A10000000000000000000006 /* jaz/System/ArtifactWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000016 /* jaz/System/ArtifactWidget.swift */; };
 		A10000000000000000000007 /* jaz/System/ArtifactWidgetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000017 /* jaz/System/ArtifactWidgetView.swift */; };
+		A10000000000000000000009 /* jaz/System/ArtifactLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000019 /* jaz/System/ArtifactLayout.swift */; };
 		A10000000000000000000003 /* JazWidgets.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = A10000000000000000000013 /* JazWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		B20000000000000000000003 /* JazShare.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = B20000000000000000000013 /* JazShare.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		D8A000000000000000000003 /* iosMath in Frameworks */ = {isa = PBXBuildFile; productRef = D8A000000000000000000002 /* iosMath */; };
@@ -69,6 +70,7 @@
 		A10000000000000000000018 /* jaz/Network/BackendRedirectDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = jaz/Network/BackendRedirectDelegate.swift; sourceTree = SOURCE_ROOT; };
 		A10000000000000000000016 /* jaz/System/ArtifactWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = jaz/System/ArtifactWidget.swift; sourceTree = SOURCE_ROOT; };
 		A10000000000000000000017 /* jaz/System/ArtifactWidgetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = jaz/System/ArtifactWidgetView.swift; sourceTree = SOURCE_ROOT; };
+		A10000000000000000000019 /* jaz/System/ArtifactLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = jaz/System/ArtifactLayout.swift; sourceTree = SOURCE_ROOT; };
 		A10000000000000000000013 /* JazWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = JazWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		B20000000000000000000013 /* JazShare.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = JazShare.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		D9B000000000000000000001 /* jazTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = jazTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -185,6 +187,7 @@
 				A10000000000000000000018 /* jaz/Network/BackendRedirectDelegate.swift */,
 				A10000000000000000000016 /* jaz/System/ArtifactWidget.swift */,
 				A10000000000000000000017 /* jaz/System/ArtifactWidgetView.swift */,
+				A10000000000000000000019 /* jaz/System/ArtifactLayout.swift */,
 				2AF501652FDEB9A100617E8A /* Products */,
 			);
 			sourceTree = "<group>";
@@ -388,6 +391,7 @@
 				A10000000000000000000008 /* jaz/Network/BackendRedirectDelegate.swift in Sources */,
 				A10000000000000000000006 /* jaz/System/ArtifactWidget.swift in Sources */,
 				A10000000000000000000007 /* jaz/System/ArtifactWidgetView.swift in Sources */,
+				A10000000000000000000009 /* jaz/System/ArtifactLayout.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

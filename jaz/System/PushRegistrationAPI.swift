@@ -5,6 +5,10 @@ struct PushRegistrationAPI {
     let client: APIClient
     let mode: ServerMode
     let installationID: String
+    var selectedWidgets: () async throws -> Set<String> = {
+        let widgets = try await WidgetCenter.shared.currentConfigurations()
+        return Set(widgets.compactMap { $0.widgetConfigurationIntent(of: ChooseArtifact.self)?.artifact?.id })
+    }
 
     private var path: String {
         mode == .cloud ? "/v1/devices/push" : "/v1/mobile/push"
@@ -34,9 +38,8 @@ struct PushRegistrationAPI {
             }
         }
         var body = Registration(token: token, environment: environment, installationID: installationID)
-        if mode == .local, let data = UserDefaults(suiteName: SystemActionStore.suite)?.data(forKey: ArtifactCatalog.kind),
-           let widgets = try? await WidgetCenter.shared.currentConfigurations() {
-            let selected = Set(widgets.compactMap { $0.widgetConfigurationIntent(of: ChooseArtifact.self)?.artifact?.id })
+        if let data = UserDefaults(suiteName: SystemActionStore.suite)?.data(forKey: ArtifactCatalog.kind),
+           let selected = try? await selectedWidgets() {
             let ids = ArtifactCatalog.sources.filter { $0.installation == installationID && selected.contains($0.id) }
             if !ids.isEmpty {
                 body.widgetToken = data.map { String(format: "%02x", $0) }.joined()

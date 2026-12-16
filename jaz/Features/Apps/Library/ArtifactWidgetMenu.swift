@@ -18,7 +18,7 @@ struct ArtifactWidgetMenu: ViewModifier {
                             Button(enabled ? "Remove from widgets" : "Make available to widgets") {
                                 setEnabled(!enabled, source: source)
                             }
-                            if let tool = source.snapshot.widget.tool, connection.canWriteWorkspace {
+                            if let tool = source.snapshot.widget.tool, source.snapshot.readOnly != true, connection.canWriteWorkspace {
                                 Button("Review \(tool)…") { confirmTool = true }
                             }
                         } label: {
@@ -32,6 +32,12 @@ struct ArtifactWidgetMenu: ViewModifier {
                 if let source {
                     Button("Run tool") { Task { await runTool(source) } }
                 }
+            }
+            .onChange(of: [system.widgetReview, source?.reviewLink]) {
+                guard let request = system.widgetReview, request == source?.reviewLink,
+                      enabled, connection.canWriteWorkspace else { return }
+                system.widgetReview = nil
+                confirmTool = true
             }
             .task(id: app.contentSource) {
                 guard app.contentSource != nil, let repository = connection.appLibraryRepository,
@@ -60,6 +66,11 @@ struct ArtifactWidgetMenu: ViewModifier {
         guard let repository = connection.appLibraryRepository, source.installation == system.currentInstallationID,
               let tool = source.snapshot.widget.tool, connection.canWriteWorkspace else { return }
         do {
+            let current = try await repository.publishedApps.widget(app.id, installation: source.installation)
+            guard repository === connection.appLibraryRepository, current.snapshot.bundle == source.snapshot.bundle,
+                  current.snapshot.widget.tool == tool, current.snapshot.readOnly != true, connection.canWriteWorkspace else {
+                throw PublishedAppsAPI.ContentError.changed
+            }
             let call = try AppBridgeCall(method: "tools.call", params: ["tool": .string(tool)], app: app)
             let data = try await repository.publishedApps.bridge(appID: app.id, call)
             let result = try JSONDecoder().decode(JSONValue.self, from: data)

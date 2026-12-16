@@ -7,7 +7,7 @@ struct JazArtifactWidget: Widget {
         AppIntentConfiguration(kind: ArtifactCatalog.kind, intent: ChooseArtifact.self, provider: ArtifactTimeline()) { entry in
             Group {
                 if let snapshot = entry.snapshot {
-                    ArtifactWidgetView(snapshot: snapshot, sourceID: entry.sourceID, family: entry.family, offline: entry.offline)
+                    ArtifactWidgetView(snapshot: snapshot, sourceID: entry.sourceID, family: entry.family, link: entry.link, offline: entry.offline)
                 } else {
                     Label(entry.link == nil ? "Choose an artifact in Edit Widget" : "Open Jaz to refresh", systemImage: "square.grid.2x2")
                         .font(.subheadline)
@@ -17,7 +17,7 @@ struct JazArtifactWidget: Widget {
             .containerBackground(.background, for: .widget)
         }
         .configurationDisplayName("Artifact")
-        .description("Track progress from a saved Jaz artifact.")
+        .description("See updates and take actions from a saved Jaz artifact.")
         .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
         .pushHandler(ArtifactPush.self)
     }
@@ -43,8 +43,11 @@ private struct ArtifactTimeline: AppIntentTimelineProvider {
     func placeholder(in context: Context) -> Entry {
         Entry(family: context.family, snapshot: ArtifactSnapshot(
             id: "preview", title: "Reading", bundle: "", revision: 0,
-            widget: .init(format: "jaz-widget/1", unit: "min", value: 30, goal: 45, step: 5,
-                          history: [25, 45, 20, 50, 35, 60, 45], rows: nil, tool: nil)
+            widget: .init(format: "jaz-widget/2", small: .init(type: .vstack, children: [
+                .init(type: .text, text: "Reading", style: .headline),
+                .init(type: .metric, value: 30, unit: "/ 45 min"),
+                .init(type: .progress, value: 30, goal: 45)
+            ]))
         ))
     }
 

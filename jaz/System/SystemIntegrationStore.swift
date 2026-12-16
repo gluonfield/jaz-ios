@@ -22,6 +22,7 @@ final class SystemIntegrationStore {
     private(set) var serverConfigured = false
     private(set) var pushSupported = true
     private(set) var error = ""
+    var widgetReview: URL?
 
     var supportsPush: Bool {
         pushSupported && (!connection.isCloud || connection.capabilities?.push == true)
@@ -241,6 +242,10 @@ final class SystemIntegrationStore {
         guard actionID == operation, connection.repository === repository else { return }
         let destination = await availableDestination(for: link, repository: repository)
         guard !Task.isCancelled, actionID == operation, connection.repository === repository else { return }
+        widgetReview = nil
+        if case .publishedApp = destination, components?.queryItems?.contains(where: { $0.name == "widgetReview" }) == true {
+            widgetReview = ArtifactCatalog.sources.first { $0.reviewLink == url && $0.expires > Date() }?.reviewLink
+        }
         navigation.open(destination)
     }
 
@@ -266,6 +271,7 @@ final class SystemIntegrationStore {
             try? await previousAPI?.unregister()
         }
         activationTask = cleanup
+        widgetReview = nil
         ArtifactCatalog.clear()
         SystemActionStore.conversations = []
         _ = SystemActionStore.takeRequest()

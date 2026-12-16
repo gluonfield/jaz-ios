@@ -2,35 +2,6 @@ import AppIntents
 import Foundation
 import WidgetKit
 
-nonisolated struct ArtifactSnapshot: Codable, Sendable {
-    struct Metric: Codable {
-        struct Row: Codable {
-            let label: String
-            let value: String
-        }
-
-        let format: String
-        let unit: String
-        let value: Int
-        let goal: Int
-        let step: Int?
-        let history: [Int]?
-        let rows: [Row]?
-        let tool: String?
-    }
-
-    let id: String
-    let title: String
-    let bundle: String
-    let revision: Int
-    let widget: Metric
-
-    var isSupported: Bool {
-        widget.format == "jaz-widget/1" && widget.goal > 0 && widget.value >= 0
-            && (widget.history?.count ?? 7) == 7 && (widget.rows?.count ?? 0) <= 3
-    }
-}
-
 nonisolated struct ArtifactGrant: Codable, Sendable {
     let snapshot: ArtifactSnapshot
     let ticket: String
@@ -45,16 +16,35 @@ nonisolated struct ArtifactSource: Codable, Identifiable, Sendable {
     var snapshot: ArtifactSnapshot { grant.snapshot }
 
     var id: String { "\(installation):\(snapshot.id)" }
-    var link: URL? { URL(string: "jaz://apps/\(snapshot.id)?installation=\(installation)") }
+    var link: URL? {
+        guard snapshot.id.wholeMatch(of: /[a-zA-Z0-9_-]+/) != nil else { return nil }
+        var parts = URLComponents()
+        parts.scheme = "jaz"
+        parts.host = "apps"
+        parts.path = "/\(snapshot.id)"
+        parts.queryItems = [URLQueryItem(name: "installation", value: installation)]
+        return parts.url
+    }
+
+    var reviewLink: URL? { snapshot.reviewLink(from: link) }
     var expires: Date { Date(timeIntervalSince1970: grant.expires) }
 
-    func fetch(increment revision: Int? = nil, session: URLSession = Self.session) async throws -> ArtifactSnapshot {
+    struct Mutation {
+        let field: String
+        let action: ArtifactAction
+        let revision: Int
+    }
+
+    func fetch(_ mutation: Mutation? = nil, session: URLSession = Self.session) async throws -> ArtifactSnapshot {
         guard expires > Date() else { throw URLError(.userAuthenticationRequired) }
         var request = URLRequest(url: server.appending(path: "app-widget"), timeoutInterval: 8)
         request.setValue(grant.ticket, forHTTPHeaderField: "X-Jaz-Widget-Ticket")
-        if let revision {
+        if let mutation {
+            guard snapshot.permits(mutation.action, field: mutation.field) else { throw URLError(.userAuthenticationRequired) }
             request.httpMethod = "POST"
-            request.setValue("\"rev-\(revision)\"", forHTTPHeaderField: "If-Match")
+            request.setValue("\"rev-\(mutation.revision)\"", forHTTPHeaderField: "If-Match")
+            request.setValue(mutation.action.rawValue, forHTTPHeaderField: "X-Jaz-Widget-Action")
+            request.setValue(mutation.field, forHTTPHeaderField: "X-Jaz-Widget-Field")
         }
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
@@ -122,17 +112,21 @@ struct ChooseArtifact: WidgetConfigurationIntent {
     @Parameter(title: "Artifact") var artifact: ArtifactEntity?
 }
 
-struct IncrementArtifact: AppIntent {
-    static let title: LocalizedStringResource = "Add to progress"
+struct UpdateArtifact: AppIntent {
+    static let title: LocalizedStringResource = "Update widget"
     static let isDiscoverable = false
     static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
     @Parameter(title: "Artifact") var sourceID: String
     @Parameter(title: "Bundle") var bundle: String
+    @Parameter(title: "Field") var field: String
+    @Parameter(title: "Action") var action: String
     @Parameter(title: "Revision") var revision: Int
 
     init() {}
 
-    init(sourceID: String, snapshot: ArtifactSnapshot) {
+    init(sourceID: String, snapshot: ArtifactSnapshot, field: String, action: ArtifactAction) {
+        self.field = field
+        self.action = action.rawValue
         self.sourceID = sourceID
         bundle = snapshot.bundle
         revision = snapshot.revision
@@ -140,11 +134,11 @@ struct IncrementArtifact: AppIntent {
 
     func perform() async throws -> some IntentResult {
         guard let source = ArtifactCatalog.sources.first(where: { $0.id == sourceID }),
-              source.snapshot.bundle == bundle, source.snapshot.widget.step != nil else {
+              source.snapshot.bundle == bundle, let action = ArtifactAction(rawValue: action) else {
             throw URLError(.resourceUnavailable)
         }
         do {
-            _ = try await source.fetch(increment: revision)
+            _ = try await source.fetch(.init(field: field, action: action, revision: revision))
         } catch URLError.resourceUnavailable {
             // A newer revision already won. WidgetKit reloads the timeline on return.
         }
