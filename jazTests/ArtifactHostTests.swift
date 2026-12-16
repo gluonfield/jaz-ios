@@ -46,7 +46,8 @@ final class ArtifactHostTests: XCTestCase {
     }
 
     func testCommentedPageUsesPageLayout() async throws {
-        let page = "<!-- exported -->\n<!doctype html><html><body><button>Run</button></body></html>"
+        let gap = String(repeating: " ", count: 80)
+        let page = "<!-- exported -->\n<!doctype\(gap)html><html><body><button>Run</button></body></html>"
         XCTAssertEqual(ArtifactDocumentBuilder.appPageInset(for: page), 0)
         let web = try await show(page)
         let styled = await web.value(of: "getComputedStyle(document.querySelector('button')).minHeight === '40px' ? 'widget' : 'page'", becomes: "page")

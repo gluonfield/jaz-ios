@@ -19,52 +19,21 @@ struct DocumentReaderView: View {
 
     private var file: SessionFileRead? { files.sessionFiles[key] }
 
-    private var isMarkdown: Bool {
-        DocumentFileResolver.isMarkdown(file?.path ?? reference.path)
-    }
-
-    private var isPDF: Bool {
-        DocumentFileResolver.isPDF(reference.path)
-    }
-
-    private var isOffice: Bool {
-        DocumentFileResolver.isSpreadsheet(reference.path) || DocumentFileResolver.isWord(reference.path)
-    }
-
-    private var appBundle: AppBundleInput? {
-        guard let file, file.binary != true, file.truncated != true, let content = file.content else { return nil }
-        let path = file.path as NSString
-        let ext = path.pathExtension.lowercased()
-        guard isMarkdown || ["html", "htm", "svg"].contains(ext), !content.trimmed.isEmpty else { return nil }
-        if isMarkdown {
-            return .document(markdown: content, path: file.path, sourceThreadID: sessionID)
-        }
-        return AppBundleInput(
-            sourceThreadID: sessionID.nilIfEmpty,
-            sourceKey: file.path,
-            title: path.lastPathComponent,
-            kind: .artifact,
-            entry: ext == "svg" ? "index.svg" : "index.html",
-            html: content
-        )
-    }
-
-    /// PDFs, spreadsheets and Word documents read their own untruncated bytes.
-    private var readsOwnBytes: Bool {
-        isPDF || isOffice
-    }
+    private var path: String { file?.path ?? reference.path }
 
     var body: some View {
-        let bundle = appBundle
+        let kind = DocumentFileResolver.format(path)
+        let text = file?.completeText
+        let markup = kind.isMarkup ? text : nil
         Group {
-            if isPDF {
+            if kind == .pdf {
                 PDFDocumentReaderView(sessionID: sessionID, path: reference.path, page: reference.page, reloadVersion: reloadVersion)
                     .id(key)
-            } else if isOffice {
+            } else if kind == .word || kind == .spreadsheet {
                 OfficeDocumentReaderView(sessionID: sessionID, reference: reference, reloadVersion: reloadVersion)
                     .id(key)
             } else if let file {
-                if isMarkdown, !showsSource, file.binary != true {
+                if kind == .markdown, !showsSource, file.binary != true {
                     ScrollViewReader { proxy in
                         ScrollView {
                             MarkdownText(
@@ -92,8 +61,8 @@ struct DocumentReaderView: View {
                         }
                     }
                     .accessibilityIdentifier("document-reader")
-                } else if !showsSource, let markup = bundle?.html {
-                    MarkupFilePreview(markup: markup, svg: bundle?.entry == "index.svg")
+                } else if !showsSource, let markup {
+                    MarkupFilePreview(markup: markup, svg: kind == .svg)
                         .id(key)
                 } else {
                     SourceFileView(file: file, highlightLine: reference.line)
@@ -127,7 +96,7 @@ struct DocumentReaderView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
-                    if isMarkdown || bundle?.html != nil {
+                    if kind == .markdown || markup != nil {
                         Button {
                             showsSource.toggle()
                         } label: {
@@ -136,7 +105,7 @@ struct DocumentReaderView: View {
                     }
                     Button("Reload", systemImage: "arrow.clockwise", action: reload)
                     Button("Copy path", systemImage: "doc.on.doc") {
-                        UIPasteboard.general.string = file?.path ?? reference.path
+                        UIPasteboard.general.string = path
                     }
                 } label: {
                     Image(systemName: "ellipsis")
@@ -144,16 +113,16 @@ struct DocumentReaderView: View {
                 .accessibilityLabel("Document actions")
             }
         }
-        .savesAsApp(bundle)
+        .savesAsApp(kind.bundle(text: text, path: path, sessionID: sessionID))
         .task(id: reference) {
             showsSource = reference.line != nil
-            guard !readsOwnBytes else { return }
+            guard !kind.readsOwnBytes else { return }
             await files.loadFile(sessionID: sessionID, path: reference.path, force: true)
         }
     }
 
     private func reload() {
-        if readsOwnBytes {
+        if DocumentFileResolver.format(path).readsOwnBytes {
             reloadVersion += 1
         } else {
             Task { await files.loadFile(sessionID: sessionID, path: reference.path, force: true) }
@@ -161,15 +130,40 @@ struct DocumentReaderView: View {
     }
 
     private func openLinkedFile(_ linked: FileReference) {
-        onOpenFile(DocumentFileResolver.resolve(linked, relativeTo: file?.path ?? reference.path))
+        onOpenFile(DocumentFileResolver.resolve(linked, relativeTo: path))
     }
 
     private func openDocumentURL(_ url: URL) {
-        if let linked = DocumentFileResolver.reference(from: url, relativeTo: file?.path ?? reference.path) {
+        if let linked = DocumentFileResolver.reference(from: url, relativeTo: path) {
             onOpenFile(linked)
         } else {
             onOpenWebURL(url)
         }
+    }
+}
+
+private extension SessionFileRead {
+    var completeText: String? {
+        guard binary != true, truncated != true, let content, content.contains(where: { !$0.isWhitespace }) else { return nil }
+        return content
+    }
+}
+
+private extension DocumentFileResolver.Format {
+    func bundle(text: String?, path: String, sessionID: String) -> AppBundleInput? {
+        guard let text else { return nil }
+        if self == .markdown {
+            return .document(markdown: text, path: path, sourceThreadID: sessionID)
+        }
+        guard isMarkup else { return nil }
+        return AppBundleInput(
+            sourceThreadID: sessionID.nilIfEmpty,
+            sourceKey: path,
+            title: (path as NSString).lastPathComponent,
+            kind: .artifact,
+            entry: self == .svg ? "index.svg" : "index.html",
+            html: text
+        )
     }
 }
 

@@ -505,24 +505,31 @@ nonisolated enum TimelineBuilder {
     /// own item, as desktop's `liftSavedApps`: once per call, after the run
     /// that last reported it. A failed save stays behind as an ordinary tool row.
     private static func liftApps(_ items: [TimelineItem]) -> [TimelineItem] {
-        var apps: [String: (run: String, app: AppDeliverable)] = [:]
-        for case let .tools(calls, key, _) in items {
+        var latest: [String: (index: Int, app: AppDeliverable?)] = [:]
+        for (index, item) in items.enumerated() {
+            guard case let .tools(calls, _, _) = item else { continue }
             for call in calls {
-                if let app = AppTool.deliverable(for: call) {
-                    apps[call.id] = (key, app)
+                let app = AppTool.deliverable(for: call)
+                if app != nil || latest[call.id] != nil {
+                    latest[call.id] = (index, app)
                 }
             }
         }
-        guard !apps.isEmpty else { return items }
-        return items.flatMap { item -> [TimelineItem] in
+        guard !latest.isEmpty else { return items }
+        return items.enumerated().flatMap { index, item -> [TimelineItem] in
             guard case let .tools(calls, key, at) = item else { return [item] }
-            let work = calls.filter { apps[$0.id] == nil }
-            guard work.count != calls.count else { return [item] }
-            let lifted = calls.compactMap { call -> TimelineItem? in
-                guard let found = apps[call.id], found.run == key else { return nil }
-                return .app(found.app, callID: call.id, at: at)
+            var work: [ACPToolCall] = []
+            var cards: [TimelineItem] = []
+            for call in calls {
+                let saved = latest[call.id]
+                if let saved, saved.index != index { continue }
+                if let app = saved?.app {
+                    cards.append(.app(app, callID: call.id, at: at))
+                } else {
+                    work.append(call)
+                }
             }
-            return (work.isEmpty ? [] : [.tools(work, key: key, at: at)]) + lifted
+            return (work.isEmpty ? [] : [.tools(work, key: key, at: at)]) + cards
         }
     }
 

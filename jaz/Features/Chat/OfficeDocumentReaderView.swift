@@ -9,7 +9,7 @@ struct OfficeDocumentReaderView: View {
     var reloadVersion = 0
 
     var body: some View {
-        let kind = DocumentFileResolver.isWord(reference.path) ? OfficeDocument.Kind.word : .spreadsheet
+        let kind = DocumentFileResolver.format(reference.path) == .word ? OfficeDocument.Kind.word : .spreadsheet
         FileBytesReader(
             sessionID: sessionID,
             path: reference.path,

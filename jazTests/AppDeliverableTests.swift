@@ -163,6 +163,25 @@ final class AppDeliverableTests: XCTestCase {
         XCTAssertEqual(folded.result.map(\.id), [flow[1].id, flow[2].id])
     }
 
+    func testRejectionAfterAnInterveningMessageEndsTheSavingCard() throws {
+        let read = ACPToolCall(id: "read", status: "completed", toolName: "Read")
+        let pending = call(status: "running", output: nil)
+        let failed = call(status: "failed", output: .string("rejected"))
+        let timeline = TimelineBuilder.build(
+            messages: [],
+            events: [
+                toolEvent(seq: 1, session: threadID, calls: [read, pending], at: "2026-11-29T09:00:10Z"),
+                messageEvent(seq: 2, session: threadID, text: "Saving.", at: "2026-11-29T09:00:20Z"),
+                toolEvent(seq: 3, session: threadID, calls: [failed], at: "2026-11-29T09:00:30Z"),
+            ],
+            sessionID: threadID
+        )
+        let items = try XCTUnwrap(timeline.turns.first).items
+        XCTAssertEqual(items.count, 3)
+        guard case let .tools(work, _, _) = items.last else { return XCTFail("Missing rejection") }
+        XCTAssertEqual(work.map(\.status), ["failed"])
+    }
+
     func testAnAssistantMessagesOwnPublishCallShowsAsACard() {
         let block = MessageBlock(
             type: "tool", text: nil, id: "block-app", name: "create_artifact", uri: nil, mimeType: nil, size: nil, serverPath: nil,

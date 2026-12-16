@@ -166,7 +166,7 @@ nonisolated enum FileReferenceParser {
         guard var reference = fileReference(path, requireAbsolute: requireAbsolute),
               !(reference.path as NSString).pathExtension.isEmpty
         else { return nil }
-        if DocumentFileResolver.isSpreadsheet(reference.path) {
+        if DocumentFileResolver.format(reference.path) == .spreadsheet {
             let selection = fragment.removingPercentEncoding ?? fragment
             let split = selection.lastIndex(of: "!")
             let cells = split.map { String(selection[selection.index(after: $0)...]) } ?? selection

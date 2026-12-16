@@ -70,22 +70,29 @@ enum DocumentFileResolver {
         return (parts.first?.lowercased() ?? "", parts.count > 1 ? String(parts[1]).trimmed : "")
     }
 
-    static func isMarkdown(_ path: String) -> Bool {
-        ["md", "markdown", "mdown", "mkd"].contains((path as NSString).pathExtension.lowercased())
-    }
+    nonisolated enum Format {
+        case markdown, html, svg, pdf, word, spreadsheet, source
 
-    nonisolated static func isPDF(_ path: String) -> Bool {
-        (path as NSString).pathExtension.lowercased() == "pdf"
+        var isMarkup: Bool { self == .html || self == .svg }
+        var readsOwnBytes: Bool { self == .pdf || self == .word || self == .spreadsheet }
     }
 
     nonisolated static let spreadsheetExtensions = ["csv", "tsv", "xlsx", "xls", "xlsm", "xlsb", "ods"]
 
-    nonisolated static func isSpreadsheet(_ path: String) -> Bool {
-        spreadsheetExtensions.contains((path as NSString).pathExtension.lowercased())
+    nonisolated static func format(_ path: String) -> Format {
+        let ext = (path as NSString).pathExtension.lowercased()
+        switch ext {
+        case "md", "markdown", "mdown", "mkd": return .markdown
+        case "htm", "html": return .html
+        case "svg": return .svg
+        case "pdf": return .pdf
+        case "docx": return .word
+        default: return spreadsheetExtensions.contains(ext) ? .spreadsheet : .source
+        }
     }
 
-    static func isWord(_ path: String) -> Bool {
-        (path as NSString).pathExtension.lowercased() == "docx"
+    nonisolated static func isPDF(_ path: String) -> Bool {
+        format(path) == .pdf
     }
 
     private static let allowedArtifactWebSchemes: Set<String> = ["http", "https", "mailto", "jaz"]
@@ -150,7 +157,7 @@ enum DocumentFileResolver {
     /// A paragraph holding only a link or path to a Markdown file becomes a document card.
     static func documentLink(in prose: String) -> MarkdownDocumentLink? {
         // Runs for every paragraph on every render, so reject before parsing.
-        guard isMarkdown(prose.trimmingCharacters(in: CharacterSet(charactersIn: ")>"))),
+        guard format(prose.trimmingCharacters(in: CharacterSet(charactersIn: ")>"))) == .markdown,
               !prose.contains(where: \.isNewline)
         else { return nil }
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
@@ -164,7 +171,7 @@ enum DocumentFileResolver {
               let url = first.link ?? URL(string: text),
               let reference = reference(from: url, relativeTo: nil),
               reference.line == nil,
-              isMarkdown(reference.path)
+              format(reference.path) == .markdown
         else { return nil }
         let isSentence = !FileReferenceParser.isAbsoluteFilePath(reference.path)
             && reference.path.split(separator: "/").first?.contains(where: \.isWhitespace) == true

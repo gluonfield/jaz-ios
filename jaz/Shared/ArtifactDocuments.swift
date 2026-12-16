@@ -167,7 +167,7 @@ enum ArtifactDocumentBuilder {
         while source.hasPrefix("<!--"), let end = source.firstRange(of: "-->") {
             source = source[end.upperBound...].drop(while: \.isWhitespace)
         }
-        return source.prefix(64).range(of: #"^(?:<!doctype\s+html|<(?:html|head|body))(?=[\s/>])"#, options: [.regularExpression, .caseInsensitive]) != nil
+        return source.prefixMatch(of: #/(?:<!doctype\s+html|<(?:html|head|body))(?=[\s/>])/#.ignoresCase()) != nil
     }
 
     /// The Jaz colours and fonts as the CSS variables a hosted page reads.
