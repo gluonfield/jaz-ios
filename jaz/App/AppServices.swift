@@ -71,6 +71,7 @@ final class AppServices {
             projects?.hydrateOverview(projectID: id)
         }
         connection.onScopeChange = { [weak sessions, weak bots, weak projects, weak cloudWorkspace] in
+            ArtifactCatalog.clear()
             TranscriptImageStore.shared.reset()
             cloudWorkspace?.reset()
             sessions?.reloadForActiveScope()

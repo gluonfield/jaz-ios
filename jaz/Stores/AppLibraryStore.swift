@@ -217,6 +217,35 @@ final class AppLibraryStore {
         return saved
     }
 
+    func refreshWidgets(installation: String) async {
+        guard let repo = connection.appLibraryRepository else { return }
+        let existing = ArtifactCatalog.sources.filter { $0.installation == installation }
+        guard !existing.isEmpty else { return }
+        let renewed = await withTaskGroup(of: ArtifactSource?.self) { group in
+            for old in existing {
+                group.addTask { @MainActor in
+                    do {
+                        return try await repo.publishedApps.widget(old.snapshot.id, installation: installation)
+                    } catch APIError.http(let code, _) where [401, 403, 404].contains(code) {
+                        return nil
+                    } catch {
+                        return old
+                    }
+                }
+            }
+            var result: [String: ArtifactSource] = [:]
+            for await source in group {
+                if let source { result[source.id] = source }
+            }
+            return result
+        }
+        guard !Task.isCancelled, connection.appLibraryRepository === repo else { return }
+        let sources = ArtifactCatalog.sources.compactMap { source in
+            existing.contains { $0.grant.ticket == source.grant.ticket } ? renewed[source.id] : source
+        }
+        try? ArtifactCatalog.save(sources)
+    }
+
     func isLoadingBoard(id: String) -> Bool {
         currentLibrary?.boardLoads[id] != nil
     }

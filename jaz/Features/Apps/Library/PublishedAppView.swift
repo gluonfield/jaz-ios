@@ -56,6 +56,7 @@ private struct AppContentView: View {
         content
             .navigationTitle(app.title)
             .navigationBarTitleDisplayMode(.inline)
+            .modifier(ArtifactWidgetMenu(app: app))
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {

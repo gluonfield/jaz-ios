@@ -6,6 +6,7 @@ import WidgetKit
 @main
 struct JazWidgets: WidgetBundle {
     var body: some Widget {
+        JazArtifactWidget()
         JazConversationActivity()
         JazDictationActivity()
         TalkToJazControl()

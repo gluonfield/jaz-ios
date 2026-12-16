@@ -11,6 +11,9 @@
 		A10000000000000000000002 /* jaz/System/ConversationIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000012 /* jaz/System/ConversationIntents.swift */; };
 		A10000000000000000000004 /* jaz/System/DictationActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000014 /* jaz/System/DictationActivity.swift */; };
 		A10000000000000000000005 /* jaz/System/ActivityAvatar.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000015 /* jaz/System/ActivityAvatar.swift */; };
+		A10000000000000000000008 /* jaz/Network/BackendRedirectDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000018 /* jaz/Network/BackendRedirectDelegate.swift */; };
+		A10000000000000000000006 /* jaz/System/ArtifactWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000016 /* jaz/System/ArtifactWidget.swift */; };
+		A10000000000000000000007 /* jaz/System/ArtifactWidgetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000017 /* jaz/System/ArtifactWidgetView.swift */; };
 		A10000000000000000000003 /* JazWidgets.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = A10000000000000000000013 /* JazWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		B20000000000000000000003 /* JazShare.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = B20000000000000000000013 /* JazShare.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		D8A000000000000000000003 /* iosMath in Frameworks */ = {isa = PBXBuildFile; productRef = D8A000000000000000000002 /* iosMath */; };
@@ -63,6 +66,9 @@
 		A10000000000000000000012 /* jaz/System/ConversationIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = jaz/System/ConversationIntents.swift; sourceTree = SOURCE_ROOT; };
 		A10000000000000000000014 /* jaz/System/DictationActivity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = jaz/System/DictationActivity.swift; sourceTree = SOURCE_ROOT; };
 		A10000000000000000000015 /* jaz/System/ActivityAvatar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = jaz/System/ActivityAvatar.swift; sourceTree = SOURCE_ROOT; };
+		A10000000000000000000018 /* jaz/Network/BackendRedirectDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = jaz/Network/BackendRedirectDelegate.swift; sourceTree = SOURCE_ROOT; };
+		A10000000000000000000016 /* jaz/System/ArtifactWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = jaz/System/ArtifactWidget.swift; sourceTree = SOURCE_ROOT; };
+		A10000000000000000000017 /* jaz/System/ArtifactWidgetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = jaz/System/ArtifactWidgetView.swift; sourceTree = SOURCE_ROOT; };
 		A10000000000000000000013 /* JazWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = JazWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		B20000000000000000000013 /* JazShare.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = JazShare.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		D9B000000000000000000001 /* jazTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = jazTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -176,6 +182,9 @@
 				A10000000000000000000012 /* jaz/System/ConversationIntents.swift */,
 				A10000000000000000000014 /* jaz/System/DictationActivity.swift */,
 				A10000000000000000000015 /* jaz/System/ActivityAvatar.swift */,
+				A10000000000000000000018 /* jaz/Network/BackendRedirectDelegate.swift */,
+				A10000000000000000000016 /* jaz/System/ArtifactWidget.swift */,
+				A10000000000000000000017 /* jaz/System/ArtifactWidgetView.swift */,
 				2AF501652FDEB9A100617E8A /* Products */,
 			);
 			sourceTree = "<group>";
@@ -376,6 +385,9 @@
 				A10000000000000000000002 /* jaz/System/ConversationIntents.swift in Sources */,
 				A10000000000000000000004 /* jaz/System/DictationActivity.swift in Sources */,
 				A10000000000000000000005 /* jaz/System/ActivityAvatar.swift in Sources */,
+				A10000000000000000000008 /* jaz/Network/BackendRedirectDelegate.swift in Sources */,
+				A10000000000000000000006 /* jaz/System/ArtifactWidget.swift in Sources */,
+				A10000000000000000000007 /* jaz/System/ArtifactWidgetView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -605,6 +617,7 @@
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_ENTITLEMENTS = JazWidgets/JazWidgets.entitlements;
+				JAZ_APNS_ENVIRONMENT = development;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = JDDZ55DT74;
@@ -667,6 +680,7 @@
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_ENTITLEMENTS = JazWidgets/JazWidgets.entitlements;
+				JAZ_APNS_ENVIRONMENT = production;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = JDDZ55DT74;

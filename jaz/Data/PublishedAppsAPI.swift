@@ -62,6 +62,14 @@ struct PublishedAppsAPI {
         return response.app
     }
 
+    func widget(_ id: String, installation: String) async throws -> ArtifactSource {
+        let grant: ArtifactGrant = try await client.post(Self.path(id, "widget"))
+        let snapshot = grant.snapshot
+        guard let server = URL(string: client.baseURL), snapshot.id == id,
+              snapshot.isSupported, !grant.ticket.isEmpty else { throw APIError.invalidResponse }
+        return ArtifactSource(installation: installation, server: server, grant: grant)
+    }
+
     func board(id: String) async throws -> BoardView {
         async let metadata = app(id: id)
         let layout: BoardLayout = try await client.get(Self.path(id, "board"))

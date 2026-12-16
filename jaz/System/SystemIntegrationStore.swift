@@ -266,6 +266,7 @@ final class SystemIntegrationStore {
             try? await previousAPI?.unregister()
         }
         activationTask = cleanup
+        ArtifactCatalog.clear()
         SystemActionStore.conversations = []
         _ = SystemActionStore.takeRequest()
         SystemAppDelegate.pendingNotifications = []

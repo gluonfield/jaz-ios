@@ -42,6 +42,7 @@ struct AppShellView: View {
         .task(id: scenePhase) {
             guard scenePhase == .active else { return }
             try? services.sharedPhotos.refresh(in: SharedPhotoInbox.root())
+            await library.refreshWidgets(installation: services.system.currentInstallationID)
         }
         .task {
             await sessionStore.refreshSessions()

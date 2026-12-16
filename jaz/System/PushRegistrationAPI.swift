@@ -1,4 +1,5 @@
 import Foundation
+import WidgetKit
 
 struct PushRegistrationAPI {
     let client: APIClient
@@ -22,21 +23,31 @@ struct PushRegistrationAPI {
             var token: String
             var environment: String
             var installationID: String
+            var widgetToken: String?
+            var widgetApps: [String]?
 
             enum CodingKeys: String, CodingKey {
                 case token, environment
                 case installationID = "installation_id"
+                case widgetToken = "widget_token"
+                case widgetApps = "widget_apps"
             }
         }
-        try await client.send(path, method: mode == .cloud ? "POST" : "PUT", body: Registration(
-            token: token, environment: environment, installationID: installationID
-        ))
+        var body = Registration(token: token, environment: environment, installationID: installationID)
+        if mode == .local, let data = UserDefaults(suiteName: SystemActionStore.suite)?.data(forKey: ArtifactCatalog.kind),
+           let widgets = try? await WidgetCenter.shared.currentConfigurations() {
+            let selected = Set(widgets.compactMap { $0.widgetConfigurationIntent(of: ChooseArtifact.self)?.artifact?.id })
+            let ids = ArtifactCatalog.sources.filter { $0.installation == installationID && selected.contains($0.id) }
+            if !ids.isEmpty {
+                body.widgetToken = data.map { String(format: "%02x", $0) }.joined()
+                body.widgetApps = ids.prefix(64).map { $0.snapshot.id }
+            }
+        }
+        try await client.send(path, method: mode == .cloud ? "POST" : "PUT", body: body)
     }
 
     func unregister() async throws {
-        let target = mode == .cloud
-            ? CloudSessionRepository.queryPath(path, queryItems: [URLQueryItem(name: "installation_id", value: installationID)])
-            : path
+        let target = RemoteSessionRepository.queryPath(path, queryItems: [URLQueryItem(name: "installation_id", value: installationID)])
         try await client.send(target, method: "DELETE", body: Optional<String>.none)
     }
 }
