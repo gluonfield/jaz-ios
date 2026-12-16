@@ -639,7 +639,7 @@ final class CanonicalCloudThreadsTests: XCTestCase {
         let message = "Open with a photo"
         let data = Data([0x89, 0x50, 0x4E, 0x47])
         let launch = NewChatLaunch(submission: NewChatSubmission(
-            agent: "fixture", project: nil, worktree: false, model: "fixture-model",
+            agent: "codex", project: nil, worktree: false, model: "fixture-model",
             reasoningEffort: "", prompt: message, mentionTokens: [:],
             attachments: [AttachmentUpload(name: "test.png", mimeType: "image/png", size: data.count, data: data)],
             planRequested: true, intent: .message(message)
