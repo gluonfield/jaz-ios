@@ -5,14 +5,19 @@ import XCTest
 
 @MainActor
 final class ArtifactWidgetTests: XCTestCase {
-    func testIssuedWidgetUsesOnlyItsOwnTicketAndDisplayedRevision() async throws {
+    private func stubSession() -> URLSession {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [StubBackendURLProtocol.self]
         let session = URLSession(configuration: config)
-        defer {
+        addTeardownBlock { @MainActor in
             session.invalidateAndCancel()
             StubBackendURLProtocol.handler = nil
         }
+        return session
+    }
+
+    func testIssuedWidgetUsesOnlyItsOwnTicketAndDisplayedRevision() async throws {
+        let session = stubSession()
         let client = APIClient(baseURL: "https://widgets.invalid", token: "root", session: session)
         let api = PublishedAppsAPI(client: client)
         let id = "fcl73z0p368rtfv5vdfudh1cqi"
@@ -47,9 +52,15 @@ final class ArtifactWidgetTests: XCTestCase {
         var displayed = source.snapshot
         displayed.state = ["minutes": 58]
         XCTAssertFalse(displayed.canTap(.increment, field: "minutes"))
-        XCTAssertTrue(displayed.canTap(.decrement, field: "minutes"))
-        displayed.readOnly = true
         XCTAssertFalse(displayed.canTap(.decrement, field: "minutes"))
+        do {
+            _ = try await source.fetch(.init(field: "minutes", action: .decrement, revision: 0), session: session)
+            XCTFail("A counter without a decrement control cannot issue that intent")
+        } catch URLError.userAuthenticationRequired {}
+        displayed.state = ["minutes": 30]
+        XCTAssertTrue(displayed.canTap(.increment, field: "minutes"))
+        displayed.readOnly = true
+        XCTAssertFalse(displayed.canTap(.increment, field: "minutes"))
         XCTAssertEqual(JazDeepLink.parse(try XCTUnwrap(source.link)), .publishedApp(id))
         do {
             let key = try XCTUnwrap(button.field)
@@ -57,6 +68,31 @@ final class ArtifactWidgetTests: XCTestCase {
             _ = try await source.fetch(.init(field: key, action: action, revision: source.snapshot.revision), session: session)
             XCTFail("A stale tap cannot report a successful increment")
         } catch URLError.resourceUnavailable {}
+    }
+
+    func testRefreshedBundleCanDisplayButCannotGrantNewActions() async throws {
+        let session = stubSession()
+        let layout = ArtifactLayout(format: "jaz-widget/2",
+                                    small: .init(type: .checkbox, text: "Read", field: "read"),
+                                    fields: ["read": .init(kind: .toggle, initial: 0, max: nil, step: nil, choices: nil)],
+                                    tool: "sync")
+        let original = ArtifactSnapshot(id: "book", title: "Book", bundle: "old", revision: 0,
+                                        widget: layout, state: ["read": 0])
+        let source = ArtifactSource(installation: "phone", server: try XCTUnwrap(URL(string: "https://widgets.invalid")),
+                                    grant: .init(snapshot: original, ticket: "widget", expires: 4102444800))
+        XCTAssertTrue(original.canTap(.toggle, field: "read"))
+        XCTAssertNil(source.reviewLink, "A tool declaration alone cannot create a review link")
+        var refreshed = ArtifactSnapshot(id: "book", title: "Book", bundle: "new", revision: 1,
+                                         widget: layout, state: ["read": 1])
+        StubBackendURLProtocol.handler = { _ in (200, try JSONEncoder().encode(refreshed)) }
+        let result = try await source.fetch(session: session)
+        XCTAssertEqual(result.state?["read"], 1)
+        XCTAssertFalse(result.canTap(.toggle, field: "read"))
+        refreshed.state = ["read": 2]
+        do {
+            _ = try await source.fetch(session: session)
+            XCTFail("Out-of-range state cannot reach the timeline")
+        } catch URLError.cannotParseResponse {}
     }
 
     func testPrivateSubtreesHideTheirContentsAndRetainPublicLabels() throws {
@@ -83,14 +119,10 @@ final class ArtifactWidgetTests: XCTestCase {
     }
 
     func testWidgetPushRegistrationFiltersSelectionsByInstallationForBothServers() async throws {
-        let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [StubBackendURLProtocol.self]
-        let session = URLSession(configuration: config)
+        let session = stubSession()
         let defaults = try XCTUnwrap(UserDefaults(suiteName: SystemActionStore.suite))
         let previous = defaults.data(forKey: ArtifactCatalog.kind)
         defer {
-            session.invalidateAndCancel()
-            StubBackendURLProtocol.handler = nil
             defaults.set(previous, forKey: ArtifactCatalog.kind)
             ArtifactCatalog.clear()
         }

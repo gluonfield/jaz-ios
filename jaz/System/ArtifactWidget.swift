@@ -40,7 +40,7 @@ nonisolated struct ArtifactSource: Codable, Identifiable, Sendable {
         var request = URLRequest(url: server.appending(path: "app-widget"), timeoutInterval: 8)
         request.setValue(grant.ticket, forHTTPHeaderField: "X-Jaz-Widget-Ticket")
         if let mutation {
-            guard snapshot.permits(mutation.action, field: mutation.field) else { throw URLError(.userAuthenticationRequired) }
+            guard mutation.revision >= 0, snapshot.permits(mutation.action, field: mutation.field) else { throw URLError(.userAuthenticationRequired) }
             request.httpMethod = "POST"
             request.setValue("\"rev-\(mutation.revision)\"", forHTTPHeaderField: "If-Match")
             request.setValue(mutation.action.rawValue, forHTTPHeaderField: "X-Jaz-Widget-Action")
@@ -54,8 +54,11 @@ nonisolated struct ArtifactSource: Codable, Identifiable, Sendable {
         case 500...599: throw URLError(.cannotConnectToHost)
         default: throw URLError(.userAuthenticationRequired)
         }
-        let result = try JSONDecoder().decode(ArtifactSnapshot.self, from: data)
+        var result = try JSONDecoder().decode(ArtifactSnapshot.self, from: data)
         guard result.id == snapshot.id, result.isSupported else { throw URLError(.cannotParseResponse) }
+        if result.bundle != snapshot.bundle || snapshot.readOnly == true {
+            result.readOnly = true
+        }
         return result
     }
 
@@ -72,7 +75,8 @@ nonisolated enum ArtifactCatalog {
 
     static var sources: [ArtifactSource] {
         guard let file, let data = try? Data(contentsOf: file) else { return [] }
-        return (try? JSONDecoder().decode([ArtifactSource].self, from: data)) ?? []
+        let saved = try? JSONDecoder().decode([ArtifactSource].self, from: data)
+        return saved?.filter { $0.snapshot.isSupported } ?? []
     }
 
     static func save(_ sources: [ArtifactSource]) throws {

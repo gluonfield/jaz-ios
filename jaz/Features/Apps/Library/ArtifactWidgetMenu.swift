@@ -7,19 +7,19 @@ struct ArtifactWidgetMenu: ViewModifier {
     @Environment(ToastStore.self) private var toasts
     @State private var source: ArtifactSource?
     @State private var enabled = false
-    @State private var confirmTool = false
+    @State private var pendingReview: ArtifactSource?
 
     func body(content: Content) -> some View {
         content
             .toolbar {
-                if let source {
+                if let source, matches(source) {
                     ToolbarItem(placement: .topBarTrailing) {
                         Menu {
                             Button(enabled ? "Remove from widgets" : "Make available to widgets") {
                                 setEnabled(!enabled, source: source)
                             }
-                            if let tool = source.snapshot.widget.tool, source.snapshot.readOnly != true, connection.canWriteWorkspace {
-                                Button("Review \(tool)…") { confirmTool = true }
+                            if let tool = source.snapshot.widget.tool, source.reviewLink != nil, connection.canWriteWorkspace {
+                                Button("Review \(tool)…") { pendingReview = source }
                             }
                         } label: {
                             Label("Widget", systemImage: "rectangle.grid.2x2")
@@ -27,30 +27,38 @@ struct ArtifactWidgetMenu: ViewModifier {
                     }
                 }
             }
-            .confirmationDialog("Run \(source?.snapshot.widget.tool ?? "") with no arguments?",
-                                isPresented: $confirmTool, titleVisibility: .visible) {
-                if let source {
-                    Button("Run tool") { Task { await runTool(source) } }
-                }
+            .confirmationDialog("Run \(pendingReview?.snapshot.widget.tool ?? "") with no arguments?",
+                                isPresented: Binding(get: { pendingReview != nil }, set: { if !$0 { pendingReview = nil } }),
+                                titleVisibility: .visible, presenting: pendingReview) { reviewed in
+                Button("Run tool") { Task { await runTool(reviewed) } }
             }
-            .onChange(of: [system.widgetReview, source?.reviewLink]) {
+            .onChange(of: [system.widgetReview, source?.reviewLink], initial: true) {
                 guard let request = system.widgetReview, request == source?.reviewLink,
                       enabled, connection.canWriteWorkspace else { return }
                 system.widgetReview = nil
-                confirmTool = true
+                pendingReview = source
             }
             .task(id: app.contentSource) {
+                pendingReview = nil
+                source = nil
+                enabled = false
                 guard app.contentSource != nil, let repository = connection.appLibraryRepository,
                       let candidate = try? await repository.publishedApps.widget(app.id, installation: system.currentInstallationID),
-                      connection.appLibraryRepository === repository, app.contentKey == .digest(candidate.snapshot.bundle)
+                      !Task.isCancelled, connection.appLibraryRepository === repository,
+                      matches(candidate)
                 else { return }
                 source = candidate
                 enabled = ArtifactCatalog.sources.contains { $0.id == candidate.id }
             }
     }
 
+    private func matches(_ source: ArtifactSource) -> Bool {
+        source.installation == system.currentInstallationID &&
+        source.snapshot.id == app.id && app.contentKey == .digest(source.snapshot.bundle)
+    }
+
     private func setEnabled(_ enable: Bool, source: ArtifactSource) {
-        guard source.installation == system.currentInstallationID else { return }
+        guard matches(source) else { return }
         var sources = ArtifactCatalog.sources.filter { $0.installation == source.installation && $0.id != source.id }
         if enable { sources.append(source) }
         do {
@@ -63,12 +71,13 @@ struct ArtifactWidgetMenu: ViewModifier {
     }
 
     private func runTool(_ source: ArtifactSource) async {
-        guard let repository = connection.appLibraryRepository, source.installation == system.currentInstallationID,
+        guard let repository = connection.appLibraryRepository, matches(source),
               let tool = source.snapshot.widget.tool, connection.canWriteWorkspace else { return }
         do {
             let current = try await repository.publishedApps.widget(app.id, installation: source.installation)
-            guard repository === connection.appLibraryRepository, current.snapshot.bundle == source.snapshot.bundle,
-                  current.snapshot.widget.tool == tool, current.snapshot.readOnly != true, connection.canWriteWorkspace else {
+            guard repository === connection.appLibraryRepository, matches(current),
+                  let link = current.reviewLink, link == source.reviewLink,
+                  current.snapshot.widget.tool == tool, connection.canWriteWorkspace else {
                 throw PublishedAppsAPI.ContentError.changed
             }
             let call = try AppBridgeCall(method: "tools.call", params: ["tool": .string(tool)], app: app)
