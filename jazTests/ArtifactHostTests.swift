@@ -34,6 +34,25 @@ final class ArtifactHostTests: XCTestCase {
         XCTAssertTrue(styled)
     }
 
+    func testPagePrologueKeepsTheHostPolicyAndAuthoredAttributes() async throws {
+        let page = #"<html lang="en" data-question="2 > 1"><head><title>Page</title></head><body><button>Run</button></body></html>"#
+        let web = try await show(page)
+        let loaded = await web.value(of: """
+        [document.documentElement.dataset.question,
+         document.head.querySelector('meta[http-equiv="Content-Security-Policy"]')?.content.includes("default-src 'none'"),
+         typeof window.openLink, document.title].join(' ')
+        """, becomes: "2 > 1 true function Page")
+        XCTAssertTrue(loaded)
+    }
+
+    func testCommentedPageUsesPageLayout() async throws {
+        let page = "<!-- exported -->\n<!doctype html><html><body><button>Run</button></body></html>"
+        XCTAssertEqual(ArtifactDocumentBuilder.appPageInset(for: page), 0)
+        let web = try await show(page)
+        let styled = await web.value(of: "getComputedStyle(document.querySelector('button')).minHeight === '40px' ? 'widget' : 'page'", becomes: "page")
+        XCTAssertTrue(styled)
+    }
+
     /// Whether the button and input have the widget heights, the SVG's
     /// display, whether a token resolved, and the extra-large radius.
     private let elementProbe = """

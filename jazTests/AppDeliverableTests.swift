@@ -30,6 +30,8 @@ final class AppDeliverableTests: XCTestCase {
     </svg>
     """
 
+    private let page = #"<html data-value="2 > 1"><body><button>Count</button></body></html>"#
+
     private let notes = """
     # Field notes
 
@@ -102,6 +104,12 @@ final class AppDeliverableTests: XCTestCase {
         )
         XCTAssertEqual(AppTool.deliverable(for: deferred), .saved(id: "app_2", title: "Untitled artifact", kind: .document))
 
+        var plugin = deferred
+        plugin.toolName = "other.call_tool"
+        XCTAssertNil(AppTool.deliverable(for: plugin))
+        plugin.title = "create_artifact"
+        XCTAssertNil(AppTool.deliverable(for: plugin))
+
         guard case let .pending(draft)? = AppTool.deliverable(for: call(output: .string(draftText(expires: "2099-01-01T00:00:00Z")))) else {
             return XCTFail("A staged draft waits for approval")
         }
@@ -121,6 +129,8 @@ final class AppDeliverableTests: XCTestCase {
         XCTAssertNil(AppTool.deliverable(for: call(status: "failed", output: .string("bundle too large"))))
         XCTAssertEqual(AppTool.deliverable(for: call(name: "publish_app", output: .string(savedText)))?.savedAppID, "app_1", "A transcript saved before the rename still shows its artifact")
         XCTAssertNil(AppTool.deliverable(for: call(name: "show_widget", output: .string(savedText))))
+        XCTAssertNil(AppTool.deliverable(for: call(name: "other.create_artifact", output: .string(savedText))))
+        XCTAssertNil(AppTool.deliverable(for: call(status: "failed", output: .string(savedText))))
     }
 
     func testAPublishedAppFollowsItsToolRunAsItsOwnItemAndAFailedOneStaysInIt() throws {
@@ -279,6 +289,15 @@ final class AppDeliverableTests: XCTestCase {
 
     // MARK: - Save as artifact
 
+    func testInlineWidgetKeepsItsReadingWidthInAWideThread() async throws {
+        let artifact = ArtifactEvent(title: "Workout chart", widgetCode: chart, artifactType: "svg")
+        show(ArtifactCard(artifact: artifact).frame(width: 920))
+        let ready = await settle { self.window?.descendants(of: WKWebView.self).first?.bounds.width ?? 0 > 0 }
+        XCTAssertTrue(ready)
+        let page = try XCTUnwrap(window?.descendants(of: WKWebView.self).first)
+        XCTAssertLessThanOrEqual(page.bounds.width, 680)
+    }
+
     func testAnArtifactSavesAsAnAppInOneTapAndOpensFromItsSheet() async throws {
         let artifact = ArtifactEvent(title: "Workout chart", widgetCode: chart, artifactType: "svg")
         show(
@@ -314,6 +333,34 @@ final class AppDeliverableTests: XCTestCase {
             (self.window?.descendants(of: UINavigationBar.self) ?? []).contains { ($0.items?.count ?? 0) > 1 }
         }
         XCTAssertTrue(opened, "The saved app opens within the sheet")
+    }
+
+    func testReaderSavesHTMLFromItsSandboxedPreview() async throws {
+        try await checkFile("report.html", content: page, probe: "document.querySelector('button')?.textContent", expected: "Count")
+    }
+
+    func testReaderSavesSVGFromAPassiveImage() async throws {
+        try await checkFile("chart.svg", content: chart, probe: "document.images[0]?.src.split(',')[0]", expected: "data:image/svg+xml;base64")
+    }
+
+    private func checkFile(_ name: String, content: String, probe: String, expected: String) async throws {
+        let path = "/workspace/notes/" + name
+        show(ThreadContentSheet(sessionID: threadID, destination: .file(FileReference(path: path, line: nil))))
+        let ready = await settle { (self.window?.trailingBarSymbols ?? []).contains("plus.app") }
+        XCTAssertTrue(ready)
+        let web = try XCTUnwrap(window?.descendants(of: WKWebView.self).first)
+        let loaded = await web.value(of: probe, becomes: expected)
+        XCTAssertTrue(loaded)
+        await press("Save as artifact")
+        let posted = await settle { self.writes.count == 1 }
+        XCTAssertTrue(posted)
+        let write = try XCTUnwrap(writes.first)
+        XCTAssertEqual(write.body["kind"] as? String, "artifact")
+        XCTAssertEqual(write.body["title"] as? String, name)
+        XCTAssertEqual(write.body["source_key"] as? String, path)
+        XCTAssertEqual(write.body["source_thread_id"] as? String, threadID)
+        XCTAssertEqual(write.body["entry"] as? String, "index." + (path as NSString).pathExtension)
+        XCTAssertEqual(write.body["html"] as? String, content)
     }
 
     func testAMarkdownDocumentSavesAsAnAppUnderItsHeading() async throws {
@@ -372,7 +419,9 @@ final class AppDeliverableTests: XCTestCase {
         case ("GET", "/v1/threads/\(threadID)/messages"):
             return (200, try json(threadHistory()))
         case ("GET", "/v1/sessions/\(threadID)/file"):
-            return (200, try JSONEncoder().encode(SessionFileRead(path: item("path"), content: notes, size: notes.utf8.count)))
+            let path = item("path")
+            let content = path.hasSuffix(".svg") ? chart : path.hasSuffix(".html") ? page : notes
+            return (200, try JSONEncoder().encode(SessionFileRead(path: path, content: content, size: content.utf8.count)))
         case ("GET", "/v1/apps"):
             let thread = item("source_thread_id")
             return (200, try json(["apps": saved.filter { thread.isEmpty || $0["source_thread_id"] as? String == thread }]))

@@ -106,20 +106,11 @@ nonisolated enum AppTool {
     private static let names = ["create_artifact", "publish_app", "prepare_app_draft"]
     private static let maxDepth = 6
 
-    static func isAppToolName(_ name: String?) -> Bool {
-        guard let name else { return false }
-        return names.contains { tool in
-            name == tool || name == "mcp_jaztools_\(tool)" || name.hasSuffix(".\(tool)") || name.hasSuffix("__\(tool)")
-        }
-    }
-
-    /// A call to the tool, directly or through an agent's deferred `call_tool`.
     static func isAppToolCall(_ call: ACPToolCall) -> Bool {
-        if isAppToolName(call.toolName) || isAppToolName(call.title) {
-            return true
-        }
-        guard isDeferredCallToolName(call.toolName) || isDeferredCallToolName(call.title) else { return false }
-        return isAppToolName(record(call.rawInput)?["name"]?.string)
+        let name = call.toolName?.nilIfEmpty ?? call.title
+        if ToolRendering.isJazTool(name, names) { return true }
+        guard ToolRendering.isJazTool(name, ["call_tool"]) else { return false }
+        return ToolRendering.isJazTool(record(call.rawInput)?["name"]?.string, names)
     }
 
     /// What a call shows as its own card: a running call is saving, a
@@ -127,10 +118,9 @@ nonisolated enum AppTool {
     /// stays an ordinary tool row.
     static func deliverable(for call: ACPToolCall) -> AppDeliverable? {
         guard isAppToolCall(call) else { return nil }
-        if let result = result(output: call.rawOutput) {
-            return result
-        }
-        return ToolRendering.isRunningToolStatus(call.status) ? .saving : nil
+        if ToolRendering.isRunningToolStatus(call.status) { return .saving }
+        guard call.status?.nilIfEmpty == nil || call.status == "completed" else { return nil }
+        return result(output: call.rawOutput)
     }
 
     static func result(output: JSONValue?) -> AppDeliverable? {
@@ -153,11 +143,6 @@ nonisolated enum AppTool {
             allowedTools: strings(fields["allowed_tools"]),
             expiresAt: fields["expires_at"]?.string ?? ""
         ))
-    }
-
-    private static func isDeferredCallToolName(_ name: String?) -> Bool {
-        guard let name else { return false }
-        return name == "call_tool" || name.hasSuffix(".call_tool") || name.hasSuffix("__call_tool") || name.hasSuffix("_call_tool")
     }
 
     /// The object that names the app or its draft, wherever an agent's
@@ -213,6 +198,7 @@ nonisolated struct AppBundleInput: Encodable, Hashable, Sendable {
     var sourceKey: String? = nil
     var title: String
     var kind: AppKind
+    var entry: String?
     var html: String?
     var markdown: String?
     var capabilities = ["storage:personal"]
@@ -220,7 +206,7 @@ nonisolated struct AppBundleInput: Encodable, Hashable, Sendable {
     enum CodingKeys: String, CodingKey {
         case sourceThreadID = "source_thread_id"
         case sourceKey = "source_key"
-        case title, kind, html, markdown, capabilities
+        case title, kind, entry, html, markdown, capabilities
     }
 
     static func artifact(_ artifact: ArtifactEvent, sourceThreadID: String?) -> AppBundleInput {

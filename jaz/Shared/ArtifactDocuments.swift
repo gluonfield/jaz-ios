@@ -147,12 +147,12 @@ enum ArtifactDocumentBuilder {
     ) -> String {
         let bridge = bridgeScript + dataScript(built) + viewStateScript(viewState) + hostScript
         let tokens = themeCSS(colorScheme: colorScheme) + tokensCSS
-        if isFullHTMLDocument(code) {
-            return injectSupport(supportMarkup(css: tokens, bridge: bridge), into: code)
-        }
-        return """
-        <!doctype html><html><head><meta charset="utf-8">\(supportMarkup(css: tokens + widgetCSS, bridge: bridge))</head><body>\(code)</body></html>
-        """
+        let page = isFullHTMLDocument(code)
+        let support = supportMarkup(css: page ? tokens : tokens + widgetCSS, bridge: bridge)
+        // Start a trusted head before any authored markup. The HTML parser merges
+        // attributes from a later html tag and closes the head at the body.
+        let start = "<!doctype html><html><head><meta charset=\"utf-8\">" + support
+        return page ? start + code : start + "</head><body>" + code + "</body></html>"
     }
 
     private static func supportMarkup(css: String, bridge: String) -> String {
@@ -163,26 +163,11 @@ enum ArtifactDocumentBuilder {
 
     /// A whole document frames itself; a fragment is framed by its host.
     static func isFullHTMLDocument(_ code: String) -> Bool {
-        let head = code.trimmingCharacters(in: .whitespacesAndNewlines).prefix(64).lowercased()
-        return head.hasPrefix("<!doctype") || head.hasPrefix("<html")
-    }
-
-    private static let headPrefixPattern =
-        #"^\s*(?:<!doctype\s[^>]*>\s*)?(?:<html(?:\s[^>]*)?>\s*)?<head(?:\s[^>]*)?>"#
-    private static let docPrefixPattern =
-        #"^\s*(?:<!doctype\s[^>]*>\s*)?(?:<html(?:\s[^>]*)?>\s*)?"#
-
-    /// Injects host CSP, viewport, theme, and bridge strictly at the start of `<head>`
-    /// (anchored to the document prefix, matching desktop `artifacts.ts`), so author comments
-    /// or early scripts can never push the host CSP meta into a comment or after untrusted code.
-    private static func injectSupport(_ support: String, into code: String) -> String {
-        if let head = code.range(of: headPrefixPattern, options: [.regularExpression, .caseInsensitive]) {
-            return String(code[..<head.upperBound]) + support + String(code[head.upperBound...])
+        var source = code.drop(while: { $0.isWhitespace || $0 == "\u{FEFF}" })
+        while source.hasPrefix("<!--"), let end = source.firstRange(of: "-->") {
+            source = source[end.upperBound...].drop(while: \.isWhitespace)
         }
-        if let prefix = code.range(of: docPrefixPattern, options: [.regularExpression, .caseInsensitive]) {
-            return String(code[..<prefix.upperBound]) + "<head>\(support)</head>" + String(code[prefix.upperBound...])
-        }
-        return "<head>\(support)</head>" + code
+        return source.prefix(64).range(of: #"^(?:<!doctype\s+html|<(?:html|head|body))(?=[\s/>])"#, options: [.regularExpression, .caseInsensitive]) != nil
     }
 
     /// The Jaz colours and fonts as the CSS variables a hosted page reads.

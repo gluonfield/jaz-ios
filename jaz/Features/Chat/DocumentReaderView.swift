@@ -31,12 +31,22 @@ struct DocumentReaderView: View {
         DocumentFileResolver.isSpreadsheet(reference.path) || DocumentFileResolver.isWord(reference.path)
     }
 
-    /// A Markdown document read in full, as an app to save it as.
     private var appBundle: AppBundleInput? {
-        guard isMarkdown, let file, file.binary != true, file.truncated != true,
-              let content = file.content, !content.trimmed.isEmpty
-        else { return nil }
-        return .document(markdown: content, path: file.path, sourceThreadID: sessionID)
+        guard let file, file.binary != true, file.truncated != true, let content = file.content else { return nil }
+        let path = file.path as NSString
+        let ext = path.pathExtension.lowercased()
+        guard isMarkdown || ["html", "htm", "svg"].contains(ext), !content.trimmed.isEmpty else { return nil }
+        if isMarkdown {
+            return .document(markdown: content, path: file.path, sourceThreadID: sessionID)
+        }
+        return AppBundleInput(
+            sourceThreadID: sessionID.nilIfEmpty,
+            sourceKey: file.path,
+            title: path.lastPathComponent,
+            kind: .artifact,
+            entry: ext == "svg" ? "index.svg" : "index.html",
+            html: content
+        )
     }
 
     /// PDFs, spreadsheets and Word documents read their own untruncated bytes.
@@ -45,6 +55,7 @@ struct DocumentReaderView: View {
     }
 
     var body: some View {
+        let bundle = appBundle
         Group {
             if isPDF {
                 PDFDocumentReaderView(sessionID: sessionID, path: reference.path, page: reference.page, reloadVersion: reloadVersion)
@@ -81,6 +92,9 @@ struct DocumentReaderView: View {
                         }
                     }
                     .accessibilityIdentifier("document-reader")
+                } else if !showsSource, let markup = bundle?.html {
+                    MarkupFilePreview(markup: markup, svg: bundle?.entry == "index.svg")
+                        .id(key)
                 } else {
                     SourceFileView(file: file, highlightLine: reference.line)
                         .accessibilityIdentifier("document-source")
@@ -113,7 +127,7 @@ struct DocumentReaderView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
-                    if isMarkdown {
+                    if isMarkdown || bundle?.html != nil {
                         Button {
                             showsSource.toggle()
                         } label: {
@@ -130,7 +144,7 @@ struct DocumentReaderView: View {
                 .accessibilityLabel("Document actions")
             }
         }
-        .savesAsApp(appBundle)
+        .savesAsApp(bundle)
         .task(id: reference) {
             showsSource = reference.line != nil
             guard !readsOwnBytes else { return }
@@ -156,5 +170,21 @@ struct DocumentReaderView: View {
         } else {
             onOpenWebURL(url)
         }
+    }
+}
+
+private struct MarkupFilePreview: View {
+    let markup: String
+    let svg: Bool
+    @State private var error: String?
+
+    var body: some View {
+        let code = svg
+            ? #"<img style="width:100%;height:100vh;object-fit:contain" src="data:image/svg+xml;base64,\#(Data(markup.utf8).base64EncodedString())">"#
+            : markup
+        ArtifactWebView(code: code, error: $error, contentInset: 0)
+            .safeAreaInset(edge: .top) {
+                if let error { ErrorNotice(message: error) }
+            }
     }
 }

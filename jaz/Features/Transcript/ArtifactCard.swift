@@ -124,6 +124,7 @@ struct ArtifactCard: View {
                 }
             }
         }
+        .frame(maxWidth: 680, alignment: .leading)
         .padding(12)
         .jazPanelBackground()
         .sheet(isPresented: $showPreview) {

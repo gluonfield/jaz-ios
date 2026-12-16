@@ -51,7 +51,7 @@ final class ToolDisplayFindTests: XCTestCase {
 
     func testOnlyKnownWidgetGuideNamesAreHidden() {
         let guideNames = [
-            "widget_guide", "mcp_jaztools_widget_guide",
+            "widget_guide", "mcp_jaztools_widget_guide", "mcp__jaztools__widget_guide", "mcp.jaztools.widget_guide",
             "artifact_guide", "mcp_jaztools_artifact_guide",
             "visualise_read_me", "mcp_jaztools_visualise_read_me",
             "visualize_read_me", "mcp_jaztools_visualize_read_me", "visualize:read_me"

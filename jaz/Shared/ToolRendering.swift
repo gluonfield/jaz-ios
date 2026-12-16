@@ -126,9 +126,11 @@ enum ToolRendering {
     }
 
     /// A Jaz tool by its own name or as Jaz's MCP server names it.
-    private static func isJazTool(_ name: String?, _ tools: [String]) -> Bool {
+    nonisolated static func isJazTool(_ name: String?, _ tools: [String]) -> Bool {
         guard let name else { return false }
-        return tools.contains { name == $0 || name == "mcp_jaztools_\($0)" }
+        let prefixes = ["mcp_jaztools_", "mcp__jaztools__", "mcp.jaztools.", "jaztools."]
+        let prefix = prefixes.first(where: name.hasPrefix) ?? ""
+        return tools.contains(String(name.dropFirst(prefix.count)))
     }
 
     static func artifact(fromArguments raw: String?) -> ArtifactEvent? {
