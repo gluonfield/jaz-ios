@@ -115,15 +115,15 @@ nonisolated extension PublishedApp {
     }
 }
 
-/// A tab of the Apps library: the apps that run or read, or the boards that
-/// gather them.
+/// A tab of the Artifacts library: the apps that run or read, or the boards
+/// that gather them.
 nonisolated enum AppLibraryTab: CaseIterable, Sendable {
     case apps
     case boards
 
     var title: String {
         switch self {
-        case .apps: "Apps"
+        case .apps: "Artifacts"
         case .boards: "Boards"
         }
     }

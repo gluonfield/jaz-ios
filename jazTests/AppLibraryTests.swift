@@ -4,7 +4,7 @@ import WebKit
 import XCTest
 @testable import jaz
 
-/// The Apps library and what opens from it, against a local server's library.
+/// The Artifacts library and what opens from it, against a local server's library.
 @MainActor
 final class AppLibraryTests: XCTestCase {
     private var transport: URLSession!
@@ -68,7 +68,7 @@ final class AppLibraryTests: XCTestCase {
     }
 
     func testALocalServersLibraryListsEveryKindAndIsRememberedOnceItAnswers() async throws {
-        XCTAssertFalse(library.isAvailable, "A local server has no Apps library until it has answered")
+        XCTAssertFalse(library.isAvailable, "A local server has no Artifacts library until it has answered")
 
         await library.refresh()
 
@@ -77,12 +77,12 @@ final class AppLibraryTests: XCTestCase {
         XCTAssertEqual(library.apps.map(\.appKind), [.artifact, .document, .board])
         XCTAssertTrue(library.apps.allSatisfy(\.isOwn))
         let relaunched = AppLibraryStore(connection: connection, defaults: defaults)
-        XCTAssertTrue(relaunched.isAvailable, "The Apps library is there at the next launch, before the server answers")
+        XCTAssertTrue(relaunched.isAvailable, "The Artifacts library is there at the next launch, before the server answers")
 
         hasLibrary = false
         await library.refresh()
 
-        XCTAssertFalse(library.isAvailable, "A server from before the library has no Apps library")
+        XCTAssertFalse(library.isAvailable, "A server from before the library has no Artifacts library")
         XCTAssertTrue(library.hasLoaded, "Its library has been read: an app linked to there is gone, not loading")
         XCTAssertNil(library.error)
         XCTAssertTrue(library.apps.isEmpty)
@@ -152,15 +152,15 @@ final class AppLibraryTests: XCTestCase {
 
         navigation.showAppLibrary()
         var words = try await screenWords(showing: "Quarterly brief")
-        for listed in ["Apps", "Boards", "Habit tracker", "Quarterly brief"] {
+        for listed in ["Artifacts", "Boards", "Habit tracker", "Quarterly brief"] {
             XCTAssertTrue(words.contains(listed), "\(listed) is missing from: \(words)")
         }
-        XCTAssertEqual(stack.navigationBar.items?.map(\.title), ["Chats", "Apps"], "The library opens above the root, with a way back")
+        XCTAssertEqual(stack.navigationBar.items?.map(\.title), ["Chats", "Artifacts"], "The library opens above the root, with a way back")
         XCTAssertEqual(navigation.home, .chats)
 
         try chooseTab(.boards)
         navigation.showPublishedApp("brd_ops")
-        var settled = await settle { stack.navigationBar.items?.map(\.title) == ["Chats", "Apps", "Ops board"] }
+        var settled = await settle { stack.navigationBar.items?.map(\.title) == ["Chats", "Artifacts", "Ops board"] }
         XCTAssertTrue(settled, "\(stack.navigationBar.items?.map(\.title) ?? [])")
 
         stack.popViewController(animated: false)
@@ -243,12 +243,12 @@ final class AppLibraryTests: XCTestCase {
         await library.refresh()
         show(NavigationStack { AppLibraryView() })
         var words = try await screenWords(showing: "Quarterly brief")
-        for shown in ["Apps", "Boards", "Habit tracker", "Quarterly brief", "Interactive", "Documents"] {
+        for shown in ["Artifacts", "Boards", "Habit tracker", "Quarterly brief", "Interactive", "Documents"] {
             XCTAssertTrue(words.contains(shown), "\(shown) is missing from: \(words)")
         }
         XCTAssertFalse(words.contains("Ops board"), "A board lists under Boards alone: \(words)")
         let shown = try XCTUnwrap(window)
-        XCTAssertFalse(shown.trailingBarSymbols.contains("plus"), "Apps has nothing to create")
+        XCTAssertFalse(shown.trailingBarSymbols.contains("plus"), "Artifacts has nothing to create")
 
         let page = AppPagePreviewRenderer.Key(source: .init(id: "app_tracker", contentKey: .legacyRevision(3)), colorScheme: .dark)
         let previewed = await settle {
@@ -508,7 +508,7 @@ final class AppLibraryTests: XCTestCase {
         return nil
     }
 
-    /// Picks a tab of the Apps library as a tap on it does.
+    /// Picks a tab of the Artifacts library as a tap on it does.
     private func chooseTab(_ tab: AppLibraryTab) throws {
         let tabs = try XCTUnwrap(window?.descendants(of: UISegmentedControl.self).first)
         let titles = (0..<tabs.numberOfSegments).map { tabs.titleForSegment(at: $0) }

@@ -121,13 +121,23 @@ enum ArtifactDocumentBuilder {
             .replacingOccurrences(of: "\u{2029}", with: "\\u2029")
     }
 
+    // jaz's `protocol/artifacthost` styles, which
+    // `scripts/generate_protocol_dtos.py` copies: the tokens reach every
+    // document, the widget styles only a widget.
+    private static let tokensCSS = hostCSS("tokens")
+    private static let widgetCSS = hostCSS("widget")
+
+    private static func hostCSS(_ name: String) -> String {
+        Bundle.main.url(forResource: name, withExtension: "css").flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
+    }
+
     static func isRenderable(_ artifact: ArtifactEvent) -> Bool {
         !artifact.title.trimmed.isEmpty && !artifact.widgetCode.trimmed.isEmpty
     }
 
-    /// The page for an artifact or a plugin's view. `built` is what the page
-    /// starts with; `viewState` is nil for a page that cannot save any;
-    /// `hostScript` is what else its host gives it, such as `window.jaz`.
+    /// The page for a widget, an artifact or a plugin's view. `built` is what
+    /// the page starts with; `viewState` is nil for a page that cannot save
+    /// any; `hostScript` is what else its host gives it, such as `window.jaz`.
     static func document(
         for code: String,
         colorScheme: ColorScheme,
@@ -136,19 +146,19 @@ enum ArtifactDocumentBuilder {
         hostScript: String = ""
     ) -> String {
         let bridge = bridgeScript + dataScript(built) + viewStateScript(viewState) + hostScript
+        let tokens = themeCSS(colorScheme: colorScheme) + tokensCSS
         if isFullHTMLDocument(code) {
-            let support = supportMarkup(colorScheme: colorScheme, bridge: bridge)
-            return injectSupport(support, into: code)
+            return injectSupport(supportMarkup(css: tokens, bridge: bridge), into: code)
         }
         return """
-        <!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="\(htmlAttributeEscape(csp))"><style>\(artifactCSS(colorScheme: colorScheme))</style><script>\(bridge)</script></head><body>\(code)</body></html>
+        <!doctype html><html><head><meta charset="utf-8">\(supportMarkup(css: tokens + widgetCSS, bridge: bridge))</head><body>\(code)</body></html>
         """
     }
 
-    private static func supportMarkup(colorScheme: ColorScheme, bridge: String) -> String {
+    private static func supportMarkup(css: String, bridge: String) -> String {
         let viewportMeta = #"<meta name="viewport" content="width=device-width, initial-scale=1">"#
         let cspMeta = #"<meta http-equiv="Content-Security-Policy" content="\#(htmlAttributeEscape(csp))">"#
-        return "\(viewportMeta)\(cspMeta)<style>\(themeCSS(colorScheme: colorScheme))</style><script>\(bridge)</script>"
+        return "\(viewportMeta)\(cspMeta)<style>\(css)</style><script>\(bridge)</script>"
     }
 
     /// A whole document frames itself; a fragment is framed by its host.
@@ -175,39 +185,12 @@ enum ArtifactDocumentBuilder {
         return "<head>\(support)</head>" + code
     }
 
-    private static func artifactCSS(colorScheme: ColorScheme) -> String {
-        """
-        \(themeCSS(colorScheme: colorScheme))
-        *{box-sizing:border-box}html{background:transparent;color:var(--color-ink);font-family:var(--font-sans);font-size:16px}body{margin:0;background:transparent;color:var(--color-ink);font-family:var(--font-sans);line-height:1.55;-webkit-font-smoothing:antialiased}button,input,select,textarea{font:inherit}button{min-height:40px;border-radius:var(--border-radius-md);border:.5px solid var(--color-border-secondary);background:transparent;color:var(--color-ink);padding:0 14px;cursor:pointer}button:hover{background:var(--color-surface-2)}a{color:var(--color-primary)}.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}svg{display:block;max-width:100%;height:auto}.t{font:400 14px var(--font-sans);fill:var(--color-ink)}.ts{font:400 12px var(--font-sans);fill:var(--color-ink-2)}.th{font:500 14px var(--font-sans);fill:var(--color-ink)}.box{fill:var(--color-surface);stroke:var(--color-border)}.arr{fill:none;stroke:var(--color-ink-3);stroke-width:1.5}.leader{fill:none;stroke:var(--color-border);stroke-width:.5;stroke-dasharray:3 3}.node{cursor:pointer}.node:hover{opacity:.86}\(rampCSS)
-        """
-    }
-
     /// The Jaz colours and fonts as the CSS variables a hosted page reads.
     static func themeCSS(colorScheme: ColorScheme) -> String {
         let dark = colorScheme == .dark
         let values = dark ? darkValues : lightValues
         let vars = values.map { "\($0.key):\($0.value);" }.joined()
-        let aliases = [
-            "--color-background-primary:var(--color-bg);",
-            "--color-background-secondary:var(--color-surface);",
-            "--color-background-tertiary:var(--color-surface-2);",
-            "--color-background-info:var(--color-primary-soft);",
-            "--color-background-danger:var(--color-danger-soft);",
-            "--color-text-primary:var(--color-ink);",
-            "--color-text-secondary:var(--color-ink-2);",
-            "--color-text-tertiary:var(--color-ink-3);",
-            "--color-text-info:var(--color-primary-strong);",
-            "--color-text-danger:var(--color-danger);",
-            "--color-border-tertiary:var(--color-border);",
-            "--color-border-secondary:color-mix(in oklab,var(--color-border),var(--color-ink) 18%);",
-            "--color-border-primary:color-mix(in oklab,var(--color-border),var(--color-ink) 30%);",
-            "--color-border-info:var(--color-primary);",
-            "--color-border-danger:var(--color-danger);",
-            "--font-serif:Georgia,serif;",
-            "--border-radius-md:var(--radius-control);",
-            "--border-radius-lg:var(--radius-card);"
-        ].joined()
-        return ":root{color-scheme:\(dark ? "dark" : "light");\(vars)\(aliases)\(rampVars(dark: dark))}"
+        return ":root{color-scheme:\(dark ? "dark" : "light");\(vars)\(rampVars(dark: dark))}"
     }
 
     private static let lightValues: [String: String] = [
@@ -249,12 +232,6 @@ enum ArtifactDocumentBuilder {
         "--radius-control": "10px",
         "--radius-card": "12px"
     ]
-
-    private static let rampCSS = rampNames.map {
-        ".c-\($0)>rect,.c-\($0)>circle,.c-\($0)>ellipse,.c-\($0)>polygon{fill:var(--artifact-\($0)-fill);stroke:var(--artifact-\($0)-stroke)}.c-\($0)>text,.c-\($0) .t,.c-\($0) .ts,.c-\($0) .th{fill:var(--artifact-\($0)-text)}"
-    }.joined()
-
-    private static let rampNames = ["purple", "teal", "coral", "pink", "gray", "blue", "green", "amber", "red"]
 
     private static func rampVars(dark: Bool) -> String {
         ramps.map { name, ramp in

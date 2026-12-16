@@ -1,8 +1,8 @@
 import SwiftUI
 
-/// The Apps library, opened from the home menu: every published app of the
-/// connected server, local or Cloud. Pages and documents list under Apps and
-/// boards under Boards; all of them open the same way.
+/// The Artifacts library, opened from the home menu: every published app of
+/// the connected server, local or Cloud. Pages and documents list under
+/// Artifacts and boards under Boards; all of them open the same way.
 struct AppLibraryView: View {
     @Environment(ConnectionStore.self) private var connection
     @Environment(AppLibraryStore.self) private var library
@@ -42,7 +42,7 @@ struct AppLibraryView: View {
                 .padding(.vertical, 8)
             }
             .background(JazTheme.bg.ignoresSafeArea())
-            .navigationTitle("Apps")
+            .navigationTitle("Artifacts")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 if tab == .boards, connection.canWriteWorkspace {
@@ -147,8 +147,8 @@ struct AppLibraryView: View {
         case .apps:
             AppLibraryNotice(
                 systemImage: "square.grid.2x2",
-                title: "No apps yet",
-                detail: "Publish an artifact or document from a chat."
+                title: "No artifacts yet",
+                detail: "Save a widget or document as an artifact from a chat."
             )
         case .boards:
             AppLibraryNotice(

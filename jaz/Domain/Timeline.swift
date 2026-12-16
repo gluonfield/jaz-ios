@@ -4,8 +4,8 @@ nonisolated enum TimelineItem: Identifiable, Hashable, Sendable {
     case message(ChatMessage)
     case event(SessionEvent, index: Int)
     case tools([ACPToolCall], key: String, at: String)
-    /// An app `publish_app` saved or holds for approval, lifted out of the
-    /// tool run that made it so it shows as its own card.
+    /// An artifact `create_artifact` saved or holds for approval, lifted out
+    /// of the tool run that made it so it shows as its own card.
     case app(AppDeliverable, callID: String, at: String)
     case compaction(ContextCompaction, key: String, at: String)
 

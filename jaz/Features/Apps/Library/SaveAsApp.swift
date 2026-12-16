@@ -1,10 +1,10 @@
 import SwiftUI
 
 extension View {
-    /// Adds desktop's Save as app to a page that shows an artifact or a
-    /// document: one tap saves it to the person's Apps, and the saved app's
-    /// card then stands at the foot of the page, opening it as the page's
-    /// `openPublishedApp` does. Nil when there is nothing here to save.
+    /// Adds desktop's Save as artifact to a page that shows a widget or a
+    /// document: one tap saves it to the person's Artifacts, and the saved
+    /// app's card then stands at the foot of the page, opening it as the
+    /// page's `openPublishedApp` does. Nil when there is nothing here to save.
     func savesAsApp(_ bundle: AppBundleInput?) -> some View {
         modifier(SaveAsApp(bundle: bundle))
     }
@@ -53,9 +53,9 @@ private struct SaveAsApp: ViewModifier {
     private func button(_ bundle: AppBundleInput, in library: AppLibraryStore) -> some View {
         if phase == .saving {
             ProgressView()
-                .accessibilityLabel("Saving as app")
+                .accessibilityLabel("Saving as artifact")
         } else {
-            Button("Save as app", systemImage: "plus.app") {
+            Button("Save as artifact", systemImage: "plus.app") {
                 save(bundle, in: library)
             }
             .labelStyle(.iconOnly)
@@ -72,7 +72,7 @@ private struct SaveAsApp: ViewModifier {
                 .padding(.vertical, 8)
                 .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
         case let .failed(message):
-            ErrorNotice(message: message, context: "Save as app")
+            ErrorNotice(message: message, context: "Save as artifact")
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)
                 .transition(.opacity)

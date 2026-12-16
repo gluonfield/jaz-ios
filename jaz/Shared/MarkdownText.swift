@@ -206,7 +206,7 @@ private struct MarkdownBlockView: View, Equatable {
         case let (.map(map), _):
             withFindContext { PlaceMapView(map: map, findHighlight: nil) }
         case let (.artifact(artifact), .preview):
-            withFindContext { MarkdownEmbedPreviewRow(title: artifact.title, kind: "Interactive artifact") }
+            withFindContext { MarkdownEmbedPreviewRow(title: artifact.title, kind: "Interactive widget") }
         case let (.artifact(artifact), .live):
             withFindContext {
                 ArtifactCard(artifact: artifact, onOpenFileReference: openFile, onOpenURL: openWeb)

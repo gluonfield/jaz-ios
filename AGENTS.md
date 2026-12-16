@@ -57,19 +57,24 @@ typically live at `../jaz` and `../jaz-cloud`).
   `mcp-app-host.html`; regenerate it with `bun jaz/Features/Apps/Web/build.mjs`
   (see `docs/ios-mcp-sidebar-apps-2026-10-10.md`).
   `Apps` also shows a plugin's own page (`PluginPageView`); a plugin's views in
-  a thread open through `Chat/PluginViewPanel`. `Apps/Library` is the Apps
+  a thread open through `Chat/PluginViewPanel`. `Apps/Library` is the Artifacts
   library for published apps on a local server or Jaz Cloud (`AppLibraryView`,
-  opened from the home menu, with pages and documents under its Apps tab and
-  boards under Boards) and their
+  opened from the home menu, with pages and documents under its Artifacts tab
+  and boards under Boards) and their
   viewer (`PublishedAppView`): a page runs in `ArtifactWebView` with
   `AppBridgeHost` answering its `window.jaz`, a document reads natively, and a
   board opens `Boards/BoardDetailView`. `AppLibraryStore` holds all three.
-  `Transcript/AppDeliverableCard` is the card `publish_app` leaves in a thread
-  and in a bot's chat (Show App, or the approval a held draft waits for in
+  `Transcript/AppDeliverableCard` is the card `create_artifact` leaves in a
+  thread and in a bot's chat (Open, or the approval a held draft waits for in
   `AppApprovalSheet`; `Domain/AppDeliverable` reads the call as desktop's
-  `appTool.ts` does), and `Apps/Library/SaveAsApp` adds Save as app to the
-  artifact sheet and the Markdown reader. Show App opens through the
+  `appTool.ts` does), and `Apps/Library/SaveAsApp` adds Save as artifact to
+  the widget sheet and the Markdown reader. Open goes through the
   `openPublishedApp` environment action of whatever shows the card.
+  `show_widget` draws a widget inline in the transcript (`ArtifactCard`).
+  `Shared/ArtifactDocuments` builds every widget and page document from jaz's
+  `protocol/artifacthost` styles in `Shared/ArtifactHost`: `tokens.css` in
+  every document, `widget.css` only in a widget (an HTML fragment or SVG).
+  `scripts/generate_protocol_dtos.py` copies both from the pinned protocol.
   `Chat` draws spreadsheets and
   Word documents with desktop's views through `document-viewer.html`;
   regenerate it with `bun jaz/Features/Chat/Web/build.mjs` after desktop

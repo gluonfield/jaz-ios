@@ -87,7 +87,7 @@ struct AppShellView: View {
         return false
     }
 
-    /// A regular width lists in the sidebar and opens beside it. The Apps
+    /// A regular width lists in the sidebar and opens beside it. The Artifacts
     /// library is a list too, so it alone stacks above the sidebar's root.
     private var splitShell: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
@@ -96,7 +96,7 @@ struct AppShellView: View {
         } detail: {
             Group {
                 if navigation.route == .appLibrary {
-                    SelectionNotice(icon: Image(systemName: "square.grid.2x2"), title: "Select an app")
+                    SelectionNotice(icon: Image(systemName: "square.grid.2x2"), title: "Select an artifact")
                 } else if navigation.route == .projects {
                     SelectionNotice(icon: Image(systemName: "folder"), title: "Select a project")
                 } else {
@@ -128,7 +128,7 @@ struct AppShellView: View {
         }
     }
 
-    /// The Apps library or Projects list, while open, as the one page above the sidebar's root.
+    /// The Artifacts library or Projects list, while open, as the one page above the sidebar's root.
     private var sidebarPages: Binding<[NavigationStore.Route]> {
         Binding {
             switch navigation.path.first {

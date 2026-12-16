@@ -4,7 +4,7 @@ extension ToolRendering {
     enum DisplayGroup: Identifiable {
         case run(id: String, items: [ACPToolCall])
         case artifact(id: String, item: ACPToolCall)
-        /// An app `publish_app` saved or holds for approval.
+        /// An artifact `create_artifact` saved or holds for approval.
         case app(id: String, AppDeliverable)
 
         var id: String {
@@ -16,7 +16,7 @@ extension ToolRendering {
         }
     }
 
-    static let invalidArtifactMessage = "Could not render artifact: invalid show_artifact input."
+    static let invalidArtifactMessage = "Could not render widget: invalid show_widget input."
 
     static func runs(_ calls: [ACPToolCall]) -> [DisplayGroup] {
         ACPToolCall.groupedByPlugin(calls).compactMap { group in

@@ -115,27 +115,20 @@ enum ToolRendering {
         return cache
     }()
 
+    /// Each list leads with the tool's current name; the rest are names
+    /// transcripts saved before a rename still carry.
     static func isArtifactToolName(_ name: String?) -> Bool {
-        switch name {
-        case "show_artifact", "mcp_jaztools_show_artifact",
-             "visualise_show_widget", "mcp_jaztools_visualise_show_widget",
-             "visualize_show_widget", "mcp_jaztools_visualize_show_widget", "visualize:show_widget":
-            true
-        default:
-            false
-        }
+        isJazTool(name, ["show_widget", "show_artifact", "visualise_show_widget", "visualize_show_widget", "visualize:show_widget"])
     }
 
     static func isHiddenToolName(_ name: String?) -> Bool {
-        switch name {
-        case "update_plan",
-             "artifact_guide", "mcp_jaztools_artifact_guide",
-             "visualise_read_me", "mcp_jaztools_visualise_read_me",
-             "visualize_read_me", "mcp_jaztools_visualize_read_me", "visualize:read_me":
-            true
-        default:
-            false
-        }
+        name == "update_plan" || isJazTool(name, ["widget_guide", "artifact_guide", "visualise_read_me", "visualize_read_me", "visualize:read_me"])
+    }
+
+    /// A Jaz tool by its own name or as Jaz's MCP server names it.
+    private static func isJazTool(_ name: String?, _ tools: [String]) -> Bool {
+        guard let name else { return false }
+        return tools.contains { name == $0 || name == "mcp_jaztools_\($0)" }
     }
 
     static func artifact(fromArguments raw: String?) -> ArtifactEvent? {

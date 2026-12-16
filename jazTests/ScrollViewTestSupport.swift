@@ -17,6 +17,14 @@ func showInWindow<Root: View>(_ root: Root, size: CGSize? = nil) throws -> (wind
     return (window, host)
 }
 
+/// The web view a window shows, once it has laid one out.
+@MainActor
+func findWebView(in window: UIWindow) async throws -> WKWebView {
+    let mounted = await layoutSettles(window) { !window.descendants(of: WKWebView.self).isEmpty }
+    XCTAssertTrue(mounted)
+    return try XCTUnwrap(window.descendants(of: WKWebView.self).first)
+}
+
 /// The real chat view for a thread, with the stores it reads.
 @MainActor
 func chatView(

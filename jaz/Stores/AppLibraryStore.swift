@@ -185,7 +185,7 @@ final class AppLibraryStore {
         library.threadApps[threadID] = found
     }
 
-    /// Saves an artifact or a document to the person's Apps in one step.
+    /// Saves an artifact or a document to the person's Artifacts in one step.
     @discardableResult
     func saveApp(_ bundle: AppBundleInput) async throws -> PublishedApp {
         let saved = try await save { try await $0.save(bundle) }
@@ -195,8 +195,8 @@ final class AppLibraryStore {
         return saved
     }
 
-    /// Saves a draft `publish_app` staged, which is the person's approval of
-    /// what it asks for.
+    /// Saves a draft `create_artifact` staged, which is the person's approval
+    /// of what it asks for.
     @discardableResult
     func saveDraft(_ draft: PendingAppDraft) async throws -> PublishedApp {
         let saved = try await save { try await $0.save(draft: draft) }

@@ -112,6 +112,7 @@ final class ToolRenderingTests: XCTestCase {
 
     func testDisplayGroupsKeepArtifactsOutsideToolRuns() {
         let artifactNames = [
+            "show_widget", "mcp_jaztools_show_widget",
             "show_artifact", "mcp_jaztools_show_artifact",
             "visualise_show_widget", "mcp_jaztools_visualise_show_widget",
             "visualize_show_widget", "mcp_jaztools_visualize_show_widget", "visualize:show_widget"

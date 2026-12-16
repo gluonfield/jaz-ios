@@ -4,7 +4,7 @@ import WebKit
 import XCTest
 @testable import jaz
 
-/// What `publish_app` and Save as app deliver: an app's card in a thread and
+/// What `create_artifact` and Save as artifact deliver: an artifact's card in a thread and
 /// in a bot's chat, the approval a draft waits for, and the artifact or
 /// document a person saves themselves.
 @MainActor
@@ -66,7 +66,7 @@ final class AppDeliverableTests: XCTestCase {
         StubBackendURLProtocol.handler = nil
     }
 
-    // MARK: - Reading publish_app
+    // MARK: - Reading create_artifact
 
     func testSaveAsAppEncodesStableSourceKeys() throws {
         let document = AppBundleInput.document(markdown: "# Plan", path: "/work/plan.md", sourceThreadID: "thread")
@@ -82,13 +82,13 @@ final class AppDeliverableTests: XCTestCase {
         XCTAssertEqual(artifactBody["source_key"] as? String, "artifact:Clock:96354")
     }
 
-    func testPublishAppReadsAsItsAppOrItsDraftHoweverAnAgentWrapsTheResult() throws {
+    func testCreateArtifactReadsAsItsArtifactOrItsDraftHoweverAnAgentWrapsTheResult() throws {
         let savedText = #"{"note":"Saved","app_id":"app_1","title":" Habit tracker ","kind":"artifact","version":1}"#
         let direct = call(output: .string(savedText))
         XCTAssertEqual(AppTool.deliverable(for: direct), .saved(id: "app_1", title: "Habit tracker", kind: .artifact))
 
         let wrapped = call(
-            name: "mcp__jaztools__publish_app",
+            name: "mcp__jaztools__create_artifact",
             output: .object(["content": .array([.object(["type": .string("text"), "text": .string(savedText)])])])
         )
         XCTAssertEqual(AppTool.deliverable(for: wrapped)?.savedAppID, "app_1")
@@ -97,10 +97,10 @@ final class AppDeliverableTests: XCTestCase {
             id: "call-deferred",
             status: "completed",
             toolName: "call_tool",
-            rawInput: .object(["name": .string("jaztools.publish_app")]),
+            rawInput: .object(["name": .string("jaztools.create_artifact")]),
             rawOutput: .object(["structuredContent": .object(["app_id": .string("app_2"), "kind": .string("document")])])
         )
-        XCTAssertEqual(AppTool.deliverable(for: deferred), .saved(id: "app_2", title: "Untitled App", kind: .document))
+        XCTAssertEqual(AppTool.deliverable(for: deferred), .saved(id: "app_2", title: "Untitled artifact", kind: .document))
 
         guard case let .pending(draft)? = AppTool.deliverable(for: call(output: .string(draftText(expires: "2099-01-01T00:00:00Z")))) else {
             return XCTFail("A staged draft waits for approval")
@@ -119,7 +119,8 @@ final class AppDeliverableTests: XCTestCase {
         XCTAssertEqual(AppTool.deliverable(for: call(status: "in_progress", output: nil)), .saving)
         XCTAssertNil(AppTool.deliverable(for: call(output: .object(["isError": .bool(true), "app_id": .string("app_1")]))))
         XCTAssertNil(AppTool.deliverable(for: call(status: "failed", output: .string("bundle too large"))))
-        XCTAssertNil(AppTool.deliverable(for: call(name: "show_artifact", output: .string(savedText))))
+        XCTAssertEqual(AppTool.deliverable(for: call(name: "publish_app", output: .string(savedText)))?.savedAppID, "app_1", "A transcript saved before the rename still shows its artifact")
+        XCTAssertNil(AppTool.deliverable(for: call(name: "show_widget", output: .string(savedText))))
     }
 
     func testAPublishedAppFollowsItsToolRunAsItsOwnItemAndAFailedOneStaysInIt() throws {
@@ -154,7 +155,7 @@ final class AppDeliverableTests: XCTestCase {
 
     func testAnAssistantMessagesOwnPublishCallShowsAsACard() {
         let block = MessageBlock(
-            type: "tool", text: nil, id: "block-app", name: "publish_app", uri: nil, mimeType: nil, size: nil, serverPath: nil,
+            type: "tool", text: nil, id: "block-app", name: "create_artifact", uri: nil, mimeType: nil, size: nil, serverPath: nil,
             inputJSON: #"{"title":"Habit tracker"}"#,
             result: #"{"app_id":"app_1","title":"Habit tracker","kind":"artifact"}"#
         )
@@ -164,7 +165,7 @@ final class AppDeliverableTests: XCTestCase {
         )
         let groups = ToolRendering.displayGroups(blocks: [read, block])
         XCTAssertEqual(groups.map(\.id), ["run:block-read", "app:block-app"])
-        XCTAssertTrue(ToolRendering.searchableText(groups: groups).contains("Saved to your Apps"))
+        XCTAssertTrue(ToolRendering.searchableText(groups: groups).contains("Saved to your Artifacts"))
     }
 
     // MARK: - A bot's chat
@@ -208,12 +209,11 @@ final class AppDeliverableTests: XCTestCase {
     func testABotChatDrawsItsArtifactAndItsAppsAndOpensASavedOne() async throws {
         try await showShell(.bot(botID))
 
-        let words = try await screenWords(showing: "Show App")
+        let words = try await screenWords(showing: "Saved to your Artifacts")
         XCTAssertTrue(words.contains("Review permissions"), words)
         XCTAssertTrue(words.contains("Workout chart"), words)
         XCTAssertTrue(words.contains("Habit tracker"), words)
-        XCTAssertTrue(words.contains("Saved to your Apps"), words)
-        XCTAssertTrue(words.contains("Show App"), words)
+        XCTAssertTrue(words.contains("Saved to your Artifacts"), words)
         XCTAssertTrue(words.contains("Team digest"), words)
         XCTAssertTrue(words.contains("Needs approval"), words)
         let drew = await settle {
@@ -223,7 +223,7 @@ final class AppDeliverableTests: XCTestCase {
         XCTAssertTrue(drew, "The artifact draws inline, as in a thread")
         try await pictures("bot-chat")
 
-        await press("Show App")
+        await press("Open")
         let opened = try await screenWords(showing: "Count 0")
         XCTAssertTrue(opened.contains("Count 0"), "The saved app runs beside its chat: \(opened)")
         XCTAssertEqual(services.navigation.route, .bot(botID), "The chat stays beneath the app")
@@ -232,7 +232,7 @@ final class AppDeliverableTests: XCTestCase {
 
     func testApprovingADraftSavesItAndItsCardBecomesTheApp() async throws {
         try await showShell(.bot(botID))
-        _ = try await screenWords(showing: "Show App")
+        _ = try await screenWords(showing: "Saved to your Artifacts")
 
         await press("Review permissions")
         let asked = try await screenWords(showing: "Allow and save")
@@ -254,7 +254,7 @@ final class AppDeliverableTests: XCTestCase {
 
         let closed = await settle { self.window?.rootViewController?.presentedViewController == nil }
         XCTAssertTrue(closed, "The approval closes once the app is saved")
-        let words = try await screenWords(showing: "Show App")
+        let words = try await screenWords(showing: "Saved to your Artifacts")
         XCTAssertFalse(words.contains("Review permissions"), words)
         XCTAssertEqual(services.appLibrary.savedDrafts["draft_1"]?.id, "app_digest")
         try await pictures("app-approved")
@@ -265,19 +265,19 @@ final class AppDeliverableTests: XCTestCase {
     func testAThreadShowsItsPublishedAppBesideTheAnswer() async throws {
         try await showShell(.session(threadID))
 
-        let words = try await screenWords(showing: "Show App")
+        let words = try await screenWords(showing: "Saved to your Artifacts")
         XCTAssertTrue(words.contains("Habit tracker"), words)
-        XCTAssertTrue(words.contains("Saved to your Apps"), words)
+        XCTAssertTrue(words.contains("Saved to your Artifacts"), words)
         XCTAssertTrue(words.contains("Your tracker is saved"), words)
         try await pictures("thread-app-card")
 
-        await press("Show App")
+        await press("Open")
         let opened = try await screenWords(showing: "Count 0")
         XCTAssertTrue(opened.contains("Count 0"), opened)
         XCTAssertEqual(services.navigation.route, .session(threadID))
     }
 
-    // MARK: - Save as app
+    // MARK: - Save as artifact
 
     func testAnArtifactSavesAsAnAppInOneTapAndOpensFromItsSheet() async throws {
         let artifact = ArtifactEvent(title: "Workout chart", widgetCode: chart, artifactType: "svg")
@@ -292,7 +292,7 @@ final class AppDeliverableTests: XCTestCase {
         XCTAssertTrue(ready, "\(window?.trailingBarSymbols ?? [])")
         try await pictures("artifact-sheet")
 
-        await press("Save as app")
+        await press("Save as artifact")
         let posted = await settle { self.writes.count == 1 }
         XCTAssertTrue(posted)
         let write = try XCTUnwrap(writes.first)
@@ -304,13 +304,12 @@ final class AppDeliverableTests: XCTestCase {
         XCTAssertEqual(write.body["source_thread_id"] as? String, threadID)
         XCTAssertEqual(write.body["capabilities"] as? [String], ["storage:personal"], "A saved artifact asks for nothing that needs approval")
 
-        let words = try await screenWords(showing: "Saved to your Apps")
-        XCTAssertTrue(words.contains("Show App"), words)
+        _ = try await screenWords(showing: "Saved to your Artifacts")
         XCTAssertEqual(services.appLibrary.app(id: "app_saved_1")?.title, "Workout chart")
         XCTAssertFalse((window?.trailingBarSymbols ?? []).contains("plus.app"), "A saved artifact is not offered again")
         try await pictures("artifact-saved")
 
-        await press("Show App")
+        await press("Open")
         let opened = await settle {
             (self.window?.descendants(of: UINavigationBar.self) ?? []).contains { ($0.items?.count ?? 0) > 1 }
         }
@@ -323,7 +322,7 @@ final class AppDeliverableTests: XCTestCase {
         XCTAssertTrue(ready, "\(window?.trailingBarSymbols ?? [])")
         try await pictures("document-reader")
 
-        await press("Save as app")
+        await press("Save as artifact")
         let posted = await settle { self.writes.count == 1 }
         XCTAssertTrue(posted)
         let write = try XCTUnwrap(writes.first)
@@ -333,11 +332,10 @@ final class AppDeliverableTests: XCTestCase {
         XCTAssertNil(write.body["html"])
         XCTAssertEqual(write.body["source_thread_id"] as? String, threadID)
 
-        let words = try await screenWords(showing: "Saved to your Apps")
-        XCTAssertTrue(words.contains("Show App"), words)
+        _ = try await screenWords(showing: "Saved to your Artifacts")
         try await pictures("document-saved")
 
-        await press("Show App")
+        await press("Open")
         let opened = await settle { self.window?.descendants(of: UINavigationBar.self).first?.items?.count == 2 }
         XCTAssertTrue(opened, "The saved document opens as an app in the same sheet")
     }
@@ -417,7 +415,7 @@ final class AppDeliverableTests: XCTestCase {
             ["session_id": botID, "seq": 3, "type": "artifact", "at": "2026-11-29T09:00:40Z",
              "artifact": ["kind": "artifact", "presented": true,
                           "artifact": ["title": "Workout chart", "widget_code": chart, "artifact_type": "svg"]]],
-            toolEventJSON(seq: 4, session: botID, name: "publish_app", output: draftText(expires: "2099-01-01T00:00:00Z"), at: "2026-11-29T09:03:10Z"),
+            toolEventJSON(seq: 4, session: botID, name: "create_artifact", output: draftText(expires: "2099-01-01T00:00:00Z"), at: "2026-11-29T09:03:10Z"),
         ]
         return [
             "session": session(botID, title: "Maker", bot: true),
@@ -429,7 +427,7 @@ final class AppDeliverableTests: XCTestCase {
         let events: [[String: Any]] = [
             toolEventJSON(seq: 2, session: threadID, name: "Read", output: "ok", at: "2026-11-29T09:00:10Z"),
             toolEventJSON(
-                seq: 3, session: threadID, name: "publish_app",
+                seq: 3, session: threadID, name: "create_artifact",
                 output: #"{"app_id":"app_tracker","title":"Habit tracker","kind":"artifact","version":1}"#,
                 at: "2026-11-29T09:00:30Z"
             ),
@@ -482,7 +480,7 @@ final class AppDeliverableTests: XCTestCase {
         #"{"note":"Not saved yet.","draft_id":"draft_1","bundle_sha256":"sha-1","target_app_id":"app_digest","title":"Team digest","kind":"artifact","capabilities":["storage:personal","ai:complete","tools:call","desktop:files"],"allowed_tools":["gmail.search"],"expires_at":"\#(expires)"}"#
     }
 
-    private func call(id: String = "call-1", name: String = "publish_app", status: String = "completed", output: JSONValue?) -> ACPToolCall {
+    private func call(id: String = "call-1", name: String = "create_artifact", status: String = "completed", output: JSONValue?) -> ACPToolCall {
         ACPToolCall(id: id, title: name, status: status, toolName: name, rawInput: .object([:]), rawOutput: output)
     }
 

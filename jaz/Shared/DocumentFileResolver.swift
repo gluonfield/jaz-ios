@@ -58,7 +58,7 @@ enum DocumentFileResolver {
         guard info.language == "jaz-artifact" else { return nil }
         let trimmedCode = code.trimmed
         guard !trimmedCode.isEmpty else { return nil }
-        let title = info.title.isEmpty ? "Interactive artifact" : info.title
+        let title = info.title.isEmpty ? "Interactive widget" : info.title
         let artifactType = trimmedCode.lowercased().hasPrefix("<svg") ? "svg" : "html"
         return ArtifactEvent(title: title, widgetCode: code, artifactType: artifactType)
     }

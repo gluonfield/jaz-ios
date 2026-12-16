@@ -698,7 +698,7 @@ final class DocumentReaderTests: XCTestCase {
         XCTAssertEqual(codeBlocks[4].1, "let note = \"[^1]\"")
 
         let untitled = try XCTUnwrap(DocumentFileResolver.artifact(language: "jaz-artifact", code: "<svg/>"))
-        XCTAssertEqual(untitled.title, "Interactive artifact")
+        XCTAssertEqual(untitled.title, "Interactive widget")
         XCTAssertEqual(untitled.artifactType, "svg")
         XCTAssertNil(DocumentFileResolver.artifact(language: "html", code: "<p>hi</p>"))
         XCTAssertNil(DocumentFileResolver.artifact(language: "svg", code: "<svg/>"))

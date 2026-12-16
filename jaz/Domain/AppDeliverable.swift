@@ -1,7 +1,7 @@
 import Foundation
 
-/// A draft `publish_app` staged because the app asks for more than a private
-/// app gets, as saving it needs it.
+/// A draft `create_artifact` staged because the app asks for more than a
+/// private app gets, as saving it needs it.
 nonisolated struct PendingAppDraft: Hashable, Sendable {
     var draftID: String
     var bundleSHA256: String
@@ -50,7 +50,7 @@ nonisolated enum AppApproval: Hashable, Sendable {
     }
 }
 
-/// What `publish_app` delivered to the thread, as desktop's `AppToolResult`.
+/// What `create_artifact` delivered to the thread, as desktop's `AppToolResult`.
 nonisolated enum AppDeliverable: Hashable, Sendable {
     /// The call is still running.
     case saving
@@ -78,7 +78,7 @@ nonisolated enum AppDeliverable: Hashable, Sendable {
 
     var title: String {
         switch self {
-        case .saving: "Saving app…"
+        case .saving: "Saving artifact…"
         case let .saved(_, title, _): title
         case let .pending(draft): draft.title
         }
@@ -87,7 +87,7 @@ nonisolated enum AppDeliverable: Hashable, Sendable {
     func note(now: Date = .now) -> String {
         switch self {
         case .saving: "It will appear here in a moment."
-        case .saved: "Saved to your Apps"
+        case .saved: "Saved to your Artifacts"
         case let .pending(draft) where draft.isExpired(at: now): "Not saved. Ask for it again to save it."
         case let .pending(draft): draft.approvals.isEmpty ? "Ready to save" : "Needs approval"
         }
@@ -99,11 +99,11 @@ nonisolated enum AppDeliverable: Hashable, Sendable {
     }
 }
 
-/// Reads `publish_app` calls, as desktop's `appTool.ts`.
+/// Reads `create_artifact` calls, as desktop's `appTool.ts`.
 nonisolated enum AppTool {
-    /// `prepare_app_draft` staged drafts in transcripts saved before
-    /// `publish_app` held them itself.
-    private static let names = ["publish_app", "prepare_app_draft"]
+    /// Transcripts saved before the rename call it `publish_app`, and older
+    /// ones staged drafts with `prepare_app_draft`.
+    private static let names = ["create_artifact", "publish_app", "prepare_app_draft"]
     private static let maxDepth = 6
 
     static func isAppToolName(_ name: String?) -> Bool {
@@ -135,7 +135,7 @@ nonisolated enum AppTool {
 
     static func result(output: JSONValue?) -> AppDeliverable? {
         guard let fields = candidate(output, depth: 0) else { return nil }
-        let title = fields["title"]?.string?.trimmed.nilIfEmpty ?? "Untitled App"
+        let title = fields["title"]?.string?.trimmed.nilIfEmpty ?? "Untitled artifact"
         let kind: AppKind = fields["kind"]?.string == AppKind.document.rawValue ? .document : .artifact
         if let appID = fields["app_id"]?.string {
             return appID.isEmpty ? nil : .saved(id: appID, title: title, kind: kind)
@@ -205,8 +205,8 @@ nonisolated enum AppTool {
     }
 }
 
-/// An artifact or a document saved to the person's Apps in one request, with
-/// its own sandboxed storage and nothing that needs approval: desktop's
+/// An artifact or a document saved to the person's Artifacts in one request,
+/// with its own sandboxed storage and nothing that needs approval: desktop's
 /// `saveApp`.
 nonisolated struct AppBundleInput: Encodable, Hashable, Sendable {
     var sourceThreadID: String?

@@ -74,7 +74,7 @@ final class TopEdgeFadeTests: XCTestCase {
         XCTAssertGreaterThan(below, 150, "The fade reached into the list's own area")
     }
 
-    /// Chats, Bots, All threads, the feed and the Apps library all scroll
+    /// Chats, Bots, All threads, the feed and the Artifacts library all scroll
     /// under their titles without the system's edge effect.
     func testEveryHomeListHidesTheSystemEdgeEffect() async throws {
         let shown = try showInWindow(
@@ -93,7 +93,7 @@ final class TopEdgeFadeTests: XCTestCase {
             ("Bots", "Bot 7", { navigation.showHome(.bots) }),
             ("All threads", "Thread 1", { navigation.showAllThreads() }),
             ("Feed", "Feed thread 1", { navigation.showFeed() }),
-            ("Apps", "Published app 1", { navigation.showAppLibrary() }),
+            ("Artifacts", "Published app 1", { navigation.showAppLibrary() }),
         ]
         for page in pages {
             navigation.route = nil

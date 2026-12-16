@@ -288,7 +288,7 @@ private struct ArtifactPreviewSheet: View {
                     Menu {
                         Button {
                             UIPasteboard.general.string = sourceText
-                            toastStore.show("Copied artifact source", style: .success)
+                            toastStore.show("Copied widget source", style: .success)
                         } label: {
                             Label("Copy source", systemImage: "doc.on.doc")
                         }

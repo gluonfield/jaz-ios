@@ -57,7 +57,7 @@ private struct HomeSwitchButton: View {
     }
 }
 
-/// The Apps library, sidebar apps, plugin pages, archived threads and
+/// The Artifacts library, sidebar apps, plugin pages, archived threads and
 /// signing out.
 private struct HomeMenu: View {
     @Environment(AppServices.self) private var services
@@ -86,7 +86,7 @@ private struct HomeMenu: View {
                     Button {
                         navigation.showAppLibrary()
                     } label: {
-                        Label("Apps", systemImage: "square.grid.2x2")
+                        Label("Artifacts", systemImage: "square.grid.2x2")
                     }
                 }
                 ForEach(apps.sidebarApps) { entry in

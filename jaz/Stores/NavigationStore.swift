@@ -150,7 +150,7 @@ final class NavigationStore {
         return newChatSpaceID
     }
 
-    /// Opens the Apps library: the server's published apps and boards.
+    /// Opens the Artifacts library: the server's published apps and boards.
     func showAppLibrary() {
         route = .appLibrary
     }

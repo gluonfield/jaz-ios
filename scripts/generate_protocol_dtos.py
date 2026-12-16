@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Generate Swift thread DTOs and replay fixtures from the pinned Jaz contract."""
+"""Generate Swift thread DTOs, replay fixtures and the artifact host styles from the pinned Jaz contract."""
 import argparse
 import json
 from pathlib import Path
 from urllib.request import Request, urlopen
 
-PIN = "c6fbb813309eeb9c39ad219fe07fedefe1fbe14a"
+PIN = "6b93d096cb85e7bf73dd03983df83f833170cb32"
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = (
     "assistant-phases", "bot-chat", "bot-group", "metadata-rename",
@@ -128,6 +128,8 @@ def main():
     schemas = json.loads(read("openapi.json"))["components"]["schemas"]
     outputs = {ROOT / "jaz/Domain/CanonicalThreadDTOs.swift": render(schemas)}
     outputs[ROOT / "jazTests/ProtocolReplay/swarm-overview.json"] = read("swarm/testdata/overview.json")
+    for name in ("tokens.css", "widget.css"):
+        outputs[ROOT / "jaz/Shared/ArtifactHost" / name] = read(f"artifacthost/{name}")
     for name in FIXTURES:
         path = f"testdata/{name}.json"
         outputs[ROOT / "jazTests/ProtocolReplay" / f"{name}.json"] = read(path)

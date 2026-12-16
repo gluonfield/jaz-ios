@@ -130,10 +130,4 @@ final class WebViewSecurityTests: XCTestCase {
             .environment(ThreadContextStore(connection: connection))
         return try showInWindow(view, size: CGSize(width: 390, height: 650)).window
     }
-
-    private func findWebView(in window: UIWindow) async throws -> WKWebView {
-        let mounted = await layoutSettles(window) { !window.descendants(of: WKWebView.self).isEmpty }
-        XCTAssertTrue(mounted)
-        return try XCTUnwrap(window.descendants(of: WKWebView.self).first)
-    }
 }

@@ -1,4 +1,4 @@
-// An app `publish_app` delivered, in the message stream: desktop's
+// An artifact `create_artifact` delivered, in the message stream: desktop's
 // `AppDeliverableCard`. A saved app opens; a draft that asks for more than a
 // private app gets waits here for the person's approval.
 
@@ -39,7 +39,7 @@ struct AppDeliverableCard: View {
             AppCard(app: shown, findHighlight: findHighlight) {}
         case let .saved(id, _, _):
             AppCard(app: shown, findHighlight: findHighlight) {
-                ShowAppButton(appID: id)
+                OpenAppButton(appID: id)
             }
         case let .pending(draft):
             PendingAppCard(draft: draft, findHighlight: findHighlight)
@@ -136,14 +136,14 @@ private struct AppCardButton: View {
     }
 }
 
-private struct ShowAppButton: View {
+private struct OpenAppButton: View {
     var appID: String
 
     @Environment(NavigationStore.self) private var navigation: NavigationStore?
     @Environment(\.openPublishedApp) private var open
 
     var body: some View {
-        AppCardButton(title: "Show App") {
+        AppCardButton(title: "Open") {
             if let open {
                 open(appID)
             } else {
@@ -171,7 +171,7 @@ private struct PendingAppCard: View {
             if draft.isExpired() || library?.canSaveApps != true {
                 EmptyView()
             } else if draft.approvals.isEmpty {
-                AppCardButton(title: saving ? "Saving…" : "Save app", action: save)
+                AppCardButton(title: saving ? "Saving…" : "Save artifact", action: save)
                     .disabled(saving)
             } else {
                 AppCardButton(title: "Review permissions") { reviewing = true }

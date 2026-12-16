@@ -38,24 +38,25 @@ final class ToolDisplayFindTests: XCTestCase {
 
     func testInvalidArtifactIndexesItsVisibleErrorInsteadOfHiddenArguments() {
         let groups = ToolRendering.displayGroups(blocks: [
-            MessageBlock(type: "tool", id: "invalid", name: "show_artifact", inputJSON: "Read hidden"),
+            MessageBlock(type: "tool", id: "invalid", name: "show_widget", inputJSON: "Read hidden"),
             MessageBlock(type: "tool", id: "next", name: "read")
         ])
 
         XCTAssertEqual(groups.map(\.id), ["artifact:invalid", "run:next"])
         XCTAssertEqual(
             ToolRendering.searchableText(groups: groups),
-            "Could not render artifact: invalid show_artifact input. Read"
+            "Could not render widget: invalid show_widget input. Read"
         )
     }
 
-    func testOnlyKnownArtifactGuideNamesAreHidden() {
+    func testOnlyKnownWidgetGuideNamesAreHidden() {
         let guideNames = [
+            "widget_guide", "mcp_jaztools_widget_guide",
             "artifact_guide", "mcp_jaztools_artifact_guide",
             "visualise_read_me", "mcp_jaztools_visualise_read_me",
             "visualize_read_me", "mcp_jaztools_visualize_read_me", "visualize:read_me"
         ]
-        let names = guideNames + ["mcp_other_artifact_guide", "read"]
+        let names = guideNames + ["mcp_other_widget_guide", "read"]
         let tools = names.map { MessageBlock(type: "tool", id: $0, name: $0) }
         let groups = ToolRendering.displayGroups(blocks: tools)
 
@@ -63,7 +64,7 @@ final class ToolDisplayFindTests: XCTestCase {
             return XCTFail("Expected one tool run")
         }
         XCTAssertEqual(groups.count, 1)
-        XCTAssertEqual(visibleTools.map(\.toolName), ["mcp_other_artifact_guide", "read"])
+        XCTAssertEqual(visibleTools.map(\.toolName), ["mcp_other_widget_guide", "read"])
     }
 
     private func fixtureMessage() throws -> ChatMessage {
@@ -77,12 +78,12 @@ final class ToolDisplayFindTests: XCTestCase {
           "blocks": [
             {"type": "tool", "id": "first", "name": "read"},
             {"type": "tool", "id": "plan", "name": "update_plan", "input_json": "Read hidden"},
-            {"type": "tool", "id": "guide", "name": "artifact_guide", "input_json": "Read hidden"},
+            {"type": "tool", "id": "guide", "name": "widget_guide", "input_json": "Read hidden"},
             {"type": "tool", "id": "second", "name": "read"},
             {
               "type": "tool",
               "id": "chart",
-              "name": "show_artifact",
+              "name": "show_widget",
               "input_json": "{\"title\":\"Read chart\",\"html\":\"<div>Read data</div>\"}"
             },
             {"type": "tool", "id": "last", "name": "read", "result": "Read result"}
