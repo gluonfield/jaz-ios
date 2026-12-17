@@ -647,6 +647,7 @@ private struct BotActivityRow: View {
         case .unreachable: "exclamationmark.circle"
         case .switchedAgent: "arrow.left.arrow.right"
         case .createdRoutine: "calendar.badge.plus"
+        case .document: "doc.text"
         }
     }
 
@@ -656,6 +657,7 @@ private struct BotActivityRow: View {
         case let .messageFrom(label): "Message from \(label)"
         case let .unreachable(label): "Couldn't reach \(label)"
         case let .switchedAgent(agent): "Switched to \(AgentCatalog.visual(for: agent).displayName)"
+        case let .document(title): title
         case let .createdRoutine(name): "Created routine · \(name)"
         }
     }

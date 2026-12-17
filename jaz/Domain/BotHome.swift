@@ -4,7 +4,7 @@ import Foundation
 // files, as the desktop's bot panel reads them.
 
 /// One thing a bot is doing or did: a side chat, a routine run, a message to
-/// or from another bot, or a change to its MEMORY.md. `at` is
+/// or from another bot, or a change to its Instructions or Memory. `at` is
 /// when a running item started, or else when it happened or ended; `title`
 /// names the side chat, routine, other bot or file.
 nonisolated struct BotActivityItem: Decodable, Identifiable, Hashable, Sendable {
@@ -87,21 +87,21 @@ nonisolated struct BotActivityResponse: Decodable, Equatable, Sendable {
 
 /// A bot's identity files: who it is, and what it knows.
 nonisolated enum BotFileName: CaseIterable, Identifiable, Sendable {
-    case agents
+    case instructions
     case memory
 
     var id: Self { self }
 
     var label: String {
         switch self {
-        case .agents: "Agents"
+        case .instructions: "Instructions"
         case .memory: "Memory"
         }
     }
 
     var about: String {
         switch self {
-        case .agents: "Who it is"
+        case .instructions: "Who it is"
         case .memory: "What it knows"
         }
     }
@@ -113,8 +113,6 @@ nonisolated struct BotFile: Hashable, Sendable {
         case bots = "BOTS.md"
         case agents = "AGENTS.md"
         case memory = "MEMORY.md"
-        /// Jaz Cloud serves bot identity documents as `"instructions"` and `"memory"`
-        /// (and accepts `"bots"` as an alias for instructions on PUT).
         case instructions = "instructions"
         case cloudBots = "bots"
         case cloudMemory = "memory"
@@ -126,6 +124,13 @@ nonisolated struct BotFile: Hashable, Sendable {
             }
             self = match
         }
+
+        var name: BotFileName {
+            switch self {
+            case .bots, .agents, .instructions, .cloudBots: .instructions
+            case .memory, .cloudMemory: .memory
+            }
+        }
     }
 
     let filename: Filename
@@ -133,12 +138,7 @@ nonisolated struct BotFile: Hashable, Sendable {
     let version: String
     let updatedAt: String?
 
-    var name: BotFileName {
-        switch filename {
-        case .bots, .agents, .instructions, .cloudBots: .agents
-        case .memory, .cloudMemory: .memory
-        }
-    }
+    var name: BotFileName { filename.name }
 
     var updatedDate: Date? {
         ISODate.time(updatedAt)
@@ -182,13 +182,10 @@ nonisolated struct BotActivityEntry: Hashable, Sendable {
             title = item.kind == .messageSent ? "Messaged \(item.title)" : "Message from \(item.title)"
             detail = item.text
             target = item.text?.isEmpty == false ? .message : nil
-        case .fileChanged:
-            title = "Learned something new"
-            detail = "Memory"
-            target = .file(.memory)
-        case .fileEdited:
-            title = "You edited Memory"
-            target = .file(.memory)
+        case .fileChanged, .fileEdited:
+            let file = BotFile.Filename(wireName: item.title)?.name
+            title = item.kind.editTitle(file)
+            target = file.map(Target.file)
         // A task shows in the task list, under its state.
         case .task, .commitment, .unreachable, .other:
             title = item.title

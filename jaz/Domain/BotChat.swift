@@ -32,12 +32,17 @@ nonisolated enum BotActivityKind: String, Codable, Sendable {
     case messageSent = "message_sent"
     case messageReceived = "message_received"
     case unreachable
-    /// The bot changed its AGENTS.md or MEMORY.md.
+    /// The bot changed its Instructions or Memory.
     case fileChanged = "file_changed"
     /// The person edited one of the bot's files.
     case fileEdited = "file_edited"
     /// A kind this app does not show.
     case other
+
+    func editTitle(_ file: BotFileName?) -> String {
+        let verb = self == .fileEdited ? "You edited" : "Updated"
+        return "\(verb) \(file?.label ?? "document")"
+    }
 
     /// Messaging another bot or a change to the bot's files starts no work.
     var opensTurn: Bool {
@@ -74,6 +79,7 @@ nonisolated enum BotChatActivity: Hashable, Sendable {
     case unreachable(String)
     case switchedAgent(String)
     case createdRoutine(String)
+    case document(String)
 }
 
 struct BotChatEntry: Identifiable, Hashable, Sendable {
@@ -347,7 +353,9 @@ enum BotChatBuilder {
                     case .messageSent: .messaged(activity.label)
                     case .messageReceived: .messageFrom(activity.label)
                     case .unreachable: .unreachable(activity.label)
-                    case .routine, .task, .commitment, .sideChat, .fileChanged, .fileEdited, .other: nil
+                    case .fileChanged, .fileEdited:
+                        .document(activity.kind.editTitle(BotFile.Filename(wireName: activity.label)?.name))
+                    case .routine, .task, .commitment, .sideChat, .other: nil
                     }
                     if let shown {
                         entries.append(entry(.activity(shown)))

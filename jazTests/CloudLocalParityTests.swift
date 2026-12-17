@@ -79,15 +79,15 @@ final class CloudLocalParityTests: XCTestCase {
 
         let panel = BotPanel(botID: "bot_1", connection: connection, toasts: ToastStore()) {}
         let memory = try await panel.draft(.memory)
-        let instructions = try await panel.draft(.agents)
+        let instructions = try await panel.draft(.instructions)
         XCTAssertEqual(memory.text, "A memory")
         XCTAssertEqual(instructions.text, "Original instructions")
 
         instructions.edit("Updated instructions")
         await instructions.save()
         XCTAssertEqual(instructions.state, .saved)
-        XCTAssertEqual(panel.files?[.agents]?.version, "v2")
-        XCTAssertEqual(panel.files?[.agents]?.filename.rawValue, instructionsFilename)
+        XCTAssertEqual(panel.files?[.instructions]?.version, "v2")
+        XCTAssertEqual(panel.files?[.instructions]?.filename.rawValue, instructionsFilename)
 
         memory.edit("Updated memory")
         await memory.save()

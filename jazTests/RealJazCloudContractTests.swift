@@ -191,14 +191,14 @@ final class RealJazCloudContractTests: XCTestCase {
                   "files": [
                     {
                       "name": "BOTS.md",
-                      "label": "Bot Instructions",
+                      "label": "Instructions",
                       "content": "# Prime\\nCoordinate work.",
                       "version": "v1-abc123",
                       "updated_at": "2026-12-03T03:00:00Z"
                     },
                     {
                       "name": "MEMORY.md",
-                      "label": "Bot Memory",
+                      "label": "Memory",
                       "content": "",
                       "version": ""
                     }
@@ -211,7 +211,7 @@ final class RealJazCloudContractTests: XCTestCase {
                 return Self.jsonResponse(url: request.url!, body: """
                 {
                   "name": "BOTS.md",
-                  "label": "Bot Instructions",
+                  "label": "Instructions",
                   "content": "# Prime\\nUpdated rules.",
                   "version": "v2-def456",
                   "updated_at": "2026-12-03T03:05:00Z"
@@ -226,19 +226,19 @@ final class RealJazCloudContractTests: XCTestCase {
         let files = try await api.list(botID: "bot_prime")
         XCTAssertEqual(files.count, 2)
 
-        let agents = try XCTUnwrap(files.first { $0.name == .agents })
-        XCTAssertEqual(agents.filename, .bots)
-        XCTAssertEqual(agents.content, "# Prime\nCoordinate work.")
-        XCTAssertEqual(agents.version, "v1-abc123")
+        let instructions = try XCTUnwrap(files.first { $0.name == .instructions })
+        XCTAssertEqual(instructions.filename, .bots)
+        XCTAssertEqual(instructions.content, "# Prime\nCoordinate work.")
+        XCTAssertEqual(instructions.version, "v1-abc123")
 
         let memory = try XCTUnwrap(files.first { $0.name == .memory })
         XCTAssertEqual(memory.filename, .memory)
         XCTAssertEqual(memory.content, "")
         XCTAssertNil(memory.updatedAt)
 
-        let saved = try await api.save(botID: "bot_prime", file: agents, content: "# Prime\nUpdated rules.")
+        let saved = try await api.save(botID: "bot_prime", file: instructions, content: "# Prime\nUpdated rules.")
         XCTAssertEqual(savedPaths.withLock { $0 }, ["/v1/bots/bot_prime/files/BOTS.md"])
-        XCTAssertEqual(saved.name, .agents)
+        XCTAssertEqual(saved.name, .instructions)
         XCTAssertEqual(saved.filename, .bots)
         XCTAssertEqual(saved.version, "v2-def456")
     }

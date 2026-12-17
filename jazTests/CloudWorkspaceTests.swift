@@ -655,10 +655,10 @@ final class CloudWorkspaceTests: XCTestCase {
         XCTAssertEqual(bots[1].pinned, 1)
 
         let files = try await repo.botFiles.list(botID: "bot_1")
-        XCTAssertEqual(files.map(\.name), [.agents, .memory])
+        XCTAssertEqual(files.map(\.name), [.instructions, .memory])
         let instructions = try XCTUnwrap(files.first)
         let saved = try await repo.botFiles.save(botID: "bot_1", file: instructions, content: "# Updated")
-        XCTAssertEqual(saved.name, .agents)
+        XCTAssertEqual(saved.name, .instructions)
         XCTAssertEqual(saved.version, "v2")
 
         let loops = try await repo.botRoutines(botID: "bot_1")

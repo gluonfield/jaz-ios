@@ -65,7 +65,7 @@ final class BotActivityTests: XCTestCase {
          {"kind":"routine","at":"2026-10-18T09:00:00Z","title":"Morning inbox","status":"error","text":"Gmail is not connected","loop_id":"l1"},
          {"kind":"routine","at":"2026-10-18T08:00:00Z","title":"Morning inbox","status":"skipped","loop_id":"l1"},
          {"kind":"message_sent","at":"2026-10-18T07:00:00Z","title":"Researcher","text":"Can you check the market?"},
-         {"kind":"file_changed","at":"2026-10-18T06:00:00Z","title":"MEMORY.md"},
+         {"kind":"file_changed","at":"2026-10-18T06:00:00Z","title":"BOTS.md"},
          {"kind":"file_edited","at":"2026-10-18T04:00:00Z","title":"MEMORY.md"}
         ]}
         """#.utf8)).items ?? []
@@ -74,11 +74,11 @@ final class BotActivityTests: XCTestCase {
 
         XCTAssertEqual(entries.map(\.title), [
             "Inbox sweep", "Morning inbox", "Morning inbox", "Messaged Researcher",
-            "Learned something new", "You edited Memory",
+            "Updated Instructions", "You edited Memory",
         ])
-        XCTAssertEqual(entries.map(\.detail), ["Side chat", "Gmail is not connected", "Skipped", "Can you check the market?", "Memory", nil])
+        XCTAssertEqual(entries.map(\.detail), ["Side chat", "Gmail is not connected", "Skipped", "Can you check the market?", nil, nil])
         XCTAssertEqual(entries.map(\.failed), [false, true, false, false, false, false])
-        XCTAssertEqual(entries.map(\.target), [.thread("t1"), .routine("l1"), .routine("l1"), .message, .file(.memory), .file(.memory)])
+        XCTAssertEqual(entries.map(\.target), [.thread("t1"), .routine("l1"), .routine("l1"), .message, .file(.instructions), .file(.memory)])
         XCTAssertTrue(items[0].isRunning)
     }
 

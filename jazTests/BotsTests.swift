@@ -75,7 +75,10 @@ final class BotChatTests: XCTestCase {
 
         let log = BotChatBuilder.build(messages: [], events: events, hello: hello)
 
-        XCTAssertEqual(log.entries.map(\.id), ["hello", "question:q1"], "The hello comes first and file changes stay out of the chat")
+        XCTAssertEqual(log.entries.prefix(2).map(\.id), ["hello", "question:q1"])
+        XCTAssertEqual(log.entries.dropFirst(2).map(\.content), [
+            .activity(.document("Updated Memory")), .activity(.document("You edited Instructions")),
+        ])
         XCTAssertEqual(log.entries[0].content, .bot(botID: "bot-a", name: "Planner", text: "Hi, I'm Planner. Tell me what you need, or pick something to start with."))
         guard case let .question(_, answer) = log.entries[1].content else {
             return XCTFail("The question keeps its card after the hello")
