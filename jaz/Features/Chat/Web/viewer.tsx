@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { SlideCanvas } from '@/components/session/SlideCanvas'
 import { readDeck } from '@/components/session/pptxDeck'
-import SpreadsheetGrid from '@/components/session/SpreadsheetGrid'
+import SpreadsheetGrid, { spreadsheetDigitWidth } from '@/components/session/SpreadsheetGrid'
 import WordFileView from '@/components/session/WordFileView'
 import { readSpreadsheet, type SpreadsheetSheet } from '@/lib/spreadsheet'
 
@@ -86,7 +86,7 @@ window.jazViewer = {
         if (screen.width < 840) document.querySelector('meta[name=viewport]')!.setAttribute('content', 'width=840')
         root.render(<Word key={key} data={bytes(data)} />)
       } else {
-        const sheets = readSpreadsheet(bytes(data))
+        const sheets = readSpreadsheet(bytes(data), spreadsheetDigitWidth)
         if (!sheets.length) throw new Error('Empty workbook.')
         root.render(<Workbook key={key} sheets={sheets} initialSheet={sheet} initialSelection={range} />)
         native.postMessage({ type: 'opened' })

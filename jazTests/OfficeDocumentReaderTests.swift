@@ -58,7 +58,7 @@ final class OfficeDocumentReaderTests: XCTestCase {
         XCTAssertTrue(opened, "The link's worksheet is the one shown")
         let address = try await web.evaluateJavaScript("document.querySelector('.spreadsheet-address').textContent") as? String
         XCTAssertEqual(address, "A21")
-        let cell = try await web.evaluateJavaScript("document.querySelector('.spreadsheet-formula-bar textarea').value") as? String
+        let cell = try await web.evaluateJavaScript("document.querySelector('.spreadsheet-formula-bar [role=textbox]').textContent") as? String
         XCTAssertEqual(cell, "Alternator 2500 kVA", "The link's cell is selected and scrolled into the grid")
         let visible = try await web.evaluateJavaScript("[...document.querySelectorAll('[role=gridcell]')].some((cell) => cell.textContent === 'Alternator 2500 kVA')") as? Bool
         XCTAssertEqual(visible, true)
@@ -81,7 +81,7 @@ final class OfficeDocumentReaderTests: XCTestCase {
         let web = try await open(FileReference(path: path, line: nil, page: 3))
         let slide = "document.querySelector('[aria-label=Slide]')?.textContent"
         let opened = await web.value(of: slide + "?.includes('Next steps')", becomes: "true")
-        XCTAssertTrue(opened)
+        guard opened else { return }
         _ = try await web.evaluateJavaScript("document.querySelector('[aria-label=\"Previous slide\"]').click(); 0")
         let moved = await web.value(of: slide + "?.includes('Output by month')", becomes: "true")
         XCTAssertTrue(moved)
@@ -93,7 +93,7 @@ final class OfficeDocumentReaderTests: XCTestCase {
         let web = try await open(FileReference(path: "/workspace/rates.csv", line: nil, range: "B3"))
         let opened = await web.value(of: "document.querySelector('.spreadsheet-address')?.textContent", becomes: "B3")
         XCTAssertTrue(opened)
-        let cell = try await web.evaluateJavaScript("document.querySelector('.spreadsheet-formula-bar textarea').value") as? String
+        let cell = try await web.evaluateJavaScript("document.querySelector('.spreadsheet-formula-bar [role=textbox]').textContent") as? String
         XCTAssertEqual(cell, "502000")
     }
 

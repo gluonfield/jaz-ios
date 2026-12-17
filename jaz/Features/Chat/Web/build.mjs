@@ -12,7 +12,7 @@ const version = async (name) => JSON.parse(await readFile(`${frontend}/node_modu
 const result = await Bun.build({
   entrypoints: [fileURLToPath(new URL('./viewer.tsx', import.meta.url))],
   target: 'browser',
-  format: 'iife',
+  format: 'esm',
   minify: true,
   define: { 'process.env.NODE_ENV': '"production"' },
   plugins: [{
@@ -79,7 +79,7 @@ const html = `<!doctype html>
 <style id="theme"></style>
 <style>${reset}${desktopCSS}${css}</style>
 </head>
-<body><div id="root"></div><script>${script.replaceAll('</script', '<\\/script')}</script></body>
+<body><div id="root"></div><script type="module">${script.replaceAll('</script', '<\\/script')}</script></body>
 </html>
 `
 const file = fileURLToPath(new URL('../document-viewer.html', import.meta.url))
