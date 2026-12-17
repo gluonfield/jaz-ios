@@ -600,8 +600,17 @@ final class RealJazCloudContractTests: XCTestCase {
         XCTAssertEqual(emptyBoard.tiles.count, 0)
 
         // GET /v1/plugins with null plugins and real pluginUIView
-        let emptyPlugins = try JSONDecoder().decode(InstalledPlugins.self, from: Data(#"{"plugins":null}"#.utf8))
+        let emptyPlugins = try JSONDecoder().decode(PluginCatalog.self, from: Data(#"{"plugins":null}"#.utf8))
         XCTAssertEqual(emptyPlugins.plugins, [])
+        let pluginCatalog = try JSONDecoder().decode(PluginCatalog.self, from: Data(#"""
+        {"plugins":[
+          {"id":"reports","name":"reports","display_name":"Reports","installed":true,"enabled":true,
+           "config_variables":[{"name":"API_KEY","required":true,"secret":true}]},
+          {"id":"docs","name":"docs","display_name":"Docs","installed":true,"enabled":true,
+           "config_variables":[{"name":"TOKEN","required":true}],"config_set":{"TOKEN":true}}
+        ]}
+        """#.utf8))
+        XCTAssertEqual(pluginCatalog.plugins.map(\.needsConfig), [true, false])
 
         // GET /v1/models mobile shape (`[]string`) & Llama empty default_effort
         let modelsJSON = """

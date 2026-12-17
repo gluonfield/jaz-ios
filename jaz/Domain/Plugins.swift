@@ -10,6 +10,8 @@ struct Plugin: Decodable, Hashable, Identifiable, Sendable {
     var origin: String?
     var auth: Auth?
     var source: Source?
+    var configVariables: [ConfigVariable]?
+    var configSet: [String: Bool]?
     var page: Page?
     var installed: Bool?
     var enabled: Bool?
@@ -26,6 +28,15 @@ struct Plugin: Decodable, Hashable, Identifiable, Sendable {
         var repository: String
     }
 
+    struct ConfigVariable: Decodable, Hashable, Sendable {
+        var name: String
+        var required: Bool?
+    }
+
+    var needsConfig: Bool {
+        configVariables?.contains { $0.required == true && configSet?[$0.name] != true } == true
+    }
+
     struct Page: Decodable, Hashable, Sendable {
         var view: String
     }
@@ -38,21 +49,21 @@ struct Plugin: Decodable, Hashable, Identifiable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case catalogID = "id"
+        case configVariables = "config_variables"
+        case configSet = "config_set"
         case name, description, author, origin, auth, source, page, installed, enabled
         case displayName = "display_name"
         case iconDataURL = "icon_data_url"
     }
 }
 
-struct InstalledPlugins: Decodable, Sendable {
-    var plugins: [Plugin] = []
+struct PluginCatalog: Decodable, Sendable {
+    let plugins: [Plugin]
 
     enum CodingKeys: String, CodingKey {
         case plugins
     }
-}
 
-extension InstalledPlugins {
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         plugins = try container.decodeIfPresent([Plugin].self, forKey: .plugins) ?? []

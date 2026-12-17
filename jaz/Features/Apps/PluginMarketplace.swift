@@ -97,7 +97,7 @@ struct PluginActionButton: View {
     @Environment(PluginStore.self) private var store
     @Environment(\.openURL) private var openURL
     @State private var error: String?
-    @State private var qr: PluginQR?
+    @State private var qr: PluginQRSession?
 
     var body: some View {
         Group {
@@ -112,29 +112,26 @@ struct PluginActionButton: View {
                 Text(status).font(.footnote).foregroundStyle(.secondary)
             }
         }
-        .sheet(item: $qr) { PluginQRSheet(start: $0) }
+        .sheet(item: $qr) { PluginQRSheet(session: $0) }
         .alert("Couldn’t update \(plugin.displayName)", isPresented: .init(
             get: { error != nil }, set: { if !$0 { error = nil } }
         )) { Button("OK") {} } message: { Text(error ?? "") }
     }
 
     private var status: String {
-        if plugin.installed == false { return "Admin required" }
+        if plugin.installed == false && plugin.origin == "marketplace" { return "Admin required" }
         if plugin.enabled == false { return "Disabled" }
         if plugin.auth?.connected == true { return "Connected" }
-        if plugin.auth?.kind == "api_key" { return "Setup required" }
+        if plugin.needsConfig || plugin.auth?.kind == "api_key" { return "Setup required" }
         return plugin.auth == nil ? "Installed" : "Unavailable"
     }
 
     private func perform(_ action: PluginStore.Action) async {
         do {
             guard let start = try await store.perform(action, on: plugin) else { return }
-            if let url = start.auth_url, url.scheme == "https" {
-                openURL(url)
-            } else if let session = start.qr {
-                qr = session
-            } else {
-                throw APIError.invalidResponse
+            switch start {
+            case .oauth(let url): openURL(url)
+            case .qr(let session): qr = session
             }
         } catch {
             self.error = error.localizedDescription

@@ -2,21 +2,26 @@ import Foundation
 
 private struct GitHubPluginStatus: Decodable {
     let configured: Bool
-    let user_linked: Bool
+    let userLinked: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case configured
+        case userLinked = "user_linked"
+    }
 }
 
 extension CloudSessionRepository {
-    // MARK: - Plugin Pages
+    // MARK: - Plugins
 
     func plugins() async throws -> [Plugin] {
         do {
-            let response: InstalledPlugins = try await client.get("/v1/plugins")
+            let response: PluginCatalog = try await client.get("/v1/plugins")
             var plugins = response.plugins
             if capabilities?.github == true, !plugins.contains(where: { $0.id == "github" }),
                let status: GitHubPluginStatus = try? await client.get("/v1/github/status") {
                 plugins.append(Plugin(
                     name: "github", displayName: "GitHub", origin: "builtin",
-                    auth: .init(kind: "oauth", status: status.configured ? "available" : "unavailable", connected: status.user_linked),
+                    auth: .init(kind: "oauth", status: status.configured ? "available" : "unavailable", connected: status.userLinked),
                     installed: true, enabled: true
                 ))
             }
@@ -24,6 +29,10 @@ extension CloudSessionRepository {
         } catch let error as APIError where Self.isMissingRoute(error) {
             return []
         }
+    }
+
+    func pluginConnectPath(_ id: String) -> String {
+        id == "github" ? "/v1/github/oauth/start" : Self.pathComponentPath(["v1", "plugins", id, "connect"])
     }
 
     func pluginPage(name: String) async throws -> PluginPage {

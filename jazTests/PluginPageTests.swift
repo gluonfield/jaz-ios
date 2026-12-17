@@ -109,11 +109,39 @@ final class PluginPageTests: XCTestCase {
         let slack = try XCTUnwrap(plugins.catalog.last)
         XCTAssertEqual(plugins.action(for: slack), .connect)
         let signIn = try await plugins.perform(.connect, on: slack)
-        XCTAssertEqual(signIn?.auth_url?.absoluteString, "https://oauth.invalid/start")
+        guard case .oauth(let url) = signIn else { return XCTFail("Expected OAuth") }
+        XCTAssertEqual(url.absoluteString, "https://oauth.invalid/start")
 
         installed = false
         await plugins.refresh()
         XCTAssertEqual(plugins.action(for: try XCTUnwrap(plugins.catalog.first)), .install)
+    }
+
+    func testQRSignInKeepsTheOriginalSessionThroughPasswordAndClose() async throws {
+        let repository = try XCTUnwrap(connection.repository)
+        var closed = false
+        StubBackendURLProtocol.handler = { request in
+            switch (request.httpMethod, request.url?.path) {
+            case ("POST", "/v1/plugins/telegram/connect"):
+                return (200, Data(#"{"type":"qr","qr":{"session_id":"qr1","status":"pending","code":"value"}}"#.utf8))
+            case ("GET", "/v1/plugins/qr/qr1/status"):
+                return (200, Data(#"{"session_id":"qr1","status":"password_required"}"#.utf8))
+            case ("POST", "/v1/plugins/qr/qr1/password"):
+                return (200, Data(#"{"session_id":"qr1","status":"connected"}"#.utf8))
+            case ("DELETE", "/v1/plugins/qr/qr1"):
+                closed = true
+                return (204, Data())
+            default:
+                throw URLError(.badURL)
+            }
+        }
+        guard case .qr(let qr) = try await repository.connectPlugin("telegram") else { return XCTFail("Expected QR sign-in") }
+        let initial = try await qr.poll()
+        XCTAssertEqual(initial.status, "password_required")
+        let result = try await qr.submit("fixture")
+        XCTAssertEqual(result.status, "connected")
+        await qr.close()
+        XCTAssertTrue(closed)
     }
 
     func testTheMenuListsOnlyPluginsWithAPageAndALinkOpensOne() async throws {

@@ -71,7 +71,6 @@ final class ConnectionStore {
     var supportsFeed: Bool { capabilities?.feed == true }
     var supportsVoice: Bool { canWriteWorkspace && capabilities?.voice == true }
     var supportsServerBotContext: Bool { capabilities?.serverBotContext == true }
-    var supportsPluginPages: Bool { true }
     var supportsSwarm: Bool { capabilities?.swarm == true }
     var supportsPluginViews: Bool { capabilities?.threadPluginViews == true }
 
