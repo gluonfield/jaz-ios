@@ -118,7 +118,7 @@ final class ArtifactWidgetTests: XCTestCase {
         XCTAssertNotEqual(hidden, try pixels(publicLabel: "Inbox", privateValue: 3, privateMode: false))
     }
 
-    func testWidgetPushRegistrationFiltersSelectionsByInstallationForBothServers() async throws {
+    func testWidgetPushRegistrationRetriesAndFiltersSelectionsByInstallationForBothServers() async throws {
         let session = stubSession()
         let defaults = try XCTUnwrap(UserDefaults(suiteName: SystemActionStore.suite))
         let previous = defaults.data(forKey: ArtifactCatalog.kind)
@@ -144,11 +144,54 @@ final class ArtifactWidgetTests: XCTestCase {
             return (204, Data())
         }
         for mode in [ServerMode.local, .cloud] {
+            var attempts = 0
             let registration = PushRegistrationAPI(client: client, mode: mode, installationID: "phone") {
-                ["phone:shown", "tablet:elsewhere"]
+                attempts += 1
+                if attempts == 1 { throw URLError(.timedOut) }
+                return ["phone:shown", "tablet:elsewhere"]
             }
             try await registration.register(token: String(repeating: "ab", count: 32), environment: "development")
+            XCTAssertEqual(attempts, 2)
         }
         XCTAssertEqual(calls, ["PUT /v1/mobile/push", "POST /v1/devices/push"])
+    }
+
+    func testUnknownWidgetSelectionDoesNotUnsubscribeButConfirmedEmptyDoes() async throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: SystemActionStore.suite))
+        let previous = defaults.data(forKey: ArtifactCatalog.kind)
+        defer { defaults.set(previous, forKey: ArtifactCatalog.kind) }
+        defaults.set(Data(repeating: 0xcd, count: 32), forKey: ArtifactCatalog.kind)
+        let client = APIClient(baseURL: "https://widgets.invalid", token: "root", session: stubSession())
+        var calls = 0
+        StubBackendURLProtocol.handler = { request in
+            calls += 1
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: request.bodyData()) as? [String: Any])
+            XCTAssertNil(body["widget_apps"])
+            XCTAssertNil(body["widget_token"])
+            return (204, Data())
+        }
+        for mode in [ServerMode.local, .cloud] {
+            calls = 0
+            var registration = PushRegistrationAPI(client: client, mode: mode, installationID: "phone") {
+                throw URLError(.timedOut)
+            }
+            let token = String(repeating: "ab", count: 32)
+            do {
+                try await registration.register(token: token, environment: "development")
+                XCTFail("Unknown selections must not be sent as an empty subscription")
+            } catch let error as URLError {
+                XCTAssertEqual(error.code, .timedOut)
+            }
+            XCTAssertEqual(calls, 0)
+            registration.selectedWidgets = { throw CancellationError() }
+            do {
+                try await registration.register(token: token, environment: "development")
+                XCTFail("Cancellation must not send registration")
+            } catch is CancellationError {}
+            XCTAssertEqual(calls, 0)
+            registration.selectedWidgets = { [] }
+            try await registration.register(token: token, environment: "development")
+            XCTAssertEqual(calls, 1)
+        }
     }
 }
