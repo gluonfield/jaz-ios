@@ -1,18 +1,18 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { createRoot } from 'react-dom/client'
+import { SlideCanvas } from '@/components/session/SlideCanvas'
+import { readDeck } from '@/components/session/pptxDeck'
 import SpreadsheetGrid from '@/components/session/SpreadsheetGrid'
 import WordFileView from '@/components/session/WordFileView'
 import { readSpreadsheet, type SpreadsheetSheet } from '@/lib/spreadsheet'
 
-// Shows one spreadsheet or Word document for the iOS reader with the
-// desktop's own grid and document views. Native code supplies the file's
-// bytes and where in it to open; this page reaches no network.
-type Opened =
-  | { kind: 'spreadsheet'; sheets: SpreadsheetSheet[]; sheet?: string; range?: string }
-  | { kind: 'word'; data: ArrayBuffer }
-
+// Native code supplies the file and opening location. The bundled desktop
+// renderers work offline within the viewer's content security policy.
 const native = window.webkit.messageHandlers.jazViewer
-const root = createRoot(document.getElementById('root')!)
+function failed(error: unknown) {
+  native.postMessage({ type: 'failed', message: error instanceof Error ? error.message : String(error) })
+}
+const root = createRoot(document.getElementById('root')!, { onUncaughtError: failed })
 
 function bytes(base64: string): ArrayBuffer {
   const binary = atob(base64)
@@ -41,15 +41,29 @@ function Word({ data }: { data: ArrayBuffer }) {
   return <WordFileView load={load} visible />
 }
 
-// Each file opens in a view of its own, so nothing of the last one is left.
-let opens = 0
-function show(opened: Opened) {
-  opens += 1
-  root.render(opened.kind === 'word'
-    ? <Word key={opens} data={opened.data} />
-    : <Workbook key={opens} sheets={opened.sheets} initialSheet={opened.sheet} initialSelection={opened.range} />)
+function Presentation({ deck, page }: { deck: Awaited<ReturnType<typeof readDeck>>; page: number }) {
+  const { model, notes } = deck
+  const count = model.slides.length
+  const [index, setIndex] = useState(Math.max(0, Math.min(page - 1, count - 1)))
+  useEffect(() => { native.postMessage({ type: 'opened' }) }, [])
+  const aspect = model.width / model.height
+  return <div className="presentation">
+    <div className="stage">
+      <div role="group" aria-label="Slide" style={{ aspectRatio: aspect, width: `min(100%, ${100 * aspect}cqh)` }}>
+        <SlideCanvas model={model} slide={model.slides[index]} />
+      </div>
+    </div>
+    {notes[index] && <details><summary>Speaker notes</summary><p>{notes[index]}</p></details>}
+    <nav aria-label="Slides">
+      <button aria-label="Previous slide" disabled={!index} onClick={() => setIndex(index - 1)}>Previous</button>
+      <span aria-live="polite">{index + 1} of {count}</span>
+      <button aria-label="Next slide" disabled={index === count - 1} onClick={() => setIndex(index + 1)}>Next</button>
+    </nav>
+  </div>
 }
 
+let opening: AbortController | undefined
+let opens = 0
 // What the Word view last told native code: '', 'opened' or 'failed'.
 let word = ''
 
@@ -57,21 +71,28 @@ window.jazViewer = {
   theme(css: string) {
     document.getElementById('theme')!.textContent = css
   },
-  open({ kind, data, sheet, range }: { kind: 'spreadsheet' | 'word'; data: string; sheet?: string; range?: string }) {
+  async open({ kind, data, sheet, range, page }: { kind: 'spreadsheet' | 'word' | 'presentation'; data: string; sheet?: string; range?: string; page?: string }) {
+    const key = ++opens
+    opening?.abort()
+    opening = new AbortController()
+    const { signal } = opening
     word = ''
     try {
-      if (kind === 'word') {
+      if (kind === 'presentation') {
+        const deck = await readDeck(bytes(data), signal)
+        if (!signal.aborted) root.render(<Presentation key={key} deck={deck} page={Number(page) || 1} />)
+      } else if (kind === 'word') {
         // A page is wider than a phone: lay it out whole and let the person zoom in.
         if (screen.width < 840) document.querySelector('meta[name=viewport]')!.setAttribute('content', 'width=840')
-        show({ kind, data: bytes(data) })
+        root.render(<Word key={key} data={bytes(data)} />)
       } else {
         const sheets = readSpreadsheet(bytes(data))
         if (!sheets.length) throw new Error('Empty workbook.')
-        show({ kind, sheets, sheet, range })
+        root.render(<Workbook key={key} sheets={sheets} initialSheet={sheet} initialSelection={range} />)
         native.postMessage({ type: 'opened' })
       }
     } catch (error) {
-      native.postMessage({ type: 'failed', message: error instanceof Error ? error.message : String(error) })
+      if (!signal.aborted) failed(error)
     }
   },
 }

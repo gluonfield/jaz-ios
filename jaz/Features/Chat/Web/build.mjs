@@ -1,7 +1,7 @@
 import { readFile, writeFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 
-// The viewer bundles the spreadsheet grid and Word view the desktop app
+// The viewer bundles the Office views the desktop app
 // ships, with their packages resolved from its installed frontend, so both
 // draw a file the same way and iOS adds no package of its own.
 const frontend = process.env.JAZ_FRONTEND_DIR
@@ -28,7 +28,7 @@ if (!result.success) {
   throw new AggregateError(result.logs, 'Could not bundle the document viewer')
 }
 const output = async (kind) => (await Promise.all(result.outputs.filter((file) => file.path.endsWith(kind)).map((file) => file.text()))).join('\n')
-const script = await output('.js')
+const script = (await output('.js')).replace(/[ \t]+$/gm, '')
 const desktopCSS = await output('.css')
 
 // The desktop views are written over Tailwind's reset: cells are sized with
@@ -42,6 +42,15 @@ button, textarea { border-radius: 0; background-color: transparent; color: inher
 const css = `
 html, body, #root { height: 100%; }
 body { background: var(--color-bg); color: var(--color-ink); font-family: var(--font-sans); -webkit-text-size-adjust: 100%; }
+.presentation { display: flex; height: 100%; flex-direction: column; }
+.stage { flex: 1; container-type: size; display: flex; justify-content: center; align-items: center; overflow: hidden; }
+.stage [aria-label=Slide] { position: relative; overflow: hidden; color-scheme: light; color: black; background: white; }
+.stage .size-full { position: absolute; inset: 0; }
+.presentation nav { display: flex; align-items: center; justify-content: space-between; border-top: 1px solid var(--color-border); }
+.presentation button { min-width: 100px; min-height: 48px; color: var(--color-primary-strong); }
+.presentation button:disabled { color: var(--color-ink-3); }
+.presentation details { max-height: 30%; padding: 12px 16px; overflow: auto; }
+.presentation details p { margin-top: 8px; white-space: pre-wrap; }
 .workbook { display: flex; height: 100%; min-height: 0; flex-direction: column; }
 /* A finger pans the grid; desktop's drag to select a range needs a pointer. */
 .spreadsheet-scroll { touch-action: pan-x pan-y; }
@@ -65,7 +74,7 @@ const html = `<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'">
-<meta name="generator" content="xlsx ${await version('xlsx')}, docx-preview ${await version('docx-preview')}">
+<meta name="generator" content="xlsx ${await version('xlsx')}, docx-preview ${await version('docx-preview')}, pptx-renderer ${await version('@gluonfield/pptx-renderer')}">
 <title>Jaz document viewer</title>
 <style id="theme"></style>
 <style>${reset}${desktopCSS}${css}</style>

@@ -2,6 +2,21 @@ import XCTest
 @testable import jaz
 
 final class FileReferenceTests: XCTestCase {
+    func testSlideLinksPreserveThePageAndRequestTheOriginalBytes() throws {
+        let path = "/workspace/Review.PPTX"
+        let expected = FileReference(path: path, line: nil, page: 3)
+        XCTAssertTrue(DocumentFileResolver.format(path).readsOwnBytes)
+        let raw = try XCTUnwrap(FileReferenceParser.parse(path + "#page=3"))
+        XCTAssertEqual(raw.path, path)
+        XCTAssertEqual(raw.page, 3)
+        let linked = FileReferenceParser.markdownLinkifyFileReferences(in: path + "#page=3")
+        let markdown = try AttributedString(markdown: linked)
+        let url = try XCTUnwrap(markdown.runs.first?.link)
+        XCTAssertEqual(FileReferenceParser.reference(from: url), expected)
+        let href = try XCTUnwrap(URL(string: "Review.PPTX#page=3"))
+        XCTAssertEqual(DocumentFileResolver.reference(from: href, relativeTo: "/workspace/index.md"), expected)
+    }
+
     func testLiteralHashesSurviveMarkdownFileAndPluginLinks() throws {
         let path = "/workspace/solved shapes #1.png"
         for href in [path, URL(fileURLWithPath: path).absoluteString, "/workspace/solved%20shapes%20%231.png"] {

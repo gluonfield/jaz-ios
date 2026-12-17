@@ -29,8 +29,9 @@ struct DocumentReaderView: View {
             if kind == .pdf {
                 PDFDocumentReaderView(sessionID: sessionID, path: reference.path, page: reference.page, reloadVersion: reloadVersion)
                     .id(key)
-            } else if kind == .word || kind == .spreadsheet {
+            } else if kind.readsOwnBytes {
                 OfficeDocumentReaderView(sessionID: sessionID, reference: reference, reloadVersion: reloadVersion)
+                    .id(reference)
                     .id(key)
             } else if let file {
                 if kind == .markdown, !showsSource, file.binary != true {

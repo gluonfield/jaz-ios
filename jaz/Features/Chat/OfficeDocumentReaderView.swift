@@ -1,43 +1,38 @@
 import SwiftUI
 import WebKit
 
-/// Spreadsheets and Word documents are drawn by the desktop's own grid and
-/// document views, bundled into `document-viewer.html`, from the file's bytes.
+/// The bundled viewer draws Office files with the desktop renderers.
 struct OfficeDocumentReaderView: View {
     var sessionID: String
     var reference: FileReference
     var reloadVersion = 0
 
     var body: some View {
-        let kind = DocumentFileResolver.format(reference.path) == .word ? OfficeDocument.Kind.word : .spreadsheet
+        let kind = DocumentFileResolver.format(reference.path)
         FileBytesReader(
             sessionID: sessionID,
             path: reference.path,
             reloadVersion: reloadVersion,
-            kind: kind.name,
-            read: { OfficeDocument(kind: kind, data: $0.data, sheet: reference.sheet, range: reference.range) }
+            kind: kind.officeName,
+            read: { OfficeDocument(kind: kind, data: $0.data, sheet: reference.sheet, range: reference.range, page: reference.page) }
         ) { document, unreadable in
             OfficeDocumentPage(document: document, onUnreadable: unreadable)
         }
     }
 }
 
+private extension DocumentFileResolver.Format {
+    var officeName: String { self == .word ? "document" : rawValue }
+}
+
 /// One download of a file and where in it to open.
 struct OfficeDocument {
-    enum Kind: String {
-        case spreadsheet
-        case word
-
-        var name: String {
-            self == .word ? "document" : "spreadsheet"
-        }
-    }
-
     let id = UUID()
-    var kind: Kind
+    var kind: DocumentFileResolver.Format
     var data: Data
     var sheet: String?
     var range: String?
+    var page: Int?
 }
 
 /// The viewer's page, covered until it has drawn the document it was given.
@@ -60,7 +55,7 @@ private struct OfficeDocumentPage: View {
             .opacity(drawn == document.id ? 1 : 0)
             .accessibilityIdentifier("document-office")
             if drawn != document.id {
-                ProgressView("Loading \(document.kind.name)")
+                ProgressView("Loading \(document.kind.officeName)")
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -158,6 +153,7 @@ private struct DocumentViewerWebView: UIViewRepresentable {
                 var request = ["kind": document.kind.rawValue, "data": document.data.base64EncodedString()]
                 request["sheet"] = document.sheet
                 request["range"] = document.range
+                request["page"] = document.page.map(String.init)
                 webView.callAsyncJavaScript("window.jazViewer.open(request)\nreturn null", arguments: ["request": request], in: nil, in: .page) { _ in }
             }
         }

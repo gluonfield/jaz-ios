@@ -27,7 +27,7 @@ struct FileReference: Hashable, Sendable {
 nonisolated enum FileReferenceParser {
     private static let localURLScheme = "jaz-file-reference"
     private static let rawReferencePattern =
-        #"(?:file:\/\/\/|\/)(?:[^\s<>(){}]+\/)+[^\s<>(){}]+\.(?:(?i:pdf|"#
+        #"(?:file:\/\/\/|\/)(?:[^\s<>(){}]+\/)+[^\s<>(){}]+\.(?:(?i:pdf|pptx|"#
         + DocumentFileResolver.spreadsheetExtensions.joined(separator: "|")
         + #")#[^\s<>(){}]+|[A-Za-z0-9][A-Za-z0-9]*)(?::\d+(?::\d+)?)?(?:#text=[^\s<>(){}]+)?"#
 
@@ -183,7 +183,7 @@ nonisolated enum FileReferenceParser {
 
         let items = URLComponents(string: "?" + fragment)?.queryItems
         reference.text = items?.first { $0.name == "text" && $0.value?.isEmpty == false }?.value
-        if DocumentFileResolver.isPDF(reference.path), items?.contains(where: { $0.name == "page" }) == true {
+        if DocumentFileResolver.format(reference.path).hasPages, items?.contains(where: { $0.name == "page" }) == true {
             reference.page = pageNumber(in: items)
             return reference
         }

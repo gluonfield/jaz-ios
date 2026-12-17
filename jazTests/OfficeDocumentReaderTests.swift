@@ -4,7 +4,7 @@ import WebKit
 import XCTest
 @testable import jaz
 
-/// Spreadsheets and Word documents in the file reader, drawn by the
+/// Office files in the file reader, drawn by the
 /// desktop's own views from the file's bytes.
 @MainActor
 final class OfficeDocumentReaderTests: XCTestCase {
@@ -36,7 +36,7 @@ final class OfficeDocumentReaderTests: XCTestCase {
                   query?.first(where: { $0.name == "raw" })?.value == "1",
                   let data = bytes[path]
             else {
-                XCTFail("A spreadsheet or Word document is read once, as its raw bytes: \(request.url?.absoluteString ?? "")")
+                XCTFail("An Office file is read once, as raw bytes: \(request.url?.absoluteString ?? "")")
                 return (500, Data())
             }
             return (200, data)
@@ -73,6 +73,20 @@ final class OfficeDocumentReaderTests: XCTestCase {
         XCTAssertEqual(requests.count, 1)
         XCTAssertTrue(window?.trailingBarSymbols.contains("square.and.arrow.up") == true, "The open file can be shared or saved")
         attachPicture(of: window, named: "Spreadsheet in the file reader")
+    }
+
+    func testPresentationOpensAtLinkedSlideAndNavigatesWithoutReloading() async throws {
+        let path = "/workspace/Review.pptx"
+        bytes[path] = try fixture("yield", "pptx")
+        let web = try await open(FileReference(path: path, line: nil, page: 3))
+        let slide = "document.querySelector('[aria-label=Slide]')?.textContent"
+        let opened = await web.value(of: slide + "?.includes('Next steps')", becomes: "true")
+        XCTAssertTrue(opened)
+        _ = try await web.evaluateJavaScript("document.querySelector('[aria-label=\"Previous slide\"]').click(); 0")
+        let moved = await web.value(of: slide + "?.includes('Output by month')", becomes: "true")
+        XCTAssertTrue(moved)
+        XCTAssertEqual(requests.count, 1)
+        XCTAssertTrue(window?.trailingBarSymbols.contains("square.and.arrow.up") == true)
     }
 
     func testACommaSeparatedFileOpensAsAGrid() async throws {
