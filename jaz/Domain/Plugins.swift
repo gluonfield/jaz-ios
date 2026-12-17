@@ -1,35 +1,46 @@
 import Foundation
 
-/// A plugin installed on the Jaz server: skills and the views they show.
-/// Mirrors the desktop's `Plugin`.
 struct Plugin: Decodable, Hashable, Identifiable, Sendable {
+    var catalogID: String?
     var name: String
     var displayName: String
     var iconDataURL: String?
-    /// The view a plugin shows as its own page, when it has one.
+    var description: String?
+    var author: String?
+    var origin: String?
+    var auth: Auth?
+    var source: Source?
     var page: Page?
-    /// Cloud plugin catalog entries include `installed` and `enabled` flags;
-    /// Local `/v1/plugins` returns installed plugins only (leaving both `nil`).
-    var installed: Bool? = nil
-    var enabled: Bool? = nil
+    var installed: Bool?
+    var enabled: Bool?
+
+    struct Auth: Decodable, Hashable, Sendable {
+        var kind: String
+        var status: String
+        var connected: Bool
+        var reason: String?
+    }
+
+    struct Source: Decodable, Hashable, Sendable {
+        var id: String?
+        var repository: String
+    }
 
     struct Page: Decodable, Hashable, Sendable {
         var view: String
     }
 
-    var id: String { name }
+    var id: String { catalogID ?? name }
 
     var isActivePage: Bool {
         page != nil && installed != false && enabled != false
     }
 
     enum CodingKeys: String, CodingKey {
-        case name
+        case catalogID = "id"
+        case name, description, author, origin, auth, source, page, installed, enabled
         case displayName = "display_name"
         case iconDataURL = "icon_data_url"
-        case page
-        case installed
-        case enabled
     }
 }
 

@@ -265,12 +265,20 @@ final class CloudParityP0FixesTests: XCTestCase {
                       "id": "uninstalled-kit",
                       "name": "uninstalled-kit",
                       "display_name": "Catalog Only",
+                      "origin": "marketplace",
+                      "source": {"id":"official","repository":"example/library"},
                       "installed": false,
                       "enabled": false,
                       "page": { "view": "cat.html" }
                     }
                   ]
                 }
+                """#)
+            case ("POST", "/v1/plugins/install"):
+                let body = try JSONDecoder().decode([String: String].self, from: request.readBodyData())
+                XCTAssertEqual(body, ["plugin_id": "uninstalled-kit", "source_id": "official"])
+                return jsonResponse(for: request, body: #"""
+                {"plugins":[{"name":"uninstalled-kit","display_name":"Catalog Only","installed":true,"enabled":true}]}
                 """#)
             case ("GET", "/v1/plugins/tenders/page"):
                 return jsonResponse(for: request, body: #"""
@@ -296,8 +304,9 @@ final class CloudParityP0FixesTests: XCTestCase {
 
         let repo = CloudSessionRepository(client: APIClient(baseURL: cloudBaseURL, token: "jwt", session: session))
         let plugins = try await repo.plugins()
-        XCTAssertEqual(plugins.map(\.name), ["tenders"])
-        XCTAssertTrue(plugins[0].isActivePage)
+        XCTAssertEqual(plugins.map(\.name), ["tenders", "disabled-kit", "uninstalled-kit"])
+        XCTAssertEqual(plugins.filter(\.isActivePage).map(\.name), ["tenders"])
+        try await repo.installPlugin(plugins[2])
 
         let page = try await repo.pluginPage(name: "tenders")
         XCTAssertEqual(page.view, "<html><body>Tenders</body></html>")

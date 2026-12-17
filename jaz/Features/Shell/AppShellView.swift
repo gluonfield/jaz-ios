@@ -66,7 +66,8 @@ struct AppShellView: View {
         .task {
             await apps.refresh()
         }
-        .task(id: connection.supportsPluginPages) {
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
             await plugins.refresh()
         }
         .task(id: bots.anyWorking) {

@@ -79,7 +79,7 @@ struct MarkdownText: View {
         if text.utf8.count > TranscriptTextBudget.inlineBytes { return true }
         return MarkdownBlockParser.cachedParse(text).contains { block in
             switch block.kind {
-            case let .prose(value): DocumentFileResolver.documentLink(in: value) != nil
+            case let .prose(value): DocumentFileResolver.documentLink(in: value) != nil || !PluginSuggestions.ids(in: value).isEmpty
             case .heading, .list, .quote, .footnotes: false
             case .code, .math, .rule, .table, .image: true
             }
@@ -113,7 +113,10 @@ private struct MarkdownBlockView: View, Equatable {
     var body: some View {
         switch kind {
         case let .prose(value):
-            if findHighlight == nil, documentCards, value.utf8.count <= TranscriptTextBudget.inlineBytes, let sessionID, let link = DocumentFileResolver.documentLink(in: value) {
+            let ids = documentCards && findHighlight == nil ? PluginSuggestions.ids(in: value) : []
+            if !ids.isEmpty {
+                PluginSuggestions(ids: ids)
+            } else if findHighlight == nil, documentCards, value.utf8.count <= TranscriptTextBudget.inlineBytes, let sessionID, let link = DocumentFileResolver.documentLink(in: value) {
                 MarkdownDocumentCard(sessionID: sessionID, link: link, onOpen: openFile)
             } else {
                 MarkdownProseText(

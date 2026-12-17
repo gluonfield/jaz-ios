@@ -61,6 +61,61 @@ final class PluginPageTests: XCTestCase {
         StubBackendURLProtocol.handler = nil
     }
 
+    func testChatSuggestionsFollowLiveInstallationAndStartConnection() async throws {
+        var installed = false
+        StubBackendURLProtocol.handler = { request in
+            switch (request.httpMethod, request.url?.path) {
+            case ("GET", "/v1/plugins"):
+                return (200, Data(#"""
+                {"plugins":[
+                  {"id":"wolfram","name":"wolfram","display_name":"Wolfram","origin":"marketplace",
+                   "source":{"repository":"example/library"},"installed":\#(installed),"enabled":\#(installed)},
+                  {"id":"slack","name":"slack","display_name":"Slack","origin":"builtin","installed":true,"enabled":true,
+                   "auth":{"kind":"oauth","status":"available","connected":false}}
+                ]}
+                """#.utf8))
+            case ("POST", "/v1/plugins/install"):
+                installed = true
+                return (200, Data(#"{"plugins":[{"name":"wolfram","display_name":"Wolfram","installed":true}]}"#.utf8))
+            case ("POST", "/v1/plugins/slack/connect"):
+                return (200, Data(#"{"auth_url":"https://oauth.invalid/start"}"#.utf8))
+            default:
+                throw URLError(.badURL)
+            }
+        }
+
+        await plugins.refresh()
+        let wolfram = try XCTUnwrap(plugins.catalog.first)
+        XCTAssertEqual(plugins.action(for: wolfram), .install)
+        let text = "jaz://plugin/wolfram\n[Slack](jaz://connect/slack)\njaz://plugin/wolfram"
+        let view = MarkdownText(text: text, documentCards: true)
+            .padding(20)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(JazTheme.bg)
+            .environment(plugins)
+            .environment(connection)
+        let host = try showInWindow(view, size: CGSize(width: 393, height: 340))
+        window = host.window
+        host.window.overrideUserInterfaceStyle = .light
+        try await Task.sleep(for: .milliseconds(400))
+        let message = try recognizedText(in: host.window)
+        XCTAssertTrue(message.contains("Browse more plugins"), message)
+        XCTAssertTrue(message.contains("Install"), message)
+        XCTAssertTrue(message.contains("Connect"), message)
+
+        _ = try await plugins.perform(.install, on: wolfram)
+        XCTAssertEqual(plugins.catalog.first?.installed, true)
+        XCTAssertNil(plugins.action(for: try XCTUnwrap(plugins.catalog.first)))
+        let slack = try XCTUnwrap(plugins.catalog.last)
+        XCTAssertEqual(plugins.action(for: slack), .connect)
+        let signIn = try await plugins.perform(.connect, on: slack)
+        XCTAssertEqual(signIn?.auth_url?.absoluteString, "https://oauth.invalid/start")
+
+        installed = false
+        await plugins.refresh()
+        XCTAssertEqual(plugins.action(for: try XCTUnwrap(plugins.catalog.first)), .install)
+    }
+
     func testTheMenuListsOnlyPluginsWithAPageAndALinkOpensOne() async throws {
         await plugins.refresh()
         XCTAssertEqual(plugins.pages.map(\.displayName), ["Tenders"])
