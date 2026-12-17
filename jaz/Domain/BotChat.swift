@@ -39,9 +39,10 @@ nonisolated enum BotActivityKind: String, Codable, Sendable {
     /// A kind this app does not show.
     case other
 
-    func editTitle(_ file: BotFileName?) -> String {
+    func documentEdit(_ label: String) -> (title: String, file: BotFileName?) {
+        let file = label == "Agents" ? .instructions : BotFile.Filename(wireName: label)?.name
         let verb = self == .fileEdited ? "You edited" : "Updated"
-        return "\(verb) \(file?.label ?? "document")"
+        return ("\(verb) \(file?.label ?? "document")", file)
     }
 
     /// Messaging another bot or a change to the bot's files starts no work.
@@ -354,7 +355,7 @@ enum BotChatBuilder {
                     case .messageReceived: .messageFrom(activity.label)
                     case .unreachable: .unreachable(activity.label)
                     case .fileChanged, .fileEdited:
-                        .document(activity.kind.editTitle(BotFile.Filename(wireName: activity.label)?.name))
+                        .document(activity.kind.documentEdit(activity.label).title)
                     case .routine, .task, .commitment, .sideChat, .other: nil
                     }
                     if let shown {

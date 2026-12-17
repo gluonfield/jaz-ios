@@ -68,7 +68,8 @@ final class BotChatTests: XCTestCase {
          {"seq":2,"session_id":"bot-a","type":"permission_request","at":"2026-10-11T09:00:01Z","permission":{"id":"q1","title":"Which one first?","options":[{"id":"a","name":"Invoice"}]}},
          {"seq":3,"session_id":"bot-a","type":"permission_response","at":"2026-10-11T09:00:02Z","permission":{"id":"q1","status":"selected","selected_option_id":"a"}},
          {"seq":4,"session_id":"bot-a","type":"bot_activity","at":"2026-10-11T09:00:03Z","bot_activity":{"kind":"file_changed","label":"MEMORY.md"}},
-         {"seq":5,"session_id":"bot-a","type":"bot_activity","at":"2026-10-11T09:00:04Z","bot_activity":{"kind":"file_edited","label":"AGENTS.md"}}
+         {"seq":5,"session_id":"bot-a","type":"bot_activity","at":"2026-10-11T09:00:04Z","bot_activity":{"kind":"file_edited","label":"Agents"}},
+         {"seq":6,"session_id":"bot-a","type":"bot_activity","at":"2026-10-11T09:00:05Z","bot_activity":{"kind":"file_changed","label":"Instructions"}}
         ]
         """#)
         let hello = BotChatBuilder.hello(bot: bot, at: try XCTUnwrap(ISODate.parse("2026-10-11T08:00:00Z")))
@@ -78,6 +79,7 @@ final class BotChatTests: XCTestCase {
         XCTAssertEqual(log.entries.prefix(2).map(\.id), ["hello", "question:q1"])
         XCTAssertEqual(log.entries.dropFirst(2).map(\.content), [
             .activity(.document("Updated Memory")), .activity(.document("You edited Instructions")),
+            .activity(.document("Updated Instructions")),
         ])
         XCTAssertEqual(log.entries[0].content, .bot(botID: "bot-a", name: "Planner", text: "Hi, I'm Planner. Tell me what you need, or pick something to start with."))
         guard case let .question(_, answer) = log.entries[1].content else {

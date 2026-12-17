@@ -183,9 +183,9 @@ nonisolated struct BotActivityEntry: Hashable, Sendable {
             detail = item.text
             target = item.text?.isEmpty == false ? .message : nil
         case .fileChanged, .fileEdited:
-            let file = BotFile.Filename(wireName: item.title)?.name
-            title = item.kind.editTitle(file)
-            target = file.map(Target.file)
+            let edit = item.kind.documentEdit(item.title)
+            title = edit.title
+            target = edit.file.map(Target.file)
         // A task shows in the task list, under its state.
         case .task, .commitment, .unreachable, .other:
             title = item.title
