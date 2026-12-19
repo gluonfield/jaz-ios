@@ -27,7 +27,7 @@ struct ProjectReposSheet: View {
     private func save() async {
         saving = true
         defer { saving = false }
-        let patch = ProjectPatchRequest(defaultGitRepos: repos)
+        let patch = ProjectPatchRequest(repos: repos)
         if let project = await projectStore.saveSetting(patch, of: projectID, reporting: toastStore) {
             saved = project.effectiveRepos
         }

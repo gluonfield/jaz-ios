@@ -142,7 +142,7 @@ nonisolated struct JazProject: Codable, Identifiable, Hashable, Sendable {
     var canEdit: Bool?
     var role: ProjectRole?
     var defaultEnvironmentID: String?
-    var defaultGitRepos: [ProjectGitRepo]?
+    var repos: [ProjectGitRepo]?
     var localFolders: [ProjectLocalFolder]?
     var memberCount: Int?
     var fileCount: Int?
@@ -167,7 +167,7 @@ nonisolated struct JazProject: Codable, Identifiable, Hashable, Sendable {
         case canEdit = "can_edit"
         case role
         case defaultEnvironmentID = "default_environment_id"
-        case defaultGitRepos = "default_git_repos"
+        case repos
         case localFolders = "local_folders"
         case memberCount = "member_count"
         case fileCount = "file_count"
@@ -193,7 +193,7 @@ nonisolated struct JazProject: Codable, Identifiable, Hashable, Sendable {
         canEdit: Bool? = nil,
         role: ProjectRole? = nil,
         defaultEnvironmentID: String? = nil,
-        defaultGitRepos: [ProjectGitRepo]? = nil,
+        repos: [ProjectGitRepo]? = nil,
         localFolders: [ProjectLocalFolder]? = nil,
         memberCount: Int? = nil,
         fileCount: Int? = nil,
@@ -217,7 +217,7 @@ nonisolated struct JazProject: Codable, Identifiable, Hashable, Sendable {
         self.canEdit = canEdit
         self.role = role
         self.defaultEnvironmentID = defaultEnvironmentID
-        self.defaultGitRepos = defaultGitRepos
+        self.repos = repos
         self.localFolders = localFolders
         self.memberCount = memberCount
         self.fileCount = fileCount
@@ -251,7 +251,7 @@ nonisolated struct JazProject: Codable, Identifiable, Hashable, Sendable {
         }
         let rawEnv = try container.decodeIfPresent(String.self, forKey: .defaultEnvironmentID)
         defaultEnvironmentID = rawEnv?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? rawEnv : nil
-        defaultGitRepos = try container.decodeIfPresent([ProjectGitRepo].self, forKey: .defaultGitRepos)
+        repos = try container.decodeIfPresent([ProjectGitRepo].self, forKey: .repos)
         localFolders = try container.decodeIfPresent([ProjectLocalFolder].self, forKey: .localFolders)
         memberCount = try container.decodeIfPresent(Int.self, forKey: .memberCount)
         fileCount = try container.decodeIfPresent(Int.self, forKey: .fileCount)
@@ -317,7 +317,7 @@ nonisolated struct JazProject: Codable, Identifiable, Hashable, Sendable {
     }
 
     var effectiveRepos: [ProjectGitRepo] {
-        return defaultGitRepos ?? []
+        return repos ?? []
     }
 
     /// Owner-private paired-device folders attached to this project (`local_folders`).
@@ -366,7 +366,7 @@ nonisolated struct ProjectCreateRequest: Encodable, Sendable {
     var visibility: String?
     var memberUserIDs: [String]?
     var defaultEnvironmentID: String?
-    var defaultGitRepos: [ProjectGitRepo]?
+    var repos: [ProjectGitRepo]?
     var localFolders: [ProjectLocalFolder]?
 
     enum CodingKeys: String, CodingKey {
@@ -379,7 +379,7 @@ nonisolated struct ProjectCreateRequest: Encodable, Sendable {
         case visibility
         case memberUserIDs = "member_user_ids"
         case defaultEnvironmentID = "default_environment_id"
-        case defaultGitRepos = "default_git_repos"
+        case repos
         case localFolders = "local_folders"
     }
 }
@@ -394,7 +394,7 @@ nonisolated struct ProjectPatchRequest: Encodable, Sendable {
     var visibility: String?
     var memberUserIDs: [String]?
     var defaultEnvironmentID: String?
-    var defaultGitRepos: [ProjectGitRepo]?
+    var repos: [ProjectGitRepo]?
     var localFolders: [ProjectLocalFolder]?
 
     enum CodingKeys: String, CodingKey {
@@ -407,7 +407,7 @@ nonisolated struct ProjectPatchRequest: Encodable, Sendable {
         case visibility
         case memberUserIDs = "member_user_ids"
         case defaultEnvironmentID = "default_environment_id"
-        case defaultGitRepos = "default_git_repos"
+        case repos
         case localFolders = "local_folders"
     }
 }

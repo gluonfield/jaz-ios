@@ -1,8 +1,9 @@
 import Foundation
 
-/// A GitHub repository configured on a Project (`default_git_repos`).
+/// A GitHub repository configured on a Project (`repos`).
 nonisolated struct ProjectGitRepo: Codable, Hashable, Identifiable, Sendable {
     var repo: String
+    var repoID: Int64? = nil
     var baseBranch: String?
     var mountDir: String?
 
@@ -17,6 +18,7 @@ nonisolated struct ProjectGitRepo: Codable, Hashable, Identifiable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case repo
+        case repoID = "repo_id"
         case baseBranch = "base_branch"
         case mountDir = "mount_dir"
     }

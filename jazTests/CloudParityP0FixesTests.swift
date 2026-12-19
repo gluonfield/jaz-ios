@@ -566,17 +566,17 @@ final class CloudParityP0FixesTests: XCTestCase {
         XCTAssertEqual(secondBody["space_id"] as? String, "spc_shared")
         XCTAssertNil(secondBody["personal_sources_enabled"])
 
-        // ProjectPatchRequest encodes default_environment_id and default_git_repos.
+        // ProjectPatchRequest encodes default_environment_id and repos.
         let patch = ProjectPatchRequest(
             name: "Core",
             defaultEnvironmentID: "env_org",
-            defaultGitRepos: [ProjectGitRepo(repo: "acme/jaz-ios", baseBranch: "main", mountDir: "jaz-ios")]
+            repos: [ProjectGitRepo(repo: "acme/jaz-ios", baseBranch: "main", mountDir: "jaz-ios")]
         )
         let patchData = try JSONEncoder().encode(patch)
         let patchJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: patchData) as? [String: Any])
         XCTAssertEqual(patchJSON["default_environment_id"] as? String, "env_org")
-        XCTAssertNil(patchJSON["repos"])
-        let patchRepos = try XCTUnwrap(patchJSON["default_git_repos"] as? [[String: Any]])
+        XCTAssertNil(patchJSON["default_git_repos"])
+        let patchRepos = try XCTUnwrap(patchJSON["repos"] as? [[String: Any]])
         XCTAssertEqual(patchRepos.first?["repo"] as? String, "acme/jaz-ios")
         XCTAssertEqual(patchRepos.first?["mount_dir"] as? String, "jaz-ios")
     }
@@ -590,7 +590,7 @@ final class CloudParityP0FixesTests: XCTestCase {
             "id": "spc_w3a",
             "name": "Wave 3A",
             "visibility": "selected",
-            "default_git_repos": [
+            "repos": [
               { "repo": "acme/api", "base_branch": "main", "mount_dir": "api" },
               { "repo": "acme/web", "base_branch": "develop", "mount_dir": "frontend" }
             ],
@@ -642,14 +642,14 @@ final class CloudParityP0FixesTests: XCTestCase {
         XCTAssertEqual(ownerOverview.project.effectiveLocalFolders[1].displayLabel, "docs")
         XCTAssertNil(ownerOverview.project.effectiveLocalFolders[1].worktreeBadge)
 
-        // Non-owner receives empty/omitted local_folders while keeping default_git_repos.
+        // Non-owner receives empty/omitted local_folders while keeping repos.
         let memberProjectJSON = #"""
         {
           "id": "spc_w3a",
           "name": "Wave 3A",
           "visibility": "selected",
           "role": "member",
-          "default_git_repos": [
+          "repos": [
             { "repo": "acme/api", "base_branch": "main", "mount_dir": "api" }
           ]
         }

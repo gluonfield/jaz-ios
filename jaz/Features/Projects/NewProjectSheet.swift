@@ -17,7 +17,7 @@ struct NewProjectSheet: View {
     @State private var coordinatorBotID = ""
     @State private var defaultModel = ""
     @State private var defaultEnvironmentID = ""
-    @State private var defaultGitRepos: [ProjectGitRepo] = []
+    @State private var repos: [ProjectGitRepo] = []
     @State private var environmentClearedNotice: String?
     @State private var repoPickerPresented = false
     @State private var visibility: ProjectVisibility = .private
@@ -26,13 +26,13 @@ struct NewProjectSheet: View {
     @State private var error: String?
 
     private var defaultReposSummary: String {
-        if defaultGitRepos.isEmpty {
+        if repos.isEmpty {
             return "None"
         }
-        if defaultGitRepos.count == 1 {
-            return defaultGitRepos[0].repo
+        if repos.count == 1 {
+            return repos[0].repo
         }
-        return "\(defaultGitRepos.count) repositories"
+        return "\(repos.count) repositories"
     }
 
     var body: some View {
@@ -114,7 +114,7 @@ struct NewProjectSheet: View {
             .sheet(isPresented: $repoPickerPresented) {
                 GitHubRepoPickerSheet(
                     title: "Default Repositories",
-                    selectedRepos: $defaultGitRepos
+                    selectedRepos: $repos
                 )
             }
         }
@@ -206,7 +206,7 @@ struct NewProjectSheet: View {
                     ? Array(selectedMemberIDs).sorted()
                     : nil,
                 defaultEnvironmentID: connection.isCloud ? defaultEnvironmentID.nilIfEmpty : nil,
-                defaultGitRepos: connection.isCloud && !defaultGitRepos.isEmpty ? defaultGitRepos : nil
+                repos: connection.isCloud && !repos.isEmpty ? repos : nil
             ))
             toastStore.show("Created \(created.name)")
             onCreated(created)

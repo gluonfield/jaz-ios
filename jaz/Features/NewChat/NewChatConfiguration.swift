@@ -212,18 +212,13 @@ final class NewChatConfiguration {
            !env.selectableForThread(in: project?.id) {
             selectedEnvironmentID = nil
         }
-        guard let project else {
-            if !userManuallyPickedRepos && appliedRepoPresetProjectID != nil {
-                selectedGitRepos = []
-                appliedRepoPresetProjectID = nil
-            }
-            return
+        if force || appliedRepoPresetProjectID != project?.id {
+            userManuallyPickedRepos = false
+            appliedRepoPresetProjectID = project?.id
         }
-        guard force || (!userManuallyPickedRepos && appliedRepoPresetProjectID != project.id) else {
-            return
+        if !userManuallyPickedRepos {
+            selectedGitRepos = project?.effectiveRepos ?? []
         }
-        selectedGitRepos = project.effectiveRepos
-        appliedRepoPresetProjectID = project.id
     }
 
     func resolvedEnvironment(
@@ -244,7 +239,7 @@ final class NewChatConfiguration {
         guard !executionTarget.isMachine else { return nil }
         let resolved = resolvedEnvironment(in: environments, project: project)
         guard resolved.picksRepos else { return nil }
-        guard !selectedGitRepos.isEmpty else { return nil }
+        guard userManuallyPickedRepos else { return nil }
         return selectedGitRepos.map {
             ThreadGitRepoInput(
                 repo: $0.repo,

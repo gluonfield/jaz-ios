@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Surfaces project repositories (`default_git_repos`) and owner-private paired-device
+/// Surfaces project repositories (`repos`) and owner-private paired-device
 /// folders (`local_folders[]`) inside `ProjectOverviewSection` and `ProjectDetailView`.
 struct ProjectResourcesCard: View {
     @Environment(CloudWorkspaceStore.self) private var cloudWorkspace

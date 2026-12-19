@@ -263,6 +263,48 @@ final class NewChatLaunchTests: XCTestCase {
         XCTAssertEqual(server.creations.last?["reasoning_effort"] as? String, "xhigh")
     }
 
+    func testMixedOwnerProjectKeepsDefaultsInheritedUntilSelectionChanges() async throws {
+        let rows = (0..<10).map { index in
+            ["repo": "\(index < 4 ? "first" : "second")/lib\(index)", "mount_dir": "src\(index)", "base_branch": "main"]
+        }
+        let json = try JSONSerialization.data(withJSONObject: ["id": "p", "name": "Demo", "repos": rows])
+        let project = try JSONDecoder().decode(JazProject.self, from: json)
+        let configuration = NewChatConfiguration(initialProjectPath: nil, initialSpaceID: "p")
+        func createChat() async throws -> [String: Any] {
+            _ = try await store.prepareSessionCreation(
+                agent: "codex",
+                project: nil,
+                spaceID: project.id,
+                gitRepos: configuration.gitRepoInputs(environments: [], project: project)
+            )()
+            return try XCTUnwrap(server.creations.last)
+        }
+        configuration.applyProjectExecutionDefaults(for: project, environments: [])
+        XCTAssertEqual(configuration.selectedGitRepos.map(\.repo), rows.compactMap { $0["repo"] })
+        let inherited = try await createChat()
+        XCTAssertNil(inherited["git_repos"])
+        configuration.selectedGitRepos = [ProjectGitRepo(repo: "second/lib6", baseBranch: "topic", mountDir: "src6")]
+        configuration.markReposManuallyPicked()
+        let edited = try await createChat()
+        let selected = try XCTUnwrap(edited["git_repos"] as? [[String: String]])
+        XCTAssertEqual(selected, [["repo": "second/lib6", "base_branch": "topic", "mount_dir": "src6"]])
+        configuration.selectedGitRepos = []
+        let cleared = try await createChat()
+        XCTAssertEqual((cleared["git_repos"] as? [Any])?.count, 0)
+        configuration.applyProjectExecutionDefaults(for: nil, environments: [])
+        configuration.applyProjectExecutionDefaults(for: project, environments: [])
+        XCTAssertNil(configuration.gitRepoInputs(environments: [], project: project))
+        XCTAssertEqual(configuration.selectedGitRepos.count, 10)
+        let encoded = try JSONEncoder().encode(ProjectPatchRequest(repos: project.effectiveRepos))
+        let patch = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: [[String: String]]])
+        XCTAssertEqual(patch, ["repos": rows])
+        let pinned = try JSONDecoder().decode(JazProject.self, from: Data(#"{"id":"p","name":"Demo","repos":[{"repo":"first/lib0","repo_id":4294967297}]}"#.utf8))
+        let create = try JSONEncoder().encode(ProjectCreateRequest(name: "Copy", repos: pinned.effectiveRepos))
+        let request = try XCTUnwrap(JSONSerialization.jsonObject(with: create) as? [String: Any])
+        let bindings = try XCTUnwrap(request["repos"] as? [[String: Any]])
+        XCTAssertEqual(bindings.first?["repo_id"] as? Int64, 4294967297)
+    }
+
     func testCanonicalLocalProjectWorktreeOverrideReachesSessionCreation() async throws {
         let projectID = "prj_0000000000000001"
         let repository = try XCTUnwrap(connection.repository)

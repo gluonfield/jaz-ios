@@ -26,7 +26,7 @@ struct GitHubRepoPickerSheet: View {
         if let index = selectedRepos.firstIndex(where: { $0.repo.caseInsensitiveCompare(repo.fullName) == .orderedSame }) {
             selectedRepos.remove(at: index)
         } else {
-            selectedRepos.append(ProjectGitRepo(repo: repo.fullName, baseBranch: repo.defaultBranch.nilIfEmpty, mountDir: nil))
+            selectedRepos.append(ProjectGitRepo(repo: repo.fullName, repoID: repo.repoID, baseBranch: repo.defaultBranch.nilIfEmpty, mountDir: nil))
         }
         onSelectionChanged?()
     }

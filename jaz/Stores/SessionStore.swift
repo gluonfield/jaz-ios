@@ -287,7 +287,7 @@ final class SessionStore {
             reasoningEffort: reasoningEffort?.trimmed.nilIfEmpty,
             spaceID: spaceID?.trimmed.nilIfEmpty,
             environmentID: environmentID?.trimmed.nilIfEmpty,
-            gitRepos: gitRepos?.isEmpty == false ? gitRepos : nil,
+            gitRepos: gitRepos,
             executorTarget: executorTarget?.trimmed.nilIfEmpty,
             deviceGrantID: deviceGrantID?.trimmed.nilIfEmpty,
             clientMessageID: openingTurn == nil ? nil : creationID,
