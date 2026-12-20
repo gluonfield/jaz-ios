@@ -58,8 +58,8 @@ typically live at `../jaz` and `../jaz-cloud`).
   (see `docs/ios-mcp-sidebar-apps-2026-10-10.md`).
   `Apps` also shows a plugin's own page (`PluginPageView`); a plugin's views in
   a thread open through `Chat/PluginViewPanel`. `PluginMarketplace` lists every
-  plugin, installed ones first, and `PluginDetailView` holds one plugin's
-  accounts, settings and removal. `PluginStore` signs in through the browser
+  plugin, connected ones first, and `PluginDetailView` holds one plugin's
+  accounts, settings and disconnecting. `PluginStore` signs in through the browser
   sheet: the provider returns to `Network/LoopbackServer` on the phone, whose
   port goes to the server as `callback_port`, and the app forwards the answer
   with its own credentials (Google accepts only loopback redirects, and the

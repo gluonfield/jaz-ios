@@ -54,7 +54,7 @@ extension SessionRepository {
         body["source_id"] = plugin.source?.id
         let result: PluginCatalog = try await client.post("/v1/plugins/install", body: body)
         guard result.plugins.contains(where: { $0.id == plugin.id && $0.installed != false }) else {
-            throw APIError.unsupported("The plugin was not installed.")
+            throw APIError.unsupported("The plugin was not connected.")
         }
     }
 

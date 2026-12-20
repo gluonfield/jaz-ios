@@ -1,10 +1,10 @@
 import Foundation
 
 extension Plugin {
-    /// Whether the marketplace lists it as installed. Every server has the
-    /// built-in plugins, so one counts once an account is linked.
-    var isInUse: Bool {
-        auth?.connected == true || (installed != false && origin != "builtin")
+    /// Whether the marketplace lists it as connected: an account is linked, or
+    /// a plugin with none to link is ready to use.
+    var isConnected: Bool {
+        auth?.connected ?? (installed != false && enabled != false && origin != "builtin" && !needsConfig)
     }
 
     /// Whether signing in would link an account.
@@ -66,16 +66,16 @@ struct PluginSection: Identifiable {
 
     var id: String { title }
 
-    /// What is installed first, then the rest as desktop groups it.
+    /// What is connected first, then the rest as desktop groups it.
     static func sections(of catalog: [Plugin], matching query: String) -> [PluginSection] {
         let terms = query.split(whereSeparator: \.isWhitespace)
         let found = catalog.filter { $0.matches(terms) }
             .sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }
         let groups = Dictionary(grouping: found) { plugin in
-            if plugin.isInUse { return "Installed" }
+            if plugin.isConnected { return "Connected" }
             return plugin.origin == "builtin" ? "Popular" : plugin.categoryTitle
         }
-        let leading = ["Installed", "Popular", "Meetings", "Productivity"]
+        let leading = ["Connected", "Popular", "Meetings", "Productivity"]
         let titles = leading + groups.keys.filter { !leading.contains($0) }.sorted()
         return titles.compactMap { title in
             groups[title].map { PluginSection(title: title, plugins: $0) }

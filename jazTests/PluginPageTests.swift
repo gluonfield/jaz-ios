@@ -98,8 +98,8 @@ final class PluginPageTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(400))
         let message = try recognizedText(in: host.window)
         XCTAssertTrue(message.contains("Browse more plugins"), message)
-        XCTAssertTrue(message.contains("Install"), message)
-        XCTAssertTrue(message.contains("Connect"), message)
+        XCTAssertFalse(message.contains("Install"), message)
+        XCTAssertEqual(message.components(separatedBy: "Connect").count - 1, 2, message)
 
         _ = try await plugins.perform(.install, on: wolfram)
         XCTAssertEqual(plugins.catalog.first?.installed, true)

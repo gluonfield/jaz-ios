@@ -15,10 +15,14 @@ extension UIWindow {
     }
 
     /// The topmost page is searched first, so a sheet's control wins over
-    /// one of the same name beneath it.
+    /// one of the same name beneath it. VoiceOver offers the buttons inside
+    /// a list's row as that row's actions.
     private func activateNow(_ label: String) -> Bool {
-        matchesElement(label) { element in
-            element.accessibilityActivate() || (element as? UIView)?.press() == true
+        firstElement { element in
+            if element.accessibilityLabel == label,
+               element.accessibilityActivate() || (element as? UIView)?.press() == true { return true }
+            guard let action = element.accessibilityCustomActions?.first(where: { $0.name == label }) else { return false }
+            return action.actionHandler?(action) == true
         }
     }
 
@@ -43,13 +47,15 @@ extension UIWindow {
     }
 
     private func matchesElement(_ label: String, matching predicate: (NSObject) -> Bool) -> Bool {
+        firstElement { $0.accessibilityLabel == label && predicate($0) }
+    }
+
+    private func firstElement(where predicate: (NSObject) -> Bool) -> Bool {
         var pending: [NSObject] = [self]
         var visited = 0
         while let next = pending.popLast(), visited < 50_000 {
             visited += 1
-            if next.accessibilityLabel == label, predicate(next) {
-                return true
-            }
+            if predicate(next) { return true }
             if let elements = next.accessibilityElements {
                 pending += elements.compactMap { $0 as? NSObject }
             } else if !(next is UIView), next.accessibilityElementCount() != NSNotFound {

@@ -53,7 +53,7 @@ final class PluginStore {
         case enable
     }
 
-    /// Whether the person can change what the workspace has installed. On
+    /// Whether the person can change what the workspace has connected. On
     /// Cloud that is the organization's choice.
     var canManage: Bool {
         connection.canWriteWorkspace && (!connection.isCloud || connection.cloudRole == "admin")
@@ -61,7 +61,7 @@ final class PluginStore {
 
     var canWrite: Bool { connection.canWriteWorkspace }
 
-    /// Whether an installed plugin can be switched off without removing it,
+    /// Whether a connected plugin can be switched off without disconnecting it,
     /// which Cloud keeps per person.
     var offersSwitch: Bool { connection.isCloud && canWrite }
 
@@ -79,14 +79,13 @@ final class PluginStore {
 
     func status(of plugin: Plugin) -> PluginStatus {
         if plugin.installed == false {
-            if canManage { return .notInstalled }
+            if canManage { return .notConnected }
             return canWrite ? .adminRequired : .viewOnly
         }
         if plugin.enabled == false { return .disabled }
-        if plugin.auth?.connected == true { return .connected }
+        if plugin.isConnected { return .connected }
         if plugin.needsConfig || plugin.auth?.kind == "api_key" { return .setupRequired }
-        guard let auth = plugin.auth else { return .installed }
-        return ["local_sign_in_required", "unavailable"].contains(auth.status) ? .unavailable : .notConnected
+        return ["local_sign_in_required", "unavailable"].contains(plugin.auth?.status) ? .unavailable : .notConnected
     }
 
     /// Takes a plugin's next step. A QR sign-in is returned for the caller to
@@ -100,6 +99,10 @@ final class PluginStore {
             case .enable: try await repository.setPluginEnabled(plugin.id, true)
             case .connect: qr = try await self.signIn(to: plugin, through: repository)
             }
+        }
+        // Cloud says whether a plugin needs a sign-in only once it is added.
+        if action == .install, let added = self.plugin(plugin.id), self.action(for: added) == .connect {
+            return try await perform(.connect, on: added)
         }
         return qr
     }
@@ -121,7 +124,7 @@ final class PluginStore {
     }
 
     /// Reads the catalog again, with what is new in its marketplaces for
-    /// someone who can install from them.
+    /// someone who can connect them.
     func refreshMarketplaces() async {
         if canManage { try? await connection.repository?.refreshPluginSources() }
         await refresh()
@@ -208,11 +211,9 @@ final class PluginStore {
 /// Where a plugin stands for the person looking at it.
 enum PluginStatus {
     case connected
-    case installed
     case notConnected
     case setupRequired
     case disabled
-    case notInstalled
     case adminRequired
     case viewOnly
     case unavailable
@@ -220,11 +221,9 @@ enum PluginStatus {
     var title: String {
         switch self {
         case .connected: "Connected"
-        case .installed: "Installed"
         case .notConnected: "Not connected"
         case .setupRequired: "Setup required"
         case .disabled: "Disabled"
-        case .notInstalled: "Not installed"
         case .adminRequired: "Admin required"
         case .viewOnly: "View only"
         case .unavailable: "Unavailable"

@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// Every plugin the connected server offers: what is installed first, with
-/// its accounts, then what can be added.
+/// Every plugin the connected server offers: what is connected first, with
+/// its accounts, then the rest.
 struct PluginMarketplace: View {
     @Binding var path: [String]
     @Environment(PluginStore.self) private var store
@@ -71,8 +71,20 @@ private struct PluginRow: View {
                 PluginStatusLabel(status: store.status(of: plugin))
             } else {
                 PluginNextStep(plugin: plugin)
+                    .buttonStyle(.borderless)
+                    .labelStyle(PlusLabelStyle())
             }
         }
+    }
+}
+
+/// The + alone, a full-size target in a row no taller than the others.
+private struct PlusLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.icon
+            .frame(width: 44, height: 44)
+            .contentShape(.rect)
+            .padding(.vertical, -4)
     }
 }
 
@@ -134,7 +146,7 @@ struct PluginStatusLabel: View {
     var body: some View {
         HStack(spacing: 4) {
             switch status {
-            case .connected, .installed:
+            case .connected:
                 Image(systemName: "checkmark.circle.fill").foregroundStyle(JazTheme.ok)
             case .setupRequired:
                 Image(systemName: "exclamationmark.circle.fill").foregroundStyle(JazTheme.warning)
@@ -158,9 +170,6 @@ struct PluginNextStep: View {
     var body: some View {
         if let action = store.action(for: plugin) {
             PluginActionButton(plugin: plugin, action: action)
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .fixedSize()
         } else {
             PluginStatusLabel(status: store.status(of: plugin))
         }
@@ -179,12 +188,13 @@ struct PluginActionButton: View {
         Button {
             Task { await perform() }
         } label: {
-            Text(title)
+            Label(title, systemImage: "plus")
                 .opacity(store.busy == plugin.id ? 0 : 1)
                 .overlay {
                     if store.busy == plugin.id { ProgressView() }
                 }
         }
+        .accessibilityLabel("\(title) \(plugin.displayName)")
         .disabled(store.busy != nil)
         .sheet(item: $qr) { PluginQRSheet(session: $0) }
         .pluginFailure($error, plugin)
@@ -192,7 +202,7 @@ struct PluginActionButton: View {
 
     private var title: String {
         switch action {
-        case .install: "Install"
+        case .install: "Connect"
         case .enable: "Enable"
         case .connect: plugin.auth?.connected == true ? "Add account" : "Connect"
         }

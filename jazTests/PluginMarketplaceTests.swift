@@ -5,7 +5,7 @@ import XCTest
 @testable import jaz
 
 /// The plugin marketplace against a Local and a Cloud server: what it says is
-/// installed, and signing in to a plugin from the phone.
+/// connected, and signing in to a plugin from the phone.
 @MainActor
 final class PluginMarketplaceTests: XCTestCase {
     private var transport: URLSession!
@@ -123,12 +123,26 @@ final class PluginMarketplaceTests: XCTestCase {
 
         try await connect(role: "admin")
         await plugins.refresh()
-        XCTAssertEqual(plugins.action(for: try plugin("wolfram")), .install)
+        XCTAssertEqual(plugins.status(of: try plugin("wolfram")), .notConnected)
+        _ = try await plugins.perform(.install, on: try plugin("wolfram"))
+        XCTAssertEqual(plugins.status(of: try plugin("wolfram")), .connected)
         await plugins.refreshMarketplaces()
-        XCTAssertEqual(backend.requests, ["POST /v1/plugins/sources/refresh"])
+        XCTAssertEqual(backend.requests.map { $0.components(separatedBy: " {")[0] }, [
+            "POST /v1/plugins/install", "POST /v1/plugins/sources/refresh",
+        ])
     }
 
-    func testAnInstalledPluginCanBeSwitchedOffAndRemoved() async throws {
+    func testConnectingAPluginGoesOnToTheSignInItTurnsOutToNeed() async throws {
+        try await connect(role: "admin")
+        backend.wolframNeedsSignIn = true
+        await plugins.refresh()
+        XCTAssertNil(try plugin("wolfram").auth, "Cloud does not say so before it is added")
+        _ = try await plugins.perform(.install, on: try plugin("wolfram"))
+        XCTAssertEqual(browser.answers.last?.status, 200)
+        XCTAssertEqual(plugins.status(of: try plugin("wolfram")), .connected)
+    }
+
+    func testAConnectedPluginCanBeSwitchedOffAndDisconnected() async throws {
         try await connect(role: "admin")
         backend.installed = ["reports"]
         await plugins.refresh()
@@ -138,7 +152,7 @@ final class PluginMarketplaceTests: XCTestCase {
         _ = try await plugins.perform(.enable, on: try plugin("reports"))
         XCTAssertNil(plugins.action(for: try plugin("reports")))
         try await plugins.remove(try plugin("reports"))
-        XCTAssertEqual(plugins.status(of: try plugin("reports")), .notInstalled)
+        XCTAssertEqual(plugins.status(of: try plugin("reports")), .notConnected)
         XCTAssertEqual(backend.requests, [
             #"PUT /v1/plugins/reports/enabled {"enabled":false}"#,
             #"PUT /v1/plugins/reports/enabled {"enabled":true}"#,
@@ -211,21 +225,22 @@ final class PluginMarketplaceTests: XCTestCase {
         field.insertText("k-123")
         let saved = await shown.activate("Save")
         XCTAssertTrue(saved)
-        let ready = await settles(within: .seconds(5)) { (try? self.plugins.status(of: self.plugin("reports"))) == .installed }
+        let ready = await settles(within: .seconds(5)) { (try? self.plugins.status(of: self.plugin("reports"))) == .connected }
         XCTAssertTrue(ready)
         XCTAssertEqual(backend.requests, [#"PUT /v1/plugins/reports/config {"values":{"API_KEY":"k-123"}}"#])
         XCTAssertEqual(field.text, "", "The key does not stay on screen")
     }
 
-    func testTheListSaysWhatIsInstalledAndWhichAccountIsConnected() async throws {
+    func testTheListShowsWhatIsConnectedAndAPlusForTheRest() async throws {
         try await connect(role: "admin")
         backend.link("ann@example.invalid", to: "gmail")
         backend.installed = ["reports"]
+        backend.configured = ["reports"]
         await plugins.refresh()
         let words = try await show(path: [], until: "Popular")
-        let installed = try XCTUnwrap(words.range(of: "Installed"), words)
+        let connected = try XCTUnwrap(words.range(of: "Connected"), words)
         let popular = try XCTUnwrap(words.range(of: "Popular"), words)
-        let top = words[installed.upperBound..<popular.lowerBound]
+        let top = words[connected.upperBound..<popular.lowerBound]
         XCTAssertTrue(top.contains("Gmail"), words)
         XCTAssertTrue(top.contains("ann@example.invalid"), words)
         XCTAssertTrue(top.contains("Connected"), words)
@@ -235,6 +250,14 @@ final class PluginMarketplaceTests: XCTestCase {
         XCTAssertTrue(rest.contains("Google Calendar"), words)
         XCTAssertTrue(rest.contains("Wolfram"), words)
         XCTAssertFalse(rest.contains("Gmail"), words)
+        XCTAssertFalse(words.contains("Install"), words)
+        XCTAssertFalse(words.components(separatedBy: .newlines).contains("Connect"), words)
+
+        let shown = try XCTUnwrap(window)
+        let pressed = await shown.activate("Connect Wolfram")
+        XCTAssertTrue(pressed)
+        let added = await settles(within: .seconds(5)) { self.plugins.plugin("wolfram")?.isConnected == true }
+        XCTAssertTrue(added)
     }
 
     // MARK: - Helpers
@@ -364,6 +387,8 @@ private final class PluginBackend {
     var githubLogin: String?
     var gitHubIsDown = false
     var refusesSignIn = false
+    var wolframNeedsSignIn = false
+    private var signingIn = ""
     private(set) var requests: [String] = []
     private var accounts: [String: [String]] = [:]
 
@@ -386,7 +411,8 @@ private final class PluginBackend {
         switch (method, path) {
         case ("GET", "/v1/plugins"):
             return (200, try JSONSerialization.data(withJSONObject: ["plugins": catalog]))
-        case ("POST", "/v1/plugins/gmail/connect"):
+        case ("POST", "/v1/plugins/gmail/connect"), ("POST", "/v1/plugins/wolfram/connect"):
+            signingIn = path.components(separatedBy: "/")[3]
             let object = try JSONSerialization.jsonObject(with: body) as? [String: Any]
             let port = try XCTUnwrap(object?["callback_port"] as? Int)
             return (200, Data(#"{"type":"oauth","auth_url":"\#(signInPage(port: port))"}"#.utf8))
@@ -414,6 +440,10 @@ private final class PluginBackend {
             let object = try JSONSerialization.jsonObject(with: body) as? [String: Bool]
             disabled = object?["enabled"] == true ? [] : ["reports"]
             return (200, Data("{}".utf8))
+        case ("POST", "/v1/plugins/install"):
+            let object = try JSONSerialization.jsonObject(with: body) as? [String: String]
+            installed.insert(try XCTUnwrap(object?["plugin_id"]))
+            return (200, try JSONSerialization.data(withJSONObject: ["plugins": catalog]))
         case ("DELETE", "/v1/plugins/reports"):
             installed.remove("reports")
             return role == nil ? (204, Data()) : (200, Data("{}".utf8))
@@ -439,12 +469,21 @@ private final class PluginBackend {
         if refusesSignIn {
             return (400, Data("<html><body>This sign-in expired. Start again.</body></html>".utf8))
         }
-        link("ann@example.invalid", to: "gmail")
+        link("ann@example.invalid", to: signingIn)
         return (200, Data("<html><body>Gmail connected. You can close this window.</body></html>".utf8))
     }
 
     private var catalog: [[String: Any]] {
-        [
+        var wolfram: [String: Any] = [
+            "id": "wolfram", "name": "wolfram", "display_name": "Wolfram", "origin": "marketplace",
+            "description": "Computation and maths", "category": "research",
+            "installed": installed.contains("wolfram"), "enabled": installed.contains("wolfram"),
+            "source": ["id": "official", "repository": "example/library", "update_available": false],
+        ]
+        if wolframNeedsSignIn && installed.contains("wolfram") {
+            wolfram["auth"] = auth("wolfram", kind: "mcp_oauth", multiAccount: false)
+        }
+        return [
             builtin("gmail", "Gmail", kind: "oauth", multiAccount: true),
             builtin("google_calendar", "Google Calendar", kind: "oauth", multiAccount: true),
             builtin("slack", "Slack", kind: "oauth", multiAccount: false),
@@ -456,15 +495,18 @@ private final class PluginBackend {
                 "config_variables": [["name": "API_KEY", "description": "From the warehouse", "required": true, "secret": true]],
                 "config_set": ["API_KEY": configured.contains("reports")],
             ],
-            [
-                "id": "wolfram", "name": "wolfram", "display_name": "Wolfram", "origin": "marketplace",
-                "description": "Computation and maths", "category": "research", "installed": false, "enabled": false,
-                "source": ["id": "official", "repository": "example/library", "update_available": false],
-            ],
+            wolfram,
         ]
     }
 
     private func builtin(_ id: String, _ name: String, kind: String, multiAccount: Bool) -> [String: Any] {
+        [
+            "id": id, "name": id, "display_name": name, "origin": "builtin", "description": "\(name) for Jaz",
+            "installed": true, "enabled": true, "auth": auth(id, kind: kind, multiAccount: multiAccount),
+        ]
+    }
+
+    private func auth(_ id: String, kind: String, multiAccount: Bool) -> [String: Any] {
         let linked = accounts[id] ?? []
         var auth: [String: Any] = ["kind": kind, "connected": !linked.isEmpty]
         auth["status"] = role != nil && !linked.isEmpty ? "connected" : "available"
@@ -476,10 +518,7 @@ private final class PluginBackend {
                     : ["id": "\(id)-\(index)", "provider": id, "alias": account, "status": "connected"] as [String: Any]
             }
         }
-        return [
-            "id": id, "name": id, "display_name": name, "origin": "builtin", "description": "\(name) for Jaz",
-            "installed": true, "enabled": true, "auth": auth,
-        ]
+        return auth
     }
 }
 

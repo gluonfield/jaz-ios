@@ -6,7 +6,7 @@ struct PluginDetailView: View {
     let plugin: Plugin
     @Environment(PluginStore.self) private var store
     @Environment(ConnectionStore.self) private var connection
-    @State private var confirmsRemoval = false
+    @State private var confirmsDisconnect = false
     @State private var error: String?
 
     private var isInstalled: Bool { plugin.installed != false }
@@ -31,13 +31,13 @@ struct PluginDetailView: View {
             details
             if store.canManage, plugin.isRemovable {
                 Section {
-                    Button("Remove plugin", role: .destructive) { confirmsRemoval = true }
-                        .confirmationDialog("Remove \(plugin.displayName)?", isPresented: $confirmsRemoval, titleVisibility: .visible) {
-                            Button("Remove", role: .destructive) {
+                    Button(connection.isCloud ? "Disconnect for everyone" : "Disconnect", role: .destructive) { confirmsDisconnect = true }
+                        .confirmationDialog("Disconnect \(plugin.displayName)?", isPresented: $confirmsDisconnect, titleVisibility: .visible) {
+                            Button("Disconnect", role: .destructive) {
                                 Task { await change { try await store.remove(plugin) } }
                             }
                         } message: {
-                            if connection.isCloud { Text("It’s removed for everyone in this workspace.") }
+                            if connection.isCloud { Text("It’s disconnected for everyone in this workspace.") }
                         }
                 }
             }
@@ -73,6 +73,7 @@ struct PluginDetailView: View {
     private var nextStep: some View {
         if let action = store.action(for: plugin) {
             PluginActionButton(plugin: plugin, action: action)
+                .labelStyle(.titleOnly)
         }
     }
 

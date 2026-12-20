@@ -40,6 +40,10 @@ struct PluginSuggestions: View {
                         }
                         .buttonStyle(.plain)
                         PluginNextStep(plugin: plugin)
+                            .buttonStyle(.bordered)
+                            .labelStyle(.titleOnly)
+                            .controlSize(.small)
+                            .fixedSize()
                     }
                     .padding(.horizontal, 12)
                     .padding(.top, 4)
