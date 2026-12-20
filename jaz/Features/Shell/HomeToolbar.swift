@@ -68,6 +68,8 @@ private struct HomeMenu: View {
     @Environment(PluginStore.self) private var plugins
     @Environment(NavigationStore.self) private var navigation
 
+    @State private var showPlugins = false
+    @State private var pluginPath: [String] = []
     @State private var showArchivedThreads = false
     @State private var showServers = false
     @State private var showSystemSettings = false
@@ -88,6 +90,12 @@ private struct HomeMenu: View {
                     } label: {
                         Label("Artifacts", systemImage: "square.grid.2x2")
                     }
+                }
+                Button {
+                    pluginPath = []
+                    showPlugins = true
+                } label: {
+                    Label("Plugins", systemImage: "puzzlepiece")
                 }
                 ForEach(apps.sidebarApps) { entry in
                     Button {
@@ -147,6 +155,9 @@ private struct HomeMenu: View {
             Image(systemName: "line.3.horizontal")
         }
         .accessibilityLabel("Open menu")
+        .sheet(isPresented: $showPlugins) {
+            PluginMarketplace(path: $pluginPath)
+        }
         .sheet(isPresented: $showArchivedThreads) {
             ArchivedThreadsSheet()
         }
