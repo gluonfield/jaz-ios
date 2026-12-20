@@ -689,6 +689,7 @@ final class CloudWorkspaceTests: XCTestCase {
             case "/v1/plugins":
                 return (200, "application/json", #"{"plugins":[]}"#)
             case "/v1/github/status":
+                if disconnectDuringRead { return (503, "application/json", "{}") }
                 return (200, "application/json", #"{"configured":true,"user_linked":\#(login != nil),"github_login":"\#(login ?? "")"}"#)
             case "/v1/connectors":
                 return (200, "application/json", #"{"connectors":[{"id":"account","server_id":"github"}]}"#)
@@ -725,6 +726,13 @@ final class CloudWorkspaceTests: XCTestCase {
         await workspace.refreshExecutionContext()
         XCTAssertTrue(workspace.githubReposResult.connectRequired)
         XCTAssertEqual(reads, 5)
+
+        // Status recovers only after the next account has already connected.
+        disconnectDuringRead = false
+        login = "third"
+        await plugins.refresh()
+        await workspace.refreshExecutionContext()
+        XCTAssertEqual(workspace.githubRepos.map(\.fullName), ["third/app"])
     }
 
     func testChangingAccountsOnTheSameServerDropsCachedAndInFlightMachineGrants() async throws {

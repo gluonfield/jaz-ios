@@ -3,7 +3,7 @@ import Foundation
 /// A GitHub repository configured on a Project (`repos`).
 nonisolated struct ProjectGitRepo: Codable, Hashable, Identifiable, Sendable {
     var repo: String
-    var repoID: Int64? = nil
+    var repoID: Int? = nil
     var baseBranch: String?
     var mountDir: String?
 
@@ -481,7 +481,7 @@ nonisolated enum CloudExecutionTarget: Hashable, Sendable {
 nonisolated struct CloudGitHubRepo: Codable, Identifiable, Hashable, Sendable {
     var installationID: Int64?
     var scope: String?
-    var repoID: Int64?
+    var repoID: Int?
     var fullName: String
     var defaultBranch: String
     var isPrivate: Bool
@@ -508,7 +508,7 @@ nonisolated struct CloudGitHubRepo: Codable, Identifiable, Hashable, Sendable {
     init(
         installationID: Int64? = nil,
         scope: String? = nil,
-        repoID: Int64? = nil,
+        repoID: Int? = nil,
         fullName: String,
         defaultBranch: String = "main",
         isPrivate: Bool = false,
@@ -529,7 +529,7 @@ nonisolated struct CloudGitHubRepo: Codable, Identifiable, Hashable, Sendable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         installationID = try container.decodeIfPresent(Int64.self, forKey: .installationID)
         scope = try container.decodeIfPresent(String.self, forKey: .scope)
-        repoID = try container.decodeIfPresent(Int64.self, forKey: .repoID)
+        repoID = try container.decodeIfPresent(Int.self, forKey: .repoID)
         fullName = try container.decode(String.self, forKey: .fullName)
         defaultBranch = try container.decodeIfPresent(String.self, forKey: .defaultBranch) ?? "main"
         isPrivate = try container.decodeIfPresent(Bool.self, forKey: .isPrivate) ?? false

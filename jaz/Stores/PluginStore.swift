@@ -10,9 +10,19 @@ final class PluginStore {
     private(set) var loadError: String?
     private(set) var loading = false
     private var revision = 0
-    @ObservationIgnored var onGitHubAccountChange: (() -> Void)?
-    @ObservationIgnored private var lastGitHubAuth: Plugin.Auth?
     let icons = MenuIcons()
+
+    private enum GitHubLink: Equatable {
+        case disconnected
+        case connected([Plugin.Account])
+    }
+
+    @ObservationIgnored var onGitHubAccountChange: (() -> Void)?
+    @ObservationIgnored private var gitHubLink: GitHubLink? {
+        didSet {
+            if let oldValue, oldValue != gitHubLink { onGitHubAccountChange?() }
+        }
+    }
 
     var pages: [Plugin] { catalog.filter(\.isActivePage) }
 
@@ -34,10 +44,7 @@ final class PluginStore {
             catalog = plugins
             // A failed GitHub status request can omit GitHub from an otherwise valid catalog.
             if let auth = plugin("github")?.auth, connection.isCloud {
-                if let lastGitHubAuth, lastGitHubAuth != auth {
-                    onGitHubAccountChange?()
-                }
-                lastGitHubAuth = auth
+                gitHubLink = auth.connected ? .connected(auth.accounts ?? []) : .disconnected
             }
             loadError = nil
             icons.draw(pages.map { ($0.id, $0.iconDataURL) })
@@ -117,7 +124,13 @@ final class PluginStore {
     }
 
     func disconnect(_ account: Plugin.Account, from plugin: Plugin) async throws {
-        try await change(plugin) { try await $0.disconnectPluginAccount(account.id) }
+        try await change(plugin) { repository in
+            try await repository.disconnectPluginAccount(account.id)
+            // The disconnect is authoritative even if the next catalog read fails.
+            if plugin.id == "github", connection.isCloud, connection.repository === repository {
+                gitHubLink = .disconnected
+            }
+        }
     }
 
     func setEnabled(_ enabled: Bool, _ plugin: Plugin) async throws {
@@ -211,7 +224,7 @@ final class PluginStore {
     func reset() {
         revision += 1
         catalog = []
-        lastGitHubAuth = nil
+        gitHubLink = nil
         loading = false
         loadError = nil
         icons.reset()
