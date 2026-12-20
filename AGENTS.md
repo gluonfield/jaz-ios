@@ -57,7 +57,13 @@ typically live at `../jaz` and `../jaz-cloud`).
   `mcp-app-host.html`; regenerate it with `bun jaz/Features/Apps/Web/build.mjs`
   (see `docs/ios-mcp-sidebar-apps-2026-10-10.md`).
   `Apps` also shows a plugin's own page (`PluginPageView`); a plugin's views in
-  a thread open through `Chat/PluginViewPanel`. `Apps/Library` is the Artifacts
+  a thread open through `Chat/PluginViewPanel`. `PluginMarketplace` lists every
+  plugin, installed ones first, and `PluginDetailView` holds one plugin's
+  accounts, settings and removal. `PluginStore` signs in through the browser
+  sheet: the provider returns to `Network/LoopbackServer` on the phone, whose
+  port goes to the server as `callback_port`, and the app forwards the answer
+  with its own credentials (Google accepts only loopback redirects, and the
+  phone's browser has no Cloud session). `Apps/Library` is the Artifacts
   library for published apps on a local server or Jaz Cloud (`AppLibraryView`,
   opened from the home menu, with pages and documents under its Artifacts tab
   and boards under Boards) and their

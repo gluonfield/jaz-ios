@@ -7,6 +7,10 @@ struct Plugin: Decodable, Hashable, Identifiable, Sendable {
     var iconDataURL: String?
     var description: String?
     var author: String?
+    var category: String?
+    var keywords: [String]?
+    var skills: [Skill]?
+    var views: [String]?
     var origin: String?
     var auth: Auth?
     var source: Source?
@@ -21,6 +25,32 @@ struct Plugin: Decodable, Hashable, Identifiable, Sendable {
         var status: String
         var connected: Bool
         var reason: String?
+        var multiAccount: Bool?
+        var accounts: [Account]?
+
+        enum CodingKeys: String, CodingKey {
+            case kind, status, connected, reason, accounts
+            case multiAccount = "multi_account"
+        }
+    }
+
+    /// A linked account. A Local server names it by its provider's account,
+    /// Cloud by its alias.
+    struct Account: Decodable, Hashable, Identifiable, Sendable {
+        var id: String
+        var accountID: String?
+        var accountName: String?
+        var alias: String?
+
+        enum CodingKeys: String, CodingKey {
+            case id, alias
+            case accountID = "account_id"
+            case accountName = "account_name"
+        }
+    }
+
+    struct Skill: Decodable, Hashable, Sendable {
+        var name: String
     }
 
     struct Source: Decodable, Hashable, Sendable {
@@ -30,7 +60,9 @@ struct Plugin: Decodable, Hashable, Identifiable, Sendable {
 
     struct ConfigVariable: Decodable, Hashable, Sendable {
         var name: String
+        var description: String?
         var required: Bool?
+        var secret: Bool?
     }
 
     var needsConfig: Bool {
@@ -51,7 +83,7 @@ struct Plugin: Decodable, Hashable, Identifiable, Sendable {
         case catalogID = "id"
         case configVariables = "config_variables"
         case configSet = "config_set"
-        case name, description, author, origin, auth, source, page, installed, enabled
+        case name, description, author, category, keywords, skills, views, origin, auth, source, page, installed, enabled
         case displayName = "display_name"
         case iconDataURL = "icon_data_url"
     }

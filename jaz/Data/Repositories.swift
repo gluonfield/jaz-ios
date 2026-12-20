@@ -39,7 +39,6 @@ protocol SessionRepository: AnyObject {
     func mcpAppHTML(serverID: String, tool: String) async throws -> String
     func callMCPAppTool(serverID: String, request: Data) async throws -> Data
     func plugins() async throws -> [Plugin]
-    func pluginConnectPath(_ id: String) -> String
     func pluginPage(name: String) async throws -> PluginPage
     func answerInteractive(sessionID: String, request: InteractiveResponseRequest) async throws
     func terminalWebSocket(sessionID: String, cols: Int, rows: Int) async throws -> URLSessionWebSocketTask

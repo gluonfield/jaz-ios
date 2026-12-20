@@ -61,7 +61,7 @@ final class PluginPageTests: XCTestCase {
         StubBackendURLProtocol.handler = nil
     }
 
-    func testChatSuggestionsFollowLiveInstallationAndStartConnection() async throws {
+    func testChatSuggestionsFollowLiveInstallation() async throws {
         var installed = false
         StubBackendURLProtocol.handler = { request in
             switch (request.httpMethod, request.url?.path) {
@@ -77,8 +77,6 @@ final class PluginPageTests: XCTestCase {
             case ("POST", "/v1/plugins/install"):
                 installed = true
                 return (200, Data(#"{"plugins":[{"name":"wolfram","display_name":"Wolfram","installed":true}]}"#.utf8))
-            case ("POST", "/v1/plugins/slack/connect"):
-                return (200, Data(#"{"auth_url":"https://oauth.invalid/start"}"#.utf8))
             default:
                 throw URLError(.badURL)
             }
@@ -108,9 +106,6 @@ final class PluginPageTests: XCTestCase {
         XCTAssertNil(plugins.action(for: try XCTUnwrap(plugins.catalog.first)))
         let slack = try XCTUnwrap(plugins.catalog.last)
         XCTAssertEqual(plugins.action(for: slack), .connect)
-        let signIn = try await plugins.perform(.connect, on: slack)
-        guard case .oauth(let url) = signIn else { return XCTFail("Expected OAuth") }
-        XCTAssertEqual(url.absoluteString, "https://oauth.invalid/start")
 
         installed = false
         await plugins.refresh()
@@ -135,7 +130,7 @@ final class PluginPageTests: XCTestCase {
                 throw URLError(.badURL)
             }
         }
-        guard case .qr(let qr) = try await repository.connectPlugin("telegram") else { return XCTFail("Expected QR sign-in") }
+        guard case .qr(let qr) = try await repository.connectPlugin("telegram", callbackPort: 49152) else { return XCTFail("Expected QR sign-in") }
         let initial = try await qr.poll()
         XCTAssertEqual(initial.status, "password_required")
         let result = try await qr.submit("fixture")

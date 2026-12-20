@@ -3,11 +3,44 @@ import Foundation
 private struct GitHubPluginStatus: Decodable {
     let configured: Bool
     let userLinked: Bool
+    let githubLogin: String?
 
     enum CodingKeys: String, CodingKey {
         case configured
         case userLinked = "user_linked"
+        case githubLogin = "github_login"
     }
+
+    /// GitHub as desktop lists it: Cloud's catalog leaves it out, and its
+    /// accounts carry no login.
+    func plugin(linkedAs accountIDs: [String]) -> Plugin {
+        let login = githubLogin?.nilIfEmpty.map { "@" + $0 } ?? "GitHub"
+        return Plugin(
+            name: "github", displayName: "GitHub",
+            description: "Browse repositories, push branches, and open pull requests in Cloud threads",
+            category: "developer_tools", keywords: ["git", "repository", "pull request", "code"], origin: "builtin",
+            auth: .init(
+                kind: "oauth", status: configured ? "available" : "unavailable", connected: userLinked,
+                reason: configured ? nil : "GitHub is not configured for this Jaz Cloud deployment yet.",
+                accounts: accountIDs.map { .init(id: $0, alias: login) }
+            ),
+            installed: true, enabled: true
+        )
+    }
+}
+
+private struct CloudConnectorAccounts: Decodable {
+    struct Account: Decodable {
+        let id: String
+        let serverID: String
+
+        enum CodingKeys: String, CodingKey {
+            case id
+            case serverID = "server_id"
+        }
+    }
+
+    let connectors: [Account]?
 }
 
 extension CloudSessionRepository {
@@ -18,12 +51,8 @@ extension CloudSessionRepository {
             let response: PluginCatalog = try await client.get("/v1/plugins")
             var plugins = response.plugins
             if capabilities?.github == true, !plugins.contains(where: { $0.id == "github" }),
-               let status: GitHubPluginStatus = try? await client.get("/v1/github/status") {
-                plugins.append(Plugin(
-                    name: "github", displayName: "GitHub", origin: "builtin",
-                    auth: .init(kind: "oauth", status: status.configured ? "available" : "unavailable", connected: status.userLinked),
-                    installed: true, enabled: true
-                ))
+               let github = try? await gitHubPlugin() {
+                plugins.append(github)
             }
             return plugins
         } catch let error as APIError where Self.isMissingRoute(error) {
@@ -31,8 +60,11 @@ extension CloudSessionRepository {
         }
     }
 
-    func pluginConnectPath(_ id: String) -> String {
-        id == "github" ? "/v1/github/oauth/start" : Self.pathComponentPath(["v1", "plugins", id, "connect"])
+    private func gitHubPlugin() async throws -> Plugin {
+        let status: GitHubPluginStatus = try await client.get("/v1/github/status")
+        guard status.userLinked else { return status.plugin(linkedAs: []) }
+        let linked: CloudConnectorAccounts = try await client.get("/v1/connectors")
+        return status.plugin(linkedAs: (linked.connectors ?? []).filter { $0.serverID == "github" }.map(\.id))
     }
 
     func pluginPage(name: String) async throws -> PluginPage {

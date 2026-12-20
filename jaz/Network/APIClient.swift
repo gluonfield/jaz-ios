@@ -308,6 +308,7 @@ final class APIClient {
 
     struct RawHTTPResponse: Sendable {
         let statusCode: Int
+        let contentType: String?
         let data: Data
         let errorMessage: String
     }
@@ -334,6 +335,7 @@ final class APIClient {
             }
             return RawHTTPResponse(
                 statusCode: http.statusCode,
+                contentType: http.value(forHTTPHeaderField: "Content-Type"),
                 data: responseData,
                 errorMessage: errorMessage(from: responseData, response: http)
             )

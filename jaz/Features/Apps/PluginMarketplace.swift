@@ -1,5 +1,7 @@
 import SwiftUI
 
+/// Every plugin the connected server offers: what is installed first, with
+/// its accounts, then what can be added.
 struct PluginMarketplace: View {
     @Binding var path: [String]
     @Environment(PluginStore.self) private var store
@@ -7,20 +9,38 @@ struct PluginMarketplace: View {
     @State private var query = ""
 
     var body: some View {
+        let sections = PluginSection.sections(of: store.catalog, matching: query)
         NavigationStack(path: $path) {
             List {
                 if let error = store.loadError {
                     Text(error)
                     Button("Retry") { Task { await store.refresh() } }
                 }
-                ForEach(store.catalog.filter(matches)) { plugin in
-                    NavigationLink(value: plugin.id) {
-                        PluginLabel(plugin: plugin)
+                ForEach(sections) { section in
+                    Section(section.title) {
+                        ForEach(section.plugins) { plugin in
+                            NavigationLink(value: plugin.id) {
+                                PluginRow(plugin: plugin)
+                            }
+                            // Every divider starts at the names, whatever the icon.
+                            .alignmentGuide(.listRowSeparatorLeading) { _ in PluginLabel.textInset }
+                        }
+                    }
+                }
+            }
+            .overlay {
+                if sections.isEmpty, store.loadError == nil {
+                    if store.loading {
+                        ProgressView()
+                    } else if query.isEmpty {
+                        ContentUnavailableView("No plugins available", systemImage: "puzzlepiece")
+                    } else {
+                        ContentUnavailableView.search(text: query)
                     }
                 }
             }
             .searchable(text: $query, prompt: "Search plugins")
-            .refreshable { await store.refresh() }
+            .refreshable { await store.refreshMarketplaces() }
             .navigationTitle("Marketplace")
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -28,40 +48,56 @@ struct PluginMarketplace: View {
                 }
             }
             .navigationDestination(for: String.self) { id in
-                if let plugin = store.catalog.first(where: { $0.id == id }) {
-                    List {
-                        HStack {
-                            PluginLabel(plugin: plugin)
-                            Spacer()
-                            PluginActionButton(plugin: plugin)
-                        }
-                        if let description = plugin.description { Text(description) }
-                        if let author = plugin.author { LabeledContent("Author", value: author) }
-                        if let source = plugin.source { LabeledContent("Source", value: source.repository) }
-                        if let reason = plugin.auth?.reason { Text(reason) }
-                    }
-                    .navigationTitle("Plugin details")
-                    .navigationBarTitleDisplayMode(.inline)
+                if let plugin = store.plugin(id) {
+                    PluginDetailView(plugin: plugin)
                 } else {
                     ContentUnavailableView("Plugin unavailable", systemImage: "puzzlepiece")
                 }
             }
         }
     }
+}
 
-    private func matches(_ plugin: Plugin) -> Bool {
-        query.isEmpty || plugin.displayName.localizedCaseInsensitiveContains(query) ||
-            plugin.description?.localizedCaseInsensitiveContains(query) == true
+private struct PluginRow: View {
+    let plugin: Plugin
+    @Environment(PluginStore.self) private var store
+
+    var body: some View {
+        HStack(spacing: 8) {
+            PluginLabel(plugin: plugin)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            // Another account is added from the plugin's own page.
+            if plugin.auth?.connected == true {
+                PluginStatusLabel(status: store.status(of: plugin))
+            } else {
+                PluginNextStep(plugin: plugin)
+            }
+        }
     }
 }
 
+/// A plugin's icon and name over its accounts, or what it is for.
 struct PluginLabel: View {
+    static let textInset: CGFloat = iconSide + spacing
+    private static let iconSide: CGFloat = 28
+    private static let spacing: CGFloat = 12
+
     let plugin: Plugin
 
     var body: some View {
-        HStack(spacing: 10) {
-            PluginIcon(plugin: plugin, side: 24)
-            Text(plugin.displayName).font(.body.weight(.medium)).lineLimit(2)
+        HStack(spacing: Self.spacing) {
+            PluginIcon(plugin: plugin, side: Self.iconSide)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(plugin.displayName)
+                    .font(.body.weight(.medium))
+                    .lineLimit(2)
+                if let summary = plugin.summary {
+                    Text(summary)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
         }
     }
 }
@@ -92,49 +128,94 @@ struct PluginIcon: View {
     }
 }
 
-struct PluginActionButton: View {
+struct PluginStatusLabel: View {
+    let status: PluginStatus
+
+    var body: some View {
+        HStack(spacing: 4) {
+            switch status {
+            case .connected, .installed:
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(JazTheme.ok)
+            case .setupRequired:
+                Image(systemName: "exclamationmark.circle.fill").foregroundStyle(JazTheme.warning)
+            default:
+                EmptyView()
+            }
+            Text(status.title).foregroundStyle(.secondary)
+        }
+        .font(.footnote)
+        .fixedSize()
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// The button for what a person can do next with a plugin, or where it stands
+/// when there is nothing to do.
+struct PluginNextStep: View {
     let plugin: Plugin
     @Environment(PluginStore.self) private var store
-    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        if let action = store.action(for: plugin) {
+            PluginActionButton(plugin: plugin, action: action)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .fixedSize()
+        } else {
+            PluginStatusLabel(status: store.status(of: plugin))
+        }
+    }
+}
+
+/// Takes a plugin's next step, showing its QR code or what went wrong.
+struct PluginActionButton: View {
+    let plugin: Plugin
+    let action: PluginStore.Action
+    @Environment(PluginStore.self) private var store
     @State private var error: String?
     @State private var qr: PluginQRSession?
 
     var body: some View {
-        Group {
-            if let action = store.action(for: plugin) {
-                Button(action.rawValue) {
-                    Task { await perform(action) }
+        Button {
+            Task { await perform() }
+        } label: {
+            Text(title)
+                .opacity(store.busy == plugin.id ? 0 : 1)
+                .overlay {
+                    if store.busy == plugin.id { ProgressView() }
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(store.busy != nil)
-            } else {
-                Text(status).font(.footnote).foregroundStyle(.secondary)
-            }
         }
+        .disabled(store.busy != nil)
         .sheet(item: $qr) { PluginQRSheet(session: $0) }
-        .alert("Couldn’t update \(plugin.displayName)", isPresented: .init(
-            get: { error != nil }, set: { if !$0 { error = nil } }
-        )) { Button("OK") {} } message: { Text(error ?? "") }
+        .pluginFailure($error, plugin)
     }
 
-    private var status: String {
-        if plugin.installed == false && plugin.origin == "marketplace" { return "Admin required" }
-        if plugin.enabled == false { return "Disabled" }
-        if plugin.auth?.connected == true { return "Connected" }
-        if plugin.needsConfig || plugin.auth?.kind == "api_key" { return "Setup required" }
-        return plugin.auth == nil ? "Installed" : "Unavailable"
+    private var title: String {
+        switch action {
+        case .install: "Install"
+        case .enable: "Enable"
+        case .connect: plugin.auth?.connected == true ? "Add account" : "Connect"
+        }
     }
 
-    private func perform(_ action: PluginStore.Action) async {
+    private func perform() async {
         do {
-            guard let start = try await store.perform(action, on: plugin) else { return }
-            switch start {
-            case .oauth(let url): openURL(url)
-            case .qr(let session): qr = session
-            }
+            qr = try await store.perform(action, on: plugin)
         } catch {
             self.error = error.localizedDescription
+        }
+    }
+}
+
+extension View {
+    /// Says why a change to a plugin failed.
+    func pluginFailure(_ message: Binding<String?>, _ plugin: Plugin) -> some View {
+        alert("Couldn’t update \(plugin.displayName)", isPresented: .init(
+            get: { message.wrappedValue != nil }, set: { if !$0 { message.wrappedValue = nil } }
+        )) {
+            Button("OK") {}
+        } message: {
+            Text(message.wrappedValue ?? "")
         }
     }
 }

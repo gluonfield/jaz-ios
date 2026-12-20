@@ -79,7 +79,7 @@ final class TeleportDirectLoginTests: XCTestCase {
 
     @MainActor
     func testLoopbackAcceptsOnlyAuthenticatedResponseAndIsOneUse() async throws {
-        let listener = try TeleportLoopback()
+        let listener = TeleportLoopback()
         defer { listener.stop() }
         let callback = try await listener.start()
         XCTAssertEqual(callback.host, "127.0.0.1")

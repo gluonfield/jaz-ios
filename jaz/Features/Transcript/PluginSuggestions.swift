@@ -28,7 +28,7 @@ struct PluginSuggestions: View {
             ForEach(ids, id: \.self) { id in
                 if store.loadError != nil {
                     Button("Retry loading \(id)") { Task { await store.refresh() } }.padding(12)
-                } else if let plugin = store.catalog.first(where: { $0.id == id }) {
+                } else if let plugin = store.plugin(id) {
                     HStack {
                         Button {
                             path = [id]
@@ -39,7 +39,7 @@ struct PluginSuggestions: View {
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        PluginActionButton(plugin: plugin)
+                        PluginNextStep(plugin: plugin)
                     }
                     .padding(.horizontal, 12)
                     .padding(.top, 4)

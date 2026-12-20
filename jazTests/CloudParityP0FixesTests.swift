@@ -274,7 +274,7 @@ final class CloudParityP0FixesTests: XCTestCase {
                   ]
                 }
                 """#)
-            case ("POST", "/v1/github/oauth/start"):
+            case ("POST", "/v1/plugins/github/connect"):
                 return jsonResponse(for: request, body: #"{"auth_url":"https://oauth.invalid/github"}"#)
             case ("POST", "/v1/plugins/install"):
                 let body = try JSONDecoder().decode([String: String].self, from: request.readBodyData())
@@ -310,7 +310,7 @@ final class CloudParityP0FixesTests: XCTestCase {
         XCTAssertEqual(plugins.filter(\.isActivePage).map(\.name), ["tenders"])
         try await repo.installPlugin(plugins[2])
         let workspace: any SessionRepository = repo
-        guard case .oauth(let url) = try await workspace.connectPlugin("github") else { return XCTFail("Expected GitHub OAuth") }
+        guard case .oauth(let url) = try await workspace.connectPlugin("github", callbackPort: 49152) else { return XCTFail("Expected GitHub OAuth") }
         XCTAssertEqual(url.absoluteString, "https://oauth.invalid/github")
 
         let page = try await repo.pluginPage(name: "tenders")

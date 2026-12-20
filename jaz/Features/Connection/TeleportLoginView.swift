@@ -79,7 +79,7 @@ struct TeleportLoginView: View {
         let session = TeleportDirectLogin.makeSession()
         defer { session.invalidateAndCancel(); running = false; password = "" }
         do {
-            let loopback = try TeleportLoopback()
+            let loopback = TeleportLoopback()
             defer { loopback.stop() }
             let callback = try await loopback.start()
             let url = try await login.begin(user: username, password: password, callback: callback, session: session)

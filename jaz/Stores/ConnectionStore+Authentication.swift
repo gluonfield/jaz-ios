@@ -600,7 +600,7 @@ extension ConnectionStore {
         return .success(.local, profile: nil, capabilities: capabilities, token: token)
     }
 
-    private static func isUserCancellation(_ error: Error) -> Bool {
+    static func isUserCancellation(_ error: Error) -> Bool {
         if error is CancellationError {
             return true
         }
