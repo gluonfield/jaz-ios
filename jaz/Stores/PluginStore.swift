@@ -100,7 +100,7 @@ final class PluginStore {
         }
         if plugin.enabled == false { return .disabled }
         if plugin.isConnected { return .connected }
-        if ["local_sign_in_required", "unavailable"].contains(plugin.auth?.status) { return .unavailable }
+        if plugin.auth?.isUnavailable == true { return .unavailable }
         return plugin.needsConfig || plugin.auth?.kind == "api_key" ? .setupRequired : .notConnected
     }
 

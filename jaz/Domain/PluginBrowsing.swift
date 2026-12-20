@@ -9,8 +9,7 @@ extension Plugin {
 
     /// Whether signing in would link an account.
     var canConnect: Bool {
-        guard let auth, auth.status != "local_sign_in_required", auth.status != "unavailable",
-              !auth.connected || auth.multiAccount == true else { return false }
+        guard let auth, !auth.isUnavailable, !auth.connected || auth.multiAccount == true else { return false }
         return ["oauth", "session", "mcp_oauth", "mcp_connection"].contains(auth.kind)
     }
 
@@ -40,6 +39,11 @@ extension Plugin {
             + (keywords ?? []) + (skills ?? []).map(\.name)).joined(separator: " ")
         return terms.allSatisfy { text.localizedStandardContains($0) }
     }
+}
+
+extension Plugin.Auth {
+    /// Whether the server can't take a sign-in from this phone.
+    var isUnavailable: Bool { status == "local_sign_in_required" || status == "unavailable" }
 }
 
 extension Plugin.Account {
