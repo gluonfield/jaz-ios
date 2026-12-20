@@ -19,14 +19,6 @@ private final class ToolRenderingCacheKey: NSObject {
     }
 }
 
-private final class ToolRenderingStringCacheEntry {
-    let value: String
-
-    init(_ value: String) {
-        self.value = value
-    }
-}
-
 private final class ToolRenderingArtifactCacheEntry {
     let value: ArtifactEvent
 
@@ -101,13 +93,6 @@ enum ToolRendering {
         "writestdin": ToolIdentity(category: .command, label: "Terminal input")
     ]
 
-    private static let displayJSONCache: NSCache<ToolRenderingCacheKey, ToolRenderingStringCacheEntry> = {
-        let cache = NSCache<ToolRenderingCacheKey, ToolRenderingStringCacheEntry>()
-        cache.countLimit = 1_000
-        cache.totalCostLimit = 8 * 1024 * 1024
-        return cache
-    }()
-
     private static let artifactCache: NSCache<ToolRenderingCacheKey, ToolRenderingArtifactCacheEntry> = {
         let cache = NSCache<ToolRenderingCacheKey, ToolRenderingArtifactCacheEntry>()
         cache.countLimit = 300
@@ -178,46 +163,6 @@ enum ToolRendering {
         else { return nil }
         let message = (result["error"] as? String)?.trimmed ?? ""
         return message.isEmpty ? "Artifact failed." : message
-    }
-
-    static func displayJSON(_ raw: String) -> String {
-        let key = ToolRenderingCacheKey(raw: raw)
-        if let cached = displayJSONCache.object(forKey: key) {
-            return cached.value
-        }
-        guard let data = raw.data(using: .utf8),
-              let json = try? JSONSerialization.jsonObject(with: data),
-              let pretty = try? JSONSerialization.data(withJSONObject: json, options: [.prettyPrinted, .sortedKeys]),
-              let string = String(data: pretty, encoding: .utf8)
-        else { return raw }
-        displayJSONCache.setObject(
-            ToolRenderingStringCacheEntry(string),
-            forKey: key,
-            cost: max(1, raw.utf16.count + string.utf16.count)
-        )
-        return string
-    }
-
-    static func visibleToolSearchableText(
-        name: String?,
-        arguments: String?,
-        result: String?,
-        pending: Bool = false,
-        defaultTitle: String = "tool"
-    ) -> String {
-        if isArtifactToolName(name),
-           let artifact = artifact(fromArguments: arguments) {
-            return artifactSearchableText(artifact, executionError: artifactError(fromResult: result))
-        }
-
-        let call = nativeToolCall(
-            id: defaultTitle,
-            name: name?.trimmed.isEmpty == false ? name ?? defaultTitle : defaultTitle,
-            arguments: arguments,
-            result: result,
-            pending: pending
-        )
-        return searchableText(calls: [call])
     }
 
     static func nativeToolCall(
