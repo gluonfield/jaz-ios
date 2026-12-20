@@ -260,6 +260,34 @@ final class PluginMarketplaceTests: XCTestCase {
         XCTAssertTrue(added)
     }
 
+    func testAnInstalledPluginWithoutItsAccountIsNotUnderConnected() async throws {
+        for role in [nil, "member"] {
+            try await connect(role: role)
+            backend.wolframNeedsSignIn = true
+            backend.installed = ["wolfram"]
+            await plugins.refresh()
+            let words = try await show(path: [], until: "Wolfram")
+            XCTAssertEqual(sectionTitles(of: "wolfram"), ["Research"], "\(role ?? "local")")
+            XCTAssertFalse(words.contains("Connected"), words)
+
+            let shown = try XCTUnwrap(window)
+            let pressed = await shown.activate("Connect Wolfram")
+            XCTAssertTrue(pressed)
+            let linked = await settles(within: .seconds(5)) { self.sectionTitles(of: "wolfram") == ["Connected"] }
+            XCTAssertTrue(linked)
+        }
+    }
+
+    func testAKeyTheServerCannotHoldIsUnavailable() async throws {
+        try await connect(role: "member")
+        backend.installed = ["reports"]
+        backend.reportsKeyIsUnsupported = true
+        await plugins.refresh()
+        XCTAssertEqual(plugins.status(of: try plugin("reports")), .unavailable)
+        XCTAssertNil(plugins.action(for: try plugin("reports")))
+        XCTAssertEqual(sectionTitles(of: "reports"), ["Analytics"])
+    }
+
     // MARK: - Helpers
 
     /// Connects to a Local server, or with a role to a Cloud one.
@@ -281,6 +309,10 @@ final class PluginMarketplaceTests: XCTestCase {
 
     private func plugin(_ id: String) throws -> Plugin {
         try XCTUnwrap(plugins.plugin(id), id)
+    }
+
+    private func sectionTitles(of id: String) -> [String] {
+        PluginSection.sections(of: plugins.catalog, matching: "").filter { $0.plugins.contains { $0.id == id } }.map(\.title)
     }
 
     private func show(path: [String], until expected: String) async throws -> String {
@@ -388,6 +420,7 @@ private final class PluginBackend {
     var gitHubIsDown = false
     var refusesSignIn = false
     var wolframNeedsSignIn = false
+    var reportsKeyIsUnsupported = false
     private var signingIn = ""
     private(set) var requests: [String] = []
     private var accounts: [String: [String]] = [:]
@@ -483,18 +516,26 @@ private final class PluginBackend {
         if wolframNeedsSignIn && installed.contains("wolfram") {
             wolfram["auth"] = auth("wolfram", kind: "mcp_oauth", multiAccount: false)
         }
+        var reports: [String: Any] = [
+            "id": "reports", "name": "reports", "display_name": "Reports", "origin": "marketplace",
+            "description": "Weekly numbers from the warehouse", "category": "analytics",
+            "installed": installed.contains("reports"), "enabled": !disabled.contains("reports") && installed.contains("reports"),
+            "source": ["id": "official", "repository": "example/library", "update_available": false],
+        ]
+        if reportsKeyIsUnsupported {
+            reports["auth"] = [
+                "kind": "api_key", "status": "unavailable", "connected": false,
+                "reason": "This plugin's credentials can't be set up in Jaz Cloud.",
+            ]
+        } else {
+            reports["config_variables"] = [["name": "API_KEY", "description": "From the warehouse", "required": true, "secret": true]]
+            reports["config_set"] = ["API_KEY": configured.contains("reports")]
+        }
         return [
             builtin("gmail", "Gmail", kind: "oauth", multiAccount: true),
             builtin("google_calendar", "Google Calendar", kind: "oauth", multiAccount: true),
             builtin("slack", "Slack", kind: "oauth", multiAccount: false),
-            [
-                "id": "reports", "name": "reports", "display_name": "Reports", "origin": "marketplace",
-                "description": "Weekly numbers from the warehouse", "category": "analytics",
-                "installed": installed.contains("reports"), "enabled": !disabled.contains("reports") && installed.contains("reports"),
-                "source": ["id": "official", "repository": "example/library", "update_available": false],
-                "config_variables": [["name": "API_KEY", "description": "From the warehouse", "required": true, "secret": true]],
-                "config_set": ["API_KEY": configured.contains("reports")],
-            ],
+            reports,
             wolfram,
         ]
     }

@@ -67,7 +67,7 @@ private struct PluginRow: View {
             PluginLabel(plugin: plugin)
                 .frame(maxWidth: .infinity, alignment: .leading)
             // Another account is added from the plugin's own page.
-            if plugin.auth?.connected == true {
+            if plugin.isConnected {
                 PluginStatusLabel(status: store.status(of: plugin))
             } else {
                 PluginNextStep(plugin: plugin)

@@ -100,8 +100,8 @@ final class PluginStore {
         }
         if plugin.enabled == false { return .disabled }
         if plugin.isConnected { return .connected }
-        if plugin.needsConfig || plugin.auth?.kind == "api_key" { return .setupRequired }
-        return ["local_sign_in_required", "unavailable"].contains(plugin.auth?.status) ? .unavailable : .notConnected
+        if ["local_sign_in_required", "unavailable"].contains(plugin.auth?.status) { return .unavailable }
+        return plugin.needsConfig || plugin.auth?.kind == "api_key" ? .setupRequired : .notConnected
     }
 
     /// Takes a plugin's next step. A QR sign-in is returned for the caller to
