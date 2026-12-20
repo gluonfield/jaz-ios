@@ -10,6 +10,8 @@ final class PluginStore {
     private(set) var loadError: String?
     private(set) var loading = false
     private var revision = 0
+    @ObservationIgnored var onGitHubAccountChange: (() -> Void)?
+    @ObservationIgnored private var lastGitHubAuth: Plugin.Auth?
     let icons = MenuIcons()
 
     var pages: [Plugin] { catalog.filter(\.isActivePage) }
@@ -30,6 +32,13 @@ final class PluginStore {
             let plugins = try await repository.plugins()
             guard revision == request, connection.repository === repository else { return }
             catalog = plugins
+            // A failed GitHub status request can omit GitHub from an otherwise valid catalog.
+            if let auth = plugin("github")?.auth, connection.isCloud {
+                if let lastGitHubAuth, lastGitHubAuth != auth {
+                    onGitHubAccountChange?()
+                }
+                lastGitHubAuth = auth
+            }
             loadError = nil
             icons.draw(pages.map { ($0.id, $0.iconDataURL) })
         } catch {
@@ -202,6 +211,7 @@ final class PluginStore {
     func reset() {
         revision += 1
         catalog = []
+        lastGitHubAuth = nil
         loading = false
         loadError = nil
         icons.reset()

@@ -669,6 +669,64 @@ final class CloudWorkspaceTests: XCTestCase {
         XCTAssertEqual(runs.map(\.id), ["run_1"])
     }
 
+    func testGitHubAccountChangesInvalidateRepositorySelection() async throws {
+        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let services = AppServices(defaults: defaults, session: session, cacheFileURL: directory.appending(path: "cache.sqlite"))
+        let workspace = services.cloudWorkspace
+        let plugins = services.plugins
+        services.connection.activate(
+            target: freshTarget(), token: "", refreshToken: nil, mode: .cloud, label: nil,
+            profile: CloudProfile(userID: "owner", orgID: "org"),
+            capabilities: ThreadCapabilities(github: true), resourceTicket: nil
+        )
+        var login: String?
+        var disconnectDuringRead = false
+        var reads = 0
+        CloudWorkspaceURLProtocol.handler = { request in
+            switch request.url?.path {
+            case "/v1/plugins":
+                return (200, "application/json", #"{"plugins":[]}"#)
+            case "/v1/github/status":
+                return (200, "application/json", #"{"configured":true,"user_linked":\#(login != nil),"github_login":"\#(login ?? "")"}"#)
+            case "/v1/connectors":
+                return (200, "application/json", #"{"connectors":[{"id":"account","server_id":"github"}]}"#)
+            case "/v1/github/repos":
+                reads += 1
+                guard let login else { return (428, "application/json", #"{"error":"Connect GitHub"}"#) }
+                if disconnectDuringRead {
+                    let github = try XCTUnwrap(plugins.plugin("github"))
+                    try await plugins.disconnect(XCTUnwrap(github.accounts.first), from: github)
+                }
+                return (200, "application/json", #"{"repos":[{"repo_id":13,"full_name":"\#(login)/app"}],"user_linked":true}"#)
+            case "/v1/plugins/accounts/account":
+                login = nil
+                return (200, "application/json", "{}")
+            default:
+                throw URLError(.badURL)
+            }
+        }
+        await plugins.refresh()
+        await workspace.refreshExecutionContext()
+        XCTAssertTrue(workspace.githubReposResult.connectRequired)
+        for account in ["first", "second"] {
+            login = account
+            await plugins.refresh()
+            await workspace.refreshExecutionContext()
+            XCTAssertEqual(workspace.githubRepos.map(\.fullName), [account + "/app"])
+            await plugins.refresh()
+            await workspace.refreshExecutionContext()
+        }
+        XCTAssertEqual(reads, 3)
+        disconnectDuringRead = true
+        await workspace.refreshExecutionContext(force: true)
+        XCTAssertTrue(workspace.githubRepos.isEmpty)
+        await workspace.refreshExecutionContext()
+        XCTAssertTrue(workspace.githubReposResult.connectRequired)
+        XCTAssertEqual(reads, 5)
+    }
+
     func testChangingAccountsOnTheSameServerDropsCachedAndInFlightMachineGrants() async throws {
         let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

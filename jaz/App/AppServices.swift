@@ -60,6 +60,9 @@ final class AppServices {
             bots: bots, preferences: preferences, defaults: defaults
         )
 
+        plugins.onGitHubAccountChange = { [weak cloudWorkspace] in
+            cloudWorkspace?.invalidateGitHubRepos()
+        }
         projects.onProjectDeleted = { [weak sessions] projectID in
             sessions?.clearSpaceID(projectID)
         }

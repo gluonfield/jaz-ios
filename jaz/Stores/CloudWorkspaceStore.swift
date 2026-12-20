@@ -66,6 +66,10 @@ final class CloudWorkspaceStore {
         selectedSpaceFilter = .all
         environments = []
         machineCatalog = []
+        invalidateGitHubRepos()
+    }
+
+    func invalidateGitHubRepos() {
         githubReposResult = .empty
         executionRequest = nil
         loadedCapabilities = nil
