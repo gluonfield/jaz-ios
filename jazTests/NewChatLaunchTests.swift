@@ -284,14 +284,18 @@ final class NewChatLaunchTests: XCTestCase {
         let inherited = try await createChat()
         XCTAssertNil(inherited["git_repos"])
         configuration.selectedGitRepos = [ProjectGitRepo(repo: "second/lib6", baseBranch: "topic", mountDir: "src6")]
-        configuration.markReposManuallyPicked()
         let edited = try await createChat()
         let selected = try XCTUnwrap(edited["git_repos"] as? [[String: String]])
         XCTAssertEqual(selected, [["repo": "second/lib6", "base_branch": "topic", "mount_dir": "src6"]])
         configuration.selectedGitRepos = []
+        // A refresh can temporarily omit the selected project.
+        configuration.applyProjectExecutionDefaults(for: nil, environments: [])
+        configuration.applyProjectExecutionDefaults(for: project, environments: [])
         let cleared = try await createChat()
         XCTAssertEqual((cleared["git_repos"] as? [Any])?.count, 0)
+        configuration.selectedSpaceID = nil
         configuration.applyProjectExecutionDefaults(for: nil, environments: [])
+        configuration.selectedSpaceID = project.id
         configuration.applyProjectExecutionDefaults(for: project, environments: [])
         XCTAssertNil(configuration.gitRepoInputs(environments: [], project: project))
         XCTAssertEqual(configuration.selectedGitRepos.count, 10)

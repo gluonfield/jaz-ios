@@ -203,8 +203,7 @@ struct CloudExecutionOptionsSheet: View {
             .sheet(isPresented: $repoPickerPresented) {
                 GitHubRepoPickerSheet(
                     title: "Repositories",
-                    selectedRepos: $configuration.selectedGitRepos,
-                    onSelectionChanged: { configuration.markReposManuallyPicked() }
+                    selectedRepos: $configuration.selectedGitRepos
                 )
             }
             .task {

@@ -6,12 +6,25 @@ import Observation
 final class NewChatConfiguration {
     var selectedAgent = ""
     var selectedProjectPath: String
-    var selectedSpaceID: String?
+    var selectedSpaceID: String? {
+        didSet {
+            if selectedSpaceID != oldValue {
+                repoOverride = nil
+                projectRepos = []
+            }
+        }
+    }
     var selectedModel = ""
     var selectedReasoningEffort = ""
     var executionTarget: CloudExecutionTarget = .cloud
     var selectedEnvironmentID: String? = nil
-    var selectedGitRepos: [ProjectGitRepo] = []
+    // nil inherits the project. An explicit empty selection opts out.
+    private var projectRepos: [ProjectGitRepo] = []
+    private var repoOverride: [ProjectGitRepo]?
+    var selectedGitRepos: [ProjectGitRepo] {
+        get { repoOverride ?? projectRepos }
+        set { repoOverride = newValue }
+    }
 
     private(set) var settings: AgentSettings?
     private(set) var projects: [Project] = []
@@ -19,9 +32,7 @@ final class NewChatConfiguration {
     private var runtimeInitialized = false
     private var projectInitialized = false
     private var appliedPresetProjectID: String?
-    private var appliedRepoPresetProjectID: String?
     private var userManuallyPickedModel = false
-    private var userManuallyPickedRepos = false
 
     init(initialProjectPath: String?, initialSpaceID: String? = nil) {
         let path = initialProjectPath?.trimmed ?? ""
@@ -197,14 +208,9 @@ final class NewChatConfiguration {
         projectInitialized = true
     }
 
-    func markReposManuallyPicked() {
-        userManuallyPickedRepos = true
-    }
-
     func applyProjectExecutionDefaults(
         for project: JazProject?,
-        environments: [CloudEnvironment],
-        force: Bool = false
+        environments: [CloudEnvironment]
     ) {
         if let chosenEnv = selectedEnvironmentID?.trimmed, !chosenEnv.isEmpty,
            chosenEnv != CloudEnvironment.defaultID,
@@ -212,13 +218,7 @@ final class NewChatConfiguration {
            !env.selectableForThread(in: project?.id) {
             selectedEnvironmentID = nil
         }
-        if force || appliedRepoPresetProjectID != project?.id {
-            userManuallyPickedRepos = false
-            appliedRepoPresetProjectID = project?.id
-        }
-        if !userManuallyPickedRepos {
-            selectedGitRepos = project?.effectiveRepos ?? []
-        }
+        projectRepos = project?.effectiveRepos ?? []
     }
 
     func resolvedEnvironment(
@@ -239,8 +239,7 @@ final class NewChatConfiguration {
         guard !executionTarget.isMachine else { return nil }
         let resolved = resolvedEnvironment(in: environments, project: project)
         guard resolved.picksRepos else { return nil }
-        guard userManuallyPickedRepos else { return nil }
-        return selectedGitRepos.map {
+        return repoOverride?.map {
             ThreadGitRepoInput(
                 repo: $0.repo,
                 baseBranch: $0.baseBranch?.trimmed.nilIfEmpty,

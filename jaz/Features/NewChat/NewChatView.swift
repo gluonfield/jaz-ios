@@ -718,8 +718,7 @@ struct NewChatView: View {
         if connection.isCloud {
             configuration.applyProjectExecutionDefaults(
                 for: project,
-                environments: cloudWorkspace.environments,
-                force: force
+                environments: cloudWorkspace.environments
             )
         }
     }

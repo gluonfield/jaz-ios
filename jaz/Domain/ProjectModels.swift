@@ -317,7 +317,7 @@ nonisolated struct JazProject: Codable, Identifiable, Hashable, Sendable {
     }
 
     var effectiveRepos: [ProjectGitRepo] {
-        return repos ?? []
+        repos ?? []
     }
 
     /// Owner-private paired-device folders attached to this project (`local_folders`).
