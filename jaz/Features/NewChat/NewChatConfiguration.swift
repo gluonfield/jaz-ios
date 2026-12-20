@@ -242,6 +242,7 @@ final class NewChatConfiguration {
         return repoOverride?.map {
             ThreadGitRepoInput(
                 repo: $0.repo,
+                repoID: $0.repoID.map(Int.init),
                 baseBranch: $0.baseBranch?.trimmed.nilIfEmpty,
                 branch: nil,
                 mountDir: $0.mountDir?.trimmed.nilIfEmpty

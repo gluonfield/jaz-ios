@@ -480,7 +480,7 @@ final class CloudParityP0FixesTests: XCTestCase {
                     {
                       "installation_id": 10,
                       "scope": "org",
-                      "repo_id": 99,
+                      "repo_id": 4294967297,
                       "full_name": "acme/jaz-ios",
                       "default_branch": "main",
                       "private": true,
@@ -537,19 +537,23 @@ final class CloudParityP0FixesTests: XCTestCase {
         XCTAssertFalse(ghReconnect.userLinked)
         XCTAssertTrue(ghReconnect.repos.isEmpty)
 
-        // Cloud thread creation with environment_id + git_repos.
+        let configuration = NewChatConfiguration(initialProjectPath: nil)
+        configuration.selectedEnvironmentID = "env_org"
+        configuration.selectedGitRepos = gh.repos.map {
+            ProjectGitRepo(repo: $0.fullName, repoID: $0.repoID, baseBranch: $0.defaultBranch, mountDir: nil)
+        }
         let cloudReq = CreateThread(
             title: "Build Feature",
             agent: "codex",
-            spaceID: "spc_1",
             environmentID: "env_org",
-            gitRepos: [ThreadGitRepoInput(repo: "acme/jaz-ios", baseBranch: "main")]
+            gitRepos: configuration.gitRepoInputs(environments: envs, project: nil)
         )
         _ = try await repo.createSession(cloudReq)
         let firstBody = try XCTUnwrap(createThreadBodies.first)
         XCTAssertEqual(firstBody["environment_id"] as? String, "env_org")
         let encodedRepos = try XCTUnwrap(firstBody["git_repos"] as? [[String: Any]])
         XCTAssertEqual(encodedRepos.first?["repo"] as? String, "acme/jaz-ios")
+        XCTAssertEqual(encodedRepos.first?["repo_id"] as? Int64, 4294967297)
         XCTAssertEqual(encodedRepos.first?["base_branch"] as? String, "main")
 
         let machineReq = CreateThread(
