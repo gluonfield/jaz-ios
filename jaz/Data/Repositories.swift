@@ -10,6 +10,8 @@ protocol SessionRepository: AnyObject {
     func health() async throws -> HealthResponse
     func authCheck() async throws -> AuthCheckResponse
     func agentSettings() async throws -> AgentSettings
+    /// The models `agent` lists apart from its settings, or nil when `agentSettings()` carries them.
+    func agentModels(agent: String) async throws -> [ModelCatalogEntry]?
     func projects() async throws -> [Project]
     var projectsAPI: ProjectsAPI { get }
     func listUnifiedProjects(archived: Bool) async throws -> ProjectListResult
@@ -134,6 +136,14 @@ final class RemoteSessionRepository: SessionRepository {
 
     func agentSettings() async throws -> AgentSettings {
         try await client.get("/v1/settings/agents")
+    }
+
+    /// Each agent's own list, as Desktop reads it; Antigravity's is missing from its settings.
+    func agentModels(agent: String) async throws -> [ModelCatalogEntry]? {
+        let catalog: AgentModelCatalog = try await client.get(
+            Self.pathComponentPath(["v1", "acp", "agents", agent, "models"])
+        )
+        return catalog.models ?? []
     }
 
     func projects() async throws -> [Project] {

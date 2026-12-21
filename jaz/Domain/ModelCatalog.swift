@@ -103,3 +103,9 @@ struct ModelCatalogEntry: Codable, Identifiable, Hashable, Sendable {
             ?? ModelReasoningCapabilities()
     }
 }
+
+/// A Local server's `GET /v1/acp/agents/{agent}/models` (Go `acp.AgentModelCatalog`,
+/// whose nil `models` slice arrives as `null`).
+struct AgentModelCatalog: Decodable, Sendable {
+    var models: [ModelCatalogEntry]?
+}

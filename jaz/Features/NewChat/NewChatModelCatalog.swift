@@ -105,6 +105,14 @@ enum NewChatModelCatalog {
         return models.first { matches($0, value: value) }
     }
 
+    /// The level an id such as Antigravity's `neon-xhigh` names, read as Desktop's
+    /// `modelReasoningSelection` does: `<model>-<level>` for one of the model's levels.
+    static func namedReasoningEffort(for model: String, models: [ModelCatalogEntry]) -> String {
+        let value = model.trimmed
+        guard let entry = self.model(for: value, models: models) else { return "" }
+        return entry.reasoning.efforts?.first { value == "\(entry.value)-\($0)" } ?? ""
+    }
+
     private static func matches(_ model: ModelCatalogEntry, value: String) -> Bool {
         model.value == value || model.aliases?.contains(value) == true
     }
@@ -166,8 +174,17 @@ extension AgentSettings {
         NewChatModelCatalog.models(acpOptions?[agent]?.models ?? [], defaultModel: defaultModel(for: agent))
     }
 
+    /// Lists `agent`'s models as the agent's own list answered.
+    mutating func setModels(_ models: [ModelCatalogEntry], for agent: String) {
+        var options = acpOptions ?? [:]
+        options[agent, default: ACPOptions()].models = models
+        acpOptions = options
+    }
+
     func reasoningAvailability(for agent: String, model: String) -> NewChatReasoningAvailability {
-        NewChatModelCatalog.reasoningAvailability(
+        // Until the agent's models are listed, its levels are unknown rather than none.
+        guard acpOptions?[agent]?.models != nil else { return .pending }
+        return NewChatModelCatalog.reasoningAvailability(
             agentOptions: acpOptions?[agent]?.reasoningEfforts ?? [],
             model: model,
             models: models(for: agent)

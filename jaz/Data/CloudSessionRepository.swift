@@ -74,6 +74,11 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         return mapped.settings
     }
 
+    /// A model profile's models come with it in `/v1/models`.
+    func agentModels(agent: String) async throws -> [ModelCatalogEntry]? {
+        nil
+    }
+
     // MARK: - Legacy Projects Route (Cloud uses canonical Projects via ProjectsAPI)
 
     func projects() async throws -> [Project] {

@@ -407,23 +407,32 @@ struct NewChatView: View {
         return "No Project"
     }
 
+    private var retryMetadata: ErrorNoticeAction {
+        ErrorNoticeAction(label: "Retry", icon: .rotateCw) {
+            Task {
+                await sessionStore.loadMetadata()
+                reconcileConfiguration()
+            }
+        }
+    }
+
     private var composerDock: some View {
         VStack(spacing: verticalSizeClass == .compact ? 4 : 8) {
             if configuration.reasoningLaunchBlocked {
-                Text("Checking reasoning support for this model…")
-                    .font(JazFont.ui(12))
-                    .foregroundStyle(JazTheme.ink3)
+                if let modelsError = sessionStore.agentModelErrors[configuration.selectedAgent] {
+                    ErrorNotice(
+                        message: modelsError,
+                        context: "\(configuration.selectedAgentDisplayName) models",
+                        action: retryMetadata
+                    )
+                } else {
+                    Text("Checking reasoning support for this model…")
+                        .font(JazFont.ui(12))
+                        .foregroundStyle(JazTheme.ink3)
+                }
             }
             if let metadataError = sessionStore.metadataError {
-                ErrorNotice(
-                    message: metadataError,
-                    action: ErrorNoticeAction(label: "Retry", icon: .rotateCw) {
-                        Task {
-                            await sessionStore.loadMetadata()
-                            reconcileConfiguration()
-                        }
-                    }
-                )
+                ErrorNotice(message: metadataError, action: retryMetadata)
             }
             selectionRows
             if selectedProjectIsReadOnly {

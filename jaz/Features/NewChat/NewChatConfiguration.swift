@@ -102,10 +102,16 @@ final class NewChatConfiguration {
         reasoningAvailability.options
     }
 
+    /// The level the model's id names, which outranks the agent's saved effort as on Desktop.
+    private var namedReasoningEffort: String {
+        NewChatModelCatalog.namedReasoningEffort(for: effectiveModel, models: availableModels)
+    }
+
+    /// The pick, else the model's named level, else the agent's saved effort.
     private var requestedReasoningEffort: String {
-        selectedReasoningEffort.trimmed.isEmpty
-            ? defaultReasoningEffort
-            : selectedReasoningEffort.trimmed
+        selectedReasoningEffort.trimmed.nilIfEmpty
+            ?? namedReasoningEffort.nilIfEmpty
+            ?? defaultReasoningEffort
     }
 
     var reasoningLaunchBlocked: Bool {
@@ -145,8 +151,9 @@ final class NewChatConfiguration {
         }
     }
 
+    /// The pick or the model's named level goes with the thread; the saved effort is left to the server.
     private func reasoningEffortToSend(options: [ReasoningEffortOption], defaultEffort: String) -> String {
-        let effort = selectedReasoningEffort.trimmed
+        let effort = selectedReasoningEffort.trimmed.nilIfEmpty ?? namedReasoningEffort
         if !effort.isEmpty {
             return NewChatModelCatalog.effectiveReasoningEffort(
                 effort,
