@@ -21,8 +21,15 @@ final class SessionStore {
     var outbox = SentMessageOutbox()
     @ObservationIgnored var threadLoads = ThreadLoadOrder()
     /// The server's agent settings, with each agent's models from its own list once it answers.
-    private(set) var agentSettings: AgentSettings?
-    /// The lists answered so far, kept for the next settings snapshot.
+    var agentSettings: AgentSettings? {
+        guard var settings = serverAgentSettings else { return nil }
+        for (agent, models) in agentModels {
+            settings.setModels(models, for: agent)
+        }
+        return settings
+    }
+    private var serverAgentSettings: AgentSettings?
+    /// The lists answered so far, kept across settings snapshots.
     private var agentModels: [String: [ModelCatalogEntry]] = [:]
     /// Why an agent's model list could not be read.
     private(set) var agentModelErrors: [String: String] = [:]
@@ -83,7 +90,7 @@ final class SessionStore {
         initialTurns = [:]
         outbox = SentMessageOutbox()
         threadLoads = ThreadLoadOrder()
-        agentSettings = nil
+        serverAgentSettings = nil
         agentModels = [:]
         agentModelErrors = [:]
         projects = []
@@ -228,12 +235,9 @@ final class SessionStore {
 
     private func loadAgentSettings(repository: any SessionRepository) async {
         do {
-            var settings = try await repository.agentSettings()
+            let settings = try await repository.agentSettings()
             guard !Task.isCancelled else { return }
-            for (agent, models) in agentModels {
-                settings.setModels(models, for: agent)
-            }
-            agentSettings = settings
+            serverAgentSettings = settings
             await withTaskGroup(of: Void.self) { group in
                 for agent in settings.enabledAgents {
                     group.addTask { @MainActor in
@@ -252,7 +256,6 @@ final class SessionStore {
         do {
             guard let models = try await repository.agentModels(agent: agent), !Task.isCancelled else { return }
             agentModels[agent] = models
-            agentSettings?.setModels(models, for: agent)
         } catch {
             guard !Task.isCancelled else { return }
             agentModelErrors[agent] = error.localizedDescription
