@@ -103,8 +103,8 @@ server what it is at `/.well-known/jaz-server` and signs in the way it answers.
 
 | | Local server | Jaz Cloud workspace |
 |---|---|---|
-| **Reach** | LAN or Tailscale | The workspace URL |
-| **Sign-in** | Bearer token or QR code | OIDC in the system browser, with PKCE |
+| **Reach** | HTTPS over LAN or Tailscale | The workspace URL |
+| **Sign-in** | Server access token | OIDC in the system browser, with PKCE |
 | **Saved** | Several, each renamable | One at a time |
 | **Extras** | Local project workspaces on the server's disk | Unified Projects, team visibility, Viewer role, Cloud environments & paired machines |
 
@@ -113,6 +113,18 @@ server what it is at `/.well-known/jaz-server` and signs in the way it answers.
   signs in with a Teleport account and Browser MFA.
 - Chats, Bots and Apps work the same in both modes. `CloudEventMapper` turns
   Cloud threads into the same domain models a local server produces.
+
+### Connect to your Mac over Tailscale
+
+1. Connect your Mac and iPhone or iPad to the same tailnet, with MagicDNS and
+   HTTPS certificates enabled. Open Jaz Desktop on the Mac.
+2. On the Mac, run `tailscale serve --bg http://127.0.0.1:5299` for the default
+   Jaz listener. Copy the HTTPS URL shown by Serve.
+3. In Jaz for iOS, enter the Serve URL and use the `api_key` from
+   `~/.jaz/auth.json` on the Mac as the access token.
+
+See [Jaz for iOS over Tailscale](https://github.com/gluonfield/jaz/blob/main/docs/tailscale-mobile.md)
+for setup, security and troubleshooting.
 
 ## Dictation, Shortcuts and the Dynamic Island
 
