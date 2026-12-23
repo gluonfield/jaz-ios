@@ -81,6 +81,26 @@ final class ThreadPlanPresentationTests: XCTestCase {
         _ = try await frame(of: "Thread list", in: window)
     }
 
+    func testLongPlanScrollsWithinItsHeightLimit() async throws {
+        defer { AccessibilityAutomation.restore() }
+        var plan = makePlan(activeStep: activeStep)
+        plan.entries += (1...20).map { PlanEntry(content: "Follow-up step \($0)", status: "pending") }
+        let (window, _) = try showInWindow(ThreadPlanFixture(plan: plan))
+        defer { window.isHidden = true }
+
+        let step = try await frame(of: activeStep, in: window)
+        await openPlan(in: window, step: step)
+        _ = try await frame(of: pendingStep, in: window)
+        let scroll = try XCTUnwrap(window.descendants(of: UIScrollView.self).first {
+            $0.contentSize.height > $0.bounds.height + 100
+        })
+        XCTAssertEqual(scroll.bounds.height, 320, accuracy: 1)
+        let bottom = CGRect(x: 0, y: scroll.contentSize.height - 1, width: 1, height: 1)
+        scroll.scrollRectToVisible(bottom, animated: false)
+        let text = try await recognizedText(in: window, showing: "Follow-up step 20")
+        XCTAssertTrue(text.contains("Follow-up step 20"), text)
+    }
+
     private func assertToolbar(in window: UIWindow, label: String) async throws -> CGRect {
         let step = try await frame(of: label, in: window)
         let back = try await frame(of: "Chats", in: window)

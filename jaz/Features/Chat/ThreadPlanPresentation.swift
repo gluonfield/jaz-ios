@@ -27,23 +27,23 @@ struct ThreadPlanPresentation: ViewModifier {
     let plan: PlanSurface?
     @State private var openPlanKey: String?
 
-    private var isOpen: Bool { openPlanKey != nil && openPlanKey == plan?.key }
-
     func body(content: Content) -> some View {
         let progress = plan.map { ThreadPlanProgress($0) }
+        let presentedPlan = openPlanKey == plan?.key ? progress : nil
+        let isOpen = presentedPlan != nil
         content
             .accessibilityHidden(isOpen)
             .overlay(alignment: .top) {
                 // Keep the dismissal surface inside the thread, below the native toolbar.
                 ZStack(alignment: .top) {
-                    if isOpen, let progress {
+                    if let presentedPlan {
                         Color.clear
                             .contentShape(Rectangle())
                             .ignoresSafeArea(edges: .bottom)
                             .onTapGesture(perform: close)
                             .accessibilityHidden(true)
 
-                        ThreadPlanPopover(steps: progress.steps)
+                        ThreadPlanPopover(steps: presentedPlan.steps)
                             .padding(.horizontal, 12)
                             .padding(.top, 4)
                             .accessibilityAction(.escape, close)
@@ -54,10 +54,10 @@ struct ThreadPlanPresentation: ViewModifier {
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: isOpen)
             }
             .toolbar {
-                if let step = progress?.currentStep {
+                if let plan, let step = progress?.currentStep {
                     ToolbarItem(placement: .principal) {
                         Button {
-                            openPlanKey = isOpen ? nil : plan?.key
+                            openPlanKey = isOpen ? nil : plan.key
                         } label: {
                             Text(step.entry.content)
                                 .font(JazFont.ui(11, weight: .medium))
@@ -68,11 +68,13 @@ struct ThreadPlanPresentation: ViewModifier {
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .keyboardShortcut(isOpen ? .cancelAction : nil)
                         .accessibilityHint(isOpen ? "Hides plan steps" : "Shows plan steps")
                     }
                 }
             }
             .onChange(of: plan?.key) { _, _ in close() }
+            .onDisappear(perform: close)
     }
 
     private func close() {
@@ -82,15 +84,18 @@ struct ThreadPlanPresentation: ViewModifier {
 
 private struct ThreadPlanPopover: View {
     let steps: [ThreadPlanProgress.Step]
-    @State private var rowsHeight: CGFloat = 0
+    @State private var viewportHeight: CGFloat = 0
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 18)
-        ScrollView {
-            rows.onGeometryChange(for: CGFloat.self, of: \.size.height) { rowsHeight = $0 }
+        ScrollView { rows }
+        .onScrollGeometryChange(for: CGFloat.self) { geometry in
+            min(geometry.contentSize.height, 320)
+        } action: { _, height in
+            viewportHeight = height
         }
         .scrollBounceBehavior(.basedOnSize)
-        .frame(maxHeight: min(rowsHeight, 320))
+        .frame(maxHeight: viewportHeight)
         .padding(.vertical, 4)
         .padding(.horizontal, 12)
         .frame(maxWidth: 290)
