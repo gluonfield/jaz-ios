@@ -7,8 +7,9 @@ nonisolated struct ChatReplyLocation {
     var sectionLimit: Int?
 }
 
-extension ChatTimelineEntry {
-    nonisolated func replyLocation(_ anchor: String, grouped: Bool, activeTurnID: String?) -> ChatReplyLocation? {
+extension ChatTranscript {
+    func replyLocation(_ anchor: String) -> ChatReplyLocation? {
+        let timeline = entry.timeline
         if let item = timeline.anchored.first(where: { $0.messageAddress.matches(anchor) }) {
             return ChatReplyLocation(itemID: item.id, visibleCount: 0)
         }
@@ -19,7 +20,7 @@ extension ChatTimelineEntry {
         for (index, turn) in timeline.turns.enumerated() {
             let items = [turn.opener].compactMap { $0 } + turn.items
             guard let item = items.first(where: { $0.messageAddress.matches(anchor) }) else { continue }
-            let sections = sections(for: turn, active: turn.id == activeTurnID)
+            let sections = sections(for: turn)
             let sectionIndex = sections.firstIndex { section in
                 switch section {
                 case let .item(candidate): candidate.id == item.id

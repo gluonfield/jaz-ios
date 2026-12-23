@@ -21,7 +21,7 @@ final class TranscriptPresentationTests: XCTestCase {
         let a = try tool("a", "running")
         let b = try tool("b", "in_progress")
         let turn = TimelineTurn(index: 1, opener: nil, items: [a, b, try tool("c", "completed")])
-        let live = TranscriptTurnSections.liveTurn(for: turn)
+        let live = RunningTurn(turn)
         XCTAssertEqual(live.sections.count, 1)
         let activity = try XCTUnwrap(live.activity)
         XCTAssertEqual(activity.activeIDs, Set([a.id, b.id]))
@@ -31,7 +31,7 @@ final class TranscriptPresentationTests: XCTestCase {
     func testLiveThoughtAndToolShareOneDisclosureBeforeAnswer() throws {
         let timeline = try timelineFixture()
         let turn = try XCTUnwrap(timeline.turns.last)
-        let sections = TranscriptTurnSections.activeSections(for: turn)
+        let sections = RunningTurn(turn).sections
 
         XCTAssertEqual(sections.map(TranscriptRhythm.isActivityRow), [false, true, false])
         guard sections.count == 3, case let .work(items, _, key) = sections[1] else {

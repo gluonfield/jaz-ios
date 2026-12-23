@@ -1,21 +1,21 @@
 import Foundation
 
 nonisolated struct ChatTimelineEntry: Sendable {
-    var signature: ChatTimelineSignature
-    var timeline: TimelineBuild
-    var includedSendIDs: Set<UUID>
-    var inactiveTurnSections: [String: [TurnSection]]
+    let signature: ChatTimelineSignature
+    let timeline: TimelineBuild
+    private let includedSendIDs: Set<UUID>
+    fileprivate let inactiveTurnSections: [String: [TurnSection]]
+    fileprivate let runningLayout: RunningTurn?
 
-    /// The turns for just-sent messages this entry does not contain yet.
-    /// Each carries the identity the rebuilt timeline gives the same
-    /// message, so the bubble appears at once and the rebuild adopts it in
-    /// place.
-    func missingSentTurns(for users: [ChatMessage]) -> [TimelineTurn] {
-        missingSentItems(for: users)
-            .enumerated()
-            .map { offset, item in
-                TimelineTurn(index: timeline.turns.count + offset, opener: item, items: [])
-            }
+    init(signature: ChatTimelineSignature, timeline: TimelineBuild) {
+        self.signature = signature
+        self.timeline = timeline
+        includedSendIDs = Set(timeline.items.lazy.compactMap { item -> UUID? in
+            guard case let .message(message) = item else { return nil }
+            return message.displaySendID
+        })
+        inactiveTurnSections = TranscriptTurnSections.inactiveSectionsByTurnID(for: timeline)
+        runningLayout = timeline.turns.last.map(RunningTurn.init)
     }
 
     func missingSentItems(for users: [ChatMessage]) -> [TimelineItem] {
@@ -24,12 +24,35 @@ nonisolated struct ChatTimelineEntry: Sendable {
             return .message(message)
         }
     }
+}
 
-    func sections(for turn: TimelineTurn, active: Bool) -> [TurnSection] {
-        if active {
-            return TranscriptTurnSections.activeSections(for: turn)
+/// Rendering, search and reply jumps must use the same section order, even
+/// while a just-sent message is waiting for the next background rebuild.
+nonisolated struct ChatTranscript {
+    let entry: ChatTimelineEntry
+    let grouped: Bool
+    let missingItems: [TimelineItem]
+    let runningTurn: RunningTurn?
+
+    init(entry: ChatTimelineEntry, grouped: Bool, running: Bool, sentUsers: [ChatMessage]) {
+        self.entry = entry
+        self.grouped = grouped
+        missingItems = entry.missingSentItems(for: sentUsers)
+        // A new send owns the live slot, leaving every stored turn folded.
+        runningTurn = grouped && running && missingItems.isEmpty ? entry.runningLayout : nil
+    }
+
+    var missingTurns: [TimelineTurn] {
+        guard grouped else { return [] }
+        return missingItems.enumerated().map { offset, item in
+            TimelineTurn(index: entry.timeline.turns.count + offset, opener: item, items: [])
         }
-        return inactiveTurnSections[turn.id] ?? TranscriptTurnSections.activeSections(for: turn)
+    }
+
+    func sections(for turn: TimelineTurn) -> [TurnSection] {
+        if let runningTurn, turn.id == runningTurn.id { return runningTurn.sections }
+        return entry.inactiveTurnSections[turn.id]
+            ?? TranscriptTurnSections.inactiveSections(for: turn, timeline: entry.timeline)
     }
 }
 
@@ -85,30 +108,16 @@ final class ChatTimelineCache {
             liveEvents: liveEvents,
             sessionID: sessionID
         )
-        let includedSendIDs = timeline.items.lazy.compactMap { item -> UUID? in
-            guard case let .message(message) = item else { return nil }
-            return message.displaySendID
-        }
-        return ChatTimelineEntry(
-            signature: signature,
-            timeline: timeline,
-            includedSendIDs: Set(includedSendIDs),
-            inactiveTurnSections: TranscriptTurnSections.inactiveSectionsByTurnID(for: timeline)
-        )
+        return ChatTimelineEntry(signature: signature, timeline: timeline)
     }
 
-    func findMatches(
-        entry: ChatTimelineEntry,
-        query: FindQuery,
-        groupTurns: Bool,
-        runPolicy: ChatRunPolicy,
-        sentUsers: [ChatMessage]
-    ) -> ThreadFindMatches {
-        let missing = entry.missingSentItems(for: sentUsers)
+    func findMatches(in transcript: ChatTranscript, query: FindQuery) -> ThreadFindMatches {
+        let entry = transcript.entry
         let timeline = entry.timeline
-        // A pending send leaves every stored turn folded.
-        let runningTurnID = groupTurns && runPolicy.running && missing.isEmpty ? timeline.turns.last?.id : nil
-        let key = FindKey(signature: entry.signature, query: query, groupTurns: groupTurns, runningTurnID: runningTurnID)
+        let key = FindKey(
+            signature: entry.signature, query: query,
+            groupTurns: transcript.grouped, runningTurnID: transcript.runningTurn?.id
+        )
 
         func rows(_ items: [TimelineItem]) -> [ThreadFindMatches.Row] {
             items.compactMap { item in
@@ -122,13 +131,13 @@ final class ChatTimelineCache {
         if let cachedFind, cachedFind.key == key {
             stored = cachedFind.rows
         } else {
-            let items = groupTurns ? timeline.turns.flatMap { turn in
-                entry.sections(for: turn, active: turn.id == runningTurnID).flatMap(\.searchItems)
+            let items = transcript.grouped ? timeline.turns.flatMap { turn in
+                transcript.sections(for: turn).flatMap(\.searchItems)
             } : timeline.items
             stored = FindRows(history: rows(items), anchored: rows(timeline.anchored))
             cachedFind = (key, stored)
         }
-        return ThreadFindMatches(stored.history + rows(missing) + stored.anchored)
+        return ThreadFindMatches(stored.history + rows(transcript.missingItems) + stored.anchored)
     }
 }
 

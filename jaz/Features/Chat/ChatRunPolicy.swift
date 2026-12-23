@@ -39,22 +39,6 @@ struct ChatRunPolicy: Equatable {
     }
 }
 
-/// The last turn stays live while the thread is running, even when quiet.
-/// Inline rows stream at the tail. Folded work tracks parallel tools.
-struct RunningTurn {
-    let id: String
-    let liveRowID: String?
-    let sections: [TurnSection]
-    let activity: LiveActivity?
-
-    init?(last: TimelineTurn?, policy: ChatRunPolicy) {
-        guard policy.running, let turn = last else { return nil }
-        id = turn.id
-        liveRowID = turn.items.last?.id
-        (sections, activity) = TranscriptTurnSections.liveTurn(for: turn)
-    }
-}
-
 extension ChatRunPolicy {
     /// A thread's policy as this client sees it: the stored status and
     /// timestamps plus this client's own send and live events. A send that

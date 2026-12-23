@@ -203,12 +203,12 @@ final class LiveTurnReconcilerTests: XCTestCase {
         // On tap the displayed timeline predates the send.
         let shown = entry(messages: [earlier], detail: detail)
         let sent = LiveTurnReconciler.reconcile(messages: [earlier], sends: [live])
-        let optimistic = try XCTUnwrap(shown.missingSentTurns(for: sent.sentUsers).first)
+        let optimistic = try XCTUnwrap(missingTurns(in: shown, for: sent.sentUsers).first)
 
         // The background rebuild adopts the optimistic turn in place.
         let rebuilt = entry(messages: sent.messages, detail: detail)
         XCTAssertEqual(rebuilt.timeline.turns.last?.id, optimistic.id)
-        XCTAssertTrue(rebuilt.missingSentTurns(for: sent.sentUsers).isEmpty)
+        XCTAssertTrue(missingTurns(in: rebuilt, for: sent.sentUsers).isEmpty)
 
         // The backend persists the message under the thread's next sequence.
         let persisted = userMessage(seq: 5, text: "Release latest", date: turnDate.addingTimeInterval(0.4))
@@ -231,15 +231,15 @@ final class LiveTurnReconcilerTests: XCTestCase {
         let staleEntry = entry(messages: [earlier], detail: detail)
 
         let sent = LiveTurnReconciler.reconcile(messages: [earlier], sends: [live])
-        let first = try XCTUnwrap(staleEntry.missingSentTurns(for: sent.sentUsers).first)
+        let first = try XCTUnwrap(missingTurns(in: staleEntry, for: sent.sentUsers).first)
         live.accept()
         let accepted = LiveTurnReconciler.reconcile(messages: [earlier], sends: [live])
-        XCTAssertEqual(staleEntry.missingSentTurns(for: accepted.sentUsers).map(\.id), [first.id])
+        XCTAssertEqual(missingTurns(in: staleEntry, for: accepted.sentUsers).map(\.id), [first.id])
 
         // The session SSE reload finds the durable copy before the background build.
         // In Cloud the event sequences between those messages belong to other events.
         let echoed = LiveTurnReconciler.reconcile(messages: [earlier, stored], sends: [live])
-        XCTAssertEqual(staleEntry.missingSentTurns(for: echoed.sentUsers).map(\.id), [first.id])
+        XCTAssertEqual(missingTurns(in: staleEntry, for: echoed.sentUsers).map(\.id), [first.id])
 
         var outbox = SentMessageOutbox()
         live.end()
@@ -250,7 +250,7 @@ final class LiveTurnReconcilerTests: XCTestCase {
             sends: outbox.turns(in: live.sessionID),
             sentIdentities: outbox.identities[live.sessionID] ?? [:]
         )
-        let waitingForBuild = staleEntry.timeline.turns + staleEntry.missingSentTurns(for: settled.sentUsers)
+        let waitingForBuild = staleEntry.timeline.turns + missingTurns(in: staleEntry, for: settled.sentUsers)
         let rebuilt = entry(messages: settled.messages, detail: detail)
         XCTAssertEqual(waitingForBuild.map(\.id), [staleEntry.timeline.turns[0].id, first.id])
         XCTAssertEqual(rebuilt.timeline.turns.map(\.id), waitingForBuild.map(\.id))
@@ -258,8 +258,8 @@ final class LiveTurnReconcilerTests: XCTestCase {
         // If the build already included the provisional send with its old
         // sequence, neither the echo nor settlement adds a second row.
         let builtBeforeEcho = entry(messages: sent.messages, detail: detail)
-        XCTAssertTrue(builtBeforeEcho.missingSentTurns(for: echoed.sentUsers).isEmpty)
-        XCTAssertTrue(builtBeforeEcho.missingSentTurns(for: settled.sentUsers).isEmpty)
+        XCTAssertTrue(missingTurns(in: builtBeforeEcho, for: echoed.sentUsers).isEmpty)
+        XCTAssertTrue(missingTurns(in: builtBeforeEcho, for: settled.sentUsers).isEmpty)
         let flatWhileWaiting = staleEntry.timeline.items + staleEntry.missingSentItems(for: settled.sentUsers)
         XCTAssertEqual(flatWhileWaiting.map(\.id), rebuilt.timeline.items.map(\.id))
         XCTAssertEqual(settled.sentUsers.first?.messageAddress.replyAnchor, "m12")
@@ -288,6 +288,10 @@ final class LiveTurnReconcilerTests: XCTestCase {
         )
         XCTAssertEqual(rendered.messages.map(\.displaySendID), [nil, second.sendID, first.sendID])
         XCTAssertEqual(rendered.messages.map(\.isProvisional), [false, false, true])
+    }
+
+    private func missingTurns(in entry: ChatTimelineEntry, for users: [ChatMessage]) -> [TimelineTurn] {
+        ChatTranscript(entry: entry, grouped: true, running: true, sentUsers: users).missingTurns
     }
 
     private func entry(messages: [ChatMessage], detail: ThreadDetail) -> ChatTimelineEntry {

@@ -14,15 +14,25 @@ nonisolated enum TurnSection: Identifiable, Sendable {
     }
 }
 
-nonisolated struct LiveActivity {
+private extension SessionEvent {
+    nonisolated var isThoughtOrCommentary: Bool {
+        type == "acp_thought" || acp?.assistantPhase == .commentary
+    }
+}
+
+nonisolated struct LiveActivity: Sendable {
     var activeIDs: Set<String> = []
     var current: ACPToolCall?
 
-    mutating func include(_ item: TimelineItem) {
+    mutating func include(_ item: TimelineItem, liveRowID: String?) {
         let calls: [ACPToolCall]
         switch item {
         case let .tools(group, _, _): calls = group
-        case let .event(event, _): calls = event.acp?.toolCalls ?? []
+        case let .event(event, _):
+            if event.isThoughtOrCommentary && item.id == liveRowID {
+                activeIDs.insert(item.id)
+            }
+            calls = event.acp?.toolCalls ?? []
         default: return
         }
         if let call = calls.last(where: { ToolRendering.isRunningToolStatus($0.status) }) {
@@ -32,12 +42,16 @@ nonisolated struct LiveActivity {
     }
 }
 
-nonisolated enum TranscriptTurnSections {
-    static func activeSections(for turn: TimelineTurn) -> [TurnSection] {
-        liveTurn(for: turn).sections
-    }
+/// The last turn can switch between running and finished without a timeline rebuild.
+nonisolated struct RunningTurn: Sendable {
+    let id: String
+    let liveRowID: String?
+    let sections: [TurnSection]
+    let activity: LiveActivity?
 
-    static func liveTurn(for turn: TimelineTurn) -> (sections: [TurnSection], activity: LiveActivity?) {
+    init(_ turn: TimelineTurn) {
+        id = turn.id
+        liveRowID = turn.items.last?.id
         var activity = LiveActivity()
         var sections: [TurnSection] = []
         if let opener = turn.opener {
@@ -47,27 +61,23 @@ nonisolated enum TranscriptTurnSections {
         var work: [TimelineItem] = []
         var insertion = sections.count
         for item in turn.items {
-            if isActivityRow(item) && !item.hasPluginCall {
-                activity.include(item)
+            if TranscriptTurnSections.isActivityRow(item) && !item.hasPluginCall {
+                activity.include(item, liveRowID: liveRowID)
                 if work.isEmpty { insertion = sections.count }
                 work.append(item)
             } else {
                 sections.append(.item(item))
             }
         }
-        guard let last = work.last else { return (sections, nil) }
-        // A thought or commentary still streams when its disclosure is open.
-        if case let .event(event, _) = last, isThoughtOrCommentary(event), last.id == turn.items.last?.id {
-            activity.activeIDs.insert(last.id)
+        if !work.isEmpty {
+            sections.insert(.work(work, duration: 0, key: "work:\(turn.id)"), at: insertion)
         }
-        sections.insert(.work(work, duration: 0, key: "work:\(turn.id)"), at: insertion)
-        return (sections, activity)
+        self.sections = sections
+        self.activity = work.isEmpty ? nil : activity
     }
+}
 
-    private static func isThoughtOrCommentary(_ event: SessionEvent) -> Bool {
-        event.type == "acp_thought" || event.acp?.assistantPhase == .commentary
-    }
-
+nonisolated enum TranscriptTurnSections {
     static func isActivityRow(_ item: TimelineItem) -> Bool {
         switch item {
         case .tools: return true
@@ -75,7 +85,7 @@ nonisolated enum TranscriptTurnSections {
         case let .event(event, _):
             guard case nil = event.permission, event.type != "artifact", event.type != "error",
                   SessionEventLogic.planSurface(from: event) == nil else { return false }
-            if isThoughtOrCommentary(event) { return true }
+            if event.isThoughtOrCommentary { return true }
             return event.acp?.toolCalls?.isEmpty == false && (event.content ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
     }

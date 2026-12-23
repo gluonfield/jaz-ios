@@ -96,7 +96,7 @@ final class ProtocolReplayTests: XCTestCase {
             answer.content = text
             let timeline = TimelineBuilder.build(messages: [], events: [answer, tool], sessionID: "assistant-phases")
             let turn = try XCTUnwrap(timeline.turns.first)
-            let active = TranscriptTurnSections.activeSections(for: turn)
+            let active = RunningTurn(turn).sections
             let completed = TranscriptTurnSections.inactiveSections(for: turn, timeline: timeline)
             guard case let .item(.event(live, _)) = active.first,
                   case .work = completed.first,

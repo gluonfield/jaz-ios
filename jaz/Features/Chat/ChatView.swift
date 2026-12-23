@@ -139,7 +139,7 @@ struct ChatView: View {
         return ThreadScaffold {
             bodyContent(phase, find: find)
         } dock: {
-            composerDock
+            composerDock(timeline: phase.timeline)
         }
             .background(JazTheme.bg.ignoresSafeArea())
             .modifier(MessageInteractionHost(
@@ -150,8 +150,7 @@ struct ChatView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 if !findOpen, swarmOverview == nil,
-                   let detail, let request = timelineRequest(for: detail),
-                   let plan = timelineEntryToDisplay(for: request)?.timeline.latestProgressSurface,
+                   let plan = phase.timeline?.latestProgressSurface,
                    !plan.entries.isEmpty {
                     ToolbarItem(placement: .principal) {
                         ThreadPlanButton(plan: plan, working: runPolicy.running)
@@ -203,7 +202,7 @@ struct ChatView: View {
                 destination: destination,
                 swarmOverview: swarmOverview,
                 onSwarmUnavailable: { swarmSnapshot = nil },
-                agentState: pluginViewAgentState,
+                agentState: pluginViewAgentState(timeline: phase.timeline),
                 onSendPrompt: { text, attachments in sendComposerMessage(text, false, attachments) }
             )
                 .presentationDetents([.large])
@@ -287,9 +286,8 @@ struct ChatView: View {
         return session.archived != true
     }
 
-    private var composerDock: some View {
+    private func composerDock(timeline: TimelineBuild?) -> some View {
         let queuedPrompts = sessionStore.queuedMessages(for: sessionID)
-        let timeline = detail.flatMap { timelineEntryToDisplay(for: timelineRequest(for: $0)) }?.timeline
         let decision = timeline.flatMap { currentPlanDecision(in: $0) }
         let goal = isArchived ? nil : timeline?.activeGoal(recorded: detail?.session.goal)
 
@@ -472,8 +470,7 @@ struct ChatView: View {
 
     /// What a plugin's view hears of the agent: desktop's `working` and
     /// `asking`, a question to the person open in the chat.
-    private var pluginViewAgentState: ArtifactAgentState {
-        let timeline = detail.flatMap { timelineEntryToDisplay(for: timelineRequest(for: $0)) }?.timeline
+    private func pluginViewAgentState(timeline: TimelineBuild?) -> ArtifactAgentState {
         if timeline?.blockingPermissionIDs.isEmpty == false {
             return .asking
         }
@@ -566,16 +563,10 @@ struct ChatView: View {
     private func findResults(for phase: TranscriptPhase) -> ThreadFindResults {
         guard findOpen else { return .empty }
         let query = FindQuery(findQuery)
-        guard !query.isEmpty, case let .ready(_, request, entry) = phase else {
+        guard !query.isEmpty, case let .ready(_, transcript) = phase else {
             return ThreadFindResults(query: query, matches: ThreadFindMatches(), selection: findSelection)
         }
-        let matches = timelineCache.findMatches(
-            entry: entry,
-            query: query,
-            groupTurns: groupTurns,
-            runPolicy: runPolicy,
-            sentUsers: request.signature.sentUsers
-        )
+        let matches = timelineCache.findMatches(in: transcript, query: query)
         return ThreadFindResults(query: query, matches: matches, selection: findSelection)
     }
 
@@ -584,8 +575,13 @@ struct ChatView: View {
     private enum TranscriptPhase {
         case opening
         case failed(String)
-        case ready(ThreadDetail, ChatTimelineRequest, ChatTimelineEntry)
+        case ready(ChatTimelineRequest, ChatTranscript)
         case empty
+
+        var timeline: TimelineBuild? {
+            guard case let .ready(_, transcript) = self else { return nil }
+            return transcript.entry.timeline
+        }
     }
 
     private var transcriptPhase: TranscriptPhase {
@@ -603,7 +599,9 @@ struct ChatView: View {
         else {
             return .opening
         }
-        return .ready(detail, request, entry)
+        return .ready(request, ChatTranscript(
+            entry: entry, grouped: groupTurns, running: runPolicy.running, sentUsers: request.signature.sentUsers
+        ))
     }
 
     @ViewBuilder
@@ -616,8 +614,8 @@ struct ChatView: View {
             ThreadLoadFailureView(reason: error) {
                 await sessionStore.loadThread(id: sessionID, force: true)
             }
-        case let .ready(detail, request, entry):
-            transcript(detail, entry: entry, request: request, find: find)
+        case let .ready(request, content):
+            transcript(content, request: request, find: find)
                 .id(sessionID)
                 .transition(.threadTranscript)
         case .empty:
@@ -627,25 +625,20 @@ struct ChatView: View {
     }
 
     private func transcript(
-        _ detail: ThreadDetail,
-        entry: ChatTimelineEntry,
+        _ content: ChatTranscript,
         request: ChatTimelineRequest,
         find: ThreadFindResults
     ) -> some View {
-        let grouped = groupTurns
-        let timeline = entry.timeline
+        let detail = request.detail
+        let policy = runPolicy
+        let grouped = content.grouped
+        let timeline = content.entry.timeline
         let findActive = !find.query.isEmpty
         let historyCount = grouped ? timeline.turns.count : timeline.items.count
         let baselineVisibleHistory = grouped ? initialVisibleTurns : initialVisibleItems
         let historyBatchSize = grouped ? visibleTurnBatch : visibleItemBatch
-        // A just-sent message takes the active slot before the timeline rebuild.
-        let sentUsers = request.signature.sentUsers
-        let missingTurns = grouped ? entry.missingSentTurns(for: sentUsers) : []
-        let runningTurn = grouped ? RunningTurn(last: missingTurns.last ?? timeline.turns.last, policy: runPolicy) : nil
         let replyJump = messageActions.jump
-        let replyLocation = replyJump.flatMap {
-            entry.replyLocation($0.anchor, grouped: grouped, activeTurnID: runningTurn?.id)
-        }
+        let replyLocation = replyJump.flatMap { content.replyLocation($0.anchor) }
         let effectiveVisibleCount = min(
             historyCount,
             max(visibleHistoryCount, baselineVisibleHistory, replyLocation?.visibleCount ?? 0)
@@ -654,11 +647,14 @@ struct ChatView: View {
         let hiddenHistoryCount = historyStart
         let visibleItems = timeline.items.dropFirst(historyStart)
         let visibleTurns = timeline.turns.dropFirst(historyStart)
-        let missingItems = grouped ? [] : entry.missingSentItems(for: sentUsers)
-        let displayedTurns = Array(visibleTurns) + missingTurns
-        let displayedItems = Array(visibleItems) + missingItems
-        let insertedIDs = Set(missingTurns.map(\.id) + missingItems.map(\.id))
-        let timelineEmpty = displayedItems.isEmpty && displayedTurns.isEmpty && timeline.anchored.isEmpty
+        let missingTurns = content.missingTurns
+        let displayedTurns = grouped ? Array(visibleTurns) + missingTurns : []
+        let displayedItems = grouped ? [] : Array(visibleItems) + content.missingItems
+        let insertedIDs = Set(grouped ? missingTurns.map(\.id) : content.missingItems.map(\.id))
+        let timelineEmpty = historyCount == 0 && content.missingItems.isEmpty && timeline.anchored.isEmpty
+        let compacting = timeline.isCompacting || detail.compacting
+        let showStatus = grouped && policy.running &&
+            (content.runningTurn?.activity == nil || timeline.retrying != nil || compacting)
         let livenessUpdatedAtDate = detail.sessionUpdated?.date ?? ISODate.parse(detail.session.updatedAt)
         let livenessLastActivityDate = ChatRunPolicy.lastActivity(sessionID: sessionID, detail: detail, streams: streams)?.date
         let storedError = detail.session.status == "error"
@@ -673,7 +669,7 @@ struct ChatView: View {
             errorAction: continueErrorAction
         )
         let shownToolIDs = timeline.turns.last?.toolCallIDs ?? []
-        let arrivedToolIDs: Set<String> = runPolicy.showsCurrentWork && !findActive
+        let arrivedToolIDs: Set<String> = policy.showsCurrentWork && !findActive
             ? toolArrivals.arrived(shown: shownToolIDs, live: streams.liveToolIDs(for: sessionID), sessionID: sessionID)
             : []
         let flatGap = grouped ? CGFloat.zero : TranscriptRhythm.turnGap
@@ -698,7 +694,7 @@ struct ChatView: View {
                             : displayedItems.count > initialVisibleItems,
                         spacing: grouped ? TranscriptRhythm.turnGap : 0
                     ) {
-                        if timelineEmpty && !runPolicy.showsCurrentWork {
+                        if timelineEmpty && !policy.showsCurrentWork {
                             EmptyThreadView()
                         }
 
@@ -763,8 +759,7 @@ struct ChatView: View {
                             ForEach(displayedTurns) { turn in
                                 turnView(
                                     turn,
-                                    entry: entry,
-                                    running: runningTurn,
+                                    content: content,
                                     find: find,
                                     itemActions: timelineItemActions,
                                     replyLocation: replyLocation
@@ -773,13 +768,12 @@ struct ChatView: View {
                                 .transition(turnTransition(isOptimistic: insertedIDs.contains(turn.id)))
                             }
                         } else {
-                            let items = displayedItems
-                            let gaps = TranscriptRhythm.flatGaps(for: items)
-                            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                            let gaps = TranscriptRhythm.flatGaps(for: displayedItems)
+                            ForEach(Array(displayedItems.enumerated()), id: \.element.id) { index, item in
                                 timelineView(
                                     item,
                                     timeline: timeline,
-                                    active: runPolicy.running && item.id == timeline.items.last?.id,
+                                    active: policy.running && item.id == displayedItems.last?.id,
                                     find: find,
                                     itemActions: timelineItemActions
                                 )
@@ -793,21 +787,19 @@ struct ChatView: View {
                             PendingSteerBubble(prompt: steer)
                                 .transition(.pendingSteer(reduceMotion: reduceMotion))
                         }
-                        if grouped {
-                            if runPolicy.running && (runningTurn?.activity == nil || timeline.retrying != nil || timeline.isCompacting || detail.compacting) {
-                                SessionLivenessIndicator(
-                                    agent: detail.session.runtimeRef?.agent ?? detail.session.runtime,
-                                    starting: agentStarting,
-                                    thinking: timeline.isThinking,
-                                    compacting: timeline.isCompacting || detail.compacting,
-                                    retrying: timeline.retrying,
-                                    updatedAtDate: livenessUpdatedAtDate,
-                                    lastActivityDate: livenessLastActivityDate
-                                )
-                                .padding(.top, displayedTurns.isEmpty ? 0 : TranscriptRhythm.statusLineInset)
-                                .glidesBelowGrowingContent()
-                                .transition(.liveStatus(reduceMotion: reduceMotion))
-                            }
+                        if showStatus {
+                            SessionLivenessIndicator(
+                                agent: detail.session.runtimeRef?.agent ?? detail.session.runtime,
+                                starting: agentStarting,
+                                thinking: timeline.isThinking,
+                                compacting: compacting,
+                                retrying: timeline.retrying,
+                                updatedAtDate: livenessUpdatedAtDate,
+                                lastActivityDate: livenessLastActivityDate
+                            )
+                            .padding(.top, displayedTurns.isEmpty ? 0 : TranscriptRhythm.statusLineInset)
+                            .glidesBelowGrowingContent()
+                            .transition(.liveStatus(reduceMotion: reduceMotion))
                         }
 
                         if !timeline.anchored.isEmpty {
@@ -950,8 +942,7 @@ struct ChatView: View {
     /// The background-built entry for this thread, or, before the first one is
     /// ready, a cached entry from `SessionStore` or a thread small enough to
     /// build within a frame.
-    private func timelineEntryToDisplay(for request: ChatTimelineRequest?) -> ChatTimelineEntry? {
-        guard let request else { return nil }
+    private func timelineEntryToDisplay(for request: ChatTimelineRequest) -> ChatTimelineEntry? {
         if let entry = preparedEntry(for: request) {
             return entry
         }
@@ -1079,18 +1070,17 @@ struct ChatView: View {
     @ViewBuilder
     private func turnView(
         _ turn: TimelineTurn,
-        entry: ChatTimelineEntry,
-        running: RunningTurn?,
+        content: ChatTranscript,
         find: ThreadFindResults,
         itemActions: TimelineItemActions,
         replyLocation: ChatReplyLocation?
     ) -> some View {
-        let timeline = entry.timeline
-        let active = turn.id == running?.id ? running : nil
+        let timeline = content.entry.timeline
+        let active = turn.id == content.runningTurn?.id ? content.runningTurn : nil
         let containsTarget = find.target.map { target in
             turn.contains(itemID: target.match.id)
         } ?? false
-        let allSections = active?.sections ?? entry.sections(for: turn, active: false)
+        let allSections = content.sections(for: turn)
         let visibleLimit = max(
             turnSectionLimit(for: turn, sectionCount: allSections.count, findActive: !find.query.isEmpty),
             replyLocation?.turnID == turn.id ? replyLocation?.sectionLimit ?? 0 : 0

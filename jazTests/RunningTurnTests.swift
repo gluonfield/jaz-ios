@@ -14,7 +14,7 @@ final class RunningTurnTests: XCTestCase {
         let stuck = policy(status: "running", acpState: "running")
         XCTAssertFalse(stuck.showsCurrentWork, "The run has gone quiet for too long to count as current work")
 
-        let running = try XCTUnwrap(RunningTurn(last: timeline.turns.last, policy: stuck))
+        let running = try XCTUnwrap(transcript(timeline, policy: stuck).runningTurn)
         XCTAssertEqual(running.id, turn.id)
         guard case let .event(trailing, _) = try XCTUnwrap(turn.items.last) else {
             return XCTFail("The turn should end on its thought")
@@ -30,8 +30,36 @@ final class RunningTurnTests: XCTestCase {
         let timeline = try timeline(events: [
             tool(at: "08:00:05", calls: [call("grep", "grep -c scrap press.log", kind: "execute", status: "failed")])
         ])
-        XCTAssertNil(RunningTurn(last: timeline.turns.last, policy: policy(status: "idle", acpState: "cancelled")))
-        XCTAssertNil(RunningTurn(last: timeline.turns.last, policy: policy(status: "error", acpState: "failed")))
+        XCTAssertNil(transcript(timeline, policy: policy(status: "idle", acpState: "cancelled")).runningTurn)
+        XCTAssertNil(transcript(timeline, policy: policy(status: "error", acpState: "failed")).runningTurn)
+    }
+
+    func testNewSendFoldsThePreviousTurnForDisplaySearchAndReplyJumpsTogether() throws {
+        let answer = ChatMessage(seq: 2, role: "assistant", content: "Found cached data", createdAt: "2026-11-21T08:00:02Z")
+        let timeline = try timeline(events: [thought(at: "08:00:20")], answers: [answer])
+        let turn = try XCTUnwrap(timeline.turns.last)
+        let entry = ChatTimelineEntry(signature: signature, timeline: timeline)
+        let cache = ChatTimelineCache()
+        let query = FindQuery("cached")
+        let anchor = try XCTUnwrap(answer.messageAddress.replyAnchor)
+        let active = ChatTranscript(entry: entry, grouped: true, running: true, sentUsers: [])
+        let answerID = TimelineItem.message(answer).id
+        let thoughtID = try XCTUnwrap(turn.items.last).id
+
+        XCTAssertEqual(active.sections(for: turn).last?.id, "work:\(turn.id)")
+        XCTAssertEqual(cache.findMatches(in: active, query: query).match(at: 0)?.id, answerID)
+        XCTAssertEqual(active.replyLocation(anchor)?.sectionLimit, 2)
+
+        let send = LiveTurn(sessionID: "session", user: "Use cached data")
+        let input = LiveTurnReconciler.reconcile(messages: [answer], sends: [send])
+        let pending = ChatTranscript(entry: entry, grouped: true, running: true, sentUsers: input.sentUsers)
+        XCTAssertNil(pending.runningTurn)
+        XCTAssertEqual(pending.sections(for: turn).last?.id, answerID)
+        let matches = cache.findMatches(in: pending, query: query)
+        XCTAssertEqual(matches.match(at: 0)?.id, thoughtID)
+        XCTAssertEqual(matches.match(at: 1)?.id, answerID)
+        XCTAssertEqual(matches.match(at: 2)?.id, try XCTUnwrap(pending.missingItems.first).id)
+        XCTAssertEqual(pending.replyLocation(anchor)?.sectionLimit, 1)
     }
 
     /// Calls made in parallel arrive in one update and read as desktop's
@@ -81,12 +109,19 @@ final class RunningTurnTests: XCTestCase {
         )
     }
 
-    private func timeline(events: [String]) throws -> TimelineBuild {
+    private let signature = ChatTimelineSignature(sessionID: "session", detailRevision: 1, liveEventRevision: 0)
+
+    private func transcript(_ timeline: TimelineBuild, policy: ChatRunPolicy) -> ChatTranscript {
+        let entry = ChatTimelineEntry(signature: signature, timeline: timeline)
+        return ChatTranscript(entry: entry, grouped: true, running: policy.running, sentUsers: [])
+    }
+
+    private func timeline(events: [String], answers: [ChatMessage] = []) throws -> TimelineBuild {
         let messages = try JSONDecoder().decode([ChatMessage].self, from: Data(#"""
         [{"seq":1,"role":"user","content":"Rebuild the scrap dashboard.","blocks":[],"created_at":"2026-11-21T08:00:00Z"}]
         """#.utf8))
         let events = try JSONDecoder().decode([SessionEvent].self, from: Data("[\(events.joined(separator: ","))]".utf8))
-        return TimelineBuilder.build(messages: messages, events: events, sessionID: "session")
+        return TimelineBuilder.build(messages: messages + answers, events: events, sessionID: "session")
     }
 
     private func tool(at time: String, calls: [String]) -> String {
