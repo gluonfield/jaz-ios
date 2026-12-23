@@ -7,18 +7,38 @@ enum SessionRunSignal: Hashable, Sendable {
     /// Silent for long enough to look stuck, for this long when known.
     case stale(TimeInterval?)
 
-    var isStale: Bool {
-        if case .stale = self { return true }
-        return false
-    }
-
     var countsAsCurrentWork: Bool {
         self == .live
     }
 }
 
 @MainActor
-enum SessionLiveness {
+struct SessionLiveness {
+    enum Status: Equatable {
+        case work(String)
+        case system(String)
+        case alert(String, detail: String)
+
+        var label: String {
+            switch self {
+            case let .work(label), let .system(label), let .alert(label, _): label
+            }
+        }
+
+        var alertDetail: String? {
+            if case let .alert(_, detail) = self { return detail }
+            return nil
+        }
+    }
+
+    var agent: String?
+    var starting = false
+    var thinking = false
+    var compacting = false
+    var retrying: String?
+    var updatedAtDate: Date?
+    var lastActivityDate: Date?
+
     private static let staleInterval: TimeInterval = 120
 
     static func signal(running: Bool, updatedAt: String, lastActivityAt: String?, now: Date = .now) -> SessionRunSignal {
@@ -63,27 +83,19 @@ enum SessionLiveness {
         }
     }
 
-    /// What a run that looks stuck says beside its status: how long it has
-    /// been silent. A run heard from recently, or one whose provider is
-    /// retrying, shows its status alone.
-    static func detailText(for signal: SessionRunSignal, retrying: Bool) -> String {
-        guard !retrying, case let .stale(age) = signal else { return "" }
-        return age.map { "no updates for \(ElapsedTime.compact($0))" } ?? "no recent updates"
-    }
-
-    /// Desktop's status for a running thread, before any provider retry
-    /// status, which replaces it.
-    static func label(agent: String?, compacting: Bool, stale: Bool, starting: Bool, thinking: Bool) -> String {
-        if compacting {
-            return stale ? "Compaction is still marked running" : "Compacting"
+    func status(at now: Date) -> Status {
+        if let retrying { return .alert(retrying, detail: "") }
+        let signal = Self.signal(
+            running: true, updatedAtDate: updatedAtDate, lastActivityDate: lastActivityDate, now: now
+        )
+        if case let .stale(age) = signal {
+            let label = compacting ? "Compaction is still marked running" : "\(AgentLabel.name(agent)) is still marked running"
+            let detail = age.map { "no updates for \(ElapsedTime.compact($0))" } ?? "no recent updates"
+            return .alert(label, detail: detail)
         }
-        if stale {
-            return "\(AgentLabel.name(agent)) is still marked running"
-        }
-        if starting {
-            return "Starting \(AgentLabel.name(agent))"
-        }
-        return thinking ? "Thinking" : "Working"
+        if compacting { return .system("Compacting") }
+        if starting { return .system("Starting \(AgentLabel.name(agent))") }
+        return .work(thinking ? "Thinking" : "Working")
     }
 }
 

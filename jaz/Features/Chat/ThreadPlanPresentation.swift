@@ -6,9 +6,11 @@ struct ThreadPlanProgress {
         let state: PlanStepState?
     }
 
+    let key: String
     let steps: [Step]
 
     init(_ plan: PlanSurface) {
+        key = plan.key
         steps = plan.entries.map { Step(entry: $0, state: SessionEventLogic.planStepState($0)) }
     }
 
@@ -50,11 +52,10 @@ struct ThreadPlanPresentation<Content: View>: View {
     @ViewBuilder var content: (ThreadPlanTrigger?) -> Content
 
     var body: some View {
-        let progress = plan.map { ThreadPlanProgress($0) }
-        let planKey = progress?.steps.isEmpty == false ? plan?.key : nil
-        let isOpen = openPlanKey != nil && openPlanKey == planKey
-        let trigger = planKey.map { key in
-            ThreadPlanTrigger(activeText: progress?.activeStep?.entry.content) { openPlanKey = key }
+        let progress = plan.flatMap { $0.entries.isEmpty ? nil : ThreadPlanProgress($0) }
+        let isOpen = openPlanKey != nil && openPlanKey == progress?.key
+        let trigger = progress.map { plan in
+            ThreadPlanTrigger(activeText: plan.activeStep?.entry.content) { openPlanKey = plan.key }
         }
         content(trigger)
             .accessibilityHidden(isOpen)
@@ -82,7 +83,7 @@ struct ThreadPlanPresentation<Content: View>: View {
                     if !hasAnchor { close() }
                 }
             }
-            .onChange(of: planKey) { _, _ in close() }
+            .onChange(of: progress?.key) { _, _ in close() }
             .onDisappear(perform: close)
     }
 

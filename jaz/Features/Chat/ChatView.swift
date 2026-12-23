@@ -654,11 +654,16 @@ struct ChatView: View {
         let insertedIDs = Set(grouped ? missingTurns.map(\.id) : content.missingItems.map(\.id))
         let timelineEmpty = historyCount == 0 && content.missingItems.isEmpty && timeline.anchored.isEmpty
         let compacting = timeline.isCompacting || detail.compacting
-        let showStatus = grouped && policy.running && (
-            content.runningTurn?.activity == nil || timeline.retrying != nil || compacting || planTrigger?.activeText != nil
+        let showsDefaultStatus = content.runningTurn?.activity == nil || timeline.retrying != nil || compacting
+        let liveness = SessionLiveness(
+            agent: detail.session.runtimeRef?.agent ?? detail.session.runtime,
+            starting: agentStarting,
+            thinking: timeline.isThinking,
+            compacting: compacting,
+            retrying: timeline.retrying,
+            updatedAtDate: detail.sessionUpdated?.date ?? ISODate.parse(detail.session.updatedAt),
+            lastActivityDate: ChatRunPolicy.lastActivity(sessionID: sessionID, detail: detail, streams: streams)?.date
         )
-        let livenessUpdatedAtDate = detail.sessionUpdated?.date ?? ISODate.parse(detail.session.updatedAt)
-        let livenessLastActivityDate = ChatRunPolicy.lastActivity(sessionID: sessionID, detail: detail, streams: streams)?.date
         let storedError = detail.session.status == "error"
             ? detail.session.error?.trimmed.nilIfEmpty
                 ?? detail.acpError?.trimmed.nilIfEmpty
@@ -789,19 +794,20 @@ struct ChatView: View {
                             PendingSteerBubble(prompt: steer)
                                 .transition(.pendingSteer(reduceMotion: reduceMotion))
                         }
-                        if showStatus {
-                            SessionLivenessIndicator(
-                                agent: detail.session.runtimeRef?.agent ?? detail.session.runtime,
-                                starting: agentStarting,
-                                thinking: timeline.isThinking,
-                                compacting: compacting,
-                                retrying: timeline.retrying,
-                                updatedAtDate: livenessUpdatedAtDate,
-                                lastActivityDate: livenessLastActivityDate,
-                                planTrigger: planTrigger
-                            )
-                            .padding(.top, displayedTurns.isEmpty ? 0 : TranscriptRhythm.statusLineInset)
-                            .glidesBelowGrowingContent()
+                        if grouped && policy.running && (showsDefaultStatus || planTrigger?.activeText != nil) {
+                            SessionLivenessIndicator(liveness: liveness) { status in
+                                Group {
+                                    if case let .work(label) = status, let planTrigger {
+                                        planTrigger.button {
+                                            SessionLivenessRow(status: .work(planTrigger.activeText ?? label))
+                                        }
+                                    } else if showsDefaultStatus {
+                                        SessionLivenessRow(status: status)
+                                    }
+                                }
+                                .padding(.top, displayedTurns.isEmpty ? 0 : TranscriptRhythm.statusLineInset)
+                                .glidesBelowGrowingContent()
+                            }
                             .transition(.liveStatus(reduceMotion: reduceMotion))
                         }
 

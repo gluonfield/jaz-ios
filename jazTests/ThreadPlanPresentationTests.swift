@@ -15,9 +15,11 @@ final class ThreadPlanPresentationTests: XCTestCase {
     private var services: AppServices!
     private var entries: [PlanEntry] = []
     private var includesLiveTool = false
+    private var activityAge: TimeInterval = 0
 
     override func setUp() async throws {
         includesLiveTool = false
+        activityAge = 0
         entries = [
             PlanEntry(content: firstStep, status: "completed"),
             PlanEntry(content: secondStep, status: "completed"),
@@ -108,6 +110,18 @@ final class ThreadPlanPresentationTests: XCTestCase {
         XCTAssertLessThan(pending.maxY, status.minY)
     }
 
+    func testStalePlanDoesNotAddAStatusBelowToolActivity() async throws {
+        includesLiveTool = true
+        activityAge = 600
+        let window = try await showThread()
+        defer { window.isHidden = true }
+
+        _ = try await frame(of: "Capture simulator screenshots", in: window)
+        XCTAssertFalse(window.containsAccessibilityElement(activeStep))
+        let text = try recognizedText(in: window)
+        XCTAssertFalse(text.contains("is still marked running"), text)
+    }
+
     func testLongActiveStepLeavesTheToolbarUsableInNarrowLayout() async throws {
         let longStep = String(repeating: "Check alignment across screen sizes. ", count: 3).trimmingCharacters(in: .whitespaces)
         entries[2].content = longStep
@@ -194,7 +208,7 @@ final class ThreadPlanPresentationTests: XCTestCase {
     }
 
     private func threadHistory() throws -> Data {
-        let now = ISODate.format(.now)
+        let now = ISODate.format(Date.now.addingTimeInterval(-activityAge))
         let plan = PlanEvent(plan: entries)
         let planJSON = String(decoding: try JSONEncoder().encode(plan), as: UTF8.self)
         let toolEvent = includesLiveTool ? #"""

@@ -305,56 +305,41 @@ struct PlanDecisionDockCard: View {
 /// The live status line under a running thread's last turn: what it is
 /// doing, on its own while the run is heard from, or a red alert once it
 /// looks stuck or its provider is retrying.
-struct SessionLivenessIndicator: View {
-    var agent: String?
-    var starting = false
-    var thinking = false
-    var compacting = false
-    /// The provider's retry status, shown in place of the status.
-    var retrying: String?
-    var updatedAtDate: Date?
-    var lastActivityDate: Date?
-    var planTrigger: ThreadPlanTrigger?
+struct SessionLivenessIndicator<Content: View>: View {
+    let liveness: SessionLiveness
+    private let content: (SessionLiveness.Status) -> Content
+
+    init(
+        liveness: SessionLiveness,
+        @ViewBuilder content: @escaping (SessionLiveness.Status) -> Content = { SessionLivenessRow(status: $0) }
+    ) {
+        self.liveness = liveness
+        self.content = content
+    }
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { timeline in
+            content(liveness.status(at: timeline.date))
+        }
+    }
+}
+
+struct SessionLivenessRow: View {
+    let status: SessionLiveness.Status
 
     @ScaledMetric(relativeTo: .subheadline) private var labelSize = ActivityRowMetrics.labelSize
     @ScaledMetric(relativeTo: .subheadline) private var rowHeight = ActivityRowMetrics.rowHeight
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { timeline in
-            let signal = SessionLiveness.signal(
-                running: true,
-                updatedAtDate: updatedAtDate,
-                lastActivityDate: lastActivityDate,
-                now: timeline.date
-            )
-            let alert = signal.isStale || retrying != nil
-            let detail = SessionLiveness.detailText(for: signal, retrying: retrying != nil)
-            let status = SessionLiveness.label(
-                agent: agent,
-                compacting: compacting,
-                stale: signal.isStale,
-                starting: starting,
-                thinking: thinking
-            )
-            if let planTrigger, !alert, !compacting, !starting {
-                planTrigger.button {
-                    row(text: planTrigger.activeText ?? status, detail: "", alert: false)
-                }
-            } else {
-                row(text: retrying ?? status, detail: detail, alert: alert)
-            }
-        }
-    }
-
-    private func row(text: String, detail: String, alert: Bool) -> some View {
+        let detail = status.alertDetail
         HStack(spacing: 6) {
-            if alert {
+            if detail != nil {
                 // Desktop's 14 px glyph beside its 14 px status.
                 LucideGlyph(icon: .circleAlert, size: labelSize * JazFont.scale)
             }
-            Text(text)
+            Text(status.label)
                 .lineLimit(1)
-            if !detail.isEmpty {
+            if let detail, !detail.isEmpty {
                 Text(detail)
                     .lineLimit(1)
                     .monospacedDigit()
@@ -362,8 +347,8 @@ struct SessionLivenessIndicator: View {
             }
         }
         .font(JazFont.ui(labelSize))
-        .foregroundStyle(alert ? JazTheme.danger : JazTheme.ink3)
-        .liveShimmer(active: !alert)
+        .foregroundStyle(detail == nil ? JazTheme.ink3 : JazTheme.danger)
+        .liveShimmer(active: detail == nil)
         .frame(minHeight: rowHeight)
         .accessibilityElement(children: .combine)
     }

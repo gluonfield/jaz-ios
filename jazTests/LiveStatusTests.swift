@@ -5,26 +5,27 @@ import XCTest
 /// state, and the thread data that reaches it on the phone.
 @MainActor
 final class LiveStatusTests: XCTestCase {
-    /// "Working" stands alone while the run is heard from. Only a run that
-    /// looks stuck says how long it has been silent.
-    func testOnlyAStuckRunSaysHowLongItHasBeenSilent() {
-        XCTAssertEqual(SessionLiveness.detailText(for: .live, retrying: false), "")
-        XCTAssertEqual(SessionLiveness.detailText(for: .stale(600), retrying: false), "no updates for 10m")
-        XCTAssertEqual(SessionLiveness.detailText(for: .stale(nil), retrying: false), "no recent updates")
-        XCTAssertEqual(SessionLiveness.detailText(for: .stale(300), retrying: true), "")
-        XCTAssertEqual(SessionLiveness.detailText(for: .idle, retrying: false), "")
+    func testMissingActivityUsesTheStaleAlertWithoutAnElapsedTime() {
+        let liveness = SessionLiveness(agent: "claude")
+        XCTAssertEqual(liveness.status(at: .now), .alert("Claude is still marked running", detail: "no recent updates"))
     }
 
     func testStatusFollowsDesktopsPrecedence() {
-        func label(compacting: Bool = false, stale: Bool = false, starting: Bool = false, thinking: Bool = false) -> String {
-            SessionLiveness.label(agent: "claude", compacting: compacting, stale: stale, starting: starting, thinking: thinking)
-        }
-        XCTAssertEqual(label(), "Working")
-        XCTAssertEqual(label(thinking: true), "Thinking")
-        XCTAssertEqual(label(starting: true, thinking: true), "Starting Claude")
-        XCTAssertEqual(label(stale: true, starting: true), "Claude is still marked running")
-        XCTAssertEqual(label(compacting: true, thinking: true), "Compacting")
-        XCTAssertEqual(label(compacting: true, stale: true), "Compaction is still marked running")
+        let now = Date.now
+        var liveness = SessionLiveness(agent: "claude", updatedAtDate: now)
+        XCTAssertEqual(liveness.status(at: now), .work("Working"))
+        liveness.thinking = true
+        XCTAssertEqual(liveness.status(at: now), .work("Thinking"))
+        liveness.starting = true
+        XCTAssertEqual(liveness.status(at: now), .system("Starting Claude"))
+
+        let stale = now.addingTimeInterval(600)
+        XCTAssertEqual(liveness.status(at: stale), .alert("Claude is still marked running", detail: "no updates for 10m"))
+        liveness.compacting = true
+        XCTAssertEqual(liveness.status(at: now), .system("Compacting"))
+        XCTAssertEqual(liveness.status(at: stale), .alert("Compaction is still marked running", detail: "no updates for 10m"))
+        liveness.retrying = "Reconnecting"
+        XCTAssertEqual(liveness.status(at: stale), .alert("Reconnecting", detail: ""))
     }
 
     func testAgentsAreNamedAsOnDesktop() {
@@ -48,9 +49,11 @@ final class LiveStatusTests: XCTestCase {
         )
         XCTAssertTrue(stuck.running)
         XCTAssertFalse(stuck.showsCurrentWork)
-        let signal = SessionLiveness.signal(running: stuck.running, updatedAtDate: .now.addingTimeInterval(-600), lastActivityDate: nil)
-        XCTAssertTrue(signal.isStale)
-        XCTAssertEqual(SessionLiveness.detailText(for: signal, retrying: false), "no updates for 10m")
+        let now = Date.now
+        let signal = SessionLiveness.signal(
+            running: stuck.running, updatedAtDate: now.addingTimeInterval(-600), lastActivityDate: nil, now: now
+        )
+        XCTAssertEqual(signal, .stale(600))
     }
 
     func testRetryStatusLastsWhileTheRunsLatestEnvelopeCarriesIt() throws {

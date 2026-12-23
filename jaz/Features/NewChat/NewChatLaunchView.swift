@@ -39,12 +39,12 @@ struct NewChatLaunchView: View {
                     if messageShown {
                         MessageBubble(message: sent.message, sessionID: Self.placeholderSessionID)
                             .transition(.sentMessage(reduceMotion: reduceMotion))
-                        SessionLivenessIndicator(
+                        SessionLivenessIndicator(liveness: SessionLiveness(
                             agent: sent.agent,
                             starting: true,
                             updatedAtDate: .now,
                             lastActivityDate: .now
-                        )
+                        ))
                         .padding(.top, TranscriptRhythm.statusLineInset)
                         .transition(.statusLine(reduceMotion: reduceMotion))
                     }
