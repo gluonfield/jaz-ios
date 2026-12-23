@@ -161,6 +161,25 @@ final class BotDictationTests: XCTestCase {
         XCTAssertNil(store.error)
     }
 
+    func testFailedFinalizationNeverDeliversPartialSpeech() async throws {
+        for inChat in [true, false] {
+            services.preferences.setDraft("Note:", for: "primary")
+            _ = try await intent().perform()
+            let engine = try XCTUnwrap(engines.last)
+            engine.finalizeError = NSError(domain: "DictationTests", code: 1)
+            engine.emit("partial", isFinal: true)
+            try await Task.sleep(for: .milliseconds(20))
+            if inChat {
+                store.send { _ in XCTFail("sent partial transcript to chat") }
+            } else {
+                store.send()
+            }
+            try await waitUntil { self.store.recording == nil }
+            XCTAssertTrue(sent.isEmpty)
+            XCTAssertEqual(services.preferences.draft(for: "primary"), "Note: partial")
+        }
+    }
+
     func testAFailedSendKeepsTheWordsAsADraft() async throws {
         sendStatus = 500
         _ = try await intent().perform()

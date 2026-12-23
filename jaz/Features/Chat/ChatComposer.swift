@@ -137,8 +137,8 @@ struct ChatComposer: View, Equatable {
             guard let normalizedFileRoot else { return }
             await workspaceFiles.load(root: normalizedFileRoot)
         }
-        .task {
-            await skillCatalog.load()
+        .task(id: activeMentionTrigger?.sigil == "$") {
+            await skillCatalog.load(force: activeMentionTrigger?.sigil == "$")
         }
     }
 
@@ -164,7 +164,14 @@ struct ChatComposer: View, Equatable {
     }
 
     private var composerCard: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        ComposerBar(
+            text: $text, focus: $focused, placeholder: placeholder,
+            attachmentSource: $attachmentSource, planRequested: $planRequested,
+            offersPlan: offersPlan, action: composerAction, recorder: recordingControls,
+            micDisabled: listeningElsewhere, submissions: submissions, onRecord: startDictation
+        ) {
+            EmptyView()
+        } accessories: {
             if let draft = replies?.draft {
                 HStack(spacing: 4) {
                     MessageQuoteSnippet(reply: draft.reply)
@@ -189,144 +196,18 @@ struct ChatComposer: View, Equatable {
             }
             DraftAttachmentTiles(attachments: attachments, uploads: uploads, onRemove: removeAttachment)
                 .padding([.horizontal, .top], 4)
-            if planRequested {
-                HStack(spacing: 3) {
-                    Image(systemName: "list.bullet.clipboard")
-                        .font(.jazSystem(9, weight: .semibold))
-                    Text("Plan")
-                        .font(.jazSystem(11, weight: .semibold))
-                }
-                .foregroundStyle(JazTheme.onPrimary)
-                .padding(.horizontal, 8)
-                .frame(height: 22)
-                .background(Capsule().fill(JazTheme.primary))
-                .transition(.scale.combined(with: .opacity))
-            }
-
-            HStack(alignment: .bottom, spacing: 2) {
-                Menu {
-                    AttachmentSourceButtons(source: $attachmentSource)
-                    if offersPlan {
-                        Toggle(isOn: $planRequested) {
-                            Label("Plan Mode", systemImage: "list.bullet.clipboard")
-                        }
-                    }
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.jazSystem(25, weight: .regular))
-                        .foregroundStyle(JazTheme.ink)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .menuStyle(.button)
-                // The menu opens upwards; keep the list in the order written.
-                .menuOrder(.fixed)
-                .accessibilityLabel(messaging != nil ? "Attach" : "Composer options")
-
-                TextField(
-                    placeholder,
-                    text: $text,
-                    axis: .vertical
-                )
-                .font(.jazSystem(16))
-                .foregroundStyle(JazTheme.ink)
-                .accessibilityLabel(placeholder)
-                // Prose composer: keep native iOS text behaviour (autocorrect,
-                // predictive/inline suggestions, smart punctuation, sentence
-                // capitalisation). Identifier fields like search/URL still opt out.
-                .textInputAutocapitalization(.sentences)
-                .focused($focused)
-                .lineLimit(1...6)
-                .padding(.horizontal, 4)
-                .padding(.vertical, 9)
-                .frame(minHeight: 44)
-                .onChange(of: text) { _, value in
-                    pruneMentionTokens(for: value)
-                    if MentionCodec.activeTrigger(atEndOf: value)?.startOffset != dismissedMentionStart {
-                        dismissedMentionStart = nil
-                    }
-                    persistDraft()
-                }
-
-                ComposerRecordButton(action: startDictation)
-                    .disabled(listeningElsewhere)
-
-                switch primaryAction {
-                case .none:
-                    EmptyView()
-                case .stop:
-                    Button(action: onCancel) {
-                        Image(systemName: stopping ? "ellipsis" : "square.fill")
-                            .font(.jazSystem(12, weight: .bold))
-                            .foregroundStyle(JazTheme.bg)
-                            .frame(width: 36, height: 36)
-                            .background(Circle().fill(JazTheme.ink))
-                            .frame(width: 44, height: 44)
-                            .contentShape(Circle())
-                    }
-                    .buttonStyle(PressableButtonStyle())
-                    .disabled(stopping)
-                    .accessibilityLabel(stopping ? "Stopping" : "Stop")
-                case .voice:
-                    Button {
-                        onVoice?()
-                    } label: {
-                        Image(systemName: "waveform")
-                            .font(.jazSystem(18, weight: .bold))
-                            .foregroundStyle(JazTheme.bg)
-                            .frame(width: 36, height: 36)
-                            .background(Circle().fill(JazTheme.ink))
-                            .frame(width: 44, height: 44)
-                            .contentShape(Circle())
-                    }
-                    .buttonStyle(PressableButtonStyle())
-                    .disabled(listeningElsewhere)
-                    .accessibilityLabel("Voice mode")
-                case .send:
-                    Button(action: submitComposer) {
-                        Image(systemName: "arrow.up")
-                            .font(.jazSystem(21, weight: .bold))
-                            .foregroundStyle(JazTheme.bg)
-                            .frame(width: 36, height: 36)
-                            .background(Circle().fill(JazTheme.ink.opacity(sendDisabled ? 0.5 : 1)))
-                            .frame(width: 44, height: 44)
-                            .contentShape(Circle())
-                    }
-                    .buttonStyle(PressableButtonStyle())
-                    .disabled(sendDisabled)
-                    .accessibilityHint(failedUpload ? "Retry or remove the file that did not upload" : "")
-                    .sensoryFeedback(.impact(weight: .light), trigger: submissions)
-                    .keyboardShortcut(.return, modifiers: .command)
-                    .accessibilityLabel("Send message")
-                    .contextMenu {
-                        if running, let onQueue {
-                            Button("Add to queue", systemImage: "text.badge.plus") {
-                                submit(via: onQueue)
-                            }
-                        }
-                    }
-                }
-            }
-            .animation(.easeOut(duration: 0.16), value: planRequested)
-            .accessibilityHidden(isDictating)
-            .allowsHitTesting(!isDictating)
-            .opacity(isDictating ? 0 : 1)
-            .overlay {
-                if externalDictationActive, let botDictation {
-                    ComposerDictationControls(botDictation: botDictation) {
-                        botDictation.send { transcript in
-                            onSend(transcript, false, [], replies?.draft?.reply)
-                            withAnimation(MessageMotion.replyBar) { replies?.draft = nil }
-                        }
-                    }
-                } else if dictation.phase != nil {
-                    ComposerDictationControls(dictation: dictation)
-                }
-            }
         }
-        .jazInputSurface()
+        .onChange(of: text) { _, value in
+            pruneMentionTokens(for: value)
+            if MentionCodec.activeTrigger(atEndOf: value)?.startOffset != dismissedMentionStart {
+                dismissedMentionStart = nil
+            }
+            persistDraft()
+        }
     }
+}
 
+extension ChatComposer {
     private var normalizedFileRoot: String? {
         let root = fileRoot?.trimmed ?? ""
         return root.isEmpty ? nil : root
@@ -342,19 +223,24 @@ struct ChatComposer: View, Equatable {
         planAvailable && messaging == nil
     }
 
-    /// A messaging chat mentions bots; a thread mentions skills, and files
-    /// when it has a workspace.
+    /// $ always means skills. @ means bots in chats or files in a workspace.
     private var allowedMentionSigils: Set<Character> {
-        if messaging != nil { return ["@"] }
-        return normalizedFileRoot == nil ? ["$"] : ["@", "$"]
+        messaging != nil || normalizedFileRoot != nil ? ["@", "$"] : ["$"]
     }
 
     private var effectiveDraftKey: String {
         draftKey ?? sessionID
     }
 
-    private var primaryAction: ComposerPrimaryAction {
-        .resolve(running: running, hasContent: hasContent, voiceAvailable: onVoice != nil)
+    private var composerAction: ComposerAction {
+        switch ComposerPrimaryAction.resolve(running: running, hasContent: hasContent, voiceAvailable: onVoice != nil) {
+        case .none: return .none
+        case .stop: return .stop(stopping: stopping, onCancel)
+        case .voice: return onVoice.map { .voice(enabled: true, $0) } ?? .none
+        case .send:
+            let queue: (() -> Void)? = running ? onQueue.map { queue in { submit(via: queue) } } : nil
+            return .send(enabled: !sendDisabled, failedUpload: failedUpload, queue: queue, submitComposer)
+        }
     }
 
     /// Start Dictation is recording to this chat; the unified composer surface hosts its controls.
@@ -362,8 +248,16 @@ struct ChatComposer: View, Equatable {
         botDictation?.records(inChat: sessionID) == true
     }
 
-    private var isDictating: Bool {
-        externalDictationActive || dictation.phase != nil
+    private var recordingControls: ComposerDictationControls? {
+        if externalDictationActive, let botDictation {
+            return ComposerDictationControls(botDictation: botDictation) {
+                botDictation.send { transcript in
+                    onSend(transcript, false, [], replies?.draft?.reply)
+                    withAnimation(MessageMotion.replyBar) { replies?.draft = nil }
+                }
+            }
+        }
+        return dictation.phase == nil ? nil : ComposerDictationControls(dictation: dictation)
     }
 
     /// One microphone: Start Dictation's recording keeps this composer's closed.
@@ -372,10 +266,11 @@ struct ChatComposer: View, Equatable {
     }
 
     private func startDictation() {
-        dictation.start { transcript in
+        dictation.startWithDisposition { transcript, disposition in
             let updated = ComposerDictation.inserting(transcript, into: text)
             text = updated
             persistDraft(text: updated)
+            if disposition == .send { submitComposer() }
         }
     }
 
@@ -424,7 +319,7 @@ struct ChatComposer: View, Equatable {
     /// What the active @ or $ suggests: bots in a messaging chat, otherwise
     /// skills or workspace files.
     private func mentionPanel(for trigger: ActiveMentionTrigger) -> MentionPanelContent {
-        if let messaging {
+        if trigger.sigil == "@", let messaging {
             return MentionPanelContent(
                 title: "Bots",
                 systemImage: "at",

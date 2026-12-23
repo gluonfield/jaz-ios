@@ -14,14 +14,63 @@ nonisolated enum TurnSection: Identifiable, Sendable {
     }
 }
 
+nonisolated struct LiveActivity {
+    var activeIDs: Set<String> = []
+    var current: ACPToolCall?
+
+    mutating func include(_ item: TimelineItem) {
+        let calls: [ACPToolCall]
+        switch item {
+        case let .tools(group, _, _): calls = group
+        case let .event(event, _): calls = event.acp?.toolCalls ?? []
+        default: return
+        }
+        if let call = calls.last(where: { ToolRendering.isRunningToolStatus($0.status) }) {
+            current = call
+            activeIDs.insert(item.id)
+        }
+    }
+}
+
 nonisolated enum TranscriptTurnSections {
     static func activeSections(for turn: TimelineTurn) -> [TurnSection] {
+        liveTurn(for: turn).sections
+    }
+
+    static func liveTurn(for turn: TimelineTurn) -> (sections: [TurnSection], activity: LiveActivity?) {
+        var activity = LiveActivity()
         var sections: [TurnSection] = []
         if let opener = turn.opener {
             sections.append(.item(opener))
         }
-        sections += turn.items.map(TurnSection.item)
-        return sections
+        // Keep visible answers in place as the activity history grows.
+        var work: [TimelineItem] = []
+        var insertion = sections.count
+        for item in turn.items {
+            if isFoldableActivity(item) {
+                activity.include(item)
+                if work.isEmpty { insertion = sections.count }
+                work.append(item)
+            } else {
+                sections.append(.item(item))
+            }
+        }
+        if !work.isEmpty {
+            sections.insert(.work(work, duration: 0, key: "work:\(turn.id)"), at: insertion)
+        }
+        return (sections, work.isEmpty ? nil : activity)
+    }
+
+    static func isFoldableActivity(_ item: TimelineItem) -> Bool {
+        switch item {
+        case .tools: return true
+        case .message, .app, .compaction: return false
+        case let .event(event, _):
+            guard event.permission == nil, event.type != "artifact", event.type != "error",
+                  SessionEventLogic.planSurface(from: event) == nil else { return false }
+            if event.type == "acp_thought" || event.acp?.assistantPhase == .commentary { return true }
+            return event.acp?.toolCalls?.isEmpty == false && (event.content ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
     }
 
     static func inactiveSections(for turn: TimelineTurn, timeline: TimelineBuild) -> [TurnSection] {
@@ -72,24 +121,7 @@ nonisolated enum TranscriptRhythm {
     }
 
     static func isActivityRow(_ item: TimelineItem) -> Bool {
-        switch item {
-        case .tools:
-            return true
-        case .message, .app, .compaction:
-            return false
-        case let .event(event, _):
-            if event.type == "acp_thought" || event.acp?.assistantPhase == .commentary {
-                return true
-            }
-            if case .some = event.permission {
-                return false
-            }
-            guard event.type != "artifact",
-                  event.acp?.toolCalls?.isEmpty == false,
-                  (event.content ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            else { return false }
-            return SessionEventLogic.planSurface(from: event) == nil
-        }
+        TranscriptTurnSections.isFoldableActivity(item)
     }
 
     static func gap(before current: Bool, after previous: Bool?) -> CGFloat {

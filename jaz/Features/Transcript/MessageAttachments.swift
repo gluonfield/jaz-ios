@@ -254,49 +254,6 @@ struct ProjectedImagesView: View {
     }
 }
 
-/// Renders web/source citations attached to projected assistant replies.
-struct ProjectedCitationsView: View {
-    var citations: [ProjectedCitation]
-    var onOpenWebURL: (URL) -> Void
-
-    private var linkable: [(label: String, url: URL)] {
-        var seen: Set<String> = []
-        return citations.compactMap { citation in
-            guard let url = citation.webURL, seen.insert(url.absoluteString).inserted else { return nil }
-            return (citation.displayLabel, url)
-        }
-    }
-
-    var body: some View {
-        let items = linkable
-        if !items.isEmpty {
-            FlowLayout(spacing: 6, horizontalAlignment: .leading) {
-                ForEach(items, id: \.url.absoluteString) { item in
-                    Button {
-                        onOpenWebURL(item.url)
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "link")
-                                .font(.jazSystem(10, weight: .semibold))
-                                .foregroundStyle(JazTheme.ink3)
-                            Text(item.label)
-                                .font(JazFont.ui(11, weight: .medium))
-                                .foregroundStyle(JazTheme.ink2)
-                                .lineLimit(1)
-                        }
-                        .padding(.horizontal, 10)
-                        .frame(minHeight: 28)
-                        .background(Capsule().fill(JazTheme.surface))
-                        .overlay(Capsule().strokeBorder(JazTheme.borderDim, lineWidth: 1))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Source: \(item.label)")
-                }
-            }
-        }
-    }
-}
-
 /// Full-screen, zoomable pager over one message's images.
 struct TranscriptImageViewer: View {
     var images: [TranscriptViewerImage]

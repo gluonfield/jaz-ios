@@ -5,6 +5,7 @@ struct WorkSectionView: View {
     var duration: TimeInterval
     var timeline: TimelineBuild
     var currentSessionID: String
+    var activity: LiveActivity?
     var find = ThreadFindResults.empty
     var onOpenSession: (String) -> Void = { _ in }
     var onOpenFileReference: (FileReference) -> Void = { _ in }
@@ -25,20 +26,29 @@ struct WorkSectionView: View {
         return items.contains { $0.messageAddress.matches(anchor) }
     }
 
+    private var title: String {
+        guard let activity else { return "Worked for \(formatDuration(duration))" }
+        if let current = activity.current { return ToolRendering.presentation(for: current).label }
+        return timeline.isThinking ? "Thinking" : "Working"
+    }
+
     var body: some View {
+        let label = title
         VStack(alignment: .leading, spacing: 0) {
             Button {
                 withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { open.toggle() }
             } label: {
                 ActivityRowLabel(
-                    title: "Worked for \(formatDuration(duration))",
+                    title: label,
                     weight: .medium,
+                    shimmers: activity != nil,
                     expandable: true,
                     open: effectiveOpen
                 )
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Worked for \(formatDuration(duration))")
+            .accessibilityLabel(label)
+            .accessibilityHint("Toggle activity history")
             .accessibilityValue(effectiveOpen ? "Expanded" : "Collapsed")
 
             if effectiveOpen {
@@ -49,6 +59,7 @@ struct WorkSectionView: View {
                             item: item,
                             timeline: timeline,
                             sessionID: currentSessionID,
+                            active: activity?.activeIDs.contains(item.id) == true,
                             find: find,
                             errorAction: itemActions.errorAction(for: item.id),
                             onOpenSession: onOpenSession,

@@ -374,6 +374,16 @@ final class BotChatTests: XCTestCase {
 
 @MainActor
 final class BotMentionTests: XCTestCase {
+    func testBareDollarOffersCloudSkillAndPreservesItsResource() throws {
+        let trigger = try XCTUnwrap(MentionCodec.activeTrigger(atEndOf: "$"))
+        let skill = SkillInfo(name: "pptx", path: "skill://cloud/pptx/SKILL.md")
+        let suggestions = ComposerMentionSuggester.skillSuggestions(skills: [skill], trigger: trigger)
+        let token = try XCTUnwrap(suggestions.first?.token)
+        let text = MentionCodec.insert(token, into: "$", replacing: trigger)
+        let sent = MentionCodec.expandMentions(in: text, insertedTokens: [token.display: token], fileIndex: nil)
+        XCTAssertEqual(sent.trimmed, "[$pptx](skill://cloud/pptx/SKILL.md)")
+    }
+
     func testMentioningABotSendsALinkTheRoomRoutesAndTheAppOpens() throws {
         let bots = try XCTUnwrap(JSONDecoder().decode(BotsResponse.self, from: Data(botsFixture.utf8)).bots)
         var renamed = bots[1]

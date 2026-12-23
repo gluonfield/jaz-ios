@@ -542,6 +542,26 @@ final class ComposerVoiceInputTests: XCTestCase {
         XCTAssertFalse(guardRef.isIdleTimerDisabled)
     }
 
+    func testDictationSendRequiresExplicitRequestAndCleanCompletion() async throws {
+        for requestSend in [false, true] {
+            let engine = StubDictationEngine()
+            let dictation = ComposerDictation(
+                idleTimerGuard: IdleTimerGuard { _ in },
+                notificationCenter: NotificationCenter(),
+                backgroundTaskHandler: makeStubBackgroundTasks().handler,
+                makeEngine: { engine }
+            )
+            var decisions: [Bool] = []
+            dictation.startWithDisposition { _, disposition in decisions.append(disposition == .send) }
+            try await waitUntil { dictation.phase == .recording }
+            engine.emit("Hello", isFinal: true)
+            if requestSend { dictation.finishAndSend() } else { dictation.finish() }
+            try await waitUntil { dictation.phase == nil }
+            XCTAssertEqual(decisions, [requestSend])
+            XCTAssertFalse(dictation.sendRequested)
+        }
+    }
+
     func testFinalizationFailurePreservesFinalizedAndVolatileTranscript() async throws {
         let guardRef = IdleTimerGuard { _ in }
         let engine = StubDictationEngine()
@@ -554,14 +574,17 @@ final class ComposerVoiceInputTests: XCTestCase {
         )
 
         var delivered: String?
-        dictation.start { delivered = $0 }
+        dictation.startWithDisposition { text, disposition in
+            XCTAssertEqual(disposition, .recoveredDraft)
+            delivered = text
+        }
         try await waitUntil { dictation.phase == .recording }
 
         engine.emit("First sentence.", isFinal: true)
         engine.emit("second half still speaking", isFinal: false)
         try await Task.sleep(for: .milliseconds(20))
 
-        dictation.finish()
+        dictation.finishAndSend()
         try await waitUntil { dictation.phase == nil }
 
         XCTAssertEqual(delivered, "First sentence. second half still speaking")

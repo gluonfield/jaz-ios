@@ -146,11 +146,17 @@ struct ChatView: View {
                 threadID: sessionID, state: messageActions,
                 onNavigate: { transcriptScrollPolicy.stopFollowing() }
             ))
-            // No title at the top of the thread page — keep the nav bar chrome
-            // (back button + toolbar actions) but show no title text.
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                if !findOpen, swarmOverview == nil,
+                   let detail, let request = timelineRequest(for: detail),
+                   let plan = timelineEntryToDisplay(for: request)?.timeline.latestProgressSurface,
+                   !plan.entries.isEmpty {
+                    ToolbarItem(placement: .principal) {
+                        ThreadPlanButton(plan: plan, working: runPolicy.running)
+                    }
+                }
                 ThreadToolbar(
                     findOpen: findOpen,
                     canCreateChat: connection.canWriteWorkspace,
@@ -653,6 +659,7 @@ struct ChatView: View {
         let displayedItems = Array(visibleItems) + missingItems
         let insertedIDs = Set(missingTurns.map(\.id) + missingItems.map(\.id))
         let runningTurn = RunningTurn(turns: displayedTurns, policy: runPolicy)
+        let liveTurn = runningTurn == nil ? nil : displayedTurns.last.map { TranscriptTurnSections.liveTurn(for: $0) }
         let timelineEmpty = displayedItems.isEmpty && displayedTurns.isEmpty && timeline.anchored.isEmpty
         let livenessUpdatedAtDate = detail.sessionUpdated?.date ?? ISODate.parse(detail.session.updatedAt)
         let livenessLastActivityDate = ChatRunPolicy.lastActivity(sessionID: sessionID, detail: detail, streams: streams)?.date
@@ -761,6 +768,7 @@ struct ChatView: View {
                                     entry: entry,
                                     timeline: timeline,
                                     running: runningTurn,
+                                    liveTurn: turn.id == runningTurn?.id ? liveTurn : nil,
                                     findActive: findActive,
                                     find: find,
                                     itemActions: timelineItemActions,
@@ -791,7 +799,7 @@ struct ChatView: View {
                                 .transition(.pendingSteer(reduceMotion: reduceMotion))
                         }
                         if grouped {
-                            if runPolicy.running {
+                            if runPolicy.running && (liveTurn?.activity == nil || timeline.retrying != nil || timeline.isCompacting || detail.compacting) {
                                 SessionLivenessIndicator(
                                     agent: detail.session.runtimeRef?.agent ?? detail.session.runtime,
                                     starting: agentStarting,
@@ -1079,6 +1087,7 @@ struct ChatView: View {
         entry: ChatTimelineEntry,
         timeline: TimelineBuild,
         running: RunningTurn?,
+        liveTurn: (sections: [TurnSection], activity: LiveActivity?)?,
         findActive: Bool,
         find: ThreadFindResults,
         itemActions: TimelineItemActions,
@@ -1087,7 +1096,7 @@ struct ChatView: View {
         let containsTarget = find.target.map { target in
             turn.contains(itemID: target.match.id)
         } ?? false
-        let allSections = entry.sections(for: turn, active: turn.id == running?.id)
+        let allSections = liveTurn?.sections ?? entry.sections(for: turn, active: false)
         let visibleLimit = max(
             turnSectionLimit(for: turn, sectionCount: allSections.count, findActive: findActive),
             replySectionLimit ?? 0
@@ -1121,6 +1130,7 @@ struct ChatView: View {
                             duration: duration,
                             timeline: timeline,
                             currentSessionID: sessionID,
+                            activity: liveTurn?.activity,
                             find: find,
                             onOpenSession: { navigation.selectSession($0) },
                             onOpenFileReference: openFileReference,

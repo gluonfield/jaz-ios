@@ -212,8 +212,8 @@ struct NewChatView: View {
             guard let normalizedFileRoot else { return }
             await workspaceFiles.load(root: normalizedFileRoot)
         }
-        .task {
-            await skillCatalog.load()
+        .task(id: activeMentionTrigger?.sigil == "$") {
+            await skillCatalog.load(force: activeMentionTrigger?.sigil == "$")
         }
     }
 
@@ -449,6 +449,9 @@ struct NewChatView: View {
                 ProgressView("Adding shared photos…")
                     .font(.footnote)
             }
+            if dictation.phase == nil {
+                modelSelector
+            }
             composerCard
 
             if let error {
@@ -461,129 +464,63 @@ struct NewChatView: View {
         .attachmentSources($attachmentSource, failure: $importError) { attachments.append($0) }
     }
 
+    private var modelSelector: some View {
+        Button { modelPickerPresented = true } label: {
+            HStack(spacing: 5) {
+                Text(configuration.modelLabel).font(.jazSystem(14, weight: .medium))
+                if !configuration.reasoningEffortLabel.isEmpty {
+                    Text(configuration.reasoningEffortLabel).font(.jazSystem(13))
+                }
+                Image(systemName: "chevron.down").font(.jazSystem(9, weight: .semibold))
+            }
+            .foregroundStyle(JazTheme.ink2)
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .padding(.horizontal, 10)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!configuration.hasAgent)
+        .accessibilityLabel("Choose model and reasoning")
+        .accessibilityValue([configuration.modelLabel, configuration.reasoningEffortLabel]
+            .filter { !$0.isEmpty }.joined(separator: ", "))
+    }
+
+    private var composerAction: ComposerAction {
+        if hasContent {
+            return .send(enabled: canSend, failedUpload: false, queue: nil, { Task { await send() } })
+        }
+        guard connection.supportsVoice else { return .none }
+        return .voice(enabled: canStartVoice, { Task { await startVoice() } })
+    }
+
     private var composerCard: some View {
-        let layout = verticalSizeClass == .compact
-            ? AnyLayout(HStackLayout(alignment: .bottom, spacing: 4))
-            : AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
-        return VStack(alignment: .leading, spacing: 6) {
+        ComposerBar(
+            text: $prompt, focus: $promptFocused,
+            placeholder: configuration.hasAgent ? "Message your assistant…" : "Pick an agent to begin",
+            attachmentSource: $attachmentSource, planRequested: $planRequested,
+            offersPlan: !connection.isCloud,
+            action: composerAction,
+            recorder: dictation.phase == nil ? nil : ComposerDictationControls(dictation: dictation),
+            micDisabled: sending || !configuration.hasAgent || botDictation?.recording != nil,
+            fieldDisabled: !configuration.hasAgent,
+            onRecord: {
+                dictation.startWithDisposition { transcript, disposition in
+                    prompt = ComposerDictation.inserting(transcript, into: prompt)
+                    if disposition == .send { Task { await send() } }
+                }
+            }
+        ) {
+            if !connection.isCloud, let worktreeBinding {
+                Toggle(isOn: worktreeBinding) {
+                    Label("Worktree", systemImage: "arrow.triangle.branch")
+                }
+            }
+        } accessories: {
             DraftAttachmentTiles(attachments: draftAttachments, onRemove: removeAttachment)
                 .padding([.horizontal, .top], 4)
-            layout {
-                TextField(
-                    configuration.hasAgent ? "Message your assistant…" : "Pick an agent to begin",
-                    text: $prompt,
-                    axis: .vertical
-                )
-                .font(.jazSystem(16))
-                .foregroundStyle(JazTheme.ink)
-                .accessibilityLabel("Message your assistant")
-                .textInputAutocapitalization(.sentences)
-                .focused($promptFocused)
-                .lineLimit(1...(verticalSizeClass == .compact ? 2 : 6))
-                .padding(.horizontal, 12)
-                .padding(.top, 8)
-                .padding(.bottom, 4)
-                .frame(minHeight: 48)
-                .disabled(!configuration.hasAgent || dictation.phase != nil)
-
-                HStack(spacing: 4) {
-                    Menu {
-                        AttachmentSourceButtons(source: $attachmentSource)
-                        if !connection.isCloud {
-                            Toggle(isOn: $planRequested) {
-                                Label("Plan Mode", systemImage: "list.bullet.clipboard")
-                            }
-                            if let worktreeBinding {
-                                Toggle(isOn: worktreeBinding) {
-                                    Label("Worktree", systemImage: "arrow.triangle.branch")
-                                }
-                            }
-                            Button("Start voice conversation", systemImage: "waveform") {
-                                Task { await startVoice() }
-                            }
-                            .disabled(!canStartVoice || hasContent || botDictation?.recording != nil)
-                        }
-                    } label: {
-                        Image(systemName: "plus")
-                            .font(.jazSystem(25, weight: .regular))
-                            .foregroundStyle(planRequested ? JazTheme.primary : JazTheme.ink)
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .menuStyle(.button)
-                    // The menu opens upwards; keep the list in the order written.
-                    .menuOrder(.fixed)
-                    .accessibilityLabel("Composer options")
-                    .accessibilityValue(planRequested ? "Plan mode on" : "Plan mode off")
-
-                    Button {
-                        modelPickerPresented = true
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text(configuration.modelLabel)
-                                .font(.jazSystem(14, weight: .medium))
-                            if !configuration.reasoningEffortLabel.isEmpty {
-                                Text(configuration.reasoningEffortLabel)
-                                    .font(.jazSystem(13))
-                                    .foregroundStyle(JazTheme.ink3)
-                            }
-                            Image(systemName: "chevron.down")
-                                .font(.jazSystem(9, weight: .semibold))
-                                .foregroundStyle(JazTheme.ink3)
-                        }
-                        .foregroundStyle(JazTheme.ink)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .frame(maxWidth: verticalSizeClass == .compact ? 160 : nil, alignment: .leading)
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!configuration.hasAgent)
-                    .accessibilityLabel("Choose model and reasoning")
-                    .accessibilityValue([configuration.modelLabel, configuration.reasoningEffortLabel]
-                        .filter { !$0.isEmpty }.joined(separator: ", "))
-
-                    Spacer(minLength: 0)
-
-                    ComposerRecordButton {
-                        promptFocused = false
-                        dictation.start { transcript in
-                            prompt = ComposerDictation.inserting(transcript, into: prompt)
-                        }
-                    }
-                    .disabled(sending || !configuration.hasAgent || botDictation?.recording != nil)
-
-                    if hasContent {
-                        Button {
-                            Task { await send() }
-                        } label: {
-                            Image(systemName: "arrow.up")
-                                .font(.jazSystem(21, weight: .bold))
-                                .foregroundStyle(JazTheme.bg)
-                                .frame(width: 36, height: 36)
-                                .background(Circle().fill(JazTheme.ink.opacity(canSend ? 1 : 0.5)))
-                                .frame(width: 44, height: 44)
-                                .contentShape(Circle())
-                        }
-                        .buttonStyle(PressableButtonStyle())
-                        .disabled(!canSend)
-                        .keyboardShortcut(.return, modifiers: .command)
-                        .accessibilityLabel("Send message")
-                    }
-                }
-                .accessibilityHidden(dictation.phase != nil)
-                .allowsHitTesting(dictation.phase == nil)
-                .opacity(dictation.phase == nil ? 1 : 0)
-                .overlay {
-                    if dictation.phase != nil {
-                        ComposerDictationControls(dictation: dictation)
-                    }
-                }
-                .fixedSize(horizontal: verticalSizeClass == .compact, vertical: false)
-            }
         }
-        .jazInputSurface()
         .jazAttachmentDropTarget(dropTargeted && !sending)
         .onDrop(
             of: AttachmentUploadLoader.droppedFileTypeIdentifiers,

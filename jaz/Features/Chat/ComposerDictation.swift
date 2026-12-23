@@ -95,6 +95,8 @@ final class ComposerDictation {
 
     private(set) var phase: Phase?
     private(set) var level: Double = 0
+    enum Disposition: Equatable { case draft, recoveredDraft, send }
+    private(set) var sendRequested = false
     var error: String?
 
     // Created per recording: SwiftUI re-runs a @State initializer on every parent render.
@@ -130,8 +132,13 @@ final class ComposerDictation {
     }
 
     func start(onComplete: @escaping @MainActor (String) -> Void) {
+        startWithDisposition { text, _ in onComplete(text) }
+    }
+
+    func startWithDisposition(onComplete: @escaping @MainActor (String, Disposition) -> Void) {
         guard phase == nil else { return }
         phase = .starting
+        sendRequested = false
         level = 0
         error = nil
         let run = ActiveRun(
@@ -144,6 +151,12 @@ final class ComposerDictation {
         )
         activeRun = run
         run.start()
+    }
+
+    func finishAndSend() {
+        guard phase == .recording else { return }
+        sendRequested = true
+        finish()
     }
 
     /// Stops listening and transcribes what was said; before recording there is nothing to keep.
@@ -160,6 +173,7 @@ final class ComposerDictation {
     }
 
     func cancel() {
+        sendRequested = false
         guard phase != nil else { return }
         let cancelled = activeRun
         activeRun = nil
@@ -195,18 +209,21 @@ final class ComposerDictation {
         _ run: ActiveRun,
         preserved: String,
         failureMessage: String?,
-        onComplete: @MainActor (String) -> Void
+        onComplete: @MainActor (String, Disposition) -> Void
     ) {
         guard activeRun === run else { return }
         activeRun = nil
         phase = nil
         level = 0
         run.tearDown(cancelEngine: false)
+        // A partial transcript recovered after a failure is only safe as a draft.
+        let disposition: Disposition = failureMessage != nil ? .recoveredDraft : (sendRequested ? .send : .draft)
+        sendRequested = false
         if preserved.trimmed.isEmpty {
             error = failureMessage ?? "No speech was detected. Try again."
         } else {
             error = nil
-            onComplete(preserved)
+            onComplete(preserved, disposition)
         }
     }
 }
@@ -220,7 +237,7 @@ private final class ActiveRun {
     private let engine: any ComposerDictationEngine
     private let notificationCenter: NotificationCenter
     private let backgroundTaskHandler: ComposerDictationBackgroundTaskHandler
-    private let onComplete: @MainActor (String) -> Void
+    private let onComplete: @MainActor (String, ComposerDictation.Disposition) -> Void
 
     private var idleTimerLease: IdleTimerGuard.Lease?
     private var interruptionObserver: NSObjectProtocol?
@@ -237,7 +254,7 @@ private final class ActiveRun {
         idleTimerLease: IdleTimerGuard.Lease,
         notificationCenter: NotificationCenter,
         backgroundTaskHandler: ComposerDictationBackgroundTaskHandler,
-        onComplete: @escaping @MainActor (String) -> Void
+        onComplete: @escaping @MainActor (String, ComposerDictation.Disposition) -> Void
     ) {
         self.owner = owner
         self.engine = engine

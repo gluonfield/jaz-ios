@@ -59,6 +59,16 @@ nonisolated struct ProjectedImage: Codable, Hashable, Sendable {
 }
 
 nonisolated struct ProjectedCitation: Codable, Hashable, Sendable {
+    static func additionalSources(_ citations: [Self], markdown: String) -> [Self] {
+        guard !citations.isEmpty else { return [] }
+        let parsed = try? AttributedString(markdown: markdown)
+        var seen = Set(parsed?.runs.compactMap { $0.link } ?? [])
+        return citations.filter { citation in
+            guard let url = citation.webURL else { return false }
+            return seen.insert(url).inserted
+        }
+    }
+
     var type: String?
     var url: String?
     var title: String?

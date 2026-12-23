@@ -29,52 +29,35 @@ extension View {
     }
 }
 
-/// Replaces the composer's row while dictating: cancel, live meter/status, and finish
-/// (plus direct send when hosting a background bot dictation inside the same surface).
+/// One recording strip for composer and background bot dictation.
 struct ComposerDictationControls: View {
-    enum Mode {
-        /// In-composer dictation: cancel or finish into the text field.
-        case draft
-        /// Background bot dictation hosted in the composer: cancel, stop into draft, or send.
-        case bot(sending: Bool, onCancel: () -> Void, onStop: () -> Void, onSend: () -> Void)
-    }
-
     var dictation: ComposerDictation
-    var mode: Mode = .draft
+    var isSending: Bool
+    var cancelAction: () -> Void
+    var onStop: () -> Void
+    var onSend: () -> Void
+    @State private var samples: [Double] = []
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    init(dictation: ComposerDictation, mode: Mode = .draft) {
+    init(dictation: ComposerDictation) {
         self.dictation = dictation
-        self.mode = mode
+        isSending = false
+        cancelAction = dictation.cancel
+        onStop = dictation.finish
+        onSend = dictation.finishAndSend
     }
 
     init(botDictation: BotDictationStore, onSend: @escaping () -> Void) {
         self.dictation = botDictation.recorder
-        self.mode = .bot(
-            sending: botDictation.recording?.sending == true,
-            onCancel: botDictation.cancel,
-            onStop: botDictation.stop,
-            onSend: onSend
-        )
-    }
-
-    private var isSending: Bool {
-        if case let .bot(sending, _, _, _) = mode {
-            return sending
-        }
-        return false
-    }
-
-    private var cancelAction: () -> Void {
-        switch mode {
-        case .draft: dictation.cancel
-        case let .bot(_, onCancel, _, _): onCancel
-        }
+        isSending = botDictation.recording?.sending == true
+        cancelAction = botDictation.cancel
+        onStop = botDictation.stop
+        self.onSend = onSend
     }
 
     private var label: String {
-        if isSending {
+        if isSending || dictation.sendRequested {
             return "Sending…"
         }
         switch dictation.phase {
@@ -91,8 +74,10 @@ struct ComposerDictationControls: View {
         HStack(spacing: 2) {
             Button(action: cancelAction) {
                 Image(systemName: "xmark")
-                    .font(.jazSystem(18, weight: .medium))
+                    .font(.jazSystem(16, weight: .medium))
                     .foregroundStyle(JazTheme.ink)
+                    .frame(width: 34, height: 34)
+                    .background(JazTheme.ink.opacity(0.1), in: Circle())
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
@@ -118,55 +103,36 @@ struct ComposerDictationControls: View {
 
     @ViewBuilder
     private var trailingActions: some View {
-        switch mode {
-        case .draft:
-            primaryCircleButton(
-                active: true,
-                disabled: dictation.phase != .recording,
-                label: "Finish dictation",
-                action: dictation.finish
-            ) {
-                if dictation.phase == .recording {
-                    Image(systemName: "square.fill")
-                        .font(.jazSystem(12, weight: .bold))
-                        .foregroundStyle(JazTheme.bg)
-                } else {
-                    ProgressView()
-                        .tint(JazTheme.bg)
-                }
-            }
-        case let .bot(sending, _, onStop, onSend):
+        let sending = isSending || dictation.sendRequested
+        if dictation.phase == .recording {
             Button(action: onStop) {
-                Group {
-                    if dictation.phase == .transcribing, !sending {
-                        ProgressView()
-                            .tint(JazTheme.ink)
-                    } else {
-                        Image(systemName: "square.fill")
-                            .font(.jazSystem(14, weight: .bold))
-                            .foregroundStyle(JazTheme.ink)
-                    }
-                }
+                Image(systemName: "square.fill")
+                .font(.jazSystem(12, weight: .bold))
+                .foregroundStyle(JazTheme.ink)
+                .frame(width: 34, height: 34)
+                .background(JazTheme.ink.opacity(0.07), in: Circle())
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
             }
             .buttonStyle(PressableButtonStyle())
             .disabled(dictation.phase == .transcribing || sending)
-            .accessibilityLabel("Stop dictation")
+            .accessibilityLabel("Stop and edit dictation")
+        }
 
+        Group {
             primaryCircleButton(
-                active: dictation.phase == .recording || sending,
-                disabled: dictation.phase != .recording,
+                active: dictation.phase == .recording,
+                disabled: dictation.phase != .recording || sending,
                 label: "Send dictation",
                 action: onSend
             ) {
-                if sending {
+                if sending || dictation.phase != .recording {
                     ProgressView()
-                        .tint(JazTheme.bg)
+                        .tint(.white)
                 } else {
                     Image(systemName: "arrow.up")
-                        .font(.jazSystem(21, weight: .bold))
-                        .foregroundStyle(JazTheme.bg)
+                        .font(.jazSystem(19, weight: .semibold))
+                        .foregroundStyle(.white)
                 }
             }
             .sensoryFeedback(.impact(weight: .light), trigger: sending)
@@ -182,8 +148,8 @@ struct ComposerDictationControls: View {
     ) -> some View {
         Button(action: action) {
             content()
-                .frame(width: 36, height: 36)
-                .background(Circle().fill(JazTheme.ink.opacity(active ? 1 : 0.5)))
+                .frame(width: 34, height: 34)
+                .background(Circle().fill(Color.blue.opacity(active ? 1 : 0.65)))
                 .frame(width: 44, height: 44)
                 .contentShape(Circle())
         }
@@ -193,15 +159,26 @@ struct ComposerDictationControls: View {
     }
 
     private var meter: some View {
-        HStack(spacing: 3) {
-            ForEach(0..<9, id: \.self) { index in
-                Capsule()
-                    .fill(JazTheme.ink)
-                    .frame(width: 3, height: 4 + min(1, dictation.level * 6) * CGFloat(24 - abs(4 - index) * 4))
+        Canvas { context, size in
+            let count = Int(size.width / 6)
+            for index in 0..<count {
+                let offset = samples.count - count + index
+                let level = offset < 0 ? 0 : samples[offset]
+                let height = 3 + CGFloat(min(1, level * 6)) * 23
+                let rect = CGRect(x: CGFloat(index) * 6, y: (size.height - height) / 2, width: 3, height: height)
+                context.fill(Path(roundedRect: rect, cornerRadius: 1.5), with: .color(JazTheme.ink2))
             }
         }
         .frame(height: 32)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.1), value: dictation.level)
+        .task(id: reduceMotion) {
+            samples = []
+            while !Task.isCancelled && !reduceMotion {
+                samples.append(dictation.level)
+                if samples.count > 256 { samples.removeFirst() }
+                try? await Task.sleep(for: .milliseconds(65))
+            }
+        }
+        .accessibilityElement(children: .ignore)
         .accessibilityLabel("Listening")
         .accessibilityAddTraits(.updatesFrequently)
     }

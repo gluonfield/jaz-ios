@@ -49,11 +49,10 @@ struct MessageBubble: View {
             .equatable()
         case "assistant":
             let toolRows = ToolRendering.displayGroups(blocks: message.blocks)
+            let sources = ProjectedCitation.additionalSources(message.blocks.flatMap { $0.citations ?? [] }, markdown: text)
             let projectedImages = message.blocks
                 .filter { $0.type == "image" }
                 .compactMap(\.image)
-            let citations = message.blocks
-                .flatMap { $0.citations ?? [] }
             VStack(alignment: .leading, spacing: 8) {
                 ThinkingDisclosure(
                     text: message.displayReasoning,
@@ -84,11 +83,17 @@ struct MessageBubble: View {
                     MessageInteractionTarget(address: message.messageAddress, role: .assistant, text: text),
                     quote: message.reply
                 )
-                if !citations.isEmpty {
-                    ProjectedCitationsView(
-                        citations: citations,
-                        onOpenWebURL: onOpenWebURL
-                    )
+                if !sources.isEmpty {
+                    Menu {
+                        ForEach(sources, id: \.url) { source in
+                            if let url = source.webURL {
+                                Button(source.displayLabel) { onOpenWebURL(url) }
+                            }
+                        }
+                    } label: {
+                        Label("Sources", systemImage: "link").font(.footnote)
+                    }
+                    .foregroundStyle(JazTheme.ink2)
                 }
                 ToolDisplayRows(
                     groups: toolRows,

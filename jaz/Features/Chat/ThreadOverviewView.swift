@@ -174,6 +174,57 @@ struct ThreadOverviewView: View {
     }
 }
 
+struct ThreadPlanButton: View {
+    let plan: PlanSurface
+    let working: Bool
+    @State private var showingSteps = false
+
+    private var summary: String {
+        let entries = plan.entries
+        if let current = entries.first(where: { SessionEventLogic.planStepState($0) == .active }) {
+            return current.content
+        }
+        if entries.allSatisfy({ SessionEventLogic.planStepState($0) == .completed }) {
+            return "Plan complete"
+        }
+        return "Plan · \(entries.count) steps"
+    }
+
+    var body: some View {
+        Button { showingSteps = true } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "checklist")
+                Text(summary).lineLimit(1).truncationMode(.tail)
+                Image(systemName: "chevron.down").font(.caption2)
+            }
+            .font(JazFont.ui(13, weight: .medium))
+            .foregroundStyle(JazTheme.ink)
+            .frame(maxWidth: 200, minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("Shows all plan steps")
+        .sheet(isPresented: $showingSteps) {
+            NavigationStack {
+                ScrollView {
+                    ThreadProgressSection(progress: plan, working: working)
+                        .padding()
+                }
+                .background(JazTheme.bg)
+                .navigationTitle("Plan")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { showingSteps = false }
+                    }
+                }
+            }
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+        }
+    }
+}
+
 private struct ThreadProgressSection: View {
     var progress: PlanSurface
     var working: Bool

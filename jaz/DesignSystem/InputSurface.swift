@@ -3,8 +3,9 @@ import SwiftUI
 extension View {
     /// Shared chrome for message and search inputs: glass, so what scrolls
     /// behind an input shows through it.
-    func jazInputSurface() -> some View {
-        padding(8)
-            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+    func jazInputSurface(compact: Bool = false) -> some View {
+        padding(.horizontal, compact ? 5 : 8)
+            .padding(.vertical, compact ? 3 : 8)
+            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: compact ? 25 : 28, style: .continuous))
     }
 }

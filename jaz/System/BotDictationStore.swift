@@ -101,8 +101,8 @@ final class BotDictationStore {
         }
         recording = Recording(destination: destination)
         error = nil
-        recorder.start { [weak self] transcript in
-            self?.transcribed(transcript)
+        recorder.startWithDisposition { [weak self] transcript, disposition in
+            self?.transcribed(transcript, disposition: disposition)
         }
         watcher = Task { [weak self, recorder] in
             for await phase in Observations({ recorder.phase }) {
@@ -165,7 +165,7 @@ final class BotDictationStore {
         case .recording:
             recording?.sending = sending
             self.chat = chat
-            recorder.finish()
+            if sending { recorder.finishAndSend() } else { recorder.finish() }
         case .starting, .downloading:
             // Nothing was said yet.
             cancel()
@@ -218,10 +218,10 @@ final class BotDictationStore {
         opening = nil
     }
 
-    private func transcribed(_ transcript: String) {
+    private func transcribed(_ transcript: String, disposition: ComposerDictation.Disposition) {
         guard let recording else { return }
         let destination = recording.destination
-        guard recording.sending else {
+        guard disposition == .send else {
             keep(transcript, for: destination)
             close()
             return

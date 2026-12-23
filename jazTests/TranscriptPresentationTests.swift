@@ -3,16 +3,45 @@ import XCTest
 @testable import jaz
 
 final class TranscriptPresentationTests: XCTestCase {
-    func testConsecutiveActivityRowsStackWithoutGaps() throws {
+    func testOnlyAdditionalWebCitationsNeedASourceMenu() {
+        let a = ProjectedCitation(url: "https://example.com/a")
+        let b = ProjectedCitation(url: "https://example.com/b")
+        let text = "[A](https://example.com/a)"
+        XCTAssertEqual(ProjectedCitation.additionalSources([a, a], markdown: "No links"), [a])
+        XCTAssertTrue(ProjectedCitation.additionalSources([a], markdown: text).isEmpty)
+        XCTAssertEqual(ProjectedCitation.additionalSources([a, b, b], markdown: text), [b])
+    }
+
+    func testLiveSectionTracksParallelToolsAndIgnoresFinishedCalls() throws {
+        func tool(_ id: String, _ status: String) throws -> TimelineItem {
+            let data = Data("{\"id\":\"\(id)\",\"status\":\"\(status)\"}".utf8)
+            let call = try JSONDecoder().decode(ACPToolCall.self, from: data)
+            return .tools([call], key: id, at: "2026-09-28T08:00:02Z")
+        }
+        let a = try tool("a", "running")
+        let b = try tool("b", "in_progress")
+        let turn = TimelineTurn(index: 1, opener: nil, items: [a, b, try tool("c", "completed")])
+        let live = TranscriptTurnSections.liveTurn(for: turn)
+        XCTAssertEqual(live.sections.count, 1)
+        let activity = try XCTUnwrap(live.activity)
+        XCTAssertEqual(activity.activeIDs, Set([a.id, b.id]))
+        XCTAssertEqual(activity.current?.id, "b")
+    }
+
+    func testLiveThoughtAndToolShareOneDisclosureBeforeAnswer() throws {
         let timeline = try timelineFixture()
         let turn = try XCTUnwrap(timeline.turns.last)
         let sections = TranscriptTurnSections.activeSections(for: turn)
 
-        XCTAssertEqual(sections.map(TranscriptRhythm.isActivityRow), [false, true, true, false])
+        XCTAssertEqual(sections.map(TranscriptRhythm.isActivityRow), [false, true, false])
+        guard sections.count == 3, case let .work(items, _, key) = sections[1] else {
+            return XCTFail("Expected one live disclosure")
+        }
+        XCTAssertEqual(items.map(\.id), turn.items.prefix(2).map(\.id))
+        XCTAssertEqual(key, "work:\(turn.id)")
         XCTAssertEqual(TranscriptRhythm.gaps(for: sections), [
             0,
             TranscriptRhythm.rowToBlockGap,
-            0,
             TranscriptRhythm.rowToBlockGap,
         ])
     }

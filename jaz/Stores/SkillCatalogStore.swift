@@ -5,6 +5,7 @@ import Observation
 @Observable
 final class SkillCatalogStore {
     private let connection: ConnectionStore
+    private var requestID = 0
 
     private(set) var skills: [SkillInfo] = []
     private(set) var markdownSkillSignature = ""
@@ -17,6 +18,7 @@ final class SkillCatalogStore {
     }
 
     func reset() {
+        requestID += 1
         skills = []
         refreshDerivedSkillData()
         isLoading = false
@@ -30,19 +32,20 @@ final class SkillCatalogStore {
             return
         }
 
+        requestID += 1
+        let current = requestID
         isLoading = true
-        defer { isLoading = false }
+        defer { if current == requestID { isLoading = false } }
         error = nil
 
         do {
-            skills = try await repository.skills()
+            let result = try await repository.skills()
+            guard current == requestID, !Task.isCancelled else { return }
+            skills = result
             refreshDerivedSkillData()
         } catch {
-            if skills.isEmpty {
-                skills = []
-                refreshDerivedSkillData()
-            }
-            self.error = nil
+            guard current == requestID, !Task.isCancelled else { return }
+            self.error = error.localizedDescription
         }
     }
 
