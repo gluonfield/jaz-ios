@@ -41,6 +41,15 @@ nonisolated enum TimelineItem: Identifiable, Hashable, Sendable {
         ISODate.parse(at)?.timeIntervalSince1970 ?? 0
     }
 
+    /// Tool runs are grouped by plugin, but an ACP snapshot can mix calls.
+    var hasPluginCall: Bool {
+        switch self {
+        case let .tools(calls, _, _): calls.first?.pluginCall != nil
+        case let .event(event, _): event.acp?.toolCalls?.contains { $0.pluginCall != nil } == true
+        default: false
+        }
+    }
+
     private static func stableEventID(_ event: SessionEvent, index: Int) -> String {
         let surfaceKey = SessionEventLogic.surfaceKey(event)
         if !surfaceKey.isEmpty {
@@ -374,13 +383,14 @@ nonisolated enum TimelineBuilder {
     }
 
     static func isCollapsibleWork(_ item: TimelineItem, timeline: TimelineBuild) -> Bool {
+        guard !item.hasPluginCall else { return false }
         switch item {
-        case let .tools(calls, _, _):
-            return calls.first?.pluginCall == nil
+        case .tools:
+            return true
         case .message, .app, .compaction:
             return false
         case let .event(event, index):
-            if event.type == "artifact" || event.acp?.toolCalls?.contains(where: { $0.pluginCall != nil }) == true { return false }
+            if event.type == "artifact" { return false }
             switch event.acp?.assistantPhase {
             case .commentary: return true
             case .partialAnswer, .finalAnswer: return false

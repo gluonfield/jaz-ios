@@ -136,6 +136,7 @@ final class InlineMCPAppsTests: XCTestCase {
         let first = try XCTUnwrap(timeline.turns.first)
         guard case let .tools(plugins, _, _) = first.items.first else { return XCTFail("Missing plugin run") }
         XCTAssertEqual(ToolRendering.toolRunLabel(plugins), "Wolfram · 2 calls")
+        XCTAssertEqual(TranscriptTurnSections.activeSections(for: first).map(\.id), first.items.map(\.id))
         XCTAssertFalse(TimelineBuilder.classifyTurnItems(first.items, timeline: timeline).result.isEmpty)
         XCTAssertTrue(TimelineBuilder.classifyTurnItems(first.items, timeline: timeline).work.isEmpty)
         XCTAssertEqual(timeline.turns.last?.items.count, 2)
@@ -146,6 +147,8 @@ final class InlineMCPAppsTests: XCTestCase {
         snapshot.type = "acp"
         snapshot.acp?.toolCalls?.removeFirst()
         let timeline = TimelineBuilder.build(messages: [], events: [snapshot], sessionID: "s")
+        let turn = try XCTUnwrap(timeline.turns.first)
+        XCTAssertEqual(TranscriptTurnSections.activeSections(for: turn).map(\.id), turn.items.map(\.id))
         let shown = TimelineBuilder.classifyTurnItems(timeline.items, timeline: timeline)
         XCTAssertEqual(shown.result.count, 1)
         XCTAssertTrue(shown.work.isEmpty)

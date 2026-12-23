@@ -105,11 +105,10 @@ final class ChatTimelineCache {
         sentUsers: [ChatMessage]
     ) -> ThreadFindMatches {
         let missing = entry.missingSentItems(for: sentUsers)
-        let running = groupTurns
-            ? RunningTurn(turns: entry.timeline.turns + entry.missingSentTurns(for: sentUsers), policy: runPolicy)
-            : nil
-        let key = FindKey(signature: entry.signature, query: query, groupTurns: groupTurns, runningTurnID: running?.id)
         let timeline = entry.timeline
+        // A pending send leaves every stored turn folded.
+        let runningTurnID = groupTurns && runPolicy.running && missing.isEmpty ? timeline.turns.last?.id : nil
+        let key = FindKey(signature: entry.signature, query: query, groupTurns: groupTurns, runningTurnID: runningTurnID)
 
         func rows(_ items: [TimelineItem]) -> [ThreadFindMatches.Row] {
             items.compactMap { item in
@@ -124,7 +123,7 @@ final class ChatTimelineCache {
             stored = cachedFind.rows
         } else {
             let items = groupTurns ? timeline.turns.flatMap { turn in
-                entry.sections(for: turn, active: turn.id == running?.id).flatMap(\.searchItems)
+                entry.sections(for: turn, active: turn.id == runningTurnID).flatMap(\.searchItems)
             } : timeline.items
             stored = FindRows(history: rows(items), anchored: rows(timeline.anchored))
             cachedFind = (key, stored)

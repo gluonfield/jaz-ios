@@ -5,10 +5,7 @@ import XCTest
 /// gone quiet, stopped or failed.
 @MainActor
 final class RunningTurnTests: XCTestCase {
-    /// However long a run marked running has been quiet, its last turn stays
-    /// open, and only its trailing row is live: a command left running earlier
-    /// stops spinning, and the thought after it reads "Thinking".
-    func testAStuckRunKeepsItsLastTurnOpenWithOnlyItsTrailingRowLive() throws {
+    func testQuietRunKeepsTheTrailingThoughtLiveAlongsideRunningTools() throws {
         let timeline = try timeline(events: [
             tool(at: "08:00:05", calls: [call("build", "make dashboard", kind: "execute", status: "in_progress")]),
             thought(at: "08:00:20")
@@ -17,22 +14,24 @@ final class RunningTurnTests: XCTestCase {
         let stuck = policy(status: "running", acpState: "running")
         XCTAssertFalse(stuck.showsCurrentWork, "The run has gone quiet for too long to count as current work")
 
-        let running = try XCTUnwrap(RunningTurn(turns: timeline.turns, policy: stuck))
+        let running = try XCTUnwrap(RunningTurn(last: timeline.turns.last, policy: stuck))
         XCTAssertEqual(running.id, turn.id)
         guard case let .event(trailing, _) = try XCTUnwrap(turn.items.last) else {
             return XCTFail("The turn should end on its thought")
         }
         XCTAssertEqual(trailing.type, "acp_thought")
         XCTAssertEqual(running.liveRowID, turn.items.last?.id)
-        XCTAssertNotEqual(running.liveRowID, turn.items.first?.id, "The earlier command is no longer live")
+        let activity = try XCTUnwrap(running.activity)
+        XCTAssertEqual(activity.activeIDs, Set(turn.items.map(\.id)))
+        XCTAssertEqual(activity.current?.id, "build")
     }
 
     func testAStoppedOrFailedRunFoldsItsLastTurn() throws {
         let timeline = try timeline(events: [
             tool(at: "08:00:05", calls: [call("grep", "grep -c scrap press.log", kind: "execute", status: "failed")])
         ])
-        XCTAssertNil(RunningTurn(turns: timeline.turns, policy: policy(status: "idle", acpState: "cancelled")))
-        XCTAssertNil(RunningTurn(turns: timeline.turns, policy: policy(status: "error", acpState: "failed")))
+        XCTAssertNil(RunningTurn(last: timeline.turns.last, policy: policy(status: "idle", acpState: "cancelled")))
+        XCTAssertNil(RunningTurn(last: timeline.turns.last, policy: policy(status: "error", acpState: "failed")))
     }
 
     /// Calls made in parallel arrive in one update and read as desktop's

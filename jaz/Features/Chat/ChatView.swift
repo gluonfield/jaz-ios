@@ -638,9 +638,13 @@ struct ChatView: View {
         let historyCount = grouped ? timeline.turns.count : timeline.items.count
         let baselineVisibleHistory = grouped ? initialVisibleTurns : initialVisibleItems
         let historyBatchSize = grouped ? visibleTurnBatch : visibleItemBatch
+        // A just-sent message takes the active slot before the timeline rebuild.
+        let sentUsers = request.signature.sentUsers
+        let missingTurns = grouped ? entry.missingSentTurns(for: sentUsers) : []
+        let runningTurn = grouped ? RunningTurn(last: missingTurns.last ?? timeline.turns.last, policy: runPolicy) : nil
         let replyJump = messageActions.jump
         let replyLocation = replyJump.flatMap {
-            entry.replyLocation($0.anchor, grouped: grouped, activeTurnID: RunningTurn(turns: timeline.turns, policy: runPolicy)?.id)
+            entry.replyLocation($0.anchor, grouped: grouped, activeTurnID: runningTurn?.id)
         }
         let effectiveVisibleCount = min(
             historyCount,
@@ -650,16 +654,10 @@ struct ChatView: View {
         let hiddenHistoryCount = historyStart
         let visibleItems = timeline.items.dropFirst(historyStart)
         let visibleTurns = timeline.turns.dropFirst(historyStart)
-        // A sent message shows before the background timeline rebuild includes
-        // it. It is the active turn, so the previous turn stays folded.
-        let sentUsers = request.signature.sentUsers
-        let missingTurns = grouped ? entry.missingSentTurns(for: sentUsers) : []
         let missingItems = grouped ? [] : entry.missingSentItems(for: sentUsers)
         let displayedTurns = Array(visibleTurns) + missingTurns
         let displayedItems = Array(visibleItems) + missingItems
         let insertedIDs = Set(missingTurns.map(\.id) + missingItems.map(\.id))
-        let runningTurn = RunningTurn(turns: displayedTurns, policy: runPolicy)
-        let liveTurn = runningTurn == nil ? nil : displayedTurns.last.map { TranscriptTurnSections.liveTurn(for: $0) }
         let timelineEmpty = displayedItems.isEmpty && displayedTurns.isEmpty && timeline.anchored.isEmpty
         let livenessUpdatedAtDate = detail.sessionUpdated?.date ?? ISODate.parse(detail.session.updatedAt)
         let livenessLastActivityDate = ChatRunPolicy.lastActivity(sessionID: sessionID, detail: detail, streams: streams)?.date
@@ -766,13 +764,10 @@ struct ChatView: View {
                                 turnView(
                                     turn,
                                     entry: entry,
-                                    timeline: timeline,
                                     running: runningTurn,
-                                    liveTurn: turn.id == runningTurn?.id ? liveTurn : nil,
-                                    findActive: findActive,
                                     find: find,
                                     itemActions: timelineItemActions,
-                                    replySectionLimit: replyLocation?.turnID == turn.id ? replyLocation?.sectionLimit : nil
+                                    replyLocation: replyLocation
                                 )
                                 .id(turn.id)
                                 .transition(turnTransition(isOptimistic: insertedIDs.contains(turn.id)))
@@ -799,7 +794,7 @@ struct ChatView: View {
                                 .transition(.pendingSteer(reduceMotion: reduceMotion))
                         }
                         if grouped {
-                            if runPolicy.running && (liveTurn?.activity == nil || timeline.retrying != nil || timeline.isCompacting || detail.compacting) {
+                            if runPolicy.running && (runningTurn?.activity == nil || timeline.retrying != nil || timeline.isCompacting || detail.compacting) {
                                 SessionLivenessIndicator(
                                     agent: detail.session.runtimeRef?.agent ?? detail.session.runtime,
                                     starting: agentStarting,
@@ -1085,21 +1080,20 @@ struct ChatView: View {
     private func turnView(
         _ turn: TimelineTurn,
         entry: ChatTimelineEntry,
-        timeline: TimelineBuild,
         running: RunningTurn?,
-        liveTurn: (sections: [TurnSection], activity: LiveActivity?)?,
-        findActive: Bool,
         find: ThreadFindResults,
         itemActions: TimelineItemActions,
-        replySectionLimit: Int? = nil
+        replyLocation: ChatReplyLocation?
     ) -> some View {
+        let timeline = entry.timeline
+        let active = turn.id == running?.id ? running : nil
         let containsTarget = find.target.map { target in
             turn.contains(itemID: target.match.id)
         } ?? false
-        let allSections = liveTurn?.sections ?? entry.sections(for: turn, active: false)
+        let allSections = active?.sections ?? entry.sections(for: turn, active: false)
         let visibleLimit = max(
-            turnSectionLimit(for: turn, sectionCount: allSections.count, findActive: findActive),
-            replySectionLimit ?? 0
+            turnSectionLimit(for: turn, sectionCount: allSections.count, findActive: !find.query.isEmpty),
+            replyLocation?.turnID == turn.id ? replyLocation?.sectionLimit ?? 0 : 0
         )
         let hiddenSectionCount = max(0, allSections.count - visibleLimit)
         let sections = Array(allSections.dropFirst(hiddenSectionCount))
@@ -1119,7 +1113,7 @@ struct ChatView: View {
                         timelineView(
                             item,
                             timeline: timeline,
-                            active: item.id == running?.liveRowID,
+                            active: item.id == active?.liveRowID,
                             find: find,
                             itemActions: itemActions
                         )
@@ -1130,7 +1124,7 @@ struct ChatView: View {
                             duration: duration,
                             timeline: timeline,
                             currentSessionID: sessionID,
-                            activity: liveTurn?.activity,
+                            activity: active?.activity,
                             find: find,
                             onOpenSession: { navigation.selectSession($0) },
                             onOpenFileReference: openFileReference,

@@ -47,7 +47,7 @@ nonisolated enum TranscriptTurnSections {
         var work: [TimelineItem] = []
         var insertion = sections.count
         for item in turn.items {
-            if isFoldableActivity(item) {
+            if isActivityRow(item) && !item.hasPluginCall {
                 activity.include(item)
                 if work.isEmpty { insertion = sections.count }
                 work.append(item)
@@ -55,20 +55,27 @@ nonisolated enum TranscriptTurnSections {
                 sections.append(.item(item))
             }
         }
-        if !work.isEmpty {
-            sections.insert(.work(work, duration: 0, key: "work:\(turn.id)"), at: insertion)
+        guard let last = work.last else { return (sections, nil) }
+        // A thought or commentary still streams when its disclosure is open.
+        if case let .event(event, _) = last, isThoughtOrCommentary(event), last.id == turn.items.last?.id {
+            activity.activeIDs.insert(last.id)
         }
-        return (sections, work.isEmpty ? nil : activity)
+        sections.insert(.work(work, duration: 0, key: "work:\(turn.id)"), at: insertion)
+        return (sections, activity)
     }
 
-    static func isFoldableActivity(_ item: TimelineItem) -> Bool {
+    private static func isThoughtOrCommentary(_ event: SessionEvent) -> Bool {
+        event.type == "acp_thought" || event.acp?.assistantPhase == .commentary
+    }
+
+    static func isActivityRow(_ item: TimelineItem) -> Bool {
         switch item {
         case .tools: return true
         case .message, .app, .compaction: return false
         case let .event(event, _):
-            guard event.permission == nil, event.type != "artifact", event.type != "error",
+            guard case nil = event.permission, event.type != "artifact", event.type != "error",
                   SessionEventLogic.planSurface(from: event) == nil else { return false }
-            if event.type == "acp_thought" || event.acp?.assistantPhase == .commentary { return true }
+            if isThoughtOrCommentary(event) { return true }
             return event.acp?.toolCalls?.isEmpty == false && (event.content ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
     }
@@ -116,12 +123,8 @@ nonisolated enum TranscriptRhythm {
         case .work:
             return true
         case let .item(item):
-            return isActivityRow(item)
+            return TranscriptTurnSections.isActivityRow(item)
         }
-    }
-
-    static func isActivityRow(_ item: TimelineItem) -> Bool {
-        TranscriptTurnSections.isFoldableActivity(item)
     }
 
     static func gap(before current: Bool, after previous: Bool?) -> CGFloat {
@@ -141,7 +144,7 @@ nonisolated enum TranscriptRhythm {
     }
 
     static func gaps(for items: [TimelineItem]) -> [CGFloat] {
-        gaps(items.map(isActivityRow))
+        gaps(items.map(TranscriptTurnSections.isActivityRow))
     }
 
     /// Ungrouped transcripts list items without turn containers, so a user

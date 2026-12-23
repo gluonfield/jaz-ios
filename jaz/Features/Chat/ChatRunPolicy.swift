@@ -39,21 +39,19 @@ struct ChatRunPolicy: Equatable {
     }
 }
 
-/// Desktop's running turn (`Transcript`'s `working` turn): a thread marked
-/// running keeps its last turn unfolded, however long it has been quiet,
-/// and draws only that turn's trailing row live (`activityActive`), so one
-/// thought reads "Thinking" and one tool run spins.
-struct RunningTurn: Equatable {
-    var id: String
-    /// The turn's trailing row, drawn live.
-    var liveRowID: String?
+/// The last turn stays live while the thread is running, even when quiet.
+/// Inline rows stream at the tail. Folded work tracks parallel tools.
+struct RunningTurn {
+    let id: String
+    let liveRowID: String?
+    let sections: [TurnSection]
+    let activity: LiveActivity?
 
-    init?(turns: [TimelineTurn], policy: ChatRunPolicy) {
-        guard policy.running, let turn = turns.last else {
-            return nil
-        }
+    init?(last: TimelineTurn?, policy: ChatRunPolicy) {
+        guard policy.running, let turn = last else { return nil }
         id = turn.id
         liveRowID = turn.items.last?.id
+        (sections, activity) = TranscriptTurnSections.liveTurn(for: turn)
     }
 }
 
