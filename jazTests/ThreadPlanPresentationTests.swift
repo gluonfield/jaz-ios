@@ -23,7 +23,7 @@ final class ThreadPlanPresentationTests: XCTestCase {
         XCTAssertNil(ThreadPlanProgress(plan).currentStep)
     }
 
-    func testCompactPlanOpensAndDismissesWithBackStillTappable() async throws {
+    func testAnchoredPlanOpensAndDismissesWithBackStillTappable() async throws {
         defer { AccessibilityAutomation.restore() }
         for (appearance, style) in [("light", UIUserInterfaceStyle.light), ("dark", .dark)] {
             let (window, _) = try showInWindow(
@@ -41,10 +41,13 @@ final class ThreadPlanPresentationTests: XCTestCase {
 
             await openPlan(in: window, step: step)
             let first = try await frame(of: "Review the chat and search layouts", in: window)
+            let second = try await frame(of: "Align the composer and search heights", in: window)
             let pending = try await frame(of: pendingStep, in: window)
             XCTAssertGreaterThan(first.minY, step.maxY)
             XCTAssertLessThan(first.minY - step.maxY, 30)
-            XCTAssertLessThan(pending.maxY - step.maxY, 155)
+            XCTAssertEqual(first.minX, pending.minX, accuracy: 1)
+            XCTAssertEqual(second.midY - first.midY, 27, accuracy: 1)
+            XCTAssertEqual(pending.midY - first.midY, 81, accuracy: 2)
             let expanded = try recognizedText(in: window)
             XCTAssertFalse(expanded.contains("of 4 complete"), expanded)
             XCTAssertFalse(expanded.contains("In progress"), expanded)
