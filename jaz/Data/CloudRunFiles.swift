@@ -3,7 +3,7 @@ import Foundation
 
 /// Pure path, digest, and URL validation helpers for Cloud run uploads and 0-pod file previews.
 enum CloudRunFilePath {
-    static let maxUploadSizeBytes = 100 * 1024 * 1024
+    nonisolated static let maxUploadSizeBytes = 100 * 1024 * 1024
     static let filePreviewReadLimit = 1024 * 1024
 
     private static let segmentAllowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/"))

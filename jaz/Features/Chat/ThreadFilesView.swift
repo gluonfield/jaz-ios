@@ -15,7 +15,7 @@ struct ThreadFilesView: View {
     }
 
     private var entries: [WorkspaceFileEntry] {
-        (files.indexes[root]?.entries ?? [])
+        (files.indexes[.workspace(root)]?.entries ?? [])
             .filter { !$0.dir && (query.isEmpty || $0.path.localizedCaseInsensitiveContains(query)) }
             .sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
     }
@@ -24,21 +24,21 @@ struct ThreadFilesView: View {
         Group {
             if root.isEmpty {
                 ContentUnavailableView("No workspace", systemImage: "folder", description: Text("This thread has no working directory. Files shared in chat can still be opened directly."))
-            } else if let error = files.errors[root] {
+            } else if let error = files.errors[.workspace(root)] {
                 ContentUnavailableView {
                     Label("Couldn’t load files", systemImage: "folder.badge.questionmark")
                 } description: {
                     Text(error)
                 } actions: {
-                    Button("Try again") { Task { await files.load(root: root, force: true) } }
+                    Button("Try again") { Task { await files.load(.workspace(root), force: true) } }
                 }
-            } else if files.indexes[root] == nil {
+            } else if files.indexes[.workspace(root)] == nil {
                 SkeletonRows(count: 8).padding()
             } else {
                 List {
                     ForEach(entries) { entry in
                         Button {
-                            let workspace = files.indexes[root]?.root ?? root
+                            let workspace = files.indexes[.workspace(root)]?.root ?? root
                             let path = FileReferenceParser.isAbsoluteFilePath(entry.path)
                                 ? entry.path
                                 : (workspace as NSString).appendingPathComponent(entry.path)
@@ -63,7 +63,7 @@ struct ThreadFilesView: View {
                             }
                         }
                     }
-                    if files.indexes[root]?.truncated == true {
+                    if files.indexes[.workspace(root)]?.truncated == true {
                         Text("Showing part of this workspace. Open other paths directly from chat.")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
@@ -75,14 +75,14 @@ struct ThreadFilesView: View {
                     }
                 }
                 .searchable(text: $query, prompt: "Find a file")
-                .refreshable { await files.load(root: root, force: true) }
+                .refreshable { await files.load(.workspace(root), force: true) }
             }
         }
         .background(JazTheme.bg)
         .navigationTitle("Files")
         .task(id: root) {
             guard !root.isEmpty else { return }
-            await files.load(root: root, force: true)
+            await files.load(.workspace(root), force: true)
         }
     }
 }

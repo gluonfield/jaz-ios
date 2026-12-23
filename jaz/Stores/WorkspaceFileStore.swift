@@ -1,44 +1,58 @@
 import Foundation
 import Observation
 
+enum ComposerFileSource: Hashable {
+    case workspace(String)
+    case project(String)
+}
+
 @MainActor
 @Observable
 final class WorkspaceFileStore {
     private let connection: ConnectionStore
+    private var generation = 0
 
-    private(set) var indexes: [String: WorkspaceFileIndex] = [:]
-    private(set) var loadingRoots: Set<String> = []
-    private(set) var errors: [String: String] = [:]
+    private(set) var indexes: [ComposerFileSource: WorkspaceFileIndex] = [:]
+    private(set) var loading: Set<ComposerFileSource> = []
+    private(set) var errors: [ComposerFileSource: String] = [:]
 
     init(connection: ConnectionStore) {
         self.connection = connection
     }
 
     func reset() {
+        generation += 1
         indexes = [:]
-        loadingRoots = []
+        loading = []
         errors = [:]
     }
 
-    func load(root: String, force: Bool = false) async {
-        let key = root.trimmed
-        guard force || indexes[key] == nil else { return }
+    func load(_ source: ComposerFileSource, force: Bool = false) async {
+        guard (force || indexes[source] == nil), !loading.contains(source) else { return }
         guard let repository = connection.repository else {
-            errors[key] = APIError.missingRepository.localizedDescription
+            errors[source] = APIError.missingRepository.localizedDescription
             return
         }
 
-        loadingRoots.insert(key)
-        defer { loadingRoots.remove(key) }
-        errors[key] = nil
+        let requestGeneration = generation
+        loading.insert(source)
+        defer {
+            if generation == requestGeneration { loading.remove(source) }
+        }
+        errors[source] = nil
 
         do {
-            indexes[key] = try await repository.workspaceFiles(path: key)
-        } catch {
-            if indexes[key] == nil {
-                indexes[key] = WorkspaceFileIndex(root: "", entries: [], truncated: false)
+            let index: WorkspaceFileIndex
+            switch source {
+            case .workspace(let path): index = try await repository.workspaceFiles(path: path)
+            case .project(let id): index = try await repository.projectsAPI.fileMentionIndex(projectID: id)
             }
-            errors[key] = error.localizedDescription
+            try Task.checkCancellation()
+            guard generation == requestGeneration, connection.repository === repository else { return }
+            indexes[source] = index
+        } catch {
+            guard !Task.isCancelled, generation == requestGeneration, connection.repository === repository else { return }
+            errors[source] = error.localizedDescription
         }
     }
 }

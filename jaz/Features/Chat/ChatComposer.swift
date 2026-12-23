@@ -1,7 +1,3 @@
-// Chat composer: the message input, mention suggestion UI, draft/mention
-// chips, and the flow layout they rely on. Extracted from the former
-// TranscriptComponents grab-bag.
-
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -39,7 +35,7 @@ struct ChatComposer: View, Equatable {
     @Environment(BotDictationStore.self) private var botDictation: BotDictationStore?
     @Environment(\.scenePhase) private var scenePhase
     var sessionID: String
-    var fileRoot: String?
+    var fileSource: ComposerFileSource?
     /// An empty composer can stop a running turn.
     var running: Bool = false
     var stopping: Bool = false
@@ -64,8 +60,8 @@ struct ChatComposer: View, Equatable {
     @State private var attachmentSource: AttachmentSource?
     @State private var dropTargeted = false
     @State private var importError: String?
+    @State private var importingMedia = false
     @State private var mentionTokens: [String: InlineMentionToken] = [:]
-    @State private var dismissedMentionStart: Int?
     @State private var submissions = 0
     @State private var dictation = ComposerDictation()
     @FocusState private var focused: Bool
@@ -75,7 +71,7 @@ struct ChatComposer: View, Equatable {
     /// rebuilds an open menu under the finger, which drops the press on Add to queue.
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.sessionID == rhs.sessionID &&
-            lhs.fileRoot == rhs.fileRoot &&
+            lhs.fileSource == rhs.fileSource &&
             lhs.running == rhs.running &&
             lhs.stopping == rhs.stopping &&
             lhs.planAvailable == rhs.planAvailable &&
@@ -91,8 +87,6 @@ struct ChatComposer: View, Equatable {
     var body: some View {
         VStack(spacing: 8) {
             MentionTokenChips(tokens: visibleMentionTokens, onRemove: removeMention)
-            mentionSuggestions
-
             composerCard
         }
         .padding(.horizontal, horizontalPadding)
@@ -103,7 +97,7 @@ struct ChatComposer: View, Equatable {
             isTargeted: $dropTargeted,
             perform: handleDrop
         )
-        .attachmentSources($attachmentSource, failure: $importError, attach: attach)
+        .attachmentSources($attachmentSource, failure: $importError, importingMedia: $importingMedia, attach: attach)
         .composerDictationError(dictation)
         .onChange(of: scenePhase) { _, phase in
             if phase == .background {
@@ -133,40 +127,14 @@ struct ChatComposer: View, Equatable {
                 planRequested = false
             }
         }
-        .task(id: normalizedFileRoot) {
-            guard let normalizedFileRoot else { return }
-            await workspaceFiles.load(root: normalizedFileRoot)
-        }
-        .task(id: activeMentionTrigger?.sigil == "$") {
-            await skillCatalog.load(force: activeMentionTrigger?.sigil == "$")
-        }
-    }
-
-    @ViewBuilder
-    private var mentionSuggestions: some View {
-        if let trigger = activeMentionTrigger {
-            let panel = mentionPanel(for: trigger)
-            MentionSuggestionPanel(
-                title: panel.title,
-                systemImage: panel.systemImage,
-                loading: panel.loading,
-                error: panel.error,
-                truncated: panel.truncated,
-                emptyText: panel.emptyText,
-                suggestions: panel.suggestions,
-                onSelect: insertMention,
-                onDismiss: {
-                    dismissedMentionStart = activeMentionTrigger?.startOffset
-                }
-            )
-            .transition(.opacity.combined(with: .move(edge: .bottom)))
-        }
     }
 
     private var composerCard: some View {
         ComposerBar(
             text: $text, focus: $focused, placeholder: placeholder,
-            attachmentSource: $attachmentSource, planRequested: $planRequested,
+            attachmentSource: $attachmentSource, importingMedia: importingMedia, mentionTokens: $mentionTokens,
+            fileSource: fileSource, bots: messaging?.bots ?? [],
+            optionsAvailable: offersPlan, planRequested: $planRequested,
             offersPlan: offersPlan, action: composerAction, recorder: recordingControls,
             micDisabled: listeningElsewhere, submissions: submissions, onRecord: startDictation
         ) {
@@ -198,20 +166,12 @@ struct ChatComposer: View, Equatable {
         }
         .onChange(of: text) { _, value in
             pruneMentionTokens(for: value)
-            if MentionCodec.activeTrigger(atEndOf: value)?.startOffset != dismissedMentionStart {
-                dismissedMentionStart = nil
-            }
             persistDraft()
         }
     }
 }
 
 extension ChatComposer {
-    private var normalizedFileRoot: String? {
-        let root = fileRoot?.trimmed ?? ""
-        return root.isEmpty ? nil : root
-    }
-
     private var placeholder: String {
         if let messaging { return "Message \(messaging.name)" }
         return "Reply to jaz"
@@ -220,11 +180,6 @@ extension ChatComposer {
     /// Plan mode belongs to agent threads; a bot or group is messaged.
     private var offersPlan: Bool {
         planAvailable && messaging == nil
-    }
-
-    /// $ always means skills. @ means bots in chats or files in a workspace.
-    private var allowedMentionSigils: Set<Character> {
-        messaging != nil || normalizedFileRoot != nil ? ["@", "$"] : ["$"]
     }
 
     private var effectiveDraftKey: String {
@@ -290,79 +245,7 @@ extension ChatComposer {
     /// A draft sends while its files are still uploading, and the message
     /// waits for them. One that failed is retried or removed first.
     private var sendDisabled: Bool {
-        !hasContent || failedUpload
-    }
-
-    private var currentFileIndex: WorkspaceFileIndex? {
-        guard let normalizedFileRoot else { return nil }
-        return workspaceFiles.indexes[normalizedFileRoot]
-    }
-
-    private var activeMentionTrigger: ActiveMentionTrigger? {
-        guard focused else { return nil }
-        guard let trigger = MentionCodec.activeTrigger(atEndOf: text, allowedSigils: allowedMentionSigils) else { return nil }
-        if trigger.startOffset == dismissedMentionStart { return nil }
-        return trigger
-    }
-
-    private var fileMentionLoading: Bool {
-        guard let normalizedFileRoot else { return false }
-        return workspaceFiles.loadingRoots.contains(normalizedFileRoot)
-    }
-
-    private var fileMentionError: String? {
-        guard let normalizedFileRoot else { return nil }
-        return workspaceFiles.errors[normalizedFileRoot]
-    }
-
-    /// What the active @ or $ suggests: bots in a messaging chat, otherwise
-    /// skills or workspace files.
-    private func mentionPanel(for trigger: ActiveMentionTrigger) -> MentionPanelContent {
-        if trigger.sigil == "@", let messaging {
-            return MentionPanelContent(
-                title: "Bots",
-                systemImage: "at",
-                emptyText: "No matching bots",
-                suggestions: ComposerMentionSuggester.botSuggestions(bots: messaging.bots, trigger: trigger)
-            )
-        }
-        if trigger.sigil == "$" {
-            return MentionPanelContent(
-                title: "Skills",
-                systemImage: "sparkles",
-                emptyText: "No matching skills",
-                suggestions: skillSuggestions(for: trigger),
-                loading: skillCatalog.isLoading,
-                error: skillCatalog.error
-            )
-        }
-        return MentionPanelContent(
-            title: "Files",
-            systemImage: "at",
-            emptyText: "No matching files",
-            suggestions: fileSuggestions(for: trigger),
-            loading: fileMentionLoading,
-            error: fileMentionError,
-            truncated: currentFileIndex?.truncated == true
-        )
-    }
-
-    private func skillSuggestions(for trigger: ActiveMentionTrigger) -> [ComposerMentionSuggestion] {
-        ComposerMentionSuggester.skillSuggestions(skills: skillCatalog.skills, trigger: trigger)
-    }
-
-    private func fileSuggestions(for trigger: ActiveMentionTrigger) -> [ComposerMentionSuggestion] {
-        ComposerMentionSuggester.fileSuggestions(index: currentFileIndex, trigger: trigger)
-    }
-
-    private func insertMention(_ suggestion: ComposerMentionSuggestion) {
-        guard let trigger = activeMentionTrigger else { return }
-        let next = MentionCodec.insert(suggestion.token, into: text, replacing: trigger)
-        text = next
-        mentionTokens[suggestion.token.display] = suggestion.token
-        dismissedMentionStart = nil
-        persistDraft()
-        focused = true
+        !hasContent || failedUpload || importingMedia
     }
 
     private func pruneMentionTokens(for value: String) {
@@ -414,7 +297,7 @@ extension ChatComposer {
         let outgoing = MentionCodec.expandMentions(
             in: text.trimmed,
             insertedTokens: mentionTokens,
-            fileIndex: currentFileIndex,
+            fileIndex: fileSource.flatMap { workspaceFiles.indexes[$0] },
             skills: skillCatalog.skills
         )
         let outgoingAttachments = uploads.take(effectiveDraftKey)
@@ -441,365 +324,5 @@ extension ChatComposer {
             ComposerDraft(text: value ?? text, tokens: mentionTokens),
             for: effectiveDraftKey
         )
-    }
-}
-
-private struct MentionPanelContent {
-    var title: String
-    var systemImage: String
-    var emptyText: String
-    var suggestions: [ComposerMentionSuggestion]
-    var loading = false
-    var error: String?
-    var truncated = false
-}
-
-enum ComposerMentionKind: Hashable {
-    case skill
-    case file
-    case directory
-    case bot(BotAvatar)
-}
-
-struct ComposerMentionSuggestion: Identifiable, Hashable {
-    var kind: ComposerMentionKind
-    var label: String
-    var detail: String?
-    var badge: String?
-    var match: FuzzyMatch
-    var token: InlineMentionToken
-
-    var id: String { token.display }
-}
-
-enum ComposerMentionSuggester {
-    /// Bots to mention, best match first; the desktop lists up to six.
-    static func botSuggestions(bots: [Bot], trigger: ActiveMentionTrigger) -> [ComposerMentionSuggestion] {
-        let matches: [ComposerMentionSuggestion] = bots.compactMap { bot in
-            let label = BotDirectory.mentionLabel(bot.name)
-            guard !label.isEmpty, let match = FuzzyMatcher.match(query: trigger.query, candidate: label) else { return nil }
-            return ComposerMentionSuggestion(
-                kind: .bot(bot.avatar),
-                label: label,
-                detail: nil,
-                badge: nil,
-                match: match,
-                token: InlineMentionToken(
-                    display: "@\(label)",
-                    expansion: MentionCodec.encode(sigil: "@", name: label, target: BotDirectory.target(for: bot.id))
-                )
-            )
-        }
-        return Array(matches.sorted(by: skillOrderedBefore).prefix(6))
-    }
-
-    static func skillSuggestions(skills: [SkillInfo], trigger: ActiveMentionTrigger) -> [ComposerMentionSuggestion] {
-        var top: [ComposerMentionSuggestion] = []
-        for skill in skills {
-            guard let match = FuzzyMatcher.match(query: trigger.query, candidate: skill.name) else { continue }
-            let token = InlineMentionToken(
-                display: "$\(skill.name)",
-                expansion: MentionCodec.encode(sigil: "$", name: skill.name, target: skill.path)
-            )
-            insert(
-                ComposerMentionSuggestion(
-                    kind: .skill,
-                    label: skill.name,
-                    detail: skill.description,
-                    badge: nil,
-                    match: match,
-                    token: token
-                ),
-                into: &top,
-                orderedBefore: skillOrderedBefore
-            )
-        }
-        return top
-    }
-
-    static func fileSuggestions(index: WorkspaceFileIndex?, trigger: ActiveMentionTrigger) -> [ComposerMentionSuggestion] {
-        guard let index, !index.root.isEmpty else { return [] }
-        var top: [ComposerMentionSuggestion] = []
-        for entry in index.entries {
-            guard let match = FuzzyMatcher.match(query: trigger.query, candidate: entry.path) else { continue }
-            let target = index.root.hasSuffix("/") ? "\(index.root)\(entry.path)" : "\(index.root)/\(entry.path)"
-            let token = InlineMentionToken(
-                display: "@\(entry.path)",
-                expansion: MentionCodec.encode(sigil: "@", name: entry.path, target: target)
-            )
-            insert(
-                ComposerMentionSuggestion(
-                    kind: entry.dir ? .directory : .file,
-                    label: entry.path,
-                    detail: nil,
-                    badge: entry.dir ? "dir" : nil,
-                    match: match,
-                    token: token
-                ),
-                into: &top,
-                orderedBefore: fileOrderedBefore
-            )
-        }
-        return top
-    }
-
-    nonisolated private static func insert(
-        _ suggestion: ComposerMentionSuggestion,
-        into top: inout [ComposerMentionSuggestion],
-        orderedBefore: (ComposerMentionSuggestion, ComposerMentionSuggestion) -> Bool
-    ) {
-        let suggestionLimit = 20
-        let index = top.firstIndex { orderedBefore(suggestion, $0) } ?? top.endIndex
-        if index < suggestionLimit {
-            top.insert(suggestion, at: index)
-            if top.count > suggestionLimit {
-                top.removeLast()
-            }
-        } else if top.count < suggestionLimit {
-            top.append(suggestion)
-        }
-    }
-
-    nonisolated private static func skillOrderedBefore(_ lhs: ComposerMentionSuggestion, _ rhs: ComposerMentionSuggestion) -> Bool {
-        if lhs.match.score != rhs.match.score {
-            return lhs.match.score > rhs.match.score
-        }
-        return lhs.label.localizedStandardCompare(rhs.label) == .orderedAscending
-    }
-
-    nonisolated private static func fileOrderedBefore(_ lhs: ComposerMentionSuggestion, _ rhs: ComposerMentionSuggestion) -> Bool {
-        if lhs.match.score != rhs.match.score {
-            return lhs.match.score > rhs.match.score
-        }
-        let lhsKindRank = fileKindRank(lhs.kind)
-        let rhsKindRank = fileKindRank(rhs.kind)
-        if lhsKindRank != rhsKindRank {
-            return lhsKindRank < rhsKindRank
-        }
-        let lhsDepth = lhs.label.filter { $0 == "/" }.count
-        let rhsDepth = rhs.label.filter { $0 == "/" }.count
-        if lhsDepth != rhsDepth {
-            return lhsDepth < rhsDepth
-        }
-        if lhs.label.count != rhs.label.count {
-            return lhs.label.count < rhs.label.count
-        }
-        return lhs.label.localizedStandardCompare(rhs.label) == .orderedAscending
-    }
-
-    nonisolated private static func fileKindRank(_ kind: ComposerMentionKind) -> Int {
-        switch kind {
-        case .directory:
-            return 0
-        case .file:
-            return 1
-        case .skill, .bot:
-            return 2
-        }
-    }
-}
-
-struct MentionSuggestionPanel: View {
-    var title: String
-    var systemImage: String
-    var loading: Bool
-    var error: String?
-    var truncated: Bool
-    var emptyText: String
-    var suggestions: [ComposerMentionSuggestion]
-    var onSelect: (ComposerMentionSuggestion) -> Void
-    var onDismiss: () -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
-                Image(systemName: systemImage)
-                    .font(.jazSystem(12, weight: .semibold))
-                    .foregroundStyle(JazTheme.primary)
-                Text(title)
-                    .font(JazFont.ui(12, weight: .semibold))
-                    .foregroundStyle(JazTheme.ink)
-                if truncated {
-                    Text("limited")
-                        .font(JazFont.ui(10, weight: .medium))
-                        .foregroundStyle(JazTheme.ink3)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Capsule().fill(JazTheme.bg))
-                }
-                Spacer()
-                Button(action: onDismiss) {
-                    Image(systemName: "xmark")
-                        .font(.jazSystem(10, weight: .bold))
-                        .foregroundStyle(JazTheme.ink3)
-                        .frame(width: 40, height: 40)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Dismiss \(title.lowercased()) suggestions")
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-
-            Divider().overlay(JazTheme.border)
-
-            if loading && suggestions.isEmpty {
-                SkeletonRows(count: 3)
-                    .padding(10)
-            } else if let error, suggestions.isEmpty {
-                HStack(spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle")
-                        .foregroundStyle(JazTheme.danger)
-                    Text(error)
-                        .font(JazFont.ui(12))
-                        .foregroundStyle(JazTheme.ink3)
-                        .lineLimit(2)
-                }
-                .padding(10)
-            } else if suggestions.isEmpty {
-                HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass")
-                        .foregroundStyle(JazTheme.ink3)
-                    Text(emptyText)
-                        .font(JazFont.ui(12))
-                        .foregroundStyle(JazTheme.ink3)
-                }
-                .padding(10)
-            } else {
-                ScrollView {
-                    LazyVStack(spacing: 2) {
-                        ForEach(suggestions) { suggestion in
-                            Button {
-                                onSelect(suggestion)
-                            } label: {
-                                MentionSuggestionRow(suggestion: suggestion)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(6)
-                }
-                .frame(maxHeight: 178)
-            }
-        }
-        .background(
-            RoundedRectangle(cornerRadius: JazTheme.radiusCard, style: .continuous)
-                .fill(JazTheme.surface)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: JazTheme.radiusCard, style: .continuous)
-                .strokeBorder(JazTheme.border, lineWidth: 0.5)
-        )
-        .shadow(color: .black.opacity(0.08), radius: 14, y: 6)
-    }
-}
-
-private struct MentionSuggestionRow: View {
-    var suggestion: ComposerMentionSuggestion
-
-    var body: some View {
-        HStack(spacing: 8) {
-            icon
-            VStack(alignment: .leading, spacing: 1) {
-                Text(suggestion.label)
-                    .font(namesPath ? JazFont.mono(12) : JazFont.ui(12, weight: .medium))
-                    .foregroundStyle(JazTheme.ink)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                if let detail = suggestion.detail, !detail.isEmpty {
-                    Text(detail)
-                        .font(JazFont.ui(11))
-                        .foregroundStyle(JazTheme.ink3)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-            }
-            Spacer(minLength: 8)
-            if let badge = suggestion.badge {
-                Text(badge)
-                    .font(JazFont.mono(10, weight: .medium))
-                    .foregroundStyle(JazTheme.ink3)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(Capsule().fill(JazTheme.bg))
-            }
-        }
-        .padding(.horizontal, 8)
-        .frame(minHeight: suggestion.detail?.isEmpty == false ? 42 : 32)
-        .contentShape(Rectangle())
-    }
-
-    @ViewBuilder
-    private var icon: some View {
-        switch suggestion.kind {
-        case let .bot(avatar):
-            BotFace(avatar: avatar, size: 18)
-        case .skill:
-            symbol("sparkles", color: JazTheme.primary)
-        case .directory:
-            symbol("folder", color: JazTheme.accent)
-        case .file:
-            symbol("doc.text", color: JazTheme.primary)
-        }
-    }
-
-    private var namesPath: Bool {
-        suggestion.kind == .file || suggestion.kind == .directory
-    }
-
-    private func symbol(_ name: String, color: Color) -> some View {
-        Image(systemName: name)
-            .font(.jazSystem(13, weight: .medium))
-            .foregroundStyle(color)
-            .frame(width: 18)
-    }
-}
-
-struct MentionTokenChips: View {
-    var tokens: [InlineMentionToken]
-    var onRemove: (InlineMentionToken) -> Void
-
-    var body: some View {
-        if !tokens.isEmpty {
-            FlowLayout(spacing: 6) {
-                ForEach(tokens, id: \.display) { token in
-                    HStack(spacing: 6) {
-                        Image(systemName: systemImage(for: token))
-                            .font(.jazSystem(11, weight: .semibold))
-                            .foregroundStyle(JazTheme.primary)
-                            .frame(width: 14)
-                        Text(token.display)
-                            .font(token.display.first == "@" && !Self.namesBot(token) ? JazFont.mono(11, weight: .medium) : JazFont.ui(11, weight: .medium))
-                            .foregroundStyle(JazTheme.ink)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        Button {
-                            onRemove(token)
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.jazSystem(9, weight: .bold))
-                                .foregroundStyle(JazTheme.ink3)
-                                .frame(width: 40, height: 40)
-                                .background(Circle().fill(JazTheme.surface2))
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Remove \(token.display)")
-                    }
-                    .padding(.leading, 8)
-                    .padding(.trailing, 3)
-                    .frame(minHeight: 40)
-                    .background(Capsule().fill(JazTheme.primarySoft))
-                    .overlay(Capsule().strokeBorder(JazTheme.primary.opacity(0.24), lineWidth: 0.5))
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-
-    private static func namesBot(_ token: InlineMentionToken) -> Bool {
-        MentionCodec.decode(token.expansion).first?.mention?.botID != nil
-    }
-
-    private func systemImage(for token: InlineMentionToken) -> String {
-        token.display.first == "$" ? "sparkles" : "at"
     }
 }

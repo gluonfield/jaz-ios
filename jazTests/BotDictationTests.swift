@@ -223,7 +223,6 @@ final class BotDictationTests: XCTestCase {
         engines[0].emit("call Alpine", isFinal: true)
         let composer = ChatComposer(
             sessionID: "primary",
-            fileRoot: nil,
             onSend: { _, _, _, _ in }
         )
         .environment(store)

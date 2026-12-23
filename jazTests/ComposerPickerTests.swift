@@ -1,0 +1,202 @@
+import SwiftUI
+import XCTest
+@testable import jaz
+
+@MainActor
+final class ComposerPickerTests: XCTestCase {
+    func testMentionReplacesQueryAtCaretAndKeepsRestOfDraft() throws {
+        let text = "📎 Use @gmaill tomorrow"
+        let caret = text.index(text.startIndex, offsetBy: "📎 Use @gma".count)
+        let trigger = try XCTUnwrap(MentionCodec.activeTrigger(in: text, at: caret))
+        let result = MentionCodec.replacingQuery(in: text, trigger: trigger, with: "@Gmail")
+        XCTAssertEqual(result.text, "📎 Use @Gmail tomorrow")
+        XCTAssertEqual(result.caret, "📎 Use @Gmail ".count)
+        XCTAssertNil(MentionCodec.activeTrigger(atEndOf: "you@example.com"))
+    }
+
+    func testPluginAndFileWithTheSameNameKeepTheirOwnTargets() {
+        let plugin = InlineMentionToken(display: "@Search", expansion: "[@Search](plugin:search)")
+        let file = InlineMentionToken(display: "@Search", expansion: "[@Search](/project/Search)")
+        let distinct = MentionCodec.distinctDisplay(for: file, among: [plugin.display: plugin])
+        let expanded = MentionCodec.expandMentions(
+            in: "\(plugin.display) \(distinct.display)",
+            insertedTokens: [plugin.display: plugin, distinct.display: distinct],
+            fileIndex: nil
+        )
+        XCTAssertEqual(MentionCodec.decode(expanded).compactMap { $0.mention?.target }, ["plugin:search", "/project/Search"])
+    }
+
+    func testProjectIndexReadsCloudDirectoriesUsingTheirFullProjectRelativePath() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [StubBackendURLProtocol.self]
+        let session = URLSession(configuration: config)
+        defer {
+            session.invalidateAndCancel()
+            StubBackendURLProtocol.handler = nil
+        }
+        var visited: [String] = []
+        // space_files.go returns projectfs.Node entries, with path relative to the mount.
+        StubBackendURLProtocol.handler = { request in
+            let url = try XCTUnwrap(request.url)
+            XCTAssertEqual(url.path, "/v1/spaces/spc_example/files")
+            let path = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first?.value ?? ""
+            visited.append(path)
+            let json = if path.isEmpty {
+                #"{"path":"","entries":[{"path":"Release notes","kind":"dir"}]}"#
+            } else {
+                #"{"path":"Release notes","entries":[{"path":"Release notes/Checklist.md","kind":"file","size_bytes":42,"content_type":"text/markdown"}]}"#
+            }
+            return (200, Data(json.utf8))
+        }
+        let api = ProjectsAPI(client: APIClient(baseURL: "https://picker-project.invalid", token: "test-token", session: session))
+        let index = try await api.fileMentionIndex(projectID: "spc_example")
+        XCTAssertEqual(visited, ["", "Release notes"])
+        let trigger = try XCTUnwrap(MentionCodec.activeTrigger(atEndOf: "@check"))
+        let token = try XCTUnwrap(ComposerMentionSuggester.fileSuggestions(index: index, trigger: trigger).first?.token)
+        XCTAssertEqual(token.expansion, "[@Release notes/Checklist.md](</project/Release notes/Checklist.md>)")
+    }
+
+    func testBothComposersOpenSourcesSearchAndInsertFromTheLiveCatalog() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [EventStreamURLProtocol.self, StubBackendURLProtocol.self]
+        let transport = URLSession(configuration: config)
+        let suite = "ComposerPickerTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let services = AppServices(defaults: defaults, session: transport)
+        defer {
+            AccessibilityAutomation.restore()
+            services.streams.clear()
+            services.connection.signOut()
+            transport.invalidateAndCancel()
+            StubBackendURLProtocol.handler = nil
+            defaults.removePersistentDomain(forName: suite)
+        }
+        StubBackendURLProtocol.handler = { request in
+            if request.url?.path == "/v1/spaces" { return (404, Data()) }
+            let json = switch request.url?.path {
+            case "/v1/projects":
+                #"{"projects":[{"name":"Sample","path":"/sample","git":false}]}"#
+            case "/v1/settings/agents":
+                #"{"agents":["codex"],"acp":{"codex":{"enabled":true,"model":"gpt-6.2-sol","reasoning_effort":"medium"}}}"#
+            case "/v1/plugins":
+                #"""
+                {"plugins":[
+                  {"id":"gmail","name":"gmail","display_name":"Gmail","installed":true,"enabled":true,"origin":"builtin",
+                   "auth":{"kind":"oauth","status":"connected","connected":true}},
+                  {"id":"google_calendar","name":"google_calendar","display_name":"Google Calendar","installed":true,
+                   "enabled":true,"origin":"builtin","auth":{"kind":"oauth","status":"connected","connected":true}},
+                  {"id":"slack","name":"slack","display_name":"Slack","installed":true,"enabled":true,"origin":"builtin",
+                   "auth":{"kind":"oauth","status":"disconnected","connected":false}},
+                  {"id":"github","name":"github","display_name":"GitHub","installed":true,"enabled":false,"origin":"builtin"}]}
+                """#
+            case "/v1/skills":
+                #"{"skills":[{"name":"release-notes","path":"/sample/.agents/skills/release-notes/SKILL.md"}]}"#
+            case "/v1/workspace/files":
+                #"{"root":"/sample","entries":[{"path":"docs/Checklist.md","dir":false},{"path":"docs","dir":true}],"truncated":false}"#
+            case "/v1/threads/picker/queue": ThreadWireFixture.queue()
+            case "/v1/threads/picker/messages":
+                #"""
+                {"session":{"id":"picker","slug":"picker","title":"Release checklist","status":"idle","runtime":"acp",
+                 "runtime_ref":{"type":"acp","agent":"codex","cwd":"/sample"},"created_at":"2026-12-23T20:00:00Z",
+                 "updated_at":"2026-12-23T20:00:00Z","last_attention_at":"2026-12-23T20:00:00Z"},
+                 "messages":[{"seq":1,"role":"user","content":"Review the release checklist and turn it into a short plan.",
+                  "blocks":[],"created_at":"2026-12-23T20:00:00Z"}],"events":[],"history_revision":1}
+                """#
+            default: #"{}"#
+            }
+            return (200, Data(json.utf8))
+        }
+        let error = await services.connection.connect(
+            rawURL: "https://\(UUID().uuidString.lowercased()).picker.invalid/#/connect?key=test-root"
+        )
+        XCTAssertNil(error)
+        await services.sessions.loadMetadata()
+        let loaded = await services.sessions.loadThread(id: "picker")
+        XCTAssertTrue(loaded)
+
+        for (appearance, style) in [("light", UIUserInterfaceStyle.light), ("dark", .dark)] {
+            for newChat in [true, false] {
+                if newChat {
+                    services.navigation.showNewChat(projectPath: "/sample")
+                } else {
+                    services.navigation.selectSession("picker")
+                }
+                services.preferences.setDraft(ComposerDraft(text: "", tokens: [:]), for: "picker")
+                services.preferences.setDraft(ComposerDraft(text: "", tokens: [:]), for: AppPreferences.newSessionDraftKey)
+                let (window, _) = try showInWindow(
+                    NavigationStack {
+                        if newChat {
+                            NewChatView(initialProjectPath: "/sample", sharedPhotos: SharedPhotoDraft())
+                        } else {
+                            ChatView(sessionID: "picker")
+                        }
+                    }
+                    .environment(services: services)
+                    .tint(JazTheme.primary)
+                )
+                window.overrideUserInterfaceStyle = style
+                window.makeKeyAndVisible()
+                defer { window.isHidden = true }
+
+                let screen = newChat ? "new-chat" : "chat"
+                try await tap(newChat ? "Message your assistant…" : "Reply to jaz", in: window)
+                let focused = await settles { window.descendants(of: UITextView.self).contains(where: \.isFirstResponder) }
+                XCTAssertTrue(focused)
+                // Let the dock move above the keyboard before tapping its new position.
+                try await Task.sleep(for: .milliseconds(350))
+                try await tap("Attach", in: window)
+                let photos = await window.accessibilityFrame(of: "Photos")
+                if photos == nil { XCTFail(try recognizedText(in: window)) }
+                _ = try XCTUnwrap(photos, "Photos should be visible in the add popover")
+                let files = await window.accessibilityFrame(of: "Files")
+                _ = try XCTUnwrap(files, "Files should be visible in the add popover")
+                try await capture(window, name: "\(screen)-add-\(appearance)")
+
+                try await tap("Plugins", in: window)
+                let gmail = await window.accessibilityFrame(of: "Gmail, Plugin")
+                if gmail == nil { XCTFail(try recognizedText(in: window)) }
+                _ = try XCTUnwrap(gmail, "Connected Gmail should appear")
+                XCTAssertFalse(window.containsAccessibilityElement("Slack, Plugin"))
+                XCTAssertFalse(window.containsAccessibilityElement("GitHub, Plugin"))
+                try await capture(window, name: "\(screen)-mentions-\(appearance)")
+
+                let editor = try XCTUnwrap(window.descendants(of: UITextView.self).first(where: \.isFirstResponder))
+                editor.insertText("gma")
+                let filtered = await settles { !window.containsAccessibilityElement("Google Calendar, Plugin") }
+                XCTAssertTrue(filtered)
+                try await tap("Gmail, Plugin", in: window)
+                let inserted = await settles { editor.text == "@Gmail " }
+                XCTAssertTrue(inserted, editor.text)
+                editor.insertText("@rele")
+                try await tap("release-notes, Skill", in: window)
+                let skill = await settles { editor.text == "@Gmail $release-notes " }
+                XCTAssertTrue(skill, editor.text)
+                editor.insertText("@check")
+                try await tap("docs/Checklist.md, File", in: window)
+                let file = await settles { editor.text == "@Gmail $release-notes @docs/Checklist.md " }
+                XCTAssertTrue(file, editor.text)
+                editor.resignFirstResponder()
+            }
+        }
+    }
+
+    private func tap(_ label: String, in window: UIWindow) async throws {
+        let frame = await window.accessibilityFrame(of: label)
+        let rect = try XCTUnwrap(frame, label)
+        let point = window.convert(CGPoint(x: rect.midX, y: rect.midY), from: nil)
+        let tapped = await SyntheticFinger.tap(point, in: window)
+        XCTAssertTrue(tapped, label)
+    }
+
+    private func capture(_ window: UIWindow, name: String) async throws {
+        attachPicture(of: window, named: name)
+        // Optional coordination with simctl for full-screen captures including the keyboard.
+        guard let directory = ProcessInfo.processInfo.environment["JAZ_COMPOSER_CAPTURE_DIR"] else { return }
+        let base = URL(fileURLWithPath: directory).appendingPathComponent(name)
+        let ready = base.appendingPathExtension("ready")
+        let done = base.appendingPathExtension("done")
+        try Data().write(to: ready, options: .atomic)
+        let captured = await settles(within: .seconds(8)) { FileManager.default.fileExists(atPath: done.path) }
+        XCTAssertTrue(captured, name)
+    }
+}

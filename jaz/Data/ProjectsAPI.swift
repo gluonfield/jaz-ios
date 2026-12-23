@@ -95,6 +95,27 @@ struct ProjectsAPI {
         return ProjectFileEntry.sorted(response.entries ?? [])
     }
 
+    /// Cloud mounts project files at /project, separately from the run's /workspace.
+    func fileMentionIndex(projectID: String) async throws -> WorkspaceFileIndex {
+        let limit = 5_000
+        var directories = [""]
+        var cursor = 0
+        var entries: [WorkspaceFileEntry] = []
+        while cursor < directories.count {
+            try Task.checkCancellation()
+            let children = try await listFiles(projectID: projectID, path: directories[cursor])
+            cursor += 1
+            for child in children {
+                if entries.count == limit {
+                    return WorkspaceFileIndex(root: "/project", entries: entries, truncated: true)
+                }
+                entries.append(WorkspaceFileEntry(path: child.path, dir: child.isDirectory))
+                if child.isDirectory { directories.append(child.path) }
+            }
+        }
+        return WorkspaceFileIndex(root: "/project", entries: entries, truncated: false)
+    }
+
     func downloadFile(projectID: String, path: String) async throws -> Data {
         let requestPath = RemoteSessionRepository.queryPath(
             Self.spacePath(projectID, "files", "content"),

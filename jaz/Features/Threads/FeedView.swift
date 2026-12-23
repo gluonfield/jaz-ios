@@ -13,6 +13,7 @@ struct FeedView: View {
     var body: some View {
         content
             .jazTopEdgeFade()
+            .composerPopoverHost()
             .background(JazTheme.bg.ignoresSafeArea())
             .navigationTitle("Feed")
             .navigationBarTitleDisplayMode(.inline)
@@ -311,7 +312,7 @@ private struct FeedThreadRow: View {
 
                 ChatComposer(
                     sessionID: item.id,
-                    fileRoot: fileRoot,
+                    fileSource: fileRoot.map(ComposerFileSource.workspace),
                     planAvailable: true,
                     draftKey: "feed:\(item.id)",
                     horizontalPadding: 0,

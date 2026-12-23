@@ -365,7 +365,7 @@ struct ChatView: View {
 
                 ChatComposer(
                     sessionID: sessionID,
-                    fileRoot: fileMentionRoot,
+                    fileSource: fileMentionSource,
                     running: runPolicy.running,
                     stopping: cancelling,
                     planAvailable: planAvailable,
@@ -483,13 +483,13 @@ struct ChatView: View {
         sendComposerMessage("Continue", false, [])
     }
 
-    private var fileMentionRoot: String? {
-        guard !connection.isCloud else { return nil }
+    private var fileMentionSource: ComposerFileSource? {
+        if connection.isCloud { return session?.spaceID.map(ComposerFileSource.project) }
         if let cwd = session?.runtimeRef?.cwd?.trimmed, !cwd.isEmpty {
-            return cwd
+            return .workspace(cwd)
         }
         if let projectPath = session?.runtimeRef?.projectPath?.trimmed, !projectPath.isEmpty {
-            return projectPath
+            return .workspace(projectPath)
         }
         return nil
     }

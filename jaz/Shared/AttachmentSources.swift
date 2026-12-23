@@ -8,29 +8,6 @@ enum AttachmentSource {
     case files
 }
 
-/// The attachment entries of a composer's plus menu, in the order shown.
-struct AttachmentSourceButtons: View {
-    @Binding var source: AttachmentSource?
-
-    var body: some View {
-        Button {
-            source = .camera
-        } label: {
-            Label("Camera", systemImage: "camera")
-        }
-        Button {
-            source = .photos
-        } label: {
-            Label("Photos", systemImage: "photo")
-        }
-        Button {
-            source = .files
-        } label: {
-            Label("Files", systemImage: "folder")
-        }
-    }
-}
-
 extension View {
     /// Presents the source asked for and hands each file it returns to
     /// `attach`, a photo as soon as it has loaded. A `failure`, the
@@ -38,26 +15,40 @@ extension View {
     func attachmentSources(
         _ source: Binding<AttachmentSource?>,
         failure: Binding<String?>,
+        importingMedia: Binding<Bool>,
         attach: @escaping (AttachmentUpload) -> Void
     ) -> some View {
-        modifier(AttachmentSourcePresenter(source: source, failure: failure, attach: attach))
+        modifier(AttachmentSourcePresenter(source: source, failure: failure, importingMedia: importingMedia, attach: attach))
     }
 }
 
 private struct AttachmentSourcePresenter: ViewModifier {
     @Binding var source: AttachmentSource?
     @Binding var failure: String?
+    @Binding var importingMedia: Bool
     var attach: (AttachmentUpload) -> Void
     @State private var selectedPhotos: [PhotosPickerItem] = []
+    @State private var importTask: Task<Void, Never>?
 
     func body(content: Content) -> some View {
         content
             .sheet(isPresented: presenting(.camera)) {
                 CameraCaptureSheet(onCapture: attach)
             }
-            .photosPicker(isPresented: presenting(.photos), selection: $selectedPhotos, matching: .images)
+            .photosPicker(
+                isPresented: presenting(.photos),
+                selection: $selectedPhotos,
+                selectionBehavior: .ordered,
+                matching: .any(of: [.images, .videos]),
+                preferredItemEncoding: .current
+            )
             .onChange(of: selectedPhotos) { _, items in
                 attachPhotos(items)
+            }
+            .onDisappear {
+                importTask?.cancel()
+                importTask = nil
+                importingMedia = false
             }
             .fileImporter(
                 isPresented: presenting(.files),
@@ -86,16 +77,24 @@ private struct AttachmentSourcePresenter: ViewModifier {
     private func attachPhotos(_ items: [PhotosPickerItem]) {
         guard !items.isEmpty else { return }
         selectedPhotos = []
-        Task {
-            do {
-                for item in items {
-                    if let photo = try await AttachmentUploadLoader.load(from: item) {
-                        attach(photo)
+        importingMedia = true
+        importTask = Task {
+            var firstError: Error?
+            for item in items {
+                do {
+                    guard let media = try await item.loadTransferable(type: PhotoLibraryUpload.self) else {
+                        throw PhotoLibraryUpload.Failure.unreadable
                     }
+                    try Task.checkCancellation()
+                    attach(media.upload)
+                } catch {
+                    if Task.isCancelled { return }
+                    if firstError == nil { firstError = error }
                 }
-            } catch {
-                failure = error.localizedDescription
             }
+            importingMedia = false
+            importTask = nil
+            if let firstError { failure = firstError.localizedDescription }
         }
     }
 

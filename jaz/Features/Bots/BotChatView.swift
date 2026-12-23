@@ -45,6 +45,7 @@ struct BotChatView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        .composerPopoverHost()
         .background(JazTheme.bg)
         .modifier(MessageInteractionHost(
             threadID: botID, state: messageActions, botChat: true,
@@ -201,7 +202,6 @@ struct BotChatView: View {
                 // running turn to queue behind or stop.
                 ChatComposer(
                     sessionID: bot.id,
-                    fileRoot: nil,
                     messaging: ComposerMessaging(name: bot.name, bots: BotDirectory.mentionCandidates(for: bot, in: bots.bots)),
                     replies: messageActions,
                     onSend: { text, _, attachments, reply in

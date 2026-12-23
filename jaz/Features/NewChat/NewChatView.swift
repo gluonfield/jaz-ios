@@ -38,8 +38,8 @@ struct NewChatView: View {
     @State private var agentPickerPresented = false
     @State private var modelPickerPresented = false
     @State private var importError: String?
+    @State private var importingMedia = false
     @State private var mentionTokens: [String: InlineMentionToken] = [:]
-    @State private var dismissedMentionStart: Int?
     @State private var error: String?
     @State private var draftRestored = false
     @FocusState private var promptFocused: Bool
@@ -175,14 +175,8 @@ struct NewChatView: View {
         .onChange(of: projectStore.isLegacyFallback) { _, _ in reconcileConfiguration() }
         .onChange(of: configuration.selectedModel) { _, _ in configuration.normalizeReasoningEffort() }
         .onChange(of: configuration.reasoningEffortOptions) { _, _ in configuration.normalizeReasoningEffort() }
-        .onChange(of: configuration.selectedProjectPath) { _, _ in
-            dismissedMentionStart = nil
-        }
         .onChange(of: prompt) { _, value in
             pruneMentionTokens(for: value)
-            if MentionCodec.activeTrigger(atEndOf: value)?.startOffset != dismissedMentionStart {
-                dismissedMentionStart = nil
-            }
             persistPromptDraft()
         }
         .onChange(of: initialProjectPath) { _, path in
@@ -210,13 +204,6 @@ struct NewChatView: View {
             guard let batch = sharedPhotoBatchToImport else { return }
             if let failure = await sharedPhotos.load(batch) { importError = failure }
         }
-        .task(id: normalizedFileRoot) {
-            guard let normalizedFileRoot else { return }
-            await workspaceFiles.load(root: normalizedFileRoot)
-        }
-        .task(id: activeMentionTrigger?.sigil == "$") {
-            await skillCatalog.load(force: activeMentionTrigger?.sigil == "$")
-        }
     }
 
     @ViewBuilder
@@ -232,10 +219,11 @@ struct NewChatView: View {
         } else if let sentMessage {
             NewChatLaunchView(sent: sentMessage)
         } else {
-            emptyTranscript
-                .safeAreaBar(edge: .bottom, spacing: 0) {
-                    composerDock
-                }
+            ThreadScaffold {
+                emptyTranscript
+            } dock: {
+                composerDock
+            }
         }
     }
 
@@ -422,7 +410,6 @@ struct NewChatView: View {
                 )
             }
             MentionTokenChips(tokens: visibleMentionTokens, onRemove: removeMention)
-            mentionSuggestions
 
             if sharedPhotoBatchToImport != nil {
                 ProgressView("Adding shared photos…")
@@ -436,8 +423,7 @@ struct NewChatView: View {
         }
         .padding(.horizontal, 12)
         .padding(.top, 4)
-        .padding(.bottom, 6)
-        .attachmentSources($attachmentSource, failure: $importError) { attachments.append($0) }
+        .attachmentSources($attachmentSource, failure: $importError, importingMedia: $importingMedia) { attachments.append($0) }
     }
 
     private var modelSelector: some View {
@@ -477,7 +463,8 @@ struct NewChatView: View {
         ComposerBar(
             text: $prompt, focus: $promptFocused,
             placeholder: configuration.hasAgent ? "Message your assistant…" : "Pick an agent to begin",
-            attachmentSource: $attachmentSource, planRequested: $planRequested,
+            attachmentSource: $attachmentSource, importingMedia: importingMedia, mentionTokens: $mentionTokens,
+            fileSource: fileSource, optionsAvailable: !connection.isCloud, planRequested: $planRequested,
             offersPlan: !connection.isCloud,
             action: composerAction,
             recorder: dictation.phase == nil ? nil : ComposerDictationControls(dictation: dictation),
@@ -506,26 +493,6 @@ struct NewChatView: View {
         )
     }
 
-    @ViewBuilder
-    private var mentionSuggestions: some View {
-        if let trigger = activeMentionTrigger {
-            MentionSuggestionPanel(
-                title: trigger.sigil == "$" ? "Skills" : "Files",
-                systemImage: trigger.sigil == "$" ? "sparkles" : "at",
-                loading: trigger.sigil == "$" ? skillCatalog.isLoading : fileMentionLoading,
-                error: trigger.sigil == "$" ? skillCatalog.error : fileMentionError,
-                truncated: trigger.sigil == "@" && currentFileIndex?.truncated == true,
-                emptyText: trigger.sigil == "$" ? "No matching skills" : "No matching files",
-                suggestions: mentionSuggestionItems,
-                onSelect: insertMention,
-                onDismiss: {
-                    dismissedMentionStart = activeMentionTrigger?.startOffset
-                }
-            )
-            .transition(.opacity.combined(with: .move(edge: .bottom)))
-        }
-    }
-
     private var draftAttachments: [AttachmentUpload] { sharedPhotos.uploads + attachments }
 
     private var hasContent: Bool { !prompt.trimmed.isEmpty || !draftAttachments.isEmpty }
@@ -540,6 +507,7 @@ struct NewChatView: View {
         connection.canWriteWorkspace
             && !selectedProjectIsReadOnly
             && !sending
+            && !importingMedia
             && dictation.phase == nil
             && sharedPhotoBatchToImport == nil
             && hasContent
@@ -553,6 +521,7 @@ struct NewChatView: View {
         connection.canWriteWorkspace
             && !selectedProjectIsReadOnly
             && !sending
+            && !importingMedia
             && dictation.phase == nil
             && sharedPhotoBatchToImport == nil
             && configuration.hasAgent
@@ -561,47 +530,9 @@ struct NewChatView: View {
             && !configuration.reasoningLaunchBlocked
     }
 
-    private var normalizedFileRoot: String? {
-        guard !connection.isCloud else { return nil }
-        let root = configuration.selectedProjectPath.trimmed
-        return root.isEmpty ? nil : root
-    }
-
-    private var currentFileIndex: WorkspaceFileIndex? {
-        guard let normalizedFileRoot else { return nil }
-        return workspaceFiles.indexes[normalizedFileRoot]
-    }
-
-    private var activeMentionTrigger: ActiveMentionTrigger? {
-        guard promptFocused else { return nil }
-        let allowedSigils: Set<Character> = normalizedFileRoot == nil ? ["$"] : ["@", "$"]
-        guard let trigger = MentionCodec.activeTrigger(atEndOf: prompt, allowedSigils: allowedSigils) else {
-            return nil
-        }
-        if trigger.startOffset == dismissedMentionStart { return nil }
-        return trigger
-    }
-
-    private var fileMentionLoading: Bool {
-        guard let normalizedFileRoot else { return false }
-        return workspaceFiles.loadingRoots.contains(normalizedFileRoot)
-    }
-
-    private var fileMentionError: String? {
-        guard let normalizedFileRoot else { return nil }
-        return workspaceFiles.errors[normalizedFileRoot]
-    }
-
-    private var mentionSuggestionItems: [ComposerMentionSuggestion] {
-        guard let trigger = activeMentionTrigger else { return [] }
-        switch trigger.sigil {
-        case "$":
-            return skillSuggestions(for: trigger)
-        case "@":
-            return fileSuggestions(for: trigger)
-        default:
-            return []
-        }
+    private var fileSource: ComposerFileSource? {
+        if connection.isCloud { return configuration.selectedSpaceID.map(ComposerFileSource.project) }
+        return configuration.selectedProjectPath.trimmed.nilIfEmpty.map(ComposerFileSource.workspace)
     }
 
     private var selectedAgentBinding: Binding<String> {
@@ -678,7 +609,7 @@ struct NewChatView: View {
             intent: voice ? .voice : .message(MentionCodec.expandMentions(
                 in: prompt.trimmed,
                 insertedTokens: mentionTokens,
-                fileIndex: currentFileIndex,
+                fileIndex: fileSource.flatMap { workspaceFiles.indexes[$0] },
                 skills: skillCatalog.skills
             ))
         )
@@ -800,24 +731,6 @@ struct NewChatView: View {
             ComposerDraft(text: prompt, tokens: mentionTokens),
             for: AppPreferences.newSessionDraftKey
         )
-    }
-
-    private func skillSuggestions(for trigger: ActiveMentionTrigger) -> [ComposerMentionSuggestion] {
-        ComposerMentionSuggester.skillSuggestions(skills: skillCatalog.skills, trigger: trigger)
-    }
-
-    private func fileSuggestions(for trigger: ActiveMentionTrigger) -> [ComposerMentionSuggestion] {
-        ComposerMentionSuggester.fileSuggestions(index: currentFileIndex, trigger: trigger)
-    }
-
-    private func insertMention(_ suggestion: ComposerMentionSuggestion) {
-        guard let trigger = activeMentionTrigger else { return }
-        let next = MentionCodec.insert(suggestion.token, into: prompt, replacing: trigger)
-        prompt = next
-        mentionTokens[suggestion.token.display] = suggestion.token
-        dismissedMentionStart = nil
-        persistPromptDraft()
-        promptFocused = true
     }
 
     private func pruneMentionTokens(for value: String) {

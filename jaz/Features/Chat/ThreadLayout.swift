@@ -17,6 +17,7 @@ struct ThreadScaffold<Transcript: View, Dock: View>: View {
                 .padding(.bottom, 6)
                 .layoutPriority(1)
         }
+        .composerPopoverHost()
     }
 }
 

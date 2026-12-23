@@ -63,28 +63,23 @@ enum MentionCodec {
     }
 
     static func activeTrigger(atEndOf text: String, allowedSigils: Set<Character> = ["@", "$"]) -> ActiveMentionTrigger? {
-        let characters = Array(text)
-        guard !characters.isEmpty else { return nil }
-        var index = characters.count - 1
-        if characters[index].isWhitespace { return nil }
+        activeTrigger(in: text, at: text.endIndex, allowedSigils: allowedSigils)
+    }
 
-        while index >= 0 {
-            let character = characters[index]
-            if character.isWhitespace { return nil }
-            if allowedSigils.contains(character) {
-                if index > 0, !characters[index - 1].isWhitespace {
-                    return nil
-                }
-                return ActiveMentionTrigger(
-                    sigil: character,
-                    startOffset: index,
-                    query: String(characters[(index + 1)..<characters.count])
-                )
-            }
-            if index == 0 { break }
-            index -= 1
-        }
-        return nil
+    static func activeTrigger(
+        in text: String, at caret: String.Index, allowedSigils: Set<Character> = ["@", "$"]
+    ) -> ActiveMentionTrigger? {
+        guard caret > text.startIndex, caret <= text.endIndex else { return nil }
+        let beforeCaret = text[..<caret]
+        let start = beforeCaret.lastIndex(where: \.isWhitespace).map { text.index(after: $0) } ?? text.startIndex
+        let word = text[start..<caret]
+        guard let sigil = word.first, allowedSigils.contains(sigil),
+              !word.dropFirst().contains(where: allowedSigils.contains) else { return nil }
+        return ActiveMentionTrigger(
+            sigil: sigil,
+            startOffset: text.distance(from: text.startIndex, to: word.startIndex),
+            query: String(word.dropFirst())
+        )
     }
 
     static func activeFileTrigger(atEndOf text: String) -> ActiveMentionTrigger? {
@@ -92,9 +87,34 @@ enum MentionCodec {
     }
 
     static func insert(_ suggestion: InlineMentionToken, into text: String, replacing trigger: ActiveMentionTrigger) -> String {
-        let characters = Array(text)
-        let prefix = String(characters[..<trigger.startOffset])
-        return "\(prefix)\(suggestion.display) "
+        replacingQuery(in: text, trigger: trigger, with: suggestion.display).text
+    }
+
+    static func replacingQuery(
+        in text: String, trigger: ActiveMentionTrigger, with display: String
+    ) -> (text: String, caret: Int) {
+        let start = text.index(text.startIndex, offsetBy: trigger.startOffset)
+        let queryEnd = text.index(start, offsetBy: 1 + trigger.query.count)
+        let tail = text[queryEnd...]
+        // Replace the entire word when completing a selection in the middle of a query.
+        let suffix = tail.drop(while: isPathCharacter)
+        let prefix = String(text[..<start]) + display
+        if suffix.isEmpty { return (prefix + " ", prefix.count + 1) }
+        return (prefix + suffix, prefix.count + (suffix.first == " " ? 1 : 0))
+    }
+
+    /// Drafts use the display text as a key. Two resources with the same name
+    /// need distinct displays so the later selection cannot retarget the first.
+    static func distinctDisplay(
+        for token: InlineMentionToken, among tokens: [String: InlineMentionToken]
+    ) -> InlineMentionToken {
+        var candidate = token
+        var suffix = 2
+        while let existing = tokens[candidate.display], existing.expansion != token.expansion {
+            candidate.display = "\(token.display) (\(suffix))"
+            suffix += 1
+        }
+        return candidate
     }
 
     static func fileTokens(from index: WorkspaceFileIndex) -> [InlineMentionToken] {

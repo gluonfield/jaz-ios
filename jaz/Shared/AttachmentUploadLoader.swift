@@ -1,6 +1,5 @@
 import Foundation
 import ImageIO
-import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -50,13 +49,6 @@ enum AttachmentUploadLoader {
             )))
         }
         return (photos, photos.isEmpty || photos.count != files.count)
-    }
-
-    /// Loads one photo-library selection. Photos have no filename, so one
-    /// is made from the content type.
-    static func load(from item: PhotosPickerItem) async throws -> AttachmentUpload? {
-        guard let data = try await item.loadTransferable(type: Data.self) else { return nil }
-        return await picture(data, type: item.supportedContentTypes.first, stem: "image")
     }
 
     /// A picture from the library or the camera as it is uploaded: at the
