@@ -15,10 +15,14 @@ struct ThreadPlanPopover: View {
     var body: some View {
         let outline = ThreadPlanOutline(tipX: tipX)
         let heightLimit = max(0, min(availableHeight - 2 * verticalPadding, 320))
-        ScrollView { rows }
-        .onScrollGeometryChange(for: CGFloat.self, of: \.contentSize.height) { _, height in
-            rowsHeight = height
+        ScrollView {
+            VStack(spacing: 0) {
+                ForEach(steps.indices, id: \.self) { index in
+                    row(steps[index])
+                }
+            }
         }
+        .onScrollGeometryChange(for: CGFloat.self, of: \.contentSize.height) { _, height in rowsHeight = height }
         .scrollBounceBehavior(.basedOnSize)
         .frame(height: min(rowsHeight ?? CGFloat(steps.count) * rowHeight, heightLimit))
         .padding(.vertical, verticalPadding)
@@ -33,7 +37,11 @@ struct ThreadPlanPopover: View {
             ))
             .background(.regularMaterial, in: outline)
             .overlay {
-                outline.strokeBorderGradient(dark: dark)
+                outline.stroke(LinearGradient(
+                    colors: [.white.opacity(dark ? 0.20 : 0.95),
+                             dark ? .white.opacity(0.09) : .black.opacity(0.08)],
+                    startPoint: .top, endPoint: .bottom
+                ), lineWidth: 1)
             }
             .shadow(color: .black.opacity(dark ? 0.40 : 0.17), radius: 9, y: 6)
             .shadow(color: .black.opacity(dark ? 0.22 : 0.10), radius: 2, y: 1)
@@ -44,46 +52,41 @@ struct ThreadPlanPopover: View {
         .accessibilityElement(children: .contain)
     }
 
-    private var rows: some View {
-        VStack(spacing: 0) {
-            ForEach(steps.indices, id: \.self) { index in
-                let step = steps[index]
-                HStack(spacing: 8) {
-                    ZStack {
-                        switch step.state {
-                        case .completed:
-                            Image(systemName: "checkmark")
-                                .font(.system(size: 10, weight: .semibold))
-                        case .active:
-                            Circle().frame(width: 4, height: 4)
-                        case .pending, nil:
-                            EmptyView()
-                        }
-                    }
-                    .frame(width: 14)
-                    .accessibilityHidden(true)
-
-                    Text(step.entry.content)
-                        .font(JazFont.ui(12, weight: step.state == .active ? .semibold : .regular))
-                        .fixedSize(horizontal: false, vertical: true)
-                        .liveShimmer(active: step.state == .active, color: JazTheme.ink)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .accessibilityValue(status(of: step))
-                }
-                .foregroundStyle(step.state == .pending ? JazTheme.ink2 : JazTheme.ink)
-                .padding(.horizontal, 9)
-                .padding(.vertical, 4)
-                .frame(minHeight: rowHeight)
-            }
-        }
-    }
-
-    private func status(of step: ThreadPlanProgress.Step) -> String {
-        switch step.state {
+    private func row(_ step: ThreadPlanProgress.Step) -> some View {
+        let active = step.state == .active
+        let status = switch step.state {
         case .completed: "Done"
         case .active: "In progress"
         case .pending: "Pending"
         case nil: ""
+        }
+        return Text(step.entry.content)
+            .font(JazFont.ui(12, weight: active ? .semibold : .regular))
+            .fixedSize(horizontal: false, vertical: true)
+            .liveShimmer(active: active, color: JazTheme.ink)
+            .accessibilityValue(status)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.leading, 22)
+            .overlay(alignment: .leading) {
+                mark(for: step.state)
+                    .frame(width: 14)
+                    .accessibilityHidden(true)
+            }
+            .foregroundStyle(step.state == .pending ? JazTheme.ink2 : JazTheme.ink)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .frame(minHeight: rowHeight)
+    }
+
+    @ViewBuilder
+    private func mark(for state: PlanStepState?) -> some View {
+        switch state {
+        case .completed:
+            Image(systemName: "checkmark").font(.system(size: 10, weight: .semibold))
+        case .active:
+            Circle().frame(width: 4, height: 4)
+        case .pending, nil:
+            EmptyView()
         }
     }
 }
@@ -102,13 +105,5 @@ private struct ThreadPlanOutline: Shape {
             path.closeSubpath()
         }
         return panel.union(pointer)
-    }
-
-    func strokeBorderGradient(dark: Bool) -> some View {
-        stroke(LinearGradient(
-            colors: [.white.opacity(dark ? 0.20 : 0.95),
-                     dark ? .white.opacity(0.09) : .black.opacity(0.08)],
-            startPoint: .top, endPoint: .bottom
-        ), lineWidth: 1)
     }
 }

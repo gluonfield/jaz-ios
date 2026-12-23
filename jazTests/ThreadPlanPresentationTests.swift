@@ -84,6 +84,30 @@ final class ThreadPlanPresentationTests: XCTestCase {
         _ = try await frame(of: "Thread list", in: window)
     }
 
+    func testPlanStaysCollapsedWhenStepsReturnAfterAnEmptyUpdate() async throws {
+        defer { AccessibilityAutomation.restore() }
+        let plan = makePlan(activeStep: activeStep)
+        let (window, host) = try showInWindow(ThreadPlanFixture(plan: plan))
+        defer { window.isHidden = true }
+
+        let step = try await frame(of: activeStep, in: window)
+        await openPlan(in: window, step: step)
+        _ = try await frame(of: pendingStep, in: window)
+
+        var emptyPlan = plan
+        emptyPlan.entries = []
+        host.rootView = ThreadPlanFixture(plan: emptyPlan)
+        let dismissed = await settles {
+            !window.containsAccessibilityElement(self.pendingStep) && !window.containsAccessibilityElement(self.activeStep)
+        }
+        XCTAssertTrue(dismissed)
+
+        host.rootView = ThreadPlanFixture(plan: plan)
+        _ = try await frame(of: activeStep, in: window)
+        let collapsed = try recognizedText(in: window)
+        XCTAssertFalse(collapsed.contains(pendingStep), collapsed)
+    }
+
     func testLongPlanScrollsWithinItsHeightLimit() async throws {
         defer { AccessibilityAutomation.restore() }
         var plan = makePlan(activeStep: activeStep)
