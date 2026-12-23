@@ -13,17 +13,13 @@ private struct TrackedTask {
     var task: Task<Void, Never>
 }
 
-/// A thread's record being fetched, and whether it changed again since.
-private struct RecordRefresh {
-    var task: Task<Void, Never>
-    var stale = false
+private enum Refresh: Hashable {
+    case record(String)
+    case transcript(String)
 }
 
-/// A thread's transcript being loaded, and whether someone has asked for it
-/// again since the load began.
-private struct Reconciliation {
-    var token: UUID
-    var task: Task<Void, Never>
+private struct RefreshTask {
+    let task: Task<Void, Never>
     var stale = false
 }
 
@@ -39,14 +35,13 @@ final class StreamCoordinator {
         // A retry keeps the request ID. Its predecessor may still be unwinding.
         let attempt: UUID
         let task: Task<String?, Never>
-        let acknowledgement: AsyncStream<Void>
-        var isStreaming = true
+        let route: TurnRoute
+        var submitting = true
     }
 
     private var eventSubscriptions: [String: TrackedTask] = [:]
     private var activeSends: [String: [ActiveSend]] = [:]
-    private var reconciliationTasks: [String: Reconciliation] = [:]
-    private var recordRefreshes: [String: RecordRefresh] = [:]
+    private var refreshes: [Refresh: RefreshTask] = [:]
 
     private(set) var liveEvents: [String: [SessionEvent]] = [:]
     private(set) var liveEventActivity: [String: ParsedTimestamp] = [:]
@@ -101,7 +96,7 @@ final class StreamCoordinator {
     }
 
     func isStreaming(sessionID: String) -> Bool {
-        activeSends[sessionID]?.contains(where: \.isStreaming) ?? false
+        activeSends[sessionID]?.contains { $0.submitting && $0.route.isDirect } == true
     }
 
     func isCancelling(sessionID: String) -> Bool {
@@ -150,7 +145,7 @@ final class StreamCoordinator {
                 }
                 guard !Task.isCancelled, self?.connection.repository === repository else { break }
                 self?.swarmRevisions[sessionID, default: 0] += 1
-                if !checkpointed { await self?.reconcileSession(sessionID) }
+                if !checkpointed { await self?.refresh(.transcript(sessionID)).value }
 
                 do {
                     try await Task.sleep(for: .seconds(reconnectDelay))
@@ -247,7 +242,7 @@ final class StreamCoordinator {
             toastStore.show(error.localizedDescription, style: .danger)
         }
         if connection.repository === repository {
-            await reconcileSession(sessionID)
+            await refresh(.transcript(sessionID)).value
         }
     }
 
@@ -256,33 +251,43 @@ final class StreamCoordinator {
     private func submit(_ turn: LiveTurn, route: TurnRoute, repository: any SessionRepository) -> Task<String?, Never> {
         let sessionID = turn.sessionID
         let attempt = UUID()
-        let previous = activeSends[sessionID]?.last?.acknowledgement
-        let (acknowledgement, acknowledge) = AsyncStream<Void>.makeStream()
         if route.isDirect {
             sessionStore.updateSessionStatus(sessionID: sessionID, status: "running")
         }
         let task = Task { [weak self] in
-            if let previous {
-                var waiting = previous.makeAsyncIterator()
-                _ = await waiting.next()
-            }
-            let failure = await self?.deliver(turn, repository: repository, acknowledgement: acknowledge)
-            acknowledge.finish()
+            await self?.waitForEarlierSends(in: sessionID, before: attempt)
+            let failure = await self?.deliver(turn, repository: repository)
             return await self?.finishSend(turn, attempt: attempt, failure: failure)
         }
         activeSends[sessionID, default: []].append(ActiveSend(
-            id: turn.sendID, attempt: attempt, task: task, acknowledgement: acknowledgement, isStreaming: route.isDirect
+            id: turn.sendID, attempt: attempt, task: task, route: route
         ))
         return task
     }
 
-    private func deliver(
-        _ turn: LiveTurn, repository: any SessionRepository, acknowledgement: AsyncStream<Void>.Continuation
-    ) async -> String? {
+    /// Keep POSTs in tap order. A receipt from either the request or a
+    /// snapshot releases the next send. A failed request also releases it
+    /// immediately, while we check history for a lost acknowledgement.
+    private func waitForEarlierSends(in sessionID: String, before attempt: UUID) async {
+        let pending = Observations {
+            for send in self.activeSends[sessionID] ?? [] {
+                if send.attempt == attempt { break }
+                if send.submitting && self.sessionStore.outbox.turn(send.id, in: sessionID)?.delivery == .sending {
+                    return true
+                }
+            }
+            return false
+        }
+        for await waiting in pending {
+            if !waiting { return }
+        }
+    }
+
+    private func deliver(_ turn: LiveTurn, repository: any SessionRepository) async -> String? {
         let sessionID = turn.sessionID
         do {
             try Task.checkCancellation()
-            guard let payload = sessionStore.outbox.beginAdmission(turn, acknowledgement: acknowledgement) else { return nil }
+            guard let payload = sessionStore.outbox.payloadToSend(turn) else { return nil }
             let uploaded: [Attachment]
             if let arrived = payload.uploaded {
                 uploaded = arrived
@@ -306,7 +311,8 @@ final class StreamCoordinator {
             let waiting = try await sessionStore.admitTurn(
                 sessionID: sessionID, request: request, repository: repository
             ) {
-                sessionStore.outbox.accept(turn)
+                guard !Task.isCancelled, connection.repository === repository else { return }
+                update(turn) { $0.accept() }
             }
             if waiting, !payload.route.isDirect {
                 sessionStore.outbox.remove(turn.sendID, in: sessionID)
@@ -335,14 +341,14 @@ final class StreamCoordinator {
                 answers: nil
             )
         )
-        await reconcileSession(sessionID)
+        await refresh(.transcript(sessionID)).value
     }
 
     func answer(sessionID: String, request: InteractiveResponseRequest) async throws {
         guard connection.canWriteWorkspace else { throw ConnectionStore.viewerReadOnlyError }
         guard let repository = connection.repository else { throw APIError.missingRepository }
         try await repository.answerInteractive(sessionID: sessionID, request: request)
-        await reconcileSession(sessionID)
+        await refresh(.transcript(sessionID)).value
     }
 
     func cancel(sessionID: String) async {
@@ -384,7 +390,7 @@ final class StreamCoordinator {
             }
             notifyCriticalError(error.localizedDescription, sessionID: sessionID, context: "Cancel")
         }
-        await reconcileSession(sessionID)
+        await refresh(.transcript(sessionID)).value
     }
 
     func clear() {
@@ -394,14 +400,10 @@ final class StreamCoordinator {
             }
         }
         activeSends = [:]
-        for trackedTask in reconciliationTasks.values {
-            trackedTask.task.cancel()
-        }
-        reconciliationTasks = [:]
-        for refresh in recordRefreshes.values {
+        for refresh in refreshes.values {
             refresh.task.cancel()
         }
-        recordRefreshes = [:]
+        refreshes = [:]
         sessionStore.outbox = SentMessageOutbox()
         liveEvents = [:]
         liveEventActivity = [:]
@@ -491,15 +493,15 @@ final class StreamCoordinator {
         notifySessionEventError(event, sessionID: sessionID)
 
         if event.type == "queue_updated" {
-            refreshRecord(sessionID)
+            refresh(.record(sessionID))
             return
         }
         if event.type == "session" {
-            refreshRecord(sessionID)
+            refresh(.record(sessionID))
             // The thread reports a message it recorded this way. One sent from
             // here and waiting on its copy loads the thread to find it.
             if sessionStore.outbox.turns(in: sessionID).contains(where: { $0.ended && $0.delivery == .accepted }) {
-                Task { await reconcileSession(sessionID) }
+                refresh(.transcript(sessionID))
             }
             return
         }
@@ -507,7 +509,7 @@ final class StreamCoordinator {
         if event.type == "assistant" {
             // Local announces stored user messages with an unnumbered
             // assistant event, including while the POST is still in flight.
-            await reconcileSession(sessionID)
+            await refresh(.transcript(sessionID)).value
             if !isStreaming(sessionID: sessionID) {
                 liveEvents[sessionID] = nil
                 liveEventActivity[sessionID] = nil
@@ -539,11 +541,11 @@ final class StreamCoordinator {
         // A switched agent brings its own modes and plan, which load with the
         // thread.
         if event.type == "agent_switch" {
-            await reconcileSession(sessionID)
+            await refresh(.transcript(sessionID)).value
         }
 
         if Self.isTerminal(event) {
-            await reconcileSession(sessionID)
+            await refresh(.transcript(sessionID)).value
             liveEvents[sessionID] = nil
             liveEventActivity[sessionID] = nil
             liveEventRevisions[sessionID, default: 0] += 1
@@ -563,13 +565,13 @@ final class StreamCoordinator {
     private func finishSend(_ turn: LiveTurn, attempt: UUID, failure: String?) async -> String? {
         let sessionID = turn.sessionID
         guard let index = activeSends[sessionID]?.firstIndex(where: { $0.attempt == attempt }) else { return failure }
-        activeSends[sessionID]?[index].isStreaming = false
+        activeSends[sessionID]?[index].submitting = false
         defer {
             activeSends[sessionID]?.removeAll { $0.attempt == attempt }
             if activeSends[sessionID]?.isEmpty == true { activeSends[sessionID] = nil }
         }
         guard sessionStore.outbox.turn(turn.sendID, in: sessionID) != nil else { return nil }
-        await reconcileSession(sessionID)
+        await refresh(.transcript(sessionID)).value
         // The message's rise from the composer finishes before its stored
         // copy takes its place.
         try? await Task.sleep(for: SentMessageMotion.remaining(since: turn.at))
@@ -580,59 +582,33 @@ final class StreamCoordinator {
         return reason
     }
 
-    /// Loads the thread's transcript. A caller that arrives while a load is
-    /// under way gets one that began after it asked: the load in flight may
-    /// have read the thread before the message or reply the caller is
-    /// waiting for was stored.
-    private func reconcileSession(_ sessionID: String) async {
-        if let running = reconciliationTasks[sessionID] {
-            reconciliationTasks[sessionID]?.stale = true
-            await running.task.value
-            return
+    /// A request during a read needs a fresh snapshot. Coalesce those
+    /// requests into one further read, separately for each thread's record
+    /// (usage, queue, status) and transcript. Both update the list entry.
+    @discardableResult
+    private func refresh(_ target: Refresh) -> Task<Void, Never> {
+        if let running = refreshes[target] {
+            refreshes[target]?.stale = true
+            return running.task
         }
-
-        let token = UUID()
         let checkpointed = connection.supportsSSECheckpoint
         let task = Task { @MainActor [weak self, sessionStore] in
             repeat {
-                if self?.reconciliationTasks[sessionID]?.token == token {
-                    self?.reconciliationTasks[sessionID]?.stale = false
+                guard !Task.isCancelled else { return }
+                self?.refreshes[target]?.stale = false
+                switch target {
+                case let .record(id):
+                    await sessionStore.refreshSession(id: id)
+                case let .transcript(id):
+                    // A latest-page read can skip a Cloud replay backlog.
+                    await sessionStore.loadThread(id: id, force: !checkpointed)
                 }
-                // A latest-page read can jump past messages during a Cloud
-                // replay backlog. Extend the transcript from its cursor.
-                await sessionStore.loadThread(id: sessionID, force: !checkpointed)
-                guard !Task.isCancelled else { return }
-            } while self?.reconciliationTasks[sessionID]?.token == token && self?.reconciliationTasks[sessionID]?.stale == true
-            // Requests during the list refresh still need a fresh transcript.
-            if self?.reconciliationTasks[sessionID]?.token == token {
-                self?.reconciliationTasks[sessionID] = nil
-            }
-            await sessionStore.refreshSessions()
+            } while self?.refreshes[target]?.stale == true
+            guard !Task.isCancelled else { return }
+            self?.refreshes[target] = nil
         }
-        reconciliationTasks[sessionID] = Reconciliation(token: token, task: task)
-        await task.value
-    }
-
-    /// A "session" event says only the thread's own record changed: its
-    /// title, status, usage, model or queue. A run reports usage many times
-    /// a minute, so this fetches the record alone, without holding up the
-    /// events behind it: one fetch at a time, and one more after it for
-    /// changes that arrived meanwhile.
-    private func refreshRecord(_ sessionID: String) {
-        guard recordRefreshes[sessionID] == nil else {
-            recordRefreshes[sessionID]?.stale = true
-            return
-        }
-        let task = Task { @MainActor [weak self, sessionStore] in
-            repeat {
-                self?.recordRefreshes[sessionID]?.stale = false
-                await sessionStore.refreshSession(id: sessionID)
-                // A cleared coordinator may already track a newer fetch.
-                guard !Task.isCancelled else { return }
-            } while self?.recordRefreshes[sessionID]?.stale == true
-            self?.recordRefreshes[sessionID] = nil
-        }
-        recordRefreshes[sessionID] = RecordRefresh(task: task)
+        refreshes[target] = RefreshTask(task: task)
+        return task
     }
 
     private func notifySessionEventError(_ event: SessionEvent, sessionID: String) {

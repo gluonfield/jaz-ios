@@ -560,28 +560,22 @@ final class LocalCacheAndIncrementalSyncTests: XCTestCase {
         XCTAssertEqual(streams2.events(for: "local-t1").last?.seq, 16)
     }
 
-    func testLocalBotMessageSignalConfirmsASendBeforeItsHTTPResponse() async throws {
+    func testLocalBotSignalsConfirmFourSendsBeforeAnyHTTPResponse() async throws {
         // Local publishes an unnumbered assistant frame for a new message.
         // The request ID lives in /messages, not in that frame.
         var bot = makeSession(id: "bot", status: "running")
         bot.sourceType = "bot"
         let record = String(decoding: try JSONEncoder().encode(bot), as: UTF8.self)
         var submissions: [SubmitTurn] = []
-        var held: CheckedContinuation<Void, Never>?
-        var signalled = false
+        var held: [CheckedContinuation<Void, Never>] = []
         let connection = try await connectLocal { request in
             switch request.url?.path {
             case "/v1/threads/bot/turns":
                 let turn = try JSONDecoder().decode(SubmitTurn.self, from: request.bodyData())
                 submissions.append(turn)
-                if submissions.count == 1 {
-                    await withCheckedContinuation { held = $0 }
-                    throw URLError(.timedOut)
-                }
-                return Self.json(ThreadWireFixture.admission("active", thread: "bot", request: turn.clientRequestID))
+                await withCheckedContinuation { held.append($0) }
+                throw URLError(.timedOut)
             case "/v1/threads/bot/events":
-                if signalled { return (200, "text/event-stream", ": live\n\n") }
-                signalled = true
                 let signal = #"data: {"seq":0,"session_id":"bot","type":"assistant","at":"0001-01-01T00:00:00Z"}"#
                 return (200, "text/event-stream", "event: assistant\n" + signal + "\n\n")
             case "/v1/threads/bot/messages":
@@ -595,8 +589,6 @@ final class LocalCacheAndIncrementalSyncTests: XCTestCase {
                 {"session":\#(record),"messages":[\#(rows.joined(separator: ","))],"events":[],
                  "history_revision":1,"replay_cursor":\#(cursor),"server_head_seq":\#(cursor)}
                 """#)
-            case "/v1/threads":
-                return Self.json(#"{"threads":[]}"#)
             default:
                 XCTFail("Unexpected bot request \(request.url?.path ?? "")")
                 throw URLError(.unsupportedURL)
@@ -606,18 +598,23 @@ final class LocalCacheAndIncrementalSyncTests: XCTestCase {
         let streams = StreamCoordinator(connection: connection, sessionStore: sessions, toastStore: ToastStore())
         defer {
             streams.clear()
-            held?.resume()
+            for request in held { request.resume() }
         }
         await sessions.loadThread(id: bot.id)
         let words = ["First", "Second", "Third", "Fourth"]
         let tasks = words.map { streams.sendMessage(sessionID: bot.id, text: $0, planRequested: false) }
         let ids = streams.sends(for: bot.id).map(\.sendID)
-        let posted = await settles { held != nil }
-        XCTAssertTrue(posted)
-        XCTAssertEqual(submissions.map(\.text), ["First"])
-        streams.subscribeEvents(for: bot.id, afterSeq: 20)
-        let received = await settles { sessions.details[bot.id]?.messages.count == 4 }
-        XCTAssertTrue(received, "A recorded send must release its follow-ups even with the first POST still pending")
+        // Reconnect at each message, with all POST responses still missing.
+        for count in 1...words.count {
+            let posted = await settles { held.count == count }
+            guard posted else { return XCTFail("Send \(count) never reached the server") }
+            XCTAssertEqual(submissions.map(\.text), Array(words.prefix(count)))
+            let cursor = sessions.details[bot.id]?.replayCursor
+            streams.subscribeEvents(for: bot.id, afterSeq: cursor)
+            let received = await settles { sessions.details[bot.id]?.messages.count == count }
+            guard received else { return XCTFail("Send \(count) never reconciled") }
+            streams.disconnectEvents(for: bot.id)
+        }
         XCTAssertEqual(submissions.map(\.text), words)
         XCTAssertEqual(submissions.map(\.clientRequestID), ids.map(\.uuidString))
         let log = BotChatBuilder.build(
@@ -626,8 +623,9 @@ final class LocalCacheAndIncrementalSyncTests: XCTestCase {
         )
         XCTAssertEqual(log.entries.map(\.id), ids.map(BotChatBuilder.sentEntryID))
         XCTAssertTrue(log.entries.compactMap(\.delivery).isEmpty)
-        held?.resume()
-        held = nil
+        XCTAssertEqual(streams.sends(for: bot.id).map(\.delivery), Array(repeating: .accepted, count: words.count))
+        for request in held { request.resume() }
+        held.removeAll()
         for task in tasks {
             let failure = await task.value
             XCTAssertNil(failure)

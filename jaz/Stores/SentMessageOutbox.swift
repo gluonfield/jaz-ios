@@ -18,19 +18,16 @@ struct SentMessageOutbox {
     private struct Entry {
         var turn: LiveTurn
         var payload: SendPayload
-        var acknowledgement: AsyncStream<Void>.Continuation?
-
-        mutating func accept() {
-            turn.accept()
-            acknowledgement?.finish()
-            acknowledgement = nil
-        }
     }
 
     private var entries: [String: [Entry]] = [:]
     /// The send each stored message came from, by thread and message
     /// sequence, so a chat can keep drawing the message as the row it sent.
     private(set) var identities: [String: [Int: UUID]] = [:]
+
+    func hasSends(in sessionID: String) -> Bool {
+        entries[sessionID] != nil
+    }
 
     func represents(_ sendID: UUID, in sessionID: String) -> Bool {
         entry(sendID, in: sessionID)?.payload.route.isDirect == true ||
@@ -49,17 +46,9 @@ struct SentMessageOutbox {
         entries[turn.sessionID, default: []].append(Entry(turn: turn, payload: payload))
     }
 
-    /// The next POST waits for admission, which can arrive over either channel.
-    mutating func beginAdmission(_ turn: LiveTurn, acknowledgement: AsyncStream<Void>.Continuation) -> SendPayload? {
-        guard let index = index(of: turn.sendID, in: turn.sessionID),
-              entries[turn.sessionID]?[index].turn.delivery == .sending else { return nil }
-        entries[turn.sessionID]?[index].acknowledgement = acknowledgement
-        return entries[turn.sessionID]?[index].payload
-    }
-
-    mutating func accept(_ turn: LiveTurn) {
-        guard let index = index(of: turn.sendID, in: turn.sessionID) else { return }
-        entries[turn.sessionID]?[index].accept()
+    func payloadToSend(_ turn: LiveTurn) -> SendPayload? {
+        guard let entry = entry(turn.sendID, in: turn.sessionID), entry.turn.delivery == .sending else { return nil }
+        return entry.payload
     }
 
     /// Changes a send that is still here. False for one that has left, which
@@ -85,7 +74,6 @@ struct SentMessageOutbox {
               case .failed = entry.turn.delivery
         else { return nil }
         entry.turn.restart()
-        entry.acknowledgement = nil
         entry.turn.isShown = entry.payload.route.isDirect
         entries[sessionID]?.remove(at: index)
         entries[sessionID]?.append(entry)
@@ -128,7 +116,7 @@ struct SentMessageOutbox {
             // A text-only match can adopt a finished send, but must never
             // unblock another POST while this one is still in flight.
             if copy?.clientMessageID != nil || queued || delivery != nil {
-                entry.accept()
+                entry.turn.accept()
             }
             if !turn.ended {
                 remaining.append(entry)

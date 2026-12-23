@@ -44,8 +44,6 @@ final class StreamCoordinatorTests: XCTestCase {
     private var acceptedMessages: [String] = []
     private var admissionError: String?
     private var heldReloads: [CheckedContinuation<Void, Never>] = []
-    private var holdSessionList = false
-    private var heldSessionList: CheckedContinuation<Void, Never>?
     private var heldCancels: [CheckedContinuation<Void, Never>] = []
     private var reloads: [String] = []
     /// Each fetch of a thread's own record.
@@ -72,8 +70,6 @@ final class StreamCoordinatorTests: XCTestCase {
     }
 
     override func tearDown() async throws {
-        heldSessionList?.resume()
-        heldSessionList = nil
         for waiting in openStreams + heldReloads + heldCancels + heldEventStreams + heldUploads {
             waiting.resume()
         }
@@ -117,22 +113,13 @@ final class StreamCoordinatorTests: XCTestCase {
         XCTAssertEqual(reloads, ["thread-1"], "The thread reloads, so the first message shows as stored")
     }
 
-    func testSendDuringListRefreshGetsItsOwnTranscriptRead() async throws {
-        holdSessionList = true
-        let first = streams.sendMessage(sessionID: "thread-1", text: "First", planRequested: false)
-        try await waitUntil { self.openStreams.count == 1 }
-        openStreams.removeFirst().resume()
-        try await waitUntil { self.heldSessionList != nil }
+    func testMessageSignalsUpdateTheThreadWithoutReplacingTheSessionList() async throws {
+        eventTypes = ["assistant", "assistant"]
+        streams.subscribeEvents(for: "thread-1", afterSeq: nil)
+        try await waitUntil { self.heldEventStreams.count == 1 }
 
-        let second = streams.sendMessage(sessionID: "thread-1", text: "Second", planRequested: false)
-        try await waitUntil { self.openStreams.count == 1 }
-        openStreams.removeFirst().resume()
-        try await waitUntil { self.sessions.details["thread-1"]?.messages.count == 2 }
-        heldSessionList?.resume()
-        heldSessionList = nil
-        _ = await first.value
-        _ = await second.value
-        XCTAssertTrue(streams.sends(for: "thread-1").isEmpty)
+        XCTAssertEqual(reloads, Array(repeating: "thread-1", count: 3), "Two message signals and a reconnect")
+        XCTAssertEqual(sessions.sessions.map(\.id), ["thread-1"])
     }
 
     /// As on desktop, a send that fails ends this device's part in the run:
@@ -772,10 +759,6 @@ final class StreamCoordinatorTests: XCTestCase {
 
     private func respond(to request: URLRequest) async throws -> (Int, Data) {
         let parts = (request.url?.path ?? "").split(separator: "/").map(String.init)
-        if parts == ["v1", "threads"], holdSessionList {
-            holdSessionList = false
-            await withCheckedContinuation { heldSessionList = $0 }
-        }
         if request.httpMethod == "GET", parts.count == 3 {
             records.append(parts[2])
             // The record crosses the relay while further reports arrive.

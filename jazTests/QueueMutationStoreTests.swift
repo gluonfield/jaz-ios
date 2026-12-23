@@ -88,6 +88,20 @@ final class QueueMutationStoreTests: XCTestCase {
         XCTAssertEqual(streams.sends(for: "thread").map(\.sendID), [id])
     }
 
+    func testQueueConfirmsASendBeforeTheFirstTranscriptLoads() async throws {
+        store.replaceScopeLists(active: [server.session], archived: [])
+        let gate = QueueTestGate()
+        server.gate = gate
+        let send = streams.sendMessage(sessionID: "thread", text: "First", planRequested: false)
+        try await waitUntil { gate.started }
+        let refreshed = await store.refreshSession(id: "thread")
+        XCTAssertTrue(refreshed)
+        XCTAssertNil(store.details["thread"])
+        XCTAssertEqual(streams.liveTurn(for: "thread")?.delivery, .accepted)
+        gate.release()
+        _ = await send.value
+    }
+
     func testEarlyExplicitQueueSnapshotDoesNotDuplicateASlowSubmissionInTheTranscript() async throws {
         let gate = QueueTestGate()
         server.gate = gate

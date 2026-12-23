@@ -510,6 +510,7 @@ final class SessionStore {
     }
 
     private func settleSends(in sessionID: String) {
+        guard outbox.hasSends(in: sessionID) else { return }
         let session = queueSession(sessionID)
         outbox.settle(
             sessionID,
@@ -640,7 +641,11 @@ final class SessionStore {
     }
 
     private func updateDetailSession(_ session: JazSession) {
-        guard var detail = details[session.id] else { return }
+        guard var detail = details[session.id] else {
+            // A queue receipt can arrive before the first transcript.
+            settleSends(in: session.id)
+            return
+        }
         var updated = session
         if updated.status == "error", updated.error?.trimmed.nilIfEmpty == nil {
             updated.error = detail.session.error?.trimmed.nilIfEmpty ?? detail.acpError?.trimmed.nilIfEmpty
@@ -658,6 +663,8 @@ final class SessionStore {
         if var detail = details[sessionID] {
             update(&detail.session)
             setDetail(detail, for: sessionID)
+        } else {
+            settleSends(in: sessionID)
         }
     }
 

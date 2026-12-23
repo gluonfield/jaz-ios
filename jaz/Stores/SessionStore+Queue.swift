@@ -60,8 +60,10 @@ extension SessionStore {
             onAccepted()
             return true
         }
-        guard queueIsCurrent(generation, repository: repository) else { throw CancellationError() }
+        // A real receipt still retires the submitted draft after a workspace
+        // change. Only the old workspace's queue update must be skipped.
         onAccepted()
+        guard queueIsCurrent(generation, repository: repository) else { throw CancellationError() }
         guard receipt.queued else { return false }
         let before = queueSession(sessionID)
         let refreshed = await refreshSession(id: sessionID)

@@ -71,10 +71,12 @@ enum LiveTurnReconciler {
             identities[copy.seq] = sendID
         }
 
+        let pending = matches.pending
         var input = LiveTurnTimelineInput(messages: [])
+        input.messages.reserveCapacity(messages.count + sends.count)
         var nextSequence = (messages.lazy.map(\.seq).max() ?? 0) + 1
         func appendPending(before sequence: Int?) {
-            for send in matches.pending[sequence] ?? [] {
+            for send in pending[sequence] ?? [] {
                 let message = syntheticUserMessage(send, sequence: nextSequence)
                 input.messages.append(message)
                 input.sentUsers.append(message)

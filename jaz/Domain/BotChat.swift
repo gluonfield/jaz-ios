@@ -159,8 +159,15 @@ struct PendingGroupPost: Hashable {
 }
 
 private extension LiveTurn {
-    var entryID: String {
-        BotChatBuilder.sentEntryID(sendID)
+    var chatEntry: BotChatEntry {
+        .sent(
+            id: BotChatBuilder.sentEntryID(sendID),
+            at: at,
+            text: user,
+            attachments: attachments.map(MessageAttachmentItem.init(live:)),
+            delivery: SentMessageDelivery(.device(sendID), delivery),
+            reply: reply
+        )
     }
 }
 
@@ -258,8 +265,7 @@ enum BotChatBuilder {
             case event(SessionEvent)
             case entry(BotChatEntry)
         }
-        let matches = SentMessageMatches(sends, in: messages, excluding: sentIdentities)
-        let takenOver = copies(of: matches, pending: pending, messages: messages, events: events)
+        let rows = sentEntries(sends: sends, identities: sentIdentities, pending: pending, messages: messages, events: events)
         var items: [(date: Date?, item: Item)] = []
         var spokenCalls: Set<String> = []
         for message in messages where message.role == "user" {
@@ -287,8 +293,6 @@ enum BotChatBuilder {
                 items.append((date, .entry(entry)))
             }
         }
-        let sentByID = Dictionary(uniqueKeysWithValues: sentEntries(sends: sends, pending: pending).map { ($0.id, $0) })
-        let missing = matches.pending.mapValues { rows in rows.compactMap { sentByID[$0.entryID] } }
         // An app whose call the chat still holds shows where it was published;
         // the server's list adds the ones whose calls it no longer does.
         let published = publishedApps(in: events)
@@ -313,13 +317,13 @@ enum BotChatBuilder {
             switch item {
             case let .message(message):
                 turnActivity = nil
-                entries.append(contentsOf: missing[message.seq] ?? [])
+                entries.append(contentsOf: rows.pending[message.seq] ?? [])
                 // A delegated request is visible as a fallback until the call's speech arrives.
                 if message.blocks.contains(where: { $0.type == "voice_context" && $0.id.map(spokenCalls.contains) == true }) {
                     continue
                 }
                 let id = entryID(message)
-                let sent = takenOver[id].flatMap { sentByID[$0] }
+                let sent = rows.stored[id]
                 entries.append(BotChatEntry(
                     id: sent?.id ?? sentIdentities[message.seq].map { sentEntryID($0) } ?? id,
                     date: date,
@@ -346,7 +350,7 @@ enum BotChatBuilder {
                     let content: BotChatEntry.Content = room.isFromUser
                         ? .user(text: room.text, attachments: (room.attachments ?? []).map(MessageAttachmentItem.init(attachment:)))
                         : .bot(botID: room.botID, name: room.name, text: room.text)
-                    let sent = takenOver[key].flatMap { sentByID[$0] }
+                    let sent = rows.stored[key]
                     entries.append(BotChatEntry(
                         id: sent?.id ?? key, date: date, content: content, address: event.messageAddress,
                         origin: sent?.origin ?? origin
@@ -391,10 +395,7 @@ enum BotChatBuilder {
             }
         }
 
-        entries.append(contentsOf: missing[nil] ?? [])
-        for post in pending where !takenOver.values.contains(post.entryID) {
-            if let entry = sentByID[post.entryID] { entries.append(entry) }
-        }
+        entries.append(contentsOf: rows.pending[nil] ?? [])
         var waiting = false
         for (id, index) in questionIndexes {
             guard case let .question(event, _) = entries[index].content else { continue }
@@ -436,78 +437,62 @@ enum BotChatBuilder {
         return calls.compactMap { call in call.app.map { (call.id, call.at, $0) } }
     }
 
-    private static func sentEntries(sends: [LiveTurn], pending: [PendingGroupPost]) -> [BotChatEntry] {
-        var entries: [BotChatEntry] = []
+    /// A stored row inherits the sent entry's identity. Only entries still
+    /// missing from history need to be inserted into the chat.
+    private static func sentEntries(
+        sends: [LiveTurn], identities: [Int: UUID], pending: [PendingGroupPost],
+        messages: [ChatMessage], events: [SessionEvent]
+    ) -> (stored: [String: BotChatEntry], pending: [Int?: [BotChatEntry]]) {
+        let matches = SentMessageMatches(sends, in: messages, excluding: identities)
+        var stored: [String: BotChatEntry] = [:]
         for send in sends {
-            let attachments = send.attachments.map(MessageAttachmentItem.init(live:))
-            entries.append(.sent(
-                id: send.entryID,
-                at: send.at,
-                text: send.user,
-                attachments: attachments,
-                delivery: SentMessageDelivery(.device(send.sendID), send.delivery),
-                reply: send.reply
-            ))
-        }
-        for post in pending {
-            let attachments = post.uploaded?.map(MessageAttachmentItem.init(attachment:)) ?? post.attachments.map { upload in
-                MessageAttachmentItem(live: LiveAttachment(
-                    id: upload.id,
-                    name: upload.name,
-                    mimeType: upload.mimeType,
-                    size: upload.size,
-                    uploading: post.delivery == .sending
-                ))
+            if let message = matches.copies[send.sendID] {
+                stored[entryID(message)] = send.chatEntry
             }
-            entries.append(.sent(
+        }
+        var missing = matches.pending.mapValues { $0.map(\.chatEntry) }
+        // A local room records a post as an event, Cloud as a user
+        // message. Match posts newest first, taking each copy only once.
+        var posts: [BotChatEntry] = []
+        for post in pending.reversed() {
+            let attachments = post.uploaded?.map(MessageAttachmentItem.init(attachment:)) ?? post.attachments.map { upload in
+                MessageAttachmentItem(live: LiveAttachment(upload, uploading: post.delivery == .sending))
+            }
+            let row = BotChatEntry.sent(
                 id: post.entryID,
                 at: post.sentAt,
                 text: post.text,
                 attachments: attachments,
                 delivery: SentMessageDelivery(.groupPost(post.id), post.delivery)
-            ))
-        }
-        return entries
-    }
-
-    /// Which entry each message on its way hands to its copy, keyed by the
-    /// copy's own entry id: each send's stored message, and for each post the
-    /// person's latest message in the room after it with its words and
-    /// uploaded files, newest post first. A local room records a post as a
-    /// room message and Jaz Cloud as a stored one.
-    private static func copies(
-        of matches: SentMessageMatches, pending: [PendingGroupPost], messages: [ChatMessage], events: [SessionEvent]
-    ) -> [String: String] {
-        var copies: [String: String] = [:]
-        for (id, message) in matches.copies {
-            copies[entryID(message)] = sentEntryID(id)
-        }
-        for post in pending.reversed() {
+            )
             let copy = events.last { event in
                 guard let seq = event.seq, let room = event.roomMessage, room.isFromUser else {
                     return false
                 }
                 let files = (room.attachments ?? []).map(\.id)
                 return seq > post.afterSeq &&
-                    copies[entryID(event)] == nil &&
+                    stored[entryID(event)] == nil &&
                     sameWords(room.text, post.text) &&
                     files == post.uploaded?.map(\.id)
             }
             if let copy {
-                copies[entryID(copy)] = post.entryID
+                stored[entryID(copy)] = row
                 continue
             }
             let message = messages.last { message in
                 message.seq > post.afterSeq &&
                     message.role == "user" &&
-                    copies[entryID(message)] == nil &&
+                    stored[entryID(message)] == nil &&
                     sameWords(userText(message), post.text)
             }
             if let message {
-                copies[entryID(message)] = post.entryID
+                stored[entryID(message)] = row
+            } else {
+                posts.append(row)
             }
         }
-        return copies
+        missing[nil, default: []].append(contentsOf: posts.reversed())
+        return (stored, missing)
     }
 
     /// Whether the room recorded the words the person posted. It points

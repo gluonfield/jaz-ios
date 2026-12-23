@@ -133,31 +133,50 @@ extension LiveAttachment {
 struct SentMessageMatches {
     private(set) var copies: [UUID: ChatMessage] = [:]
     private(set) var before: [UUID: Int] = [:]
-    private(set) var pending: [Int?: [LiveTurn]] = [:]
+    private let sends: [LiveTurn]
+    private let messages: [ChatMessage]
 
     init(_ sends: [LiveTurn], in messages: [ChatMessage], excluding identities: [Int: UUID]) {
+        self.sends = sends
+        self.messages = messages
         guard !sends.isEmpty else { return }
-        var taken: Set<Int> = []
-        for send in sends {
-            let available = messages.indices.lazy.filter { !taken.contains($0) && identities[messages[$0].seq] == nil }
-            guard let index = available.first(where: { messages[$0].clientMessageID != nil && send.isCopy(messages[$0]) })
-                ?? available.first(where: { send.isCopy(messages[$0]) }) else { continue }
-            taken.insert(index)
-            copies[send.sendID] = messages[index]
+        let requests = Dictionary(uniqueKeysWithValues: sends.map { ($0.sendID, $0) })
+        var unlabelled: [ChatMessage] = []
+        for message in messages where message.role == "user" && identities[message.seq] == nil {
+            if let key = message.clientMessageID {
+                guard let id = UUID(uuidString: key), let send = requests[id],
+                      sameTurnActor(send.actorUserID, message.actorUserID) else { continue }
+                copies[id] = message
+            } else {
+                unlabelled.append(message)
+            }
+        }
+        // Only rows without an ID can fall back to content, once per row.
+        for send in sends where copies[send.sendID] == nil {
+            if let index = unlabelled.firstIndex(where: send.isCopy) {
+                copies[send.sendID] = unlabelled.remove(at: index)
+            }
         }
         var next: Int?
-        for send in sends.reversed() where send.isShown {
+        for send in sends.reversed() {
             if let copy = copies[send.sendID] {
                 next = copy.seq
             } else {
-                if let saved = send.beforeSequence, messages.contains(where: { $0.seq == saved }) {
+                if let saved = send.beforeSequence {
                     next = min(next ?? saved, saved)
                 }
                 before[send.sendID] = next
             }
         }
-        for send in sends where send.isShown && copies[send.sendID] == nil {
-            pending[before[send.sendID], default: []].append(send)
+    }
+
+    /// Paging can hide a receipt temporarily. Keep its sequence in the
+    /// outbox and use the next visible user message for this page only.
+    var pending: [Int?: [LiveTurn]] {
+        let missing = sends.filter { $0.isShown && copies[$0.sendID] == nil }
+        return Dictionary(grouping: missing) { send in
+            guard let sequence = before[send.sendID] else { return nil }
+            return messages.first { $0.role == "user" && $0.seq >= sequence }?.seq
         }
     }
 }

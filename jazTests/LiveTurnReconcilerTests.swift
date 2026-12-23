@@ -222,6 +222,33 @@ final class LiveTurnReconcilerTests: XCTestCase {
         XCTAssertEqual(bot.entries.map(\.delivery?.state), [.sending, .sending, .sending, nil])
     }
 
+    @MainActor
+    func testEarlierSendKeepsItsPlaceWhenALaterReceiptLeavesAndReentersHistory() throws {
+        let first = LiveTurn(sessionID: "thread", user: "First")
+        var second = LiveTurn(sessionID: "thread", user: "Second")
+        second.end()
+        var stored = userMessage(seq: 7, text: second.user, date: turnDate)
+        stored.clientMessageID = second.sendID.uuidString
+        let payload = SendPayload(attachments: [], planRequested: false, route: .steer)
+        var outbox = SentMessageOutbox()
+        outbox.add(first, payload: payload)
+        outbox.add(second, payload: payload)
+        outbox.settle("thread", against: [stored])
+        XCTAssertEqual(outbox.turns(in: "thread").map(\.sendID), [first.sendID])
+
+        // A new latest page can omit the receipt until earlier history loads.
+        for page in [[], [stored]] {
+            outbox.settle("thread", against: page)
+            let sends = outbox.turns(in: "thread")
+            let identities = try XCTUnwrap(outbox.identities["thread"])
+            let ids = page.isEmpty ? [first.sendID] : [first.sendID, second.sendID]
+            let thread = LiveTurnReconciler.reconcile(messages: page, sends: sends, sentIdentities: identities)
+            XCTAssertEqual(thread.messages.compactMap(\.displaySendID), ids)
+            let bot = BotChatBuilder.build(messages: page, events: [], sends: sends, sentIdentities: identities)
+            XCTAssertEqual(bot.entries.map(\.id), ids.map(BotChatBuilder.sentEntryID))
+        }
+    }
+
     func testSentMessageKeepsOneTimelineIdentityFromTapToPersistence() throws {
         let earlier = userMessage(seq: 4, text: "Release", date: turnDate.addingTimeInterval(-60))
         let live = LiveTurn(
