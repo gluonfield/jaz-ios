@@ -4,47 +4,75 @@ import XCTest
 
 @MainActor
 final class ThreadPlanPresentationTests: XCTestCase {
+    private let title = "Polish the thread layout"
     private let activeStep = "Verify the thread UI on iPhone"
     private let pendingStep = "Run the Release build"
+    private let firstStep = "Review the chat and search layouts"
+    private let secondStep = "Align the composer and search heights"
+    private let thread = "plan-thread"
 
-    func testCurrentStepPrefersActiveThenUnfinishedThenLastCompleted() {
-        var plan = makePlan(activeStep: activeStep)
-        XCTAssertEqual(ThreadPlanProgress(plan).currentStep?.entry.content, activeStep)
+    private var transport: URLSession!
+    private var services: AppServices!
+    private var entries: [PlanEntry] = []
+    private var includesLiveTool = false
 
-        plan.entries[2].status = "completed"
-        XCTAssertEqual(ThreadPlanProgress(plan).currentStep?.entry.content, pendingStep)
-        XCTAssertEqual(ThreadPlanProgress(plan).currentStep?.state, .pending)
-
-        plan.entries[3].status = "completed"
-        XCTAssertEqual(ThreadPlanProgress(plan).currentStep?.entry.content, pendingStep)
-        XCTAssertEqual(ThreadPlanProgress(plan).currentStep?.state, .completed)
-
-        plan.entries = []
-        XCTAssertNil(ThreadPlanProgress(plan).currentStep)
+    override func setUp() async throws {
+        includesLiveTool = false
+        entries = [
+            PlanEntry(content: firstStep, status: "completed"),
+            PlanEntry(content: secondStep, status: "completed"),
+            PlanEntry(content: activeStep, status: "in_progress"),
+            PlanEntry(content: pendingStep, status: "pending")
+        ]
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [EventStreamURLProtocol.self, StubBackendURLProtocol.self]
+        transport = URLSession(configuration: configuration)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "ThreadPlanPresentationTests.\(UUID().uuidString)"))
+        StubBackendURLProtocol.handler = { [unowned self] request in
+            switch request.url?.path {
+            case "/v1/threads/\(thread)/messages":
+                return (200, try threadHistory())
+            case "/v1/threads/\(thread)/queue":
+                return (200, Data(ThreadWireFixture.queue().utf8))
+            default:
+                return (200, Data("{}".utf8))
+            }
+        }
+        services = AppServices(defaults: defaults, session: transport)
+        let error = await services.connection.connect(rawURL: "https://\(UUID().uuidString).open.invalid/#/connect?key=test-root")
+        XCTAssertNil(error)
     }
 
-    func testAnchoredPlanOpensAndDismissesWithBackStillTappable() async throws {
-        defer { AccessibilityAutomation.restore() }
-        for (appearance, style) in [("light", UIUserInterfaceStyle.light), ("dark", .dark)] {
-            let (window, _) = try showInWindow(
-                ThreadPlanFixture(plan: makePlan(activeStep: activeStep))
-                    .environment(\.scenePhase, .active)
-            )
-            defer { window.isHidden = true }
-            window.overrideUserInterfaceStyle = style
-            window.makeKeyAndVisible()
+    override func tearDown() async throws {
+        AccessibilityAutomation.restore()
+        services.streams.clear()
+        services.sessions.reset()
+        services.connection.signOut()
+        transport.invalidateAndCancel()
+        StubBackendURLProtocol.handler = nil
+    }
 
-            let step = try await assertToolbar(in: window, label: activeStep)
+    func testAnchoredPlanOpensAboveTheStatusAndBackStillWorks() async throws {
+        for (appearance, style) in [("light", UIUserInterfaceStyle.light), ("dark", .dark)] {
+            let window = try await showThread(style: style)
+            defer { window.isHidden = true }
+
+            let status = try await frame(of: activeStep, in: window)
+            let back = try await frame(of: "Chats", in: window)
+            let newChat = try await frame(of: "Start new chat", in: window)
+            XCTAssertGreaterThan(status.minY, newChat.maxY)
+            XCTAssertFalse(window.containsAccessibilityElement("Working"))
             let collapsed = try recognizedText(in: window)
+            XCTAssertTrue(collapsed.contains(title), collapsed)
             XCTAssertFalse(collapsed.contains(pendingStep), collapsed)
             attachPicture(of: window, named: "\(appearance)-collapsed")
 
-            await openPlan(in: window, step: step)
-            let first = try await frame(of: "Review the chat and search layouts", in: window)
-            let second = try await frame(of: "Align the composer and search heights", in: window)
+            await tap(status, in: window)
+            let first = try await frame(of: firstStep, in: window)
+            let second = try await frame(of: secondStep, in: window)
             let pending = try await frame(of: pendingStep, in: window)
-            XCTAssertGreaterThan(first.minY, step.maxY)
-            XCTAssertLessThan(first.minY - step.maxY, 30)
+            XCTAssertLessThan(pending.maxY, status.minY)
+            XCTAssertLessThan(status.minY - pending.maxY, 30)
             XCTAssertEqual(first.minX, pending.minX, accuracy: 1)
             XCTAssertEqual(second.midY - first.midY, 27, accuracy: 1)
             XCTAssertEqual(pending.midY - first.midY, 81, accuracy: 2)
@@ -56,67 +84,73 @@ final class ThreadPlanPresentationTests: XCTestCase {
 
             await tap(pending, in: window)
             XCTAssertTrue(window.containsAccessibilityElement(pendingStep))
-            let outside = CGPoint(x: window.bounds.midX, y: window.bounds.height * 0.75)
-            let tapped = await SyntheticFinger.tap(outside, in: window)
-            XCTAssertTrue(tapped)
+            await tap(status, in: window)
             let dismissed = await settles { !window.containsAccessibilityElement(self.pendingStep) }
             XCTAssertTrue(dismissed)
 
-            await openPlan(in: window, step: step)
+            await tap(status, in: window)
             _ = try await frame(of: pendingStep, in: window)
-            let back = try await frame(of: "Chats", in: window)
             await tap(back, in: window)
             _ = try await frame(of: "Thread list", in: window)
         }
     }
 
-    func testLongStepFitsBetweenBackAndNewChatInNarrowLayout() async throws {
-        defer { AccessibilityAutomation.restore() }
-        let longStep = String(repeating: "Check alignment across every device size. ", count: 5)
-        let (window, _) = try showInWindow(
-            ThreadPlanFixture(plan: makePlan(activeStep: longStep)),
-            size: CGSize(width: 320, height: 700)
-        )
+    func testActivePlanRemainsAvailableDuringToolActivity() async throws {
+        includesLiveTool = true
+        let window = try await showThread()
         defer { window.isHidden = true }
-        _ = try await assertToolbar(in: window, label: longStep)
+
+        let tool = try await frame(of: "Capture simulator screenshots", in: window)
+        let status = try await frame(of: activeStep, in: window)
+        XCTAssertGreaterThan(status.midY, tool.midY)
+        await tap(status, in: window)
+        let pending = try await frame(of: pendingStep, in: window)
+        XCTAssertLessThan(pending.maxY, status.minY)
+    }
+
+    func testLongActiveStepLeavesTheToolbarUsableInNarrowLayout() async throws {
+        let longStep = String(repeating: "Check alignment across screen sizes. ", count: 3).trimmingCharacters(in: .whitespaces)
+        entries[2].content = longStep
+        let window = try await showThread(size: CGSize(width: 320, height: 700))
+        defer { window.isHidden = true }
+
+        let status = try await frame(of: longStep, in: window)
         let back = try await frame(of: "Chats", in: window)
+        let newChat = try await frame(of: "Start new chat", in: window)
+        XCTAssertGreaterThan(status.minY, newChat.maxY)
+        XCTAssertLessThanOrEqual(status.maxX, window.bounds.maxX)
         await tap(back, in: window)
         _ = try await frame(of: "Thread list", in: window)
     }
 
-    func testPlanStaysCollapsedWhenStepsReturnAfterAnEmptyUpdate() async throws {
-        defer { AccessibilityAutomation.restore() }
-        let plan = makePlan(activeStep: activeStep)
-        let (window, host) = try showInWindow(ThreadPlanFixture(plan: plan))
+    func testPendingPlanKeepsWorkingAsTheTriggerAndRemovalClosesThePopover() async throws {
+        entries[2].status = "completed"
+        let window = try await showThread()
         defer { window.isHidden = true }
 
-        let step = try await frame(of: activeStep, in: window)
-        await openPlan(in: window, step: step)
+        let status = try await frame(of: "Working", in: window)
+        await tap(status, in: window)
         _ = try await frame(of: pendingStep, in: window)
 
-        var emptyPlan = plan
-        emptyPlan.entries = []
-        host.rootView = ThreadPlanFixture(plan: emptyPlan)
-        let dismissed = await settles {
-            !window.containsAccessibilityElement(self.pendingStep) && !window.containsAccessibilityElement(self.activeStep)
-        }
+        let savedEntries = entries
+        entries = []
+        await services.sessions.loadThread(id: thread, force: true)
+        let dismissed = await settles { !window.containsAccessibilityElement(self.pendingStep) }
         XCTAssertTrue(dismissed)
 
-        host.rootView = ThreadPlanFixture(plan: plan)
-        _ = try await frame(of: activeStep, in: window)
-        let collapsed = try recognizedText(in: window)
-        XCTAssertFalse(collapsed.contains(pendingStep), collapsed)
+        entries = savedEntries
+        await services.sessions.loadThread(id: thread, force: true)
+        _ = try await frame(of: "Working", in: window)
+        XCTAssertFalse(window.containsAccessibilityElement(pendingStep))
     }
 
     func testLongPlanScrollsWithinItsHeightLimit() async throws {
-        defer { AccessibilityAutomation.restore() }
-        var plan = makePlan(activeStep: activeStep)
-        plan.entries += (1...20).map { PlanEntry(content: "Follow-up step \($0)", status: "pending") }
-        let (window, _) = try showInWindow(ThreadPlanFixture(plan: plan))
+        entries += (1...20).map { PlanEntry(content: "Follow-up step \($0)", status: "pending") }
+        let window = try await showThread()
         defer { window.isHidden = true }
 
-        let step = try await frame(of: activeStep, in: window)
-        await openPlan(in: window, step: step)
+        let status = try await frame(of: activeStep, in: window)
+        await tap(status, in: window)
         _ = try await frame(of: pendingStep, in: window)
         let scroll = try XCTUnwrap(window.descendants(of: UIScrollView.self).first {
             $0.contentSize.height > $0.bounds.height + 100
@@ -124,23 +158,32 @@ final class ThreadPlanPresentationTests: XCTestCase {
         XCTAssertEqual(scroll.bounds.height, 320, accuracy: 1)
         let bottom = CGRect(x: 0, y: scroll.contentSize.height - 1, width: 1, height: 1)
         scroll.scrollRectToVisible(bottom, animated: false)
-        let text = try await recognizedText(in: window, showing: "Follow-up step 20")
+        let reachedBottom = await settles { scroll.isAtBottom }
+        XCTAssertTrue(reachedBottom, scroll.geometryDescription)
+        let text = try recognizedText(in: window)
         XCTAssertTrue(text.contains("Follow-up step 20"), text)
     }
 
-    private func assertToolbar(in window: UIWindow, label: String) async throws -> CGRect {
-        let step = try await frame(of: label, in: window)
-        let back = try await frame(of: "Chats", in: window)
-        let newChat = try await frame(of: "Start new chat", in: window)
-        XCTAssertLessThanOrEqual(back.maxX, step.minX)
-        XCTAssertLessThanOrEqual(step.maxX, newChat.minX)
-        XCTAssertEqual(step.midY, back.midY, accuracy: 3)
-        XCTAssertEqual(step.midY, newChat.midY, accuracy: 3)
-        return step
+    private func showThread(style: UIUserInterfaceStyle = .light, size: CGSize? = nil) async throws -> UIWindow {
+        let loaded = await services.sessions.loadThread(id: thread)
+        XCTAssertTrue(loaded)
+        let (window, _) = try showInWindow(
+            ThreadPlanFixture(sessionID: thread)
+                .environment(services: services)
+                .environment(\.scenePhase, .active)
+                .tint(JazTheme.primary)
+                .font(JazFont.ui(15)),
+            size: size
+        )
+        window.overrideUserInterfaceStyle = style
+        window.makeKeyAndVisible()
+        // Wait for the native push to settle before tapping using screen coordinates.
+        try await Task.sleep(for: .milliseconds(500))
+        return window
     }
 
     private func frame(of label: String, in window: UIWindow) async throws -> CGRect {
-        let frame = await window.accessibilityFrame(of: label)
+        let frame = await window.accessibilityFrame(of: label, within: .seconds(6))
         return try XCTUnwrap(frame, "Missing \(label)")
     }
 
@@ -150,33 +193,36 @@ final class ThreadPlanPresentationTests: XCTestCase {
         XCTAssertTrue(tapped)
     }
 
-    private func openPlan(in window: UIWindow, step: CGRect) async {
-        if !(await window.activate(activeStep, within: .seconds(1))) {
-            await tap(step, in: window)
+    private func threadHistory() throws -> Data {
+        let now = ISODate.format(.now)
+        let plan = PlanEvent(plan: entries)
+        let planJSON = String(decoding: try JSONEncoder().encode(plan), as: UTF8.self)
+        let toolEvent = includesLiveTool ? #"""
+        ,{"seq":7,"session_id":"\#(thread)","type":"acp_tool","at":"\#(now)",
+          "acp":{"id":"\#(thread)","slug":"\#(thread)","session_id":"\#(thread)","agent":"codex","state":"running",
+            "tool_calls":[{"id":"capture","title":"Capture simulator screenshots","kind":"execute","status":"in_progress"}]}}
+        """# : ""
+        return Data(#"""
+        {
+          "session":{"id":"\#(thread)","slug":"\#(thread)","title":"\#(title)","status":"running","runtime":"acp",
+            "created_at":"\#(now)","updated_at":"\#(now)","last_attention_at":"\#(now)"},
+          "messages":[
+            {"seq":1,"role":"user","content":"Polish the New Chat and thread layout.","blocks":[],"created_at":"\#(now)"},
+            {"seq":2,"role":"assistant","content":"I’ll start with the navigation and composer. The search field and composer should sit at the same height so opening search feels like part of the same screen.\n\nThen I’ll check how the layout responds to a long title and a compact display.","blocks":[],"created_at":"\#(now)"},
+            {"seq":3,"role":"user","content":"Keep Back visible, and leave the new-chat action where it is.","blocks":[],"created_at":"\#(now)"},
+            {"seq":4,"role":"assistant","content":"The navigation bar now shows the thread title with Back on the left and the thread actions on the right.\n\nI’ll check that a long step stays in the transcript column and that the composer remains accessible when the plan is open.","blocks":[],"created_at":"\#(now)"},
+            {"seq":5,"role":"user","content":"Check light and dark mode too.","blocks":[],"created_at":"\#(now)"}
+          ],
+          "events":[{"seq":6,"session_id":"\#(thread)","type":"plan_update","at":"\#(now)","plan":\#(planJSON)}\#(toolEvent)],
+          "history_revision":1,"latest_event_seq":\#(includesLiveTool ? 7 : 6),"acp_state":"running"
         }
-    }
-
-    private func makePlan(activeStep: String) -> PlanSurface {
-        PlanSurface(
-            key: "progress:thread",
-            title: "Progress",
-            entries: [
-                PlanEntry(content: "Review the chat and search layouts", status: "completed"),
-                PlanEntry(content: "Align the composer and search heights", status: "completed"),
-                PlanEntry(content: activeStep, status: "in_progress"),
-                PlanEntry(content: pendingStep, status: "pending")
-            ],
-            awaitingApproval: false,
-            approvalSessionID: nil,
-            strikeCompleted: true
-        )
+        """#.utf8)
     }
 }
 
 private struct ThreadPlanFixture: View {
-    var plan: PlanSurface
+    let sessionID: String
     @State private var open = true
-    @FocusState private var focused: Bool
 
     var body: some View {
         NavigationStack {
@@ -184,31 +230,8 @@ private struct ThreadPlanFixture: View {
                 .navigationTitle("Chats")
                 .navigationBarTitleDisplayMode(.inline)
                 .navigationDestination(isPresented: $open) {
-                    thread
-                        .modifier(ThreadPlanPresentation(plan: plan))
-                        .navigationTitle("")
-                        .navigationBarTitleDisplayMode(.inline)
-                        .toolbar { ThreadToolbar(onNewChat: {}) }
+                    ChatView(sessionID: sessionID)
                 }
         }
-    }
-
-    private var thread: some View {
-        ThreadScaffold {
-            ScrollView {
-                Text("Polish the New Chat and thread layout.")
-                    .transcriptColumn()
-                    .foregroundStyle(JazTheme.ink)
-            }
-        } dock: {
-            ComposerBar(
-                text: .constant(""), focus: $focused, placeholder: "Reply to jaz",
-                attachmentSource: .constant(nil), planRequested: .constant(false),
-                offersPlan: true, action: .stop(stopping: false, {}), micDisabled: false,
-                onRecord: {}
-            ) {} accessories: {}
-            .padding(.horizontal, 12)
-        }
-        .background(JazTheme.bg.ignoresSafeArea())
     }
 }

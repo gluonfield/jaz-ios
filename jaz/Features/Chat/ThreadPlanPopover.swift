@@ -5,16 +5,18 @@ struct ThreadPlanPopover: View {
     @State private var rowsHeight: CGFloat?
     let steps: [ThreadPlanProgress.Step]
     let tipX: CGFloat
+    let pointsDown: Bool
     let availableHeight: CGFloat
 
-    private let rowHeight: CGFloat = 27
-    private let verticalPadding: CGFloat = 6
+    private static let rowHeight: CGFloat = 27
+    private static let verticalPadding: CGFloat = 6
+    static var minimumHeight: CGFloat { rowHeight + 2 * verticalPadding }
 
     private var dark: Bool { colorScheme == .dark }
 
     var body: some View {
-        let outline = ThreadPlanOutline(tipX: tipX)
-        let heightLimit = max(0, min(availableHeight - 2 * verticalPadding, 320))
+        let outline = ThreadPlanOutline(tipX: tipX, pointsDown: pointsDown)
+        let heightLimit = max(0, min(availableHeight - 2 * Self.verticalPadding, 320))
         ScrollView {
             VStack(spacing: 0) {
                 ForEach(steps.indices, id: \.self) { index in
@@ -24,8 +26,8 @@ struct ThreadPlanPopover: View {
         }
         .onScrollGeometryChange(for: CGFloat.self, of: \.contentSize.height) { _, height in rowsHeight = height }
         .scrollBounceBehavior(.basedOnSize)
-        .frame(height: min(rowsHeight ?? CGFloat(steps.count) * rowHeight, heightLimit))
-        .padding(.vertical, verticalPadding)
+        .frame(height: min(rowsHeight ?? CGFloat(steps.count) * Self.rowHeight, heightLimit))
+        .padding(.vertical, Self.verticalPadding)
         .padding(.horizontal, 11)
         .background {
             outline.fill(LinearGradient(
@@ -75,7 +77,7 @@ struct ThreadPlanPopover: View {
             .foregroundStyle(step.state == .pending ? JazTheme.ink2 : JazTheme.ink)
             .padding(.horizontal, 9)
             .padding(.vertical, 4)
-            .frame(minHeight: rowHeight)
+            .frame(minHeight: Self.rowHeight)
     }
 
     @ViewBuilder
@@ -93,15 +95,18 @@ struct ThreadPlanPopover: View {
 
 private struct ThreadPlanOutline: Shape {
     let tipX: CGFloat
+    let pointsDown: Bool
 
     func path(in rect: CGRect) -> Path {
         let panel = RoundedRectangle(cornerRadius: 18).path(in: rect)
+        let edge = pointsDown ? rect.maxY : rect.minY
+        let direction: CGFloat = pointsDown ? 1 : -1
         let pointer = Path { path in
-            path.move(to: CGPoint(x: tipX - 6.5, y: rect.minY + 1))
-            path.addLine(to: CGPoint(x: tipX - 1.2, y: rect.minY - 5))
-            path.addQuadCurve(to: CGPoint(x: tipX + 1.2, y: rect.minY - 5),
-                              control: CGPoint(x: tipX, y: rect.minY - 6.4))
-            path.addLine(to: CGPoint(x: tipX + 6.5, y: rect.minY + 1))
+            path.move(to: CGPoint(x: tipX - 6.5, y: edge - direction))
+            path.addLine(to: CGPoint(x: tipX - 1.2, y: edge + direction * 5))
+            path.addQuadCurve(to: CGPoint(x: tipX + 1.2, y: edge + direction * 5),
+                              control: CGPoint(x: tipX, y: edge + direction * 6.4))
+            path.addLine(to: CGPoint(x: tipX + 6.5, y: edge - direction))
             path.closeSubpath()
         }
         return panel.union(pointer)

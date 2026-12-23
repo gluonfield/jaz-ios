@@ -15,103 +15,103 @@ struct ThreadPlanProgress {
     var completed: Int { steps.filter { $0.state == .completed }.count }
     var tracksStatus: Bool { steps.contains { $0.state != nil } }
 
-    var currentStep: Step? {
-        steps.first { $0.state == .active }
-            ?? steps.first { $0.state != .completed }
-            ?? steps.last
+    var activeStep: Step? { steps.first { $0.state == .active } }
+}
+
+struct ThreadPlanTrigger {
+    let activeText: String?
+    let open: () -> Void
+
+    func button<Label: View>(@ViewBuilder label: () -> Label) -> some View {
+        Button(action: open) {
+            label()
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("Shows plan steps")
+        .anchorPreference(key: ThreadPlanAnchor.self, value: .bounds) { $0 }
     }
 }
 
-struct ThreadPlanPresentation: ViewModifier {
+private struct ThreadPlanAnchor: PreferenceKey {
+    static let defaultValue: Anchor<CGRect>? = nil
+
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+        value = nextValue() ?? value
+    }
+}
+
+struct ThreadPlanPresentation<Content: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.layoutDirection) private var layoutDirection
-    let plan: PlanSurface?
     @State private var openPlanKey: String?
-    @State private var triggerLeading: CGFloat = 0
 
-    func body(content: Content) -> some View {
+    let plan: PlanSurface?
+    @ViewBuilder var content: (ThreadPlanTrigger?) -> Content
+
+    var body: some View {
         let progress = plan.map { ThreadPlanProgress($0) }
-        let step = progress?.currentStep
-        let planKey = step == nil ? nil : plan?.key
+        let planKey = progress?.steps.isEmpty == false ? plan?.key : nil
         let isOpen = openPlanKey != nil && openPlanKey == planKey
-        content
+        let trigger = planKey.map { key in
+            ThreadPlanTrigger(activeText: progress?.activeStep?.entry.content) { openPlanKey = key }
+        }
+        content(trigger)
             .accessibilityHidden(isOpen)
-            .overlay {
-                // Keep the dismissal surface inside the thread, below the native toolbar.
+            .overlayPreferenceValue(ThreadPlanAnchor.self) { anchor in
                 GeometryReader { geometry in
-                    ZStack(alignment: .topLeading) {
-                        if isOpen, let progress, geometry.size.width > 0 {
-                            Color.clear
-                                .contentShape(Rectangle())
-                                .ignoresSafeArea(edges: .bottom)
-                                .onTapGesture(perform: close)
-                                .accessibilityHidden(true)
+                    ZStack(alignment: .bottomLeading) {
+                        if isOpen, let anchor, let progress, geometry.size.width > 0 {
+                            // The thread overlay leaves the native Back button tappable.
+                            Button(action: close) {
+                                Color.clear.contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Dismiss plan steps")
+                            .keyboardShortcut(.cancelAction)
+                            .ignoresSafeArea(edges: .bottom)
 
-                            popover(steps: progress.steps, in: geometry)
+                            popover(steps: progress.steps, anchoredTo: geometry[anchor], in: geometry.size)
                         }
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
                 }
                 .allowsHitTesting(isOpen)
                 .animation(reduceMotion ? nil : .spring(duration: 0.28, bounce: 0.15), value: isOpen)
-            }
-            .toolbar {
-                if let planKey, let step {
-                    ToolbarItem(placement: .principal) {
-                        Button {
-                            openPlanKey = isOpen ? nil : planKey
-                        } label: {
-                            HStack(spacing: 7) {
-                                Text(step.entry.content)
-                                    .font(JazFont.ui(11, weight: isOpen ? .semibold : .medium))
-                                    .foregroundStyle(JazTheme.ink2)
-                                    .lineLimit(1)
-                                    .liveShimmer(active: step.state == .active, color: JazTheme.ink2)
-                                if isOpen {
-                                    Image(systemName: "chevron.up")
-                                        .font(.system(size: 8, weight: .semibold))
-                                        .foregroundStyle(JazTheme.ink3)
-                                        .accessibilityHidden(true)
-                                }
-                            }
-                            .onGeometryChange(for: CGFloat.self, of: { leadingEdge(of: $0.frame(in: .global)) }) {
-                                triggerLeading = $0
-                            }
-                            .frame(maxWidth: 200, minHeight: 44)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .keyboardShortcut(isOpen ? .cancelAction : nil)
-                        .accessibilityHint(isOpen ? "Hides plan steps" : "Shows plan steps")
-                    }
+                .onChange(of: anchor != nil) { _, hasAnchor in
+                    if !hasAnchor { close() }
                 }
             }
             .onChange(of: planKey) { _, _ in close() }
             .onDisappear(perform: close)
     }
 
-    private func popover(steps: [ThreadPlanProgress.Step], in geometry: GeometryProxy) -> some View {
-        let bounds = geometry.frame(in: .global)
-        let anchor = triggerLeading - leadingEdge(of: bounds) + 30
-        let margin = min(JazSpacing.md, bounds.width / 4)
-        let width = min(305, bounds.width - 2 * margin)
-        let leading = min(max(anchor - 67, margin), bounds.width - width - margin)
+    private func popover(steps: [ThreadPlanProgress.Step], anchoredTo trigger: CGRect, in size: CGSize) -> some View {
+        let rtl = layoutDirection == .rightToLeft
+        let triggerLeading = rtl ? size.width - trigger.maxX : trigger.minX
+        let anchor = triggerLeading + min(30, trigger.width / 2)
+        let margin = min(JazSpacing.md, size.width / 4)
+        let width = min(305, size.width - 2 * margin)
+        let leading = min(max(anchor - 67, margin), size.width - width - margin)
         let tipInset = min(24, width / 2)
         let pointer = min(max(anchor - leading, tipInset), width - tipInset)
-        let tipX = layoutDirection == .rightToLeft ? width - pointer : pointer
+        let tipX = rtl ? width - pointer : pointer
+        let gap: CGFloat = 10
+        let roomAbove = trigger.minY - gap - JazSpacing.md
+        // Prefer the space above the line, using the other edge only when a row cannot fit.
+        let above = roomAbove >= ThreadPlanPopover.minimumHeight
+        let availableHeight = above ? roomAbove : size.height - trigger.maxY - gap - JazSpacing.md
+        let inset = above ? size.height - trigger.minY + gap : trigger.maxY + gap
 
-        return ThreadPlanPopover(steps: steps, tipX: tipX, availableHeight: bounds.height - 1)
+        return ThreadPlanPopover(steps: steps, tipX: tipX, pointsDown: above, availableHeight: availableHeight)
             .frame(width: width)
             .accessibilityAction(.escape, close)
-            .transition(.scale(scale: 0.98, anchor: UnitPoint(x: tipX / width, y: 0))
-                .combined(with: .offset(y: -3))
+            .transition(.scale(scale: 0.98, anchor: UnitPoint(x: tipX / width, y: above ? 1 : 0))
+                .combined(with: .offset(y: above ? 3 : -3))
                 .combined(with: .opacity))
             .padding(.leading, leading)
-            .padding(.top, 1)
-    }
-
-    // Compare the toolbar and body in global coordinates, increasing toward the trailing edge.
-    private func leadingEdge(of frame: CGRect) -> CGFloat {
-        layoutDirection == .rightToLeft ? -frame.maxX : frame.minX
+            .padding(above ? .bottom : .top, inset)
+            .frame(maxHeight: .infinity, alignment: above ? .bottomLeading : .topLeading)
     }
 
     private func close() {

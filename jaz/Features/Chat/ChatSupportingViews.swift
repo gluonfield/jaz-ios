@@ -314,6 +314,7 @@ struct SessionLivenessIndicator: View {
     var retrying: String?
     var updatedAtDate: Date?
     var lastActivityDate: Date?
+    var planTrigger: ThreadPlanTrigger?
 
     @ScaledMetric(relativeTo: .subheadline) private var labelSize = ActivityRowMetrics.labelSize
     @ScaledMetric(relativeTo: .subheadline) private var rowHeight = ActivityRowMetrics.rowHeight
@@ -328,32 +329,43 @@ struct SessionLivenessIndicator: View {
             )
             let alert = signal.isStale || retrying != nil
             let detail = SessionLiveness.detailText(for: signal, retrying: retrying != nil)
-            HStack(spacing: 6) {
-                if alert {
-                    // Desktop's 14 px glyph beside its 14 px status.
-                    LucideGlyph(icon: .circleAlert, size: labelSize * JazFont.scale)
+            let status = SessionLiveness.label(
+                agent: agent,
+                compacting: compacting,
+                stale: signal.isStale,
+                starting: starting,
+                thinking: thinking
+            )
+            if let planTrigger, !alert, !compacting, !starting {
+                planTrigger.button {
+                    row(text: planTrigger.activeText ?? status, detail: "", alert: false)
                 }
-                Text(retrying ?? SessionLiveness.label(
-                    agent: agent,
-                    compacting: compacting,
-                    stale: signal.isStale,
-                    starting: starting,
-                    thinking: thinking
-                ))
-                .lineLimit(1)
-                if !detail.isEmpty {
-                    Text(detail)
-                        .lineLimit(1)
-                        .monospacedDigit()
-                        .fixedSize()
-                }
+            } else {
+                row(text: retrying ?? status, detail: detail, alert: alert)
             }
-            .font(JazFont.ui(labelSize))
-            .foregroundStyle(alert ? JazTheme.danger : JazTheme.ink3)
-            .liveShimmer(active: !alert)
-            .frame(minHeight: rowHeight)
-            .accessibilityElement(children: .combine)
         }
+    }
+
+    private func row(text: String, detail: String, alert: Bool) -> some View {
+        HStack(spacing: 6) {
+            if alert {
+                // Desktop's 14 px glyph beside its 14 px status.
+                LucideGlyph(icon: .circleAlert, size: labelSize * JazFont.scale)
+            }
+            Text(text)
+                .lineLimit(1)
+            if !detail.isEmpty {
+                Text(detail)
+                    .lineLimit(1)
+                    .monospacedDigit()
+                    .fixedSize()
+            }
+        }
+        .font(JazFont.ui(labelSize))
+        .foregroundStyle(alert ? JazTheme.danger : JazTheme.ink3)
+        .liveShimmer(active: !alert)
+        .frame(minHeight: rowHeight)
+        .accessibilityElement(children: .combine)
     }
 }
 

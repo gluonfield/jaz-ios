@@ -137,18 +137,19 @@ struct ChatView: View {
         let phase = transcriptPhase
         let find = findResults(for: phase)
         let plan = findOpen || swarmOverview != nil ? nil : phase.timeline?.latestProgressSurface
-        return ThreadScaffold {
-            bodyContent(phase, find: find)
-        } dock: {
-            composerDock(timeline: phase.timeline)
+        return ThreadPlanPresentation(plan: plan) { planTrigger in
+            ThreadScaffold {
+                bodyContent(phase, find: find, planTrigger: planTrigger)
+            } dock: {
+                composerDock(timeline: phase.timeline)
+            }
         }
             .background(JazTheme.bg.ignoresSafeArea())
             .modifier(MessageInteractionHost(
                 threadID: sessionID, state: messageActions,
                 onNavigate: { transcriptScrollPolicy.stopFollowing() }
             ))
-            .modifier(ThreadPlanPresentation(plan: plan))
-            .navigationTitle("")
+            .navigationTitle(session?.displayTitle ?? "Thread")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ThreadToolbar(
@@ -600,7 +601,11 @@ struct ChatView: View {
     }
 
     @ViewBuilder
-    private func bodyContent(_ phase: TranscriptPhase, find: ThreadFindResults) -> some View {
+    private func bodyContent(
+        _ phase: TranscriptPhase,
+        find: ThreadFindResults,
+        planTrigger: ThreadPlanTrigger?
+    ) -> some View {
         switch phase {
         case .opening:
             ThreadOpeningPlaceholder()
@@ -610,7 +615,7 @@ struct ChatView: View {
                 await sessionStore.loadThread(id: sessionID, force: true)
             }
         case let .ready(request, content):
-            transcript(content, request: request, find: find)
+            transcript(content, request: request, find: find, planTrigger: planTrigger)
                 .id(sessionID)
                 .transition(.threadTranscript)
         case .empty:
@@ -622,7 +627,8 @@ struct ChatView: View {
     private func transcript(
         _ content: ChatTranscript,
         request: ChatTimelineRequest,
-        find: ThreadFindResults
+        find: ThreadFindResults,
+        planTrigger: ThreadPlanTrigger?
     ) -> some View {
         let detail = request.detail
         let policy = runPolicy
@@ -648,8 +654,9 @@ struct ChatView: View {
         let insertedIDs = Set(grouped ? missingTurns.map(\.id) : content.missingItems.map(\.id))
         let timelineEmpty = historyCount == 0 && content.missingItems.isEmpty && timeline.anchored.isEmpty
         let compacting = timeline.isCompacting || detail.compacting
-        let showStatus = grouped && policy.running &&
-            (content.runningTurn?.activity == nil || timeline.retrying != nil || compacting)
+        let showStatus = grouped && policy.running && (
+            content.runningTurn?.activity == nil || timeline.retrying != nil || compacting || planTrigger?.activeText != nil
+        )
         let livenessUpdatedAtDate = detail.sessionUpdated?.date ?? ISODate.parse(detail.session.updatedAt)
         let livenessLastActivityDate = ChatRunPolicy.lastActivity(sessionID: sessionID, detail: detail, streams: streams)?.date
         let storedError = detail.session.status == "error"
@@ -790,7 +797,8 @@ struct ChatView: View {
                                 compacting: compacting,
                                 retrying: timeline.retrying,
                                 updatedAtDate: livenessUpdatedAtDate,
-                                lastActivityDate: livenessLastActivityDate
+                                lastActivityDate: livenessLastActivityDate,
+                                planTrigger: planTrigger
                             )
                             .padding(.top, displayedTurns.isEmpty ? 0 : TranscriptRhythm.statusLineInset)
                             .glidesBelowGrowingContent()
