@@ -16,7 +16,6 @@ final class NewChatConfiguration {
     }
     var selectedModel = ""
     var selectedReasoningEffort = ""
-    var executionTarget: CloudExecutionTarget = .cloud
     var selectedEnvironmentID: String? = nil
     // nil inherits the project. An explicit empty selection opts out.
     private var projectRepos: [ProjectGitRepo] = []
@@ -243,7 +242,6 @@ final class NewChatConfiguration {
         environments: [CloudEnvironment],
         project: JazProject?
     ) -> [ThreadGitRepoInput]? {
-        guard !executionTarget.isMachine else { return nil }
         let resolved = resolvedEnvironment(in: environments, project: project)
         guard resolved.picksRepos else { return nil }
         return repoOverride?.map {

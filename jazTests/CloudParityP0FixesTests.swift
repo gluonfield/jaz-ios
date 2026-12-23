@@ -560,7 +560,7 @@ final class CloudParityP0FixesTests: XCTestCase {
             title: "Run Locally",
             agent: "claude",
             spaceID: "spc_shared",
-            executorTarget: CloudExecutionTarget.machine(deviceID: "mac_1", grantID: "grant_repo").executorTargetWire,
+            executorTarget: "device:mac_1",
             deviceGrantID: "grant_repo"
         )
         _ = try await repo.createSession(machineReq)

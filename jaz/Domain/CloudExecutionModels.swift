@@ -444,39 +444,6 @@ nonisolated struct CloudMachinesResponse: Decodable, Sendable {
     var machines: [CloudMachine]?
 }
 
-/// Execution target chosen for a Cloud thread (`Cloud` sandbox vs paired machine).
-nonisolated enum CloudExecutionTarget: Hashable, Sendable {
-    case cloud
-    case machine(deviceID: String, grantID: String?)
-
-    var executorTargetWire: String? {
-        switch self {
-        case .cloud:
-            nil
-        case let .machine(deviceID, _):
-            "device:\(deviceID)"
-        }
-    }
-
-    var deviceID: String? {
-        if case let .machine(deviceID, _) = self {
-            return deviceID
-        }
-        return nil
-    }
-
-    var deviceGrantID: String? {
-        if case let .machine(_, grantID) = self {
-            return grantID?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? grantID : nil
-        }
-        return nil
-    }
-
-    var isMachine: Bool {
-        deviceID != nil
-    }
-}
-
 /// GitHub repository returned by `GET /v1/github/repos`.
 nonisolated struct CloudGitHubRepo: Codable, Identifiable, Hashable, Sendable {
     var installationID: Int64?

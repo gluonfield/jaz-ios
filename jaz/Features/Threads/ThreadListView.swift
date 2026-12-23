@@ -693,7 +693,7 @@ private struct ThreadSearchDock: View {
                 Image(systemName: "magnifyingglass")
                     .font(.jazSystem(21, weight: .regular))
                     .foregroundStyle(JazTheme.ink)
-                    .frame(width: 44, height: 44)
+                    .frame(width: 44)
                     .accessibilityHidden(true)
                 TextField("Search threads", text: $query)
                     .font(.jazSystem(18))
@@ -712,14 +712,15 @@ private struct ThreadSearchDock: View {
                         Image(systemName: "xmark")
                             .font(.jazSystem(15, weight: .semibold))
                             .foregroundStyle(JazTheme.ink)
-                            .frame(width: 44, height: 44)
+                            .frame(width: 44, height: InputSurface.compactRowHeight)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Clear search")
                 }
             }
-            .jazInputSurface()
+            .frame(height: InputSurface.compactRowHeight)
+            .jazInputSurface(compact: true)
             if searchFocused {
                 Button {
                     query = ""
@@ -728,7 +729,7 @@ private struct ThreadSearchDock: View {
                     Text("Cancel")
                         .font(.jazSystem(18))
                         .foregroundStyle(JazTheme.ink)
-                        .frame(minHeight: 44)
+                        .frame(minHeight: InputSurface.compactRowHeight)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -743,7 +744,7 @@ private struct ThreadSearchDock: View {
                         .foregroundStyle(JazTheme.bg)
                         .frame(width: 36, height: 36)
                         .background(Circle().fill(JazTheme.ink))
-                        .frame(width: 44, height: 44)
+                        .frame(width: 44, height: InputSurface.compactRowHeight)
                         .contentShape(Circle())
                 }
                 .buttonStyle(PressableButtonStyle())

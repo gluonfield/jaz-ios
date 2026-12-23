@@ -166,15 +166,16 @@ final class PluginPageTests: XCTestCase {
     func testAPagesPromptAndFilesWaitInANewChatAndAThreadLinkOpensTheThread() async throws {
         let web = try await openTenders()
         _ = await web.reads("Harbour DC3")
-        _ = try await web.evaluateJavaScript("window.sendPrompt('Draft the query sheet for this tender.', [new File(['pack'], 'enquiry.txt', { type: 'text/plain' })]); 0")
+        let draft = "Draft the query sheet for this tender."
+        _ = try await web.evaluateJavaScript("window.sendPrompt('\(draft)', [new File(['pack'], 'enquiry.txt', { type: 'text/plain' })]); 0")
         let opened = await settle { self.navigation.route == .newChat(projectPath: nil) }
         XCTAssertTrue(opened, "The page's prompt opens a new chat")
-        var composer = ""
-        for _ in 0..<40 where !composer.contains("enquiry.txt") || !composer.contains("Draft the query sheet") {
-            try await Task.sleep(for: .milliseconds(250))
-            composer = try recognizedText(in: try XCTUnwrap(window))
+        let chatWindow = try XCTUnwrap(window)
+        let draftAppeared = await settle {
+            chatWindow.descendants(of: UITextView.self).contains { $0.text == draft }
         }
-        XCTAssertTrue(composer.contains("Draft the query sheet for this tender."), composer)
+        XCTAssertTrue(draftAppeared, "The composer's editable text matches the entire draft")
+        let composer = try await recognizedText(in: chatWindow, showing: "enquiry.txt")
         XCTAssertTrue(composer.contains("enquiry.txt"), "The picked file is attached to the draft: \(composer)")
         XCTAssertNil(navigation.newChatDraft, "A draft is handed over once")
 

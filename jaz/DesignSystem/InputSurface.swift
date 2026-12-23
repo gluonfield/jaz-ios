@@ -1,5 +1,9 @@
 import SwiftUI
 
+enum InputSurface {
+    static let compactRowHeight: CGFloat = 44
+}
+
 extension View {
     /// Shared chrome for message and search inputs: glass, so what scrolls
     /// behind an input shows through it.

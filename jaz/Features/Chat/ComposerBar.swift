@@ -54,7 +54,7 @@ struct ComposerBar<Options: View, Accessories: View>: View {
                 Image(systemName: "plus")
                     .font(.jazSystem(22, weight: .regular))
                     .foregroundStyle(JazTheme.ink)
-                    .frame(width: 44, height: 44)
+                    .frame(width: 44, height: InputSurface.compactRowHeight)
                     .contentShape(Rectangle())
             }
             .menuStyle(.button)
@@ -71,7 +71,7 @@ struct ComposerBar<Options: View, Accessories: View>: View {
                 .lineLimit(1...(verticalSizeClass == .compact ? 2 : 6))
                 .padding(.horizontal, 4)
                 .padding(.vertical, 9)
-                .frame(minHeight: 44)
+                .frame(minHeight: InputSurface.compactRowHeight)
 
             ComposerRecordButton {
                 focus.wrappedValue = false
@@ -115,7 +115,7 @@ struct ComposerBar<Options: View, Accessories: View>: View {
                 .foregroundStyle(ink)
                 .frame(width: 34, height: 34)
                 .background(Circle().fill(fill))
-                .frame(width: 44, height: 44)
+                .frame(width: 44, height: InputSurface.compactRowHeight)
                 .contentShape(Circle())
         }
         .buttonStyle(PressableButtonStyle())

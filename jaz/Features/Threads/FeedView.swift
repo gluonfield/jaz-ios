@@ -495,6 +495,7 @@ private struct FeedPreviewTimelineItem: View {
             MessageBubble(
                 message: message,
                 sessionID: sessionID,
+                showsAdditionalSources: true,
                 onOpenFileReference: { _ in onOpenThread() },
                 onOpenWebURL: { _ in onOpenThread() },
                 onArtifactPrompt: onArtifactPrompt

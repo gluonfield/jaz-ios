@@ -46,6 +46,7 @@ struct ChatView: View {
     @State private var findQuery = ""
     @State private var findSelection = ThreadFindSelection()
     @State private var findScroll = ThreadFindScroll()
+    @State private var planOpen = false
     @State private var queueError: String?
     @State private var queueContext = UUID()
     @State private var archivedActionError: String?
@@ -136,6 +137,7 @@ struct ChatView: View {
     var body: some View {
         let phase = transcriptPhase
         let find = findResults(for: phase)
+        let plan = headerPlan(in: phase.timeline)
         return ThreadScaffold {
             bodyContent(phase, find: find)
         } dock: {
@@ -146,14 +148,18 @@ struct ChatView: View {
                 threadID: sessionID, state: messageActions,
                 onNavigate: { transcriptScrollPolicy.stopFollowing() }
             ))
+            .accessibilityHidden(planOpen && plan != nil)
+            .overlay(alignment: .top) {
+                if let plan {
+                    ThreadPlanOverlay(progress: plan, isOpen: planOpen) { setPlanOpen(false) }
+                }
+            }
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                if !findOpen, swarmOverview == nil,
-                   let plan = phase.timeline?.latestProgressSurface,
-                   !plan.entries.isEmpty {
+                if let plan {
                     ToolbarItem(placement: .principal) {
-                        ThreadPlanButton(plan: plan, working: runPolicy.running)
+                        ThreadPlanButton(progress: plan, isOpen: planOpen) { setPlanOpen(!planOpen) }
                     }
                 }
                 ThreadToolbar(
@@ -179,6 +185,7 @@ struct ChatView: View {
             }
         .onChange(of: sessionID) { previousSessionID, _ in
             closeFind()
+            planOpen = false
             queueContext = UUID()
             streams.disconnectEvents(for: previousSessionID)
             visibleHistoryCount = groupTurns ? initialVisibleTurns : initialVisibleItems
@@ -195,6 +202,9 @@ struct ChatView: View {
             transcriptScrollPolicy.reset()
             voiceMode = false
             historyPrependAnchor = nil
+        }
+        .onChange(of: plan == nil) { _, hidden in
+            if hidden { planOpen = false }
         }
         .sheet(item: $contentDestination) { destination in
             ThreadContentSheet(
@@ -279,6 +289,18 @@ struct ChatView: View {
             modes?.availableModes?.isEmpty == false
         guard modesKnown else { return true }
         return modes?.planModeID?.trimmed.isEmpty == false
+    }
+
+    private func headerPlan(in timeline: TimelineBuild?) -> ThreadPlanProgress? {
+        guard !findOpen, swarmOverview == nil,
+              let plan = timeline?.latestProgressSurface, !plan.entries.isEmpty else { return nil }
+        return ThreadPlanProgress(plan)
+    }
+
+    private func setPlanOpen(_ open: Bool) {
+        withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.32, dampingFraction: 0.84)) {
+            planOpen = open
+        }
     }
 
     private var voiceAvailable: Bool {

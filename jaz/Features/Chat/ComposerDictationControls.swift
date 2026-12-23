@@ -8,7 +8,7 @@ struct ComposerRecordButton: View {
             Image(systemName: "mic")
                 .font(.jazSystem(21, weight: .medium))
                 .foregroundStyle(JazTheme.ink)
-                .frame(width: 44, height: 44)
+                .frame(width: 44, height: InputSurface.compactRowHeight)
                 .contentShape(Rectangle())
         }
         .buttonStyle(PressableButtonStyle())
@@ -78,7 +78,7 @@ struct ComposerDictationControls: View {
                     .foregroundStyle(JazTheme.ink)
                     .frame(width: 34, height: 34)
                     .background(JazTheme.ink.opacity(0.1), in: Circle())
-                    .frame(width: 44, height: 44)
+                    .frame(width: 44, height: InputSurface.compactRowHeight)
                     .contentShape(Rectangle())
             }
             .buttonStyle(PressableButtonStyle())
@@ -111,7 +111,7 @@ struct ComposerDictationControls: View {
                 .foregroundStyle(JazTheme.ink)
                 .frame(width: 34, height: 34)
                 .background(JazTheme.ink.opacity(0.07), in: Circle())
-                .frame(width: 44, height: 44)
+                    .frame(width: 44, height: InputSurface.compactRowHeight)
                 .contentShape(Rectangle())
             }
             .buttonStyle(PressableButtonStyle())
@@ -150,7 +150,7 @@ struct ComposerDictationControls: View {
             content()
                 .frame(width: 34, height: 34)
                 .background(Circle().fill(Color.blue.opacity(active ? 1 : 0.65)))
-                .frame(width: 44, height: 44)
+                .frame(width: 44, height: InputSurface.compactRowHeight)
                 .contentShape(Circle())
         }
         .buttonStyle(PressableButtonStyle())

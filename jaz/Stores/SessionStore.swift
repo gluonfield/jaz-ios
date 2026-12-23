@@ -299,8 +299,6 @@ final class SessionStore {
         spaceID: String? = nil,
         environmentID: String? = nil,
         gitRepos: [ThreadGitRepoInput]? = nil,
-        executorTarget: String? = nil,
-        deviceGrantID: String? = nil,
         openingTurn: InitialMessage? = nil,
         creationID: String? = nil,
         onOpeningTurnAccepted: @escaping () -> Void = {}
@@ -320,8 +318,6 @@ final class SessionStore {
             spaceID: spaceID?.trimmed.nilIfEmpty,
             environmentID: environmentID?.trimmed.nilIfEmpty,
             gitRepos: gitRepos,
-            executorTarget: executorTarget?.trimmed.nilIfEmpty,
-            deviceGrantID: deviceGrantID?.trimmed.nilIfEmpty,
             clientMessageID: openingTurn == nil ? nil : creationID,
             idempotencyKey: creationID,
             initialMessage: openingTurn

@@ -12,7 +12,6 @@ struct NewChatView: View {
     @Environment(WorkspaceFileStore.self) private var workspaceFiles
     @Environment(SkillCatalogStore.self) private var skillCatalog
     @Environment(ToastStore.self) private var toasts
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -35,7 +34,7 @@ struct NewChatView: View {
     @State private var attachmentSource: AttachmentSource?
     @State private var dropTargeted = false
     @State private var canonicalProjectPickerPresented = false
-    @State private var cloudExecutionSheetPresented = false
+    @State private var cloudOptionsPresented = false
     @State private var agentPickerPresented = false
     @State private var modelPickerPresented = false
     @State private var importError: String?
@@ -86,8 +85,7 @@ struct NewChatView: View {
     }
 
     var body: some View {
-        @Bindable var configuration = configuration
-        return content
+        content
             .background(JazTheme.bg.ignoresSafeArea())
             .navigationTitle(sentMessage == nil ? "New chat" : "")
             .navigationBarTitleDisplayMode(.inline)
@@ -97,6 +95,10 @@ struct NewChatView: View {
                         canCreateChat: connection.canWriteWorkspace,
                         onNewChat: { navigation.showNewChat() }
                     )
+                } else if connection.canWriteWorkspace {
+                    ToolbarItem(placement: .principal) {
+                        modelSelector
+                    }
                 }
             }
             .sensoryFeedback(.impact(weight: .light), trigger: launches)
@@ -112,8 +114,8 @@ struct NewChatView: View {
                 }
             )
         }
-        .sheet(isPresented: $cloudExecutionSheetPresented) {
-            CloudExecutionOptionsSheet(
+        .sheet(isPresented: $cloudOptionsPresented) {
+            CloudChatOptionsSheet(
                 configuration: configuration,
                 selectedProject: selectedCanonicalProject
             )
@@ -254,8 +256,8 @@ struct NewChatView: View {
                     if showsProjectControl {
                         unifiedProjectSelectionButton
                     }
-                    if showsCloudExecutionControl {
-                        cloudExecutionSelectionButton
+                    if showsCloudOptions {
+                        cloudOptionsButton
                     }
                 }
             } else {
@@ -264,8 +266,8 @@ struct NewChatView: View {
                     if showsProjectControl {
                         unifiedProjectSelectionButton
                     }
-                    if showsCloudExecutionControl {
-                        cloudExecutionSelectionButton
+                    if showsCloudOptions {
+                        cloudOptionsButton
                     }
                 }
             }
@@ -300,35 +302,22 @@ struct NewChatView: View {
         .accessibilityValue(projectRowLabel)
     }
 
-    private var showsCloudExecutionControl: Bool {
+    private var showsCloudOptions: Bool {
         connection.isCloud && (
-            !cloudWorkspace.machines.isEmpty
-                || cloudWorkspace.environments.contains { !$0.isDefault && $0.isStartable }
+            cloudWorkspace.environments.contains { $0.selectableForThread(in: selectedCanonicalProject?.id) }
                 || !cloudWorkspace.githubRepos.isEmpty
                 || cloudWorkspace.githubReposResult.connectRequired
-                || configuration.executionTarget.isMachine
                 || configuration.selectedEnvironmentID != nil
                 || !configuration.selectedGitRepos.isEmpty
         )
     }
 
-    private var cloudExecutionIcon: String {
-        if let deviceID = configuration.executionTarget.deviceID {
-            return cloudWorkspace.machine(for: deviceID)?.platformSymbol ?? "desktopcomputer"
-        }
-        return "cloud"
-    }
-
-    private var cloudExecutionLabel: String {
-        if let deviceID = configuration.executionTarget.deviceID {
-            let name = cloudWorkspace.machine(for: deviceID)?.label ?? "My Machine"
-            return name
-        }
+    private var cloudOptionsLabel: String {
         let resolved = configuration.resolvedEnvironment(
             in: cloudWorkspace.environments,
             project: selectedCanonicalProject
         )
-        var parts = ["Cloud"]
+        var parts: [String] = []
         if let env = resolved.environment {
             parts.append(env.name)
         }
@@ -336,18 +325,18 @@ struct NewChatView: View {
             let count = configuration.selectedGitRepos.count
             parts.append(count == 1 ? configuration.selectedGitRepos[0].shortName : "\(count) repos")
         }
-        return parts.joined(separator: " · ")
+        return parts.isEmpty ? "Cloud options" : parts.joined(separator: " · ")
     }
 
-    private var cloudExecutionSelectionButton: some View {
+    private var cloudOptionsButton: some View {
         Button {
-            cloudExecutionSheetPresented = true
+            cloudOptionsPresented = true
         } label: {
             HStack(spacing: 12) {
-                Image(systemName: cloudExecutionIcon)
+                Image(systemName: "slider.horizontal.3")
                     .font(.jazSystem(19))
                     .frame(width: 28, height: 28)
-                Text(cloudExecutionLabel)
+                Text(cloudOptionsLabel)
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Image(systemName: "chevron.down")
@@ -358,8 +347,8 @@ struct NewChatView: View {
             .frame(minHeight: verticalSizeClass == .compact ? 44 : 48)
             .contentShape(Rectangle())
         }
-        .accessibilityLabel("Run options")
-        .accessibilityValue(cloudExecutionLabel)
+        .accessibilityLabel("Cloud options")
+        .accessibilityValue(cloudOptionsLabel)
     }
 
     private var agentSelectionButton: some View {
@@ -449,9 +438,6 @@ struct NewChatView: View {
                 ProgressView("Adding shared photos…")
                     .font(.footnote)
             }
-            if dictation.phase == nil {
-                modelSelector
-            }
             composerCard
 
             if let error {
@@ -467,17 +453,19 @@ struct NewChatView: View {
     private var modelSelector: some View {
         Button { modelPickerPresented = true } label: {
             HStack(spacing: 5) {
-                Text(configuration.modelLabel).font(.jazSystem(14, weight: .medium))
+                Text(configuration.modelLabel)
                 if !configuration.reasoningEffortLabel.isEmpty {
-                    Text(configuration.reasoningEffortLabel).font(.jazSystem(13))
+                    Text(configuration.reasoningEffortLabel)
+                        .foregroundStyle(JazTheme.ink2)
+                        .layoutPriority(1)
                 }
-                Image(systemName: "chevron.down").font(.jazSystem(9, weight: .semibold))
+                Image(systemName: "chevron.down").font(.caption2)
             }
-            .foregroundStyle(JazTheme.ink2)
+            .font(JazFont.ui(13, weight: .medium))
+            .foregroundStyle(JazTheme.ink)
             .lineLimit(1)
             .truncationMode(.middle)
-            .padding(.horizontal, 10)
-            .frame(minHeight: 44)
+            .frame(maxWidth: 200, minHeight: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -519,7 +507,6 @@ struct NewChatView: View {
             }
         } accessories: {
             DraftAttachmentTiles(attachments: draftAttachments, onRemove: removeAttachment)
-                .padding([.horizontal, .top], 4)
         }
         .jazAttachmentDropTarget(dropTargeted && !sending)
         .onDrop(
@@ -682,7 +669,7 @@ struct NewChatView: View {
 
     private func captureSubmission(voice: Bool) -> NewChatSubmission {
         let project = selectedCanonicalProject
-        let resolvedEnv = connection.isCloud && !configuration.executionTarget.isMachine
+        let resolvedEnv = connection.isCloud
             ? configuration.resolvedEnvironment(in: cloudWorkspace.environments, project: project)
             : nil
         let gitRepos = connection.isCloud
@@ -694,8 +681,6 @@ struct NewChatView: View {
             spaceID: usesLegacyFolderPicker ? nil : configuration.selectedSpaceID,
             environmentID: resolvedEnv?.requestID,
             gitRepos: gitRepos,
-            executorTarget: connection.isCloud ? configuration.executionTarget.executorTargetWire : nil,
-            deviceGrantID: connection.isCloud ? configuration.executionTarget.deviceGrantID : nil,
             worktree: worktree.choice(for: worktreeTarget)?.override,
             model: configuration.selectedModel,
             reasoningEffort: configuration.reasoningEffortToSend,

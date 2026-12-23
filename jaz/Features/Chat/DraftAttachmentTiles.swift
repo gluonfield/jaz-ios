@@ -34,6 +34,7 @@ struct DraftAttachmentTiles: View {
                 }
                 DraftUploadFailure(transfers: attachments.compactMap { uploads?.transfer(for: $0.id) })
             }
+            .padding([.horizontal, .top], 4)
             .animation(.snappy(duration: 0.2), value: attachments.map(\.id))
             .fullScreenCover(item: $viewing) { attachment in
                 DraftImageViewer(attachment: attachment)

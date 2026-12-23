@@ -131,9 +131,8 @@ struct GitHubRepoPickerSheet: View {
     }
 }
 
-/// Native SwiftUI sheet for choosing Cloud execution target (Cloud vs paired machine),
-/// Cloud Environment, and GitHub repositories when starting a new Cloud chat.
-struct CloudExecutionOptionsSheet: View {
+/// Environments and repositories available when starting a Cloud chat.
+struct CloudChatOptionsSheet: View {
     @Environment(CloudWorkspaceStore.self) private var cloudWorkspace
     @Environment(\.dismiss) private var dismiss
 
@@ -154,10 +153,6 @@ struct CloudExecutionOptionsSheet: View {
         )
     }
 
-    private var selectedMachine: CloudMachine? {
-        cloudWorkspace.machine(for: configuration.executionTarget.deviceID)
-    }
-
     private var environmentPickerSelection: Binding<String> {
         Binding(
             get: { configuration.selectedEnvironmentID ?? "" },
@@ -167,33 +162,13 @@ struct CloudExecutionOptionsSheet: View {
         )
     }
 
-    private var grantSelectionBinding: Binding<String> {
-        Binding(
-            get: { configuration.executionTarget.deviceGrantID ?? "" },
-            set: { nextGrant in
-                guard let deviceID = configuration.executionTarget.deviceID else { return }
-                configuration.executionTarget = .machine(
-                    deviceID: deviceID,
-                    grantID: nextGrant.trimmed.nilIfEmpty
-                )
-            }
-        )
-    }
-
     var body: some View {
         NavigationStack {
             Form {
-                runTargetSection
-
-                if case .machine = configuration.executionTarget {
-                    machineOptionsSection
-                } else {
-                    cloudEnvironmentSection
-                    repositoriesSection
-                }
+                cloudEnvironmentSection
+                repositoriesSection
             }
-            .toggleStyle(.systemGreen)
-            .navigationTitle("Run Options")
+            .navigationTitle("Cloud Options")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -208,57 +183,6 @@ struct CloudExecutionOptionsSheet: View {
             }
             .task {
                 await cloudWorkspace.refreshExecutionContext(force: true)
-            }
-        }
-    }
-
-    private var runTargetSection: some View {
-        Section {
-            targetRow(
-                title: "Cloud",
-                subtitle: "Managed Jaz Cloud sandbox",
-                systemImage: "cloud",
-                online: true,
-                selected: !configuration.executionTarget.isMachine
-            ) {
-                configuration.executionTarget = .cloud
-            }
-
-            ForEach(cloudWorkspace.machines) { machine in
-                let selected = configuration.executionTarget.deviceID == machine.deviceID
-                targetRow(
-                    title: machine.label,
-                    subtitle: machine.online ? "My Machine · Online" : "My Machine · Offline",
-                    systemImage: machine.platformSymbol,
-                    online: machine.online,
-                    selected: selected
-                ) {
-                    let defaultGrant = machine.folderGrants.first?.id
-                    configuration.executionTarget = .machine(deviceID: machine.deviceID, grantID: defaultGrant)
-                }
-            }
-        } header: {
-            Text("Execution Target")
-        } footer: {
-            if cloudWorkspace.machines.isEmpty {
-                Text("Use Jaz Desktop to share folders with this Cloud workspace.")
-            } else {
-                Text("The Cloud agent can work in a sandbox or use folders on a paired machine.")
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var machineOptionsSection: some View {
-        if let machine = selectedMachine, !machine.folderGrants.isEmpty {
-            Section("Machine Access") {
-                Picker("Folder grant", selection: grantSelectionBinding) {
-                    Text("Automatic").tag("")
-                    ForEach(machine.folderGrants) { grant in
-                        Text(grant.isReadOnly ? "\(grant.displayName) (Read only)" : grant.displayName)
-                            .tag(grant.id)
-                    }
-                }
             }
         }
     }
@@ -343,43 +267,5 @@ struct CloudExecutionOptionsSheet: View {
         } header: {
             Text("Repositories")
         }
-    }
-
-    private func targetRow(
-        title: String,
-        subtitle: String,
-        systemImage: String,
-        online: Bool,
-        selected: Bool,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            HStack(spacing: 12) {
-                Image(systemName: systemImage)
-                    .font(.system(size: 16, weight: .medium))
-                    .foregroundStyle(selected ? JazTheme.ink : JazTheme.ink3)
-                    .frame(width: 24)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                        .font(JazFont.ui(15, weight: .medium))
-                        .foregroundStyle(JazTheme.ink)
-                    HStack(spacing: 5) {
-                        Circle()
-                            .fill(online ? JazTheme.ok : JazTheme.ink3)
-                            .frame(width: 6, height: 6)
-                        Text(subtitle)
-                            .font(JazFont.ui(12))
-                            .foregroundStyle(JazTheme.ink3)
-                    }
-                }
-                Spacer(minLength: 8)
-                if selected {
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(JazTheme.primary)
-                }
-            }
-        }
-        .buttonStyle(.plain)
     }
 }

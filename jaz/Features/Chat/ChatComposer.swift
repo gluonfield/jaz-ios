@@ -195,7 +195,6 @@ struct ChatComposer: View, Equatable {
                 .transition(.replyBar)
             }
             DraftAttachmentTiles(attachments: attachments, uploads: uploads, onRemove: removeAttachment)
-                .padding([.horizontal, .top], 4)
         }
         .onChange(of: text) { _, value in
             pruneMentionTokens(for: value)

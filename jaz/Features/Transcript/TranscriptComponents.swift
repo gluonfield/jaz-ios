@@ -10,6 +10,7 @@ struct MessageBubble: View {
     var message: ChatMessage
     var sessionID: String?
     var findHighlight: TextFindHighlight?
+    var showsAdditionalSources = false
     var onOpenFileReference: (FileReference) -> Void = { _ in }
     var onOpenWebURL: (URL) -> Void = { _ in }
     var onArtifactPrompt: (String) -> Void = { _ in }
@@ -49,7 +50,6 @@ struct MessageBubble: View {
             .equatable()
         case "assistant":
             let toolRows = ToolRendering.displayGroups(blocks: message.blocks)
-            let sources = ProjectedCitation.additionalSources(message.blocks.flatMap { $0.citations ?? [] }, markdown: text)
             let projectedImages = message.blocks
                 .filter { $0.type == "image" }
                 .compactMap(\.image)
@@ -83,17 +83,8 @@ struct MessageBubble: View {
                     MessageInteractionTarget(address: message.messageAddress, role: .assistant, text: text),
                     quote: message.reply
                 )
-                if !sources.isEmpty {
-                    Menu {
-                        ForEach(sources, id: \.url) { source in
-                            if let url = source.webURL {
-                                Button(source.displayLabel) { onOpenWebURL(url) }
-                            }
-                        }
-                    } label: {
-                        Label("Sources", systemImage: "link").font(.footnote)
-                    }
-                    .foregroundStyle(JazTheme.ink2)
+                if showsAdditionalSources {
+                    additionalSourcesMenu
                 }
                 ToolDisplayRows(
                     groups: toolRows,
@@ -107,6 +98,23 @@ struct MessageBubble: View {
             .frame(maxWidth: 720, alignment: .leading)
         default:
             EmptyView()
+        }
+    }
+
+    @ViewBuilder
+    private var additionalSourcesMenu: some View {
+        let sources = ProjectedCitation.additionalSources(message.blocks.flatMap { $0.citations ?? [] }, markdown: text)
+        if !sources.isEmpty {
+            Menu {
+                ForEach(sources, id: \.url) { source in
+                    if let url = source.webURL {
+                        Button(source.displayLabel) { onOpenWebURL(url) }
+                    }
+                }
+            } label: {
+                Label("Sources", systemImage: "link").font(.footnote)
+            }
+            .foregroundStyle(JazTheme.ink2)
         }
     }
 
