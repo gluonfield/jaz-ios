@@ -292,7 +292,7 @@ private struct PlanCollapseButton: View {
     }
 }
 
-private struct PlanIcon: View {
+struct PlanIcon: View {
     var state: PlanStepState?
 
     var body: some View {

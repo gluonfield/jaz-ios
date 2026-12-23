@@ -492,14 +492,18 @@ private struct FeedPreviewTimelineItem: View {
     var body: some View {
         switch item {
         case let .message(message):
-            MessageBubble(
-                message: message,
-                sessionID: sessionID,
-                showsAdditionalSources: true,
-                onOpenFileReference: { _ in onOpenThread() },
-                onOpenWebURL: { _ in onOpenThread() },
-                onArtifactPrompt: onArtifactPrompt
-            )
+            VStack(alignment: .leading, spacing: 8) {
+                MessageBubble(
+                    message: message,
+                    sessionID: sessionID,
+                    onOpenFileReference: { _ in onOpenThread() },
+                    onOpenWebURL: { _ in onOpenThread() },
+                    onArtifactPrompt: onArtifactPrompt
+                )
+                if message.role == "assistant" {
+                    sourcesMenu(for: message)
+                }
+            }
         case .event, .tools, .app, .compaction:
             EventRow(
                 item: item,
@@ -510,6 +514,24 @@ private struct FeedPreviewTimelineItem: View {
                 onOpenWebURL: { _ in onOpenThread() },
                 onArtifactPrompt: onArtifactPrompt
             )
+        }
+    }
+
+    @ViewBuilder
+    private func sourcesMenu(for message: ChatMessage) -> some View {
+        let sources = ProjectedCitation.additionalSources(
+            message.blocks.flatMap { $0.citations ?? [] },
+            markdown: message.displayText
+        )
+        if !sources.isEmpty {
+            Menu {
+                ForEach(sources, id: \.url) { source in
+                    Button(source.displayLabel, action: onOpenThread)
+                }
+            } label: {
+                Label("Sources", systemImage: "link").font(.footnote)
+            }
+            .foregroundStyle(JazTheme.ink2)
         }
     }
 }

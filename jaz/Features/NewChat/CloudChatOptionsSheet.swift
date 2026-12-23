@@ -146,9 +146,8 @@ struct CloudChatOptionsSheet: View {
     }
 
     private var resolvedEnvironment: ResolvedThreadEnvironment {
-        ResolvedThreadEnvironment.resolve(
-            environments: cloudWorkspace.environments,
-            chosenID: configuration.selectedEnvironmentID,
+        configuration.resolvedEnvironment(
+            in: cloudWorkspace.environments,
             project: selectedProject
         )
     }

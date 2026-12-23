@@ -238,12 +238,8 @@ final class NewChatConfiguration {
         )
     }
 
-    func gitRepoInputs(
-        environments: [CloudEnvironment],
-        project: JazProject?
-    ) -> [ThreadGitRepoInput]? {
-        let resolved = resolvedEnvironment(in: environments, project: project)
-        guard resolved.picksRepos else { return nil }
+    func gitRepoInputs(for environment: ResolvedThreadEnvironment) -> [ThreadGitRepoInput]? {
+        guard environment.picksRepos else { return nil }
         return repoOverride?.map {
             ThreadGitRepoInput(
                 repo: $0.repo,

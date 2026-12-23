@@ -34,7 +34,59 @@ struct ThreadPlanProgress {
     }
 }
 
-struct ThreadPlanButton: View {
+struct ThreadPlanPresentation: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let plan: PlanSurface?
+    @State private var openPlanKey: String?
+
+    private var isOpen: Bool { openPlanKey != nil && openPlanKey == plan?.key }
+
+    func body(content: Content) -> some View {
+        let progress = plan.map(ThreadPlanProgress.init)
+        content
+            .accessibilityHidden(isOpen)
+            .overlay(alignment: .top) {
+                ZStack(alignment: .top) {
+                    if isOpen, let progress {
+                        Color.black.opacity(colorScheme == .dark ? 0.34 : 0.16)
+                            .ignoresSafeArea(edges: .bottom)
+                            .onTapGesture(perform: close)
+                            .accessibilityHidden(true)
+                            .transition(.opacity)
+
+                        ThreadPlanCard(progress: progress, dismiss: close)
+                            .frame(maxWidth: 440, maxHeight: 490, alignment: .top)
+                            .padding(.horizontal, 12)
+                            .padding(.top, 6)
+                            .padding(.bottom, 14)
+                            .transition(reduceMotion ? .opacity : .offset(y: -8)
+                                .combined(with: .scale(scale: 0.98, anchor: .top))
+                                .combined(with: .opacity))
+                    }
+                }
+                .allowsHitTesting(isOpen)
+                .animation(reduceMotion ? .easeOut(duration: 0.15)
+                    : .spring(response: 0.32, dampingFraction: 0.84), value: isOpen)
+            }
+            .toolbar {
+                if let progress {
+                    ToolbarItem(placement: .principal) {
+                        ThreadPlanButton(progress: progress, isOpen: isOpen) {
+                            openPlanKey = isOpen ? nil : plan?.key
+                        }
+                    }
+                }
+            }
+            .onChange(of: plan?.key) { _, _ in close() }
+    }
+
+    private func close() {
+        openPlanKey = nil
+    }
+}
+
+private struct ThreadPlanButton: View {
     let progress: ThreadPlanProgress
     let isOpen: Bool
     let action: () -> Void
@@ -68,38 +120,6 @@ struct ThreadPlanButton: View {
     }
 }
 
-struct ThreadPlanOverlay: View {
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    let progress: ThreadPlanProgress
-    let isOpen: Bool
-    let dismiss: () -> Void
-
-    var body: some View {
-        GeometryReader { geometry in
-            ZStack(alignment: .top) {
-                if isOpen {
-                    Color.black.opacity(colorScheme == .dark ? 0.34 : 0.16)
-                        .ignoresSafeArea(edges: .bottom)
-                        .onTapGesture(perform: dismiss)
-                        .accessibilityHidden(true)
-                        .transition(.opacity)
-
-                    ThreadPlanCard(progress: progress, dismiss: dismiss)
-                        .frame(maxWidth: 440)
-                        .frame(maxHeight: max(0, min(490, geometry.size.height - 20)), alignment: .top)
-                        .padding(.horizontal, 12)
-                        .padding(.top, 6)
-                        .transition(reduceMotion ? .opacity : .offset(y: -8)
-                            .combined(with: .scale(scale: 0.98, anchor: .top))
-                            .combined(with: .opacity))
-                }
-            }
-        }
-        .allowsHitTesting(isOpen)
-    }
-}
-
 private struct ThreadPlanCard: View {
     let progress: ThreadPlanProgress
     let dismiss: () -> Void
@@ -111,7 +131,6 @@ private struct ThreadPlanCard: View {
             ViewThatFits(in: .vertical) {
                 steps
                 ScrollView { steps }
-                    .defaultScrollAnchor(.top)
             }
         }
         .padding(14)
@@ -174,12 +193,12 @@ private struct ThreadPlanStepRow: View {
     let step: ThreadPlanProgress.Step
     let strikeCompleted: Bool
 
-    private var marker: (symbol: String, tint: Color, label: String) {
+    private var statusLabel: String {
         switch step.state {
-        case .completed: ("checkmark.circle.fill", JazTheme.ok, "Complete")
-        case .active: ("circle.inset.filled", JazTheme.running, "In progress")
-        case .pending: ("circle", JazTheme.ink3, "Pending")
-        case nil: ("circle.fill", JazTheme.ink3, "")
+        case .completed: "Complete"
+        case .active: "In progress"
+        case .pending: "Pending"
+        case nil: ""
         }
     }
 
@@ -187,14 +206,12 @@ private struct ThreadPlanStepRow: View {
         let active = step.state == .active
         let completed = step.state == .completed
         HStack(alignment: .top, spacing: 10) {
-            Image(systemName: marker.symbol)
-                .font(.jazSystem(step.state == nil ? 5 : 15, weight: .medium))
-                .foregroundStyle(marker.tint)
+            PlanIcon(state: step.state)
                 .frame(width: 20, height: 20)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 if active {
-                    Text("In progress")
+                    Text(statusLabel)
                         .font(JazFont.ui(11, weight: .semibold))
                         .foregroundStyle(JazTheme.running)
                         .accessibilityHidden(true)
@@ -211,6 +228,6 @@ private struct ThreadPlanStepRow: View {
         .padding(.vertical, 8)
         .background(active ? JazTheme.accentSoft : .clear, in: RoundedRectangle(cornerRadius: 10))
         .accessibilityElement(children: .combine)
-        .accessibilityValue(marker.label)
+        .accessibilityValue(statusLabel)
     }
 }

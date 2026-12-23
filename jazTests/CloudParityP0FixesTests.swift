@@ -542,15 +542,18 @@ final class CloudParityP0FixesTests: XCTestCase {
         configuration.selectedGitRepos = gh.repos.map {
             ProjectGitRepo(repo: $0.fullName, repoID: $0.repoID, baseBranch: $0.defaultBranch, mountDir: nil)
         }
+        let environment = configuration.resolvedEnvironment(in: envs, project: nil)
         let cloudReq = CreateThread(
             title: "Build Feature",
             agent: "codex",
-            environmentID: "env_org",
-            gitRepos: configuration.gitRepoInputs(environments: envs, project: nil)
+            environmentID: environment.requestID,
+            gitRepos: configuration.gitRepoInputs(for: environment)
         )
         _ = try await repo.createSession(cloudReq)
         let firstBody = try XCTUnwrap(createThreadBodies.first)
         XCTAssertEqual(firstBody["environment_id"] as? String, "env_org")
+        XCTAssertNil(firstBody["executor_target"])
+        XCTAssertNil(firstBody["device_grant_id"])
         let encodedRepos = try XCTUnwrap(firstBody["git_repos"] as? [[String: Any]])
         XCTAssertEqual(encodedRepos.first?["repo"] as? String, "acme/jaz-ios")
         XCTAssertEqual(encodedRepos.first?["repo_id"] as? Int64, 4294967297)

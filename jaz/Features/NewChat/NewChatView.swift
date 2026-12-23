@@ -248,35 +248,25 @@ struct NewChatView: View {
 
     private var selectionRows: some View {
         let showsProjectControl = usesLegacyFolderPicker || projectStore.supportsCanonicalProjects
-        return Group {
-            if verticalSizeClass == .compact {
-                HStack(spacing: 16) {
-                    agentSelectionButton
-                        .frame(maxWidth: 180)
-                    if showsProjectControl {
-                        unifiedProjectSelectionButton
-                    }
-                    if showsCloudOptions {
-                        cloudOptionsButton
-                    }
-                }
-            } else {
-                VStack(alignment: .leading, spacing: 2) {
-                    agentSelectionButton
-                    if showsProjectControl {
-                        unifiedProjectSelectionButton
-                    }
-                    if showsCloudOptions {
-                        cloudOptionsButton
-                    }
-                }
+        let compact = verticalSizeClass == .compact
+        let layout = compact
+            ? AnyLayout(HStackLayout(spacing: 16))
+            : AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+        return layout {
+            agentSelectionButton
+                .frame(maxWidth: compact ? 180 : nil)
+            if showsProjectControl {
+                unifiedProjectSelectionButton
+            }
+            if showsCloudOptions {
+                cloudOptionsButton
             }
         }
-        .font(.jazSystem(verticalSizeClass == .compact ? 16 : 18))
+        .font(.jazSystem(compact ? 16 : 18))
         .foregroundStyle(JazTheme.ink2)
         .buttonStyle(.plain)
         .padding(.horizontal, 14)
-        .padding(.bottom, verticalSizeClass == .compact ? 0 : 8)
+        .padding(.bottom, compact ? 0 : 8)
     }
 
     private var unifiedProjectSelectionButton: some View {
@@ -672,15 +662,12 @@ struct NewChatView: View {
         let resolvedEnv = connection.isCloud
             ? configuration.resolvedEnvironment(in: cloudWorkspace.environments, project: project)
             : nil
-        let gitRepos = connection.isCloud
-            ? configuration.gitRepoInputs(environments: cloudWorkspace.environments, project: project)
-            : nil
         return NewChatSubmission(
             agent: configuration.selectedAgent,
             project: usesLegacyFolderPicker ? configuration.selectedProject : nil,
             spaceID: usesLegacyFolderPicker ? nil : configuration.selectedSpaceID,
             environmentID: resolvedEnv?.requestID,
-            gitRepos: gitRepos,
+            gitRepos: resolvedEnv.flatMap { configuration.gitRepoInputs(for: $0) },
             worktree: worktree.choice(for: worktreeTarget)?.override,
             model: configuration.selectedModel,
             reasoningEffort: configuration.reasoningEffortToSend,

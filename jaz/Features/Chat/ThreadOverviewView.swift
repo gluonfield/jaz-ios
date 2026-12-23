@@ -180,19 +180,8 @@ private struct ThreadProgressSection: View {
 
     @State private var expanded = true
 
-    private var states: [PlanStepState?] {
-        progress.entries.map { SessionEventLogic.planStepState($0) }
-    }
-
-    private var showsStepState: Bool {
-        states.contains { $0 != nil }
-    }
-
-    private var completedCount: Int {
-        states.filter { $0 == .completed }.count
-    }
-
     var body: some View {
+        let snapshot = ThreadPlanProgress(progress)
         ContextSection(title: progress.title) {
             VStack(alignment: .leading, spacing: 10) {
                 Button {
@@ -206,8 +195,8 @@ private struct ThreadProgressSection: View {
                             .foregroundStyle(JazTheme.ink2)
                             .lineLimit(1)
                         Spacer(minLength: 8)
-                        if showsStepState {
-                            Text("\(completedCount)/\(progress.entries.count)")
+                        if snapshot.tracksStatus {
+                            Text("\(snapshot.completed)/\(snapshot.steps.count)")
                                 .font(JazFont.mono(11, weight: .medium))
                                 .foregroundStyle(JazTheme.ink3)
                                 .monospacedDigit()
@@ -225,12 +214,12 @@ private struct ThreadProgressSection: View {
 
                 if expanded {
                     VStack(alignment: .leading, spacing: 8) {
-                        ForEach(progress.entries.indices, id: \.self) { index in
-                            let entry = progress.entries[index]
+                        ForEach(snapshot.steps.indices, id: \.self) { index in
+                            let step = snapshot.steps[index]
                             ThreadProgressRow(
-                                entry: entry,
-                                state: states[index],
-                                showsState: showsStepState,
+                                entry: step.entry,
+                                state: step.state,
+                                showsState: snapshot.tracksStatus,
                                 strikeCompleted: progress.strikeCompleted,
                                 working: working
                             )

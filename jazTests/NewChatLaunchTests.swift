@@ -270,12 +270,13 @@ final class NewChatLaunchTests: XCTestCase {
         let json = try JSONSerialization.data(withJSONObject: ["id": "p", "name": "Demo", "repos": rows])
         let project = try JSONDecoder().decode(JazProject.self, from: json)
         let configuration = NewChatConfiguration(initialProjectPath: nil, initialSpaceID: "p")
+        let environment = configuration.resolvedEnvironment(in: [], project: project)
         func createChat() async throws -> [String: Any] {
             _ = try await store.prepareSessionCreation(
                 agent: "codex",
                 project: nil,
                 spaceID: project.id,
-                gitRepos: configuration.gitRepoInputs(environments: [], project: project)
+                gitRepos: configuration.gitRepoInputs(for: environment)
             )()
             return try XCTUnwrap(server.creations.last)
         }
@@ -297,7 +298,7 @@ final class NewChatLaunchTests: XCTestCase {
         configuration.applyProjectExecutionDefaults(for: nil, environments: [])
         configuration.selectedSpaceID = project.id
         configuration.applyProjectExecutionDefaults(for: project, environments: [])
-        XCTAssertNil(configuration.gitRepoInputs(environments: [], project: project))
+        XCTAssertNil(configuration.gitRepoInputs(for: environment))
         XCTAssertEqual(configuration.selectedGitRepos.count, 10)
         let encoded = try JSONEncoder().encode(ProjectPatchRequest(repos: project.effectiveRepos))
         let patch = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: [[String: String]]])
