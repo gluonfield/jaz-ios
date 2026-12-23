@@ -77,6 +77,7 @@ private struct AttachmentSourcePresenter: ViewModifier {
     private func attachPhotos(_ items: [PhotosPickerItem]) {
         guard !items.isEmpty else { return }
         selectedPhotos = []
+        importTask?.cancel()
         importingMedia = true
         importTask = Task {
             var firstError: Error?
@@ -92,6 +93,7 @@ private struct AttachmentSourcePresenter: ViewModifier {
                     if firstError == nil { firstError = error }
                 }
             }
+            guard !Task.isCancelled else { return }
             importingMedia = false
             importTask = nil
             if let firstError { failure = firstError.localizedDescription }

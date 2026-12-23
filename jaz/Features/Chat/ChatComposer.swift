@@ -35,7 +35,7 @@ struct ChatComposer: View, Equatable {
     @Environment(BotDictationStore.self) private var botDictation: BotDictationStore?
     @Environment(\.scenePhase) private var scenePhase
     var sessionID: String
-    var fileSource: ComposerFileSource?
+    var fileSource: WorkspaceFileSource?
     /// An empty composer can stop a running turn.
     var running: Bool = false
     var stopping: Bool = false
@@ -55,13 +55,12 @@ struct ChatComposer: View, Equatable {
     /// Stops the running turn.
     var onCancel: () -> Void = {}
 
-    @State private var text = ""
+    @State private var draft = ComposerDraft()
     @State private var planRequested = false
     @State private var attachmentSource: AttachmentSource?
     @State private var dropTargeted = false
     @State private var importError: String?
     @State private var importingMedia = false
-    @State private var mentionTokens: [String: InlineMentionToken] = [:]
     @State private var submissions = 0
     @State private var dictation = ComposerDictation()
     @FocusState private var focused: Bool
@@ -86,7 +85,7 @@ struct ChatComposer: View, Equatable {
 
     var body: some View {
         VStack(spacing: 8) {
-            MentionTokenChips(tokens: visibleMentionTokens, onRemove: removeMention)
+            MentionTokenChips(draft: $draft, focus: $focused)
             composerCard
         }
         .padding(.horizontal, horizontalPadding)
@@ -131,10 +130,10 @@ struct ChatComposer: View, Equatable {
 
     private var composerCard: some View {
         ComposerBar(
-            text: $text, focus: $focused, placeholder: placeholder,
-            attachmentSource: $attachmentSource, importingMedia: importingMedia, mentionTokens: $mentionTokens,
+            draft: $draft, focus: $focused, placeholder: placeholder,
+            attachmentSource: $attachmentSource, importingMedia: importingMedia,
             fileSource: fileSource, bots: messaging?.bots ?? [],
-            optionsAvailable: offersPlan, planRequested: $planRequested,
+            planRequested: $planRequested,
             offersPlan: offersPlan, action: composerAction, recorder: recordingControls,
             micDisabled: listeningElsewhere, submissions: submissions, onRecord: startDictation
         ) {
@@ -164,9 +163,8 @@ struct ChatComposer: View, Equatable {
             }
             DraftAttachmentTiles(attachments: attachments, uploads: uploads, onRemove: removeAttachment)
         }
-        .onChange(of: text) { _, value in
-            pruneMentionTokens(for: value)
-            persistDraft()
+        .onChange(of: draft) { _, value in
+            preferences.setDraft(value, for: effectiveDraftKey)
         }
     }
 }
@@ -221,9 +219,8 @@ extension ChatComposer {
 
     private func startDictation() {
         dictation.startWithDisposition { transcript, disposition in
-            let updated = ComposerDictation.inserting(transcript, into: text)
-            text = updated
-            persistDraft(text: updated)
+            draft.edit(ComposerDictation.inserting(transcript, into: draft.text))
+            preferences.setDraft(draft, for: effectiveDraftKey)
             if disposition == .send { submitComposer() }
         }
     }
@@ -235,7 +232,7 @@ extension ChatComposer {
     }
 
     private var hasContent: Bool {
-        !text.trimmed.isEmpty || !attachments.isEmpty
+        !draft.text.trimmed.isEmpty || !attachments.isEmpty
     }
 
     private var failedUpload: Bool {
@@ -246,25 +243,6 @@ extension ChatComposer {
     /// waits for them. One that failed is retried or removed first.
     private var sendDisabled: Bool {
         !hasContent || failedUpload || importingMedia
-    }
-
-    private func pruneMentionTokens(for value: String) {
-        mentionTokens = mentionTokens.filter { display, _ in
-            value.contains(display)
-        }
-    }
-
-    private var visibleMentionTokens: [InlineMentionToken] {
-        mentionTokens.values.sorted { lhs, rhs in
-            lhs.display.localizedStandardCompare(rhs.display) == .orderedAscending
-        }
-    }
-
-    private func removeMention(_ token: InlineMentionToken) {
-        text = MentionCodec.remove(token, from: text)
-        mentionTokens[token.display] = nil
-        persistDraft()
-        focused = true
     }
 
     private func attach(_ upload: AttachmentUpload) {
@@ -295,8 +273,8 @@ extension ChatComposer {
     private func submit(via send: (String, Bool, [AttachmentUpload], MessageReply?) -> Void) {
         guard !sendDisabled else { return }
         let outgoing = MentionCodec.expandMentions(
-            in: text.trimmed,
-            insertedTokens: mentionTokens,
+            in: draft.text.trimmed,
+            insertedTokens: draft.tokens,
             fileIndex: fileSource.flatMap { workspaceFiles.indexes[$0] },
             skills: skillCatalog.skills
         )
@@ -307,22 +285,12 @@ extension ChatComposer {
         withAnimation(MessageMotion.replyBar) { replies?.draft = nil }
         // Sending hands the screen back to the transcript.
         focused = false
-        text = ""
-        mentionTokens = [:]
+        draft = ComposerDraft()
         planRequested = false
-        preferences.setDraft(ComposerDraft(text: "", tokens: [:]), for: effectiveDraftKey)
+        preferences.setDraft(draft, for: effectiveDraftKey)
     }
 
     private func restoreDraft() {
-        let draft = preferences.composerDraft(for: effectiveDraftKey)
-        mentionTokens = draft.tokens
-        text = draft.text
-    }
-
-    private func persistDraft(text value: String? = nil) {
-        preferences.setDraft(
-            ComposerDraft(text: value ?? text, tokens: mentionTokens),
-            for: effectiveDraftKey
-        )
+        draft = preferences.composerDraft(for: effectiveDraftKey)
     }
 }

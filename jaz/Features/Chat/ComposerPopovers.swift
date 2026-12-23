@@ -1,17 +1,17 @@
 import SwiftUI
 
+enum ComposerPopoverContent {
+    case sources((ComposerSourceMenu.Entry) -> Void)
+    case mentions(ComposerMentionPanel)
+}
+
 private struct ComposerPopoverAnchor {
     var bounds: Anchor<CGRect>
-    var kind: ComposerPopover.Kind
+    var kind: ComposerPopoverContent
     var dismiss: () -> Void
 }
 
 private struct ComposerPopover: PreferenceKey {
-    enum Kind {
-        case sources((ComposerSourceMenu.Entry) -> Void)
-        case mentions(ComposerMentionPanel)
-    }
-
     static var defaultValue: ComposerPopoverAnchor? { nil }
 
     static func reduce(value: inout ComposerPopoverAnchor?, nextValue: () -> ComposerPopoverAnchor?) {
@@ -30,15 +30,9 @@ extension View {
         }
     }
 
-    func composerPopover(
-        sources: ((ComposerSourceMenu.Entry) -> Void)?,
-        mentions: ComposerMentionPanel?,
-        dismiss: @escaping () -> Void
-    ) -> some View {
+    func composerPopover(_ content: ComposerPopoverContent?, dismiss: @escaping () -> Void) -> some View {
         anchorPreference(key: ComposerPopover.self, value: .bounds) { anchor in
-            let kind: ComposerPopover.Kind? = sources.map(ComposerPopover.Kind.sources)
-                ?? mentions.map(ComposerPopover.Kind.mentions)
-            return kind.map { ComposerPopoverAnchor(bounds: anchor, kind: $0, dismiss: dismiss) }
+            content.map { ComposerPopoverAnchor(bounds: anchor, kind: $0, dismiss: dismiss) }
         }
     }
 }

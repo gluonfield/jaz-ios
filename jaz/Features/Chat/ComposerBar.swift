@@ -9,18 +9,16 @@ enum ComposerAction {
 
 struct ComposerBar<Options: View, Accessories: View>: View {
     @Environment(\.verticalSizeClass) private var verticalSizeClass
-    @Environment(PluginStore.self) private var plugins: PluginStore?
     @Environment(SkillCatalogStore.self) private var skills
     @Environment(WorkspaceFileStore.self) private var files
-    @Binding var text: String
+    @Binding var draft: ComposerDraft
     var focus: FocusState<Bool>.Binding
     var placeholder: String
     @Binding var attachmentSource: AttachmentSource?
     var importingMedia: Bool
-    @Binding var mentionTokens: [String: InlineMentionToken]
-    var fileSource: ComposerFileSource?
+    var fileSource: WorkspaceFileSource?
     var bots: [Bot] = []
-    var optionsAvailable: Bool
+    var showsExtraOptions = false
     @Binding var planRequested: Bool
     var offersPlan: Bool
     var action: ComposerAction
@@ -55,11 +53,10 @@ struct ComposerBar<Options: View, Accessories: View>: View {
             if let recorder { recorder } else { inputRow }
         }
         .jazInputSurface(compact: true)
-        .composerPopover(
-            sources: sourcesOpen && recorder == nil ? chooseSource : nil,
-            mentions: sourcesOpen ? nil : mentionPanel,
-            dismiss: dismissPopover
-        )
+        .composerPopover(popover, dismiss: dismissPopover)
+        .onChange(of: recorder != nil) { _, recording in
+            if recording { sourcesOpen = false }
+        }
         .onChange(of: trigger?.startOffset) { _, offset in
             if offset != dismissedMention { dismissedMention = nil }
         }
@@ -71,16 +68,8 @@ struct ComposerBar<Options: View, Accessories: View>: View {
                 await files.load(fileSource)
             }
         }
-        .task(id: fileSourceWithOpenPicker) {
-            if let source = fileSourceWithOpenPicker {
-                await files.load(source, force: true)
-            }
-        }
-        .task(id: openTrigger?.sigil) {
-            let at = openTrigger?.sigil == "@"
-            async let catalog: Void = skills.load(force: openTrigger != nil)
-            if at { await plugins?.refresh() }
-            await catalog
+        .task {
+            await skills.load()
         }
     }
 
@@ -96,7 +85,7 @@ struct ComposerBar<Options: View, Accessories: View>: View {
             .accessibilityLabel("Attach")
             .accessibilityIdentifier("composer-attach")
 
-            TextField(placeholder, text: $text, selection: $selection, axis: .vertical)
+            TextField(placeholder, text: Binding(get: { draft.text }, set: { draft.edit($0) }), selection: $selection, axis: .vertical)
                 .font(.jazSystem(16))
                 .foregroundStyle(JazTheme.ink)
                 .accessibilityLabel(placeholder)
@@ -108,7 +97,7 @@ struct ComposerBar<Options: View, Accessories: View>: View {
                 .padding(.vertical, 9)
                 .frame(minHeight: InputSurface.compactRowHeight)
 
-            if optionsAvailable {
+            if offersPlan || showsExtraOptions {
                 Menu {
                     if offersPlan {
                         Toggle(isOn: $planRequested) {
@@ -140,16 +129,23 @@ struct ComposerBar<Options: View, Accessories: View>: View {
     }
 
     private var selectedRange: Range<String.Index> {
+        let text = draft.text
+        // SwiftUI can deliver a selection from the previous text value during an edit.
+        func currentIndex(_ index: String.Index) -> String.Index? {
+            if index == text.endIndex { return text.endIndex }
+            return text.indices.first { $0 == index }
+        }
         if let selection, case .selection(let range) = selection.indices,
-           text.startIndex <= range.lowerBound, range.upperBound <= text.endIndex {
-            return range
+           let start = currentIndex(range.lowerBound),
+           let end = currentIndex(range.upperBound) {
+            return start..<end
         }
         return text.endIndex..<text.endIndex
     }
 
     private var trigger: ActiveMentionTrigger? {
         guard focus.wrappedValue, !fieldDisabled, recorder == nil, selectedRange.isEmpty else { return nil }
-        return MentionCodec.activeTrigger(in: text, at: selectedRange.lowerBound)
+        return MentionCodec.activeTrigger(in: draft.text, at: selectedRange.lowerBound)
     }
 
     private var openTrigger: ActiveMentionTrigger? {
@@ -157,34 +153,10 @@ struct ComposerBar<Options: View, Accessories: View>: View {
         return trigger
     }
 
-    private var fileSourceWithOpenPicker: ComposerFileSource? {
-        guard openTrigger?.sigil == "@", let fileSource, case .project = fileSource else { return nil }
-        return fileSource
-    }
-
-    private var mentionPanel: ComposerMentionPanel? {
+    private var popover: ComposerPopoverContent? {
+        if sourcesOpen { return .sources(chooseSource) }
         guard let trigger = openTrigger else { return nil }
-        var suggestions = ComposerMentionSuggester.skillSuggestions(skills: skills.skills, trigger: trigger)
-        var loading = skills.isLoading
-        var error = skills.error
-        var truncated = false
-        if trigger.sigil == "@" {
-            let index = fileSource.flatMap { files.indexes[$0] }
-            suggestions = ComposerMentionSuggester.botSuggestions(bots: bots, trigger: trigger)
-                + ComposerMentionSuggester.pluginSuggestions(plugins: plugins?.catalog ?? [], trigger: trigger)
-                + suggestions
-                + ComposerMentionSuggester.fileSuggestions(index: index, trigger: trigger)
-            if !trigger.query.isEmpty {
-                suggestions.sort(by: ComposerMentionSuggester.orderedBefore)
-            }
-            loading = loading || plugins?.loading == true || fileSource.map(files.loading.contains) == true
-            error = error ?? plugins?.loadError ?? fileSource.flatMap { files.errors[$0] }
-            truncated = index?.truncated == true
-        }
-        return ComposerMentionPanel(
-            sigil: trigger.sigil, loading: loading, error: error, truncated: truncated,
-            suggestions: suggestions, onSelect: insert
-        )
+        return .mentions(ComposerMentionPanel(trigger: trigger, fileSource: fileSource, bots: bots, onSelect: insert))
     }
 
     private func chooseSource(_ entry: ComposerSourceMenu.Entry) {
@@ -203,12 +175,13 @@ struct ComposerBar<Options: View, Accessories: View>: View {
         dismissedMention = nil
         if trigger?.sigil != "@" {
             let range = selectedRange
-            let prefix = text[..<range.lowerBound]
-            let suffix = text[range.upperBound...]
+            let prefix = draft.text[..<range.lowerBound]
+            let suffix = draft.text[range.upperBound...]
             let leading = prefix.last?.isWhitespace == false ? " " : ""
             let trailing = suffix.first?.isWhitespace == false ? " " : ""
             let marker = String(prefix) + leading + "@"
-            setText(marker + trailing + suffix, caret: marker.count)
+            draft.edit(marker + trailing + suffix)
+            placeCaret(at: marker.count)
         }
         focus.wrappedValue = true
     }
@@ -223,15 +196,13 @@ struct ComposerBar<Options: View, Accessories: View>: View {
 
     private func insert(_ suggestion: ComposerMentionSuggestion) {
         guard let trigger = openTrigger else { return }
-        let token = MentionCodec.distinctDisplay(for: suggestion.token, among: mentionTokens)
-        let result = MentionCodec.replacingQuery(in: text, trigger: trigger, with: token.display)
-        mentionTokens[token.display] = token
-        setText(result.text, caret: result.caret)
+        let caret = draft.insert(suggestion.token, replacing: trigger)
+        placeCaret(at: caret)
     }
 
-    private func setText(_ value: String, caret: Int) {
-        text = value
-        selection = TextSelection(insertionPoint: value.index(value.startIndex, offsetBy: caret))
+    private func placeCaret(at offset: Int) {
+        let text = draft.text
+        selection = TextSelection(insertionPoint: text.index(text.startIndex, offsetBy: offset))
     }
 
     @ViewBuilder private var primaryButton: some View {

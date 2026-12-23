@@ -1,6 +1,5 @@
 import CoreTransferable
 import Foundation
-import ImageIO
 import UniformTypeIdentifiers
 
 /// The picker hands out its file only for the duration of the import closure.
@@ -22,11 +21,7 @@ nonisolated struct PhotoLibraryUpload: Transferable {
         let attributes = try url.resourceValues(forKeys: [.fileSizeKey, .contentTypeKey])
         guard let size = attributes.fileSize, size > 0 else { throw Failure.unreadable }
         guard size <= CloudRunFilePath.maxUploadSizeBytes else { throw Failure.tooLarge }
-        let file = try FileHandle(forReadingFrom: url)
-        defer { try? file.close() }
-        let data = try file.read(upToCount: size + 1) ?? Data()
-        guard data.count <= CloudRunFilePath.maxUploadSizeBytes else { throw Failure.tooLarge }
-        guard data.count == size else { throw Failure.unreadable }
+        let data = try isVideo ? Self.stagedMovie(at: url, expectedSize: size) : Self.readPhoto(at: url, expectedSize: size)
 
         let output: Data
         let type: UTType
@@ -37,14 +32,8 @@ nonisolated struct PhotoLibraryUpload: Transferable {
             type = movieType
             output = data
         } else {
-            guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-                  CGImageSourceGetCount(source) > 0,
-                  let sourceType = CGImageSourceGetType(source),
-                  let actualType = UTType(sourceType as String) else { throw Failure.unreadable }
-            let isInline = actualType.preferredMIMEType.map(UploadPicture.inlineMIMETypes.contains) == true
-            let compact = UploadPicture.compact(data, onlyIfSmaller: isInline)
-            type = compact?.type ?? actualType
-            output = compact?.data ?? data
+            guard let image = UploadPicture.prepareImportedImage(data) else { throw Failure.unreadable }
+            (output, type) = image
         }
         guard output.count <= CloudRunFilePath.maxUploadSizeBytes else { throw Failure.tooLarge }
         guard let ext = type.preferredFilenameExtension, let mimeType = type.preferredMIMEType else {
@@ -55,6 +44,29 @@ nonisolated struct PhotoLibraryUpload: Transferable {
             name: "\(stem)-\(UUID().uuidString.prefix(8)).\(ext)", mimeType: mimeType,
             size: output.count, data: output
         )
+    }
+
+    private static func readPhoto(at url: URL, expectedSize: Int) throws -> Data {
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        let data = try file.read(upToCount: expectedSize + 1) ?? Data()
+        guard data.count <= CloudRunFilePath.maxUploadSizeBytes else { throw Failure.tooLarge }
+        guard data.count == expectedSize else { throw Failure.unreadable }
+        return data
+    }
+
+    private static func stagedMovie(at url: URL, expectedSize: Int) throws -> Data {
+        let manager = FileManager.default
+        let staged = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? manager.removeItem(at: staged) }
+        try manager.copyItem(at: url, to: staged)
+        let size = try staged.resourceValues(forKeys: [.fileSizeKey]).fileSize
+        guard let size else { throw Failure.unreadable }
+        guard size <= CloudRunFilePath.maxUploadSizeBytes else { throw Failure.tooLarge }
+        guard size == expectedSize else { throw Failure.unreadable }
+        // Data retains the mapping after unlinking our copy. The picker can
+        // release its original file without invalidating the draft's bytes.
+        return try Data(contentsOf: staged, options: .alwaysMapped)
     }
 
     enum Failure: LocalizedError {

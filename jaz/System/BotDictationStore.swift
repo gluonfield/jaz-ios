@@ -251,7 +251,7 @@ final class BotDictationStore {
 
     private func keep(_ transcript: String, for destination: ShortcutBotDestination) {
         var draft = preferences.composerDraft(for: destination.botID)
-        draft.text = ComposerDictation.inserting(transcript, into: draft.text)
+        draft.edit(ComposerDictation.inserting(transcript, into: draft.text))
         preferences.setDraft(draft, for: destination.botID)
     }
 

@@ -98,14 +98,33 @@ struct ProjectsAPI {
     /// Cloud mounts project files at /project, separately from the run's /workspace.
     func fileMentionIndex(projectID: String) async throws -> WorkspaceFileIndex {
         let limit = 5_000
+        let batchSize = 8
         var directories = [""]
         var cursor = 0
         var entries: [WorkspaceFileEntry] = []
-        while cursor < directories.count {
+        while cursor < directories.count, entries.count < limit {
             try Task.checkCancellation()
-            let children = try await listFiles(projectID: projectID, path: directories[cursor])
-            cursor += 1
-            for child in children {
+            let end = min(directories.count, cursor + batchSize)
+            let batch = Array(directories[cursor..<end])
+            cursor = end
+            let pages = try await withThrowingTaskGroup(of: (Int, [ProjectFileEntry]).self) { group in
+                for (position, path) in batch.enumerated() {
+                    group.addTask {
+                        do {
+                            return (position, try await listFiles(projectID: projectID, path: path))
+                        } catch APIError.http(404, _) where !path.isEmpty {
+                            // A directory can be removed while its parent is being indexed.
+                            return (position, [])
+                        }
+                    }
+                }
+                var pages = Array(repeating: [ProjectFileEntry](), count: batch.count)
+                for try await (position, children) in group {
+                    pages[position] = children
+                }
+                return pages
+            }
+            for child in pages.joined() {
                 if entries.count == limit {
                     return WorkspaceFileIndex(root: "/project", entries: entries, truncated: true)
                 }
@@ -113,7 +132,7 @@ struct ProjectsAPI {
                 if child.isDirectory { directories.append(child.path) }
             }
         }
-        return WorkspaceFileIndex(root: "/project", entries: entries, truncated: false)
+        return WorkspaceFileIndex(root: "/project", entries: entries, truncated: cursor < directories.count)
     }
 
     func downloadFile(projectID: String, path: String) async throws -> Data {

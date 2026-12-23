@@ -1,22 +1,35 @@
 import SwiftUI
 
 struct ComposerMentionPanel: View {
-    var sigil: Character
-    var loading: Bool
-    var error: String?
-    var truncated: Bool
-    var suggestions: [ComposerMentionSuggestion]
+    @Environment(PluginStore.self) private var plugins: PluginStore?
+    @Environment(SkillCatalogStore.self) private var skills
+    @Environment(WorkspaceFileStore.self) private var files
+
+    var trigger: ActiveMentionTrigger
+    var fileSource: WorkspaceFileSource?
+    var bots: [Bot]
     var onSelect: (ComposerMentionSuggestion) -> Void
 
+    private var searchesResources: Bool { trigger.sigil == "@" }
+
+    private var searchedFiles: WorkspaceFileSource? { searchesResources ? fileSource : nil }
+
     var body: some View {
+        let index = searchedFiles.flatMap { files.indexes[$0] }
+        let suggestions = matches(index: index)
+        let loading = skills.isLoading || (searchesResources && plugins?.loading == true)
+            || searchedFiles.map(files.isLoading) == true
+        let error = skills.error ?? (searchesResources ? plugins?.loadError : nil)
+            ?? searchedFiles.flatMap { files.errors[$0] }
+
         VStack(alignment: .leading, spacing: 0) {
-            Text(sigil == "$" ? "Type to search skills" : "Type to search plugins and files")
+            Text(searchesResources ? "Type to search plugins and files" : "Type to search skills")
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 20)
                 .padding(.vertical, 12)
                 .accessibilityAddTraits(.isHeader)
-                .accessibilityLabel(sigil == "$" ? "Search skills" : "Plugins & Files. Type to search.")
+                .accessibilityLabel(searchesResources ? "Plugins & Files. Type to search." : "Search skills")
             if suggestions.isEmpty {
                 if loading {
                     ProgressView()
@@ -46,7 +59,7 @@ struct ComposerMentionPanel: View {
                             .buttonStyle(PressableButtonStyle())
                             .accessibilityLabel("\(suggestion.label), \(suggestion.kind.title)")
                         }
-                        if truncated {
+                        if index?.truncated == true {
                             Text("File index is limited")
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
@@ -63,6 +76,25 @@ struct ComposerMentionPanel: View {
         }
         .foregroundStyle(JazTheme.ink)
         .accessibilityElement(children: .contain)
+        .task(id: trigger.sigil) {
+            async let catalog: Void = skills.load(force: true)
+            if searchesResources { await plugins?.refresh() }
+            await catalog
+        }
+        .task(id: searchedFiles) {
+            guard let searchedFiles, case .project = searchedFiles else { return }
+            await files.load(searchedFiles, force: true)
+        }
+    }
+
+    private func matches(index: WorkspaceFileIndex?) -> [ComposerMentionSuggestion] {
+        let skillMatches = ComposerMentionSuggester.skillSuggestions(skills: skills.skills, trigger: trigger)
+        guard searchesResources else { return skillMatches }
+        let suggestions = ComposerMentionSuggester.botSuggestions(bots: bots, trigger: trigger)
+            + ComposerMentionSuggester.pluginSuggestions(plugins: plugins?.catalog ?? [], trigger: trigger)
+            + skillMatches
+            + ComposerMentionSuggester.fileSuggestions(index: index, trigger: trigger)
+        return trigger.query.isEmpty ? suggestions : suggestions.sorted(by: ComposerMentionSuggester.orderedBefore)
     }
 
     private func row(_ suggestion: ComposerMentionSuggestion) -> some View {

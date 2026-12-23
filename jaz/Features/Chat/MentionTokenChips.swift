@@ -1,13 +1,13 @@
 import SwiftUI
 
 struct MentionTokenChips: View {
-    var tokens: [InlineMentionToken]
-    var onRemove: (InlineMentionToken) -> Void
+    @Binding var draft: ComposerDraft
+    var focus: FocusState<Bool>.Binding
 
     var body: some View {
-        if !tokens.isEmpty {
+        if !draft.tokens.isEmpty {
             FlowLayout(spacing: 6) {
-                ForEach(tokens, id: \.display) { token in
+                ForEach(draft.visibleTokens, id: \.display) { token in
                     HStack(spacing: 6) {
                         Image(systemName: systemImage(for: token))
                             .font(.jazSystem(11, weight: .semibold))
@@ -19,7 +19,8 @@ struct MentionTokenChips: View {
                             .lineLimit(1)
                             .truncationMode(.middle)
                         Button {
-                            onRemove(token)
+                            draft.remove(token)
+                            focus.wrappedValue = true
                         } label: {
                             Image(systemName: "xmark")
                                 .font(.jazSystem(9, weight: .bold))

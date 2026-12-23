@@ -483,8 +483,8 @@ struct ChatView: View {
         sendComposerMessage("Continue", false, [])
     }
 
-    private var fileMentionSource: ComposerFileSource? {
-        if connection.isCloud { return session?.spaceID.map(ComposerFileSource.project) }
+    private var fileMentionSource: WorkspaceFileSource? {
+        if connection.isCloud { return session?.spaceID.map(WorkspaceFileSource.project) }
         if let cwd = session?.runtimeRef?.cwd?.trimmed, !cwd.isEmpty {
             return .workspace(cwd)
         }

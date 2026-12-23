@@ -27,25 +27,14 @@ enum AttachmentUploadLoader {
             guard bytes <= remainingBytes else { continue }
             remainingBytes -= bytes
             let data = try Data(contentsOf: url)
-            guard data.count == bytes,
-                  let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
-                  CGImageSourceGetCount(source) > 0,
-                  let sourceType = CGImageSourceGetType(source),
-                  let type = UTType(sourceType as String), type.conforms(to: .image)
+            guard data.count == bytes, let image = UploadPicture.prepareImportedImage(data),
+                  image.type.preferredMIMEType.map(UploadPicture.inlineMIMETypes.contains) == true
             else { continue }
-            // HEIC from Photos is often already smaller than JPEG, but isn't
-            // an inline turn image. Convert it (and other still image formats)
-            // even when the result is larger than the original.
-            let isInlineImage = type.preferredMIMEType.map(UploadPicture.inlineMIMETypes.contains) ?? false
-            let compact = UploadPicture.compact(data, onlyIfSmaller: isInlineImage)
-            guard compact != nil || isInlineImage else { continue }
-            let output = compact?.data ?? data
-            let outputType = compact?.type ?? type
             photos.append(SharedPhotoUpload(source: url, upload: AttachmentUpload(
-                name: "shared-photo-\(UUID().uuidString.prefix(8)).\(outputType.preferredFilenameExtension ?? "image")",
-                mimeType: outputType.preferredMIMEType,
-                size: output.count,
-                data: output
+                name: "shared-photo-\(UUID().uuidString.prefix(8)).\(image.type.preferredFilenameExtension ?? "image")",
+                mimeType: image.type.preferredMIMEType,
+                size: image.data.count,
+                data: image.data
             )))
         }
         return (photos, photos.isEmpty || photos.count != files.count)
@@ -156,15 +145,36 @@ nonisolated enum UploadPicture {
     static let quality = 0.8
     static let inlineMIMETypes: Set<String> = ["image/png", "image/jpeg", "image/gif", "image/webp"]
 
-    /// The picture scaled to fit `maxPixelSize` and encoded again: JPEG, or
-    /// PNG when it has transparency. Keep existing supported animations and
-    /// smaller files unless the caller needs the input converted.
-    static func compact(_ data: Data, onlyIfSmaller: Bool = true) -> (data: Data, type: UTType)? {
-        let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
-        guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions),
-              CGImageSourceGetCount(source) > 0,
-              !onlyIfSmaller || CGImageSourceGetCount(source) == 1
+    /// Detect the encoded image type. Convert formats such as HEIC to inline
+    /// images even when the result is larger than the original.
+    static func prepareImportedImage(_ data: Data) -> (data: Data, type: UTType)? {
+        guard let source = imageSource(data),
+              let sourceType = CGImageSourceGetType(source),
+              let type = UTType(sourceType as String), type.conforms(to: .image)
         else { return nil }
+        let inline = type.preferredMIMEType.map(inlineMIMETypes.contains) == true
+        return compact(source, originalSize: data.count, onlyIfSmaller: inline) ?? (data, type)
+    }
+
+    /// Downscale and encode a JPEG or PNG, preserving supported animations and
+    /// files that are already smaller unless the caller requests conversion.
+    static func compact(_ data: Data, onlyIfSmaller: Bool = true) -> (data: Data, type: UTType)? {
+        guard let source = imageSource(data) else { return nil }
+        return compact(source, originalSize: data.count, onlyIfSmaller: onlyIfSmaller)
+    }
+
+    private static func imageSource(_ data: Data) -> CGImageSource? {
+        let options = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let source = CGImageSourceCreateWithData(data as CFData, options),
+              CGImageSourceGetCount(source) > 0
+        else { return nil }
+        return source
+    }
+
+    private static func compact(
+        _ source: CGImageSource, originalSize: Int, onlyIfSmaller: Bool
+    ) -> (data: Data, type: UTType)? {
+        guard !onlyIfSmaller || CGImageSourceGetCount(source) == 1 else { return nil }
         let index = CGImageSourceGetPrimaryImageIndex(source)
         let options = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -183,7 +193,7 @@ nonisolated enum UploadPicture {
         CGImageDestinationAddImage(
             destination, image, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary
         )
-        guard CGImageDestinationFinalize(destination), !onlyIfSmaller || encoded.length < data.count else { return nil }
+        guard CGImageDestinationFinalize(destination), !onlyIfSmaller || encoded.length < originalSize else { return nil }
         return (encoded as Data, type)
     }
 }

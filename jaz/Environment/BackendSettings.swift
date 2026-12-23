@@ -491,12 +491,7 @@ final class AppPreferences {
         guard !text.trimmed.isEmpty else {
             return ComposerDraft(text: "", tokens: [:])
         }
-        return ComposerDraft(
-            text: text,
-            tokens: draftTokens(for: key).filter { display, _ in
-                text.contains(display)
-            }
-        )
+        return ComposerDraft(text: text, tokens: draftTokens(for: key))
     }
 
     func setDraft(_ value: String, for key: String) {
@@ -517,11 +512,8 @@ final class AppPreferences {
         }
 
         defaults.set(draft.text, forKey: draftPrefix + key)
-        let tokens = draft.tokens.filter { display, _ in
-            draft.text.contains(display)
-        }
-        guard !tokens.isEmpty,
-              let data = try? JSONEncoder().encode(tokens)
+        guard !draft.tokens.isEmpty,
+              let data = try? JSONEncoder().encode(draft.tokens)
         else {
             defaults.removeObject(forKey: draftTokenPrefix + key)
             return
@@ -535,9 +527,4 @@ final class AppPreferences {
         else { return [:] }
         return tokens
     }
-}
-
-struct ComposerDraft: Hashable, Sendable {
-    var text: String
-    var tokens: [String: InlineMentionToken]
 }

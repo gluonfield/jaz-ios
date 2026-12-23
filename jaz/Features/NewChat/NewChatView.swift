@@ -24,7 +24,7 @@ struct NewChatView: View {
     @State private var configuration: NewChatConfiguration
     @State private var worktree = NewChatWorktree()
     @State private var dictation = ComposerDictation()
-    @State private var prompt = ""
+    @State private var draft = ComposerDraft()
     @State private var planRequested = false
     @State private var sending = false
     @State private var pendingLaunch: NewChatLaunch?
@@ -39,7 +39,6 @@ struct NewChatView: View {
     @State private var modelPickerPresented = false
     @State private var importError: String?
     @State private var importingMedia = false
-    @State private var mentionTokens: [String: InlineMentionToken] = [:]
     @State private var error: String?
     @State private var draftRestored = false
     @FocusState private var promptFocused: Bool
@@ -175,9 +174,8 @@ struct NewChatView: View {
         .onChange(of: projectStore.isLegacyFallback) { _, _ in reconcileConfiguration() }
         .onChange(of: configuration.selectedModel) { _, _ in configuration.normalizeReasoningEffort() }
         .onChange(of: configuration.reasoningEffortOptions) { _, _ in configuration.normalizeReasoningEffort() }
-        .onChange(of: prompt) { _, value in
-            pruneMentionTokens(for: value)
-            persistPromptDraft()
+        .onChange(of: draft) { _, value in
+            preferences.setDraft(value, for: AppPreferences.newSessionDraftKey)
         }
         .onChange(of: initialProjectPath) { _, path in
             configuration.updateInitialProjectPath(
@@ -409,7 +407,7 @@ struct NewChatView: View {
                         : "View-only access — viewers cannot start new chats in this project."
                 )
             }
-            MentionTokenChips(tokens: visibleMentionTokens, onRemove: removeMention)
+            MentionTokenChips(draft: $draft, focus: $promptFocused)
 
             if sharedPhotoBatchToImport != nil {
                 ProgressView("Adding shared photos…")
@@ -461,10 +459,10 @@ struct NewChatView: View {
 
     private var composerCard: some View {
         ComposerBar(
-            text: $prompt, focus: $promptFocused,
+            draft: $draft, focus: $promptFocused,
             placeholder: configuration.hasAgent ? "Message your assistant…" : "Pick an agent to begin",
-            attachmentSource: $attachmentSource, importingMedia: importingMedia, mentionTokens: $mentionTokens,
-            fileSource: fileSource, optionsAvailable: !connection.isCloud, planRequested: $planRequested,
+            attachmentSource: $attachmentSource, importingMedia: importingMedia,
+            fileSource: fileSource, showsExtraOptions: worktreeBinding != nil, planRequested: $planRequested,
             offersPlan: !connection.isCloud,
             action: composerAction,
             recorder: dictation.phase == nil ? nil : ComposerDictationControls(dictation: dictation),
@@ -472,7 +470,7 @@ struct NewChatView: View {
             fieldDisabled: !configuration.hasAgent,
             onRecord: {
                 dictation.startWithDisposition { transcript, disposition in
-                    prompt = ComposerDictation.inserting(transcript, into: prompt)
+                    draft.edit(ComposerDictation.inserting(transcript, into: draft.text))
                     if disposition == .send { Task { await send() } }
                 }
             }
@@ -495,7 +493,7 @@ struct NewChatView: View {
 
     private var draftAttachments: [AttachmentUpload] { sharedPhotos.uploads + attachments }
 
-    private var hasContent: Bool { !prompt.trimmed.isEmpty || !draftAttachments.isEmpty }
+    private var hasContent: Bool { !draft.text.trimmed.isEmpty || !draftAttachments.isEmpty }
 
     private var sharedPhotoBatchToImport: URL? {
         guard scenePhase == .active, connection.canWriteWorkspace, !sending,
@@ -530,9 +528,9 @@ struct NewChatView: View {
             && !configuration.reasoningLaunchBlocked
     }
 
-    private var fileSource: ComposerFileSource? {
-        if connection.isCloud { return configuration.selectedSpaceID.map(ComposerFileSource.project) }
-        return configuration.selectedProjectPath.trimmed.nilIfEmpty.map(ComposerFileSource.workspace)
+    private var fileSource: WorkspaceFileSource? {
+        if connection.isCloud { return configuration.selectedSpaceID.map(WorkspaceFileSource.project) }
+        return configuration.selectedProjectPath.trimmed.nilIfEmpty.map(WorkspaceFileSource.workspace)
     }
 
     private var selectedAgentBinding: Binding<String> {
@@ -602,13 +600,13 @@ struct NewChatView: View {
             worktree: worktree.choice(for: worktreeTarget)?.override,
             model: configuration.selectedModel,
             reasoningEffort: configuration.reasoningEffortToSend,
-            prompt: prompt,
-            mentionTokens: mentionTokens,
+            prompt: draft.text,
+            mentionTokens: draft.tokens,
             attachments: draftAttachments,
             planRequested: !connection.isCloud && planRequested,
             intent: voice ? .voice : .message(MentionCodec.expandMentions(
-                in: prompt.trimmed,
-                insertedTokens: mentionTokens,
+                in: draft.text.trimmed,
+                insertedTokens: draft.tokens,
                 fileIndex: fileSource.flatMap { workspaceFiles.indexes[$0] },
                 skills: skillCatalog.skills
             ))
@@ -667,9 +665,8 @@ struct NewChatView: View {
         pendingLaunch = nil
         sending = false
         configuration.persistSelection(preferences: preferences)
-        prompt = ""
+        draft = ComposerDraft()
         attachments = []
-        mentionTokens = [:]
         clearPromptDraft()
         planRequested = false
         // Laid out alike, the thread replaces New Chat without the navigation slide.
@@ -708,48 +705,19 @@ struct NewChatView: View {
     private func restorePromptDraft() {
         guard !draftRestored else { return }
         draftRestored = true
-        let draft = preferences.composerDraft(for: AppPreferences.newSessionDraftKey)
-        mentionTokens = draft.tokens
-        prompt = draft.text
+        draft = preferences.composerDraft(for: AppPreferences.newSessionDraftKey)
     }
 
     /// A prompt and files handed over by a plugin's page replace what was
     /// being written; they wait in the composer to be read and sent.
     private func adoptHandedDraft() {
-        guard let draft = navigation.takeNewChatDraft() else { return }
-        mentionTokens = [:]
-        prompt = draft.text
-        attachments = draft.attachments
+        guard let handed = navigation.takeNewChatDraft() else { return }
+        draft = ComposerDraft(text: handed.text)
+        attachments = handed.attachments
     }
 
     private func clearPromptDraft() {
-        preferences.setDraft(ComposerDraft(text: "", tokens: [:]), for: AppPreferences.newSessionDraftKey)
-    }
-
-    private func persistPromptDraft() {
-        preferences.setDraft(
-            ComposerDraft(text: prompt, tokens: mentionTokens),
-            for: AppPreferences.newSessionDraftKey
-        )
-    }
-
-    private func pruneMentionTokens(for value: String) {
-        mentionTokens = mentionTokens.filter { display, _ in
-            value.contains(display)
-        }
-    }
-
-    private var visibleMentionTokens: [InlineMentionToken] {
-        mentionTokens.values.sorted { lhs, rhs in
-            lhs.display.localizedStandardCompare(rhs.display) == .orderedAscending
-        }
-    }
-
-    private func removeMention(_ token: InlineMentionToken) {
-        prompt = MentionCodec.remove(token, from: prompt)
-        mentionTokens[token.display] = nil
-        persistPromptDraft()
-        promptFocused = true
+        preferences.setDraft(ComposerDraft(), for: AppPreferences.newSessionDraftKey)
     }
 
     private func removeAttachment(_ id: AttachmentUpload.ID) {

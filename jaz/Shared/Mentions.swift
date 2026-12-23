@@ -163,28 +163,6 @@ enum MentionCodec {
             .joined()
     }
 
-    static func remove(_ token: InlineMentionToken, from text: String) -> String {
-        let segments = segmentDisplayText(text, tokens: [token])
-        var output = ""
-        var skipLeadingWhitespace = false
-
-        for segment in segments {
-            if segment.token != nil {
-                skipLeadingWhitespace = output.isEmpty || output.last?.isWhitespace == true
-                continue
-            }
-
-            var part = segment.text
-            if skipLeadingWhitespace {
-                part.removeLeadingWhitespace()
-                skipLeadingWhitespace = false
-            }
-            output += part
-        }
-
-        return output
-    }
-
     static func segmentDisplayText(_ text: String, tokens: [InlineMentionToken]) -> [(text: String, token: InlineMentionToken?)] {
         guard !tokens.isEmpty, !text.isEmpty else {
             return text.isEmpty ? [] : [(text, nil)]
@@ -262,16 +240,52 @@ enum MentionCodec {
         return !isPathCharacter(text[afterIndex])
     }
 
-    private static func isPathCharacter(_ character: Character) -> Bool {
+    private nonisolated static func isPathCharacter(_ character: Character) -> Bool {
         character.isLetter || character.isNumber || character == "_" || character == "." || character == "/" || character == "\\" || character == "-"
     }
 }
 
-private extension String {
-    mutating func removeLeadingWhitespace() {
-        while first?.isWhitespace == true {
-            removeFirst()
+struct ComposerDraft: Hashable, Sendable {
+    private(set) var text: String
+    private(set) var tokens: [String: InlineMentionToken]
+
+    init(text: String = "", tokens: [String: InlineMentionToken] = [:]) {
+        self.text = text
+        self.tokens = tokens
+        edit(text)
+    }
+
+    var visibleTokens: [InlineMentionToken] {
+        tokens.values.sorted { $0.display.localizedStandardCompare($1.display) == .orderedAscending }
+    }
+
+    mutating func edit(_ text: String) {
+        self.text = text
+        let used = MentionCodec.segmentDisplayText(text, tokens: Array(tokens.values)).compactMap(\.token)
+        tokens = Dictionary(used.map { ($0.display, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    mutating func insert(_ token: InlineMentionToken, replacing trigger: ActiveMentionTrigger) -> Int {
+        let token = MentionCodec.distinctDisplay(for: token, among: tokens)
+        let result = MentionCodec.replacingQuery(in: text, trigger: trigger, with: token.display)
+        tokens[token.display] = token
+        edit(result.text)
+        return result.caret
+    }
+
+    mutating func remove(_ token: InlineMentionToken) {
+        var output = ""
+        var skipLeadingWhitespace = false
+        // Match the entire draft's tokens so a shorter label cannot consume a longer one.
+        for segment in MentionCodec.segmentDisplayText(text, tokens: Array(tokens.values)) {
+            if segment.token == token {
+                skipLeadingWhitespace = output.isEmpty || output.last?.isWhitespace == true
+            } else {
+                output += skipLeadingWhitespace ? String(segment.text.drop(while: \.isWhitespace)) : segment.text
+                skipLeadingWhitespace = false
+            }
         }
+        edit(output)
     }
 }
 

@@ -14,16 +14,18 @@ final class ComposerPickerTests: XCTestCase {
         XCTAssertNil(MentionCodec.activeTrigger(atEndOf: "you@example.com"))
     }
 
-    func testPluginAndFileWithTheSameNameKeepTheirOwnTargets() {
+    func testPluginAndFileWithTheSameNameKeepTheirOwnTargets() throws {
         let plugin = InlineMentionToken(display: "@Search", expansion: "[@Search](plugin:search)")
         let file = InlineMentionToken(display: "@Search", expansion: "[@Search](/project/Search)")
-        let distinct = MentionCodec.distinctDisplay(for: file, among: [plugin.display: plugin])
-        let expanded = MentionCodec.expandMentions(
-            in: "\(plugin.display) \(distinct.display)",
-            insertedTokens: [plugin.display: plugin, distinct.display: distinct],
-            fileIndex: nil
-        )
+        var draft = ComposerDraft(text: "@Search @sea", tokens: [plugin.display: plugin])
+        let trigger = try XCTUnwrap(MentionCodec.activeTrigger(atEndOf: draft.text))
+        _ = draft.insert(file, replacing: trigger)
+        let expanded = MentionCodec.expandMentions(in: draft.text, insertedTokens: draft.tokens, fileIndex: nil)
         XCTAssertEqual(MentionCodec.decode(expanded).compactMap { $0.mention?.target }, ["plugin:search", "/project/Search"])
+        draft.remove(plugin)
+        XCTAssertEqual(draft.text, "@Search (2) ")
+        let remaining = MentionCodec.expandMentions(in: draft.text, insertedTokens: draft.tokens, fileIndex: nil)
+        XCTAssertEqual(MentionCodec.decode(remaining).compactMap { $0.mention?.target }, ["/project/Search"])
     }
 
     func testProjectIndexReadsCloudDirectoriesUsingTheirFullProjectRelativePath() async throws {
@@ -41,8 +43,9 @@ final class ComposerPickerTests: XCTestCase {
             XCTAssertEqual(url.path, "/v1/spaces/spc_example/files")
             let path = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first?.value ?? ""
             visited.append(path)
+            if path == "Removed" { return (404, Data()) }
             let json = if path.isEmpty {
-                #"{"path":"","entries":[{"path":"Release notes","kind":"dir"}]}"#
+                #"{"path":"","entries":[{"path":"Release notes","kind":"dir"},{"path":"Removed","kind":"dir"}]}"#
             } else {
                 #"{"path":"Release notes","entries":[{"path":"Release notes/Checklist.md","kind":"file","size_bytes":42,"content_type":"text/markdown"}]}"#
             }
@@ -50,10 +53,63 @@ final class ComposerPickerTests: XCTestCase {
         }
         let api = ProjectsAPI(client: APIClient(baseURL: "https://picker-project.invalid", token: "test-token", session: session))
         let index = try await api.fileMentionIndex(projectID: "spc_example")
-        XCTAssertEqual(visited, ["", "Release notes"])
+        XCTAssertEqual(visited.first, "")
+        XCTAssertEqual(Set(visited.dropFirst()), ["Release notes", "Removed"])
         let trigger = try XCTUnwrap(MentionCodec.activeTrigger(atEndOf: "@check"))
         let token = try XCTUnwrap(ComposerMentionSuggester.fileSuggestions(index: index, trigger: trigger).first?.token)
         XCTAssertEqual(token.expansion, "[@Release notes/Checklist.md](</project/Release notes/Checklist.md>)")
+    }
+
+    func testReopeningPickerJoinsTheLookupOwnedByItsWorkspace() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [StubBackendURLProtocol.self]
+        let transport = URLSession(configuration: config)
+        let suite = "PickerFileLookup.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let services = AppServices(defaults: defaults, session: transport)
+        var release: CheckedContinuation<Void, Never>?
+        var requests = 0
+        defer {
+            release?.resume()
+            services.connection.signOut()
+            transport.invalidateAndCancel()
+            StubBackendURLProtocol.handler = nil
+            defaults.removePersistentDomain(forName: suite)
+        }
+        StubBackendURLProtocol.handler = { request in
+            guard request.url?.path == "/v1/workspace/files" else { return (200, Data("{}".utf8)) }
+            requests += 1
+            if requests == 1 {
+                await withCheckedContinuation { release = $0 }
+            }
+            return (200, Data(#"{"root":"/sample","entries":[{"path":"check.md","dir":false}],"truncated":false}"#.utf8))
+        }
+        let error = await services.connection.connect(
+            rawURL: "https://\(UUID().uuidString.lowercased()).picker.invalid/#/connect?key=test-root"
+        )
+        XCTAssertNil(error)
+        let source = WorkspaceFileSource.workspace("/sample")
+        let first = Task { await services.workspaceFiles.load(source) }
+        let requested = await settles { release != nil }
+        XCTAssertTrue(requested)
+        first.cancel()
+
+        var reopened = false
+        var finished = false
+        let second = Task {
+            reopened = true
+            await services.workspaceFiles.load(source)
+            finished = true
+        }
+        let joined = await settles { reopened }
+        XCTAssertTrue(joined)
+        XCTAssertFalse(finished)
+        release?.resume()
+        release = nil
+        await second.value
+        await first.value
+        XCTAssertEqual(requests, 1)
+        XCTAssertEqual(services.workspaceFiles.indexes[source]?.entries.map(\.path), ["check.md"])
     }
 
     func testBothComposersOpenSourcesSearchAndInsertFromTheLiveCatalog() async throws {

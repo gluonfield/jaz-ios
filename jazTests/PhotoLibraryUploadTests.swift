@@ -28,9 +28,11 @@ final class PhotoLibraryUploadTests: XCTestCase {
         input.markAsFinished()
         await writer.finishWriting()
         XCTAssertEqual(writer.status, .completed)
+        let expected = try Data(contentsOf: file)
         let upload = try PhotoLibraryUpload(url: file, isVideo: true).upload
+        try FileManager.default.removeItem(at: file)
         XCTAssertTrue(upload.name.hasSuffix(".mov"))
-        XCTAssertEqual(try Data(contentsOf: file), upload.data)
+        XCTAssertEqual(expected, upload.data)
         XCTAssertEqual(upload.mimeType, "video/quicktime")
         XCTAssertEqual(upload.size, upload.data.count)
         XCTAssertEqual(try CloudRunFilePath.normalizeUploadRelpath(upload.name), upload.name)
