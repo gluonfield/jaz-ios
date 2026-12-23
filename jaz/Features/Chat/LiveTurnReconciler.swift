@@ -65,31 +65,32 @@ enum LiveTurnReconciler {
         guard !sends.isEmpty || !sentIdentities.isEmpty else {
             return LiveTurnTimelineInput(messages: messages)
         }
-        let copies = sends.storedCopies(in: messages, excluding: sentIdentities)
+        let matches = SentMessageMatches(sends, in: messages, excluding: sentIdentities)
         var identities = sentIdentities
-        for (sendID, index) in copies {
-            identities[messages[index].seq] = sendID
+        for (sendID, copy) in matches.copies {
+            identities[copy.seq] = sendID
         }
 
-        var input = LiveTurnTimelineInput(messages: messages)
-        if !identities.isEmpty {
-            for index in messages.indices {
-                guard let sendID = identities[messages[index].seq] else { continue }
-                input.messages[index].displaySendID = sendID
-                input.sentUsers.append(input.messages[index])
+        var input = LiveTurnTimelineInput(messages: [])
+        var nextSequence = (messages.lazy.map(\.seq).max() ?? 0) + 1
+        func appendPending(before sequence: Int?) {
+            for send in matches.pending[sequence] ?? [] {
+                let message = syntheticUserMessage(send, sequence: nextSequence)
+                input.messages.append(message)
+                input.sentUsers.append(message)
+                input.deliveries[send.sendID] = SentMessageDelivery(.device(send.sendID), send.delivery)
+                nextSequence += 1
             }
         }
-
-        // A provisional sequence orders pending rows. Cloud's durable sequence
-        // comes from the event log, so it can jump past this number.
-        var nextSequence = (messages.lazy.map(\.seq).max() ?? 0) + 1
-        for send in sends where send.isShown && copies[send.sendID] == nil {
-            let message = syntheticUserMessage(send, sequence: nextSequence)
+        for var message in messages {
+            appendPending(before: message.seq)
+            if let sendID = identities[message.seq] {
+                message.displaySendID = sendID
+                input.sentUsers.append(message)
+            }
             input.messages.append(message)
-            input.sentUsers.append(message)
-            input.deliveries[send.sendID] = SentMessageDelivery(.device(send.sendID), send.delivery)
-            nextSequence += 1
         }
+        appendPending(before: nil)
         return input
     }
 

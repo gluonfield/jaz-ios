@@ -49,6 +49,7 @@ extension SessionStore {
             receipt = try await repository.submitTurn(sessionID: sessionID, request: request)
         } catch {
             guard error is URLError, queueIsCurrent(generation, repository: repository),
+                  queueSession(sessionID)?.isBotChat != true,
                   let snapshot = try? await repository.loadQueue(id: sessionID),
                   queueIsCurrent(generation, repository: repository),
                   (snapshot.queue + snapshot.pendingSteers).contains(where: {
@@ -59,8 +60,8 @@ extension SessionStore {
             onAccepted()
             return true
         }
-        onAccepted()
         guard queueIsCurrent(generation, repository: repository) else { throw CancellationError() }
+        onAccepted()
         guard receipt.queued else { return false }
         let before = queueSession(sessionID)
         let refreshed = await refreshSession(id: sessionID)

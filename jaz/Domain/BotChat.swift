@@ -258,7 +258,8 @@ enum BotChatBuilder {
             case event(SessionEvent)
             case entry(BotChatEntry)
         }
-        let takenOver = copies(of: sends, pending: pending, messages: messages, sentIdentities: sentIdentities, events: events)
+        let matches = SentMessageMatches(sends, in: messages, excluding: sentIdentities)
+        let takenOver = copies(of: matches, pending: pending, messages: messages, events: events)
         var items: [(date: Date?, item: Item)] = []
         var spokenCalls: Set<String> = []
         for message in messages where message.role == "user" {
@@ -286,8 +287,8 @@ enum BotChatBuilder {
                 items.append((date, .entry(entry)))
             }
         }
-        let sent = sentEntries(sends: sends, pending: pending)
-        let sentByID = Dictionary(uniqueKeysWithValues: sent.map { ($0.id, $0) })
+        let sentByID = Dictionary(uniqueKeysWithValues: sentEntries(sends: sends, pending: pending).map { ($0.id, $0) })
+        let missing = matches.pending.mapValues { rows in rows.compactMap { sentByID[$0.entryID] } }
         // An app whose call the chat still holds shows where it was published;
         // the server's list adds the ones whose calls it no longer does.
         let published = publishedApps(in: events)
@@ -312,6 +313,7 @@ enum BotChatBuilder {
             switch item {
             case let .message(message):
                 turnActivity = nil
+                entries.append(contentsOf: missing[message.seq] ?? [])
                 // A delegated request is visible as a fallback until the call's speech arrives.
                 if message.blocks.contains(where: { $0.type == "voice_context" && $0.id.map(spokenCalls.contains) == true }) {
                     continue
@@ -389,7 +391,10 @@ enum BotChatBuilder {
             }
         }
 
-        entries.append(contentsOf: sent.filter { !takenOver.values.contains($0.id) })
+        entries.append(contentsOf: missing[nil] ?? [])
+        for post in pending where !takenOver.values.contains(post.entryID) {
+            if let entry = sentByID[post.entryID] { entries.append(entry) }
+        }
         var waiting = false
         for (id, index) in questionIndexes {
             guard case let .question(event, _) = entries[index].content else { continue }
@@ -471,15 +476,11 @@ enum BotChatBuilder {
     /// uploaded files, newest post first. A local room records a post as a
     /// room message and Jaz Cloud as a stored one.
     private static func copies(
-        of sends: [LiveTurn], pending: [PendingGroupPost], messages: [ChatMessage],
-        sentIdentities: [Int: UUID], events: [SessionEvent]
+        of matches: SentMessageMatches, pending: [PendingGroupPost], messages: [ChatMessage], events: [SessionEvent]
     ) -> [String: String] {
         var copies: [String: String] = [:]
-        let stored = sends.storedCopies(in: messages, excluding: sentIdentities)
-        for send in sends {
-            if let index = stored[send.sendID] {
-                copies[entryID(messages[index])] = send.entryID
-            }
+        for (id, message) in matches.copies {
+            copies[entryID(message)] = sentEntryID(id)
         }
         for post in pending.reversed() {
             let copy = events.last { event in

@@ -75,6 +75,8 @@ final class QueueMutationStoreTests: XCTestCase {
         XCTAssertTrue(refreshed)
         XCTAssertEqual(ids, ["a", "b", "c"])
         XCTAssertEqual(streams.sends(for: "thread").map(\.sendID), [id])
+        XCTAssertEqual(streams.sends(for: "thread").first?.delivery, .accepted,
+                       "The matching queue entry confirms delivery before the POST returns")
 
         gate.release()
         let error = await send.value
@@ -212,6 +214,14 @@ final class QueueMutationStoreTests: XCTestCase {
         let error = await streams.sendMessage(sessionID: "thread", text: "Next", planRequested: false, route: .queue).value
         XCTAssertNil(error)
         XCTAssertEqual(ids, ["a", "b", "c", "appended"])
+    }
+
+    func testDirectSendRecoveredFromTheQueueKeepsItsTranscriptRow() async {
+        server.losesMutationResponse = true
+        let result = await streams.sendMessage(sessionID: "thread", text: "Next", planRequested: false).value
+        XCTAssertNil(result)
+        XCTAssertEqual(streams.sends(for: "thread").map(\.delivery), [.accepted])
+        XCTAssertEqual(ids, ["a", "b", "c"])
     }
 
     func testAppendSavedBeforeItsResponseWasLostShowsQueuedWithoutError() async {

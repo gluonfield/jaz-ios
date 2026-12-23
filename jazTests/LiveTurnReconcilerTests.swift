@@ -50,7 +50,7 @@ final class LiveTurnReconcilerTests: XCTestCase {
         XCTAssertEqual(rows.map { marks[$0]?.target }, [nil, .outbox(id)])
         var paged = SentMessageOutbox()
         paged.add(send, payload: SendPayload(attachments: [], planRequested: true, route: .steer))
-        XCTAssertTrue(paged.settle("thread", against: [second], rejected: detail.rejections))
+        XCTAssertTrue(paged.settle("thread", against: [second], deliveries: detail.outbox ?? []))
         detail.prependHistory(payload)
         let expanded = entry(messages: detail.messages, detail: detail)
         XCTAssertEqual(expanded.timeline.items.count, 2, "Loading the original replaces the placeholder")
@@ -58,6 +58,23 @@ final class LiveTurnReconcilerTests: XCTestCase {
         payload.outbox = nil
         detail.applyDeltaPayload(payload, requestedAfterSeq: 4)
         XCTAssertNil(detail.outbox)
+    }
+
+    func testInFlightAdmissionNeedsTheRequestIDAndActor() {
+        let turn = LiveTurn(sessionID: "thread", user: "Again", actorUserID: "me")
+        var outbox = SentMessageOutbox()
+        outbox.add(turn, payload: SendPayload(attachments: [], planRequested: false, route: .steer))
+        var message = userMessage(seq: 12, text: turn.user, date: turnDate)
+        let queued = QueuedMessage(id: "turn", text: turn.user, clientRequestID: turn.sendID.uuidString, actorUserID: "other")
+        outbox.settle("thread", against: [message], waiting: [queued])
+        XCTAssertEqual(outbox.turns(in: "thread").first?.delivery, .sending)
+        message.clientMessageID = turn.sendID.uuidString
+        message.actorUserID = "other"
+        outbox.settle("thread", against: [message])
+        XCTAssertEqual(outbox.turns(in: "thread").first?.delivery, .sending)
+        message.actorUserID = "me"
+        outbox.settle("thread", against: [message])
+        XCTAssertEqual(outbox.turns(in: "thread").first?.delivery, .accepted)
     }
 
     func testFailedSendDoesNotMarkAnotherActorsMessageWithTheSameRequestID() {
@@ -190,6 +207,21 @@ final class LiveTurnReconcilerTests: XCTestCase {
         ], "A stored message was delivered whatever its send heard, and one the server took carries no mark")
     }
 
+    @MainActor
+    func testFourthCopyArrivingFirstDoesNotJumpAheadOfEarlierSends() throws {
+        let sends = ["First", "Second", "Third", "Fourth"].map { LiveTurn(sessionID: "thread", user: $0) }
+        let ids = sends.map(\.sendID)
+        var last = userMessage(seq: 1053, text: "Fourth", date: turnDate)
+        last.clientMessageID = ids[3].uuidString
+        let thread = LiveTurnReconciler.reconcile(messages: [last], sends: sends)
+        XCTAssertEqual(thread.messages.compactMap(\.displaySendID), ids)
+        XCTAssertEqual(thread.messages.last?.seq, last.seq)
+        XCTAssertEqual(Set(thread.deliveries.keys), Set(ids.prefix(3)))
+        let bot = BotChatBuilder.build(messages: [last], events: [], sends: sends)
+        XCTAssertEqual(bot.entries.map(\.id), ids.map(BotChatBuilder.sentEntryID))
+        XCTAssertEqual(bot.entries.map(\.delivery?.state), [.sending, .sending, .sending, nil])
+    }
+
     func testSentMessageKeepsOneTimelineIdentityFromTapToPersistence() throws {
         let earlier = userMessage(seq: 4, text: "Release", date: turnDate.addingTimeInterval(-60))
         let live = LiveTurn(
@@ -286,8 +318,8 @@ final class LiveTurnReconcilerTests: XCTestCase {
             sends: outbox.turns(in: first.sessionID),
             sentIdentities: outbox.identities[first.sessionID] ?? [:]
         )
-        XCTAssertEqual(rendered.messages.map(\.displaySendID), [nil, second.sendID, first.sendID])
-        XCTAssertEqual(rendered.messages.map(\.isProvisional), [false, false, true])
+        XCTAssertEqual(rendered.messages.map(\.displaySendID), [nil, first.sendID, second.sendID])
+        XCTAssertEqual(rendered.messages.map(\.isProvisional), [false, true, false])
     }
 
     private func missingTurns(in entry: ChatTimelineEntry, for users: [ChatMessage]) -> [TimelineTurn] {

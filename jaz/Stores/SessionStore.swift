@@ -510,12 +510,11 @@ final class SessionStore {
     }
 
     private func settleSends(in sessionID: String) {
-        guard outbox.hasEndedSends(in: sessionID) else { return }
         let session = queueSession(sessionID)
         outbox.settle(
             sessionID,
             against: details[sessionID]?.messages ?? [],
-            rejected: details[sessionID]?.rejections ?? [:],
+            deliveries: details[sessionID]?.outbox ?? [],
             waiting: (session?.queuedMessages ?? []) + (session?.pendingSteers ?? [])
         )
     }

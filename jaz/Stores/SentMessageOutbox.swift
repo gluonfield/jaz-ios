@@ -18,16 +18,19 @@ struct SentMessageOutbox {
     private struct Entry {
         var turn: LiveTurn
         var payload: SendPayload
+        var acknowledgement: AsyncStream<Void>.Continuation?
+
+        mutating func accept() {
+            turn.accept()
+            acknowledgement?.finish()
+            acknowledgement = nil
+        }
     }
 
     private var entries: [String: [Entry]] = [:]
     /// The send each stored message came from, by thread and message
     /// sequence, so a chat can keep drawing the message as the row it sent.
     private(set) var identities: [String: [Int: UUID]] = [:]
-
-    func hasEndedSends(in sessionID: String) -> Bool {
-        entries[sessionID]?.contains { $0.turn.ended } == true
-    }
 
     func represents(_ sendID: UUID, in sessionID: String) -> Bool {
         entry(sendID, in: sessionID)?.payload.route.isDirect == true ||
@@ -42,12 +45,21 @@ struct SentMessageOutbox {
         entry(sendID, in: sessionID)?.turn
     }
 
-    func payload(_ sendID: UUID, in sessionID: String) -> SendPayload? {
-        entry(sendID, in: sessionID)?.payload
-    }
-
     mutating func add(_ turn: LiveTurn, payload: SendPayload) {
         entries[turn.sessionID, default: []].append(Entry(turn: turn, payload: payload))
+    }
+
+    /// The next POST waits for admission, which can arrive over either channel.
+    mutating func beginAdmission(_ turn: LiveTurn, acknowledgement: AsyncStream<Void>.Continuation) -> SendPayload? {
+        guard let index = index(of: turn.sendID, in: turn.sessionID),
+              entries[turn.sessionID]?[index].turn.delivery == .sending else { return nil }
+        entries[turn.sessionID]?[index].acknowledgement = acknowledgement
+        return entries[turn.sessionID]?[index].payload
+    }
+
+    mutating func accept(_ turn: LiveTurn) {
+        guard let index = index(of: turn.sendID, in: turn.sessionID) else { return }
+        entries[turn.sessionID]?[index].accept()
     }
 
     /// Changes a send that is still here. False for one that has left, which
@@ -73,6 +85,7 @@ struct SentMessageOutbox {
               case .failed = entry.turn.delivery
         else { return nil }
         entry.turn.restart()
+        entry.acknowledgement = nil
         entry.turn.isShown = entry.payload.route.isDirect
         entries[sessionID]?.remove(at: index)
         entries[sessionID]?.append(entry)
@@ -100,27 +113,32 @@ struct SentMessageOutbox {
     mutating func settle(
         _ sessionID: String,
         against messages: [ChatMessage],
-        rejected: [String: String] = [:],
+        deliveries: [OutboxEntry] = [],
         waiting: [QueuedMessage] = []
     ) -> Bool {
         guard let tracked = entries[sessionID] else { return false }
-        let copies = tracked.map(\.turn).storedCopies(in: messages, excluding: identities[sessionID] ?? [:])
+        let matches = SentMessageMatches(tracked.map(\.turn), in: messages, excluding: identities[sessionID] ?? [:])
         var remaining: [Entry] = []
-        for entry in tracked {
+        for var entry in tracked {
             let turn = entry.turn
-            guard turn.ended else {
-                remaining.append(entry)
-                continue
+            let copy = matches.copies[turn.sendID]
+            entry.turn.beforeSequence = matches.before[turn.sendID]
+            let delivery = deliveries.first { UUID(uuidString: $0.clientRequestID) == turn.sendID }
+            let queued = waiting.contains(where: turn.matches)
+            // A text-only match can adopt a finished send, but must never
+            // unblock another POST while this one is still in flight.
+            if copy?.clientMessageID != nil || queued || delivery != nil {
+                entry.accept()
             }
-            if let index = copies[turn.sendID] {
-                identities[sessionID, default: [:]][messages[index].seq] = turn.sendID
-            } else if rejected[turn.sendID.uuidString] != nil {
-                continue
-            } else if entry.payload.route.isDirect || !waiting.contains(where: turn.matches) {
+            if !turn.ended {
+                remaining.append(entry)
+            } else if let copy {
+                identities[sessionID, default: [:]][copy.seq] = turn.sendID
+            } else if delivery?.error == nil && (entry.payload.route.isDirect || !queued) {
                 remaining.append(entry)
             }
         }
-        guard remaining.count != tracked.count else { return false }
+        guard !remaining.elementsEqual(tracked, by: { $0.turn == $1.turn }) else { return false }
         entries[sessionID] = remaining.isEmpty ? nil : remaining
         return true
     }

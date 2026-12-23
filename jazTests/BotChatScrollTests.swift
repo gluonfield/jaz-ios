@@ -203,6 +203,24 @@ final class BotChatScrollTests: XCTestCase {
         try await verifySendEntrance()
     }
 
+    func testBotClockClearsWhenHistoryConfirmsTheStillOpenRequest() async throws {
+        defer { AccessibilityAutomation.restore() }
+        botChatEvents = 2
+        let (window, host) = try await show(NavigationStack { BotChatView(botID: botChatID) })
+        let ready = await layoutSettles(host.view) { self.sessions.details[botChatID] != nil }
+        XCTAssertTrue(ready)
+        let pending = send("Check the schedule")
+        let clock = await window.accessibilityFrame(of: "Sending")
+        XCTAssertNotNil(clock)
+        savedUser = "Check the schedule"
+        await sessions.loadThread(id: botChatID, force: true)
+        let cleared = await settles { !window.containsAccessibilityElement("Sending") }
+        XCTAssertTrue(cleared)
+        XCTAssertTrue(window.showsBotPost("Check the schedule"))
+        try XCTUnwrap(heldSends.popLast()).resume()
+        _ = await pending.value
+    }
+
     /// The chat keeps every message sent. One on its way carries a small
     /// clock; one the server refused says so, with Retry and Delete; and a
     /// read of the chat that holds neither takes neither away.

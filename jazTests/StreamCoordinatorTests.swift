@@ -44,6 +44,8 @@ final class StreamCoordinatorTests: XCTestCase {
     private var acceptedMessages: [String] = []
     private var admissionError: String?
     private var heldReloads: [CheckedContinuation<Void, Never>] = []
+    private var holdSessionList = false
+    private var heldSessionList: CheckedContinuation<Void, Never>?
     private var heldCancels: [CheckedContinuation<Void, Never>] = []
     private var reloads: [String] = []
     /// Each fetch of a thread's own record.
@@ -70,6 +72,8 @@ final class StreamCoordinatorTests: XCTestCase {
     }
 
     override func tearDown() async throws {
+        heldSessionList?.resume()
+        heldSessionList = nil
         for waiting in openStreams + heldReloads + heldCancels + heldEventStreams + heldUploads {
             waiting.resume()
         }
@@ -111,6 +115,24 @@ final class StreamCoordinatorTests: XCTestCase {
         XCTAssertEqual(streams.sends(for: "thread-1").map(\.user), ["And the paint shop"], "The first send's ending leaves the second message in place, and the first shows as stored")
         XCTAssertTrue(streams.isStreaming(sessionID: "thread-1"), "The second send is still under way")
         XCTAssertEqual(reloads, ["thread-1"], "The thread reloads, so the first message shows as stored")
+    }
+
+    func testSendDuringListRefreshGetsItsOwnTranscriptRead() async throws {
+        holdSessionList = true
+        let first = streams.sendMessage(sessionID: "thread-1", text: "First", planRequested: false)
+        try await waitUntil { self.openStreams.count == 1 }
+        openStreams.removeFirst().resume()
+        try await waitUntil { self.heldSessionList != nil }
+
+        let second = streams.sendMessage(sessionID: "thread-1", text: "Second", planRequested: false)
+        try await waitUntil { self.openStreams.count == 1 }
+        openStreams.removeFirst().resume()
+        try await waitUntil { self.sessions.details["thread-1"]?.messages.count == 2 }
+        heldSessionList?.resume()
+        heldSessionList = nil
+        _ = await first.value
+        _ = await second.value
+        XCTAssertTrue(streams.sends(for: "thread-1").isEmpty)
     }
 
     /// As on desktop, a send that fails ends this device's part in the run:
@@ -472,6 +494,31 @@ final class StreamCoordinatorTests: XCTestCase {
         XCTAssertTrue(shows("Check the press line"))
     }
 
+    func testStoppedAttemptFinishingItsReloadCannotEndARetryWithTheSameID() async throws {
+        holdsReloads = true
+        refusesSends = true
+        let first = streams.sendMessage(sessionID: "thread-1", text: "Try again", planRequested: false)
+        try await waitUntil { self.heldReloads.count == 1 }
+        let id = try XCTUnwrap(streams.liveTurn(for: "thread-1")?.sendID)
+        let stop = Task { await streams.cancel(sessionID: "thread-1") }
+        try await waitUntil { self.heldCancels.count == 1 }
+
+        refusesSends = false
+        streams.retry(sessionID: "thread-1", sendID: id)
+        try await waitUntil { self.openStreams.count == 1 }
+        holdsReloads = false
+        heldReloads.removeFirst().resume()
+        _ = await first.value
+        XCTAssertEqual(streams.liveTurn(for: "thread-1")?.delivery, .sending)
+        XCTAssertTrue(streams.isStreaming(sessionID: "thread-1"))
+
+        heldCancels.removeFirst().resume()
+        await stop.value
+        openStreams.removeFirst().resume()
+        try await waitUntil { self.streams.sends(for: "thread-1").isEmpty }
+        XCTAssertEqual(requestIDs, [id.uuidString, id.uuidString])
+    }
+
     func testServerOwnedFailureMutatesTheOriginalRequestWithoutSubmittingAnotherTurn() async throws {
         hasRejectedPlan = true
         let window = try await showThread()
@@ -725,6 +772,10 @@ final class StreamCoordinatorTests: XCTestCase {
 
     private func respond(to request: URLRequest) async throws -> (Int, Data) {
         let parts = (request.url?.path ?? "").split(separator: "/").map(String.init)
+        if parts == ["v1", "threads"], holdSessionList {
+            holdSessionList = false
+            await withCheckedContinuation { heldSessionList = $0 }
+        }
         if request.httpMethod == "GET", parts.count == 3 {
             records.append(parts[2])
             // The record crosses the relay while further reports arrive.

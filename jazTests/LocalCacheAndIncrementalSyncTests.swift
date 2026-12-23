@@ -560,6 +560,81 @@ final class LocalCacheAndIncrementalSyncTests: XCTestCase {
         XCTAssertEqual(streams2.events(for: "local-t1").last?.seq, 16)
     }
 
+    func testLocalBotMessageSignalConfirmsASendBeforeItsHTTPResponse() async throws {
+        // Local publishes an unnumbered assistant frame for a new message.
+        // The request ID lives in /messages, not in that frame.
+        var bot = makeSession(id: "bot", status: "running")
+        bot.sourceType = "bot"
+        let record = String(decoding: try JSONEncoder().encode(bot), as: UTF8.self)
+        var submissions: [SubmitTurn] = []
+        var held: CheckedContinuation<Void, Never>?
+        var signalled = false
+        let connection = try await connectLocal { request in
+            switch request.url?.path {
+            case "/v1/threads/bot/turns":
+                let turn = try JSONDecoder().decode(SubmitTurn.self, from: request.bodyData())
+                submissions.append(turn)
+                if submissions.count == 1 {
+                    await withCheckedContinuation { held = $0 }
+                    throw URLError(.timedOut)
+                }
+                return Self.json(ThreadWireFixture.admission("active", thread: "bot", request: turn.clientRequestID))
+            case "/v1/threads/bot/events":
+                if signalled { return (200, "text/event-stream", ": live\n\n") }
+                signalled = true
+                let signal = #"data: {"seq":0,"session_id":"bot","type":"assistant","at":"0001-01-01T00:00:00Z"}"#
+                return (200, "text/event-stream", "event: assistant\n" + signal + "\n\n")
+            case "/v1/threads/bot/messages":
+                let query = URLComponents(url: try XCTUnwrap(request.url), resolvingAgainstBaseURL: false)?.queryItems
+                let after = query?.first { $0.name == "after_seq" }?.value.flatMap(Int.init) ?? 0
+                let rows = submissions.enumerated().filter { 22 + $0.offset * 2 > after }.map { index, turn in
+                    #"{"seq":\#(1050 + index),"role":"user","content":"\#(turn.text)","client_message_id":"\#(turn.clientRequestID)","created_at":"2026-11-30T10:00:0\#(index)Z"}"#
+                }
+                let cursor = 20 + submissions.count * 2
+                return Self.json(#"""
+                {"session":\#(record),"messages":[\#(rows.joined(separator: ","))],"events":[],
+                 "history_revision":1,"replay_cursor":\#(cursor),"server_head_seq":\#(cursor)}
+                """#)
+            case "/v1/threads":
+                return Self.json(#"{"threads":[]}"#)
+            default:
+                XCTFail("Unexpected bot request \(request.url?.path ?? "")")
+                throw URLError(.unsupportedURL)
+            }
+        }
+        let sessions = SessionStore(connection: connection, cache: InMemoryThreadCache())
+        let streams = StreamCoordinator(connection: connection, sessionStore: sessions, toastStore: ToastStore())
+        defer {
+            streams.clear()
+            held?.resume()
+        }
+        await sessions.loadThread(id: bot.id)
+        let words = ["First", "Second", "Third", "Fourth"]
+        let tasks = words.map { streams.sendMessage(sessionID: bot.id, text: $0, planRequested: false) }
+        let ids = streams.sends(for: bot.id).map(\.sendID)
+        let posted = await settles { held != nil }
+        XCTAssertTrue(posted)
+        XCTAssertEqual(submissions.map(\.text), ["First"])
+        streams.subscribeEvents(for: bot.id, afterSeq: 20)
+        let received = await settles { sessions.details[bot.id]?.messages.count == 4 }
+        XCTAssertTrue(received, "A recorded send must release its follow-ups even with the first POST still pending")
+        XCTAssertEqual(submissions.map(\.text), words)
+        XCTAssertEqual(submissions.map(\.clientRequestID), ids.map(\.uuidString))
+        let log = BotChatBuilder.build(
+            messages: sessions.details[bot.id]?.messages ?? [], events: [],
+            sends: streams.sends(for: bot.id), sentIdentities: streams.sentIdentities(for: bot.id)
+        )
+        XCTAssertEqual(log.entries.map(\.id), ids.map(BotChatBuilder.sentEntryID))
+        XCTAssertTrue(log.entries.compactMap(\.delivery).isEmpty)
+        held?.resume()
+        held = nil
+        for task in tasks {
+            let failure = await task.value
+            XCTAssertNil(failure)
+        }
+        XCTAssertTrue(streams.sends(for: bot.id).isEmpty)
+    }
+
     func testReopeningLocalThreadRechecksARejectionDiscardedOnDesktop() async throws {
         let id = "plan"
         let timestamp = "2026-11-30T10:00:00Z"

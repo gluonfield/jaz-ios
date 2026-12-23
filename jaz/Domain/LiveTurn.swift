@@ -24,6 +24,8 @@ struct LiveTurn: Hashable, Sendable {
     /// Highest persisted message sequence visible when this send began. Only
     /// later messages can represent this optimistic user turn.
     var persistedThroughSequence: Int = 0
+    /// The next send already in history, while this row still awaits its copy.
+    var beforeSequence: Int?
     var attachments: [LiveAttachment] = []
     var transcriptMatch: TranscriptMatch = .text
     private(set) var delivery = Delivery.sending
@@ -70,6 +72,7 @@ struct LiveTurn: Hashable, Sendable {
         delivery = .sending
         ended = false
         responseError = nil
+        beforeSequence = nil
         at = .now
     }
 
@@ -124,23 +127,37 @@ extension LiveAttachment {
     }
 }
 
-extension Array where Element == LiveTurn {
-    /// The stored message that is each send's copy, as its index in
-    /// `messages`, by send. Sends take their copies in the order they were
-    /// sent, one message each, so two sends of the same words never share a
-    /// copy and the later one stays until its own arrives.
-    func storedCopies(in messages: [ChatMessage], excluding identities: [Int: UUID] = [:]) -> [UUID: Int] {
-        var copies: [UUID: Int] = [:]
+/// A partial history can include a later send before an earlier one. Keep
+/// the stored rows in server order and insert each missing row immediately
+/// before the next known copy, or at the end if none has arrived yet.
+struct SentMessageMatches {
+    private(set) var copies: [UUID: ChatMessage] = [:]
+    private(set) var before: [UUID: Int] = [:]
+    private(set) var pending: [Int?: [LiveTurn]] = [:]
+
+    init(_ sends: [LiveTurn], in messages: [ChatMessage], excluding identities: [Int: UUID]) {
+        guard !sends.isEmpty else { return }
         var taken: Set<Int> = []
-        for send in self {
+        for send in sends {
             let available = messages.indices.lazy.filter { !taken.contains($0) && identities[messages[$0].seq] == nil }
             guard let index = available.first(where: { messages[$0].clientMessageID != nil && send.isCopy(messages[$0]) })
-                ?? available.first(where: { send.isCopy(messages[$0]) }) else {
-                continue
-            }
+                ?? available.first(where: { send.isCopy(messages[$0]) }) else { continue }
             taken.insert(index)
-            copies[send.sendID] = index
+            copies[send.sendID] = messages[index]
         }
-        return copies
+        var next: Int?
+        for send in sends.reversed() where send.isShown {
+            if let copy = copies[send.sendID] {
+                next = copy.seq
+            } else {
+                if let saved = send.beforeSequence, messages.contains(where: { $0.seq == saved }) {
+                    next = min(next ?? saved, saved)
+                }
+                before[send.sendID] = next
+            }
+        }
+        for send in sends where send.isShown && copies[send.sendID] == nil {
+            pending[before[send.sendID], default: []].append(send)
+        }
     }
 }
