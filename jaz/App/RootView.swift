@@ -3,6 +3,7 @@ import SwiftUI
 struct RootView: View {
     @Environment(AppServices.self) private var services
     @Environment(ConnectionStore.self) private var connection
+    @Environment(\.scenePhase) private var scenePhase
     @State private var teleport = TeleportAuthentication.shared
 
     var body: some View {
@@ -35,7 +36,16 @@ struct RootView: View {
         .animation(.easeInOut(duration: 0.22), value: statusKey)
         .overlay(alignment: .top) {
             if connection.status == .connected || connection.status == .checking {
-                ConnectingPill()
+                let foreground = scenePhase != .background
+                ConnectingPill(waiting: connection.isConnecting)
+                    .task(id: foreground ? connection.recoveryID : nil) {
+                        guard foreground else { return }
+                        await connection.retryConnection()
+                    }
+                    .task(id: foreground ? connection.repository.map(ObjectIdentifier.init) : nil) {
+                        guard foreground else { return }
+                        await connection.monitorNetworkChanges()
+                    }
             }
         }
         .sheet(item: $navigation.shortcutDictation) { destination in

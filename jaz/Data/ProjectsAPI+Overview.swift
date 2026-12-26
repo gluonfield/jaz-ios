@@ -25,75 +25,21 @@ extension ProjectsAPI {
     /// from `GET /v1/spaces/{id}/overview/events`.
     func streamOverviewEvents(projectID: String) -> AsyncThrowingStream<ProjectOverviewSSEEvent, Error> {
         let path = Self.spacePath(projectID, "overview", "events")
-        let client = self.client
-        let request: URLRequest
-        do {
-            request = try client.makeRequest(path: path, method: "GET", body: nil, accept: "text/event-stream")
-        } catch {
-            return AsyncThrowingStream { continuation in
-                continuation.finish(throwing: error)
-            }
-        }
-
-        return AsyncThrowingStream { continuation in
-            let task = Task.detached(priority: .userInitiated) {
-                let decoder = JSONDecoder()
-                do {
-                    let (bytes, response) = try await client.eventStream(for: request)
-                    guard let http = response as? HTTPURLResponse else {
-                        throw APIError.invalidResponse
-                    }
-                    guard (200..<300).contains(http.statusCode) else {
-                        var detail = "\(http.statusCode) \(HTTPURLResponse.localizedString(forStatusCode: http.statusCode))"
-                        for try await line in bytes.lines {
-                            if let payload = sseDataPayload(from: line), !payload.isEmpty {
-                                detail = payload
-                                break
-                            }
-                            if !line.isEmpty {
-                                detail = line
-                                break
-                            }
-                        }
-                        throw APIError.http(status: http.statusCode, message: detail)
-                    }
-
-                    var parser = NamedSSEParser()
-                    for try await byte in bytes {
-                        if Task.isCancelled {
-                            break
-                        }
-                        if let frame = parser.consume(byte),
-                           let event = ProjectOverviewSSEEvent.decode(
-                               eventName: frame.event,
-                               data: Data(frame.data.utf8),
-                               using: decoder
-                           ) {
-                            continuation.yield(event)
-                        }
-                    }
-                    if !Task.isCancelled,
-                       let trailing = parser.finish(),
-                       let event = ProjectOverviewSSEEvent.decode(
-                           eventName: trailing.event,
-                           data: Data(trailing.data.utf8),
-                           using: decoder
-                       ) {
-                        continuation.yield(event)
-                    }
-                    continuation.finish()
-                } catch {
-                    if Task.isCancelled {
-                        continuation.finish()
-                    } else {
-                        await client.reachability.failed(error)
-                        continuation.finish(throwing: error)
-                    }
+        return client.eventStream(path) { bytes, continuation in
+            let decoder = JSONDecoder()
+            var parser = NamedSSEParser()
+            func emit(_ frame: NamedSSEParser.Frame?) {
+                if let frame, let event = ProjectOverviewSSEEvent.decode(
+                    eventName: frame.event, data: Data(frame.data.utf8), using: decoder
+                ) {
+                    continuation.yield(event)
                 }
             }
-            continuation.onTermination = { _ in
-                task.cancel()
+            for try await byte in bytes {
+                if Task.isCancelled { return }
+                emit(parser.consume(byte))
             }
+            emit(parser.finish())
         }
     }
 }

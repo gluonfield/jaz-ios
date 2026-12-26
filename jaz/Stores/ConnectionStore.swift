@@ -24,6 +24,8 @@ final class ConnectionStore {
     var repository: (any SessionRepository)?
     private(set) var pendingConnectOrigin: String?
     var operationID = UUID()
+    /// Remains set until the saved login is accepted or rejected. Callers
+    /// await only the first attempt so retries never block cached content.
     var savedConnectionVerification: Task<Void, Never>?
     var activeRefreshTasks: [String: Task<SessionRefreshOutcome, Never>] = [:]
     var credentialGenerations: [String: UInt64] = [:]
@@ -242,11 +244,8 @@ final class ConnectionStore {
     func refreshCapabilities() async {
         await finishSavedConnectionVerification()
         let operation = operationID
-        let token = mode == .cloud ? settings.token(for: baseURL) : ""
         guard status == .connected, let repository,
-              let latest = await discoveredCapabilities(
-                baseURL, mode: mode, token: token, reachability: repository.client.reachability
-              ),
+              let latest = await discoveredCapabilities(using: repository.client, mode: mode),
               isCurrent(operation), latest != capabilities else { return }
         applyCapabilities(latest, for: baseURL, mode: mode)
     }

@@ -319,6 +319,7 @@ extension ConnectionStore {
     func handleActiveSessionUnauthorized(_ message: String, for target: String, operation: UUID) {
         let normalized = BackendSettings.normalizeBaseURL(target)
         guard normalized == baseURL, isCurrent(operation) else { return }
+        invalidateOperation()
         repository = nil
         cloudProfile = nil
         capabilities = nil
@@ -348,30 +349,19 @@ extension ConnectionStore {
             if let verifiedCapabilities {
                 applyCapabilities(verifiedCapabilities, for: target, mode: resolvedMode)
             }
-            if resolvedMode == .cloud {
-                if let profile {
-                    cloudProfile = profile
-                }
-                if self.mode != .cloud || !(repository is CloudSessionRepository) {
-                    self.mode = .cloud
-                    repository = makeRepository(
-                        baseURL: target,
-                        token: effectiveToken,
-                        mode: .cloud,
-                        resourceTicket: profile?.resourceTicket
-                    )
-                    status = .connected
-                } else {
-                    (repository as? CloudSessionRepository)?.client.updateToken(effectiveToken)
-                    cloudRepository?.updateResourceTicket(profile?.resourceTicket)
-                    (repository as? CloudSessionRepository)?.updateCapabilities(capabilities)
-                    status = .connected
-                }
-            } else if repository == nil {
-                repository = makeRepository(baseURL: target, token: effectiveToken, mode: .local, resourceTicket: nil)
-                status = .connected
+            if repository == nil || self.mode != resolvedMode {
+                self.mode = resolvedMode
+                repository = makeRepository(
+                    baseURL: target, token: effectiveToken, mode: resolvedMode, resourceTicket: profile?.resourceTicket
+                )
+            } else if resolvedMode == .cloud {
+                repository?.client.updateToken(effectiveToken)
+                cloudRepository?.updateResourceTicket(profile?.resourceTicket)
             }
+            if let profile { cloudProfile = profile }
             repository?.client.reachability.receivedReply()
+            savedConnectionVerification = nil
+            status = .connected
             let current = settings.endpoint(for: target)
             let orgName = profile?.orgName?.trimmed.nilIfEmpty
             let userEmail = profile?.email?.trimmed.nilIfEmpty
@@ -404,10 +394,7 @@ extension ConnectionStore {
         case let .failure(message, invalidToken):
             guard invalidToken else { return }
             settings.setCredentials(token: nil, refreshToken: nil, for: target)
-            repository = nil
-            cloudProfile = nil
-            capabilities = nil
-            status = .failed(message)
+            handleActiveSessionUnauthorized(message, for: target, operation: operation)
         }
     }
 
@@ -430,18 +417,17 @@ extension ConnectionStore {
         }
     }
 
-    func discoveredCapabilities(
-        _ target: String,
-        mode: ServerMode,
-        token: String = "",
-        reachability: ServerReachability? = nil
-    ) async -> HealthResponse.Capabilities? {
-        let client = APIClient(
-            baseURL: target, token: token, session: session, timeoutSeconds: 10, reachability: reachability
-        )
-        guard let discovery: ServerDiscovery = try? await client.get("/.well-known/jaz-server"),
-              discovery.ok,
-              discovery.mode == mode else { return nil }
+    /// Discovery uses the calling client's connection. Only Cloud varies its
+    /// capabilities by actor. Local discovery must not send the access token.
+    func discoveredCapabilities(using client: APIClient, mode: ServerMode) async -> HealthResponse.Capabilities? {
+        guard var request = try? client.makeRequest(path: "/.well-known/jaz-server", method: "GET") else { return nil }
+        if mode == .local {
+            request.setValue(nil, forHTTPHeaderField: "Authorization")
+        }
+        request.timeoutInterval = 10
+        guard let data = try? await client.responseData(for: request),
+              let discovery = try? JSONDecoder().decode(ServerDiscovery.self, from: data),
+              discovery.ok, discovery.mode == mode else { return nil }
         return discovery.capabilities
     }
 
@@ -467,7 +453,7 @@ extension ConnectionStore {
         do {
             let data = try await client.getData("/v1/auth/me", accept: "application/json")
             let profile = try? JSONDecoder().decode(CloudProfile.self, from: data)
-            let capabilities = fetchCapabilities ? await discoveredCapabilities(target, mode: .cloud, token: trimmedToken) : nil
+            let capabilities = fetchCapabilities ? await discoveredCapabilities(using: client, mode: .cloud) : nil
             return .success(.cloud, profile: profile, capabilities: capabilities, token: trimmedToken)
         } catch let error as APIError {
             if case let .http(status, _) = error {
@@ -568,7 +554,7 @@ extension ConnectionStore {
             timeoutSeconds: 10
         ))
         // Read beside health, so a launch still waits on one round trip.
-        async let discovered = fetchCapabilities ? discoveredCapabilities(target, mode: .local) : nil
+        async let discovered = fetchCapabilities ? discoveredCapabilities(using: probe.client, mode: .local) : nil
         let health: HealthResponse
         do {
             health = try await probe.health()

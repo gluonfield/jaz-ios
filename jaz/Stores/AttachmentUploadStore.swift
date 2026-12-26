@@ -210,10 +210,7 @@ final class AttachmentUploadStore {
     private static func isDropped(_ error: Error) -> Bool {
         switch error {
         case let error as URLError:
-            [
-                .timedOut, .networkConnectionLost, .notConnectedToInternet, .cannotConnectToHost,
-                .cannotFindHost, .dnsLookupFailed, .secureConnectionFailed, .dataNotAllowed,
-            ].contains(error.code)
+            error.isConnectionFailure
         case let APIError.http(status, _):
             [408, 425, 429, 500, 502, 503, 504].contains(status)
         default:

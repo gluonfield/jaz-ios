@@ -1,14 +1,11 @@
 import SwiftUI
 
 struct ConnectingPill: View {
-    @Environment(ConnectionStore.self) private var connection
+    let waiting: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.scenePhase) private var scenePhase
     @State private var visible = false
 
     var body: some View {
-        let waiting = connection.isConnecting
-        let foreground = scenePhase != .background
         ZStack {
             if visible {
                 HStack(spacing: 6) {
@@ -37,14 +34,6 @@ struct ConnectingPill: View {
             try? await Task.sleep(for: .milliseconds(waiting ? 650 : 350))
             guard !Task.isCancelled else { return }
             visible = waiting
-        }
-        .task(id: foreground && waiting ? connection.connectionRevision : nil) {
-            guard foreground, waiting else { return }
-            await connection.retryConnection()
-        }
-        .task(id: foreground ? connection.repository.map(ObjectIdentifier.init) : nil) {
-            guard foreground else { return }
-            await connection.monitorNetworkChanges()
         }
     }
 }

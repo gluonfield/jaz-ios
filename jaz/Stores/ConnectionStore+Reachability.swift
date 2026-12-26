@@ -26,32 +26,31 @@ extension ConnectionStore {
         }
     }
 
-    /// The root view owns this retry loop only while the server is missing.
-    /// A manual login has its own user interaction and must never be replayed.
-    func retryConnection() async {
-        guard repository != nil || savedConnectionVerification != nil else { return }
-        let operation = operationID
-        await finishSavedConnectionVerification()
-        // Quickly rule out an isolated request failure before showing the pill.
-        if isCurrent(operation), isConnecting, let repository, repository.client.reachability.hasReceivedReply {
-            _ = try? await repository.health()
+    /// A public response can confirm transport recovery without authenticating
+    /// the saved session. Keep retrying that verification until it is settled.
+    var recoveryID: UUID? {
+        if savedConnectionVerification != nil || repository?.client.reachability.waitingForServer == true {
+            return operationID
         }
-        var delay = 1
-        while isCurrent(operation), isConnecting {
-            do {
-                try await Task.sleep(for: .seconds(delay))
-            } catch {
-                return
-            }
-            guard isCurrent(operation), isConnecting else { return }
-            if let repository, repository.client.reachability.hasReceivedReply {
-                _ = try? await repository.health()
+        return nil
+    }
+
+    func retryConnection() async {
+        guard let operation = recoveryID else { return }
+        await finishSavedConnectionVerification()
+        // Probe immediately after a live failure to rule out an isolated
+        // request error. A launch has just attempted verification.
+        var delay = savedConnectionVerification == nil ? 0 : 1
+        while !Task.isCancelled, recoveryID == operation {
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled, recoveryID == operation else { return }
+            if savedConnectionVerification != nil {
+                let token = repository?.client.currentToken ?? settings.token(for: baseURL)
+                await verifyStored(target: baseURL, token: token, mode: mode, operation: operation)
             } else {
-                // An unfinished restore still needs its auth check, including
-                // anonymous Local and Cloud with only a refresh token.
-                await verifyStored(target: baseURL, token: settings.token(for: baseURL), mode: mode, operation: operation)
+                _ = try? await repository?.health()
             }
-            delay = min(delay * 2, 15)
+            delay = min(15, max(1, delay * 2))
         }
     }
 }

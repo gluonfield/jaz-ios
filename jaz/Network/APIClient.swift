@@ -49,7 +49,7 @@ final class APIClient {
     private static let backgroundDecodeThreshold = 64 * 1024
 
     let baseURL: String
-    let reachability: ServerReachability
+    let reachability = ServerReachability()
     private let tokenState: OSAllocatedUnfairLock<String>
     private let sessionRefresher: SessionTokenRefresher?
     let session: URLSession
@@ -100,11 +100,9 @@ final class APIClient {
         token: String,
         session: URLSession? = nil,
         timeoutSeconds: TimeInterval = 30,
-        reachability: ServerReachability? = nil,
         sessionRefresher: SessionTokenRefresher? = nil
     ) {
         self.baseURL = BackendSettings.normalizeBaseURL(baseURL)
-        self.reachability = reachability ?? ServerReachability()
         self.tokenState = OSAllocatedUnfairLock(initialState: token)
         self.sessionRefresher = sessionRefresher
         if let session {
@@ -155,18 +153,22 @@ final class APIClient {
         return URLSession(configuration: configuration, delegate: BackendRedirectDelegate.shared, delegateQueue: nil)
     }
 
-    private func backendData(for request: URLRequest) async throws -> (Data, URLResponse) {
+    private func backendData(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         try await reachability.observe {
             try await session.backendData(for: request)
         }
     }
 
-    func eventStream(for request: URLRequest) async throws -> (URLSession.AsyncBytes, URLResponse) {
-        // The reader reports failures, including drops after the headers.
-        let started = ContinuousClock.now
-        let result = try await streamingSession.backendBytes(for: request)
-        reachability.received(result.1, since: started)
-        return result
+    func responseData(for request: URLRequest) async throws -> Data {
+        let (data, response) = try await backendData(for: request)
+        try validate(response, body: data)
+        return data
+    }
+
+    private func validate(_ response: HTTPURLResponse, body: Data) throws {
+        guard (200..<300).contains(response.statusCode) else {
+            throw APIError.http(status: response.statusCode, message: errorMessage(from: body, response: response))
+        }
     }
 
     enum ConditionalGetResult<Value> {
@@ -193,11 +195,8 @@ final class APIClient {
             let networkStart = Date()
             let (data, response) = try await backendData(for: request)
             let networkMS = apiElapsedMilliseconds(since: networkStart)
-            guard let http = response as? HTTPURLResponse else {
-                throw APIError.invalidResponse
-            }
-            let responseETag = http.value(forHTTPHeaderField: "ETag")?.trimmed.nilIfEmpty
-            if http.statusCode == 304 {
+            let responseETag = response.value(forHTTPHeaderField: "ETag")?.trimmed.nilIfEmpty
+            if response.statusCode == 304 {
                 let loggedPath = Self.sanitizedLogPath(path)
                 apiPerformanceLog.info(
                     "api_request method=GET path=\(loggedPath, privacy: .private) status=304 bytes=0 network_ms=\(networkMS, privacy: .public) decode_ms=0"
@@ -275,12 +274,7 @@ final class APIClient {
         return try await withUnauthorizedRetry(path: path) {
             var request = try makeRequest(path: path, method: "POST", body: data, accept: accept)
             request.setValue(accept, forHTTPHeaderField: "Accept")
-            let (responseData, response) = try await backendData(for: request)
-            guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
-            guard (200..<300).contains(http.statusCode) else {
-                throw APIError.http(status: http.statusCode, message: errorMessage(from: responseData, response: http))
-            }
-            return responseData
+            return try await responseData(for: request)
         }
     }
 
@@ -298,12 +292,7 @@ final class APIClient {
             for (name, value) in headers {
                 request.setValue(value, forHTTPHeaderField: name)
             }
-            let (responseData, response) = try await backendData(for: request)
-            guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
-            guard (200..<300).contains(http.statusCode) else {
-                throw APIError.http(status: http.statusCode, message: errorMessage(from: responseData, response: http))
-            }
-            return responseData
+            return try await responseData(for: request)
         }
     }
 
@@ -314,12 +303,7 @@ final class APIClient {
                 request.setValue(nil, forHTTPHeaderField: "Authorization")
                 request.httpShouldHandleCookies = false
             }
-            let (responseData, response) = try await backendData(for: request)
-            guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
-            guard (200..<300).contains(http.statusCode) else {
-                throw APIError.http(status: http.statusCode, message: errorMessage(from: responseData, response: http))
-            }
-            return responseData
+            return try await responseData(for: request)
         }
     }
 
@@ -344,8 +328,7 @@ final class APIClient {
             if body != nil {
                 request.setValue(contentType, forHTTPHeaderField: "Content-Type")
             }
-            let (responseData, response) = try await backendData(for: request)
-            guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
+            let (responseData, http) = try await backendData(for: request)
             if http.statusCode == 401, attempt == 0,
                await refreshTokenAfterUnauthorized(for: path, sentToken: sentToken) {
                 continue
@@ -369,18 +352,7 @@ final class APIClient {
         try await withUnauthorizedRetry(path: path) {
             var request = try makeRequest(path: path, method: "PUT", accept: "application/json")
             request.setValue(contentType, forHTTPHeaderField: "Content-Type")
-            let (responseData, response) = try await reachability.observe {
-                try await uploadSession.backendUpload(for: request, from: data) { _ in }
-            }
-            guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
-            guard (200..<300).contains(http.statusCode) else {
-                throw APIError.http(status: http.statusCode, message: errorMessage(from: responseData, response: http))
-            }
-            do {
-                return try await decode(T.self, from: responseData)
-            } catch {
-                throw APIError.unreadable(error)
-            }
+            return try await upload(request, body: data, progress: { _ in })
         }
     }
 
@@ -399,11 +371,7 @@ final class APIClient {
         let data = try body.map { try encoder.encode($0) }
         try await withUnauthorizedRetry(path: path) {
             let request = try makeRequest(path: path, method: method, body: data)
-            let (responseData, response) = try await backendData(for: request)
-            guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
-            guard (200..<300).contains(http.statusCode) else {
-                throw APIError.http(status: http.statusCode, message: errorMessage(from: responseData, response: http))
-            }
+            _ = try await responseData(for: request)
         }
     }
 
@@ -426,18 +394,21 @@ final class APIClient {
         return try await withUnauthorizedRetry(path: path) {
             var request = try makeRequest(path: path, method: "POST", accept: "application/json")
             request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-            let (responseData, response) = try await reachability.observe {
-                try await uploadSession.backendUpload(for: request, from: body, progress: progress)
-            }
-            guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
-            guard (200..<300).contains(http.statusCode) else {
-                throw APIError.http(status: http.statusCode, message: errorMessage(from: responseData, response: http))
-            }
-            do {
-                return try await decode(T.self, from: responseData)
-            } catch {
-                throw APIError.unreadable(error)
-            }
+            return try await upload(request, body: body, progress: progress)
+        }
+    }
+
+    private func upload<T: Decodable>(
+        _ request: URLRequest, body: Data, progress: @escaping UploadProgress
+    ) async throws -> T {
+        let (data, response) = try await reachability.observe {
+            try await uploadSession.backendUpload(for: request, from: body, progress: progress)
+        }
+        try validate(response, body: data)
+        do {
+            return try await decode(T.self, from: data)
+        } catch {
+            throw APIError.unreadable(error)
         }
     }
 
@@ -639,17 +610,14 @@ final class APIClient {
     private func decodeResponse<T: Decodable>(
         _ type: T.Type,
         data: Data,
-        response: URLResponse,
+        response http: HTTPURLResponse,
         method: String,
         path: String,
         networkMS: Int,
         onResponse: ((HTTPURLResponse) -> Void)?
     ) async throws -> T {
-        guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
         onResponse?(http)
-        guard (200..<300).contains(http.statusCode) else {
-            throw APIError.http(status: http.statusCode, message: errorMessage(from: data, response: http))
-        }
+        try validate(http, body: data)
         do {
             let decodeStart = Date()
             let decoded = try await decode(type, from: data)
@@ -738,93 +706,33 @@ final class APIClient {
         }
     }
 
-    func streamGet<T: Decodable>(
-        _ path: String,
-        as type: T.Type,
-        replay: SSEReplay<T>? = nil
-    ) -> AsyncThrowingStream<T, Error> {
-        do {
-            _ = try makeURL(path)
-        } catch {
-            return AsyncThrowingStream { continuation in
-                continuation.finish(throwing: error)
+    /// Open the stream through the same transport and credential policy as
+    /// ordinary requests. Parsing the long-lived body stays off the main actor.
+    func openEventStream(_ path: String, afterSeq: Int?) async throws -> URLSession.AsyncBytes {
+        for attempt in 0..<2 {
+            let sentToken = currentToken
+            var request = try makeRequest(path: path, method: "GET", accept: "text/event-stream")
+            if let afterSeq {
+                request.setValue(String(afterSeq), forHTTPHeaderField: "Last-Event-ID")
             }
-        }
-
-        return AsyncThrowingStream { continuation in
-            let task = Task.detached(priority: .userInitiated) {
-                let decoder = JSONDecoder()
-                do {
-                    var streamBytes: URLSession.AsyncBytes?
-                    for attempt in 0..<2 {
-                        let (sentToken, request) = try await MainActor.run {
-                            let token = self.currentToken
-                            var req = try self.makeRequest(path: path, method: "GET", accept: "text/event-stream")
-                            if let replay {
-                                req.setValue(String(replay.afterSeq), forHTTPHeaderField: "Last-Event-ID")
-                            }
-                            return (token, req)
-                        }
-                        let (bytes, response) = try await self.eventStream(for: request)
-                        guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
-                        if http.statusCode == 401, attempt == 0,
-                           await self.refreshTokenAfterUnauthorized(for: path, sentToken: sentToken) {
-                            continue
-                        }
-                        guard (200..<300).contains(http.statusCode) else {
-                            var detail = "\(http.statusCode) \(HTTPURLResponse.localizedString(forStatusCode: http.statusCode))"
-                            for try await line in bytes.lines {
-                                if let payload = sseDataPayload(from: line) {
-                                    detail = payload
-                                    break
-                                }
-                                if !line.isEmpty {
-                                    detail = line
-                                    break
-                                }
-                            }
-                            throw APIError.http(status: http.statusCode, message: namedError(in: Data(detail.utf8)) ?? detail)
-                        }
-                        streamBytes = bytes
-                        break
-                    }
-                    guard let bytes = streamBytes else { throw APIError.invalidResponse }
-
-                    if let replay {
-                        var frame = SSEFrame()
-                        var lastSequence = replay.afterSeq
-                        for try await byte in bytes {
-                            if Task.isCancelled { break }
-                            guard let message = try frame.consume(byte) else { continue }
-                            if let id = message.id, id <= lastSequence { continue }
-                            let event = try decoder.decode(T.self, from: Data(message.data.utf8))
-                            guard (replay.sequence(event) ?? 0) == (message.id ?? 0) else { throw APIError.invalidResponse }
-                            continuation.yield(event)
-                            if let id = message.id { lastSequence = id }
-                        }
-                        continuation.finish()
-                        return
-                    }
-
-                    for try await line in bytes.lines {
-                        if Task.isCancelled { break }
-                        guard let payload = sseDataPayload(from: line),
-                              let event = try? decoder.decode(T.self, from: Data(payload.utf8))
-                        else { continue }
-                        continuation.yield(event)
-                    }
-                    continuation.finish()
-                } catch {
-                    if Task.isCancelled {
-                        continuation.finish()
-                    } else {
-                        await self.reachability.failed(error)
-                        continuation.finish(throwing: error)
-                    }
+            let (bytes, response) = try await reachability.observe {
+                try await streamingSession.backendBytes(for: request)
+            }
+            let status = response.statusCode
+            if status == 401, attempt == 0, await refreshTokenAfterUnauthorized(for: path, sentToken: sentToken) {
+                continue
+            }
+            guard (200..<300).contains(status) else {
+                var detail = "\(status) \(HTTPURLResponse.localizedString(forStatusCode: status))"
+                for try await line in bytes.lines where !line.isEmpty {
+                    detail = sseDataPayload(from: line) ?? line
+                    break
                 }
+                throw APIError.http(status: status, message: namedError(in: Data(detail.utf8)) ?? detail)
             }
-            continuation.onTermination = { _ in task.cancel() }
+            return bytes
         }
+        throw APIError.invalidResponse
     }
 
     private func decode<T: Decodable>(_ type: T.Type, from data: Data) async throws -> T {

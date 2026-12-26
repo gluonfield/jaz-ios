@@ -119,10 +119,14 @@ final class EventStreamURLProtocol: URLProtocol, @unchecked Sendable {
     }
 
     @MainActor
-    static func close() {
+    static func close(throwing error: Error? = nil) {
         guard let stream = open else { return }
         open = nil
-        stream.client?.urlProtocolDidFinishLoading(stream)
+        if let error {
+            stream.client?.urlProtocol(stream, didFailWithError: error)
+        } else {
+            stream.client?.urlProtocolDidFinishLoading(stream)
+        }
     }
 
     override class func canInit(with request: URLRequest) -> Bool {
