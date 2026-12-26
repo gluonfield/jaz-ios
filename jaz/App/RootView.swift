@@ -33,6 +33,11 @@ struct RootView: View {
                 .zIndex(10)
         }
         .animation(.easeInOut(duration: 0.22), value: statusKey)
+        .overlay(alignment: .top) {
+            if connection.status == .connected || connection.status == .checking {
+                ConnectingPill()
+            }
+        }
         .sheet(item: $navigation.shortcutDictation) { destination in
             ShortcutDictationView(destination: destination)
         }
@@ -88,11 +93,7 @@ private struct CheckingView: View {
     @State private var showEscape = false
 
     var body: some View {
-        VStack(spacing: 14) {
-            Text("Connecting")
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(JazTheme.ink3)
-                .liveShimmer()
+        ZStack {
             if showEscape {
                 Button {
                     services.signOut()
@@ -104,7 +105,6 @@ private struct CheckingView: View {
                         .frame(minHeight: 44)
                 }
                 .buttonStyle(.plain)
-                .padding(.top, 6)
                 .transition(.opacity)
             }
         }

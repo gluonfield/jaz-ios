@@ -371,6 +371,7 @@ extension ConnectionStore {
                 repository = makeRepository(baseURL: target, token: effectiveToken, mode: .local, resourceTicket: nil)
                 status = .connected
             }
+            repository?.client.reachability.receivedReply()
             let current = settings.endpoint(for: target)
             let orgName = profile?.orgName?.trimmed.nilIfEmpty
             let userEmail = profile?.email?.trimmed.nilIfEmpty
@@ -401,10 +402,8 @@ extension ConnectionStore {
                 onScopeChange?()
             }
         case let .failure(message, invalidToken):
-            guard invalidToken || repository == nil else { return }
-            if invalidToken {
-                settings.setCredentials(token: nil, refreshToken: nil, for: target)
-            }
+            guard invalidToken else { return }
+            settings.setCredentials(token: nil, refreshToken: nil, for: target)
             repository = nil
             cloudProfile = nil
             capabilities = nil
@@ -434,9 +433,12 @@ extension ConnectionStore {
     func discoveredCapabilities(
         _ target: String,
         mode: ServerMode,
-        token: String = ""
+        token: String = "",
+        reachability: ServerReachability? = nil
     ) async -> HealthResponse.Capabilities? {
-        let client = APIClient(baseURL: target, token: token, session: session, timeoutSeconds: 10)
+        let client = APIClient(
+            baseURL: target, token: token, session: session, timeoutSeconds: 10, reachability: reachability
+        )
         guard let discovery: ServerDiscovery = try? await client.get("/.well-known/jaz-server"),
               discovery.ok,
               discovery.mode == mode else { return nil }

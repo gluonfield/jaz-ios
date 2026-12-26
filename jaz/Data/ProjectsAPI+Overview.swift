@@ -25,7 +25,7 @@ extension ProjectsAPI {
     /// from `GET /v1/spaces/{id}/overview/events`.
     func streamOverviewEvents(projectID: String) -> AsyncThrowingStream<ProjectOverviewSSEEvent, Error> {
         let path = Self.spacePath(projectID, "overview", "events")
-        let session = client.streamingSession
+        let client = self.client
         let request: URLRequest
         do {
             request = try client.makeRequest(path: path, method: "GET", body: nil, accept: "text/event-stream")
@@ -39,7 +39,7 @@ extension ProjectsAPI {
             let task = Task.detached(priority: .userInitiated) {
                 let decoder = JSONDecoder()
                 do {
-                    let (bytes, response) = try await session.backendBytes(for: request)
+                    let (bytes, response) = try await client.eventStream(for: request)
                     guard let http = response as? HTTPURLResponse else {
                         throw APIError.invalidResponse
                     }
@@ -86,6 +86,7 @@ extension ProjectsAPI {
                     if Task.isCancelled {
                         continuation.finish()
                     } else {
+                        await client.reachability.failed(error)
                         continuation.finish(throwing: error)
                     }
                 }

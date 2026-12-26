@@ -1018,6 +1018,92 @@ final class ConnectionStoreTests: XCTestCase {
         await store.signOut().value
     }
 
+    func testForegroundDiscoveryDetectsLossAndRecoveryWithoutCapabilitiesChanging() async throws {
+        let target = freshTarget()
+        settings.setBaseURL(target)
+        settings.setToken("saved", for: target)
+        settings.upsertEndpoint(url: target, mode: .cloud)
+        var online = true
+        ConnectionURLProtocol.handler = { request in
+            guard online else { throw URLError(.notConnectedToInternet) }
+            switch request.url?.path {
+            case "/.well-known/jaz-server":
+                return (200, #"{"ok":true,"mode":"cloud","auth":"oidc","capabilities":{}}"#)
+            case "/v1/auth/me":
+                return (200, #"{"user_id":"user-1","role":"member"}"#)
+            default:
+                return (204, "")
+            }
+        }
+        let store = makeStore()
+        XCTAssertTrue(store.isConnecting)
+        await store.finishSavedConnectionVerification()
+        XCTAssertFalse(store.isConnecting)
+        online = false
+        await store.handleDidBecomeActive()
+        XCTAssertTrue(store.isConnecting)
+        online = true
+        await store.handleDidBecomeActive()
+        XCTAssertFalse(store.isConnecting)
+        await store.signOut().value
+    }
+
+    func testOnlyCurrentServerTransportFailuresStartReconnecting() async throws {
+        let target = freshTarget()
+        settings.setBaseURL(target)
+        settings.setToken("saved", for: target)
+        let gate = ResponseGate()
+        ConnectionURLProtocol.handler = { request in
+            switch request.url?.path {
+            case "/slow":
+                await gate.wait()
+                throw URLError(.timedOut)
+            case "/cancelled":
+                throw URLError(.cancelled)
+            case "/missing":
+                return (404, "")
+            case "/gateway":
+                return (503, "")
+            case "/v1/threads/chat/events":
+                throw URLError(.networkConnectionLost)
+            default:
+                return self.localVerifiedReply(request)
+            }
+        }
+        let store = makeStore()
+        await store.finishSavedConnectionVerification()
+        let repository = try XCTUnwrap(store.repository)
+        let client = repository.client
+        let stale = Task { try? await client.getData("/slow") }
+        try await waitUntil { gate.started }
+        _ = try await repository.health()
+        gate.release()
+        _ = await stale.value
+        _ = try? await client.getData("/cancelled")
+        _ = try? await client.getData("/missing")
+        XCTAssertFalse(store.isConnecting)
+
+        _ = try await client.exchangeRaw("/gateway", method: "GET")
+        XCTAssertTrue(store.isConnecting)
+        _ = try await repository.health()
+        XCTAssertFalse(store.isConnecting)
+        do {
+            for try await _ in repository.streamEvents(sessionID: "chat", afterSeq: nil) {}
+            XCTFail("Expected the event stream to drop")
+        } catch {
+            XCTAssertTrue(store.isConnecting)
+        }
+        await store.signOut().value
+        XCTAssertFalse(store.isConnecting)
+        let error = await store.connect(rawURL: freshTarget(), bearerToken: "another-token")
+        XCTAssertNil(error)
+        XCTAssertEqual(store.status, .connected)
+        _ = try await repository.health()
+        _ = try? await client.getData("/gateway")
+        XCTAssertFalse(store.isConnecting)
+        await store.signOut().value
+    }
+
     func testOnlyAuthRejectionClosesAppAndDeletesSavedCredential() async throws {
         for status in [401, 403, 500] {
             let target = freshTarget()
@@ -1386,6 +1472,7 @@ final class ConnectionStoreTests: XCTestCase {
         XCTAssertNotNil(store.repository)
         XCTAssertEqual(settings.token(for: target), "saved-jwt-1")
         XCTAssertEqual(settings.refreshToken(for: target), "rt_1")
+        XCTAssertTrue(store.isConnecting)
         await store.signOut().value
     }
 

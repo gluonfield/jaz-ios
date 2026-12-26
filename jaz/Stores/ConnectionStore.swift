@@ -196,6 +196,7 @@ final class ConnectionStore {
             pendingKeychainRestoreTarget = nil
             // A saved credential lets the first requests run alongside verification.
             repository = makeRepository(baseURL: saved, token: token, mode: mode, resourceTicket: nil)
+            repository?.client.reachability.beginRestoring()
             status = .connected
         }
         let operation = operationID
@@ -242,8 +243,10 @@ final class ConnectionStore {
         await finishSavedConnectionVerification()
         let operation = operationID
         let token = mode == .cloud ? settings.token(for: baseURL) : ""
-        guard status == .connected, repository != nil,
-              let latest = await discoveredCapabilities(baseURL, mode: mode, token: token),
+        guard status == .connected, let repository,
+              let latest = await discoveredCapabilities(
+                baseURL, mode: mode, token: token, reachability: repository.client.reachability
+              ),
               isCurrent(operation), latest != capabilities else { return }
         applyCapabilities(latest, for: baseURL, mode: mode)
     }

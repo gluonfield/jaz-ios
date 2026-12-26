@@ -49,6 +49,7 @@ final class APIClient {
     private static let backgroundDecodeThreshold = 64 * 1024
 
     let baseURL: String
+    let reachability: ServerReachability
     private let tokenState: OSAllocatedUnfairLock<String>
     private let sessionRefresher: SessionTokenRefresher?
     let session: URLSession
@@ -99,9 +100,11 @@ final class APIClient {
         token: String,
         session: URLSession? = nil,
         timeoutSeconds: TimeInterval = 30,
+        reachability: ServerReachability? = nil,
         sessionRefresher: SessionTokenRefresher? = nil
     ) {
         self.baseURL = BackendSettings.normalizeBaseURL(baseURL)
+        self.reachability = reachability ?? ServerReachability()
         self.tokenState = OSAllocatedUnfairLock(initialState: token)
         self.sessionRefresher = sessionRefresher
         if let session {
@@ -152,6 +155,20 @@ final class APIClient {
         return URLSession(configuration: configuration, delegate: BackendRedirectDelegate.shared, delegateQueue: nil)
     }
 
+    private func backendData(for request: URLRequest) async throws -> (Data, URLResponse) {
+        try await reachability.observe {
+            try await session.backendData(for: request)
+        }
+    }
+
+    func eventStream(for request: URLRequest) async throws -> (URLSession.AsyncBytes, URLResponse) {
+        // The reader reports failures, including drops after the headers.
+        let started = ContinuousClock.now
+        let result = try await streamingSession.backendBytes(for: request)
+        reachability.received(result.1, since: started)
+        return result
+    }
+
     enum ConditionalGetResult<Value> {
         case notModified(etag: String?)
         case modified(Value, etag: String?)
@@ -174,7 +191,7 @@ final class APIClient {
                 request.setValue(tag, forHTTPHeaderField: "If-None-Match")
             }
             let networkStart = Date()
-            let (data, response) = try await session.backendData(for: request)
+            let (data, response) = try await backendData(for: request)
             let networkMS = apiElapsedMilliseconds(since: networkStart)
             guard let http = response as? HTTPURLResponse else {
                 throw APIError.invalidResponse
@@ -258,7 +275,7 @@ final class APIClient {
         return try await withUnauthorizedRetry(path: path) {
             var request = try makeRequest(path: path, method: "POST", body: data, accept: accept)
             request.setValue(accept, forHTTPHeaderField: "Accept")
-            let (responseData, response) = try await session.backendData(for: request)
+            let (responseData, response) = try await backendData(for: request)
             guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
             guard (200..<300).contains(http.statusCode) else {
                 throw APIError.http(status: http.statusCode, message: errorMessage(from: responseData, response: http))
@@ -281,7 +298,7 @@ final class APIClient {
             for (name, value) in headers {
                 request.setValue(value, forHTTPHeaderField: name)
             }
-            let (responseData, response) = try await session.backendData(for: request)
+            let (responseData, response) = try await backendData(for: request)
             guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
             guard (200..<300).contains(http.statusCode) else {
                 throw APIError.http(status: http.statusCode, message: errorMessage(from: responseData, response: http))
@@ -297,7 +314,7 @@ final class APIClient {
                 request.setValue(nil, forHTTPHeaderField: "Authorization")
                 request.httpShouldHandleCookies = false
             }
-            let (responseData, response) = try await session.backendData(for: request)
+            let (responseData, response) = try await backendData(for: request)
             guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
             guard (200..<300).contains(http.statusCode) else {
                 throw APIError.http(status: http.statusCode, message: errorMessage(from: responseData, response: http))
@@ -327,7 +344,7 @@ final class APIClient {
             if body != nil {
                 request.setValue(contentType, forHTTPHeaderField: "Content-Type")
             }
-            let (responseData, response) = try await session.backendData(for: request)
+            let (responseData, response) = try await backendData(for: request)
             guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
             if http.statusCode == 401, attempt == 0,
                await refreshTokenAfterUnauthorized(for: path, sentToken: sentToken) {
@@ -352,7 +369,9 @@ final class APIClient {
         try await withUnauthorizedRetry(path: path) {
             var request = try makeRequest(path: path, method: "PUT", accept: "application/json")
             request.setValue(contentType, forHTTPHeaderField: "Content-Type")
-            let (responseData, response) = try await uploadSession.backendUpload(for: request, from: data) { _ in }
+            let (responseData, response) = try await reachability.observe {
+                try await uploadSession.backendUpload(for: request, from: data) { _ in }
+            }
             guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
             guard (200..<300).contains(http.statusCode) else {
                 throw APIError.http(status: http.statusCode, message: errorMessage(from: responseData, response: http))
@@ -380,7 +399,7 @@ final class APIClient {
         let data = try body.map { try encoder.encode($0) }
         try await withUnauthorizedRetry(path: path) {
             let request = try makeRequest(path: path, method: method, body: data)
-            let (responseData, response) = try await session.backendData(for: request)
+            let (responseData, response) = try await backendData(for: request)
             guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
             guard (200..<300).contains(http.statusCode) else {
                 throw APIError.http(status: http.statusCode, message: errorMessage(from: responseData, response: http))
@@ -407,7 +426,9 @@ final class APIClient {
         return try await withUnauthorizedRetry(path: path) {
             var request = try makeRequest(path: path, method: "POST", accept: "application/json")
             request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-            let (responseData, response) = try await uploadSession.backendUpload(for: request, from: body, progress: progress)
+            let (responseData, response) = try await reachability.observe {
+                try await uploadSession.backendUpload(for: request, from: body, progress: progress)
+            }
             guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
             guard (200..<300).contains(http.statusCode) else {
                 throw APIError.http(status: http.statusCode, message: errorMessage(from: responseData, response: http))
@@ -545,7 +566,7 @@ final class APIClient {
             var request = try makeRequest(path: path, method: method, body: body)
             request.setValue("application/json", forHTTPHeaderField: "Accept")
             let networkStart = Date()
-            let (data, response) = try await session.backendData(for: request)
+            let (data, response) = try await backendData(for: request)
             let networkMS = apiElapsedMilliseconds(since: networkStart)
             return try await decodeResponse(
                 T.self, data: data, response: response, method: method, path: path, networkMS: networkMS, onResponse: onResponse
@@ -593,9 +614,9 @@ final class APIClient {
                 }
                 let networkStart = Date()
                 do {
-                    let (data, response) = try await Self.boundedBackendData(
-                        for: request, using: targetSession, timeout: timeout
-                    )
+                    let (data, response) = try await reachability.observe {
+                        try await Self.boundedBackendData(for: request, using: targetSession, timeout: timeout)
+                    }
                     let networkMS = apiElapsedMilliseconds(since: networkStart)
                     return try await decodeResponse(
                         T.self, data: data, response: response, method: method, path: path, networkMS: networkMS, onResponse: onResponse
@@ -722,7 +743,6 @@ final class APIClient {
         as type: T.Type,
         replay: SSEReplay<T>? = nil
     ) -> AsyncThrowingStream<T, Error> {
-        let session = streamingSession
         do {
             _ = try makeURL(path)
         } catch {
@@ -745,7 +765,7 @@ final class APIClient {
                             }
                             return (token, req)
                         }
-                        let (bytes, response) = try await session.backendBytes(for: request)
+                        let (bytes, response) = try await self.eventStream(for: request)
                         guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
                         if http.statusCode == 401, attempt == 0,
                            await self.refreshTokenAfterUnauthorized(for: path, sentToken: sentToken) {
@@ -798,6 +818,7 @@ final class APIClient {
                     if Task.isCancelled {
                         continuation.finish()
                     } else {
+                        await self.reachability.failed(error)
                         continuation.finish(throwing: error)
                     }
                 }
