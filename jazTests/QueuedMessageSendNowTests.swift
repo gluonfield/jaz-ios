@@ -237,8 +237,13 @@ final class QueuedMessageSendNowTests: XCTestCase {
         let focused = await settles { window.descendants(of: UITextView.self).contains(where: \.isFirstResponder) }
         XCTAssertTrue(focused)
         let editor = try XCTUnwrap(window.descendants(of: UITextView.self).first(where: \.isFirstResponder))
-        editor.insertText("Do this later")
-        try await Task.sleep(for: .milliseconds(350)) // Let the keyboard settle before locating Send.
+        try await Task.sleep(for: .milliseconds(350)) // Measure once the keyboard has settled.
+        let oneLine = editor.bounds.height
+        XCTAssertGreaterThan(oneLine, 0)
+        let message = "After this run finishes, review the outstanding changes and summarize the next steps for the team."
+        editor.insertText(message)
+        let expanded = await settles { editor.bounds.height > oneLine + 1 }
+        XCTAssertTrue(expanded, "The draft must wrap before testing its reset")
         let send = await window.accessibilityFrame(of: "Send message")
         let frame = try XCTUnwrap(send)
         let finger = try XCTUnwrap(SyntheticFinger(downAt: CGPoint(x: frame.midX, y: frame.midY), in: window))
@@ -246,16 +251,22 @@ final class QueuedMessageSendNowTests: XCTestCase {
         XCTAssertTrue(editor.isFirstResponder)
         XCTAssertTrue(menuCells(in: window, title: "Add to queue").isEmpty)
         finger.lift()
-        let queued = await settles(within: .seconds(3)) { self.rowTexts == ["Waiting change", "Do this later"] }
+        let queued = await settles(within: .seconds(3)) { self.rowTexts == ["Waiting change", message] }
         XCTAssertTrue(queued)
         XCTAssertEqual(server.submissions.map(\.mode), ["queue"])
         XCTAssertEqual(server.steered, [])
-        XCTAssertTrue(editor.isFirstResponder)
-        XCTAssertTrue(editor.text.isEmpty)
+        let collapsed = await settles {
+            editor.isFirstResponder && editor.text.isEmpty && abs(editor.bounds.height - oneLine) < 1
+        }
+        XCTAssertTrue(collapsed, "Queue must restore the focused field to one line")
         editor.insertText("Next draft")
         let ready = await window.accessibilityFrame(of: "Send message")
         XCTAssertNotNil(ready)
         XCTAssertEqual(editor.text, "Next draft")
+        XCTAssertEqual(editor.bounds.height, oneLine, accuracy: 1)
+        editor.insertText("\nSecond line\nThird line")
+        let grewAgain = await settles { editor.isFirstResponder && editor.bounds.height > oneLine + 1 }
+        XCTAssertTrue(grewAgain, "A new multiline draft must grow in the same editor")
     }
 
     private var rowTexts: [String] {

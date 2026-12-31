@@ -95,7 +95,12 @@ struct ComposerBar<Options: View, Accessories: View>: View {
                 .lineLimit(1...(verticalSizeClass == .compact ? 2 : 6))
                 .padding(.horizontal, 4)
                 .padding(.vertical, 9)
-                .frame(minHeight: InputSurface.compactRowHeight)
+                // A focused vertical field can keep its previous measured height
+                // after a programmatic clear. Collapse in place without losing focus.
+                .frame(
+                    minHeight: InputSurface.compactRowHeight,
+                    maxHeight: draft.text.isEmpty ? InputSurface.compactRowHeight : nil
+                )
 
             if offersPlan || showsExtraOptions {
                 Menu {
