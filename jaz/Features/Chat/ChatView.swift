@@ -149,7 +149,7 @@ struct ChatView: View {
                 threadID: sessionID, state: messageActions,
                 onNavigate: { transcriptScrollPolicy.stopFollowing() }
             ))
-            .navigationTitle(session?.displayTitle ?? "Thread")
+            .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ThreadToolbar(

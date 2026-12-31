@@ -65,7 +65,10 @@ final class ThreadPlanPresentationTests: XCTestCase {
             XCTAssertGreaterThan(status.minY, newChat.maxY)
             XCTAssertFalse(window.containsAccessibilityElement("Working"))
             let collapsed = try recognizedText(in: window)
-            XCTAssertTrue(collapsed.contains(title), collapsed)
+            let bar = try XCTUnwrap(window.descendants(of: UINavigationBar.self).first)
+            let item = try XCTUnwrap(bar.topItem)
+            XCTAssertTrue((item.title ?? "").isEmpty, "Open threads have no navigation title")
+            XCTAssertFalse(collapsed.contains(title), collapsed)
             XCTAssertFalse(collapsed.contains(pendingStep), collapsed)
             attachPicture(of: window, named: "\(appearance)-collapsed")
 
@@ -224,7 +227,7 @@ final class ThreadPlanPresentationTests: XCTestCase {
             {"seq":1,"role":"user","content":"Polish the New Chat and thread layout.","blocks":[],"created_at":"\#(now)"},
             {"seq":2,"role":"assistant","content":"I’ll start with the navigation and composer. The search field and composer should sit at the same height so opening search feels like part of the same screen.\n\nThen I’ll check how the layout responds to a long title and a compact display.","blocks":[],"created_at":"\#(now)"},
             {"seq":3,"role":"user","content":"Keep Back visible, and leave the new-chat action where it is.","blocks":[],"created_at":"\#(now)"},
-            {"seq":4,"role":"assistant","content":"The navigation bar now shows the thread title with Back on the left and the thread actions on the right.\n\nI’ll check that a long step stays in the transcript column and that the composer remains accessible when the plan is open.","blocks":[],"created_at":"\#(now)"},
+            {"seq":4,"role":"assistant","content":"The navigation bar keeps Back on the left and the thread actions on the right.\n\nI’ll check that a long step stays in the transcript column and that the composer remains accessible when the plan is open.","blocks":[],"created_at":"\#(now)"},
             {"seq":5,"role":"user","content":"Check light and dark mode too.","blocks":[],"created_at":"\#(now)"}
           ],
           "events":[{"seq":6,"session_id":"\#(thread)","type":"plan_update","at":"\#(now)","plan":\#(planJSON)}\#(toolEvent)],
