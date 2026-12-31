@@ -71,33 +71,53 @@ struct ComposerDictationControls: View {
     }
 
     var body: some View {
-        HStack(spacing: 2) {
-            Button(action: cancelAction) {
-                Image(systemName: "xmark")
-                    .font(.jazSystem(16, weight: .medium))
-                    .foregroundStyle(JazTheme.ink)
-                    .frame(width: 34, height: 34)
-                    .background(JazTheme.ink.opacity(0.1), in: Circle())
-                    .frame(width: 44, height: InputSurface.compactRowHeight)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(PressableButtonStyle())
-            .disabled(isSending)
-            .accessibilityLabel("Cancel dictation")
-
-            Group {
-                if dictation.phase == .recording {
-                    meter
-                } else {
-                    Text(label)
-                        .font(.jazSystem(15))
-                        .foregroundStyle(JazTheme.ink3)
-                        .lineLimit(1)
+        let preview = dictation.partialText.trimmed
+        VStack(alignment: .leading, spacing: 6) {
+            if !preview.isEmpty {
+                ScrollViewReader { proxy in
+                    ScrollView(.vertical, showsIndicators: false) {
+                        Text(preview)
+                            .font(.jazSystem(15))
+                            .foregroundStyle(JazTheme.ink)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .id("partial-end")
+                    }
+                    .frame(maxHeight: 68)
+                    .onChange(of: preview) { _, _ in
+                        proxy.scrollTo("partial-end", anchor: .bottom)
+                    }
                 }
+                .padding(.horizontal, 8)
+                .padding(.top, 4)
             }
-            .frame(maxWidth: .infinity)
+            HStack(spacing: 2) {
+                Button(action: cancelAction) {
+                    Image(systemName: "xmark")
+                        .font(.jazSystem(16, weight: .medium))
+                        .foregroundStyle(JazTheme.ink)
+                        .frame(width: 34, height: 34)
+                        .background(JazTheme.ink.opacity(0.1), in: Circle())
+                        .frame(width: 44, height: InputSurface.compactRowHeight)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PressableButtonStyle())
+                .disabled(isSending)
+                .accessibilityLabel("Cancel dictation")
 
-            trailingActions
+                Group {
+                    if dictation.phase == .recording {
+                        meter
+                    } else {
+                        Text(label)
+                            .font(.jazSystem(15))
+                            .foregroundStyle(JazTheme.ink3)
+                            .lineLimit(1)
+                    }
+                }
+                .frame(maxWidth: .infinity)
+
+                trailingActions
+            }
         }
     }
 

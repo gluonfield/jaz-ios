@@ -437,6 +437,45 @@ final class ComposerVoiceInputTests: XCTestCase {
         XCTAssertEqual(cancelEngine.stopCaptureCalls, 1)
     }
 
+    func testDictationStreamsLivePartialsAndClosesSilentlyWhenEmpty() async throws {
+        let guardRef = IdleTimerGuard { _ in }
+        var createdEngines: [StubDictationEngine] = []
+        let dictation = ComposerDictation(
+            idleTimerGuard: guardRef,
+            notificationCenter: NotificationCenter(),
+            backgroundTaskHandler: makeStubBackgroundTasks().handler,
+            makeEngine: {
+                let engine = StubDictationEngine()
+                createdEngines.append(engine)
+                return engine
+            }
+        )
+
+        var delivered: [String] = []
+        dictation.start { delivered.append($0) }
+        try await waitUntil { dictation.phase == .recording }
+
+        createdEngines[0].emit("Testing live", isFinal: false)
+        try await waitUntil { dictation.partialText == "Testing live" }
+
+        createdEngines[0].emit("Testing live transcript.", isFinal: true)
+        dictation.finish()
+        try await waitUntil { dictation.phase == nil }
+        XCTAssertEqual(dictation.partialText, "")
+        XCTAssertNil(dictation.error)
+        XCTAssertEqual(delivered, ["Testing live transcript."])
+
+        // Start and stop immediately with no speech: close cleanly with no error.
+        delivered.removeAll()
+        dictation.start { delivered.append($0) }
+        try await waitUntil { dictation.phase == .recording }
+        dictation.finish()
+        try await waitUntil { dictation.phase == nil }
+        XCTAssertEqual(dictation.partialText, "")
+        XCTAssertNil(dictation.error)
+        XCTAssertTrue(delivered.isEmpty)
+    }
+
     func testDictationReleasesIdleTimerAndStopsCaptureOnDeinit() async throws {
         let guardRef = IdleTimerGuard { _ in }
         let engine = StubDictationEngine()

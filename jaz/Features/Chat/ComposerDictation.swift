@@ -95,6 +95,7 @@ final class ComposerDictation {
 
     private(set) var phase: Phase?
     private(set) var level: Double = 0
+    private(set) var partialText = ""
     enum Disposition: Equatable { case draft, recoveredDraft, send }
     private(set) var sendRequested = false
     var error: String?
@@ -140,6 +141,7 @@ final class ComposerDictation {
         phase = .starting
         sendRequested = false
         level = 0
+        partialText = ""
         error = nil
         let run = ActiveRun(
             owner: self,
@@ -179,6 +181,7 @@ final class ComposerDictation {
         activeRun = nil
         phase = nil
         level = 0
+        partialText = ""
         cancelled?.tearDown(cancelEngine: true)
     }
 
@@ -205,6 +208,11 @@ final class ComposerDictation {
         level = value
     }
 
+    fileprivate func updatePartialText(_ text: String, from run: ActiveRun) {
+        guard activeRun === run else { return }
+        partialText = text
+    }
+
     fileprivate func complete(
         _ run: ActiveRun,
         preserved: String,
@@ -215,12 +223,13 @@ final class ComposerDictation {
         activeRun = nil
         phase = nil
         level = 0
+        partialText = ""
         run.tearDown(cancelEngine: false)
         // A partial transcript recovered after a failure is only safe as a draft.
         let disposition: Disposition = failureMessage != nil ? .recoveredDraft : (sendRequested ? .send : .draft)
         sendRequested = false
         if preserved.trimmed.isEmpty {
-            error = failureMessage ?? "No speech was detected. Try again."
+            error = failureMessage
         } else {
             error = nil
             onComplete(preserved, disposition)
@@ -340,6 +349,7 @@ private final class ActiveRun {
                 for try await fragment in stream {
                     guard let self, !tornDown else { break }
                     transcriptBuffer.append(fragment)
+                    owner?.updatePartialText(transcriptBuffer.resolvedText, from: self)
                 }
             }
             defer {
@@ -850,12 +860,18 @@ final class TinyASRWorker: @unchecked Sendable {
               let events = try? JSONDecoder().decode([EventDTO].self, from: data)
         else { return nil }
         var partial: String?
+        var committedChanged = false
         for event in events {
             switch event.type {
             case "commit":
-                committed.append(contentsOf: flattenWords(event.words ?? []))
+                let words = flattenWords(event.words ?? [])
+                if !words.isEmpty {
+                    committed.append(contentsOf: words)
+                    committedChanged = true
+                }
             case "replace":
                 committed = flattenWords(event.words ?? [])
+                committedChanged = true
             case "partial":
                 let combined = committed + flattenWords(event.open ?? []) + flattenWords(event.tail ?? [])
                 partial = joinWords(combined)
@@ -863,7 +879,8 @@ final class TinyASRWorker: @unchecked Sendable {
                 break
             }
         }
-        return partial
+        let candidate = partial ?? (committedChanged ? joinWords(committed) : nil)
+        return candidate.flatMap { $0.trimmed.isEmpty ? nil : $0 }
     }
 
     private static func flattenWords(_ dtos: [WordDTO]) -> [String] {
