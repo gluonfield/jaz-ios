@@ -14,48 +14,46 @@ struct ProjectResourcesCard: View {
 
     var body: some View {
         if !isEmpty {
-            VStack(alignment: .leading, spacing: 12) {
-                if !repos.isEmpty {
-                    VStack(alignment: .leading, spacing: 8) {
+            DisclosureGroup {
+                VStack(alignment: .leading, spacing: 12) {
+                    if !repos.isEmpty {
                         sectionHeader(title: "Repositories", badge: nil)
                         ForEach(repos) { repo in
                             repoRow(repo)
                         }
                     }
-                }
 
-                if !repos.isEmpty && !localFolders.isEmpty {
-                    Divider()
-                        .overlay(JazTheme.border)
-                }
+                    if !repos.isEmpty && !localFolders.isEmpty {
+                        Divider()
+                    }
 
-                if !localFolders.isEmpty {
-                    VStack(alignment: .leading, spacing: 8) {
+                    if !localFolders.isEmpty {
                         sectionHeader(title: "Local Folders", badge: "Only you")
                         ForEach(localFolders) { folder in
                             localFolderRow(folder)
                         }
                     }
                 }
+                .padding(.vertical, 12)
+            } label: {
+                HStack {
+                    Text("Connected sources").font(.headline)
+                    Spacer()
+                    Text("\(repos.count + localFolders.count)")
+                        .font(.subheadline.monospacedDigit())
+                        .foregroundStyle(JazTheme.ink2)
+                }
+                .frame(minHeight: 44)
             }
-            .padding(14)
-            .background(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(JazTheme.surface)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(JazTheme.border, lineWidth: 1)
-            )
+            .tint(JazTheme.ink2)
         }
     }
 
     private func sectionHeader(title: String, badge: String?) -> some View {
         HStack(spacing: 6) {
             Text(title)
-                .font(JazFont.ui(12, weight: .semibold))
-                .foregroundStyle(JazTheme.ink3)
-                .textCase(.uppercase)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(JazTheme.ink2)
             if let badge {
                 HStack(spacing: 3) {
                     Image(systemName: "lock.fill")

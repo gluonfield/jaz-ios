@@ -289,27 +289,18 @@ struct ProjectStatusCanvasCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Label(
-                    canvas.title.trimmed.isEmpty ? "Status Canvas" : canvas.title.trimmed,
-                    systemImage: "rectangle.3.group"
-                )
-                .font(JazFont.ui(13, weight: .semibold))
-                .foregroundStyle(JazTheme.ink)
-                .lineLimit(1)
+            HStack(spacing: 8) {
+                Text(canvas.title.trimmed.isEmpty ? "Project status" : canvas.title.trimmed)
+                    .font(.headline)
+                    .foregroundStyle(JazTheme.ink)
+                    .lineLimit(2)
+                    .accessibilityAddTraits(.isHeader)
 
                 if isLive {
-                    HStack(spacing: 4) {
-                        Circle()
-                            .fill(JazTheme.primary)
-                            .frame(width: 6, height: 6)
-                        Text("Live")
-                            .font(JazFont.ui(11, weight: .medium))
-                            .foregroundStyle(JazTheme.primary)
-                    }
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background(Capsule().fill(JazTheme.primary.opacity(0.12)))
+                    Circle()
+                        .fill(JazTheme.ok)
+                        .frame(width: 7, height: 7)
+                        .accessibilityLabel("Live")
                 }
 
                 Spacer(minLength: 4)
@@ -324,19 +315,19 @@ struct ProjectStatusCanvasCard: View {
                     showExpanded = true
                 } label: {
                     Image(systemName: "arrow.up.left.and.arrow.down.right")
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.subheadline.weight(.semibold))
                         .foregroundStyle(JazTheme.ink2)
-                        .frame(width: 28, height: 28)
+                        .frame(width: 44, height: 44)
                 }
                 .accessibilityLabel("Expand status canvas")
             }
-            .padding(.horizontal, 14)
-            .padding(.top, 12)
-            .padding(.bottom, canvas.summary.trimmed.isEmpty ? 8 : 4)
+            .padding(.leading, 14)
+            .padding(.trailing, 4)
+            .padding(.top, 4)
 
             if !canvas.summary.trimmed.isEmpty {
                 Text(canvas.summary.trimmed)
-                    .font(JazFont.ui(12))
+                    .font(.subheadline)
                     .foregroundStyle(JazTheme.ink2)
                     .padding(.horizontal, 14)
                     .padding(.bottom, 8)
@@ -363,10 +354,6 @@ struct ProjectStatusCanvasCard: View {
         .background(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .fill(JazTheme.surface)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(JazTheme.border, lineWidth: 1)
         )
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .sheet(isPresented: $showExpanded) {

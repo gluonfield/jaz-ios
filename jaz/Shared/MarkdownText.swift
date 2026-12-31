@@ -79,7 +79,8 @@ struct MarkdownText: View {
         if text.utf8.count > TranscriptTextBudget.inlineBytes { return true }
         return MarkdownBlockParser.cachedParse(text).contains { block in
             switch block.kind {
-            case let .prose(value): DocumentFileResolver.documentLink(in: value) != nil || !PluginSuggestions.ids(in: value).isEmpty
+            case let .prose(value):
+                value == "jaz://machine/folders" || DocumentFileResolver.documentLink(in: value) != nil || !PluginSuggestions.ids(in: value).isEmpty
             case .heading, .list, .quote, .footnotes: false
             case .code, .math, .rule, .table, .image: true
             }
@@ -114,7 +115,17 @@ private struct MarkdownBlockView: View, Equatable {
         switch kind {
         case let .prose(value):
             let ids = documentCards && findHighlight == nil ? PluginSuggestions.ids(in: value) : []
-            if !ids.isEmpty {
+            if documentCards, findHighlight == nil, value == "jaz://machine/folders" {
+                VStack(alignment: .leading, spacing: 6) {
+                    Label("Folder access", systemImage: "folder.badge.plus").font(.headline)
+                    Text("Open this chat in Jaz Desktop on the computer with the folder, then choose Review access.")
+                        .font(.subheadline)
+                        .foregroundStyle(JazTheme.ink2)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(14)
+                .jazPanelBackground()
+            } else if !ids.isEmpty {
                 PluginSuggestions(ids: ids)
             } else if findHighlight == nil, documentCards, value.utf8.count <= TranscriptTextBudget.inlineBytes, let sessionID, let link = DocumentFileResolver.documentLink(in: value) {
                 MarkdownDocumentCard(sessionID: sessionID, link: link, onOpen: openFile)

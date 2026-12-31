@@ -15,6 +15,21 @@ final class ProjectInlineEditingTests: XCTestCase {
     private var patches: [NSDictionary] = []
     private var window: UIWindow?
 
+    func testDocumentRefreshAndSavePreserveNewerLocalEdits() {
+        let draft = ProjectDocumentDraft()
+        draft.refresh(from: ProjectDocument(bodyMD: "Initial", version: "1"))
+        draft.text = "Draft"
+        draft.refresh(from: ProjectDocument(bodyMD: "Remote edit", version: "2"))
+        XCTAssertEqual(draft.saved?.version, "1")
+        XCTAssertEqual(draft.text, "Draft")
+
+        draft.text = "Draft with newer edits"
+        draft.finishSave(ProjectDocument(bodyMD: "Draft", version: "3"), submitted: "Draft")
+        XCTAssertEqual(draft.saved?.version, "3")
+        XCTAssertEqual(draft.text, "Draft with newer edits")
+        XCTAssertTrue(draft.isDirty)
+    }
+
     override func setUp() async throws {
         suiteName = "ProjectInlineEditingTests.\(UUID().uuidString)"
         defaults = UserDefaults(suiteName: suiteName)!

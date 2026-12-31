@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Native SwiftUI Project Overview dashboard rendered inside `ProjectDetailView`.
-/// Displays status counts, Coordinator bot binding & pause control, sandboxed
+/// Displays status counts, Coordinator bot binding, sandboxed
 /// Live Status Canvas, nested `parent -> child` live threads with worker/todo
 /// progress, project routines, and project artifacts.
 struct ProjectOverviewSection: View {
@@ -21,6 +21,7 @@ struct ProjectOverviewSection: View {
     @State private var showCoordinatorPicker = false
     @State private var busyAction = false
     @State private var busyRoutineIDs: Set<String> = []
+    @State private var showAllThreads = false
 
     private var canManage: Bool {
         projectStore.canManage(project)
@@ -31,11 +32,17 @@ struct ProjectOverviewSection: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 24) {
             if let overview {
-                countsStrip(overview.counts)
+                if let canvas = overview.statusCanvas, canvas.hasRenderableHTML {
+                    ProjectStatusCanvasCard(canvas: canvas, isLive: isLive)
+                }
 
-                coordinatorAndControlCard(overview)
+                threadsSection(overview.threads, counts: overview.counts)
+
+                if overview.coordinator != nil || (canManage && !project.archived) {
+                    coordinatorSection(overview)
+                }
 
                 let resolvedRepos = !overview.project.effectiveRepos.isEmpty
                     ? overview.project.effectiveRepos
@@ -49,12 +56,6 @@ struct ProjectOverviewSection: View {
                         localFolders: resolvedLocalFolders
                     )
                 }
-
-                if let canvas = overview.statusCanvas, canvas.hasRenderableHTML {
-                    ProjectStatusCanvasCard(canvas: canvas, isLive: isLive)
-                }
-
-                threadsSection(overview.threads)
 
                 if !overview.routines.isEmpty {
                     routinesSection(overview.routines)
@@ -105,60 +106,26 @@ struct ProjectOverviewSection: View {
         }
     }
 
-    // MARK: - Counts Strip
-
-    @ViewBuilder
-    private func countsStrip(_ counts: ProjectOverviewCounts) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                countPill(
-                    value: counts.workingThreads,
-                    label: "Working",
-                    tint: counts.workingThreads > 0 ? JazTheme.primary : JazTheme.ink3
-                )
-                if counts.needsAttention > 0 {
-                    countPill(value: counts.needsAttention, label: "Attention", tint: JazTheme.danger)
-                }
-                if counts.readyForReview > 0 {
-                    countPill(value: counts.readyForReview, label: "Review", tint: .green)
-                }
-                countPill(value: counts.totalThreads, label: "Chats", tint: JazTheme.ink2)
-                if counts.routines > 0 {
-                    countPill(value: counts.activeRoutines, label: "Active routines", tint: JazTheme.ink2)
-                }
-                if counts.artifacts > 0 {
-                    countPill(value: counts.artifacts, label: "Artifacts", tint: JazTheme.ink2)
-                }
-            }
+    private func activitySummary(_ counts: ProjectOverviewCounts) -> String {
+        var parts: [String] = []
+        if counts.needsAttention > 0 {
+            parts.append(counts.needsAttention == 1 ? "1 needs attention" : "\(counts.needsAttention) need attention")
         }
+        if counts.readyForReview > 0 { parts.append("\(counts.readyForReview) ready for review") }
+        if counts.workingThreads > 0 { parts.append("\(counts.workingThreads) working") }
+        if counts.totalThreads > 0 { parts.append(counts.totalThreads == 1 ? "1 chat" : "\(counts.totalThreads) chats") }
+        return parts.joined(separator: " · ")
     }
 
-    private func countPill(value: Int, label: String, tint: Color) -> some View {
-        HStack(spacing: 5) {
-            Text("\(value)")
-                .font(JazFont.ui(13, weight: .semibold))
-                .monospacedDigit()
-                .foregroundStyle(tint)
-            Text(label)
-                .font(JazFont.ui(12, weight: .medium))
-                .foregroundStyle(JazTheme.ink2)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(Capsule().fill(JazTheme.surface))
-        .overlay(Capsule().strokeBorder(JazTheme.border, lineWidth: 1))
-    }
-
-    // MARK: - Coordinator & Pause Card
+    // MARK: - Coordinator
 
     @ViewBuilder
-    private func coordinatorAndControlCard(_ overview: ProjectOverview) -> some View {
+    private func coordinatorSection(_ overview: ProjectOverview) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Text("Coordinator")
-                    .font(JazFont.ui(12, weight: .semibold))
-                    .foregroundStyle(JazTheme.ink3)
-                    .textCase(.uppercase)
+                    .font(.headline)
+                    .accessibilityAddTraits(.isHeader)
 
                 Spacer(minLength: 4)
 
@@ -166,9 +133,10 @@ struct ProjectOverviewSection: View {
                     Button {
                         showCoordinatorPicker = true
                     } label: {
-                        Text(overview.coordinator == nil ? "Bind bot" : "Change")
-                            .font(JazFont.ui(12, weight: .semibold))
+                        Text(overview.coordinator == nil ? "Choose bot" : "Change")
+                            .font(.subheadline.weight(.medium))
                             .foregroundStyle(JazTheme.primary)
+                            .frame(minHeight: 44)
                     }
                     .disabled(busyAction)
                 }
@@ -223,75 +191,39 @@ struct ProjectOverviewSection: View {
                     }
                 }
                 .buttonStyle(.plain)
-            } else {
-                Text(canManage
-                     ? "No coordinator bot bound yet. Bind a bot to orchestrate chats and update the live status canvas."
-                     : "No coordinator bot bound to this project.")
-                    .font(JazFont.ui(13))
-                    .foregroundStyle(JazTheme.ink3)
-            }
-
-            if canManage && !project.archived {
-                Divider()
-                    .overlay(JazTheme.border)
-                Toggle(isOn: Binding(
-                    get: { overview.project.paused },
-                    set: { nextValue in
-                        Task { await togglePaused(nextValue) }
-                    }
-                )) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Pause project")
-                            .font(JazFont.ui(14, weight: .medium))
-                            .foregroundStyle(JazTheme.ink)
-                        Text(overview.project.paused
-                             ? "Project routines are paused until resumed."
-                             : "Pauses scheduled project routines without archiving.")
-                            .font(JazFont.ui(12))
-                            .foregroundStyle(JazTheme.ink3)
-                    }
-                }
-                .toggleStyle(.systemGreen)
-                .disabled(busyAction)
-            } else if overview.project.paused {
-                Divider()
-                    .overlay(JazTheme.border)
-                Label("Project automation is paused", systemImage: "pause.circle")
-                    .font(JazFont.ui(13, weight: .medium))
-                    .foregroundStyle(JazTheme.ink2)
             }
         }
-        .padding(14)
-        .background(cardBackground)
     }
 
     // MARK: - Live Nested Threads
 
     @ViewBuilder
-    private func threadsSection(_ threads: [ProjectOverviewThread]) -> some View {
+    private func threadsSection(_ threads: [ProjectOverviewThread], counts: ProjectOverviewCounts) -> some View {
+        let visible = threads.prefix(showAllThreads ? threads.count : 4)
+        let summary = activitySummary(counts)
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("Live Tasks & Chats")
-                    .font(JazFont.ui(13, weight: .semibold))
-                    .foregroundStyle(JazTheme.ink2)
+                Text("Activity")
+                    .font(.title2.bold())
+                    .accessibilityAddTraits(.isHeader)
                 Spacer()
                 if isLive {
-                    Text("Live")
-                        .font(JazFont.ui(11, weight: .medium))
-                        .foregroundStyle(JazTheme.ink3)
+                    Label("Live", systemImage: "waveform")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(JazTheme.ok)
                 }
+            }
+            if !summary.isEmpty {
+                Text(summary).font(.footnote).monospacedDigit().foregroundStyle(JazTheme.ink2)
             }
 
             if threads.isEmpty {
-                Text("No active tasks or chats in this project yet.")
-                    .font(JazFont.ui(13))
-                    .foregroundStyle(JazTheme.ink3)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(14)
-                    .background(cardBackground)
+                Text("No active tasks or chats yet.")
+                    .font(.subheadline)
+                    .foregroundStyle(JazTheme.ink2)
             } else {
                 VStack(spacing: 0) {
-                    ForEach(Array(threads.enumerated()), id: \.element.id) { index, thread in
+                    ForEach(Array(visible.enumerated()), id: \.element.id) { index, thread in
                         if index > 0 {
                             Divider()
                                 .overlay(JazTheme.border)
@@ -302,7 +234,14 @@ struct ProjectOverviewSection: View {
                         }
                     }
                 }
-                .background(cardBackground)
+                .padding(.horizontal, -14)
+                if threads.count > 4 {
+                    Button(showAllThreads ? "Show less" : "Show all \(threads.count)") {
+                        showAllThreads.toggle()
+                    }
+                    .font(.subheadline.weight(.medium))
+                    .frame(minHeight: 44)
+                }
             }
         }
     }
@@ -313,8 +252,11 @@ struct ProjectOverviewSection: View {
     private func routinesSection(_ routines: [ProjectOverviewRoutine]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Routines")
-                .font(JazFont.ui(13, weight: .semibold))
-                .foregroundStyle(JazTheme.ink2)
+                .font(.headline)
+                .accessibilityAddTraits(.isHeader)
+            if let counts = overview?.counts {
+                Text("\(counts.activeRoutines) active").font(.footnote).foregroundStyle(JazTheme.ink2)
+            }
 
             VStack(spacing: 0) {
                 ForEach(Array(routines.enumerated()), id: \.element.id) { index, routine in
@@ -386,8 +328,9 @@ struct ProjectOverviewSection: View {
                         Image(systemName: "ellipsis.circle")
                             .font(.system(size: 17))
                             .foregroundStyle(JazTheme.ink2)
-                            .frame(width: 32, height: 32)
+                            .frame(width: 44, height: 44)
                     }
+                    .accessibilityLabel("Actions for \(routine.name)")
                 }
             }
         }
@@ -401,8 +344,8 @@ struct ProjectOverviewSection: View {
     private func artifactsSection(_ artifacts: [ProjectOverviewArtifact]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Artifacts")
-                .font(JazFont.ui(13, weight: .semibold))
-                .foregroundStyle(JazTheme.ink2)
+                .font(.headline)
+                .accessibilityAddTraits(.isHeader)
 
             VStack(spacing: 0) {
                 ForEach(Array(artifacts.enumerated()), id: \.element.id) { index, artifact in
@@ -462,19 +405,9 @@ struct ProjectOverviewSection: View {
     private var cardBackground: some View {
         RoundedRectangle(cornerRadius: 14, style: .continuous)
             .fill(JazTheme.surface)
-            .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(JazTheme.border, lineWidth: 1)
-            )
     }
 
     // MARK: - Actions
-
-    private func togglePaused(_ paused: Bool) async {
-        busyAction = true
-        defer { busyAction = false }
-        await projectStore.setPaused(paused, of: project, reporting: toastStore)
-    }
 
     private func updateCoordinator(botID: String?) async {
         busyAction = true

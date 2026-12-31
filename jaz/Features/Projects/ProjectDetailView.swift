@@ -26,6 +26,9 @@ struct ProjectDetailView: View {
     let projectID: String
 
     @State private var selectedTab: Tab = .overview
+    @State private var filesDirectory = ""
+    @State private var instructions = ProjectDocumentDraft()
+    @State private var memory = ProjectDocumentDraft()
     @State private var showAddChatSheet = false
     @State private var showPeople = false
     @State private var showRepos = false
@@ -184,34 +187,35 @@ struct ProjectDetailView: View {
     }
 
     private func projectContent(_ project: JazProject) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                projectHeader(project)
+        VStack(spacing: 0) {
+            ProjectSections(tabs: availableTabs, selection: $selectedTab)
+                .frame(maxWidth: 780)
+            Divider()
+            sectionContent(project)
+                .id(selectedTab)
+        }
+        .loadsProjectSettingOptions()
+    }
 
+    private func sectionContent(_ project: JazProject) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
                 if project.archived {
                     archivedBanner(project)
                 } else if project.paused {
                     pausedBanner(project)
                 }
                 if !project.archived && isViewer {
-                    ReadOnlyWorkspaceDock(
-                        detail: "View-only access — viewers can read chats, files, instructions, and memory, but cannot make changes."
-                    )
+                    Label("View only", systemImage: "eye")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(JazTheme.ink2)
                 }
-
-                if !overviewSupported, (!project.effectiveRepos.isEmpty || !project.effectiveLocalFolders.isEmpty) {
-                    ProjectResourcesCard(
-                        repos: project.effectiveRepos,
-                        localFolders: project.effectiveLocalFolders
-                    )
-                }
-
-                Picker("Project section", selection: $selectedTab) {
-                    ForEach(availableTabs) { tab in
-                        Text(tab.rawValue).tag(tab)
+                if selectedTab == availableTabs.first {
+                    projectHeader(project)
+                    if !overviewSupported {
+                        ProjectResourcesCard(repos: project.effectiveRepos, localFolders: project.effectiveLocalFolders)
                     }
                 }
-                .pickerStyle(.segmented)
 
                 switch selectedTab {
                 case .overview:
@@ -228,14 +232,15 @@ struct ProjectDetailView: View {
                 case .chats:
                     chatsTab(project)
                 case .files:
-                    ProjectFilesSection(project: project)
+                    ProjectFilesSection(project: project, currentDir: $filesDirectory)
                 case .instructions:
-                    ProjectDocumentSection(project: project, kind: .instructions)
+                    ProjectDocumentSection(project: project, kind: .instructions, draft: instructions)
                 case .memory:
-                    ProjectDocumentSection(project: project, kind: .memory)
+                    ProjectDocumentSection(project: project, kind: .memory, draft: memory)
                 }
             }
-            .padding(16)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 16)
             .frame(maxWidth: 780, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .center)
         }
@@ -250,7 +255,7 @@ struct ProjectDetailView: View {
             case .chats:
                 break
             case .files:
-                _ = await projectStore.loadFiles(projectID: projectID, dirPath: "")
+                _ = await projectStore.loadFiles(projectID: projectID, dirPath: filesDirectory)
             case .instructions:
                 _ = await projectStore.loadDocument(projectID: projectID, kind: .instructions)
             case .memory:
@@ -269,7 +274,7 @@ struct ProjectDetailView: View {
     }
 
     private func projectHeader(_ project: JazProject) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 2) {
             if canManage {
                 TextField(
                     "Add a description",
@@ -280,8 +285,10 @@ struct ProjectDetailView: View {
                     },
                     axis: .vertical
                 )
-                .font(JazFont.ui(14))
-                .foregroundStyle(JazTheme.ink2)
+                .font(.body)
+                .foregroundStyle(JazTheme.ink)
+                .frame(minHeight: 44)
+                .accessibilityLabel("Project description")
                 .focused($editingDescription)
                 .onChange(of: editingDescription) { _, editing in
                     if !editing {
@@ -305,19 +312,26 @@ struct ProjectDetailView: View {
                 Menu {
                     settingsMenu(project)
                 } label: {
-                    badges(project)
+                    HStack(spacing: 8) {
+                        badges(project)
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.subheadline)
+                            .foregroundStyle(JazTheme.ink2)
+                    }
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityHint("Opens project settings")
             } else {
                 if !project.description.trimmed.isEmpty {
                     Text(project.description.trimmed)
-                        .font(JazFont.ui(14))
-                        .foregroundStyle(JazTheme.ink2)
+                        .font(.body)
+                        .foregroundStyle(JazTheme.ink)
                 }
                 badges(project)
             }
         }
-        .loadsProjectSettingOptions()
     }
 
     private func saveDescription(of project: JazProject) {
@@ -335,7 +349,7 @@ struct ProjectDetailView: View {
     }
 
     private func badges(_ project: JazProject) -> some View {
-        FlowLayout(spacing: 8) {
+        FlowLayout(spacing: 14, lineSpacing: 6) {
             if connection.isCloud {
                 let access = badge(icon: project.visibilityKind.systemImage, text: project.visibilityKind.label)
                 if !canManage && project.visibilityKind == .selected {
@@ -343,17 +357,14 @@ struct ProjectDetailView: View {
                         showPeople = true
                     } label: {
                         access
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(project.visibilityKind.label)
                 } else {
                     access
                 }
-            }
-            if project.paused {
-                badge(icon: "pause.circle", text: "Paused")
-            }
-            if project.isViewer {
-                badge(icon: "eye", text: "View only")
             }
             if let parsed = project.parsedDefaultModel {
                 badge(icon: "cpu", text: parsed.model)
@@ -361,35 +372,18 @@ struct ProjectDetailView: View {
             if let environment = cloudWorkspace.environment(for: project.defaultEnvironmentID ?? "") {
                 badge(icon: "shippingbox", text: environment.name)
             }
-            if !project.effectiveRepos.isEmpty {
-                let count = project.effectiveRepos.count
-                badge(
-                    icon: "arrow.triangle.branch",
-                    text: count == 1 ? project.effectiveRepos[0].shortName : "\(count) repos"
-                )
-            }
-            if !project.effectiveLocalFolders.isEmpty {
-                let count = project.effectiveLocalFolders.count
-                badge(
-                    icon: "desktopcomputer",
-                    text: count == 1 ? project.effectiveLocalFolders[0].displayLabel : "\(count) local folders"
-                )
-            }
         }
     }
 
     private func badge(icon: String, text: String) -> some View {
         HStack(spacing: 5) {
             Image(systemName: icon)
-                .font(.system(size: 11, weight: .semibold))
+                .font(.caption)
             Text(text)
-                .font(JazFont.ui(12, weight: .medium))
-                .lineLimit(1)
+                .font(.footnote)
+                .lineLimit(2)
         }
         .foregroundStyle(JazTheme.ink2)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5)
-        .background(Capsule().fill(JazTheme.surface))
     }
 
     private func pausedBanner(_ project: JazProject) -> some View {
@@ -440,71 +434,39 @@ struct ProjectDetailView: View {
 
     @ViewBuilder
     private func chatsTab(_ project: JazProject) -> some View {
+        let chats = projectChats
         VStack(alignment: .leading, spacing: 12) {
-            if canStartChat {
-                HStack(spacing: 8) {
+            HStack {
+                Text("Chats")
+                    .font(.title2.bold())
+                    .accessibilityAddTraits(.isHeader)
+                Spacer()
+                if canStartChat && !unfiledChats.isEmpty {
                     Button {
-                        navigation.showNewChat(spaceID: project.id)
+                        showAddChatSheet = true
                     } label: {
-                        Label("New chat", systemImage: "plus")
-                            .font(JazFont.ui(13, weight: .semibold))
-                            .foregroundStyle(JazTheme.onPrimary)
-                            .padding(.horizontal, 14)
-                            .frame(minHeight: 36)
-                            .background(Capsule().fill(JazTheme.primary))
+                        Label("Add existing", systemImage: "folder.badge.plus")
+                            .font(.subheadline.weight(.medium))
+                            .frame(minHeight: 44)
                     }
-                    .buttonStyle(PressableButtonStyle())
-
-                    if !unfiledChats.isEmpty {
-                        Button {
-                            showAddChatSheet = true
-                        } label: {
-                            Label("Add existing chat", systemImage: "folder.badge.plus")
-                                .font(JazFont.ui(13, weight: .medium))
-                                .foregroundStyle(JazTheme.ink)
-                                .padding(.horizontal, 12)
-                                .frame(minHeight: 36)
-                                .background(Capsule().fill(JazTheme.surface))
-                        }
-                        .buttonStyle(PressableButtonStyle())
-                    }
-                    Spacer(minLength: 0)
+                    .accessibilityLabel("Add existing chat")
                 }
             }
 
-            if projectChats.isEmpty {
-                VStack(spacing: 8) {
-                    Image(systemName: "bubble.left")
-                        .font(.jazSystem(22, weight: .medium))
-                        .foregroundStyle(JazTheme.ink3)
-                    Text("No chats yet")
-                        .font(JazFont.ui(14, weight: .semibold))
-                        .foregroundStyle(JazTheme.ink)
-                    Text(canStartChat
-                         ? "Start a new chat above or move an existing chat into this project."
-                         : "No chats in this project yet.")
-                        .font(JazFont.ui(12))
-                        .foregroundStyle(JazTheme.ink3)
-                        .multilineTextAlignment(.center)
+            if chats.isEmpty {
+                ContentUnavailableView {
+                    Label("No chats yet", systemImage: "bubble.left.and.bubble.right")
+                } description: {
+                    if canStartChat { Text("Start a conversation in \(project.name).") }
+                } actions: {
+                    if canStartChat {
+                        Button("New chat") { navigation.showNewChat(spaceID: project.id) }
+                            .buttonStyle(.borderedProminent)
+                    }
                 }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 32)
-                .padding(.horizontal, 16)
-                .background(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(JazTheme.surface)
-                )
             } else {
-                ThreadRowList(items: projectChats, showsPinIcon: true)
-                    .padding(.vertical, 4)
-                    .background(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .fill(JazTheme.surface)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .strokeBorder(JazTheme.border, lineWidth: 1)
-                    )
+                ThreadRowList(items: chats, showsPinIcon: true)
+                    .padding(.horizontal, -14)
             }
         }
     }
@@ -521,6 +483,58 @@ struct ProjectDetailView: View {
         } else {
             toastStore.show("Moved chat to \(project?.name ?? "project")")
         }
+    }
+}
+
+private struct ProjectSections: View {
+    typealias Tab = ProjectDetailView.Tab
+    let tabs: [Tab]
+    @Binding var selection: Tab
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 5) {
+                ForEach(tabs) { tab in
+                    if tab != tabs.first { Spacer(minLength: 0) }
+                    button(tab)
+                }
+            }
+            .padding(.horizontal, 16)
+
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 20) {
+                        ForEach(tabs) { tab in button(tab).id(tab) }
+                    }
+                    .padding(.horizontal, 20)
+                }
+                .onChange(of: selection, initial: true) { _, next in
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+                        proxy.scrollTo(next, anchor: .center)
+                    }
+                }
+            }
+        }
+    }
+
+    private func button(_ tab: Tab) -> some View {
+        let selected = tab == selection
+        return Button {
+            selection = tab
+        } label: {
+            Text(tab.rawValue)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(selected ? JazTheme.ink : JazTheme.ink2)
+                .fixedSize()
+                .frame(minWidth: 44, minHeight: 46)
+                .contentShape(Rectangle())
+                .overlay(alignment: .bottom) {
+                    if selected { Capsule().fill(JazTheme.ink).frame(height: 2) }
+                }
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 

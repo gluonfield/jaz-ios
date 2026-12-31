@@ -37,26 +37,36 @@ struct ProjectsListView: View {
         filter == .active ? projectStore.error : projectStore.archivedError
     }
 
-    var body: some View {
-        VStack(spacing: 0) {
-            if projectStore.supportsCanonicalProjects {
-                Picker("Projects", selection: $filter) {
-                    ForEach(Filter.allCases) { item in
-                        Text(item.rawValue).tag(item)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
+    private var chatCounts: [String: Int] {
+        sessionStore.sessions.reduce(into: [String: Int]()) { counts, session in
+            if let id = session.spaceID, session.archived != true {
+                counts[id, default: 0] += 1
             }
-
-            content
         }
+    }
+
+    var body: some View {
+        Group { content }
         .background(JazTheme.bg.ignoresSafeArea())
-        .navigationTitle("Projects")
-        .navigationBarTitleDisplayMode(.inline)
+        .navigationTitle(filter == .active ? "Projects" : "Archived projects")
+        .navigationBarTitleDisplayMode(.large)
         .searchable(text: $searchQuery, prompt: "Search projects")
         .toolbar {
+            if projectStore.supportsCanonicalProjects {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Picker("Projects", selection: $filter) {
+                            ForEach(Filter.allCases) { item in
+                                Label(item.rawValue, systemImage: item == .active ? "folder" : "archivebox").tag(item)
+                            }
+                        }
+                    } label: {
+                        Image(systemName: filter == .active ? "line.3.horizontal.decrease.circle" : "archivebox.fill")
+                    }
+                    .accessibilityLabel("Filter projects")
+                    .accessibilityValue(filter.rawValue)
+                }
+            }
             if connection.canWriteWorkspace && projectStore.supportsCanonicalProjects {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
@@ -102,6 +112,8 @@ struct ProjectsListView: View {
             }
             .padding(24)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if displayedProjects.isEmpty && !searchQuery.trimmed.isEmpty {
+            ContentUnavailableView.search(text: searchQuery)
         } else if displayedProjects.isEmpty {
             VStack(spacing: 10) {
                 Image(systemName: filter == .archived ? "archivebox" : "folder")
@@ -122,6 +134,7 @@ struct ProjectsListView: View {
             .padding(24)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
+            let counts = chatCounts
             List {
                 ForEach(displayedProjects) { project in
                     Button {
@@ -131,9 +144,12 @@ struct ProjectsListView: View {
                             navigation.showProject(project.id)
                         }
                     } label: {
-                        projectRow(project)
+                        projectRow(project, chatCount: counts[project.id, default: 0])
                     }
-                    .listRowBackground(JazTheme.surface)
+                    .buttonStyle(.plain)
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20))
+                    .listRowSeparatorTint(JazTheme.borderDim)
                     .contextMenu {
                         ProjectContextMenuItems(
                             project: project,
@@ -142,6 +158,7 @@ struct ProjectsListView: View {
                     }
                 }
             }
+            .listStyle(.plain)
             .scrollContentBackground(.hidden)
             .shimmerRefreshable {
                 await refreshCurrent()
@@ -149,42 +166,53 @@ struct ProjectsListView: View {
         }
     }
 
-    private func projectRow(_ project: JazProject) -> some View {
-        let chatCount = sessionStore.sessions.filter { $0.spaceID == project.id && $0.archived != true }.count
-        return HStack(spacing: 12) {
+    private func projectRow(_ project: JazProject, chatCount: Int) -> some View {
+        let details = metadata(project, chatCount: chatCount)
+        return HStack(spacing: 14) {
+            Image(systemName: project.archived ? "archivebox.fill" : "folder.fill")
+                .symbolRenderingMode(.hierarchical)
+                .font(.title2)
+                .foregroundStyle(JazTheme.ink2)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 Text(project.name)
-                    .font(JazFont.ui(16, weight: .medium))
+                    .font(.headline)
                     .foregroundStyle(JazTheme.ink)
-                    .lineLimit(1)
+                    .lineLimit(2)
                 if !project.description.trimmed.isEmpty {
                     Text(project.description.trimmed)
-                        .font(JazFont.ui(13))
+                        .font(.subheadline)
                         .foregroundStyle(JazTheme.ink2)
                         .lineLimit(2)
                 }
-                HStack(spacing: 8) {
-                    if chatCount > 0 {
-                        Text("\(chatCount) \(chatCount == 1 ? "chat" : "chats")")
-                    }
-                    if let files = project.fileCount, files > 0 {
-                        Text("\(files) \(files == 1 ? "file" : "files")")
-                    }
-                    if project.isViewer {
-                        Text("View only")
-                    } else if connection.isCloud {
-                        Text(project.visibilityKind.label)
-                    }
+                if !details.isEmpty {
+                    Text(details)
+                        .font(.footnote)
+                        .monospacedDigit()
+                        .foregroundStyle(JazTheme.ink2)
                 }
-                .font(JazFont.ui(12))
-                .foregroundStyle(JazTheme.ink3)
             }
             Spacer(minLength: 8)
             Image(systemName: "chevron.right")
-                .font(.system(size: 12, weight: .semibold))
+                .font(.caption.weight(.semibold))
                 .foregroundStyle(JazTheme.ink3)
+                .accessibilityHidden(true)
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 16)
+        .contentShape(Rectangle())
+    }
+
+    private func metadata(_ project: JazProject, chatCount: Int) -> String {
+        var parts: [String] = []
+        if project.paused && !project.archived { parts.append("Paused") }
+        if chatCount > 0 { parts.append(chatCount == 1 ? "1 chat" : "\(chatCount) chats") }
+        if let files = project.fileCount, files > 0 { parts.append(files == 1 ? "1 file" : "\(files) files") }
+        if project.isViewer {
+            parts.append("View only")
+        } else if connection.isCloud {
+            parts.append(project.visibilityKind.label)
+        }
+        return parts.joined(separator: " · ")
     }
 
     private func refreshCurrent() async {

@@ -398,12 +398,15 @@ final class ProjectStore {
             return documentsByKey[DocumentKey(projectID: projectID, kind: kind)]
         }
         let key = DocumentKey(projectID: projectID, kind: kind)
+        let baseline = documentsByKey[key]
         loadingDocuments.insert(key)
         documentErrors[key] = nil
         defer { loadingDocuments.remove(key) }
         do {
             let doc = try await repo.projectsAPI.document(projectID: projectID, kind: kind)
             guard connection.repository === repo else { return nil }
+            // A save or conflict response received during this read takes precedence.
+            guard documentsByKey[key] == baseline else { return documentsByKey[key] }
             documentsByKey[key] = doc
             cache.setProjectDocument(doc, projectID: projectID, kind: kind)
             return doc

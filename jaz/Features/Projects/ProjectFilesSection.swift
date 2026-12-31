@@ -10,7 +10,7 @@ struct ProjectFilesSection: View {
 
     let project: JazProject
 
-    @State private var currentDir = ""
+    @Binding var currentDir: String
     @State private var showFileImporter = false
     @State private var showNewFolderAlert = false
     @State private var newFolderName = ""
@@ -59,10 +59,6 @@ struct ProjectFilesSection: View {
         VStack(alignment: .leading, spacing: 12) {
             actionBar
 
-            if !breadcrumbs.isEmpty {
-                breadcrumbBar
-            }
-
             if let actionError {
                 ErrorNotice(message: actionError)
             }
@@ -77,27 +73,11 @@ struct ProjectFilesSection: View {
             } else if isLoading && entries.isEmpty {
                 SkeletonRows(count: 4)
             } else if entries.isEmpty {
-                VStack(spacing: 8) {
-                    Image(systemName: "doc")
-                        .font(.jazSystem(22, weight: .medium))
-                        .foregroundStyle(JazTheme.ink3)
-                    Text("No files yet")
-                        .font(JazFont.ui(14, weight: .semibold))
-                        .foregroundStyle(JazTheme.ink)
-                    Text(canEdit
-                         ? "Upload documents, notes, or data files for every chat in this project."
-                         : "This project has no files yet.")
-                        .font(JazFont.ui(12))
-                        .foregroundStyle(JazTheme.ink3)
-                        .multilineTextAlignment(.center)
+                ContentUnavailableView {
+                    Label(currentDir.isEmpty ? "No files yet" : "This folder is empty", systemImage: "folder")
+                } description: {
+                    if canEdit { Text("Upload a file to use it in project chats.") }
                 }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 32)
-                .padding(.horizontal, 16)
-                .background(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(JazTheme.surface)
-                )
             } else {
                 VStack(spacing: 0) {
                     ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
@@ -105,18 +85,10 @@ struct ProjectFilesSection: View {
                         if index < entries.count - 1 {
                             Divider()
                                 .overlay(JazTheme.border.opacity(0.6))
-                                .padding(.leading, 44)
+                                .padding(.leading, 36)
                         }
                     }
                 }
-                .background(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(JazTheme.surface)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(JazTheme.border, lineWidth: 1)
-                )
             }
         }
         .task(id: cacheKey) {
@@ -185,45 +157,31 @@ struct ProjectFilesSection: View {
 
     private var actionBar: some View {
         HStack(spacing: 8) {
-            if !canEdit {
-                Text("View-only access")
-                    .font(JazFont.ui(12))
-                    .foregroundStyle(JazTheme.ink3)
-            } else if uploadingCount > 0 {
-                HStack(spacing: 6) {
-                    ProgressView()
-                        .controlSize(.small)
-                    Text("Uploading \(uploadingCount)…")
-                        .font(JazFont.ui(12))
-                        .foregroundStyle(JazTheme.ink3)
-                }
+            if breadcrumbs.isEmpty {
+                Text("Files")
+                    .font(.title2.bold())
+                    .accessibilityAddTraits(.isHeader)
+            } else {
+                breadcrumbBar
             }
             Spacer(minLength: 8)
             if canEdit {
-                Button {
-                    newFolderName = ""
-                    showNewFolderAlert = true
-                } label: {
-                    Label("New folder", systemImage: "folder.badge.plus")
-                        .font(JazFont.ui(13, weight: .medium))
-                        .foregroundStyle(JazTheme.ink)
-                        .padding(.horizontal, 10)
-                        .frame(minHeight: 34)
-                        .background(Capsule().fill(JazTheme.surface))
+                if uploadingCount > 0 {
+                    ProgressView("Uploading \(uploadingCount)…").font(.footnote)
+                } else {
+                    Menu {
+                        Button("Upload files", systemImage: "arrow.up.doc") { showFileImporter = true }
+                        Button("New folder", systemImage: "folder.badge.plus") {
+                            newFolderName = ""
+                            showNewFolderAlert = true
+                        }
+                    } label: {
+                        Label("Add", systemImage: "plus")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(minWidth: 44, minHeight: 44)
+                    }
+                    .accessibilityLabel("Add files or folder")
                 }
-                .buttonStyle(PressableButtonStyle())
-
-                Button {
-                    showFileImporter = true
-                } label: {
-                    Label("Upload", systemImage: "arrow.up.doc")
-                        .font(JazFont.ui(13, weight: .semibold))
-                        .foregroundStyle(JazTheme.onPrimary)
-                        .padding(.horizontal, 12)
-                        .frame(minHeight: 34)
-                        .background(Capsule().fill(JazTheme.primary))
-                }
-                .buttonStyle(PressableButtonStyle())
             }
         }
     }
@@ -241,19 +199,21 @@ struct ProjectFilesSection: View {
                         currentDir = crumb.path
                     } label: {
                         Text(crumb.label)
-                            .font(JazFont.ui(13, weight: index == breadcrumbs.count - 1 ? .semibold : .regular))
+                            .font(.subheadline.weight(index == breadcrumbs.count - 1 ? .semibold : .regular))
                             .foregroundStyle(index == breadcrumbs.count - 1 ? JazTheme.ink : JazTheme.ink2)
                             .padding(.horizontal, 6)
-                            .padding(.vertical, 4)
+                            .frame(minWidth: 44, minHeight: 44)
                     }
                     .buttonStyle(.plain)
                 }
             }
         }
+        .defaultScrollAnchor(.trailing)
+        .id(currentDir)
     }
 
     private func fileRow(_ entry: ProjectFileEntry) -> some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 4) {
             Button {
                 if entry.isDirectory {
                     currentDir = entry.path
@@ -268,13 +228,13 @@ struct ProjectFilesSection: View {
                         .frame(width: 24)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(entry.name)
-                            .font(JazFont.ui(15, weight: .medium))
+                            .font(.body.weight(.medium))
                             .foregroundStyle(JazTheme.ink)
                             .lineLimit(1)
                             .truncationMode(.middle)
                         Text(metadataLine(for: entry))
-                            .font(JazFont.ui(12))
-                            .foregroundStyle(JazTheme.ink3)
+                            .font(.footnote)
+                            .foregroundStyle(JazTheme.ink2)
                             .monospacedDigit()
                     }
                     Spacer(minLength: 8)
@@ -287,7 +247,6 @@ struct ProjectFilesSection: View {
                             .foregroundStyle(JazTheme.ink3)
                     }
                 }
-                .padding(.horizontal, 14)
                 .padding(.vertical, 11)
                 .contentShape(Rectangle())
             }
@@ -317,10 +276,9 @@ struct ProjectFilesSection: View {
                     Image(systemName: "ellipsis")
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(JazTheme.ink3)
-                        .frame(width: 36, height: 36)
+                        .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
-                .padding(.trailing, 6)
                 .accessibilityLabel("Actions for \(entry.name)")
             }
         }
@@ -369,6 +327,7 @@ struct ProjectFilesSection: View {
             actionError = error.localizedDescription
         case let .success(urls):
             guard !urls.isEmpty else { return }
+            let destination = currentDir
             Task {
                 actionError = nil
                 uploadingCount += urls.count
@@ -380,7 +339,7 @@ struct ProjectFilesSection: View {
                             ?? "application/octet-stream"
                         _ = try await projectStore.uploadFile(
                             projectID: project.id,
-                            dirPath: currentDir,
+                            dirPath: destination,
                             fileName: url.lastPathComponent,
                             data: data,
                             contentType: contentType
