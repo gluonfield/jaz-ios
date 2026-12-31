@@ -117,6 +117,7 @@ struct ComposerBar<Options: View, Accessories: View>: View {
             }
             .disabled(micDisabled)
             primaryButton
+                .sensoryFeedback(.impact(weight: .light), trigger: submissions)
         }
     }
 
@@ -217,22 +218,19 @@ struct ComposerBar<Options: View, Accessories: View>: View {
                 .disabled(micDisabled || !enabled)
                 .accessibilityLabel("Voice mode")
         case let .send(enabled, failed, queue, send):
-            button("arrow.up", size: 19, fill: .blue, ink: .white, action: send)
+            button("arrow.up", size: 19, fill: .blue, ink: .white, queue: enabled ? queue : nil, action: send)
                 .disabled(!enabled)
                 .opacity(enabled ? 1 : 0.5)
-                .accessibilityHint(failed ? "Retry or remove the file that did not upload" : "")
-                .sensoryFeedback(.impact(weight: .light), trigger: submissions)
                 .keyboardShortcut(.return, modifiers: .command)
                 .accessibilityLabel("Send message")
-                .contextMenu {
-                    if let queue { Button("Add to queue", systemImage: "text.badge.plus", action: queue) }
-                }
+                .accessibilityHint(failed ? "Retry or remove the file that did not upload" : "")
         }
     }
 
-    private func button(_ icon: String, size: CGFloat, fill: Color = JazTheme.ink,
-                        ink: Color = JazTheme.bg, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+    @ViewBuilder private func button(_ icon: String, size: CGFloat, fill: Color = JazTheme.ink,
+                                     ink: Color = JazTheme.bg, queue: (() -> Void)? = nil,
+                                     action: @escaping () -> Void) -> some View {
+        let control = Button(action: action) {
             Image(systemName: icon)
                 .font(.jazSystem(size, weight: .semibold))
                 .foregroundStyle(ink)
@@ -241,6 +239,28 @@ struct ComposerBar<Options: View, Accessories: View>: View {
                 .frame(width: 44, height: InputSurface.compactRowHeight)
                 .contentShape(Circle())
         }
-        .buttonStyle(PressableButtonStyle())
+        if let queue {
+            control
+                .buttonStyle(QueueableSendStyle(queue: queue))
+                .accessibilityAction(named: "Add to queue", queue)
+        } else {
+            control.buttonStyle(PressableButtonStyle())
+        }
+    }
+}
+
+/// One recognizer wins the press. A hold must never also send on finger-up.
+private struct QueueableSendStyle: PrimitiveButtonStyle {
+    let queue: () -> Void
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .gesture(LongPressGesture().exclusively(before: TapGesture()).onEnded { press in
+                switch press {
+                case .first: queue()
+                case .second: configuration.trigger()
+                }
+            })
+            .accessibilityAction { configuration.trigger() }
     }
 }

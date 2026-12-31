@@ -3,6 +3,6 @@
   "ci_product_id": "E76DD69B-AFD4-4456-9049-C787A7CBA07D",
   "workflow_name": "Default",
   "version_prefix": "0.4",
-  "whats_new": "- Fix a crash when stopping dictation. If background transcription is interrupted, unfinished text stays in your draft.\n- Keep intermediate answers visible while Jaz works, even when they arrive alongside tool calls.\n- Get notified when threads and bots finish, with background checks when Apple push is unavailable.\n- Track speech model downloads in chat and resume after a connection drops.\n- Find project activity, chats, files, instructions and memory in a redesigned Projects view.\n- Keep unsaved instructions and memory edits when switching project sections.\n- See where to review folder access when a chat needs files from your computer.",
+  "whats_new": "- Hold Send while Jaz is working to queue a message without closing the keyboard.\n- Fix a crash when stopping dictation. If background transcription is interrupted, unfinished text stays in your draft.\n- Keep intermediate answers visible while Jaz works, even when they arrive alongside tool calls.\n- Get notified when threads and bots finish, with background checks when Apple push is unavailable.\n- Track speech model downloads in chat and resume after a connection drops.\n- Find project activity, chats, files, instructions and memory in a redesigned Projects view.\n- Keep unsaved instructions and memory edits when switching project sections.\n- See where to review folder access when a chat needs files from your computer.",
   "localized_whats_new": {}
 }

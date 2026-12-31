@@ -66,8 +66,7 @@ struct ChatComposer: View, Equatable {
     @FocusState private var focused: Bool
 
     /// Compared by its inputs, and its actions by whether they are offered.
-    /// The chat redraws for every streamed token, and redrawing the composer
-    /// rebuilds an open menu under the finger, which drops the press on Add to queue.
+    /// A streamed token shouldn't interrupt a press on the composer.
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.sessionID == rhs.sessionID &&
             lhs.fileSource == rhs.fileSource &&
@@ -267,7 +266,11 @@ extension ChatComposer {
     }
 
     private func submitComposer() {
-        submit(via: onSend)
+        submit { text, plan, attachments, reply in
+            onSend(text, plan, attachments, reply)
+            // Only immediate sends hand the screen back to the transcript.
+            focused = false
+        }
     }
 
     private func submit(via send: (String, Bool, [AttachmentUpload], MessageReply?) -> Void) {
@@ -283,8 +286,6 @@ extension ChatComposer {
         submissions += 1
         send(outgoing, offersPlan && planRequested, outgoingAttachments, replies?.draft?.reply)
         withAnimation(MessageMotion.replyBar) { replies?.draft = nil }
-        // Sending hands the screen back to the transcript.
-        focused = false
         draft = ComposerDraft()
         planRequested = false
         preferences.setDraft(draft, for: effectiveDraftKey)

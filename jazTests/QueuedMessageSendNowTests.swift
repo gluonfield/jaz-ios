@@ -67,6 +67,28 @@ final class QueuedMessageSendNowTests: XCTestCase {
         try await verifyComposerSendWhileStreaming(cloud: true)
     }
 
+    func testShortHoldStillSendsInsteadOfQueuing() async throws {
+        let (window, live) = try await openRunningThread(cloud: true, queued: ["Waiting change"], draft: "Send now")
+        defer { live.cancel() }
+        let send = await window.accessibilityFrame(of: "Send message")
+        let frame = try XCTUnwrap(send)
+        let pressed = await SyntheticFinger.tap(CGPoint(x: frame.midX, y: frame.midY), in: window, holding: .milliseconds(250))
+        XCTAssertTrue(pressed)
+        let submitted = await settles { !self.server.submissions.isEmpty }
+        XCTAssertTrue(submitted)
+        XCTAssertEqual(server.submissions.map(\.mode), ["steer"])
+    }
+
+    func testVoiceOverCanQueueWithoutHoldingSend() async throws {
+        let (window, live) = try await openRunningThread(cloud: false, queued: ["Waiting change"], draft: "Later")
+        defer { live.cancel() }
+        let activated = await window.activate("Add to queue")
+        XCTAssertTrue(activated)
+        let submitted = await settles { !self.server.submissions.isEmpty }
+        XCTAssertTrue(submitted)
+        XCTAssertEqual(server.submissions.map(\.mode), ["queue"])
+    }
+
     /// Shows a thread running a turn with prompts waiting, and starts its
     /// answer streaming with the usage reports a run sends.
     private func openRunningThread(cloud: Bool, queued: [String], draft: String? = nil) async throws -> (window: UIWindow, live: Task<Void, Never>) {
@@ -196,25 +218,44 @@ final class QueuedMessageSendNowTests: XCTestCase {
         XCTAssertTrue(sessions.visibleQueue(for: LiveQueueServer.threadID).pending.isEmpty)
     }
 
-    func testComposerCanExplicitlyQueueWhileStreaming() async throws {
-        let (window, live) = try await openRunningThread(cloud: true, queued: ["Waiting change"], draft: "Do this later")
+    func testCloudHoldQueuesOnceWithoutDismissingTheKeyboard() async throws {
+        try await verifyHoldToQueue(cloud: true)
+    }
+
+    func testLocalHoldQueuesOnceWithoutDismissingTheKeyboard() async throws {
+        try await verifyHoldToQueue(cloud: false)
+    }
+
+    private func verifyHoldToQueue(cloud: Bool) async throws {
+        let (window, live) = try await openRunningThread(cloud: cloud, queued: ["Waiting change"])
         defer { live.cancel() }
+        window.makeKeyAndVisible()
+        let field = await window.accessibilityFrame(of: "Reply to jaz")
+        let input = try XCTUnwrap(field)
+        let tapped = await SyntheticFinger.tap(CGPoint(x: input.midX, y: input.midY), in: window)
+        XCTAssertTrue(tapped)
+        let focused = await settles { window.descendants(of: UITextView.self).contains(where: \.isFirstResponder) }
+        XCTAssertTrue(focused)
+        let editor = try XCTUnwrap(window.descendants(of: UITextView.self).first(where: \.isFirstResponder))
+        editor.insertText("Do this later")
+        try await Task.sleep(for: .milliseconds(350)) // Let the keyboard settle before locating Send.
         let send = await window.accessibilityFrame(of: "Send message")
         let frame = try XCTUnwrap(send)
-        let held = await SyntheticFinger.hold(CGPoint(x: frame.midX, y: frame.midY), in: window)
-        XCTAssertTrue(held)
-        let offered = await menuItem("Add to queue", in: window)
-        XCTAssertNotNil(offered)
-        let rebuilds = await menuRebuilds(in: window, title: "Add to queue")
-        XCTAssertEqual(rebuilds, 0, "The open menu was rebuilt while the answer streamed")
-        let item = await menuItem("Add to queue", in: window)
-        let choice = try XCTUnwrap(item, "The menu closed by itself")
-        let chosen = await SyntheticFinger.tap(center(of: choice, in: window), in: window)
-        XCTAssertTrue(chosen)
+        let finger = try XCTUnwrap(SyntheticFinger(downAt: CGPoint(x: frame.midX, y: frame.midY), in: window))
+        try await Task.sleep(for: .milliseconds(800))
+        XCTAssertTrue(editor.isFirstResponder)
+        XCTAssertTrue(menuCells(in: window, title: "Add to queue").isEmpty)
+        finger.lift()
         let queued = await settles(within: .seconds(3)) { self.rowTexts == ["Waiting change", "Do this later"] }
         XCTAssertTrue(queued)
         XCTAssertEqual(server.submissions.map(\.mode), ["queue"])
         XCTAssertEqual(server.steered, [])
+        XCTAssertTrue(editor.isFirstResponder)
+        XCTAssertTrue(editor.text.isEmpty)
+        editor.insertText("Next draft")
+        let ready = await window.accessibilityFrame(of: "Send message")
+        XCTAssertNotNil(ready)
+        XCTAssertEqual(editor.text, "Next draft")
     }
 
     private var rowTexts: [String] {
@@ -244,7 +285,8 @@ final class QueuedMessageSendNowTests: XCTestCase {
     /// swaps in its own copy of a menu once, as the menu lands; any other
     /// rebuild replaces the row under the finger, and the press
     /// already on it is lost.
-    private func menuRebuilds(in window: UIWindow, title: String = "Send now", over duration: Duration = .milliseconds(1600)) async -> Int {
+    private func menuRebuilds(in window: UIWindow, over duration: Duration = .milliseconds(1600)) async -> Int {
+        let title = "Send now"
         var seen = menuCells(in: window, title: title)
         var rebuilds = 0
         var lastRebuild: ContinuousClock.Instant?
@@ -412,6 +454,7 @@ private final class LiveQueueServer {
         seq += 1
         let event: [String: Any] = [
             "seq": seq, "session_id": Self.threadID, "type": "acp_message",
+            "projection_key": "acp_message:\(Self.threadID):1:answer", "projection_op": "append",
             "at": ISO8601DateFormatter().string(from: .now), "content": "word \(seq) ",
             "acp": ["id": Self.threadID, "slug": Self.threadID, "agent": "claude", "session_id": "native", "state": "running", "assistant": "word \(seq) "]
         ]
