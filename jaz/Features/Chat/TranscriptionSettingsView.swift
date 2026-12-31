@@ -1,5 +1,27 @@
 import SwiftUI
 
+struct SpeechModelProgress: View {
+    let store: TinyASRModelStore
+
+    var body: some View {
+        let percent = store.downloadProgress.formatted(.percent.precision(.fractionLength(0)))
+        VStack(spacing: 4) {
+            HStack {
+                Text(store.downloadState.label)
+                Spacer(minLength: 4)
+                Text(percent).monospacedDigit().fixedSize()
+            }
+            .font(.caption.weight(.medium))
+            .foregroundStyle(.secondary)
+            ProgressView(value: store.downloadProgress)
+                .progressViewStyle(.linear)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(store.downloadState.label)
+        .accessibilityValue(percent)
+    }
+}
+
 struct TranscriptionSettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var store = TinyASRModelStore.shared
@@ -70,14 +92,17 @@ struct TranscriptionSettingsView: View {
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                                 if downloading {
-                                    ProgressView(value: store.downloadProgress)
+                                    SpeechModelProgress(store: store)
                                 }
                             }
                             Spacer()
                             if downloading {
-                                Text("\(Int((store.downloadProgress * 100).rounded()))%")
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundStyle(.secondary)
+                                Button(action: store.cancelDownload) {
+                                    Image(systemName: "xmark.circle")
+                                        .frame(width: 44, height: 44)
+                                }
+                                .buttonStyle(.borderless)
+                                .accessibilityLabel("Cancel download")
                             } else if installed {
                                 if selected {
                                     Image(systemName: "checkmark")

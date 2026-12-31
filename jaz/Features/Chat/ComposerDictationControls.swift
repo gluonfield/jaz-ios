@@ -61,8 +61,6 @@ struct ComposerDictationControls: View {
             return "Sending…"
         }
         switch dictation.phase {
-        case .downloading:
-            return "Downloading speech model…"
         case .transcribing:
             return "Transcribing…"
         default:
@@ -107,6 +105,9 @@ struct ComposerDictationControls: View {
                 Group {
                     if dictation.phase == .recording {
                         meter
+                    } else if dictation.phase == .downloading {
+                        SpeechModelProgress(store: .shared)
+                            .padding(.horizontal, 8)
                     } else {
                         Text(label)
                             .font(.jazSystem(15))
@@ -116,7 +117,7 @@ struct ComposerDictationControls: View {
                 }
                 .frame(maxWidth: .infinity)
 
-                trailingActions
+                if dictation.phase != .downloading { trailingActions }
             }
         }
     }

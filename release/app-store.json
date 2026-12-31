@@ -3,6 +3,6 @@
   "ci_product_id": "E76DD69B-AFD4-4456-9049-C787A7CBA07D",
   "workflow_name": "Default",
   "version_prefix": "0.4",
-  "whats_new": "- Read progress updates and partial answers directly in chat while Jaz works.\n- Find project activity, chats, files, instructions and memory in a redesigned Projects view.\n- Keep unsaved instructions and memory edits when switching project sections.\n- See where to review folder access when a chat needs files from your computer.",
+  "whats_new": "- Track speech model downloads in chat and resume after a connection drops.\n- Read progress updates and partial answers directly in chat while Jaz works.\n- Find project activity, chats, files, instructions and memory in a redesigned Projects view.\n- Keep unsaved instructions and memory edits when switching project sections.\n- See where to review folder access when a chat needs files from your computer.",
   "localized_whats_new": {}
 }

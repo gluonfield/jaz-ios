@@ -387,6 +387,10 @@ private final class ActiveRun {
 
     private func deliverCompletion(error: Error?) {
         guard !Task.isCancelled, !tornDown, let owner else { return }
+        if error is CancellationError, owner.phase == .downloading {
+            owner.cancel()
+            return
+        }
         owner.complete(
             self,
             preserved: transcriptBuffer.resolvedText,
@@ -525,6 +529,18 @@ private final class TinyASRComposerDictationEngine: ComposerDictationEngine {
             throw ComposerDictationError("Allow microphone access for Jaz in Settings.")
         }
         try Task.checkCancellation()
+        let ready: (modelURL: URL, vadURL: URL, lang: String)
+        do {
+            ready = try await modelStore.ensureSelectedReady {
+                onPhaseChange(.downloading)
+            }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw ComposerDictationError("The speech model could not be prepared:", error)
+        }
+        try Task.checkCancellation()
+        onPhaseChange(.starting)
         do {
             try audioSession.activate()
         } catch {
@@ -532,15 +548,6 @@ private final class TinyASRComposerDictationEngine: ComposerDictationEngine {
         }
         audioSessionActive = true
         do {
-            let ready: (modelURL: URL, vadURL: URL, lang: String)
-            do {
-                ready = try await modelStore.ensureSelectedReady {
-                    onPhaseChange(.downloading)
-                }
-            } catch {
-                throw ComposerDictationError("The speech model could not be prepared:", error)
-            }
-            try Task.checkCancellation()
             let worker = try await Task.detached(priority: .userInitiated) {
                 try TinyASRWorker(
                     modelURL: ready.modelURL,

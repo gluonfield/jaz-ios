@@ -3,7 +3,7 @@ import Foundation
 import Observation
 import zlib
 
-struct TinyASRAsset: Sendable, Equatable {
+nonisolated struct TinyASRAsset: Sendable, Equatable {
     let path: String
     let filename: String
     let bytes: Int
@@ -188,7 +188,7 @@ enum TinyASRCatalog {
     }
 }
 
-enum TinyASRModelError: LocalizedError {
+nonisolated enum TinyASRModelError: LocalizedError {
     case unknownPack(String)
     case packNotInstalled(String)
     case downloadFailed(String)
@@ -216,11 +216,11 @@ final class TinyASRModelStore {
     private(set) var installedPackIDs: Set<String> = []
     private(set) var downloadingPackID: String?
     private(set) var downloadProgress: Double = 0
+    private(set) var downloadState = TinyASRDownload.State.downloading
     var error: String?
 
     @ObservationIgnored private let directory: URL
     @ObservationIgnored private let defaults: UserDefaults
-    @ObservationIgnored private let session: URLSession
     @ObservationIgnored private var inflight: Task<Void, Error>?
 
     private static let packKey = "tinyasr.selectedPackID"
@@ -228,11 +228,9 @@ final class TinyASRModelStore {
 
     init(
         directory: URL? = nil,
-        defaults: UserDefaults = .standard,
-        session: URLSession = .shared
+        defaults: UserDefaults = .standard
     ) {
         self.defaults = defaults
-        self.session = session
         if let directory {
             self.directory = directory
         } else {
@@ -299,19 +297,26 @@ final class TinyASRModelStore {
         guard let pack = TinyASRCatalog.pack(id: packID) else {
             throw TinyASRModelError.unknownPack(packID)
         }
-        if let inflight {
+        while let inflight {
             try await inflight.value
-            refreshInstalled()
-            if installedPackIDs.contains(pack.id) && vadInstalled {
-                return
-            }
+            try Task.checkCancellation()
+            if installedPackIDs.contains(pack.id) && vadInstalled { return }
         }
+        try Task.checkCancellation()
         let task = Task { @MainActor in
+            defer { self.inflight = nil }
             try await performDownload(pack: pack)
         }
         inflight = task
-        defer { inflight = nil }
-        try await task.value
+        try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
+    func cancelDownload() {
+        inflight?.cancel()
     }
 
     func selectPack(_ packID: String, lang: String? = nil) throws {
@@ -352,9 +357,10 @@ final class TinyASRModelStore {
     }
 
     private func performDownload(pack: TinyASRPack) async throws {
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         downloadingPackID = pack.id
+        defer { downloadingPackID = nil }
         downloadProgress = 0
+        downloadState = .downloading
         error = nil
         var assets: [TinyASRAsset] = []
         if !vadInstalled {
@@ -364,74 +370,28 @@ final class TinyASRModelStore {
             assets.append(pack.asset)
         }
         let total = Double(max(1, assets.reduce(0) { $0 + $1.bytes }))
-        var doneBytes = 0.0
+        var doneBytes = 0
         do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            guard let baseURL = URL(string: TinyASRCatalog.baseURLString) else {
+                throw TinyASRModelError.downloadFailed(pack.label)
+            }
             for asset in assets {
-                try await downloadAndVerify(asset) { received in
-                    self.downloadProgress = min(0.99, (doneBytes + Double(received)) / total)
+                let download = TinyASRDownload(
+                    asset: asset, source: baseURL.appendingPathComponent(asset.path), target: assetURL(asset)
+                )
+                try await download.install { [doneBytes] received, state in
+                    self.downloadState = state
+                    self.downloadProgress = min(0.99, Double(doneBytes + received) / total)
                 }
-                doneBytes += Double(asset.bytes)
+                doneBytes += asset.bytes
             }
             refreshInstalled()
             downloadProgress = 1
-            downloadingPackID = nil
         } catch {
-            downloadProgress = 0
-            downloadingPackID = nil
-            self.error = error.localizedDescription
+            if !Task.isCancelled { self.error = error.localizedDescription }
             throw error
         }
-    }
-
-    private func downloadAndVerify(_ asset: TinyASRAsset, onProgress: @escaping @MainActor (Int) -> Void) async throws {
-        guard let baseURL = URL(string: TinyASRCatalog.baseURLString) else {
-            throw TinyASRModelError.downloadFailed(asset.filename)
-        }
-        let url = baseURL.appendingPathComponent(asset.path)
-        var request = URLRequest(url: url)
-        request.setValue("JazIOS/TinyASR", forHTTPHeaderField: "User-Agent")
-        let (bytes, response) = try await session.bytes(for: request)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            throw TinyASRModelError.downloadFailed(asset.filename)
-        }
-        let maxAllowed = asset.bytes + 65_536
-        var compressed = Data()
-        compressed.reserveCapacity(asset.bytes)
-        var buffer: [UInt8] = []
-        buffer.reserveCapacity(65_536)
-        var lastReport = 0
-        for try await byte in bytes {
-            buffer.append(byte)
-            if buffer.count >= 65_536 {
-                if compressed.count + buffer.count > maxAllowed {
-                    throw TinyASRModelError.downloadFailed(asset.filename)
-                }
-                compressed.append(contentsOf: buffer)
-                buffer.removeAll(keepingCapacity: true)
-                if compressed.count - lastReport >= 262_144 {
-                    lastReport = compressed.count
-                    onProgress(compressed.count)
-                }
-            }
-        }
-        if !buffer.isEmpty {
-            if compressed.count + buffer.count > maxAllowed {
-                throw TinyASRModelError.downloadFailed(asset.filename)
-            }
-            compressed.append(contentsOf: buffer)
-        }
-        onProgress(compressed.count)
-        let digest = Self.sha256Hex(compressed)
-        guard digest == asset.sha256 else {
-            throw TinyASRModelError.checksumMismatch(asset.filename)
-        }
-        let decompressed = try Self.gunzip(compressed, name: asset.filename)
-        let target = assetURL(asset)
-        let temp = directory.appendingPathComponent(".\(asset.filename).tmp")
-        try? FileManager.default.removeItem(at: temp)
-        try decompressed.write(to: temp, options: .atomic)
-        try? FileManager.default.removeItem(at: target)
-        try FileManager.default.moveItem(at: temp, to: target)
     }
 
     nonisolated static func sha256Hex(_ data: Data) -> String {
@@ -439,22 +399,24 @@ final class TinyASRModelStore {
     }
 
     nonisolated static func gunzip(_ data: Data, name: String) throws -> Data {
-        guard !data.isEmpty else {
-            throw TinyASRModelError.decompressionFailed(name)
-        }
-        var stream = z_stream()
-        let initStatus = data.withUnsafeBytes { raw -> Int32 in
-            guard let ptr = raw.bindMemory(to: Bytef.self).baseAddress else { return Z_DATA_ERROR }
+        try data.withUnsafeBytes { raw in
+            guard !raw.isEmpty, let ptr = raw.bindMemory(to: Bytef.self).baseAddress else {
+                throw TinyASRModelError.decompressionFailed(name)
+            }
+            var stream = z_stream()
             stream.next_in = UnsafeMutablePointer(mutating: ptr)
-            stream.avail_in = uInt(data.count)
-            return inflateInit2_(&stream, 16 + MAX_WBITS, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size))
+            stream.avail_in = uInt(raw.count)
+            return try inflateModel(&stream, name: name)
         }
-        guard initStatus == Z_OK else {
+    }
+
+    private nonisolated static func inflateModel(_ stream: inout z_stream, name: String) throws -> Data {
+        guard inflateInit2_(&stream, 16 + MAX_WBITS, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size)) == Z_OK else {
             throw TinyASRModelError.decompressionFailed(name)
         }
         defer { inflateEnd(&stream) }
         var output = Data()
-        output.reserveCapacity(data.count * 2)
+        output.reserveCapacity(Int(stream.avail_in) * 2)
         var chunk = [UInt8](repeating: 0, count: 65_536)
         while true {
             let status: Int32 = chunk.withUnsafeMutableBufferPointer { buf in
