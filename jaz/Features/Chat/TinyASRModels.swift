@@ -18,7 +18,21 @@ nonisolated struct TinyASRPack: Identifiable, Sendable, Equatable {
     let asset: TinyASRAsset
 
     var sizeText: String {
-        String(format: "%.1f MB", Double(asset.bytes) / 1_048_576.0)
+        ByteCountFormatter.string(fromByteCount: Int64(asset.bytes), countStyle: .file)
+    }
+
+    var languageList: String {
+        languages.map(TinyASRCatalog.languageName).joined(separator: ", ")
+    }
+}
+
+nonisolated struct TranscriptionLanguage: Identifiable, Sendable {
+    let id: String
+    let pack: TinyASRPack
+    var name: String { TinyASRCatalog.languageName(id) }
+
+    func matches(_ query: String) -> Bool {
+        query.isEmpty || name.localizedStandardContains(query) || id.localizedCaseInsensitiveCompare(query) == .orderedSame
     }
 }
 
@@ -92,7 +106,7 @@ nonisolated enum TinyASRCatalog {
         "sl": "Slovenian", "sq": "Albanian", "sr": "Serbian", "sv": "Swedish", "ta": "Tamil",
         "te": "Telugu", "tg": "Tajik", "th": "Thai", "tk": "Turkmen", "tr": "Turkish",
         "tt": "Tatar", "uk": "Ukrainian", "ur": "Urdu", "uz": "Uzbek", "vi": "Vietnamese",
-        "yue": "Cantonese", "zh": "Chinese",
+        "yue": "Cantonese", "zh": "Chinese (Simplified)",
     ]
 
     static func languageName(_ code: String) -> String {
@@ -166,6 +180,14 @@ nonisolated enum TinyASRCatalog {
         packs.first { $0.id == id }
     }
 
+    static let packsByLanguage: [String: [TinyASRPack]] = packs.reduce(into: [:]) { options, pack in
+        for code in pack.languages { options[code, default: []].append(pack) }
+    }
+
+    static let languageCodes = packsByLanguage.keys.sorted {
+        languageName($0).localizedStandardCompare(languageName($1)) == .orderedAscending
+    }
+
     static func canonicalize(_ input: String) -> String {
         var result = ""
         result.reserveCapacity(input.count)
@@ -197,11 +219,10 @@ nonisolated enum TinyASRModelError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case let .unknownPack(id): return "Unknown transcription pack: \(id)"
-        case let .packNotInstalled(label): return "Download \(label) before selecting it."
-        case let .downloadFailed(name): return "Could not download \(name)."
-        case let .checksumMismatch(name): return "Checksum mismatch for \(name)."
-        case let .decompressionFailed(name): return "Could not decompress \(name)."
+        case .unknownPack: return "This language is unavailable."
+        case .packNotInstalled: return "Download this language first."
+        case .downloadFailed: return "Download failed. Try again."
+        case .checksumMismatch, .decompressionFailed: return "The download was damaged. Try again."
         }
     }
 }
@@ -214,10 +235,9 @@ final class TinyASRModelStore {
     private(set) var selectedPackID: String
     private(set) var selectedLang: String
     private(set) var installedPackIDs: Set<String> = []
-    private(set) var downloadingPackID: String?
+    private(set) var downloading: TranscriptionLanguage?
     private(set) var downloadProgress: Double = 0
     private(set) var downloadState = TinyASRDownload.State.downloading
-    var error: String?
 
     @ObservationIgnored private let directory: URL
     @ObservationIgnored private let defaults: UserDefaults
@@ -253,6 +273,20 @@ final class TinyASRModelStore {
         TinyASRCatalog.pack(id: selectedPackID) ?? TinyASRCatalog.packs[0]
     }
 
+    var installedPacks: [TinyASRPack] {
+        TinyASRCatalog.packs.filter { installedPackIDs.contains($0.id) }
+    }
+
+    /// A language can ship in several downloads. Prefer the active one, then any local copy.
+    var languages: [TranscriptionLanguage] {
+        TinyASRCatalog.languageCodes.compactMap { code in
+            guard let options = TinyASRCatalog.packsByLanguage[code] else { return nil }
+            let local = options.filter { installedPackIDs.contains($0.id) }
+            let preferred = local.first { $0.id == selectedPackID } ?? local.first ?? options.first
+            return preferred.map { TranscriptionLanguage(id: code, pack: $0) }
+        }
+    }
+
     func assetURL(_ asset: TinyASRAsset) -> URL {
         directory.appendingPathComponent(asset.filename)
     }
@@ -285,7 +319,14 @@ final class TinyASRModelStore {
             return (current.modelURL, current.vadURL, current.lang)
         }
         onDownloading()
-        try await downloadPack(selectedPackID)
+        // A first download in Settings may establish a new selection while we wait.
+        if let inflight {
+            try await inflight.value
+            try Task.checkCancellation()
+        }
+        if !selectedPaths().ready {
+            try await download(TranscriptionLanguage(id: selectedLang, pack: selectedPack))
+        }
         let ready = selectedPaths()
         guard ready.ready else {
             throw TinyASRModelError.downloadFailed(selectedPack.asset.filename)
@@ -293,19 +334,16 @@ final class TinyASRModelStore {
         return (ready.modelURL, ready.vadURL, ready.lang)
     }
 
-    func downloadPack(_ packID: String) async throws {
-        guard let pack = TinyASRCatalog.pack(id: packID) else {
-            throw TinyASRModelError.unknownPack(packID)
-        }
+    func download(_ language: TranscriptionLanguage) async throws {
         while let inflight {
             try await inflight.value
             try Task.checkCancellation()
-            if installedPackIDs.contains(pack.id) && vadInstalled { return }
+            if installedPackIDs.contains(language.pack.id) && vadInstalled { return }
         }
         try Task.checkCancellation()
         let task = Task { @MainActor in
             defer { self.inflight = nil }
-            try await performDownload(pack: pack)
+            try await performDownload(language)
         }
         inflight = task
         try await withTaskCancellationHandler {
@@ -327,41 +365,39 @@ final class TinyASRModelStore {
         guard installedPackIDs.contains(pack.id) else {
             throw TinyASRModelError.packNotInstalled(pack.label)
         }
+        persistSelection(pack, lang: lang)
+    }
+
+    private func persistSelection(_ pack: TinyASRPack, lang: String?) {
         let nextLang = lang.flatMap { pack.languages.contains($0) ? $0 : nil } ?? pack.defaultLang
         selectedPackID = pack.id
         selectedLang = nextLang
         defaults.set(pack.id, forKey: Self.packKey)
         defaults.set(nextLang, forKey: Self.langKey)
-        error = nil
     }
 
     func removePack(_ packID: String) throws {
         guard let pack = TinyASRCatalog.pack(id: packID) else {
             throw TinyASRModelError.unknownPack(packID)
         }
-        if downloadingPackID == packID {
+        if downloading?.pack.id == packID {
             throw TinyASRModelError.downloadFailed("Cannot remove \(pack.label) while it is downloading.")
         }
-        try? FileManager.default.removeItem(at: assetURL(pack.asset))
+        try FileManager.default.removeItem(at: assetURL(pack.asset))
         refreshInstalled()
         if selectedPackID == pack.id {
-            let fallback = TinyASRCatalog.packs.first { installedPackIDs.contains($0.id) }
-                ?? TinyASRCatalog.pack(id: TinyASRCatalog.defaultPackID)
-                ?? TinyASRCatalog.packs[0]
-            selectedPackID = fallback.id
-            selectedLang = fallback.defaultLang
-            defaults.set(fallback.id, forKey: Self.packKey)
-            defaults.set(fallback.defaultLang, forKey: Self.langKey)
+            let local = installedPacks
+            let fallback = local.first { $0.languages.contains(selectedLang) } ?? local.first ?? TinyASRCatalog.packs[0]
+            persistSelection(fallback, lang: selectedLang)
         }
-        error = nil
     }
 
-    private func performDownload(pack: TinyASRPack) async throws {
-        downloadingPackID = pack.id
-        defer { downloadingPackID = nil }
+    private func performDownload(_ language: TranscriptionLanguage) async throws {
+        let pack = language.pack
+        downloading = language
+        defer { downloading = nil }
         downloadProgress = 0
         downloadState = .downloading
-        error = nil
         var assets: [TinyASRAsset] = []
         if !vadInstalled {
             assets.append(TinyASRCatalog.vadAsset)
@@ -386,11 +422,14 @@ final class TinyASRModelStore {
                 }
                 doneBytes += asset.bytes
             }
+            let needsSelection = !installedPackIDs.contains(selectedPackID)
             refreshInstalled()
+            if needsSelection && installedPackIDs.contains(pack.id) { persistSelection(pack, lang: language.id) }
             downloadProgress = 1
         } catch {
-            if !Task.isCancelled { self.error = error.localizedDescription }
-            throw error
+            try Task.checkCancellation()
+            if error is TinyASRModelError || error is CancellationError { throw error }
+            throw TinyASRModelError.downloadFailed(pack.id)
         }
     }
 

@@ -21,6 +21,8 @@
 		D8A000000000000000000006 /* WebRTC in Frameworks */ = {isa = PBXBuildFile; productRef = D8A000000000000000000005 /* WebRTC */; };
 		C30000000000000000000001 /* TinyASR.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = C30000000000000000000011 /* TinyASR.xcframework */; };
 		C30000000000000000000002 /* libz.tbd in Frameworks */ = {isa = PBXBuildFile; fileRef = C30000000000000000000012 /* libz.tbd */; };
+		C30000000000000000000003 /* NOTICE in Resources */ = {isa = PBXBuildFile; fileRef = C30000000000000000000013 /* NOTICE */; };
+		C30000000000000000000004 /* LICENSE in Resources */ = {isa = PBXBuildFile; fileRef = C30000000000000000000014 /* LICENSE */; };
 		B20000000000000000000001 /* jaz/System/SharedPhotoInbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000000000000000000011 /* jaz/System/SharedPhotoInbox.swift */; };
 /* End PBXBuildFile section */
 
@@ -78,6 +80,8 @@
 		D9B000000000000000000001 /* jazTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = jazTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		B20000000000000000000011 /* jaz/System/SharedPhotoInbox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = jaz/System/SharedPhotoInbox.swift; sourceTree = SOURCE_ROOT; };
 		C30000000000000000000011 /* TinyASR.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = TinyASR.xcframework; path = Vendor/TinyASR.xcframework; sourceTree = SOURCE_ROOT; };
+		C30000000000000000000013 /* NOTICE */ = {isa = PBXFileReference; lastKnownFileType = text; name = NOTICE; path = Vendor/NOTICE; sourceTree = SOURCE_ROOT; };
+		C30000000000000000000014 /* LICENSE */ = {isa = PBXFileReference; lastKnownFileType = text; name = LICENSE; path = Vendor/LICENSE; sourceTree = SOURCE_ROOT; };
 		C30000000000000000000012 /* libz.tbd */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.text-based-dylib-definition"; name = libz.tbd; path = usr/lib/libz.tbd; sourceTree = SDKROOT; };
 /* End PBXFileReference section */
 
@@ -195,6 +199,8 @@
 				A10000000000000000000017 /* jaz/System/ArtifactWidgetView.swift */,
 				A10000000000000000000019 /* jaz/System/ArtifactLayout.swift */,
 				C30000000000000000000011 /* TinyASR.xcframework */,
+				C30000000000000000000013 /* NOTICE */,
+				C30000000000000000000014 /* LICENSE */,
 				C30000000000000000000012 /* libz.tbd */,
 				2AF501652FDEB9A100617E8A /* Products */,
 			);
@@ -354,6 +360,8 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				C30000000000000000000003 /* NOTICE in Resources */,
+				C30000000000000000000004 /* LICENSE in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

@@ -214,15 +214,15 @@ struct ComposerBar<Options: View, Accessories: View>: View {
         switch action {
         case .none: EmptyView()
         case let .stop(stopping, stop):
-            button(stopping ? "ellipsis" : "square.fill", size: 12, action: stop)
+            ComposerActionButton(icon: stopping ? "ellipsis" : "square.fill", size: 12, action: stop)
                 .disabled(stopping)
                 .accessibilityLabel(stopping ? "Stopping" : "Stop")
         case let .voice(enabled, start):
-            button("waveform", size: 18, action: start)
+            ComposerActionButton(icon: "waveform", size: 18, action: start)
                 .disabled(micDisabled || !enabled)
                 .accessibilityLabel("Voice mode")
         case let .send(enabled, failed, queue, send):
-            button("arrow.up", size: 19, fill: .blue, ink: .white, queue: enabled ? queue : nil, action: send)
+            ComposerActionButton(icon: "arrow.up", size: 19, fill: .blue, ink: .white, queue: enabled ? queue : nil, action: send)
                 .disabled(!enabled)
                 .opacity(enabled ? 1 : 0.5)
                 .keyboardShortcut(.return, modifiers: .command)
@@ -230,10 +230,17 @@ struct ComposerBar<Options: View, Accessories: View>: View {
                 .accessibilityHint(failed ? "Retry or remove the file that did not upload" : "")
         }
     }
+}
 
-    @ViewBuilder private func button(_ icon: String, size: CGFloat, fill: Color = JazTheme.ink,
-                                     ink: Color = JazTheme.bg, queue: (() -> Void)? = nil,
-                                     action: @escaping () -> Void) -> some View {
+struct ComposerActionButton: View {
+    let icon: String
+    let size: CGFloat
+    var fill = JazTheme.ink
+    var ink = JazTheme.bg
+    var queue: (() -> Void)?
+    let action: () -> Void
+
+    var body: some View {
         let control = Button(action: action) {
             Image(systemName: icon)
                 .font(.jazSystem(size, weight: .semibold))
@@ -241,7 +248,7 @@ struct ComposerBar<Options: View, Accessories: View>: View {
                 .frame(width: 34, height: 34)
                 .background(Circle().fill(fill))
                 .frame(width: 44, height: InputSurface.compactRowHeight)
-                .contentShape(Circle())
+                .contentShape(Rectangle())
         }
         if let queue {
             control

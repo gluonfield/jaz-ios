@@ -8,10 +8,10 @@ nonisolated struct TinyASRDownload: Sendable {
 
         var label: String {
             switch self {
-            case .downloading: "Downloading speech model"
+            case .downloading: "Downloading…"
             case .waiting: "Waiting for network"
             case .retrying: "Reconnecting…"
-            case .verifying: "Verifying speech model…"
+            case .verifying: "Preparing…"
             }
         }
     }

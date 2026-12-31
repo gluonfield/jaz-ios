@@ -36,9 +36,7 @@ struct ComposerDictationControls: View {
     var cancelAction: () -> Void
     var onStop: () -> Void
     var onSend: () -> Void
-    @State private var samples: [Double] = []
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ScaledMetric(relativeTo: .body) private var previewHeight: CGFloat = 68
 
     init(dictation: ComposerDictation) {
         self.dictation = dictation
@@ -64,122 +62,61 @@ struct ComposerDictationControls: View {
         case .transcribing:
             return "Transcribing…"
         default:
-            return "Starting dictation…"
+            return "Starting…"
         }
     }
 
     var body: some View {
         let preview = dictation.partialText.trimmed
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 4) {
             if !preview.isEmpty {
-                ScrollViewReader { proxy in
-                    ScrollView(.vertical, showsIndicators: false) {
-                        Text(preview)
-                            .font(.jazSystem(15))
-                            .foregroundStyle(JazTheme.ink)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .id("partial-end")
-                    }
-                    .frame(maxHeight: 68)
-                    .onChange(of: preview) { _, _ in
-                        proxy.scrollTo("partial-end", anchor: .bottom)
-                    }
+                ScrollView(.vertical, showsIndicators: false) {
+                    Text(preview)
+                        .font(.body)
+                        .foregroundStyle(JazTheme.ink)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .padding(.horizontal, 8)
-                .padding(.top, 4)
+                .defaultScrollAnchor(.bottom)
+                .defaultScrollAnchor(.top, for: .alignment)
+                .frame(maxHeight: previewHeight)
+                .padding(.horizontal, 12)
+                .padding(.top, 8)
             }
             HStack(spacing: 2) {
-                Button(action: cancelAction) {
-                    Image(systemName: "xmark")
-                        .font(.jazSystem(16, weight: .medium))
-                        .foregroundStyle(JazTheme.ink)
-                        .frame(width: 34, height: 34)
-                        .background(JazTheme.ink.opacity(0.1), in: Circle())
-                        .frame(width: 44, height: InputSurface.compactRowHeight)
-                        .contentShape(Rectangle())
+                if !isSending {
+                    ComposerActionButton(icon: "xmark", size: 15, fill: .clear, ink: JazTheme.ink, action: cancelAction)
+                        .accessibilityLabel(dictation.phase == .downloading ? "Cancel download" : "Cancel dictation")
                 }
-                .buttonStyle(PressableButtonStyle())
-                .disabled(isSending)
-                .accessibilityLabel("Cancel dictation")
-
-                Group {
-                    if dictation.phase == .recording {
-                        meter
-                    } else if dictation.phase == .downloading {
-                        SpeechModelProgress(store: .shared)
-                            .padding(.horizontal, 8)
-                    } else {
-                        Text(label)
-                            .font(.jazSystem(15))
-                            .foregroundStyle(JazTheme.ink3)
-                            .lineLimit(1)
+                switch dictation.phase {
+                case .recording:
+                    DictationMeter(dictation: dictation)
+                    ComposerActionButton(icon: "square.fill", size: 12, action: onStop)
+                        .accessibilityLabel("Stop and edit dictation")
+                    ComposerActionButton(icon: "arrow.up", size: 19, fill: .blue, ink: .white, action: onSend)
+                        .accessibilityLabel("Send dictation")
+                case .downloading:
+                    LanguageDownloadProgress(store: .shared)
+                        .padding(.horizontal, 10)
+                default:
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text(label).font(.subheadline).foregroundStyle(.secondary)
                     }
-                }
-                .frame(maxWidth: .infinity)
-
-                if dictation.phase != .downloading { trailingActions }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var trailingActions: some View {
-        let sending = isSending || dictation.sendRequested
-        if dictation.phase == .recording {
-            Button(action: onStop) {
-                Image(systemName: "square.fill")
-                .font(.jazSystem(12, weight: .bold))
-                .foregroundStyle(JazTheme.ink)
-                .frame(width: 34, height: 34)
-                .background(JazTheme.ink.opacity(0.07), in: Circle())
-                    .frame(width: 44, height: InputSurface.compactRowHeight)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(PressableButtonStyle())
-            .disabled(dictation.phase == .transcribing || sending)
-            .accessibilityLabel("Stop and edit dictation")
-        }
-
-        Group {
-            primaryCircleButton(
-                active: dictation.phase == .recording,
-                disabled: dictation.phase != .recording || sending,
-                label: "Send dictation",
-                action: onSend
-            ) {
-                if sending || dictation.phase != .recording {
-                    ProgressView()
-                        .tint(.white)
-                } else {
-                    Image(systemName: "arrow.up")
-                        .font(.jazSystem(19, weight: .semibold))
-                        .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity, minHeight: InputSurface.compactRowHeight)
+                    .padding(.trailing, isSending ? 0 : 44)
                 }
             }
-            .sensoryFeedback(.impact(weight: .light), trigger: sending)
         }
+        .sensoryFeedback(.impact(weight: .light), trigger: isSending || dictation.sendRequested)
     }
+}
 
-    private func primaryCircleButton<Content: View>(
-        active: Bool,
-        disabled: Bool,
-        label: String,
-        action: @escaping () -> Void,
-        @ViewBuilder content: () -> Content
-    ) -> some View {
-        Button(action: action) {
-            content()
-                .frame(width: 34, height: 34)
-                .background(Circle().fill(Color.blue.opacity(active ? 1 : 0.65)))
-                .frame(width: 44, height: InputSurface.compactRowHeight)
-                .contentShape(Circle())
-        }
-        .buttonStyle(PressableButtonStyle())
-        .disabled(disabled)
-        .accessibilityLabel(label)
-    }
+private struct DictationMeter: View {
+    let dictation: ComposerDictation
+    @State private var samples: [Double] = []
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var meter: some View {
+    var body: some View {
         Canvas { context, size in
             let count = Int(size.width / 6)
             for index in 0..<count {

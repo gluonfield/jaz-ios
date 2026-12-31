@@ -532,15 +532,8 @@ private final class TinyASRComposerDictationEngine: ComposerDictationEngine {
             throw ComposerDictationError("Allow microphone access for Jaz in Settings.")
         }
         try Task.checkCancellation()
-        let ready: (modelURL: URL, vadURL: URL, lang: String)
-        do {
-            ready = try await modelStore.ensureSelectedReady {
-                onPhaseChange(.downloading)
-            }
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch {
-            throw ComposerDictationError("The speech model could not be prepared:", error)
+        let ready = try await modelStore.ensureSelectedReady {
+            onPhaseChange(.downloading)
         }
         try Task.checkCancellation()
         onPhaseChange(.starting)
@@ -580,7 +573,7 @@ private final class TinyASRComposerDictationEngine: ComposerDictationEngine {
         onCaptureInterrupted: @escaping @MainActor (Error?) -> Void
     ) async throws {
         guard let worker else {
-            throw ComposerDictationError("On-device transcription is unavailable on this device.")
+            throw ComposerDictationError("Transcription is unavailable.")
         }
         guard let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false) else {
             throw ComposerDictationError("No usable microphone was found.")
@@ -711,14 +704,14 @@ nonisolated final class TinyASRWorker: @unchecked Sendable {
                 tinyasr_load_file(mPath, vPath, &err, err.count)
             }
         }) else {
-            throw ComposerDictationError(String(cString: err))
+            throw ComposerDictationError("Download this language again in Transcription settings.")
         }
         tinyasr_set_threads(loaded, 4)
         self.models = loaded
         guard let sess = lang.withCString({ lPtr in
             tinyasr_session_new(loaded, lPtr, nil, 4, 0, &err, err.count)
         }) else {
-            throw ComposerDictationError(String(cString: err))
+            throw ComposerDictationError("Try another language in Transcription settings.")
         }
         phrasesNL.withCString { pPtr in
             tinyasr_session_set_context_phrases(sess, pPtr, TinyASRCatalog.contextScore)
@@ -793,7 +786,7 @@ nonisolated final class TinyASRWorker: @unchecked Sendable {
                 tinyasr_load_file(mPath, vPath, &err, err.count)
             }
         }) else {
-            throw ComposerDictationError(String(cString: err))
+            throw ComposerDictationError("Download this language again in Transcription settings.")
         }
         defer { tinyasr_free(loaded) }
         tinyasr_set_threads(loaded, 4)
@@ -828,7 +821,7 @@ nonisolated final class TinyASRWorker: @unchecked Sendable {
         guard let file = lang.withCString({ lPtr in
             tinyasr_file_new(models, lPtr, 4, &err, err.count)
         }) else {
-            throw ComposerDictationError(String(cString: err))
+            throw ComposerDictationError("Transcription failed. Try again.")
         }
         defer { tinyasr_file_free(file) }
         phrasesNL.withCString { pPtr in

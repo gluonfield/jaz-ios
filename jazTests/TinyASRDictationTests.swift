@@ -46,6 +46,52 @@ final class TinyASRDictationTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testOneRowPerLanguageAndFirstDownloadBecomesActive() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let suite = "dev.jaz.tinyasr.test.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer {
+            try? FileManager.default.removeItem(at: dir)
+            defaults.removePersistentDomain(forName: suite)
+        }
+        let store = TinyASRModelStore(directory: dir, defaults: defaults)
+        let rows = store.languages
+        let codes = Set(TinyASRCatalog.packs.flatMap(\.languages))
+        XCTAssertEqual(rows.count, codes.count)
+        XCTAssertEqual(Set(rows.map(\.id)), codes)
+        XCTAssertEqual(rows.filter { $0.matches("english") }.map(\.id), ["en"])
+        XCTAssertTrue(rows.contains { $0.id == "de" && $0.matches("DE") })
+
+        // Stage completed files after loading the empty store; no network or native models needed.
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try Data().write(to: store.assetURL(TinyASRCatalog.vadAsset))
+        let spanish = try XCTUnwrap(rows.first { $0.id == "es" })
+        try Data().write(to: store.assetURL(spanish.pack.asset))
+        try await store.download(spanish)
+        XCTAssertEqual(store.selectedLang, "es")
+        let russian = try XCTUnwrap(rows.first { $0.id == "ru" })
+        try Data().write(to: store.assetURL(russian.pack.asset))
+        try await store.download(russian)
+        XCTAssertEqual(store.selectedLang, "es")
+        try store.selectPack(russian.pack.id, lang: "en")
+        XCTAssertEqual(store.languages.first { $0.id == "en" }?.pack.id, russian.pack.id)
+        try store.removePack(russian.pack.id)
+        XCTAssertEqual(store.selectedLang, "en")
+        XCTAssertEqual(store.selectedPackID, spanish.pack.id)
+    }
+
+    func testDownloadMessagesDoNotExposeFilenamesOrEngineNames() {
+        let file = TinyASRCatalog.vadAsset.filename
+        let errors: [TinyASRModelError] = [.downloadFailed(file), .checksumMismatch(file), .decompressionFailed(file)]
+        let states: [TinyASRDownload.State] = [.downloading, .waiting, .retrying, .verifying]
+        for message in errors.map(\.localizedDescription) + states.map(\.label) {
+            for detail in [file, "TinyASR", "model", "checksum"] {
+                XCTAssertFalse(message.localizedCaseInsensitiveContains(detail), message)
+            }
+        }
+    }
+
     func testCanonicalizesShortHomophonesAndCasing() {
         XCTAssertEqual(
             TinyASRCatalog.canonicalize("Debug Jazz desktop with Gvisor, Kubectl, Oauth, and Typescript."),
