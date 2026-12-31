@@ -157,8 +157,11 @@ with a chosen bot or chat.
 - **Vocal Shortcuts.** Assign a phrase to Start Dictation or Talk to Jaz in
   **Settings → Accessibility → Vocal Shortcuts**.
 
-Start Dictation needs a physical device: the Simulator has no on-device speech
-model.
+Start Dictation uses on-device **Telegram TinyASR** (Apache-2.0) and **Silero
+VAD** (MIT). The default English pack (`en-es-it-pt`, 30.7 MiB gzipped) and VAD
+(1.8 MiB gzipped) download on demand with SHA-256 verification and unload when
+idle (0 MB RAM). Download, select, or remove additional language packs in
+**Transcription** from the home menu.
 
 ## Architecture
 

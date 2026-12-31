@@ -73,6 +73,7 @@ private struct HomeMenu: View {
     @State private var showArchivedThreads = false
     @State private var showServers = false
     @State private var showSystemSettings = false
+    @State private var showTranscriptionSettings = false
 
     var body: some View {
         Menu {
@@ -145,6 +146,12 @@ private struct HomeMenu: View {
                     Label("Notifications & Controls", systemImage: "bell")
                 }
 
+                Button {
+                    showTranscriptionSettings = true
+                } label: {
+                    Label("Transcription", systemImage: "mic")
+                }
+
                 Button(role: .destructive) {
                     services.signOut()
                 } label: {
@@ -166,6 +173,9 @@ private struct HomeMenu: View {
         }
         .sheet(isPresented: $showSystemSettings) {
             SystemSettingsView()
+        }
+        .sheet(isPresented: $showTranscriptionSettings) {
+            TranscriptionSettingsView()
         }
     }
 

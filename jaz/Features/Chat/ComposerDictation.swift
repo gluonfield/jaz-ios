@@ -1,7 +1,7 @@
 @preconcurrency import AVFoundation
 import Foundation
 import Observation
-import Speech
+import TinyASR
 import UIKit
 
 private struct ComposerDictationError: LocalizedError {
@@ -115,7 +115,7 @@ final class ComposerDictation {
         self.idleTimerGuard = idleTimerGuard ?? .shared
         self.notificationCenter = notificationCenter
         self.backgroundTaskHandler = backgroundTaskHandler ?? .live
-        self.makeEngine = makeEngine ?? { SpeechComposerDictationEngine() }
+        self.makeEngine = makeEngine ?? { TinyASRComposerDictationEngine() }
     }
 
     isolated deinit {
@@ -478,21 +478,23 @@ struct DictationAudioSession {
 }
 
 @MainActor
-private final class SpeechComposerDictationEngine: ComposerDictationEngine {
+private final class TinyASRComposerDictationEngine: ComposerDictationEngine {
     private let audioSession: DictationAudioSession
+    private let modelStore: TinyASRModelStore
     private let requestRecordPermission: @MainActor () async -> Bool
     private var engine: AVAudioEngine?
-    private var input: AsyncStream<AnalyzerInput>.Continuation?
-    private var analyzer: SpeechAnalyzer?
-    private var transcriber: SpeechTranscriber?
     private var configurationObserver: NSObjectProtocol?
     private var audioSessionActive = false
+    private var worker: TinyASRWorker?
+    private var continuation: AsyncThrowingStream<ComposerDictationFragment, Error>.Continuation?
 
     init(
         audioSession: DictationAudioSession = .live,
+        modelStore: TinyASRModelStore = .shared,
         requestRecordPermission: (@MainActor () async -> Bool)? = nil
     ) {
         self.audioSession = audioSession
+        self.modelStore = modelStore
         self.requestRecordPermission = requestRecordPermission ?? {
             let status = AVAudioApplication.shared.recordPermission
             if status == .undetermined {
@@ -509,16 +511,10 @@ private final class SpeechComposerDictationEngine: ComposerDictationEngine {
     func prepare(
         onPhaseChange: @escaping @MainActor (ComposerDictation.Phase) -> Void
     ) async throws -> AsyncThrowingStream<ComposerDictationFragment, Error> {
-        guard SpeechTranscriber.isAvailable else {
-            throw ComposerDictationError("On-device transcription is unavailable on this device.")
-        }
         guard await requestRecordPermission() else {
             throw ComposerDictationError("Allow microphone access for Jaz in Settings.")
         }
         try Task.checkCancellation()
-        // Claim the microphone immediately inside the intent window, before
-        // async locale/asset checks suspend. Matches VoiceAudioDevice's
-        // `.playAndRecord` setup with mixable fallback for background `!int`.
         do {
             try audioSession.activate()
         } catch {
@@ -526,42 +522,35 @@ private final class SpeechComposerDictationEngine: ComposerDictationEngine {
         }
         audioSessionActive = true
         do {
-            guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: .current) else {
-                throw ComposerDictationError("On-device transcription does not support this device's language.")
-            }
-            let transcriber = SpeechTranscriber(locale: locale, preset: .transcription)
+            let ready: (modelURL: URL, vadURL: URL, lang: String)
             do {
-                if let installation = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
+                ready = try await modelStore.ensureSelectedReady {
                     onPhaseChange(.downloading)
-                    try await installation.downloadAndInstall()
                 }
             } catch {
                 throw ComposerDictationError("The speech model could not be prepared:", error)
             }
             try Task.checkCancellation()
-            let analyzer = SpeechAnalyzer(modules: [transcriber])
-            self.transcriber = transcriber
-            self.analyzer = analyzer
+            let worker = try await Task.detached(priority: .userInitiated) {
+                try TinyASRWorker(
+                    modelURL: ready.modelURL,
+                    vadURL: ready.vadURL,
+                    lang: ready.lang
+                )
+            }.value
+            try Task.checkCancellation()
+            self.worker = worker
             return AsyncThrowingStream { continuation in
-                let reader = Task {
-                    do {
-                        for try await result in transcriber.results {
-                            continuation.yield(ComposerDictationFragment(
-                                text: String(result.text.characters),
-                                isFinal: result.isFinal
-                            ))
-                        }
-                        continuation.finish()
-                    } catch {
-                        continuation.finish(throwing: error)
+                self.continuation = continuation
+                continuation.onTermination = { [weak self] _ in
+                    Task { @MainActor [weak self] in
+                        self?.continuation = nil
                     }
-                }
-                continuation.onTermination = { _ in
-                    reader.cancel()
                 }
             }
         } catch {
             stopCapture()
+            worker = nil
             throw error
         }
     }
@@ -570,22 +559,12 @@ private final class SpeechComposerDictationEngine: ComposerDictationEngine {
         onLevel: @escaping @MainActor (Double) -> Void,
         onCaptureInterrupted: @escaping @MainActor (Error?) -> Void
     ) async throws {
-        guard let analyzer, let transcriber else {
+        guard let worker else {
             throw ComposerDictationError("On-device transcription is unavailable on this device.")
         }
-        guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber]) else {
+        guard let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false) else {
             throw ComposerDictationError("No usable microphone was found.")
         }
-        let (stream, continuation) = AsyncStream<AnalyzerInput>.makeStream()
-        do {
-            try await analyzer.prepareToAnalyze(in: format)
-            try await analyzer.start(inputSequence: stream)
-        } catch {
-            throw ComposerDictationError("Speech recognition could not start:", error)
-        }
-        try Task.checkCancellation()
-        // Nothing below suspends, so a cancel finds capture either untouched or running.
-        input = continuation
         let engine = AVAudioEngine()
         let node = engine.inputNode
         let source = node.outputFormat(forBus: 0)
@@ -594,10 +573,17 @@ private final class SpeechComposerDictationEngine: ComposerDictationEngine {
         else {
             throw ComposerDictationError("No usable microphone was found.")
         }
-        let tap = composerDictationTap(converter: converter) { result in
+        let tap = composerDictationTap(converter: converter) { [weak self] result in
             switch result {
             case let .success(audio):
-                continuation.yield(AnalyzerInput(buffer: audio.buffer))
+                if let ptr = audio.buffer.floatChannelData?[0], audio.buffer.frameLength > 0 {
+                    let samples = Array(UnsafeBufferPointer(start: ptr, count: Int(audio.buffer.frameLength)))
+                    worker.enqueue(samples) { [weak self] partial in
+                        Task { @MainActor [weak self] in
+                            self?.continuation?.yield(ComposerDictationFragment(text: partial, isFinal: false))
+                        }
+                    }
+                }
                 let level = audio.level
                 Task { @MainActor in
                     onLevel(level)
@@ -638,8 +624,6 @@ private final class SpeechComposerDictationEngine: ComposerDictationEngine {
             engine.inputNode.removeTap(onBus: 0)
             self.engine = nil
         }
-        input?.finish()
-        input = nil
         if audioSessionActive {
             audioSessionActive = false
             audioSession.deactivate()
@@ -647,14 +631,255 @@ private final class SpeechComposerDictationEngine: ComposerDictationEngine {
     }
 
     func finalize() async throws {
-        try await analyzer?.finalizeAndFinishThroughEndOfInput()
+        stopCapture()
+        guard let worker else {
+            continuation?.finish()
+            return
+        }
+        self.worker = nil
+        let transcript = try await Task.detached(priority: .userInitiated) {
+            try worker.finalize()
+        }.value
+        if !transcript.isEmpty {
+            continuation?.yield(ComposerDictationFragment(text: transcript, isFinal: true))
+        }
+        continuation?.finish()
+        continuation = nil
     }
 
     func cancel() async {
         stopCapture()
-        await analyzer?.cancelAndFinishNow()
-        analyzer = nil
-        transcriber = nil
+        worker?.release()
+        worker = nil
+        continuation?.finish()
+        continuation = nil
+    }
+}
+
+/// Thread-confined wrapper around TinyASR's C API. Frees native models immediately on finalize/cancel
+/// so idle RAM returns to 0 MB.
+final class TinyASRWorker: @unchecked Sendable {
+    private static let sampleRate = 16_000
+    private static let leadPadSamples = sampleRate * 200 / 1_000
+    private static let trailPadSamples = sampleRate * 300 / 1_000
+    private static let maxFullPassSamples = sampleRate * 300
+    private static let shortClipRMSThreshold: Float = 0.005
+
+    private let queue = DispatchQueue(label: "dev.jaz.tinyasr")
+    private var models: OpaquePointer?
+    private var session: OpaquePointer?
+    private let lang: String
+    private let phrasesNL: String
+    private var committedWords: [String] = []
+    private var retainedPCM: [Float] = []
+    private var overflowed = false
+
+    init(modelURL: URL, vadURL: URL, lang: String) throws {
+        self.lang = lang
+        self.phrasesNL = TinyASRCatalog.techVocabulary.joined(separator: "\n")
+        var err = [CChar](repeating: 0, count: 512)
+        guard let loaded = modelURL.path.withCString({ mPath in
+            vadURL.path.withCString { vPath in
+                tinyasr_load_file(mPath, vPath, &err, err.count)
+            }
+        }) else {
+            throw ComposerDictationError(String(cString: err))
+        }
+        tinyasr_set_threads(loaded, 4)
+        self.models = loaded
+        guard let sess = lang.withCString({ lPtr in
+            tinyasr_session_new(loaded, lPtr, nil, 4, 0, &err, err.count)
+        }) else {
+            tinyasr_free(loaded)
+            self.models = nil
+            throw ComposerDictationError(String(cString: err))
+        }
+        phrasesNL.withCString { pPtr in
+            tinyasr_session_set_context_phrases(sess, pPtr, TinyASRCatalog.contextScore)
+        }
+        self.session = sess
+    }
+
+    deinit {
+        release()
+    }
+
+    func enqueue(_ samples: [Float], onPartial: @escaping @Sendable (String) -> Void) {
+        queue.async { [weak self] in
+            guard let self, let session else { return }
+            if !overflowed {
+                if retainedPCM.count + samples.count <= Self.maxFullPassSamples {
+                    retainedPCM.append(contentsOf: samples)
+                } else {
+                    overflowed = true
+                    retainedPCM.removeAll(keepingCapacity: false)
+                }
+            }
+            guard let jsonPtr = samples.withUnsafeBufferPointer({ buf in
+                tinyasr_session_push(session, buf.baseAddress, buf.count)
+            }) else { return }
+            if let partial = Self.applySessionEvents(json: String(cString: jsonPtr), committed: &committedWords) {
+                onPartial(TinyASRCatalog.canonicalize(partial))
+            }
+        }
+    }
+
+    func finalize() throws -> String {
+        try queue.sync {
+            defer { release() }
+            if let session, let jsonPtr = tinyasr_session_finish(session) {
+                _ = Self.applySessionEvents(json: String(cString: jsonPtr), committed: &committedWords)
+            }
+            if !overflowed, !retainedPCM.isEmpty, let models {
+                let full = try Self.transcribeFull(models: models, lang: lang, samples: retainedPCM, phrasesNL: phrasesNL)
+                if !full.isEmpty {
+                    return TinyASRCatalog.canonicalize(full)
+                }
+            }
+            return TinyASRCatalog.canonicalize(committedWords.joined(separator: " ").trimmed)
+        }
+    }
+
+    func release() {
+        queue.sync {
+            if let session {
+                tinyasr_session_free(session)
+                self.session = nil
+            }
+            if let models {
+                tinyasr_free(models)
+                self.models = nil
+            }
+            retainedPCM.removeAll(keepingCapacity: false)
+        }
+    }
+
+    static func transcribeFile(modelURL: URL, vadURL: URL, lang: String, samples: [Float]) throws -> String {
+        var err = [CChar](repeating: 0, count: 512)
+        guard let loaded = modelURL.path.withCString({ mPath in
+            vadURL.path.withCString { vPath in
+                tinyasr_load_file(mPath, vPath, &err, err.count)
+            }
+        }) else {
+            throw ComposerDictationError(String(cString: err))
+        }
+        defer { tinyasr_free(loaded) }
+        tinyasr_set_threads(loaded, 4)
+        let phrasesNL = TinyASRCatalog.techVocabulary.joined(separator: "\n")
+        return TinyASRCatalog.canonicalize(try transcribeFull(models: loaded, lang: lang, samples: samples, phrasesNL: phrasesNL))
+    }
+
+    static func padAudio(_ samples: [Float]) -> [Float] {
+        var padded = [Float](repeating: 0, count: leadPadSamples + samples.count + trailPadSamples)
+        samples.withUnsafeBufferPointer { src in
+            if let base = src.baseAddress {
+                padded.withUnsafeMutableBufferPointer { dst in
+                    if let dstBase = dst.baseAddress {
+                        dstBase.advanced(by: leadPadSamples).update(from: base, count: src.count)
+                    }
+                }
+            }
+        }
+        return padded
+    }
+
+    private static func rms(_ samples: [Float]) -> Float {
+        guard !samples.isEmpty else { return 0 }
+        let sum = samples.reduce(Float(0)) { $0 + $1 * $1 }
+        return (sum / Float(samples.count)).squareRoot()
+    }
+
+    private static func transcribeFull(models: OpaquePointer, lang: String, samples: [Float], phrasesNL: String) throws -> String {
+        guard !samples.isEmpty else { return "" }
+        let padded = padAudio(samples)
+        var err = [CChar](repeating: 0, count: 512)
+        guard let file = lang.withCString({ lPtr in
+            tinyasr_file_new(models, lPtr, 4, &err, err.count)
+        }) else {
+            throw ComposerDictationError(String(cString: err))
+        }
+        defer { tinyasr_file_free(file) }
+        phrasesNL.withCString { pPtr in
+            tinyasr_file_set_context_phrases(file, pPtr, TinyASRCatalog.contextScore)
+        }
+        padded.withUnsafeBufferPointer { buf in
+            tinyasr_file_push(file, buf.baseAddress, buf.count)
+        }
+        tinyasr_file_finish(file)
+        var words: [String] = []
+        while let outPtr = tinyasr_file_next(file) {
+            words.append(contentsOf: parseWordsJSON(String(cString: outPtr)))
+        }
+        if words.isEmpty && rms(samples) >= shortClipRMSThreshold {
+            let rawPtr = lang.withCString { lPtr in
+                phrasesNL.withCString { pPtr in
+                    padded.withUnsafeBufferPointer { buf in
+                        tinyasr_transcribe_raw(models, lPtr, buf.baseAddress, buf.count, 4, pPtr, TinyASRCatalog.contextScore, &err, err.count)
+                    }
+                }
+            }
+            if let rawPtr {
+                defer { tinyasr_string_free(rawPtr) }
+                words = parseWordsJSON(String(cString: rawPtr))
+            }
+        }
+        return joinWords(words).trimmed
+    }
+
+    private struct WordDTO: Decodable {
+        let text: String
+        let join: Bool?
+    }
+
+    private struct EventDTO: Decodable {
+        let type: String
+        let words: [WordDTO]?
+        let open: [WordDTO]?
+        let tail: [WordDTO]?
+    }
+
+    private static func parseWordsJSON(_ json: String) -> [String] {
+        guard let data = json.data(using: .utf8),
+              let dtos = try? JSONDecoder().decode([WordDTO].self, from: data)
+        else { return [] }
+        return flattenWords(dtos)
+    }
+
+    private static func applySessionEvents(json: String, committed: inout [String]) -> String? {
+        guard let data = json.data(using: .utf8),
+              let events = try? JSONDecoder().decode([EventDTO].self, from: data)
+        else { return nil }
+        var partial: String?
+        for event in events {
+            switch event.type {
+            case "commit":
+                committed.append(contentsOf: flattenWords(event.words ?? []))
+            case "replace":
+                committed = flattenWords(event.words ?? [])
+            case "partial":
+                let combined = committed + flattenWords(event.open ?? []) + flattenWords(event.tail ?? [])
+                partial = joinWords(combined)
+            default:
+                break
+            }
+        }
+        return partial
+    }
+
+    private static func flattenWords(_ dtos: [WordDTO]) -> [String] {
+        var out: [String] = []
+        for dto in dtos where !dto.text.isEmpty {
+            if dto.join == true, let last = out.indices.last {
+                out[last] += dto.text
+            } else {
+                out.append(dto.text)
+            }
+        }
+        return out
+    }
+
+    private static func joinWords(_ words: [String]) -> String {
+        words.joined(separator: " ")
     }
 }
 
