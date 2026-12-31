@@ -80,16 +80,11 @@ struct ComposerBar<Options: View, Accessories: View>: View {
                 Button("Plugins", systemImage: "powerplug", action: openPlugins)
                     .disabled(fieldDisabled)
             } label: {
-                Image(systemName: "plus")
-                    .font(.jazSystem(22))
-                    .foregroundStyle(JazTheme.ink)
+                chromeIcon("plus", size: 22)
             }
             .menuStyle(.button)
             .menuOrder(.fixed)
-            .buttonStyle(.glass)
-            .buttonBorderShape(.circle)
-            .controlSize(.large)
-            .frame(width: 44, height: InputSurface.compactRowHeight)
+            .buttonStyle(.plain)
             .disabled(importingMedia)
             .accessibilityLabel("Attach")
             .accessibilityIdentifier("composer-attach")

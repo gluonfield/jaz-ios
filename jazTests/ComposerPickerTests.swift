@@ -198,12 +198,32 @@ final class ComposerPickerTests: XCTestCase {
                 try await tap(newChat ? "Message your assistant…" : "Reply to jaz", in: window)
                 let focused = await settles { window.descendants(of: UITextView.self).contains(where: \.isFirstResponder) }
                 XCTAssertTrue(focused)
-                // Let the dock move above the keyboard before tapping its new position.
-                try await Task.sleep(for: .milliseconds(350))
+                let field = try XCTUnwrap(window.descendants(of: UITextView.self).first(where: \.isFirstResponder))
+                let baseline = await settledEditorFrame(field, in: window)
+                attachPicture(of: window, named: "\(screen)-before-add-\(appearance)")
+                let before = try await compactAttachFrame(in: window)
+                try await tap("Attach", in: window)
+                let opened = await settles { self.menuItem("Camera", in: window) != nil }
+                guard opened else { return XCTFail("Attachment menu did not open") }
+                // Tap away without selecting anything, then reopen from the same row.
+                let outside = CGPoint(x: window.bounds.maxX - 20, y: window.safeAreaInsets.top + 16)
+                let dismissed = await SyntheticFinger.tap(outside, in: window)
+                XCTAssertTrue(dismissed)
+                let closed = await settles { self.menuItem("Camera", in: window) == nil }
+                XCTAssertTrue(closed)
+                let restored = await settledEditorFrame(field, in: window)
+                XCTAssertEqual(restored.width, baseline.width, accuracy: 1)
+                XCTAssertEqual(restored.height, baseline.height, accuracy: 1)
+                attachPicture(of: window, named: "\(screen)-dismiss-add-\(appearance)")
                 try await choosePlugins(in: window, dragging: !newChat, captureName: "\(screen)-add-\(appearance)")
                 let gmail = await window.accessibilityFrame(of: "Gmail, Plugin")
                 if gmail == nil { XCTFail(try recognizedText(in: window)) }
                 _ = try XCTUnwrap(gmail, "Connected Gmail should appear")
+                let withMention = await settledEditorFrame(field, in: window)
+                XCTAssertEqual(withMention.height, baseline.height, accuracy: 1)
+                let after = try await compactAttachFrame(in: window)
+                XCTAssertEqual(after.midX, before.midX, accuracy: 1)
+                XCTAssertEqual(after.midY, before.midY, accuracy: 1)
                 XCTAssertFalse(window.containsAccessibilityElement("Slack, Plugin"))
                 XCTAssertFalse(window.containsAccessibilityElement("GitHub, Plugin"))
                 try await capture(window, name: "\(screen)-mentions-\(appearance)")
@@ -237,10 +257,32 @@ final class ComposerPickerTests: XCTestCase {
         }
     }
 
-    /// New chat taps the menu; the thread keeps one finger down from + through selection.
-    private func choosePlugins(in window: UIWindow, dragging: Bool, captureName: String?) async throws {
+    private func settledEditorFrame(_ editor: UITextView, in window: UIWindow) async -> CGRect {
+        var previous = CGRect.zero
+        let stable = await layoutSettles(window) {
+            let frame = editor.convert(editor.bounds, to: window)
+            defer { previous = frame }
+            return editor.window === window && !frame.isEmpty && frame == previous
+        }
+        XCTAssertTrue(stable, "The composer should settle after the keyboard or menu moves")
+        return previous
+    }
+
+    private func compactAttachFrame(in window: UIWindow) async throws -> CGRect {
         let frame = await window.accessibilityFrame(of: "Attach")
         let rect = try XCTUnwrap(frame)
+        XCTAssertEqual(rect.width, 44, accuracy: 1)
+        XCTAssertEqual(rect.height, InputSurface.compactRowHeight, accuracy: 1)
+        return rect
+    }
+
+    private func menuItem(_ title: String, in window: UIWindow) -> UILabel? {
+        window.descendants(of: UILabel.self).first { $0.text == title && !$0.isHidden && $0.window === window }
+    }
+
+    /// New chat taps the menu; the thread keeps one finger down from + through selection.
+    private func choosePlugins(in window: UIWindow, dragging: Bool, captureName: String?) async throws {
+        let rect = try await compactAttachFrame(in: window)
         let start = window.convert(CGPoint(x: rect.midX, y: rect.midY), from: nil)
         let finger = try XCTUnwrap(SyntheticFinger(downAt: start, in: window))
         defer { if dragging { finger.lift() } }
@@ -250,13 +292,10 @@ final class ComposerPickerTests: XCTestCase {
         }
 
         let titles = ["Camera", "Photos", "Files", "Plugins"]
-        func item(_ title: String) -> UILabel? {
-            window.descendants(of: UILabel.self).first { $0.text == title && !$0.isHidden && $0.window === window }
-        }
-        let opened = await settles { titles.allSatisfy { item($0) != nil } }
+        let opened = await settles { titles.allSatisfy { self.menuItem($0, in: window) != nil } }
         XCTAssertTrue(opened, "Expected the native attachment menu")
         if let captureName { try await capture(window, name: captureName) }
-        let target = try XCTUnwrap(item("Plugins"))
+        let target = try XCTUnwrap(menuItem("Plugins", in: window))
         let end = target.convert(CGPoint(x: target.bounds.midX, y: target.bounds.midY), to: window)
         if dragging {
             try await finger.drag(by: CGVector(dx: end.x - start.x, dy: end.y - start.y), steps: 16)
