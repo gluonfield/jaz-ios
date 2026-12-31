@@ -1,13 +1,8 @@
 import SwiftUI
 
-enum ComposerPopoverContent {
-    case sources((ComposerSourceMenu.Entry) -> Void)
-    case mentions(ComposerMentionPanel)
-}
-
 private struct ComposerPopoverAnchor {
     var bounds: Anchor<CGRect>
-    var kind: ComposerPopoverContent
+    var panel: ComposerMentionPanel
     var dismiss: () -> Void
 }
 
@@ -30,9 +25,9 @@ extension View {
         }
     }
 
-    func composerPopover(_ content: ComposerPopoverContent?, dismiss: @escaping () -> Void) -> some View {
+    func composerPopover(_ panel: ComposerMentionPanel?, dismiss: @escaping () -> Void) -> some View {
         anchorPreference(key: ComposerPopover.self, value: .bounds) { anchor in
-            content.map { ComposerPopoverAnchor(bounds: anchor, kind: $0, dismiss: dismiss) }
+            panel.map { ComposerPopoverAnchor(bounds: anchor, panel: $0, dismiss: dismiss) }
         }
     }
 }
@@ -40,20 +35,18 @@ extension View {
 private struct ComposerPopoverLayer: View {
     @Environment(\.layoutDirection) private var direction
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.dynamicTypeSize) private var typeSize
     var popover: ComposerPopoverAnchor
     var anchor: CGRect
     var size: CGSize
 
     var body: some View {
-        let sources = if case .sources = popover.kind { true } else { false }
         let edge: CGFloat = 12
-        let width = min(max(0, size.width - 2 * edge), sources ? (typeSize.isAccessibilitySize ? 330 : 278) : anchor.width)
+        let width = min(max(0, size.width - 2 * edge), anchor.width)
         let anchorLeading = direction == .leftToRight ? anchor.minX : size.width - anchor.maxX
         let leading = min(max(edge, anchorLeading), max(edge, size.width - width - edge))
         let above = anchor.minY >= 124 || anchor.minY >= size.height - anchor.maxY
         let boundary = above
-            ? min(anchor.minY + (sources ? 32 : -10), size.height - edge)
+            ? min(anchor.minY - 10, size.height - edge)
             : max(anchor.maxY + 10, edge)
         let availableHeight = max(0, above ? boundary - edge : size.height - boundary - edge)
 
@@ -61,32 +54,20 @@ private struct ComposerPopoverLayer: View {
             Rectangle()
                 .fill(.clear)
                 .contentShape(Rectangle())
-                .frame(height: sources ? size.height : max(0, above ? anchor.minY : size.height - anchor.maxY))
-                .frame(maxHeight: .infinity, alignment: sources || above ? .top : .bottom)
+                .frame(height: max(0, above ? anchor.minY : size.height - anchor.maxY))
+                .frame(maxHeight: .infinity, alignment: above ? .top : .bottom)
                 .onTapGesture(perform: popover.dismiss)
                 .accessibilityHidden(true)
 
-            panel(availableHeight: availableHeight)
+            popover.panel
+                .frame(maxHeight: min(268, availableHeight))
+                .composerGlass(radius: 25, scheme: scheme)
                 .frame(width: width)
                 .accessibilityAction(.escape, popover.dismiss)
                 .padding(.leading, leading)
                 .padding(above ? .bottom : .top, above ? size.height - boundary : boundary)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: above ? .bottomLeading : .topLeading)
-    }
-
-    @ViewBuilder
-    private func panel(availableHeight: CGFloat) -> some View {
-        switch popover.kind {
-        case .sources(let choose):
-            ComposerSourceMenu(choose: choose)
-                .frame(maxHeight: min(292, availableHeight))
-                .composerGlass(radius: 44, scheme: scheme)
-        case .mentions(let panel):
-            panel
-                .frame(maxHeight: min(268, availableHeight))
-                .composerGlass(radius: 25, scheme: scheme)
-        }
     }
 }
 
@@ -101,75 +82,5 @@ private extension View {
                     .allowsHitTesting(false)
             }
             .shadow(color: .black.opacity(scheme == .dark ? 0.23 : 0.12), radius: 20, y: 8)
-    }
-}
-
-struct ComposerSourceMenu: View {
-    enum Entry: CaseIterable {
-        case camera, photos, files, plugins
-
-        var source: AttachmentSource? {
-            switch self {
-            case .camera: .camera
-            case .photos: .photos
-            case .files: .files
-            case .plugins: nil
-            }
-        }
-
-        var title: String {
-            switch self {
-            case .camera: "Camera"
-            case .photos: "Photos"
-            case .files: "Files"
-            case .plugins: "Plugins"
-            }
-        }
-
-        var icon: String {
-            switch self {
-            case .camera: "camera"
-            case .photos: "photo"
-            case .files: "paperclip"
-            case .plugins: "powerplug"
-            }
-        }
-    }
-
-    var choose: (Entry) -> Void
-
-    var body: some View {
-        ViewThatFits(in: .vertical) {
-            rows
-            ScrollView { rows }
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Add to message")
-    }
-
-    private var rows: some View {
-        VStack(spacing: 0) {
-            ForEach(Entry.allCases, id: \.self) { entry in
-                Button {
-                    choose(entry)
-                } label: {
-                    HStack(spacing: 16) {
-                        Image(systemName: entry.icon)
-                            .font(.title3.weight(.medium))
-                            .frame(width: 44, height: 44)
-                            .background(.primary.opacity(0.09), in: .circle)
-                            .accessibilityHidden(true)
-                        Text(entry.title)
-                            .font(.title3)
-                    }
-                    .padding(.horizontal, 24)
-                    .frame(maxWidth: .infinity, minHeight: 67, alignment: .leading)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(PressableButtonStyle())
-            }
-        }
-        .padding(.vertical, 12)
-        .foregroundStyle(JazTheme.ink)
     }
 }

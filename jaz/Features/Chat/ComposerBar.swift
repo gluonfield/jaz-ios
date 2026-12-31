@@ -30,7 +30,6 @@ struct ComposerBar<Options: View, Accessories: View>: View {
     @ViewBuilder var options: () -> Options
     @ViewBuilder var accessories: () -> Accessories
 
-    @State private var sourcesOpen = false
     @State private var selection: TextSelection?
     @State private var dismissedMention: Int?
 
@@ -53,9 +52,8 @@ struct ComposerBar<Options: View, Accessories: View>: View {
             if let recorder { recorder } else { inputRow }
         }
         .jazInputSurface(compact: true)
-        .composerPopover(popover, dismiss: dismissPopover)
-        .onChange(of: recorder != nil) { _, recording in
-            if recording { sourcesOpen = false }
+        .composerPopover(mentionPanel) {
+            dismissedMention = trigger?.startOffset
         }
         .onChange(of: trigger?.startOffset) { _, offset in
             if offset != dismissedMention { dismissedMention = nil }
@@ -75,12 +73,23 @@ struct ComposerBar<Options: View, Accessories: View>: View {
 
     private var inputRow: some View {
         HStack(alignment: .bottom, spacing: 0) {
-            Button {
-                sourcesOpen.toggle()
+            Menu {
+                Button("Camera", systemImage: "camera") { chooseSource(.camera) }
+                Button("Photos", systemImage: "photo") { chooseSource(.photos) }
+                Button("Files", systemImage: "paperclip") { chooseSource(.files) }
+                Button("Plugins", systemImage: "powerplug", action: openPlugins)
+                    .disabled(fieldDisabled)
             } label: {
-                chromeIcon("plus", size: 22)
+                Image(systemName: "plus")
+                    .font(.jazSystem(22))
+                    .foregroundStyle(JazTheme.ink)
             }
-            .buttonStyle(.plain)
+            .menuStyle(.button)
+            .menuOrder(.fixed)
+            .buttonStyle(.glass)
+            .buttonBorderShape(.circle)
+            .controlSize(.large)
+            .frame(width: 44, height: InputSurface.compactRowHeight)
             .disabled(importingMedia)
             .accessibilityLabel("Attach")
             .accessibilityIdentifier("composer-attach")
@@ -150,30 +159,28 @@ struct ComposerBar<Options: View, Accessories: View>: View {
     }
 
     private var trigger: ActiveMentionTrigger? {
-        guard focus.wrappedValue, !fieldDisabled, recorder == nil, selectedRange.isEmpty else { return nil }
-        return MentionCodec.activeTrigger(in: draft.text, at: selectedRange.lowerBound)
+        // Menu presentation can move focus. Reuse an existing @query at the
+        // caret even when the suggestion panel is temporarily hidden.
+        let range = selectedRange
+        guard range.isEmpty else { return nil }
+        return MentionCodec.activeTrigger(in: draft.text, at: range.lowerBound)
     }
 
     private var openTrigger: ActiveMentionTrigger? {
-        guard let trigger, trigger.startOffset != dismissedMention, !sourcesOpen else { return nil }
+        guard focus.wrappedValue, !fieldDisabled, recorder == nil,
+              let trigger, trigger.startOffset != dismissedMention else { return nil }
         return trigger
     }
 
-    private var popover: ComposerPopoverContent? {
-        if sourcesOpen { return .sources(chooseSource) }
+    private var mentionPanel: ComposerMentionPanel? {
         guard let trigger = openTrigger else { return nil }
-        return .mentions(ComposerMentionPanel(trigger: trigger, fileSource: fileSource, bots: bots, onSelect: insert))
+        return ComposerMentionPanel(trigger: trigger, fileSource: fileSource, bots: bots, onSelect: insert)
     }
 
-    private func chooseSource(_ entry: ComposerSourceMenu.Entry) {
-        sourcesOpen = false
-        if let source = entry.source {
-            dismissedMention = trigger?.startOffset
-            focus.wrappedValue = false
-            attachmentSource = source
-        } else {
-            openPlugins()
-        }
+    private func chooseSource(_ source: AttachmentSource) {
+        dismissedMention = trigger?.startOffset
+        focus.wrappedValue = false
+        attachmentSource = source
     }
 
     private func openPlugins() {
@@ -190,14 +197,6 @@ struct ComposerBar<Options: View, Accessories: View>: View {
             placeCaret(at: marker.count)
         }
         focus.wrappedValue = true
-    }
-
-    private func dismissPopover() {
-        if sourcesOpen {
-            sourcesOpen = false
-        } else {
-            dismissedMention = trigger?.startOffset
-        }
     }
 
     private func insert(_ suggestion: ComposerMentionSuggestion) {

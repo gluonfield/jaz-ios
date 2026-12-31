@@ -200,15 +200,7 @@ final class ComposerPickerTests: XCTestCase {
                 XCTAssertTrue(focused)
                 // Let the dock move above the keyboard before tapping its new position.
                 try await Task.sleep(for: .milliseconds(350))
-                try await tap("Attach", in: window)
-                let photos = await window.accessibilityFrame(of: "Photos")
-                if photos == nil { XCTFail(try recognizedText(in: window)) }
-                _ = try XCTUnwrap(photos, "Photos should be visible in the add popover")
-                let files = await window.accessibilityFrame(of: "Files")
-                _ = try XCTUnwrap(files, "Files should be visible in the add popover")
-                try await capture(window, name: "\(screen)-add-\(appearance)")
-
-                try await tap("Plugins", in: window)
+                try await choosePlugins(in: window, dragging: !newChat, captureName: "\(screen)-add-\(appearance)")
                 let gmail = await window.accessibilityFrame(of: "Gmail, Plugin")
                 if gmail == nil { XCTFail(try recognizedText(in: window)) }
                 _ = try XCTUnwrap(gmail, "Connected Gmail should appear")
@@ -220,6 +212,15 @@ final class ComposerPickerTests: XCTestCase {
                 editor.insertText("gma")
                 let filtered = await settles { !window.containsAccessibilityElement("Google Calendar, Plugin") }
                 XCTAssertTrue(filtered)
+                if !newChat {
+                    editor.resignFirstResponder()
+                    let closed = await settles { !window.containsAccessibilityElement("Gmail, Plugin") }
+                    XCTAssertTrue(closed)
+                    try await choosePlugins(in: window, dragging: false, captureName: nil)
+                    let resumed = await settles { editor.isFirstResponder && window.containsAccessibilityElement("Gmail, Plugin") }
+                    XCTAssertTrue(resumed)
+                    XCTAssertEqual(editor.text, "@gma")
+                }
                 try await tap("Gmail, Plugin", in: window)
                 let inserted = await settles { editor.text == "@Gmail " }
                 XCTAssertTrue(inserted, editor.text)
@@ -233,6 +234,35 @@ final class ComposerPickerTests: XCTestCase {
                 XCTAssertTrue(file, editor.text)
                 editor.resignFirstResponder()
             }
+        }
+    }
+
+    /// New chat taps the menu; the thread keeps one finger down from + through selection.
+    private func choosePlugins(in window: UIWindow, dragging: Bool, captureName: String?) async throws {
+        let frame = await window.accessibilityFrame(of: "Attach")
+        let rect = try XCTUnwrap(frame)
+        let start = window.convert(CGPoint(x: rect.midX, y: rect.midY), from: nil)
+        let finger = try XCTUnwrap(SyntheticFinger(downAt: start, in: window))
+        defer { if dragging { finger.lift() } }
+        if !dragging {
+            try? await Task.sleep(for: .milliseconds(90))
+            finger.lift()
+        }
+
+        let titles = ["Camera", "Photos", "Files", "Plugins"]
+        func item(_ title: String) -> UILabel? {
+            window.descendants(of: UILabel.self).first { $0.text == title && !$0.isHidden && $0.window === window }
+        }
+        let opened = await settles { titles.allSatisfy { item($0) != nil } }
+        XCTAssertTrue(opened, "Expected the native attachment menu")
+        if let captureName { try await capture(window, name: captureName) }
+        let target = try XCTUnwrap(item("Plugins"))
+        let end = target.convert(CGPoint(x: target.bounds.midX, y: target.bounds.midY), to: window)
+        if dragging {
+            try await finger.drag(by: CGVector(dx: end.x - start.x, dy: end.y - start.y), steps: 16)
+        } else {
+            let tapped = await SyntheticFinger.tap(end, in: window)
+            XCTAssertTrue(tapped)
         }
     }
 
