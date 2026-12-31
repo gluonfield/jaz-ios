@@ -371,13 +371,13 @@ final class BotDictationTests: XCTestCase {
         try await waitUntil { Activity<DictationActivity>.activities.allSatisfy { $0.activityState != .active } }
     }
 
-    func testSilenceEndsTheRecordingWithAnErrorInsteadOfADraft() async throws {
+    func testSilenceEndsTheRecordingWithoutAnErrorOrDraft() async throws {
         _ = try await intent().perform()
 
         store.stop()
         try await waitUntil { self.store.recording == nil }
 
-        XCTAssertEqual(store.error, "No speech was detected. Try again.")
+        XCTAssertNil(store.error)
         XCTAssertEqual(services.preferences.draft(for: "primary"), "")
     }
 

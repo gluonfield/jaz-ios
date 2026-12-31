@@ -10,7 +10,7 @@ nonisolated struct TinyASRAsset: Sendable, Equatable {
     let sha256: String
 }
 
-struct TinyASRPack: Identifiable, Sendable, Equatable {
+nonisolated struct TinyASRPack: Identifiable, Sendable, Equatable {
     let id: String
     let label: String
     let languages: [String]
@@ -22,7 +22,7 @@ struct TinyASRPack: Identifiable, Sendable, Equatable {
     }
 }
 
-enum TinyASRCatalog {
+nonisolated enum TinyASRCatalog {
     static let commit = "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239"
     static let baseURLString = "https://huggingface.co/TelegramMessenger/TinyASR/resolve/\(commit)"
     static let defaultPackID = "en-es-it-pt"

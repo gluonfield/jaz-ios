@@ -2,6 +2,36 @@ import XCTest
 @testable import jaz
 
 final class TinyASRDictationTests: XCTestCase {
+    func testEmptyStopRunsWorkerTeardownWithoutReenteringItsQueue() async throws {
+        // No model needed: even an empty worker executes the deferred cleanup.
+        weak var released: TinyASRWorker?
+        do {
+            let worker = TinyASRWorker(lang: "en")
+            released = worker
+            worker.enqueue([0]) { _ in XCTFail("Unexpected partial") }
+            let first = try await worker.finalize()
+            XCTAssertEqual(first, "")
+            worker.enqueue([0]) { _ in XCTFail("Late audio after Stop") }
+            let repeated = try await worker.finalize()
+            XCTAssertEqual(repeated, "")
+        }
+        XCTAssertNil(released)
+    }
+
+    func testCancelledStopStillTearsDownOnTheWorkerQueue() async throws {
+        let worker = TinyASRWorker(lang: "en")
+        let stop = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await worker.finalize()
+        }
+        do {
+            _ = try await stop.value
+            XCTFail("Cancelled Stop returned a transcript")
+        } catch is CancellationError {}
+        let repeated = try await worker.finalize()
+        XCTAssertEqual(repeated, "")
+    }
+
     func testCatalogPins38PacksAndDefaultsToEnglish() {
         XCTAssertEqual(TinyASRCatalog.packs.count, 38)
         XCTAssertEqual(TinyASRCatalog.defaultPackID, "en-es-it-pt")

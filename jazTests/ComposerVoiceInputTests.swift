@@ -657,6 +657,23 @@ final class ComposerVoiceInputTests: XCTestCase {
         XCTAssertFalse(guardRef.isIdleTimerDisabled)
     }
 
+    func testEmptyFinalPassNeverSendsTheLiveGuess() async throws {
+        let engine = StubDictationEngine()
+        let dictation = ComposerDictation(
+            idleTimerGuard: IdleTimerGuard { _ in },
+            backgroundTaskHandler: makeStubBackgroundTasks().handler,
+            makeEngine: { engine }
+        )
+        var disposition: ComposerDictation.Disposition?
+        dictation.startWithDisposition { _, result in disposition = result }
+        try await waitUntil { dictation.phase == .recording }
+        engine.emit("unfinished", isFinal: false)
+        try await waitUntil { !dictation.partialText.isEmpty }
+        dictation.finishAndSend()
+        try await waitUntil { dictation.phase == nil }
+        XCTAssertEqual(disposition, .recoveredDraft)
+    }
+
     func testBackgroundTaskStartsBeforeStopCaptureAndSalvagesOnExpiration() async throws {
         let guardRef = IdleTimerGuard { _ in }
         let engine = StubDictationEngine()
@@ -674,19 +691,22 @@ final class ComposerVoiceInputTests: XCTestCase {
         )
 
         var delivered: String?
-        dictation.start { delivered = $0 }
+        var disposition: ComposerDictation.Disposition?
+        dictation.startWithDisposition { delivered = $0; disposition = $1 }
         try await waitUntil { dictation.phase == .recording }
         engine.emit("Saved right before suspension", isFinal: false)
-        try await Task.sleep(for: .milliseconds(20))
+        try await waitUntil { !dictation.partialText.isEmpty }
 
-        dictation.finish()
+        dictation.finishAndSend()
         XCTAssertEqual(events, ["beginBackgroundTask", "stopCapture"])
         XCTAssertEqual(dictation.phase, .transcribing)
 
+        try await waitUntil { engine.finalizeCalls == 1 }
         bg.state.expire()
         try await waitUntil { dictation.phase == nil }
 
         XCTAssertEqual(delivered, "Saved right before suspension")
+        XCTAssertEqual(disposition, .recoveredDraft)
         XCTAssertNil(dictation.error)
         XCTAssertEqual(bg.state.endedCount, 1)
         XCTAssertFalse(guardRef.isIdleTimerDisabled)

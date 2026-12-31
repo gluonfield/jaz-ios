@@ -1,10 +1,11 @@
 @preconcurrency import AVFoundation
 import Foundation
 import Observation
+import Synchronization
 import TinyASR
 import UIKit
 
-private struct ComposerDictationError: LocalizedError {
+private nonisolated struct ComposerDictationError: LocalizedError {
     let errorDescription: String?
 
     init(_ message: String) {
@@ -298,9 +299,8 @@ private final class ActiveRun {
         owner.updatePhase(.transcribing, from: self)
         beginBackgroundTask()
         engine.stopCapture()
-        finalizeTask?.cancel()
         finalizeTask = Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self, !Task.isCancelled else { return }
             do {
                 try await engine.finalize()
             } catch {
@@ -391,10 +391,12 @@ private final class ActiveRun {
             owner.cancel()
             return
         }
+        // An empty final pass must not authorize sending the last live guess.
+        let unfinished = transcriptBuffer.volatile.trimmed.isEmpty ? nil : "Dictation did not finish."
         owner.complete(
             self,
             preserved: transcriptBuffer.resolvedText,
-            failureMessage: captureError ?? error?.localizedDescription,
+            failureMessage: captureError ?? error?.localizedDescription ?? unfinished,
             onComplete: onComplete
         )
     }
@@ -417,6 +419,7 @@ private final class ActiveRun {
 
     private func handleBackgroundTaskExpiration() {
         guard !tornDown else { return }
+        captureError = captureError ?? "Dictation ran out of background time."
         finalizeTask?.cancel()
         finalizeTask = nil
         endBackgroundTask()
@@ -590,12 +593,12 @@ private final class TinyASRComposerDictationEngine: ComposerDictationEngine {
         else {
             throw ComposerDictationError("No usable microphone was found.")
         }
-        let tap = composerDictationTap(converter: converter) { [weak self] result in
+        let tap = composerDictationTap(converter: converter) { [weak self, weak worker] result in
             switch result {
             case let .success(audio):
                 if let ptr = audio.buffer.floatChannelData?[0], audio.buffer.frameLength > 0 {
                     let samples = Array(UnsafeBufferPointer(start: ptr, count: Int(audio.buffer.frameLength)))
-                    worker.enqueue(samples) { [weak self] partial in
+                    worker?.enqueue(samples) { [weak self] partial in
                         Task { @MainActor [weak self] in
                             self?.continuation?.yield(ComposerDictationFragment(text: partial, isFinal: false))
                         }
@@ -654,9 +657,12 @@ private final class TinyASRComposerDictationEngine: ComposerDictationEngine {
             return
         }
         self.worker = nil
-        let transcript = try await Task.detached(priority: .userInitiated) {
-            try worker.finalize()
-        }.value
+        let transcript = try await withTaskCancellationHandler {
+            try await worker.finalize()
+        } onCancel: {
+            worker.cancel()
+        }
+        try Task.checkCancellation()
         if !transcript.isEmpty {
             continuation?.yield(ComposerDictationFragment(text: transcript, isFinal: true))
         }
@@ -666,23 +672,24 @@ private final class TinyASRComposerDictationEngine: ComposerDictationEngine {
 
     func cancel() async {
         stopCapture()
-        worker?.release()
+        worker?.cancel()
         worker = nil
         continuation?.finish()
         continuation = nil
     }
 }
 
-/// Thread-confined wrapper around TinyASR's C API. Frees native models immediately on finalize/cancel
-/// so idle RAM returns to 0 MB.
-final class TinyASRWorker: @unchecked Sendable {
+/// Native operations run on one serial queue. Queued samples borrow the worker
+/// weakly so cancelling can drop pending audio rather than draining the queue.
+nonisolated final class TinyASRWorker: @unchecked Sendable {
     private static let sampleRate = 16_000
     private static let leadPadSamples = sampleRate * 200 / 1_000
     private static let trailPadSamples = sampleRate * 300 / 1_000
     private static let maxFullPassSamples = sampleRate * 300
     private static let shortClipRMSThreshold: Float = 0.005
 
-    private let queue = DispatchQueue(label: "dev.jaz.tinyasr")
+    private let queue = DispatchQueue(label: "dev.jaz.tinyasr", qos: .userInitiated)
+    private let cancelled = Atomic(false)
     private var models: OpaquePointer?
     private var session: OpaquePointer?
     private let lang: String
@@ -691,9 +698,13 @@ final class TinyASRWorker: @unchecked Sendable {
     private var retainedPCM: [Float] = []
     private var overflowed = false
 
-    init(modelURL: URL, vadURL: URL, lang: String) throws {
+    init(lang: String) {
         self.lang = lang
         self.phrasesNL = TinyASRCatalog.techVocabulary.joined(separator: "\n")
+    }
+
+    convenience init(modelURL: URL, vadURL: URL, lang: String) throws {
+        self.init(lang: lang)
         var err = [CChar](repeating: 0, count: 512)
         guard let loaded = modelURL.path.withCString({ mPath in
             vadURL.path.withCString { vPath in
@@ -707,8 +718,6 @@ final class TinyASRWorker: @unchecked Sendable {
         guard let sess = lang.withCString({ lPtr in
             tinyasr_session_new(loaded, lPtr, nil, 4, 0, &err, err.count)
         }) else {
-            tinyasr_free(loaded)
-            self.models = nil
             throw ComposerDictationError(String(cString: err))
         }
         phrasesNL.withCString { pPtr in
@@ -718,12 +727,27 @@ final class TinyASRWorker: @unchecked Sendable {
     }
 
     deinit {
-        release()
+        tearDown()
+    }
+
+    // Called with exclusive ownership, either inside finalize's queue block or
+    // on last release (which may itself happen on the queue). Never dispatch here.
+    private func tearDown() {
+        if let session { tinyasr_session_free(session) }
+        session = nil
+        if let models { tinyasr_free(models) }
+        models = nil
+        retainedPCM.removeAll(keepingCapacity: false)
+    }
+
+    func cancel() {
+        // Never free handles under an in-flight native call. Skip pending work.
+        cancelled.store(true, ordering: .relaxed)
     }
 
     func enqueue(_ samples: [Float], onPartial: @escaping @Sendable (String) -> Void) {
         queue.async { [weak self] in
-            guard let self, let session else { return }
+            guard let self, !cancelled.load(ordering: .relaxed), let session else { return }
             if !overflowed {
                 if retainedPCM.count + samples.count <= Self.maxFullPassSamples {
                     retainedPCM.append(contentsOf: samples)
@@ -741,33 +765,24 @@ final class TinyASRWorker: @unchecked Sendable {
         }
     }
 
-    func finalize() throws -> String {
+    @concurrent
+    func finalize() async throws -> String {
         try queue.sync {
-            defer { release() }
-            if let session, let jsonPtr = tinyasr_session_finish(session) {
+            defer { tearDown() }
+            guard !cancelled.load(ordering: .relaxed) else { throw CancellationError() }
+            try Task.checkCancellation()
+            guard let session else { return "" }
+            if let jsonPtr = tinyasr_session_finish(session) {
                 _ = Self.applySessionEvents(json: String(cString: jsonPtr), committed: &committedWords)
             }
             if !overflowed, !retainedPCM.isEmpty, let models {
+                try Task.checkCancellation()
                 let full = try Self.transcribeFull(models: models, lang: lang, samples: retainedPCM, phrasesNL: phrasesNL)
                 if !full.isEmpty {
                     return TinyASRCatalog.canonicalize(full)
                 }
             }
             return TinyASRCatalog.canonicalize(committedWords.joined(separator: " ").trimmed)
-        }
-    }
-
-    func release() {
-        queue.sync {
-            if let session {
-                tinyasr_session_free(session)
-                self.session = nil
-            }
-            if let models {
-                tinyasr_free(models)
-                self.models = nil
-            }
-            retainedPCM.removeAll(keepingCapacity: false)
         }
     }
 
@@ -825,9 +840,11 @@ final class TinyASRWorker: @unchecked Sendable {
         tinyasr_file_finish(file)
         var words: [String] = []
         while let outPtr = tinyasr_file_next(file) {
+            try Task.checkCancellation()
             words.append(contentsOf: parseWordsJSON(String(cString: outPtr)))
         }
         if words.isEmpty && rms(samples) >= shortClipRMSThreshold {
+            try Task.checkCancellation()
             let rawPtr = lang.withCString { lPtr in
                 phrasesNL.withCString { pPtr in
                     padded.withUnsafeBufferPointer { buf in
